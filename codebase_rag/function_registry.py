@@ -4,10 +4,11 @@
 # property/object-member/abstract markers, callable params.
 
 import sys
-from collections.abc import Callable, ItemsView, Iterable, KeysView
+from collections.abc import Callable, Collection, ItemsView, Iterable, KeysView
 
 from . import constants as cs
 from .types_defs import (
+    EngineDefinition,
     FunctionRegistry,
     NodeType,
     OverloadSignature,
@@ -309,6 +310,55 @@ class FunctionRegistryTrie:
                 f"{cs.DUP_QN_COLUMN_MARKER}{start_col + _ORIGIN_SLOT * slot}"
             )
         return variant
+
+    def replace_definitions(
+        self,
+        dropped: Collection[QualifiedName],
+        adopted: Iterable[EngineDefinition],
+    ) -> None:
+        """Hold another engine's definitions in place of `dropped`.
+
+        The Rust engine registers a language's definitions itself, with
+        `register_unique_qn`'s rules, and hands them back in the order it
+        made them (docs/reports/PHASE3_GO.md, section 3). What `dropped`
+        registered leaves every name it was found by; a name the engine took
+        as well keeps its place in the registry. The duplicate buckets and
+        the lines and files each variant claimed are rebuilt from the
+        engine's order, as registering them here would have built them, so a
+        later registration of one of these names is numbered as it would be
+        on a registry that had registered them itself.
+        """
+        adopted = list(adopted)
+        taken = {entry.qualified_name for entry in adopted}
+        naturals = {qn_markers.natural_qn(qn) for qn in dropped}
+        naturals.update(entry.natural for entry in adopted)
+        for qualified_name in dropped:
+            if qualified_name not in taken:
+                del self[qualified_name]
+        if self._simple_name_lookup is not None:
+            for name, qualified_names in self._simple_name_lookup.items():
+                if not qualified_names.isdisjoint(dropped):
+                    qualified_names.difference_update(dropped)
+                    self._invalidate_ending_with_cache(name)
+        for natural in naturals:
+            self._duplicates.pop(natural, None)
+        for claims in (self._variant_columns, self._variant_origins):
+            for variant in [v for v in claims if qn_markers.natural_qn(v) in naturals]:
+                del claims[variant]
+        for entry in adopted:
+            self.insert(entry.qualified_name, entry.label)
+            if self._simple_name_lookup is not None:
+                self._simple_name_lookup[entry.name].add(entry.qualified_name)
+            self._invalidate_ending_with_cache(entry.name)
+            if entry.qualified_name == entry.natural:
+                continue
+            bucket = self._duplicates.setdefault(entry.natural, [entry.natural])
+            if entry.qualified_name not in bucket:
+                bucket.append(entry.qualified_name)
+            line_variant = f"{entry.natural}{cs.DUP_QN_MARKER}{entry.line}"
+            self._variant_columns.setdefault(line_variant, entry.column)
+            if entry.origin is not None:
+                self._variant_origins.setdefault(entry.qualified_name, entry.origin)
 
     def restore_variant(self, qualified_name: QualifiedName) -> None:
         """Rejoin a `@line` variant read back from the graph to its natural qn.

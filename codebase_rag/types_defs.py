@@ -890,6 +890,39 @@ class PlannedFile(NamedTuple):
     md5: str | None
 
 
+class EngineDefinition(NamedTuple):
+    """A definition the Rust engine registered, in the order it did: the
+    name it took, the natural name it asked for, its label and own name,
+    where it starts (line from 1, column from 0), and the file it carried
+    as its origin, for a name another file may declare again."""
+
+    qualified_name: str
+    natural: str
+    label: NodeType
+    name: str
+    line: int
+    column: int
+    origin: str | None
+
+
+class GoIndexParts(NamedTuple):
+    """Go's part of the Rust engine's project index (docs/reports/
+    PHASE3_GO.md, section 3), as Python's registries hold it: the Go
+    modules and their files, the definitions in registration order, each
+    class's parents, each Go module's imports, and Go's own tables (package
+    clauses, method signatures, free functions' first results, each Go
+    file's build constraint, by its path from the root)."""
+
+    modules: Mapping[str, Path]
+    definitions: Sequence[EngineDefinition]
+    parents: Mapping[str, Sequence[str]]
+    imports: Mapping[str, Mapping[str, str]]
+    packages: Mapping[str, str]
+    methods: Mapping[str, GoMethodSpec]
+    return_types: Mapping[str, str]
+    builds: Mapping[str, Expr]
+
+
 class GoProjectIndex(NamedTuple):
     """Go's own tables, as the definition processor keeps them once the
     interface link has run (docs/reports/PHASE3_GO.md, section 6): each

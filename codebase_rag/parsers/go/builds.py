@@ -584,18 +584,27 @@ class GoBuilds:
     def constraint(self, rel_path: str) -> Expr:
         if not rel_path:
             return ALWAYS
-        path = self.repo_path / rel_path
-        try:
-            stat = path.stat()
-            stamp: tuple[int, int] | None = (stat.st_mtime_ns, stat.st_size)
-        except OSError:
-            stamp = None
+        stamp = self._stamp(rel_path)
         cached = self._constraints.get(rel_path)
         if cached is not None and cached[0] == stamp:
             return cached[1]
-        constraint = _all((name_constraint(rel_path), _safe_header(path)))
+        constraint = _all(
+            (name_constraint(rel_path), _safe_header(self.repo_path / rel_path))
+        )
         self._constraints[rel_path] = (stamp, constraint)
         return constraint
+
+    def adopt(self, rel_path: str, constraint: Expr) -> None:
+        """Hold `constraint` as `rel_path`'s, read by another reader of the
+        same rules (the Rust engine's), until the file changes."""
+        self._constraints[rel_path] = (self._stamp(rel_path), constraint)
+
+    def _stamp(self, rel_path: str) -> tuple[int, int] | None:
+        try:
+            stat = (self.repo_path / rel_path).stat()
+        except OSError:
+            return None
+        return (stat.st_mtime_ns, stat.st_size)
 
     def _decide(self, rel_paths: Iterable[str]) -> bool | None:
         key = frozenset(self.constraint(path) for path in rel_paths)

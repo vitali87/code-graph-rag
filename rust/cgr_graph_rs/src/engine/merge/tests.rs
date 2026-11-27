@@ -438,8 +438,9 @@ fn nothing_fills_the_other_sections_yet() {
     .unwrap();
 
     assert_eq!(index.modules.len(), 1);
-    assert!(index.definitions.is_empty());
+    assert!(index.registry.registered().is_empty());
     assert!(index.parents.is_empty());
     assert!(index.imports.is_empty());
     assert!(index.type_locations.is_empty());
+    assert_eq!(index.go, Default::default());
 }

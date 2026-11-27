@@ -286,6 +286,24 @@ type PlannedModule = tuple[str, str, str]
 # A Go build constraint as the Go engine hands it back: `builds.Expr`'s
 # fields in order, `(op, name, parts, size, depth)`, each part the same.
 type RawGoConstraint = tuple[str, str, tuple[RawGoConstraint, ...], int, int]
+# Go's part of the engine's project index (`Engine.go_index`), in
+# `GoIndexParts`' order: each definition `(qn, natural, label, name, line,
+# column, origin)`, each method `(qn, params, results, package, file)`.
+type RawGoDefinition = tuple[str, str, str, str, int, int, str | None]
+type RawGoMethod = tuple[str, list[str], list[str], str, str]
+type RawGoIndex = tuple[
+    list[tuple[str, str]],
+    list[RawGoDefinition],
+    list[tuple[str, list[str]]],
+    list[tuple[str, list[tuple[str, str]]]],
+    list[tuple[str, str]],
+    list[RawGoMethod],
+    list[tuple[str, str]],
+    list[tuple[str, RawGoConstraint]],
+]
+# A Go module the discovery found: its module path, its folder from the root
+# dotted, and its folder (`discover_go_module_paths`).
+type GoModulePath = tuple[str, str, Path]
 
 
 class Engine(Protocol):
@@ -414,6 +432,21 @@ class Engine(Protocol):
     ) -> list[bool | None]: ...
 
     def go_package_clauses(self, paths: Sequence[Path]) -> list[str | None]: ...
+
+    # Go's definitions (phase 3, step 4; go_engine.py), which only a run
+    # under the preview asks for: the project index of a run's files with
+    # Go's part filled, read on the pool and folded in walk order.
+    def go_index(
+        self,
+        root: Path,
+        project_name: str,
+        naming: ModuleNaming,
+        claims: Sequence[ModuleClaim],
+        dot_suffix: bool,
+        module_paths: Sequence[GoModulePath],
+        exclude: Iterable[str] | None = None,
+        unignore: Iterable[str] | None = None,
+    ) -> RawGoIndex: ...
 
 
 class IgnoreRules(Protocol):
@@ -1146,8 +1179,9 @@ def changes_for_run(
 
 
 # Whether this Python gives a name ending in a dot a suffix (3.14 on), which
-# the frame's File rows are told, so their extension is this Python's.
-_DOT_SUFFIX: bool = (
+# the frame's File rows and module names are told, so their extension is this
+# Python's.
+DOT_SUFFIX: bool = (
     PurePath(cs.FRAME_TRAILING_DOT_NAME).suffix == cs.FRAME_TRAILING_DOT_SUFFIX
 )
 # Whether this Python's `Path.resolve()` raises on a loop of links, as it
@@ -1244,7 +1278,7 @@ def frame_file_rows(
         project_name,
         list(elements),
         list(paths),
-        _DOT_SUFFIX,
+        DOT_SUFFIX,
         _LOOP_RAISES,
         _case_table(),
     )
@@ -1462,7 +1496,7 @@ def frame_module_plan(
             project_name,
             naming,
             list(claims),
-            _DOT_SUFFIX,
+            DOT_SUFFIX,
             exclude,
             unignore,
         )

@@ -6,8 +6,8 @@ the build lists, the engine runs only where a preview names Go. The preview
 is a module flag, not a setting: the test plugin's `--engine-preview` and the
 scripts' `--preview` set it in their own process. Without one, every run is
 today's; with one, a selection asking for a previewed language on Rust puts
-it there, and while the engine holds none of its analysis Python's passes
-still index its files, so the graph is the same.
+it there. Go's definitions are then the engine's (go_engine.py), and while
+Python's passes still write its rows the graph is the same.
 """
 
 from __future__ import annotations
@@ -221,8 +221,9 @@ class TestAnIndexOnThePreview:
 
         assert python.rust_languages == frozenset()
         assert previewed.rust_languages == frozenset({L.GO})
-        # The engine holds none of Go's analysis yet: Python's passes wrote
-        # the same graph, call for call.
+        # The engine's index of Go's definitions is what the run's later
+        # passes read; Python's passes still write the rows, so the graph
+        # is the same, call for call.
         assert previewed_calls == python_calls
 
     def test_an_updater_resolves_its_selection_once(

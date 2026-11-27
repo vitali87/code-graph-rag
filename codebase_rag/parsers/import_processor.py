@@ -2245,6 +2245,7 @@ class ImportProcessor:
         "_project_named_package",
         "_map_py_source_root",
         "_map_go_import_path",
+        "go_module_paths",
         "_map_js_workspace_import",
         "_cpp_module_qn_map",
         "_cpp_qn_to_rel",
@@ -2772,7 +2773,10 @@ class ImportProcessor:
         # assumption. Map each go.mod module directive to its directory once so local
         # imports rewrite to project-prefixed qns and unmapped (external) paths stay
         # recognisably slash-separated.
-        go_module_paths = discover_go_module_paths(repo_path)
+        # Kept for the Rust engine, which maps Go's imports by the same
+        # modules (go_engine.py).
+        self.go_module_paths = discover_go_module_paths(repo_path)
+        go_module_paths = self.go_module_paths
 
         @lru_cache(maxsize=4096)
         def _map_go_import_path_cached(import_path: str) -> str | None:

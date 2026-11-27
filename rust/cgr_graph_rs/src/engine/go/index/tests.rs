@@ -1,0 +1,451 @@
+//! Go's definitions end to end: files read on the pool, folded in walk
+//! order and their receiver methods placed, on the corners pass 2 meets.
+//! `codebase_rag/tests/test_go_engine_index.py` holds the whole index to
+//! Python's registries on these and on every Go snippet the tests write.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use super::super::imports::ModulePath;
+use super::super::GO_LANGUAGE;
+use super::MethodSpec;
+use crate::engine::ignore::IgnoreRules;
+use crate::engine::merge::{Label, NamingInputs, NamingRules, ProjectIndex};
+use crate::engine::tests::Scratch;
+use crate::engine::Engine;
+
+const PROJECT: &str = "proj";
+const MODULE_PATH: &str = "example.com/m";
+
+fn naming() -> NamingRules {
+    NamingRules::new(
+        vec![
+            (".go".to_owned(), GO_LANGUAGE.to_owned()),
+            (".py".to_owned(), "python".to_owned()),
+        ],
+        &[],
+        Vec::new(),
+        ".d.",
+        vec!["__init__.py".to_owned()],
+        ".ipynb".to_owned(),
+    )
+}
+
+/// `files` written under a fresh folder, in this order, then indexed on
+/// `threads` threads with `go.mod`'s module path at the root.
+fn index_on(threads: usize, name: &str, files: &[(&str, &str)]) -> ProjectIndex {
+    let scratch = Scratch::new(name);
+    for (rel, text) in files {
+        let path = scratch.0.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+    }
+    fs::write(scratch.0.join("go.mod"), format!("module {MODULE_PATH}\n")).unwrap();
+    indexed(threads, &scratch.0, files)
+}
+
+fn indexed(threads: usize, root: &Path, files: &[(&str, &str)]) -> ProjectIndex {
+    let claims = files
+        .iter()
+        .enumerate()
+        .map(|(at, (rel, _))| {
+            let language = if rel.ends_with(".go") {
+                GO_LANGUAGE
+            } else {
+                "python"
+            };
+            (at, (*rel).to_owned(), language.to_owned())
+        })
+        .collect();
+    let rules = IgnoreRules::new([""; 0], [""; 0]);
+    let naming = naming();
+    let inputs = NamingInputs {
+        root,
+        project_name: PROJECT,
+        rules: &rules,
+        naming: &naming,
+        dot_suffix: false,
+    };
+    let module_paths = [ModulePath {
+        module_path: MODULE_PATH.to_owned(),
+        dotted: String::new(),
+        anchor: root.to_owned(),
+    }];
+    Engine::new(threads)
+        .unwrap()
+        .go_index(claims, &inputs, &module_paths)
+        .unwrap()
+}
+
+fn index(name: &str, files: &[(&str, &str)]) -> ProjectIndex {
+    index_on(1, name, files)
+}
+
+/// Each definition and its label, in the order registered.
+fn definitions(index: &ProjectIndex) -> Vec<(String, Label)> {
+    index
+        .registry
+        .registered()
+        .iter()
+        .map(|entry| (entry.qualified_name.clone(), entry.label))
+        .collect()
+}
+
+fn named(index: &ProjectIndex, name: &str) -> Vec<String> {
+    index.registry.named(name).cloned().collect()
+}
+
+fn method<'a>(index: &'a ProjectIndex, qn: &str) -> &'a MethodSpec {
+    index
+        .go
+        .methods
+        .get(qn)
+        .unwrap_or_else(|| panic!("no method {qn}"))
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| (*value).to_owned()).collect()
+}
+
+#[test]
+fn functions_come_before_types_and_methods_wait_for_stage_6() {
+    let index = index(
+        "go-order",
+        &[(
+            "a.go",
+            "package a\n\ntype T struct{}\n\nfunc (t T) M() {}\n\nfunc F() {}\n\n\
+             type I interface {\n\tN(x int) string\n}\n",
+        )],
+    );
+
+    assert_eq!(
+        definitions(&index),
+        [
+            ("proj.a.F".to_owned(), Label::Function),
+            ("proj.a.T".to_owned(), Label::Class),
+            ("proj.a.I".to_owned(), Label::Interface),
+            ("proj.a.I.N".to_owned(), Label::Method),
+            ("proj.a.T.M".to_owned(), Label::Method),
+        ]
+    );
+    assert_eq!(index.go.packages["proj.a"], "a");
+    let spec = method(&index, "proj.a.I.N");
+    assert_eq!(spec.signature.params, strings(&["int"]));
+    assert_eq!(spec.signature.results, strings(&["string"]));
+    assert_eq!(spec.package, ".:a");
+    assert_eq!(spec.file, "a.go");
+}
+
+#[test]
+fn generics_name_their_base_type() {
+    let index = index(
+        "go-generics",
+        &[(
+            "box.go",
+            "package box\n\ntype Box[T any] struct{ v T }\n\n\
+             type Pair[K comparable, V any] = struct{ k K; v V }\n\n\
+             type Number interface{ ~int | ~float64 }\n\n\
+             func New[T any](v T) *Box[T] { return &Box[T]{v} }\n\n\
+             func (b *Box[T]) Get() T { return b.v }\n\n\
+             func (b Box[T]) Map(f func(T) T, rest ...T) (out Box[T], ok bool) { return }\n",
+        )],
+    );
+
+    let labels: BTreeMap<String, Label> = definitions(&index).into_iter().collect();
+    assert_eq!(labels["proj.box.Box"], Label::Class);
+    // An alias of a struct is a struct, as `determine_node_type` reads it.
+    assert_eq!(labels["proj.box.Pair"], Label::Class);
+    // A constraint is an interface with no method.
+    assert_eq!(labels["proj.box.Number"], Label::Interface);
+    assert_eq!(labels["proj.box.Box.Get"], Label::Method);
+    assert_eq!(index.go.return_types["proj.box.New"], "Box");
+    let map = method(&index, "proj.box.Box.Map");
+    assert_eq!(map.signature.params, strings(&["func(T) T", "...T"]));
+    assert_eq!(map.signature.results, strings(&["Box[T]", "bool"]));
+}
+
+#[test]
+fn embedded_fields_and_interfaces_are_no_parents_yet() {
+    let index = index(
+        "go-embeds",
+        &[(
+            "shape.go",
+            "package shape\n\nimport \"io\"\n\n\
+             type Base struct{ ID int }\n\n\
+             type Square struct {\n\tBase\n\t*io.PipeReader\n\tSide int\n}\n\n\
+             type Shape interface{ Area() float64 }\n\n\
+             type Solid interface {\n\tShape\n\tio.Reader\n\tVolume() float64\n}\n",
+        )],
+    );
+
+    // The link records an interface's embeds as its parents (step 6);
+    // until then every type is assigned none, as class ingest assigns them.
+    for class_qn in ["Base", "Square", "Shape", "Solid"] {
+        assert_eq!(
+            index.parents[&format!("proj.shape.{class_qn}")],
+            Vec::<String>::new()
+        );
+    }
+    assert_eq!(named(&index, "Volume"), ["proj.shape.Solid.Volume"]);
+    assert!(named(&index, "Reader").is_empty());
+    assert_eq!(
+        index.imports["proj.shape"],
+        [("io".to_owned(), "io".to_owned())]
+    );
+}
+
+#[test]
+fn pointer_and_value_receivers_find_their_type_in_the_package() {
+    let index = index(
+        "go-receivers",
+        &[
+            ("p/methods.go", "package p\n\nfunc (s *S) Ptr() {}\n\nfunc (s S) Val() {}\n\nfunc (o Other) X() {}\n"),
+            ("p/types.go", "package p\n\ntype S struct{}\n"),
+            ("q/other.go", "package q\n\ntype Other struct{}\n"),
+            ("p/fixture_test.go", "package p\n\ntype Fixture struct{}\n"),
+            ("p/uses.go", "package p\n\nfunc (f Fixture) Use() {}\n"),
+            ("p/uses_test.go", "package p\n\nfunc (f Fixture) Check() {}\n"),
+        ],
+    );
+
+    let labels: BTreeMap<String, Label> = definitions(&index).into_iter().collect();
+    assert!(labels.contains_key("proj.p.types.S.Ptr"));
+    assert!(labels.contains_key("proj.p.types.S.Val"));
+    // Another folder's type is another package's: the same file's name.
+    assert!(labels.contains_key("proj.p.methods.Other.X"));
+    // A test file's type is seen from test files only.
+    assert!(labels.contains_key("proj.p.uses.Fixture.Use"));
+    assert!(labels.contains_key("proj.p.fixture_test.Fixture.Check"));
+    let spec = method(&index, "proj.p.types.S.Ptr");
+    assert_eq!(
+        (spec.package.as_str(), spec.file.as_str()),
+        ("p:p", "p/methods.go")
+    );
+}
+
+#[test]
+fn a_package_clause_parts_one_folder_in_two() {
+    let index = index(
+        "go-clauses",
+        &[
+            ("p/a.go", "package p\n\ntype T struct{}\n"),
+            ("p/a_ext_test.go", "package p_test\n\nfunc (t T) M() {}\n"),
+        ],
+    );
+
+    assert!(definitions(&index)
+        .iter()
+        .any(|(qn, _)| qn == "proj.p.a_ext_test.T.M"));
+    assert_eq!(index.go.packages["proj.p.a_ext_test"], "p_test");
+}
+
+#[test]
+fn build_variant_pairs_keep_each_files_declaration() {
+    let index = index(
+        "go-variants",
+        &[
+            ("v/t.go", "package v\n\ntype T struct{}\n"),
+            ("v/m_linux.go", "package v\n\nfunc (T) M() {}\n"),
+            ("v/m_windows.go", "package v\n\nfunc (T) M() {}\n"),
+            ("v/m_darwin.go", "package v\n\nfunc (T) M() {}\n"),
+            ("v/u_linux.go", "package v\n\ntype U struct{}\n"),
+            ("v/u_windows.go", "package v\n\ntype U struct{}\n"),
+            ("v/w_windows.go", "package v\n\nfunc (U) W() {}\n"),
+            ("v/x.go", "package v\n\nfunc (U) X() {}\n"),
+        ],
+    );
+
+    // One natural name, one line and column, three files: the first takes
+    // it plain, the second its `@line`, the third a column slot past every
+    // real one (#3360).
+    assert_eq!(
+        named(&index, "M"),
+        ["proj.v.t.T.M", "proj.v.t.T.M@3", "proj.v.t.T.M@3_10000"]
+    );
+    // The variant a build compiling the method's file holds; the first by
+    // name when every build does.
+    assert_eq!(named(&index, "W"), ["proj.v.u_windows.U.W"]);
+    assert_eq!(named(&index, "X"), ["proj.v.u_linux.U.X"]);
+    assert_eq!(canonical(&index, "v/m_linux.go"), "linux");
+    assert_eq!(canonical(&index, "v/t.go"), "<always>");
+}
+
+fn canonical(index: &ProjectIndex, rel: &str) -> String {
+    super::super::builds::canonical_text(&index.go.builds[rel])
+}
+
+#[test]
+fn init_and_blank_identifiers_register_as_written() {
+    let index = index(
+        "go-init",
+        &[(
+            "i.go",
+            "package i\n\nimport _ \"embed\"\n\nvar _ = 1\n\nfunc init() {}\n\nfunc init() {}\n\n\
+             func _() {}\n\nfunc _() {}\n\ntype _ struct{}\n",
+        )],
+    );
+
+    assert_eq!(
+        definitions(&index),
+        [
+            ("proj.i.init".to_owned(), Label::Function),
+            ("proj.i.init@9".to_owned(), Label::Function),
+            ("proj.i._".to_owned(), Label::Function),
+            ("proj.i._@13".to_owned(), Label::Function),
+            ("proj.i._@15".to_owned(), Label::Class),
+        ]
+    );
+    // Found by the name it took and by its own.
+    assert_eq!(named(&index, "init"), ["proj.i.init", "proj.i.init@9"]);
+    assert_eq!(named(&index, "init@9"), ["proj.i.init@9"]);
+    assert_eq!(
+        index.imports["proj.i"],
+        [("embed".to_owned(), "embed".to_owned())]
+    );
+}
+
+#[test]
+fn cgo_and_the_other_import_forms_bind_as_written() {
+    let index = index(
+        "go-imports",
+        &[
+            (
+                "c.go",
+                "package c\n\n// #include <stdio.h>\nimport \"C\"\n\nimport (\n\t. \"strings\"\n\t\
+                 f \"fmt\"\n\t\"fmt\"\n\t\"example.com/m/lib/inner\"\n\t\"example.com/m\"\n\t\
+                 `raw/path`\n\t\"github.com/x/y\"\n)\n",
+            ),
+            ("lib/inner/x.go", "package inner\n"),
+            ("root.go", "package m\n"),
+        ],
+    );
+
+    assert_eq!(
+        index.imports["proj.c"],
+        [
+            ("C".to_owned(), "C".to_owned()),
+            (".strings".to_owned(), "strings".to_owned()),
+            ("f".to_owned(), "fmt".to_owned()),
+            ("fmt".to_owned(), "fmt".to_owned()),
+            ("inner".to_owned(), "proj.lib.inner".to_owned()),
+            ("m".to_owned(), PROJECT.to_owned()),
+            ("y".to_owned(), "github.com/x/y".to_owned()),
+        ]
+    );
+    // Every module read gets its map, an empty one too.
+    assert!(index.imports["proj.root"].is_empty());
+}
+
+#[test]
+fn a_free_functions_first_result_is_recorded_under_the_name_it_asked_for() {
+    let index = index(
+        "go-results",
+        &[(
+            "r.go",
+            "package r\n\nimport \"example.com/m/model\"\n\n\
+             func A() (*model.Item, error) { return nil, nil }\n\n\
+             func B() []Thing { return nil }\n\n\
+             func C() (n int) { return }\n\n\
+             func D() map[string]int { return nil }\n\n\
+             func E() int { return 0 }\n\nfunc E() string { return \"\" }\n",
+        )],
+    );
+
+    let results = &index.go.return_types;
+    assert_eq!(results["proj.r.A"], "model.Item");
+    assert!(!results.contains_key("proj.r.B"));
+    assert_eq!(results["proj.r.C"], "int");
+    assert!(!results.contains_key("proj.r.D"));
+    // The duplicate's result lands on the plain name, as pass 2 records it.
+    assert_eq!(results["proj.r.E"], "string");
+    assert!(!results.contains_key("proj.r.E@15"));
+}
+
+#[test]
+fn a_local_type_and_a_recovered_function_are_the_modules() {
+    let index = index(
+        "go-local",
+        &[(
+            "l.go",
+            "package l\n\nfunc f() {\n\ttype local struct{}\n\t_ = local{}\n}\n\nfunc (\n",
+        )],
+    );
+
+    let found: Vec<String> = definitions(&index).into_iter().map(|(qn, _)| qn).collect();
+    assert!(found.contains(&"proj.l.f".to_owned()));
+    assert!(found.contains(&"proj.l.local".to_owned()));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_claims_nothing() {
+    let scratch = Scratch::new("go-unread");
+    fs::write(scratch.0.join("go.mod"), format!("module {MODULE_PATH}\n")).unwrap();
+    fs::write(scratch.0.join("a.go"), "package a\n\nfunc F() {}\n").unwrap();
+    fs::create_dir_all(scratch.0.join("dir.go")).unwrap();
+
+    let index = indexed(
+        1,
+        &scratch.0,
+        &[("a.go", ""), ("gone.go", ""), ("dir.go", "")],
+    );
+
+    assert_eq!(index.modules.keys().collect::<Vec<_>>(), ["proj.a"]);
+}
+
+#[test]
+fn the_index_is_the_same_on_any_number_of_threads() {
+    let mut files: Vec<(String, String)> = Vec::new();
+    for package in 0..6 {
+        for file in 0..5 {
+            files.push((
+                format!("p{package}/f{file}.go"),
+                format!(
+                    "package p{package}\n\nimport \"example.com/m/p{}\"\n\n\
+                     type T{file} struct{{}}\n\nfunc (t *T{}) M() {{}}\n\nfunc F() int {{ return 0 }}\n",
+                    (package + 1) % 6,
+                    (file + 1) % 5,
+                ),
+            ));
+        }
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let one = index_on(1, "go-threads-1", &files);
+
+    assert!(one.registry.registered().len() > 80);
+    for threads in [2, 3, 8, 0] {
+        assert_eq!(
+            index_on(threads, &format!("go-threads-{threads}"), &files),
+            one
+        );
+    }
+}
+
+#[test]
+fn a_wide_source_is_read_as_the_utf_8_it_holds() {
+    let scratch = Scratch::new("go-wide");
+    fs::write(scratch.0.join("go.mod"), format!("module {MODULE_PATH}\n")).unwrap();
+    let text = "package w\n\nfunc Caf\u{e9}() {}\n";
+    let utf16le: Vec<u8> = [0xff, 0xfe]
+        .into_iter()
+        .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    let utf32be: Vec<u8> = [0, 0, 0xfe, 0xff]
+        .into_iter()
+        .chain(text.chars().flat_map(|c| u32::from(c).to_be_bytes()))
+        .collect();
+    // One byte short of a code unit: parsed as the bytes it is.
+    let mut odd = utf16le.clone();
+    odd.pop();
+    for (name, bytes) in [("a.go", &utf16le), ("b.go", &utf32be), ("c.go", &odd)] {
+        fs::write(scratch.0.join(name), bytes).unwrap();
+    }
+
+    let index = indexed(1, &scratch.0, &[("a.go", ""), ("b.go", ""), ("c.go", "")]);
+
+    assert_eq!(named(&index, "Caf\u{e9}"), ["proj.a.Caf\u{e9}", "proj.b.Caf\u{e9}"]);
+    assert_eq!(index.go.packages.get("proj.c"), None);
+}

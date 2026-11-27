@@ -112,6 +112,11 @@ INDEX_ENGINE_PREVIEW_SPLIT = (
     "{family} take one engine together, as they resolve each other's imports "
     "and includes; this preview names only {asked}."
 )
+# The preview runs Go on an engine the extension must hold (go_engine.py).
+GO_ENGINE_MISSING = (
+    "A preview puts Go on the Rust engine, but this cgr-graph-rs holds no Go "
+    "engine; rebuild the extension from this checkout."
+)
 CONFIG = "{role} configuration error: {error}"
 EMPTY_PROJECT_SCOPE = (
     "The assistant has no project to work on: an empty project scope would "
