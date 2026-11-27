@@ -976,6 +976,10 @@ def test_a_reused_updater_joins_a_go_fact_against_the_renamed_module(
     monkeypatch.setattr(
         go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: holder["facts"]
     )
+    # The same answer from the engine's driver, which Go on Rust reads.
+    monkeypatch.setattr(
+        go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: holder["facts"]
+    )
 
     root = temp_repo / "proj"
     _materialise(root, GO_FACT_BEFORE)

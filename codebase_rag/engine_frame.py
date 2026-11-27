@@ -72,6 +72,7 @@ from .embedded_graph.extension import rust_extension
 from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .types_defs import (
     DescribedNode,
+    GoCallRow,
     GoLinkNode,
     GoLinkRelationship,
     NodeIdentifier,
@@ -346,6 +347,9 @@ type RawGoTypeFacts = tuple[
     list[str],
     list[RawGoPosition],
 ]
+# One Go file's stage 7 as `Engine.go_calls` hands it back: `GoFileCalls`'
+# fields in order.
+type RawGoFileCalls = tuple[str, str, list[GoCallRow], list[str]]
 # One thing the driver has to say: the `logs.py` template it names, the
 # level Python logs it at, and the template's fields.
 type RawGoTypeEvent = tuple[str, str, dict[str, str | int | None]]
@@ -512,6 +516,18 @@ class Engine(Protocol):
         checked: Sequence[str],
         compared: Sequence[GoPosition],
     ) -> RawGoLink: ...
+
+    # Go's calls (phase 3, step 7; go_engine.py): stage 7 on the index the
+    # link ran on, for the run's Go files in walk order, given the type
+    # checker's exact and external call sites and the files it checked.
+    def go_calls(
+        self,
+        index: GoIndexHandle,
+        paths: Sequence[str],
+        calls: Sequence[tuple[str, int, int, str, str, int, int]],
+        externals: Sequence[tuple[str, int, int, str]],
+        checked: Sequence[str],
+    ) -> tuple[list[RawGoFileCalls], list[GoCallRow]]: ...
 
     # The Go type checker's driver (phase 3, step 5; go_type_checker.py),
     # which nothing a user runs calls yet: `run_go_frontend` once `go` is

@@ -18,8 +18,10 @@ macro_rules! names {
 names! {
     /// Named node kinds.
     NODE_KINDS {
+        ARGUMENT_LIST = "argument_list",
         ARRAY_TYPE = "array_type",
         ASSIGNMENT_STATEMENT = "assignment_statement",
+        BINARY_EXPRESSION = "binary_expression",
         BLOCK = "block",
         CALL_EXPRESSION = "call_expression",
         CHANNEL_TYPE = "channel_type",
@@ -68,6 +70,7 @@ names! {
         RAW_STRING_LITERAL = "raw_string_literal",
         RAW_STRING_LITERAL_CONTENT = "raw_string_literal_content",
         RECEIVE_STATEMENT = "receive_statement",
+        RETURN_STATEMENT = "return_statement",
         SELECT_STATEMENT = "select_statement",
         SELECTOR_EXPRESSION = "selector_expression",
         SHORT_VAR_DECLARATION = "short_var_declaration",
@@ -108,6 +111,7 @@ names! {
     /// Field names.
     FIELDS {
         FIELD_ALIAS = "alias",
+        FIELD_ARGUMENTS = "arguments",
         FIELD_BODY = "body",
         FIELD_ELEMENT = "element",
         FIELD_FIELD = "field",

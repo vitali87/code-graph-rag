@@ -1,0 +1,440 @@
+//! The call pass on the resolution corners Go's call tests hold Python to,
+//! from the files read through the index and the link to the rows:
+//! method values, embedded promotion, generics, dot imports, the type
+//! checker's exact and external sites, build variants, interface dispatch,
+//! callable parameters, and the rule that a bare call never names a method
+//! (#3783). `codebase_rag/tests/test_go_engine_calls.py` holds every row to
+//! Python's on these shapes and on every Go snippet the tests write.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::path::PathBuf;
+
+use super::view::SiteFacts;
+use super::{CallInputs, Calls, Property, Row};
+use crate::engine::go::imports::ModulePath;
+use crate::engine::go::link::{link, Facts};
+use crate::engine::go::GO_LANGUAGE;
+use crate::engine::ignore::IgnoreRules;
+use crate::engine::merge::{NamingInputs, NamingRules};
+use crate::engine::tests::Scratch;
+use crate::engine::Engine;
+
+const PROJECT: &str = "proj";
+const MODULE_PATH: &str = "example.com/m";
+
+fn naming() -> NamingRules {
+    NamingRules::new(
+        vec![(".go".to_owned(), GO_LANGUAGE.to_owned())],
+        &[],
+        Vec::new(),
+        ".d.",
+        Vec::new(),
+        ".ipynb".to_owned(),
+    )
+}
+
+/// `files` written under a fresh folder with a `go.mod`, indexed, linked
+/// and their calls walked on `threads` threads, with the type checker's
+/// `facts`.
+fn calls_on(threads: usize, name: &str, files: &[(&str, &str)], facts: &SiteFacts) -> Calls {
+    let scratch = Scratch::new(name);
+    for (rel, text) in files {
+        let path = scratch.0.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+    }
+    fs::write(scratch.0.join("go.mod"), format!("module {MODULE_PATH}\n")).unwrap();
+    let claims = files
+        .iter()
+        .enumerate()
+        .map(|(at, (rel, _))| (at, (*rel).to_owned(), GO_LANGUAGE.to_owned()))
+        .collect();
+    let rules = IgnoreRules::new([""; 0], [""; 0]);
+    let naming = naming();
+    let root: PathBuf = scratch.0.clone();
+    let inputs = NamingInputs {
+        root: &root,
+        project_name: PROJECT,
+        rules: &rules,
+        naming: &naming,
+        dot_suffix: false,
+    };
+    let module_paths = [ModulePath {
+        module_path: MODULE_PATH.to_owned(),
+        dotted: String::new(),
+        anchor: root.clone(),
+    }];
+    let engine = Engine::new(threads).unwrap();
+    let index = engine.go_index(claims, &inputs, &module_paths).unwrap();
+    let imports: HashMap<String, HashMap<String, String>> = index
+        .imports
+        .iter()
+        .map(|(module_qn, pairs)| (module_qn.clone(), pairs.iter().cloned().collect()))
+        .collect();
+    let linked = link(&index, &root, PROJECT, &imports, &Facts::default());
+    let checked = BTreeSet::new();
+    let call_inputs = CallInputs {
+        index: &index,
+        link: &linked,
+        root: &root,
+        project: PROJECT,
+        imports: &imports,
+        facts,
+        checked_files: &checked,
+    };
+    let paths: Vec<String> = files.iter().map(|(rel, _)| (*rel).to_owned()).collect();
+    engine.go_calls(&call_inputs, &paths)
+}
+
+fn calls(name: &str, files: &[(&str, &str)]) -> Calls {
+    calls_on(2, name, files, &SiteFacts::default())
+}
+
+fn rows(found: &Calls) -> Vec<&Row> {
+    found
+        .files
+        .iter()
+        .flat_map(|file| &file.rows)
+        .chain(&found.flow_rows)
+        .collect()
+}
+
+fn text(row: &Row, key: &str) -> Option<String> {
+    row.properties
+        .iter()
+        .find(|(held, _)| *held == key)
+        .map(|(_, value)| match value {
+            Property::Text(text) => text.clone(),
+            Property::Number(number) => number.to_string(),
+            Property::Bool(flag) => flag.to_string(),
+            Property::List(items) => items.join(","),
+        })
+}
+
+/// Each row as `start -rel-> end [resolution]`.
+fn edges(found: &Calls) -> Vec<String> {
+    rows(found)
+        .iter()
+        .map(|row| {
+            format!(
+                "{} -{}-> {} [{}]",
+                row.start.1,
+                row.rel_type,
+                row.end.1,
+                text(row, "resolution").unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
+fn has(found: &Calls, edge: &str) -> bool {
+    edges(found).iter().any(|held| held == edge)
+}
+
+#[test]
+fn a_bare_call_in_a_method_names_the_package_function_never_the_method() {
+    let found = calls(
+        "bare_never_method",
+        &[(
+            "w.go",
+            "package w\n\nfunc Close() {}\n\ntype T struct{}\n\nfunc (t T) Close() {}\n\n\
+             func (t T) Run() {\n\tClose()\n}\n",
+        )],
+    );
+    assert!(
+        has(&found, "proj.w.T.Run -CALLS-> proj.w.Close [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(!edges(&found)
+        .iter()
+        .any(|edge| edge.contains("-CALLS-> proj.w.T.Close")));
+}
+
+#[test]
+fn a_method_value_is_referenced_where_it_is_taken() {
+    let found = calls(
+        "method_value",
+        &[(
+            "v.go",
+            "package v\n\ntype S struct{}\n\nfunc (s *S) Handle() {}\n\nfunc register(f func()) {}\n\n\
+             func Wire() {\n\ts := &S{}\n\th := s.Handle\n\tregister(s.Handle)\n\t_ = h\n}\n",
+        )],
+    );
+    assert!(
+        has(&found, "proj.v.Wire -REFERENCES-> proj.v.S.Handle [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(has(&found, "proj.v.Wire -INSTANTIATES-> proj.v.S [exact]"));
+}
+
+#[test]
+fn an_embedded_struct_promotes_its_methods_by_name_alone() {
+    let found = calls(
+        "embedded",
+        &[(
+            "e.go",
+            "package e\n\ntype Inner struct{}\n\nfunc (i Inner) Ping() {}\n\n\
+             type Outer struct {\n\tInner\n}\n\nfunc Use(o Outer) {\n\to.Ping()\n}\n",
+        )],
+    );
+    // Go's structs record no parents: only the name finds the promoted
+    // method, and a name is a guess.
+    assert!(
+        has(&found, "proj.e.Use -CALLS-> proj.e.Inner.Ping [heuristic]"),
+        "{:?}",
+        edges(&found)
+    );
+}
+
+#[test]
+fn a_generic_receiver_binds_through_its_base_type() {
+    let found = calls(
+        "generics",
+        &[(
+            "g.go",
+            "package g\n\ntype Box[T any] struct{ v T }\n\nfunc (b *Box[T]) Get() T { return b.v }\n\n\
+             func NewBox[T any](v T) *Box[T] { return &Box[T]{v: v} }\n\n\
+             func Use() int {\n\tvar b Box[int]\n\tb.Get()\n\treturn NewBox(1).Get()\n}\n",
+        )],
+    );
+    assert!(
+        has(&found, "proj.g.Use -CALLS-> proj.g.Box.Get [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(has(&found, "proj.g.Use -CALLS-> proj.g.NewBox [exact]"));
+}
+
+#[test]
+fn a_dot_import_reaches_the_package_by_name() {
+    let found = calls(
+        "dot_import",
+        &[
+            ("util/u.go", "package util\n\nfunc Helper() {}\n"),
+            (
+                "main.go",
+                "package main\n\nimport . \"example.com/m/util\"\n\nfunc main() {\n\tHelper()\n}\n",
+            ),
+        ],
+    );
+    assert!(
+        has(
+            &found,
+            "proj.main.main -CALLS-> proj.util.u.Helper [heuristic]"
+        ),
+        "{:?}",
+        edges(&found)
+    );
+}
+
+#[test]
+fn an_imported_package_function_is_exact() {
+    let found = calls(
+        "imported",
+        &[
+            ("util/u.go", "package util\n\nfunc Helper() {}\n"),
+            (
+                "main.go",
+                "package main\n\nimport \"example.com/m/util\"\n\nfunc main() {\n\tutil.Helper()\n\tfmt.Println()\n}\n",
+            ),
+        ],
+    );
+    assert!(
+        has(&found, "proj.main.main -CALLS-> proj.util.u.Helper [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    let main = found
+        .files
+        .iter()
+        .find(|file| file.path == "main.go")
+        .unwrap();
+    assert!(main.unresolved.contains("Println"));
+}
+
+#[test]
+fn the_type_checker_names_the_callee_and_the_external_site() {
+    let files = [(
+        "t.go",
+        "package t\n\nfunc a() {}\nfunc b() {}\n\nfunc run() {\n\ta()\n\tb()\n}\n",
+    )];
+    let mut facts = SiteFacts::default();
+    // `a()` at line 7, column 1 is proven to call `b`; `b()` leaves the module.
+    facts.calls.insert(
+        ("t.go".to_owned(), 7, 1, "a".to_owned()),
+        ("t.go".to_owned(), 4, 5),
+    );
+    facts
+        .externals
+        .insert(("t.go".to_owned(), 8, 1, "b".to_owned()));
+    let found = calls_on(2, "facts", &files, &facts);
+    assert!(
+        has(&found, "proj.t.run -CALLS-> proj.t.b [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(!has(&found, "proj.t.run -CALLS-> proj.t.a [exact]"));
+    let file = &found.files[0];
+    assert!(file.unresolved.contains("b"));
+}
+
+#[test]
+fn an_interface_call_dispatches_to_its_implementers() {
+    let found = calls(
+        "dispatch",
+        &[(
+            "s.go",
+            "package s\n\ntype Shape interface {\n\tArea() float64\n}\n\n\
+             type Square struct{}\n\nfunc (q Square) Area() float64 { return 1 }\n\n\
+             func Total(x Shape) float64 {\n\treturn x.Area()\n}\n",
+        )],
+    );
+    assert!(
+        has(&found, "proj.s.Total -CALLS-> proj.s.Shape.Area [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(has(
+        &found,
+        "proj.s.Total -CALLS-> proj.s.Square.Area [heuristic]"
+    ));
+}
+
+#[test]
+fn a_call_through_embedded_interfaces_binds_the_method_they_embed() {
+    // The link's embeds are the interfaces' parents: `I0` holds `M` through
+    // `I1` and `I2`, so the call names `I2.M` and dispatches to `T.M`.
+    let found = calls(
+        "embed_chain",
+        &[
+            (
+                "p/chain.go",
+                "package p\n\ntype I0 interface {\n\tI1\n}\n\ntype I1 interface {\n\tI2\n}\n\n\
+                 type I2 interface {\n\tM()\n}\n",
+            ),
+            (
+                "p/t.go",
+                "package p\n\ntype T struct{}\n\nfunc (T) M() {}\n\nvar _ I0 = T{}\n",
+            ),
+            ("p/call.go", "package p\n\nfunc Call(i I0) {\n\ti.M()\n}\n"),
+        ],
+    );
+    assert!(
+        has(
+            &found,
+            "proj.p.call.Call -CALLS-> proj.p.chain.I2.M [exact]"
+        ),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(has(
+        &found,
+        "proj.p.call.Call -CALLS-> proj.p.t.T.M [heuristic]"
+    ));
+}
+
+#[test]
+fn a_typed_chain_resolves_up_to_pythons_cap_and_no_further() {
+    let source = |hops: usize| {
+        format!(
+            "package p\ntype Command struct{{}}\nfunc (c *Command) Root() *Command {{ return c }}\n\
+             func (c *Command) Run() int {{ return 1 }}\nfunc (c *Command) Use() int {{ return c{}.Run() }}\n",
+            ".Root()".repeat(hops)
+        )
+    };
+    let under = calls("chain_under_cap", &[("m.go", &source(40))]);
+    assert!(
+        has(
+            &under,
+            "proj.m.Command.Use -CALLS-> proj.m.Command.Run [exact]"
+        ),
+        "{:?}",
+        edges(&under)
+    );
+    let roots = edges(&under)
+        .iter()
+        .filter(|edge| edge.as_str() == "proj.m.Command.Use -CALLS-> proj.m.Command.Root [exact]")
+        .count();
+    assert_eq!(roots, 40);
+    let past = calls(
+        "chain_past_cap",
+        &[("m.go", &source(super::walk::MAX_RECEIVER_CHAIN_HOPS + 5))],
+    );
+    assert!(has(
+        &past,
+        "proj.m.Command.Use -CALLS-> proj.m.Command.Root [exact]"
+    ));
+    assert!(!edges(&past)
+        .iter()
+        .any(|edge| edge.ends_with("proj.m.Command.Run [exact]")));
+}
+
+#[test]
+fn build_variants_of_a_function_are_each_called() {
+    let found = calls(
+        "variants",
+        &[
+            ("p/a_linux.go", "package p\n\nfunc impl() {}\n"),
+            ("p/a_windows.go", "package p\n\nfunc impl() {}\n"),
+            ("p/run.go", "package p\n\nfunc Run() {\n\timpl()\n}\n"),
+        ],
+    );
+    let found_edges = edges(&found);
+    assert!(
+        found_edges
+            .iter()
+            .any(|edge| edge.starts_with("proj.p.run.Run -CALLS-> proj.p.a_linux.impl")),
+        "{found_edges:?}"
+    );
+    assert!(found_edges
+        .iter()
+        .any(|edge| edge.starts_with("proj.p.run.Run -CALLS-> proj.p.a_windows.impl")));
+}
+
+#[test]
+fn a_callback_lands_where_the_callable_parameter_is_invoked() {
+    let found = calls(
+        "callable_flow",
+        &[(
+            "f.go",
+            "package f\n\nfunc greet() {}\n\nfunc run(fn func()) {\n\tfn()\n}\n\nfunc Main() {\n\trun(greet)\n}\n",
+        )],
+    );
+    let flow: Vec<&Row> = found.flow_rows.iter().collect();
+    assert!(
+        flow.iter().any(|row| row.start.1 == "proj.f.run"
+            && row.end.1 == "proj.f.greet"
+            && text(row, "via_param").as_deref() == Some("fn")),
+        "{:?}",
+        edges(&found)
+    );
+}
+
+#[test]
+fn the_same_rows_on_one_thread_two_and_four() {
+    let files = [
+        (
+            "util/u.go",
+            "package util\n\nfunc Helper() int { return 1 }\n",
+        ),
+        (
+            "main.go",
+            "package main\n\nimport \"example.com/m/util\"\n\ntype T struct{ n int }\n\n\
+             func (t *T) M() int { return util.Helper() }\n\n\
+             func main() {\n\tt := &T{}\n\tt.M()\n\tfor _, x := range []T{} {\n\t\tx.M()\n\t}\n}\n",
+        ),
+    ];
+    let one = calls_on(1, "threads_one", &files, &SiteFacts::default());
+    for threads in [2, 4] {
+        let other = calls_on(
+            threads,
+            &format!("threads_{threads}"),
+            &files,
+            &SiteFacts::default(),
+        );
+        assert_eq!(one, other, "{threads} threads");
+    }
+}

@@ -93,3 +93,10 @@ path = "fuzz_targets/gotypes_payload.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "go_extract"
+path = "fuzz_targets/go_extract.rs"
+test = false
+doc = false
+bench = false

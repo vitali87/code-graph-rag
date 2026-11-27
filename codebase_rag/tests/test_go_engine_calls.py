@@ -1,0 +1,530 @@
+"""Go's calls on the Rust engine against Python's call pass.
+
+docs/reports/PHASE3_GO.md, section 10 (step 7). Under a preview that puts Go
+on Rust, a full build keeps the index the engine read and linked until
+stage 7, where the engine parses each Go file again and walks its calls as
+`process_calls_in_file` walks a Go file: the caller's local types, each
+call's name resolved as `CallResolver` resolves it, the type checker's exact
+and external sites, and the CALLS, INSTANTIATES and REFERENCES rows, with
+the callable flow's finalize after every file. The run writes those rows
+and records the names they left unresolved in place of Python's call pass
+(`go_engine.py`). These tests index the same repository with Go on Python
+and on the engine and compare the project index hand-offs and the stored
+graphs line for line: every corner of the resolution (method values,
+embedded promotion, generics, dot imports, the rule that a bare call never
+names a method, chains, literals, closures, ranges, shadowing, build
+variants, interface dispatch, factories and callable parameters), the type
+checker's facts on and off, and every Go snippet the Go tests write. The
+rows are the same on one thread, two and every core, at another path and
+under another hash seed; without a preview, and with the I/O group on, no
+run asks for them.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag import engine_frame, go_engine, index_engine
+from codebase_rag.capture import ALL_ENABLED
+from codebase_rag.config import settings
+from codebase_rag.parsers.call_processor import CallProcessor
+from codebase_rag.parsers.go_frontend import go_frontend_available
+from codebase_rag.tests.test_engine_go import _go_snippets
+from codebase_rag.tests.test_go_engine_index import _write
+from codebase_rag.tests.test_go_engine_interfaces import (
+    Indexed,
+    _assert_same,
+    _both,
+)
+from codebase_rag.types_defs import GoCallParts, GoCallRow
+
+L = cs.SupportedLanguage
+_PROJECT = "demo"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+# A deadline for the child process, not a performance assertion.
+_CHILD_TIMEOUT_SECONDS = 300
+_GO_TYPES_MODULE = "module example.com/m\n\ngo 1.22\n"
+_UNFETCHED = "yaml"
+
+CALL_CORNERS: dict[str, dict[str, str]] = {
+    "bare_never_method": {
+        "w/w.go": (
+            "package w\n\nfunc Close() {}\n\ntype T struct{}\n\n"
+            "func (t T) Close() {}\n\nfunc (t T) Run() {\n\tClose()\n\tt.Close()\n}\n"
+        ),
+    },
+    "method_values": {
+        "v/v.go": (
+            "package v\n\ntype S struct{}\n\nfunc (s *S) Handle() {}\n\n"
+            "func register(f func()) {}\n\nfunc Wire() {\n\ts := &S{}\n"
+            "\th := s.Handle\n\tregister(s.Handle)\n\t_ = h\n}\n"
+        ),
+    },
+    "embedded": {
+        "e/e.go": (
+            "package e\n\ntype Inner struct{}\n\nfunc (i Inner) Ping() {}\n\n"
+            "type Outer struct {\n\tInner\n\tname string\n}\n\n"
+            "func (o Outer) Run() {\n\to.Ping()\n\to.Inner.Ping()\n}\n\n"
+            "func Use(o Outer) {\n\to.Ping()\n}\n"
+        ),
+    },
+    "generics": {
+        "g/g.go": (
+            "package g\n\ntype Box[T any] struct{ v T }\n\n"
+            "func (b *Box[T]) Get() T { return b.v }\n\n"
+            "func (b *Box[T]) With(v T) *Box[T] { b.v = v; return b }\n\n"
+            "func NewBox[T any](v T) *Box[T] { return &Box[T]{v: v} }\n\n"
+            "func Map[T, U any](xs []T, f func(T) U) []U { return nil }\n\n"
+            "func Use() int {\n\tvar b Box[int]\n\tb.Get()\n"
+            "\tNewBox(1).With(2).Get()\n\tMap([]int{}, func(i int) int { return i })\n"
+            "\treturn NewBox[int](1).Get()\n}\n"
+        ),
+    },
+    "dot_imports": {
+        "util/u.go": "package util\n\nfunc Helper() {}\n\ntype Thing struct{}\n",
+        "main.go": (
+            'package main\n\nimport . "example.com/m/util"\n\n'
+            "func main() {\n\tHelper()\n\t_ = Thing{}\n}\n"
+        ),
+    },
+    "imports": {
+        "util/u.go": (
+            "package util\n\nfunc Helper() int { return 1 }\n\n"
+            "type Client struct{}\n\nfunc New() *Client { return &Client{} }\n\n"
+            "func (c *Client) Do() {}\n"
+        ),
+        "main.go": (
+            'package main\n\nimport (\n\t"fmt"\n\tu "example.com/m/util"\n'
+            '\t"gopkg.in/yaml.v3"\n)\n\nfunc main() {\n\tu.Helper()\n'
+            "\tc := u.New()\n\tc.Do()\n\tu.New().Do()\n\tfmt.Println(u.Helper())\n"
+            "\tyaml.Unmarshal(nil, nil)\n}\n"
+        ),
+    },
+    "chains_and_literals": {
+        "c/c.go": (
+            "package c\n\ntype Point struct{ X, Y int }\n\n"
+            "func (p Point) Add(q Point) Point { return p }\n\n"
+            "func (p *Point) Scale(k int) *Point { return p }\n\n"
+            "type Shape interface{ Area() float64 }\n\n"
+            "func Make() Point { return Point{} }\n\n"
+            'var origin = Point{}\n\nvar table = map[string]func(){\n\t"a": helper,\n}\n\n'
+            "func helper() {}\n\nfunc Run(s interface{}) {\n\tp := Point{1, 2}\n"
+            "\tp.Add(Make()).Add(origin)\n\t(&Point{}).Scale(2).Scale(3)\n"
+            "\ts.(Shape).Area()\n\tMake().Add(p)\n\tfn := helper\n\tfn()\n}\n"
+        ),
+    },
+    "closures_ranges_shadowing": {
+        "r/r.go": (
+            "package r\n\ntype Circle struct{}\n\nfunc (c Circle) Area() float64 { return 1 }\n\n"
+            "type Square struct{}\n\nfunc (q Square) Area() float64 { return 2 }\n\n"
+            "func area() float64 { return 0 }\n\n"
+            "func Total(cs []Circle, qs []*Square) float64 {\n\tt := 0.0\n"
+            "\tfor _, s := range cs {\n\t\tt += s.Area()\n\t}\n"
+            "\tfor _, s := range qs {\n\t\tt += s.Area()\n\t}\n"
+            "\ts := Circle{}\n\tif true {\n\t\ts := Square{}\n\t\ts.Area()\n\t}\n"
+            "\ts.Area()\n\tf := func() float64 { return area() }\n"
+            "\tarea := func() float64 { return 1 }\n\tarea()\n\treturn t + f()\n}\n"
+        ),
+    },
+    "build_variants": {
+        "p/a_linux.go": "package p\n\nfunc impl() {}\n\ntype T struct{}\n\nfunc (T) M() {}\n",
+        "p/a_windows.go": "package p\n\nfunc impl() {}\n\ntype T struct{}\n\nfunc (T) M() {}\n",
+        "p/run.go": "package p\n\nfunc Run(t T) {\n\timpl()\n\tt.M()\n}\n",
+    },
+    "dispatch": {
+        "s/s.go": (
+            "package s\n\ntype Shape interface {\n\tArea() float64\n}\n\n"
+            "type Square struct{}\n\nfunc (q Square) Area() float64 { return 1 }\n\n"
+            "type Circle struct{}\n\nfunc (c *Circle) Area() float64 { return 2 }\n\n"
+            "func Total(x Shape) float64 {\n\treturn x.Area()\n}\n"
+        ),
+    },
+    "callable_flow": {
+        "f/f.go": (
+            "package f\n\nfunc greet() {}\n\nfunc run(fn func()) {\n\tfn()\n"
+            "\tgo func() { fn() }()\n}\n\nfunc pass(fn func()) {\n\trun(fn)\n}\n\n"
+            "func wrap() func(func()) { return run }\n\n"
+            "func Main() {\n\trun(greet)\n\tpass(greet)\n\tw := wrap()\n\tw(greet)\n}\n"
+        ),
+    },
+    "self_receivers": {
+        "o/o.go": (
+            "package o\n\ntype T struct{ next *T }\n\nfunc (self *T) A() { self.B() }\n\n"
+            "func (self *T) B() { self.next.A() }\n\nfunc (t *T) C() { t.next.next.B() }\n"
+        ),
+    },
+}
+
+
+@pytest.fixture(autouse=True)
+def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The names decide on these; the type checker's own tests follow.
+    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+
+
+@pytest.fixture
+def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
+
+
+class Calls:
+    """Each call pass a test's runs took from the engine, by the run's
+    unresolved-references map: a run that never asked would compare Python
+    with itself."""
+
+    def __init__(self) -> None:
+        self.made: list[tuple[dict[str, set[str]], GoCallParts]] = []
+
+    def of(self, indexed: Indexed) -> list[GoCallParts]:
+        held = indexed.updater.factory.import_processor.unresolved_references
+        return [found for into, found in self.made if into is held]
+
+
+@pytest.fixture
+def called(monkeypatch: pytest.MonkeyPatch) -> Calls:
+    made = Calls()
+    real = go_engine.hand_back_calls
+
+    def counted(
+        found: GoCallParts,
+        unresolved: dict[str, set[str]],
+        sink: go_engine.IngestorProtocol,
+    ) -> None:
+        made.made.append((unresolved, found))
+        real(found, unresolved, sink)
+
+    monkeypatch.setattr(go_engine, "hand_back_calls", counted)
+    return made
+
+
+def _rows(found: GoCallParts) -> list[tuple[str, str, str, str, str]]:
+    return [row[:5] for file in found.files for row in file.rows] + [
+        row[:5] for row in found.flow_rows
+    ]
+
+
+@pytest.mark.usefixtures("go_previewed")
+class TestTheEnginesCallsArePythons:
+    @pytest.mark.parametrize("corner", sorted(CALL_CORNERS))
+    def test_on_each_corner_of_the_resolution(
+        self, corner: str, tmp_path: Path, called: Calls
+    ) -> None:
+        repo = _write(tmp_path / "repo", CALL_CORNERS[corner])
+
+        python, rust = _both(repo, tmp_path)
+
+        (found,) = called.of(rust)
+        assert found.files
+        _assert_same(python, rust)
+
+    def test_the_corners_hold_what_the_resolution_decides(
+        self, tmp_path: Path, called: Calls
+    ) -> None:
+        # The comparison above would pass on two empty passes: these do not.
+        files = {
+            f"{name}/{rel}": text
+            for name in ("bare_never_method", "dispatch", "callable_flow")
+            for rel, text in CALL_CORNERS[name].items()
+        }
+        repo = _write(tmp_path / "repo", files)
+
+        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        (found,) = called.of(rust)
+        rows = _rows(found)
+        bare = "demo.bare_never_method.w.w"
+        # `Close()` on line 10 names the package's function, never the
+        # method (#3783); `t.Close()` on line 11 names the method.
+        bare_calls = {
+            (dict(row[5])[cs.KEY_LINE], row[4])
+            for file in found.files
+            for row in file.rows
+            if row[1] == f"{bare}.T.Run" and row[2] == cs.RelationshipType.CALLS
+        }
+        assert bare_calls == {(10, f"{bare}.Close"), (11, f"{bare}.T.Close")}
+        dispatch = "demo.dispatch.s.s"
+        assert any(
+            row[1] == f"{dispatch}.Total" and row[4] == f"{dispatch}.Square.Area"
+            for row in rows
+        )
+        flow = "demo.callable_flow.f.f"
+        assert any(
+            row[1] == f"{flow}.run" and row[4] == f"{flow}.greet"
+            for row in found.flow_rows
+        )
+
+    def test_on_every_go_snippet_the_tests_write(
+        self, tmp_path: Path, called: Calls
+    ) -> None:
+        snippets = _go_snippets()
+        files = {
+            f"s{index:04d}/s.go": source.decode(cs.ENCODING_UTF8, errors="replace")
+            for index, source in enumerate(snippets)
+        }
+        repo = _write(tmp_path / "repo", files)
+
+        python, rust = _both(repo, tmp_path)
+
+        assert len(snippets) > 400
+        (found,) = called.of(rust)
+        # The corpus must keep exercising the pass.
+        assert sum(len(file.rows) for file in found.files) > 1000
+        assert found.flow_rows
+        _assert_same(python, rust)
+
+
+def _go_types_or_skip() -> None:
+    if shutil.which("go") is None or not go_frontend_available():
+        pytest.skip("go toolchain not available")
+
+
+@pytest.mark.usefixtures("go_previewed")
+class TestWithTheTypeChecker:
+    @pytest.mark.parametrize(
+        "corner", ["imports", "embedded", "dispatch", "chains_and_literals"]
+    )
+    def test_its_sites_resolve_as_pythons_do(
+        self,
+        corner: str,
+        tmp_path: Path,
+        called: Calls,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _go_types_or_skip()
+        monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
+        # Without the module the type checker would have to fetch.
+        files = {
+            rel: "".join(
+                line
+                for line in text.splitlines(keepends=True)
+                if _UNFETCHED not in line
+            )
+            for rel, text in CALL_CORNERS[corner].items()
+        }
+        repo = _write(tmp_path / "repo", {**files, "go.mod": _GO_TYPES_MODULE})
+
+        python, rust = _both(repo, tmp_path)
+
+        (found,) = called.of(rust)
+        if not rust.updater.factory.definition_processor.go_call_sites:
+            pytest.skip("the go/types helper could not build here")
+        assert found.files
+        _assert_same(python, rust)
+
+
+@pytest.mark.usefixtures("go_previewed")
+class TestTheRunTakesTheEnginesCalls:
+    def test_pythons_call_pass_walks_no_go_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls
+    ) -> None:
+        walked: list[tuple[CallProcessor, Path, cs.SupportedLanguage]] = []
+        real = CallProcessor.process_calls_in_file
+
+        def counted(self: CallProcessor, file_path: Path, *args, **kwargs) -> None:
+            walked.append((self, file_path, args[1]))
+            real(self, file_path, *args, **kwargs)
+
+        monkeypatch.setattr(CallProcessor, "process_calls_in_file", counted)
+        repo = _write(tmp_path / "repo", CALL_CORNERS["imports"])
+
+        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        assert called.of(rust)
+        # This run's own walks: `--engine-mode both` indexes the repository
+        # twice more, once all on Python.
+        processor = rust.updater.factory.call_processor
+        assert [
+            path
+            for walker, path, language in walked
+            if walker is processor and language == L.GO
+        ] == []
+
+    def test_a_row_the_engine_leaves_out_leaves_the_graph(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Python's own call pass never walks a Go file: only the engine's rows
+        # reach the run, so a row dropped from them is gone. Only from this
+        # test's own run: `--engine-mode both` indexes the repository again.
+        real = go_engine.hand_back_calls
+        dropped: list[GoCallRow] = []
+
+        def without_helper(
+            found: GoCallParts,
+            unresolved: dict[str, set[str]],
+            sink: go_engine.IngestorProtocol,
+        ) -> None:
+            if not dropped:
+                kept = []
+                for file in found.files:
+                    rows = [row for row in file.rows if "Helper" not in row[4]]
+                    dropped.extend(row for row in file.rows if "Helper" in row[4])
+                    kept.append(file._replace(rows=rows))
+                found = found._replace(files=kept)
+            real(found, unresolved, sink)
+
+        monkeypatch.setattr(go_engine, "hand_back_calls", without_helper)
+        repo = _write(tmp_path / "repo", CALL_CORNERS["imports"])
+
+        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        assert any(row[2] == cs.RelationshipType.CALLS for row in dropped)
+        assert any("\tCALLS\t" in line and "New" in line for line in rust.graph)
+        assert not any("\tCALLS\t" in line and "Helper" in line for line in rust.graph)
+
+    def test_without_a_preview_no_run_asks_the_engine(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls
+    ) -> None:
+        monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
+        repo = _write(tmp_path / "repo", CALL_CORNERS["dispatch"])
+
+        Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        assert called.made == []
+
+    def test_with_the_io_group_on_pythons_pass_runs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls
+    ) -> None:
+        # The I/O group's walks read Go's trees in Python until step 9.
+        monkeypatch.setattr(
+            "codebase_rag.graph_updater.default_capture", lambda: ALL_ENABLED
+        )
+        repo = _write(tmp_path / "repo", CALL_CORNERS["dispatch"])
+
+        Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        assert called.made == []
+
+
+def _engine_calls(repo: Path, threads: int) -> GoCallParts:
+    """The engine's call pass over every Go file of `repo`, on `threads`,
+    with no type checker run."""
+    files = sorted(
+        (path.relative_to(repo).as_posix(), path)
+        for path in repo.rglob("*")
+        if path.is_file()
+    )
+    claims = [
+        engine_frame.ModuleClaim(index, rel, L.GO)
+        for index, (rel, _path) in enumerate(files)
+        if rel.endswith(cs.EXT_GO)
+    ]
+    made = engine_frame.new_engine(threads)
+    assert made is not None, "the extension lacks the engine; rebuild the crate"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(engine_frame, "engine", lambda: made)
+        parts, held = go_engine.go_index(
+            repo, _PROJECT, dict(files), claims, [], None, None
+        )
+        go_engine.go_link(held, parts.imports, go_engine.GoFacts((), (), (), ()))
+        return go_engine.go_calls(
+            held,
+            [claim.rel_path for claim in claims],
+            go_engine.GoCallFacts({}, (), ()),
+        )
+
+
+@pytest.fixture(scope="module")
+def calls_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    files = {
+        f"s{index:04d}/s.go": source.decode(cs.ENCODING_UTF8, errors="replace")
+        for index, source in enumerate(_go_snippets())
+    }
+    files.update(
+        (f"c_{corner}/{rel}", text)
+        for corner, corner_files in CALL_CORNERS.items()
+        for rel, text in corner_files.items()
+    )
+    return _write(tmp_path_factory.mktemp("go_calls") / "repo", files)
+
+
+class TestTheEnginesCallsAreTheSameEverywhere:
+    def test_on_one_thread_two_and_every_core(self, calls_repo: Path) -> None:
+        one = _engine_calls(calls_repo, 1)
+
+        assert sum(len(file.rows) for file in one.files) > 1000
+        assert _engine_calls(calls_repo, 2) == one
+        assert _engine_calls(calls_repo, 0) == one
+
+    def test_at_another_path_and_under_another_hash_seed(
+        self, calls_repo: Path, tmp_path: Path
+    ) -> None:
+        moved = tmp_path / "elsewhere" / "repo"
+        shutil.copytree(calls_repo, moved)
+        written = []
+        for seed, repo in (("1", calls_repo), ("4242", moved)):
+            out = tmp_path / f"calls-{seed}.txt"
+            subprocess.run(
+                [sys.executable, "-c", _CHILD, str(repo), str(out)],
+                check=True,
+                cwd=_REPO_ROOT,
+                env={**os.environ, "PYTHONHASHSEED": seed},
+                timeout=_CHILD_TIMEOUT_SECONDS,
+            )
+            written.append(out.read_bytes())
+
+        assert written[0] == written[1]
+        assert written[0].count(b"\n") > 1000
+
+
+# Writes the engine's call pass over a repository, as the hand-back takes
+# it, in a process of its own: its hash seed and its path are the test's.
+_CHILD = r"""
+import sys
+from pathlib import Path
+from codebase_rag import constants as cs, engine_frame, go_engine
+repo, out = Path(sys.argv[1]), Path(sys.argv[2])
+files = sorted((p.relative_to(repo).as_posix(), p) for p in repo.rglob("*") if p.is_file())
+claims = [engine_frame.ModuleClaim(i, rel, cs.SupportedLanguage.GO)
+          for i, (rel, _p) in enumerate(files) if rel.endswith(cs.EXT_GO)]
+parts, held = go_engine.go_index(repo, "demo", dict(files), claims, [], None, None)
+go_engine.go_link(held, parts.imports, go_engine.GoFacts((), (), (), ()))
+found = go_engine.go_calls(held, [c.rel_path for c in claims], go_engine.GoCallFacts({}, (), ()))
+lines = [repr(row) for file in found.files for row in file.rows]
+lines += [repr((file.path, file.module_qn, list(file.unresolved))) for file in found.files]
+lines += [repr(row) for row in found.flow_rows]
+out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+"""
+
+
+class TestTheNames:
+    def test_the_rows_carry_the_graphs_names(self) -> None:
+        made = engine_frame.engine()
+        if made is None or not hasattr(made, cs.EG_RUST_GO_CALLS):
+            pytest.skip("the extension lacks the Go engine's call pass")
+        names = {
+            "CALLS": cs.RelationshipType.CALLS,
+            "REFERENCES": cs.RelationshipType.REFERENCES,
+            "INSTANTIATES": cs.RelationshipType.INSTANTIATES,
+            "MODULE": cs.NodeLabel.MODULE,
+            "FUNCTION": cs.NodeLabel.FUNCTION,
+            "METHOD": cs.NodeLabel.METHOD,
+            "CLASS": cs.NodeLabel.CLASS,
+            "INTERFACE": cs.NodeLabel.INTERFACE,
+            "TYPE": cs.NodeLabel.TYPE,
+            "KEY_LINE": cs.KEY_LINE,
+            "KEY_COL": cs.KEY_COL,
+            "KEY_END_LINE": cs.KEY_END_LINE,
+            "KEY_END_COL": cs.KEY_END_COL,
+            "KEY_ARG_COUNT": cs.KEY_ARG_COUNT,
+            "KEY_KWARG_NAMES": cs.KEY_KWARG_NAMES,
+            "KEY_SPREAD_ARGS": cs.KEY_SPREAD_ARGS,
+            "KEY_RESOLUTION": cs.KEY_RESOLUTION,
+            "KEY_VIA_PARAM": cs.KEY_VIA_PARAM,
+            "EXACT": cs.EdgeResolution.EXACT,
+            "HEURISTIC": cs.EdgeResolution.HEURISTIC,
+            "OVERLOAD": cs.EdgeResolution.OVERLOAD,
+            "UNTYPED_SPAN_BINDING": cs.UNTYPED_SPAN_BINDING,
+            "GO_TEST_FILE_SUFFIX": cs.GO_TEST_FILE_SUFFIX,
+            "DUP_QN_MARKER": cs.DUP_QN_MARKER,
+        }
+        assert dict(type(made).GO_CALL_NAMES) == names
+        assert dict(type(made).GO_CALL_LIMITS) == {
+            "MAX_RECEIVER_CHAIN_HOPS": cs.MAX_RECEIVER_CHAIN_HOPS
+        }

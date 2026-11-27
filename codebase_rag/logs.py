@@ -1662,6 +1662,10 @@ GO_ENGINE_HANDED_BACK = (
     "The Rust engine's Go index replaced Python's: {modules} modules, "
     "{definitions} definitions"
 )
+GO_ENGINE_CALLED = (
+    "The Rust engine's Go call pass replaced Python's: {files} files, "
+    "{relationships} relationships"
+)
 GO_ENGINE_LINKED = (
     "The Rust engine's Go interface link replaced Python's: {relationships} "
     "relationships, {interfaces} interfaces"

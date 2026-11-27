@@ -27,6 +27,7 @@
 //! and link.
 
 pub mod builds;
+pub mod calls;
 pub mod extract;
 pub mod gotypes;
 pub mod imports;
@@ -85,7 +86,7 @@ pub struct ParsedFile {
 
 /// A parser for the Go grammar; None if the runtime refuses it, which the
 /// grammar's tests rule out for the one compiled in.
-fn go_parser() -> Option<Parser> {
+pub(crate) fn go_parser() -> Option<Parser> {
     let mut parser = Parser::new();
     parser.set_language(&language()).ok()?;
     Some(parser)
@@ -135,7 +136,7 @@ const WIDE_MARKS: [(&[u8], bool, usize); 4] = [
 /// A UTF-16 or UTF-32 source marked by its BOM, as the UTF-8 the grammar
 /// reads (`grammar_bytes`, #3153); None for any other source, or one that
 /// does not decode, which is parsed as it is.
-fn wide_source(source: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn wide_source(source: &[u8]) -> Option<Vec<u8>> {
     let &(mark, little, size) = WIDE_MARKS
         .iter()
         .find(|(mark, ..)| source.starts_with(mark))?;
