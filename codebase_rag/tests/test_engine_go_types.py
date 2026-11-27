@@ -1,0 +1,752 @@
+"""The Rust engine's Go type checker driver against `frontend.py`.
+
+Phase 3's step 5 (docs/reports/PHASE3_GO.md, section 10) ports the driver
+of the Go helper to `rust/cgr_graph_rs/src/engine/go/gotypes`: the build,
+its cache, lock and marker, one run per module anchor, the overlay with
+#3744's `replace` and `go.work` folders, the reader of each answer, and the
+events Python logs. Each is held to `frontend.py` here:
+
+- the bounds and templates the engine holds are Python's;
+- its reader accepts and refuses what `_parse_payload` does, with the same
+  error, on a corpus of answers;
+- through one fake `go` on `PATH`, which both drivers run, the version
+  floor, a failed build and its marker, a timed-out build, a timed-out
+  run, a crash, a refused answer and an empty one give the same events, in
+  order; and the two share one cache and its lock;
+- the overlay each hands the helper is the same, for pipes in the
+  repository, in local `replace` targets and in a go.work's `use` folders;
+- with the real helper, uuid and afero give the same facts, where the Go
+  Frontend job turns `--go-types-parity` on.
+
+`go_types_parity.py` compares every other run of the type checker the Go
+tests make.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import random
+import re
+import shutil
+import sys
+import time
+from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import NamedTuple
+
+import pytest
+from loguru import logger
+
+from codebase_rag import constants as cs
+from codebase_rag import engine_frame
+from codebase_rag import logs as ls
+from codebase_rag.config import settings
+from codebase_rag.go_type_checker import (
+    HELPER_SOURCES,
+    engine_go_payload,
+    engine_go_run,
+    go_type_event_text,
+)
+from codebase_rag.parsers import build_lock
+from codebase_rag.parsers.go_frontend import GoSemanticFacts, frontend
+from codebase_rag.tests.go_types_parity import DEST, OPTION
+from codebase_rag.tests.test_symlink_policy import (
+    _REPLACE_LAYOUTS,
+    _WORKSPACE_LAYOUTS,
+    _go_module_repo,
+    _link,
+    _replace_layout,
+    _replacing_module,
+    _workspace_layout,
+    _write,
+)
+from codebase_rag.types_defs import ReferenceRepo
+from scripts.reference_graphs import DEFAULT_CACHE, fetch, load_manifest
+
+SEED = 3629
+PAYLOADS = 2500
+SHOWN = 10
+# Where Python's driver logs from.
+FRONTEND_LOGGER = "codebase_rag.parsers.go_frontend"
+SHOWN_LEVELS = frozenset({"WARNING", "ERROR"})
+ALL_LEVELS = frozenset({"DEBUG", "INFO", *SHOWN_LEVELS})
+FLOOR = "go1.27.2"
+# `afero` until its entry in `repos.json` lands (#3782), at its v1.15.0.
+AFERO = ReferenceRepo(
+    name="afero",
+    language="go",
+    repository="spf13/afero",
+    commit="399bb34ad9fd8a252ad1d8bfaef96279b66dc774",
+)
+PINNED = ("uuid", "afero")
+
+needs_posix = pytest.mark.skipif(
+    sys.platform == "win32", reason="the fake toolchain is a shell script"
+)
+
+type Message = tuple[str, str]
+
+
+@pytest.fixture(scope="module")
+def engine() -> engine_frame.Engine:
+    made = engine_frame.new_engine(1)
+    # The checkout builds its own crate, so the engine is always there.
+    assert made is not None, "the extension lacks the engine; rebuild the crate"
+    return made
+
+
+@contextmanager
+def python_messages(levels: frozenset[str] = SHOWN_LEVELS) -> Iterator[list[Message]]:
+    """What `frontend.py` logs meanwhile, at `levels`."""
+    found: list[Message] = []
+
+    def sink(message: object) -> None:
+        record = message.record  # type: ignore[attr-defined]
+        if record["level"].name in levels and record["name"].startswith(
+            FRONTEND_LOGGER
+        ):
+            found.append((record["level"].name, record["message"]))
+
+    handle = logger.add(sink, level=0, format="{message}")
+    try:
+        yield found
+    finally:
+        logger.remove(handle)
+
+
+def python_run(
+    repo: Path, levels: frozenset[str] = SHOWN_LEVELS
+) -> tuple[GoSemanticFacts, list[Message]]:
+    # Python's own run, not the comparison `--go-types-parity` wraps it in.
+    run = inspect.unwrap(frontend.run_go_frontend)
+    with python_messages(levels) as found:
+        facts = run(repo)
+    return facts, found
+
+
+def rust_run(
+    repo: Path,
+    engine: engine_frame.Engine,
+    levels: frozenset[str] = SHOWN_LEVELS,
+    limits: dict[str, float | int] | None = None,
+    cgr_home: Path | None = None,
+) -> tuple[GoSemanticFacts, list[Message]]:
+    facts, events = engine_go_run(repo, engine=engine, limits=limits, cgr_home=cgr_home)
+    messages = [text for text in map(go_type_event_text, events) if text[0] in levels]
+    return facts, messages
+
+
+# --- the bounds and templates ------------------------------------------------
+
+
+def test_the_engines_bounds_and_templates_are_frontend_pys(
+    engine: engine_frame.Engine,
+) -> None:
+    assert engine.GO_TYPES_LIMITS == {
+        "probe_timeout": frontend._VERSION_PROBE_TIMEOUT,
+        "build_timeout": frontend._BUILD_TIMEOUT,
+        "run_timeout": frontend._RUN_TIMEOUT,
+        "query_timeout": cs.GO_QUERY_TIMEOUT_S,
+        "listing_limit": cs.GO_REPLACE_TARGET_MAX_ENTRIES,
+        "failure_ttl": cs.GO_FRONTEND_BUILD_FAILURE_TTL_S,
+        "lock_tries": frontend._LOCK_TRIES,
+        "lock_poll": frontend._LOCK_POLL_SECONDS,
+    }
+    # Every template `frontend.py` logs, and none it does not.
+    logged = set(
+        re.findall(
+            r"ls\.(GO_FRONTEND_\w+)",
+            Path(frontend.__file__).read_text(encoding=cs.ENCODING_UTF8),
+        )
+    )
+    assert set(engine.GO_TYPES_EVENTS) == logged
+    assert all(isinstance(getattr(ls, name), str) for name in logged)
+    assert HELPER_SOURCES == frontend._TOOL_SRC.resolve()
+
+
+# --- the reader --------------------------------------------------------------
+
+_STRINGS = ["a.go", "sub/b.go", "", "café.go", "F", "Println", "x y.go"]
+_INTS = ["1", "0", "-3", "42", "7", "12"]
+# Positions `int()` takes though they are no int, and ones it refuses.
+_ODD_INTS = [
+    "true",
+    "false",
+    "3.7",
+    "-2.5",
+    "1e2",
+    '"12"',
+    '" 7 "',
+    '"1_0"',
+    '"+4"',
+    '"-0"',
+]
+_BAD_INTS = ['"x"', '""', '"1.5"', '"1__0"', "null", "[1]", "{}", "NaN"]
+_SECTIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "calls": (("file", "name", "tfile"), ("line", "col", "tline", "tcol")),
+    "externals": (("file", "name"), ("line", "col")),
+    "implements": (("file", "ifile"), ("line", "col", "iline", "icol")),
+    "compared": (("file",), ("line", "col")),
+}
+# Sections Python iterates to nothing, or to strs.
+_ODD_SECTIONS = ["{}", '""', '"ab"']
+_BAD_SECTIONS = ["null", '{"k": 1}', "5", "[1]", '[["x"]]']
+_TOPS = ["[1, 2]", '"x"', "garbage", '{"calls": [', "", "{} {}", "\ufeff{}"]
+_LIB_MODULE = "example.com/lib"
+
+
+class _Corpus(NamedTuple):
+    """One payload's generator: its randomness, and whether it may hold
+    what Python refuses."""
+
+    rng: random.Random
+    noisy: bool
+    lib: Path
+
+    def chance(self, p: float) -> bool:
+        return self.rng.random() < p
+
+    def value(self, ints: bool) -> str:
+        if not ints:
+            return json.dumps(self.rng.choice(_STRINGS))
+        if self.noisy and self.chance(0.05):
+            return self.rng.choice(_BAD_INTS)
+        return (
+            self.rng.choice(_ODD_INTS) if self.chance(0.15) else self.rng.choice(_INTS)
+        )
+
+    def entry(self, section: str) -> str:
+        texts, numbers = _SECTIONS[section]
+        members = [(key, False) for key in texts] + [(key, True) for key in numbers]
+        self.rng.shuffle(members)
+        parts = [
+            f'"{key}": {self.value(ints)}'
+            for key, ints in members
+            if not (self.noisy and self.chance(0.03))
+        ]
+        if self.chance(0.05):
+            key, ints = self.rng.choice(members)
+            parts.append(f'"{key}": {self.value(ints)}')
+        if section == "externals" and self.chance(0.5):
+            module = self.rng.choice([_LIB_MODULE, "example.com/other", None])
+            if module is not None:
+                parts.append(f'"module": {json.dumps(module)}')
+            directory = self.rng.choice(
+                [str(self.lib), str(self.lib / "x" / ".."), "/elsewhere", None, 7]
+            )
+            if self.chance(0.7):
+                parts.append(f'"dir": {json.dumps(directory)}')
+        return "{" + ", ".join(parts) + "}"
+
+    def section(self, name: str) -> str:
+        if self.chance(0.1):
+            odd = _ODD_SECTIONS + (_BAD_SECTIONS if self.noisy else [])
+            return self.rng.choice(odd)
+        if name == "checked":
+            files = [
+                json.dumps(self.rng.choice(_STRINGS))
+                for _ in range(self.rng.randint(0, 3))
+            ]
+            if self.noisy and self.chance(0.05):
+                files.append(self.rng.choice(["1", "null"]))
+            return "[" + ", ".join(files) + "]"
+        entries = [self.entry(name) for _ in range(self.rng.randint(0, 3))]
+        return "[" + ", ".join(entries) + "]"
+
+    def payload(self) -> tuple[bytes, bytes]:
+        if self.noisy and self.chance(0.1):
+            line = self.rng.choice(_TOPS)
+        else:
+            names = [*_SECTIONS, "checked"]
+            self.rng.shuffle(names)
+            members = [
+                f'"{name}": {self.section(name)}' for name in names if self.chance(0.8)
+            ]
+            line = "{" + ", ".join(members) + "}"
+        end = self.rng.choice(["\n", "\r\n", ""])
+        lines = [
+            self.rng.choice(["go: downloading x", "", "  "])
+            for _ in range(self.rng.randint(0, 2))
+        ]
+        lines += [line] + [""] * self.rng.randint(0, 2)
+        stderr = self.rng.choice(["", "", "  go: warning\n", "a\r\nb", "\t"])
+        return end.join(lines).encode(cs.ENCODING_UTF8), stderr.encode(cs.ENCODING_UTF8)
+
+
+def _payload(rng: random.Random, lib: Path) -> tuple[bytes, bytes]:
+    return _Corpus(rng, rng.random() < 0.5, lib).payload()
+
+
+def _decoded(raw: bytes) -> str:
+    # As `subprocess` hands text back.
+    return raw.decode(cs.ENCODING_UTF8).replace("\r\n", "\n").replace("\r", "\n")
+
+
+HAND_PAYLOADS: list[tuple[bytes, bytes]] = [
+    (b"", b""),
+    (b"not json at all", b""),
+    (b"[1, 2, 3]", b""),
+    (b'{"calls": [{"file": "s.go"}]}', b""),
+    (b'{"calls": [], "externals": []}', b"  diagnostics\n"),
+    (b'{"checked": ["a.go", 3]}', b""),
+    (b'{"compared": [{"file": 1, "line": 1, "col": 1}]}', b""),
+    (b'{"checked": "ab", "compared": {}}', b""),
+    (b"progress\n" + b'{"calls": []}\n\n', b""),
+    ('{"calls": []}\u0085{"calls": [}'.encode(), b""),
+    ('{"checked": ["a\u2028b"]}'.encode(), b""),
+    (b'{"externals": [{"module": "example.com/lib"}]}', b""),
+    (b'{"externals": [{"module": "example.com/lib", "dir": "a\\u0000b"}]}', b""),
+]
+
+
+def test_the_reader_accepts_and_refuses_what_parse_payload_does(
+    engine: engine_frame.Engine, tmp_path: Path
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    in_repo = {_LIB_MODULE: frozenset({lib.resolve()})}
+    rng = random.Random(SEED)  # noqa: S311 - a reproducible corpus, not a secret
+    cases = HAND_PAYLOADS + [_payload(rng, lib) for _ in range(PAYLOADS)]
+    differing: list[str] = []
+    outcomes: list[str] = []
+    with python_messages(ALL_LEVELS) as logged:
+        for stdout, stderr in cases:
+            logged.clear()
+            expected = frontend._parse_payload(
+                _decoded(stdout), _decoded(stderr), in_repo
+            )
+            expected_messages = list(logged)
+            actual, events = engine_go_payload(stdout, stderr, in_repo, engine)
+            actual_messages = [go_type_event_text(event) for event in events]
+            if (expected, expected_messages) != (actual, actual_messages):
+                differing.append(
+                    f"{stdout!r} / {stderr!r}: Python {expected!r} "
+                    f"{expected_messages!r}, Rust {actual!r} {actual_messages!r}"
+                )
+            outcomes.append(
+                "refused" if expected is None else "facts" if any(expected) else "empty"
+            )
+            outcomes.extend(level for level, _ in expected_messages)
+    assert not differing, f"{len(differing)} of {len(cases)} differ:\n" + "\n".join(
+        differing[:SHOWN]
+    )
+    # The corpus reaches every kind of answer and both messages, each often.
+    counts = Counter(outcomes)
+    assert min(counts["refused"], counts["facts"], counts["ERROR"]) > 500, counts
+    assert min(counts["empty"], counts["WARNING"]) > 10, counts
+
+
+# --- the build, the runs and their events, through a fake `go` ---------------
+
+_FAKE_GO = """#!/bin/sh
+# A stand-in for `go`: the version and the build the test sets, and the
+# real `go`, where there is one, for anything else.
+fake='{fake}'
+if [ "$1 $2" = "env GOVERSION" ]; then cat "$fake/version"; exit 0; fi
+if [ "$1" = build ]; then
+  echo x >> "$fake/builds"
+  . "$fake/build.sh"
+fi
+if [ -x "$fake/real-go" ]; then exec "$fake/real-go" "$@"; fi
+exit 1
+"""
+# The builds the fake runs: the helper written to `-o`'s path, a failure,
+# and a build that never ends.
+BUILD_OK = 'cp "$fake/helper" "$3"; chmod +x "$3"; exit 0\n'
+BUILD_FAILS = "echo 'go: go.mod requires go >= 9.0' >&2; exit 1\n"
+BUILD_HANGS = "exec sleep 60\n"
+
+
+class FakeGo(NamedTuple):
+    """A fake `go` first on `PATH`, and the folder its behaviour is in."""
+
+    folder: Path
+
+    def set(
+        self, version: str = FLOOR, build: str = BUILD_OK, helper: str = ""
+    ) -> None:
+        (self.folder / "version").write_text(f"{version}\n", encoding=cs.ENCODING_UTF8)
+        (self.folder / "build.sh").write_text(build, encoding=cs.ENCODING_UTF8)
+        (self.folder / "helper").write_text(
+            f"#!/bin/sh\n{helper}", encoding=cs.ENCODING_UTF8
+        )
+
+    def builds(self) -> int:
+        record = self.folder / "builds"
+        return len(record.read_text().splitlines()) if record.exists() else 0
+
+
+@pytest.fixture
+def fake_go(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGo:
+    folder = tmp_path / "fake-go"
+    folder.mkdir()
+    real = shutil.which(cs.GO_TOOLCHAIN_COMMAND)
+    if real is not None:
+        (folder / "real-go").symlink_to(real)
+    go = folder / cs.GO_TOOLCHAIN_COMMAND
+    go.write_text(_FAKE_GO.format(fake=folder), encoding=cs.ENCODING_UTF8)
+    go.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.delenv(cs.GO_ENV_GOWORK, raising=False)
+    fake = FakeGo(folder)
+    fake.set()
+    return fake
+
+
+def _two_modules(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    _write(repo / "go.mod", "module example.com/root\n\ngo 1.22\n")
+    _write(repo / "sub" / "go.mod", "module example.com/sub\n\ngo 1.22\n")
+    return repo
+
+
+def _home(tmp_path: Path, name: str) -> Path:
+    home = tmp_path / name
+    home.mkdir()
+    return home
+
+
+def _in(home: Path, messages: list[Message]) -> list[Message]:
+    # A message names its cache; two homes are told apart only by that.
+    return [(level, text.replace(str(home), "<home>")) for level, text in messages]
+
+
+@needs_posix
+def test_an_old_go_is_named_alike_and_never_built(
+    fake_go: FakeGo, tmp_path: Path, engine: engine_frame.Engine
+) -> None:
+    fake_go.set(version="go1.27.1")
+    repo = _two_modules(tmp_path)
+
+    expected = python_run(repo)
+    actual = rust_run(repo, engine)
+
+    assert actual == expected
+    assert [text for _, text in expected[1]] == [
+        ls.GO_FRONTEND_TOOLCHAIN_TOO_OLD.format(required="1.27.2", found="1.27.1")
+    ]
+    assert fake_go.builds() == 0
+
+
+@needs_posix
+def test_a_failed_build_is_warned_of_remembered_and_shared_alike(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_go.set(build=BUILD_FAILS)
+    repo = _two_modules(tmp_path)
+    python_home = _home(tmp_path, "python-home")
+    rust_home = _home(tmp_path, "rust-home")
+    monkeypatch.setattr(settings, "CGR_HOME", python_home)
+
+    expected = [python_run(repo), python_run(repo)]
+    actual = [rust_run(repo, engine, cgr_home=rust_home) for _ in range(2)]
+
+    assert [_in(python_home, run[1]) for run in expected] == [
+        _in(rust_home, run[1]) for run in actual
+    ]
+    assert [run[0] for run in actual] == [run[0] for run in expected]
+    assert expected[0][1][0][1].startswith(ls.GO_FRONTEND_BUILD_FAILED.split("{")[0])
+    assert expected[1][1][0][1].startswith(
+        ls.GO_FRONTEND_BUILD_FAILED_EARLIER.split("{")[0]
+    )
+    assert fake_go.builds() == 2
+    # Each reads the other's marker: neither builds again within the hour.
+    assert _in(python_home, rust_run(repo, engine, cgr_home=python_home)[1]) == _in(
+        python_home, expected[1][1]
+    )
+    monkeypatch.setattr(settings, "CGR_HOME", rust_home)
+    assert _in(rust_home, python_run(repo)[1]) == _in(rust_home, actual[1][1])
+    assert fake_go.builds() == 2
+    # An hour on, both build again.
+    for home in (python_home, rust_home):
+        [marker] = home.rglob(frontend._BUILD_FAILED_MARKER)
+        aged = time.time() - cs.GO_FRONTEND_BUILD_FAILURE_TTL_S - 1
+        marker.write_text(
+            json.dumps({"go_version": FLOOR, "failed_at": aged}),
+            encoding=cs.ENCODING_UTF8,
+        )
+    monkeypatch.setattr(settings, "CGR_HOME", python_home)
+    python_again = python_run(repo)
+    rust_again = rust_run(repo, engine, cgr_home=rust_home)
+    assert _in(python_home, python_again[1]) == _in(rust_home, rust_again[1])
+    assert fake_go.builds() == 4
+
+
+@needs_posix
+def test_a_timed_out_build_is_warned_of_alike_and_not_remembered(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_go.set(build=BUILD_HANGS)
+    repo = _two_modules(tmp_path)
+    monkeypatch.setattr(frontend, "_BUILD_TIMEOUT", 1)
+
+    expected = python_run(repo)
+    actual = rust_run(repo, engine, limits={"build_timeout": 1})
+
+    assert actual == expected
+    assert [text for _, text in expected[1]] == [
+        ls.GO_FRONTEND_BUILD_FAILED.format(stderr="timed out after 1s")
+    ]
+    assert not list(settings.CGR_HOME.rglob(frontend._BUILD_FAILED_MARKER))
+
+
+# The helper the fake builds: the root module's run as each case has it,
+# `sub`'s answering one call site.
+_SUB_ANSWER = (
+    '{"calls": [{"file": "s.go", "line": 3, "col": 1, "name": "Do", '
+    '"tfile": "s.go", "tline": 1, "tcol": 5}], "checked": ["s.go"]}'
+)
+RUNS = {
+    "a timeout": "exec sleep 60",
+    "a crash": "echo boom >&2; exit 2",
+    "a signal": "kill -9 $$",
+    "an answer refused": "echo 'not json'; echo oops >&2",
+    "an answer of the wrong shape": "echo '[1, 2]'",
+    "an empty answer with diagnostics": "echo '{}'; echo 'go: no Go files' >&2",
+    "an answer": 'echo \'{"externals": [{"file": "m.go", "line": 1, "col": 0, "name": "F"}]}\'',
+}
+
+
+@needs_posix
+@pytest.mark.parametrize("case", sorted(RUNS))
+def test_each_way_a_run_ends_gives_the_same_events(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    fake_go.set(
+        helper=f"case \"$1\" in\n*/sub) echo '{_SUB_ANSWER}' ;;\n*) {RUNS[case]} ;;\nesac\n"
+    )
+    repo = _two_modules(tmp_path)
+    monkeypatch.setattr(frontend, "_RUN_TIMEOUT", 1)
+
+    expected = python_run(repo)
+    # The same cache: the engine reuses the helper Python just built.
+    actual = rust_run(repo, engine, limits={"run_timeout": 1})
+
+    assert actual == expected
+    assert fake_go.builds() == 1
+    assert expected[0].call_sites
+    failed = expected[0].degraded_modules == (".",)
+    assert failed == (case not in {"an answer", "an empty answer with diagnostics"})
+
+
+@needs_posix
+def test_a_helper_either_builds_is_the_others(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_go.set(helper="echo '{}'")
+    repo = _two_modules(tmp_path)
+
+    python_run(repo)
+    rust_run(repo, engine)
+    assert fake_go.builds() == 1
+    monkeypatch.setattr(settings, "CGR_HOME", _home(tmp_path, "other-home"))
+    rust_run(repo, engine)
+    python_run(repo)
+    assert fake_go.builds() == 2
+
+
+@needs_posix
+def test_the_engine_waits_on_the_lock_python_holds(
+    fake_go: FakeGo, tmp_path: Path, engine: engine_frame.Engine
+) -> None:
+    fake_go.set(helper="echo '{}'")
+    repo = _two_modules(tmp_path)
+    cache = frontend._cache_dir()
+    cache.mkdir(parents=True)
+    held = build_lock.acquire_build_lock(
+        cache / frontend._BUILD_LOCK, lambda: False, 1, 0
+    )
+    assert held is not None
+    limits = {"lock_tries": 3, "lock_poll": 0.01}
+    try:
+        facts, messages = rust_run(repo, engine, limits=limits)
+    finally:
+        build_lock.release_build_lock(held)
+
+    # Python gives up the same way, without a word.
+    assert (facts, messages) == (GoSemanticFacts({}, set(), []), [])
+    assert fake_go.builds() == 0
+    assert rust_run(repo, engine, limits=limits)[0].analysed_modules == (".", "sub")
+    assert fake_go.builds() == 1
+
+
+# --- the overlay -------------------------------------------------------------
+
+# The helper that records the overlay each run is handed, one line a run.
+_RECORDER = (
+    'if [ -n "$CGR_GO_OVERLAY" ]; then cat "$CGR_GO_OVERLAY" >> {record}; '
+    "else printf none >> {record}; fi\necho >> {record}\necho '{{}}'\n"
+)
+
+
+def _overlays(
+    fake: FakeGo, run: Callable[[], tuple[GoSemanticFacts, list[Message]]]
+) -> tuple[list[str], GoSemanticFacts, list[Message]]:
+    record = fake.folder / "overlays"
+    record.unlink(missing_ok=True)
+    facts, messages = run()
+    handed = record.read_text(encoding=cs.ENCODING_UTF8).splitlines()
+    return handed, facts, messages
+
+
+def _repository_pipes(root: Path) -> Path:
+    repo = _go_module_repo(root)
+    os.mkfifo(repo / "zz.go")
+    (repo / "build").mkdir()
+    os.mkfifo(repo / "build" / "zz.go")
+    pipe = root / "pipe"
+    os.mkfifo(pipe)
+    _link(repo / "yy.go", str(pipe))
+    _link(repo / "alias.go", "m.go")
+    _link(repo / "dangling.go", "missing.go")
+    return repo
+
+
+def _sibling_modules(root: Path) -> Path:
+    repo = root / "repo"
+    _write(repo / "lib" / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+    _write(repo / "lib" / "lib.go", "package lib\n\nfunc F() {}\n")
+    _replacing_module(repo / "app", "../lib")
+    os.mkfifo(repo / "lib" / "zz.go")
+    return repo
+
+
+def _broken_replace(root: Path) -> Path:
+    # `go mod edit -json` refuses it, which Python logs at debug.
+    repo = root / "repo"
+    _write(repo / "go.mod", "module example.com/app\n\ngo 1.21\n\nreplace (\n")
+    os.mkfifo(repo / "zz.go")
+    return repo
+
+
+LAYOUTS: dict[str, Callable[[Path], Path]] = {
+    "pipes in the repository": _repository_pipes,
+    "a sibling module": _sibling_modules,
+    "a go.mod go cannot read": _broken_replace,
+    **{
+        f"a replace, {layout}": (
+            lambda root, layout=layout: _replace_layout(root, layout)[0]
+        )
+        for layout in _REPLACE_LAYOUTS
+    },
+    **{
+        f"a workspace, {layout}": (
+            lambda root, layout=layout: _workspace_layout(root, layout)[0]
+        )
+        for layout in _WORKSPACE_LAYOUTS
+    },
+}
+
+
+def _needs_go() -> None:
+    if shutil.which(cs.GO_TOOLCHAIN_COMMAND) is None:
+        pytest.skip("go toolchain not available")
+
+
+@needs_posix
+@pytest.mark.parametrize("layout", sorted(LAYOUTS))
+def test_each_driver_hands_the_helper_the_same_overlay(
+    fake_go: FakeGo, tmp_path: Path, engine: engine_frame.Engine, layout: str
+) -> None:
+    _needs_go()
+    record = fake_go.folder / "overlays"
+    fake_go.set(helper=_RECORDER.format(record=record))
+    repo = LAYOUTS[layout](tmp_path)
+
+    expected = _overlays(fake_go, lambda: python_run(repo, ALL_LEVELS))
+    actual = _overlays(fake_go, lambda: rust_run(repo, engine, ALL_LEVELS))
+
+    assert actual == expected
+    assert all(overlay != "none" for overlay in expected[0])
+    assert expected[1].degraded_modules == ()
+
+
+@needs_posix
+def test_a_workspace_turned_off_hands_the_same_overlay(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _needs_go()
+    fake_go.set(helper=_RECORDER.format(record=fake_go.folder / "overlays"))
+    monkeypatch.setenv(cs.GO_ENV_GOWORK, cs.GO_WORK_OFF)
+    repo, _pipe = _workspace_layout(tmp_path, "use")
+
+    expected = _overlays(fake_go, lambda: python_run(repo, ALL_LEVELS))
+    actual = _overlays(fake_go, lambda: rust_run(repo, engine, ALL_LEVELS))
+
+    assert actual == expected
+    assert expected[0] == ["none"]
+
+
+@needs_posix
+def test_a_replace_targets_listing_is_cut_at_the_same_entry(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _needs_go()
+    fake_go.set(helper=_RECORDER.format(record=fake_go.folder / "overlays"))
+    repo, _pipe, _opened, _module = _replace_layout(tmp_path, "outside")
+    for extra in range(3):
+        _write(tmp_path / "lib" / f"extra{extra}.go", "package lib\n")
+    monkeypatch.setattr(cs, "GO_REPLACE_TARGET_MAX_ENTRIES", 2)
+
+    expected = _overlays(fake_go, lambda: python_run(repo))
+    actual = _overlays(
+        fake_go, lambda: rust_run(repo, engine, limits={"listing_limit": 2})
+    )
+
+    assert actual == expected
+    assert [text for _, text in expected[2]] == [
+        ls.GO_FRONTEND_REPLACE_LISTING_CUT.format(target=tmp_path / "lib", limit=2)
+    ]
+
+
+# --- the real helper on the pinned repositories ------------------------------
+
+
+def _pinned(name: str) -> ReferenceRepo:
+    found = {repo["name"]: repo for repo in load_manifest()}
+    if name == AFERO["name"]:
+        return found.get(name, AFERO)
+    return found[name]
+
+
+@pytest.mark.parametrize("name", PINNED)
+def test_the_pinned_repositories_get_the_same_facts(
+    pytestconfig: pytest.Config, engine: engine_frame.Engine, name: str
+) -> None:
+    # Fetching them and their modules is the Go Frontend job's to do.
+    if not pytestconfig.getoption(DEST, default=False):
+        pytest.skip(f"runs with {OPTION}, as the Go Frontend job does")
+    _needs_go()
+    if frontend._build_tool(shutil.which(cs.GO_TOOLCHAIN_COMMAND) or "") is None:
+        pytest.skip("gotypes tool could not build in this environment")
+    repo = fetch(_pinned(name), DEFAULT_CACHE)
+
+    expected = python_run(repo)
+    actual = rust_run(repo, engine)
+
+    assert actual == expected
+    assert expected[0].degraded_modules == ()
+    assert expected[0].call_sites and expected[0].external_sites
