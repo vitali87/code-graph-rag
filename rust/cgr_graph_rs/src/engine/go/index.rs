@@ -187,6 +187,22 @@ impl GoIndex {
             self.locations
                 .insert((module_qn.to_owned(), name.0, name.1), location);
         }
+        // An interface method's name token, which the type checker names a
+        // call through the interface by.
+        for (at, interface_at, (line, column)) in go.interface_method_names {
+            let (Some(method_qn), Some(interface_qn)) = (names.get(at), names.get(interface_at))
+            else {
+                continue;
+            };
+            self.locations.insert(
+                (module_qn.to_owned(), line, column),
+                Location {
+                    label: Label::Method,
+                    qualified_name: method_qn.clone(),
+                    container: Some(interface_qn.clone()),
+                },
+            );
+        }
         self.builds.insert(path.to_owned(), go.constraint);
         self.deferred
             .extend(go.receivers.into_iter().map(|receiver| Deferred {

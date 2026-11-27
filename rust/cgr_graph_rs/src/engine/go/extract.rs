@@ -119,6 +119,9 @@ pub struct GoFile {
     pub constraint: Expr,
     /// Each free function's name token, by the definition's place.
     pub name_positions: Vec<(usize, (usize, usize))>,
+    /// Each interface method spec's name token, with its place and its
+    /// interface's (`_register_interface_method_location`).
+    pub interface_method_names: Vec<(usize, usize, (usize, usize))>,
     /// Each free function's single result's type name, for chained calls
     /// (`extract_return_type_name`).
     pub chain_returns: Vec<(usize, String)>,
@@ -162,6 +165,7 @@ pub fn extract(root: Node<'_>, source: &[u8], constraint: Expr) -> Extracted {
             receivers: Vec::new(),
             constraint,
             name_positions: Vec::new(),
+            interface_method_names: Vec::new(),
             chain_returns: Vec::new(),
             fields: Vec::new(),
             callable_params: Vec::new(),
@@ -323,6 +327,11 @@ impl Extracted {
             self.go
                 .signatures
                 .push((self.definitions.len(), signature(method, source)));
+            self.go.interface_method_names.push((
+                self.definitions.len(),
+                index,
+                start(method_name),
+            ));
             self.definitions.push(Definition {
                 name: text(method_name, source),
                 scope: Vec::new(),

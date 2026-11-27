@@ -282,6 +282,50 @@ fn the_type_checker_names_the_callee_and_the_external_site() {
 }
 
 #[test]
+fn the_type_checker_names_an_interface_method_by_its_name_token() {
+    // A range over a package variable leaves the walk no type: only the
+    // fact, which names the interface method's name token, binds the call.
+    let files = [
+        (
+            "p/s.go",
+            "package p\n\ntype Shape interface {\n\tArea() float64\n}\n\n\
+             type Square struct{}\n\nfunc (q Square) Area() float64 { return 1 }\n\n\
+             var All = []Shape{}\n",
+        ),
+        (
+            "p/use.go",
+            "package p\n\nfunc Total() {\n\tfor _, s := range All {\n\t\ts.Area()\n\t}\n}\n",
+        ),
+    ];
+    let guessed = calls_on(2, "interface_fact_off", &files, &SiteFacts::default());
+    assert!(
+        !has(
+            &guessed,
+            "proj.p.use.Total -CALLS-> proj.p.s.Shape.Area [exact]"
+        ),
+        "{:?}",
+        edges(&guessed)
+    );
+    let mut facts = SiteFacts::default();
+    facts.calls.insert(
+        ("p/use.go".to_owned(), 5, 4, "Area".to_owned()),
+        ("p/s.go".to_owned(), 4, 1),
+    );
+    let found = calls_on(2, "interface_fact_on", &files, &facts);
+    assert!(
+        has(
+            &found,
+            "proj.p.use.Total -CALLS-> proj.p.s.Shape.Area [exact]"
+        ),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(edges(&found)
+        .iter()
+        .any(|edge| edge.starts_with("proj.p.use.Total -CALLS-> proj.p.s.Square.Area ")));
+}
+
+#[test]
 fn an_interface_call_dispatches_to_its_implementers() {
     let found = calls(
         "dispatch",
