@@ -369,9 +369,11 @@ fn written_import(spec: Node<'_>, source: &[u8]) -> Option<WrittenImport> {
     Some(WrittenImport { local, path })
 }
 
-/// The key a dot import binds its package under: a name no identifier can
-/// be.
+/// Between a qualified type's package and name, and before the key a dot
+/// import binds its package under, a name no identifier can be.
 const DOT_KEY: char = '.';
+/// Between the line and column an anonymous function's name spells.
+const POSITION_SEPARATOR: char = '_';
 
 /// A function declaration's name and the scope parts between its module
 /// and it: its `name` field's text and none, or, where a recovered parse
@@ -415,7 +417,7 @@ fn inside_a_type(node: Node<'_>) -> bool {
 /// `_generate_anonymous_function_name`.
 fn anonymous_name(node: Node<'_>) -> String {
     let point = node.start_position();
-    let at = format!("{}_{}", point.row, point.column);
+    let at = format!("{}{POSITION_SEPARATOR}{}", point.row, point.column);
     let Some(parent) = node.parent() else {
         return format!("{ANONYMOUS}{at}");
     };
@@ -557,7 +559,11 @@ fn return_type_identifier(type_node: Node<'_>, source: &[u8]) -> Option<String> 
 fn qualified_type_text(node: Node<'_>, source: &[u8]) -> Option<String> {
     let package = node.child_by_field_name(FIELD_PACKAGE)?;
     let name = node.child_by_field_name(FIELD_NAME)?;
-    Some(format!("{}.{}", text(package, source), text(name, source)))
+    Some(format!(
+        "{}{DOT_KEY}{}",
+        text(package, source),
+        text(name, source)
+    ))
 }
 
 /// A method's signature (`go_ifaces.signature`): its parameters as the

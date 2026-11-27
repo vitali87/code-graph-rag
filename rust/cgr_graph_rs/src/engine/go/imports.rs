@@ -22,6 +22,7 @@ use super::package::root_package_clause;
 
 const SLASH: char = '/';
 const DOT: char = '.';
+const DOT_TEXT: &str = ".";
 /// The extension of a Go file a root folder may hold, and the clause that
 /// makes a package no import can name (`cs.GO_PACKAGE_MAIN`).
 const GO_SUFFIX: &str = ".go";
@@ -73,7 +74,7 @@ pub fn resolve(module_paths: &[ModulePath], import_path: &str) -> Option<String>
             .strip_prefix(module.module_path.as_str())
             .and_then(|rest| rest.strip_prefix(SLASH))
         {
-            let dotted_rel = rel.replace(SLASH, ".");
+            let dotted_rel = rel.replace(SLASH, DOT_TEXT);
             let candidate = if module.dotted.is_empty() {
                 dotted_rel
             } else {

@@ -449,3 +449,52 @@ fn a_wide_source_is_read_as_the_utf_8_it_holds() {
     assert_eq!(named(&index, "Caf\u{e9}"), ["proj.a.Caf\u{e9}", "proj.b.Caf\u{e9}"]);
     assert_eq!(index.go.packages.get("proj.c"), None);
 }
+
+#[test]
+fn of_two_modules_of_one_path_the_one_holding_the_package_wins() {
+    // A stub `go.mod` that pins a dependency declares the module path the
+    // real tree does (#941): an import binds the folder that holds its
+    // package, and a module's root only where a package there is not `main`.
+    let scratch = Scratch::new("go-two-modules");
+    let root = &scratch.0;
+    for (rel, text) in [
+        ("stub/main.go", "package main\n"),
+        ("real/lib.go", "package lib\n"),
+        ("real/pkg/p.go", "package pkg\n"),
+        ("a.go", "package a\n\nimport (\n\t\"example.com/m\"\n\t\"example.com/m/pkg\"\n\t\"example.com/m/gone\"\n)\n"),
+    ] {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+    }
+    let rules = IgnoreRules::new([""; 0], [""; 0]);
+    let naming = naming();
+    let inputs = NamingInputs {
+        root,
+        project_name: PROJECT,
+        rules: &rules,
+        naming: &naming,
+        dot_suffix: false,
+    };
+    let module = |dotted: &str| ModulePath {
+        module_path: MODULE_PATH.to_owned(),
+        dotted: dotted.to_owned(),
+        anchor: root.join(dotted),
+    };
+    let claims = vec![(0, "a.go".to_owned(), GO_LANGUAGE.to_owned())];
+
+    let index = Engine::new(1)
+        .unwrap()
+        .go_index(claims, &inputs, &[module("stub"), module("real")])
+        .unwrap();
+
+    assert_eq!(
+        index.imports["proj.a"],
+        [
+            ("m".to_owned(), "proj.real".to_owned()),
+            ("pkg".to_owned(), "proj.real.pkg".to_owned()),
+            // Neither holds it: the first of the longest.
+            ("gone".to_owned(), "proj.stub.gone".to_owned()),
+        ]
+    );
+}
