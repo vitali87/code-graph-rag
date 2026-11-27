@@ -45,14 +45,19 @@ OPTION = "--go-types-parity"
 DEST = "go_types_parity"
 # The levels compared: what a user sees.
 _LEVELS = frozenset({"WARNING", "ERROR"})
-# Where Python's run logs from.
-_FRONTEND_LOGGER = "codebase_rag.parsers.go_frontend"
-# The templates about the build, which the two may answer differently for a
-# cache they find in different states.
+# Where Python's run and its build lock log from.
+_FRONTEND_LOGGER = (
+    "codebase_rag.parsers.go_frontend",
+    "codebase_rag.parsers.build_lock",
+)
+# The templates about the build and its lock, which the two may answer
+# differently for a cache they find in different states.
 _BUILD_TEMPLATES = (
     "GO_FRONTEND_BUILD_FAILED",
     "GO_FRONTEND_BUILD_FAILED_EARLIER",
     "GO_FRONTEND_TOOLCHAIN_TOO_OLD",
+    "FRONTEND_BUILD_LOCK_UNUSABLE",
+    "FRONTEND_BUILD_LOCK_TIMED_OUT",
 )
 _SHOWN = 10
 

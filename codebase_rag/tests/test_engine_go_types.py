@@ -24,6 +24,7 @@ tests make.
 
 from __future__ import annotations
 
+import errno
 import inspect
 import json
 import os
@@ -31,6 +32,7 @@ import random
 import re
 import shutil
 import sys
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Generator
@@ -71,9 +73,13 @@ from scripts.reference_graphs import DEFAULT_CACHE, fetch, load_manifest
 SEED = 3629
 PAYLOADS = 2500
 SHOWN = 10
-# Where Python's driver logs from, and this module, which logs for it where
-# it stands in for `_run_tool_once`.
-FRONTEND_LOGGERS = ("codebase_rag.parsers.go_frontend", __name__)
+# Where Python's driver and its build lock log from, and this module, which
+# logs for it where it stands in for `_run_tool_once`.
+FRONTEND_LOGGERS = (
+    "codebase_rag.parsers.go_frontend",
+    "codebase_rag.parsers.build_lock",
+    __name__,
+)
 SHOWN_LEVELS = frozenset({"WARNING", "ERROR"})
 ALL_LEVELS = frozenset({"DEBUG", "INFO", *SHOWN_LEVELS})
 FLOOR = "go1.27.2"
@@ -161,11 +167,17 @@ def test_the_engines_bounds_and_templates_are_frontend_pys(
         "lock_tries": frontend._LOCK_TRIES,
         "lock_poll": frontend._LOCK_POLL_SECONDS,
     }
-    # Every template `frontend.py` logs, and none it does not.
+    # Every template `frontend.py` and its build lock log, and none they do
+    # not.
     logged = set(
         re.findall(
             r"ls\.(GO_FRONTEND_\w+)",
             Path(frontend.__file__).read_text(encoding=cs.ENCODING_UTF8),
+        )
+    ) | set(
+        re.findall(
+            r"ls\.(FRONTEND_BUILD_LOCK_\w+)",
+            Path(build_lock.__file__).read_text(encoding=cs.ENCODING_UTF8),
         )
     )
     assert set(engine.GO_TYPES_EVENTS) == logged
@@ -647,10 +659,11 @@ def test_a_cache_that_cannot_be_written_is_a_failed_build_alike(
     actual = [rust_run(repo, engine) for _ in range(2)]
 
     assert actual == expected
+    # The build lock makes the cache's folder, and cannot (#3794).
     cache = frontend._cache_dir()
     assert [text for _, text in expected[0][1]] == [
-        ls.GO_FRONTEND_BUILD_FAILED.format(
-            stderr=f"[Errno 20] Not a directory: {str(cache)!r}"
+        ls.FRONTEND_BUILD_LOCK_UNUSABLE.format(
+            error=f"[Errno 20] Not a directory: {str(cache)!r}"
         )
     ]
     # Not remembered: the second sync says the same, not "earlier".
@@ -691,29 +704,141 @@ def test_a_go_that_cannot_start_for_the_build_is_a_failed_build_alike(
     assert not list(tmp_path.rglob(frontend._BUILD_FAILED_MARKER))
 
 
-@needs_posix
-def test_the_engine_waits_on_the_lock_python_holds(
-    fake_go: FakeGo, tmp_path: Path, engine: engine_frame.Engine
-) -> None:
-    fake_go.set(helper="echo '{}'")
-    repo = _two_modules(tmp_path)
-    cache = frontend._cache_dir()
-    cache.mkdir(parents=True)
-    held = build_lock.acquire_build_lock(
-        cache / frontend._BUILD_LOCK, lambda: False, 1, 0
-    )
+def _lock() -> Path:
+    return frontend._cache_dir() / frontend._BUILD_LOCK
+
+
+def _quick_locks(monkeypatch: pytest.MonkeyPatch) -> dict[str, float | int]:
+    """Python's build lock and the engine's given the same short wait."""
+    monkeypatch.setattr(frontend, "_LOCK_TRIES", 3)
+    monkeypatch.setattr(frontend, "_LOCK_POLL_SECONDS", 0.01)
+    return {"lock_tries": 3, "lock_poll": 0.01}
+
+
+@contextmanager
+def _held_lock() -> Generator[None]:
+    """The helper's build lock, held as another process holds it."""
+    _lock().parent.mkdir(parents=True, exist_ok=True)
+    held = build_lock.acquire_build_lock(_lock(), lambda: False, 1, 0)
     assert held is not None
-    limits = {"lock_tries": 3, "lock_poll": 0.01}
     try:
-        facts, messages = rust_run(repo, engine, limits=limits)
+        yield
     finally:
         build_lock.release_build_lock(held)
 
-    # Python gives up the same way, without a word.
-    assert (facts, messages) == (GoSemanticFacts({}, set(), []), [])
+
+@needs_posix
+def test_a_wait_for_a_held_lock_that_runs_out_is_warned_of_alike(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_go.set(helper="echo '{}'")
+    repo = _two_modules(tmp_path)
+    limits = _quick_locks(monkeypatch)
+
+    with _held_lock():
+        expected = python_run(repo)
+        actual = rust_run(repo, engine, limits=limits)
+
+    assert actual == expected
+    assert [text for _, text in expected[1]] == [
+        ls.FRONTEND_BUILD_LOCK_TIMED_OUT.format(lock=_lock(), seconds=0.03)
+    ]
     assert fake_go.builds() == 0
-    assert rust_run(repo, engine, limits=limits)[0].analysed_modules == (".", "sub")
-    assert fake_go.builds() == 1
+
+
+@needs_posix
+def test_a_held_lock_is_waited_for_until_it_frees_alike(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_go.set(helper="echo '{}'")
+    repo = _two_modules(tmp_path)
+    monkeypatch.setattr(frontend, "_LOCK_POLL_SECONDS", 0.01)
+    limits = {"lock_poll": 0.01}
+
+    # Held by another holder, which lets go part way through the wait.
+    runs = []
+    for run in (
+        lambda: python_run(repo),
+        lambda: rust_run(repo, engine, limits=limits),
+    ):
+        monkeypatch.setattr(settings, "CGR_HOME", _home(tmp_path, f"home{len(runs)}"))
+        held = build_lock.acquire_build_lock(_lock(), lambda: False, 1, 0)
+        assert held is not None
+        threading.Timer(0.3, build_lock.release_build_lock, (held,)).start()
+        runs.append(run())
+
+    assert runs[1] == runs[0]
+    assert runs[0][1] == []
+    assert runs[0][0].analysed_modules == (".", "sub")
+    assert fake_go.builds() == 2
+
+
+@needs_posix
+def test_a_lock_whose_folder_is_a_file_is_given_up_alike(
+    fake_go: FakeGo, tmp_path: Path, engine: engine_frame.Engine
+) -> None:
+    repo = _two_modules(tmp_path)
+    cache = frontend._cache_dir()
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text("", encoding=cs.ENCODING_UTF8)
+
+    expected = python_run(repo)
+    actual = rust_run(repo, engine)
+
+    assert actual == expected
+    assert [text for _, text in expected[1]] == [
+        ls.FRONTEND_BUILD_LOCK_UNUSABLE.format(
+            error=f"[Errno 17] File exists: {str(cache)!r}"
+        )
+    ]
+    assert fake_go.builds() == 0
+
+
+@needs_posix
+@pytest.mark.parametrize("refusal", ["dangling-link", "read-only-folder"])
+def test_a_lock_the_os_refuses_is_given_up_at_once_alike(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: str,
+) -> None:
+    # Each refusal holds for every retry, so neither waits: a wait would
+    # take the five minutes of the default polls.
+    repo = _two_modules(tmp_path)
+    cache = frontend._cache_dir()
+    cache.mkdir(parents=True)
+    if refusal == "dangling-link":
+        _link(_lock(), str(tmp_path / "missing" / "lock"))
+        code = errno.ENOENT
+    else:
+        if os.geteuid() == 0:
+            pytest.skip("root writes a read-only folder anyway")
+        cache.chmod(0o555)
+        code = errno.EACCES
+    try:
+        started = time.monotonic()
+        expected = [python_run(repo), python_run(repo)]
+        actual = [rust_run(repo, engine) for _ in range(2)]
+        elapsed = time.monotonic() - started
+    finally:
+        cache.chmod(0o755)
+
+    assert actual == expected
+    error = OSError(code, os.strerror(code), str(_lock()))
+    assert [text for _, text in expected[0][1]] == [
+        ls.FRONTEND_BUILD_LOCK_UNUSABLE.format(error=error)
+    ]
+    # Not remembered: each sync asks the OS again.
+    assert expected[1] == expected[0]
+    assert elapsed < frontend._LOCK_POLL_SECONDS * 4
+    assert fake_go.builds() == 0
 
 
 # --- the overlay -------------------------------------------------------------
