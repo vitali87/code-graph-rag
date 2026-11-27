@@ -489,6 +489,19 @@ impl Drop for Overlay {
     }
 }
 
+/// A maker of folders only this user may enter, as `mkdtemp` makes them.
+fn private_folders() -> fs::DirBuilder {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    }
+    #[cfg(not(unix))]
+    fs::DirBuilder::new()
+}
+
 /// `_overlay_without(paths)`: an overlay file leaving `paths` out of the
 /// helper's build, in a new folder only this user may enter, or `None`
 /// when there are none (or no folder can be made: the run then goes on
@@ -498,12 +511,7 @@ pub fn overlay_without(paths: &[PathBuf]) -> Option<Overlay> {
         return None;
     }
     let base = std::env::temp_dir();
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
+    let builder = private_folders();
     for _ in 0..100 {
         let count = OVERLAYS.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()

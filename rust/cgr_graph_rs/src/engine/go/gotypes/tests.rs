@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use super::events::{self, Events, Field};
 use super::payload::{self, InRepoModules, Pair, Position, SiteKey};
+#[cfg(unix)]
 use super::pypath::{dirname, is_within, join, normpath, parts_below};
 use super::pytext::{int_of_str, list_repr, repr, seconds_text, shlex_join, shlex_quote};
 use super::{build, overlay, Limits};

@@ -67,8 +67,10 @@ fn open(lock: &Path) -> Option<File> {
     options.open(lock).ok()
 }
 
-/// What the holder of a folder lock is known to be.
+/// What the holder of a folder lock is known to be; off POSIX only
+/// `Unknown`.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
 enum Holder {
     Alive,
     Dead,
