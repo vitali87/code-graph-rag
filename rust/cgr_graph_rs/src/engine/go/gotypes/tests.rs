@@ -513,15 +513,90 @@ fn a_held_lock_keeps_a_second_build_out_until_its_tries_run_out() {
     // A process another test starts holds the lock's file, as every child
     // does between its fork and its exec, so a take is given a few tries.
     let take = |tries| {
-        super::lock::acquire(&lock, &|| Ok(false), tries, Duration::from_millis(2)).unwrap()
+        super::lock::acquire(
+            &lock,
+            &|| Ok(false),
+            tries,
+            Duration::from_millis(2),
+            &mut Events::default(),
+        )
+        .unwrap()
     };
     let held = take(100).unwrap();
     assert!(take(3).is_none());
+    // A wait that runs out says so, once.
+    let mut events = Events::default();
+    let waited = super::lock::acquire(
+        &lock,
+        &|| Ok(false),
+        3,
+        Duration::from_millis(10),
+        &mut events,
+    );
+    assert!(waited.unwrap().is_none());
+    assert_eq!(
+        events.0,
+        vec![events::Event {
+            key: events::BUILD_LOCK_TIMED_OUT,
+            level: events::Level::Warning,
+            fields: vec![
+                ("lock", Field::Path(lock.clone())),
+                ("seconds", Field::Float(0.03))
+            ],
+        }]
+    );
     // Another build producing the artifact meanwhile ends the wait.
-    let fresh = super::lock::acquire(&lock, &|| Ok(true), 100, Duration::from_millis(1));
+    let fresh = super::lock::acquire(
+        &lock,
+        &|| Ok(true),
+        100,
+        Duration::from_millis(1),
+        &mut Events::default(),
+    );
     assert!(fresh.unwrap().is_none());
     drop(held);
     assert!(take(100).is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_that_cannot_be_created_is_given_up_at_once() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("unusable");
+    // A file where the lock's folder must be, and a lock that is a link
+    // into a folder that is not there.
+    let folder = scratch.0.join("cache");
+    fs::write(&folder, "").unwrap();
+    let dangling = scratch.0.join("other").join(build::BUILD_LOCK);
+    fs::create_dir_all(dangling.parent().unwrap()).unwrap();
+    symlink(scratch.0.join("missing").join("x"), &dangling).unwrap();
+    for (lock, error) in [
+        (
+            folder.join(build::BUILD_LOCK),
+            format!("[Errno 17] File exists: '{}'", folder.display()),
+        ),
+        (
+            dangling.clone(),
+            format!(
+                "[Errno 2] No such file or directory: '{}'",
+                dangling.display()
+            ),
+        ),
+    ] {
+        let mut events = Events::default();
+        let started = std::time::Instant::now();
+        let taken = super::lock::acquire(
+            &lock,
+            &|| Ok(false),
+            600,
+            Duration::from_secs(1),
+            &mut events,
+        );
+        assert!(taken.unwrap().is_none());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(events.keys(), vec![events::BUILD_LOCK_UNUSABLE]);
+        assert_eq!(events.0[0].fields, vec![("error", Field::Text(error))]);
+    }
 }
 
 #[cfg(unix)]
@@ -532,13 +607,25 @@ fn a_folder_lock_of_a_dead_holder_is_cleared() {
     fs::create_dir_all(&lock).unwrap();
     // No process has this id: the kernel's ids stop well below it.
     fs::write(lock.join("pid"), "2147483000\n").unwrap();
-    let taken = super::lock::acquire(&lock, &|| Ok(false), 100, Duration::from_millis(2));
+    let taken = super::lock::acquire(
+        &lock,
+        &|| Ok(false),
+        100,
+        Duration::from_millis(2),
+        &mut Events::default(),
+    );
     assert!(taken.unwrap().is_some());
     assert!(lock.is_file());
     let live = scratch.0.join("live");
     fs::create_dir_all(&live).unwrap();
     fs::write(live.join("pid"), std::process::id().to_string()).unwrap();
-    let waited = super::lock::acquire(&live, &|| Ok(false), 2, Duration::from_millis(1));
+    let waited = super::lock::acquire(
+        &live,
+        &|| Ok(false),
+        2,
+        Duration::from_millis(1),
+        &mut Events::default(),
+    );
     assert!(waited.unwrap().is_none());
     assert!(live.is_dir());
 }
@@ -683,13 +770,14 @@ fn a_cache_that_cannot_be_written_or_a_go_that_cannot_start_is_a_failed_build() 
     let mut events = Events::default();
     assert!(build::build_tool(&go, &helper, &home, &quick(), &mut events).is_none());
     let cache = home.join("go_gotypes-1.27.2");
+    // The lock makes the cache's folder, and cannot (#3794).
     assert_eq!(
         events.0,
         vec![events::Event {
-            key: events::BUILD_FAILED,
+            key: events::BUILD_LOCK_UNUSABLE,
             level: events::Level::Warning,
             fields: vec![(
-                "stderr",
+                "error",
                 Field::Text(format!("[Errno 20] Not a directory: '{}'", cache.display()))
             )],
         }]

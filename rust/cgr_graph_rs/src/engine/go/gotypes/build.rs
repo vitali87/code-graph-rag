@@ -406,7 +406,8 @@ fn cached_tool(
         return Ok(None);
     }
     let fresh = || artifact_fresh(&binary, helper);
-    let mut compile = || compile_and_remember(go, helper, &cache, version, limits, events);
+    let mut compile =
+        |events: &mut Events| compile_and_remember(go, helper, &cache, version, limits, events);
     let built = build_cached_artifact(
         &cache,
         BUILD_LOCK,
@@ -414,6 +415,7 @@ fn cached_tool(
         &mut compile,
         limits.lock_tries,
         limits.lock_poll,
+        events,
     )?;
     Ok(built.then_some(binary))
 }

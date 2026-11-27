@@ -5,12 +5,18 @@
 //! first byte, which a whole-file `LockFileEx` covers), so a Python cgr and
 //! a Rust one sharing a `CGR_HOME` never build at once. A folder of that
 //! name is the lock of cgr before #1227, cleared once its holder is gone.
+//!
+//! Only a lock another process holds is waited for, and a wait that runs out
+//! is warned of. A lock that cannot be created (no permission, a read-only
+//! file system, a folder on its path that is a file) stays that way for
+//! every retry, so it is warned of at once and the build falls back (#3794).
 
 use std::fs::{self, File, OpenOptions};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::events::{self, text, Events, Field};
 use super::pypath::mkdir_parents;
 use super::pytext::{int_of_str, path_error_text};
 use crate::engine::go::read_head;
@@ -33,19 +39,27 @@ pub type Raised = String;
 
 /// `acquire_build_lock(lock, fresh, tries, poll)`: the lock, polled for up
 /// to `tries` times `poll` apart; `None` once `fresh` says another build
-/// produced the artifact meanwhile, once the tries run out, or when the
-/// file cannot be opened at all. An error `fresh` raises ends the wait.
+/// produced the artifact meanwhile, and, after one warning, when the lock
+/// cannot be created or the tries ran out. An error `fresh` raises ends the
+/// wait.
 pub fn acquire(
     lock: &Path,
     fresh: &dyn Fn() -> Result<bool, Raised>,
     tries: usize,
     poll: Duration,
+    events: &mut Events,
 ) -> Result<Option<Held>, Raised> {
     let mut file: Option<File> = None;
     for _ in 0..tries {
         if file.is_none() {
             clear_stale_legacy_lock_dir(lock);
-            file = open(lock);
+            match open(lock) {
+                Ok(opened) => file = opened,
+                Err(error) => {
+                    events.warn(events::BUILD_LOCK_UNUSABLE, vec![("error", text(error))]);
+                    return Ok(None);
+                }
+            }
         }
         if let Some(open) = &file {
             if open.try_lock().is_ok() {
@@ -57,11 +71,18 @@ pub fn acquire(
             return Ok(None);
         }
     }
+    events.warn(
+        events::BUILD_LOCK_TIMED_OUT,
+        vec![
+            ("lock", Field::Path(lock.to_path_buf())),
+            ("seconds", Field::Float(tries as f64 * poll.as_secs_f64())),
+        ],
+    );
     Ok(None)
 }
 
-/// `os.open(lock, O_RDWR | O_CREAT, 0o644)`, or `None` where it fails.
-fn open(lock: &Path) -> Option<File> {
+/// `os.open(lock, O_RDWR | O_CREAT, 0o644)`.
+fn open_once(lock: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -69,7 +90,33 @@ fn open(lock: &Path) -> Option<File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o644);
     }
-    options.open(lock).ok()
+    options.open(lock)
+}
+
+/// `_open_lock_file(lock)`: the lock file, made with its folder when
+/// missing, or `None` while a pre-#1227 lock folder holds the path; any
+/// other error, as Python's `OSError` prints it, is the lock's that cannot
+/// be created.
+fn open(lock: &Path) -> Result<Option<File>, Raised> {
+    if let Some(folder) = lock
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
+        mkdir_parents(folder).map_err(|(error, path)| path_error_text(&error, &path))?;
+    }
+    if let Ok(file) = open_once(lock) {
+        return Ok(Some(file));
+    }
+    // A folder lock refuses the open only until its holder is gone.
+    if lock.is_dir() {
+        return Ok(None);
+    }
+    // Not a folder now, though it may have been one at the open, which its
+    // holder has just removed: this open succeeds then, and gives the error
+    // that holds for every retry otherwise.
+    open_once(lock)
+        .map(Some)
+        .map_err(|error| path_error_text(&error, lock))
 }
 
 /// What the holder of a folder lock is known to be; off POSIX only
@@ -153,24 +200,24 @@ fn clear_stale_legacy_lock_dir(lock: &Path) {
 
 /// `build_cached_artifact(cache, artifact, fresh, compile, lock_name, tries,
 /// poll)`: whether the artifact is fresh afterwards, built at most once
-/// across every cgr sharing `cache`; `Err` for an error the cache's folder,
-/// `fresh` or `compile` raised.
+/// across every cgr sharing `cache`; `Err` for an error `fresh` or
+/// `compile` raised. The lock makes the cache's folder.
 pub fn build_cached_artifact(
     cache: &Path,
     lock_name: &str,
     fresh: &dyn Fn() -> Result<bool, Raised>,
-    compile: &mut dyn FnMut() -> Result<bool, Raised>,
+    compile: &mut dyn FnMut(&mut Events) -> Result<bool, Raised>,
     tries: usize,
     poll: Duration,
+    events: &mut Events,
 ) -> Result<bool, Raised> {
     if fresh()? {
         return Ok(true);
     }
-    mkdir_parents(cache).map_err(|(error, path)| path_error_text(&error, &path))?;
-    let Some(held) = acquire(&cache.join(lock_name), fresh, tries, poll)? else {
+    let Some(held) = acquire(&cache.join(lock_name), fresh, tries, poll, events)? else {
         return fresh();
     };
-    let built = fresh()? || compile()?;
+    let built = fresh()? || compile(events)?;
     drop(held);
     Ok(built && fresh()?)
 }

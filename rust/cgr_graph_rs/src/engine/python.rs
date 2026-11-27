@@ -890,6 +890,7 @@ fn events_list<'py>(py: Python<'py>, events: &[Event]) -> PyResult<Bound<'py, Py
                 match value {
                     Field::Text(text) => fields.set_item(name, text)?,
                     Field::Int(number) => fields.set_item(name, number)?,
+                    Field::Float(number) => fields.set_item(name, number)?,
                     Field::Path(path) => fields.set_item(name, path.as_os_str())?,
                     Field::Optional(text) => fields.set_item(name, text)?,
                 }

@@ -1,4 +1,4 @@
-//! What the driver has to say, as `frontend.py` logs it: each event names
+//! What the driver has to say, as `frontend.py` and `build_lock.py` log it: each event names
 //! its template in `codebase_rag/logs.py`, the level Python logs it at, and
 //! the fields the template is formatted with. The engine logs nothing
 //! itself; Python formats and logs each event in order, so a reader of the
@@ -26,6 +26,10 @@ pub const NO_FACTS: &str = "GO_FRONTEND_NO_FACTS";
 pub const QUERY_FAILED: &str = "GO_FRONTEND_QUERY_FAILED";
 /// `ls.GO_FRONTEND_REPLACE_LISTING_CUT`: `target`, `limit`.
 pub const REPLACE_LISTING_CUT: &str = "GO_FRONTEND_REPLACE_LISTING_CUT";
+/// `ls.FRONTEND_BUILD_LOCK_UNUSABLE`, the build lock's: `error`.
+pub const BUILD_LOCK_UNUSABLE: &str = "FRONTEND_BUILD_LOCK_UNUSABLE";
+/// `ls.FRONTEND_BUILD_LOCK_TIMED_OUT`, the build lock's: `lock`, `seconds`.
+pub const BUILD_LOCK_TIMED_OUT: &str = "FRONTEND_BUILD_LOCK_TIMED_OUT";
 
 /// Every template an event names, so a test can hold each to `logs.py`.
 pub const KEYS: &[&str] = &[
@@ -39,6 +43,8 @@ pub const KEYS: &[&str] = &[
     NO_FACTS,
     QUERY_FAILED,
     REPLACE_LISTING_CUT,
+    BUILD_LOCK_UNUSABLE,
+    BUILD_LOCK_TIMED_OUT,
 ];
 
 /// The level Python logs an event at, as loguru names it.
@@ -60,10 +66,12 @@ impl Level {
 }
 
 /// A field's value as `str.format` writes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Field {
     Text(String),
     Int(i64),
+    /// A float, which the template formats (`{seconds:g}`).
+    Float(f64),
     /// A path, as `str(path)` spells it.
     Path(PathBuf),
     /// `None` where Python formats the field from `None`.
@@ -71,7 +79,7 @@ pub enum Field {
 }
 
 /// One event: a template's name, its level and its fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Event {
     pub key: &'static str,
     pub level: Level,
