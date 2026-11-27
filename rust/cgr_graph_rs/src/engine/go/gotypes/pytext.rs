@@ -164,6 +164,31 @@ pub fn os_text(s: &OsStr) -> String {
     string_from_os_str(s).into_owned()
 }
 
+/// The code points of the str Python holds for `s`, a lone surrogate as
+/// itself, so strs sort as `sorted` sorts them.
+pub fn code_points(s: &OsStr) -> Vec<u32> {
+    os_text(s)
+        .chars()
+        .map(|c| match c as u32 {
+            code if STAND_INS.contains(&code) => code - STAND_INS.start() + FIRST_SURROGATE,
+            code => code,
+        })
+        .collect()
+}
+
+/// A str's code points as `str.encode("utf-8", "backslashreplace")`
+/// encodes them: a lone surrogate, which UTF-8 cannot hold, as `\udcxx`.
+pub fn backslashed_utf8(code_points: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(code_points.len());
+    for &code in code_points {
+        match char::from_u32(code) {
+            Some(c) => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+            None => out.extend_from_slice(format!("\\u{code:04x}").as_bytes()),
+        }
+    }
+    out
+}
+
 /// `repr` of a list of strs: `['a', 'b']`.
 pub fn list_repr(items: &[String]) -> String {
     let parts: Vec<String> = items.iter().map(|item| repr(item)).collect();

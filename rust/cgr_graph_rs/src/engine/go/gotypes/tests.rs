@@ -3,12 +3,15 @@
 //! `frontend.py` itself, on real and fake toolchains.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::events::{self, Events, Field};
+use super::goflags::{self, GOFLAGS};
 use super::payload::{self, InRepoModules, Pair, Position, SiteKey};
+use super::process::Env;
 #[cfg(unix)]
 use super::pypath::{dirname, is_within, join, normpath, parts_below};
 use super::pytext::{int_of_str, list_repr, repr, seconds_text, shlex_join, shlex_quote};
@@ -453,17 +456,33 @@ fn a_failed_build_is_remembered_and_not_retried() {
         .join("go_gotypes-1.27.2")
         .join(build::BUILD_FAILED_MARKER);
     let written = fs::read_to_string(&marker).unwrap();
-    assert!(written.starts_with(r#"{"go_version": "go1.27.2", "failed_at": "#));
+    let settings = build::go_settings(&build::host_build_env());
+    assert!(written.starts_with(&format!(
+        r#"{{"go_version": "go1.27.2", "go_settings": "{settings}", "failed_at": "#
+    )));
     let mut again = Events::default();
     assert!(build::build_tool(&go, &helper, &home, &quick(), &mut again).is_none());
     assert_eq!(again.keys(), vec![events::BUILD_FAILED_EARLIER]);
     assert_eq!(again.0[0].fields[1], ("minutes", Field::Int(60)));
-    // Past the hour, or with another Go, it is built again.
-    let old = r#"{"go_version": "go1.27.2", "failed_at": 1000.0}"#;
-    fs::write(&marker, old).unwrap();
-    let mut later = Events::default();
-    assert!(build::build_tool(&go, &helper, &home, &quick(), &mut later).is_none());
-    assert_eq!(later.keys(), vec![events::BUILD_FAILED]);
+    // Past the hour, or under other Go settings, it is built again; a
+    // marker without the settings is one written before #3806.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let other = "0".repeat(64);
+    for stale in [
+        format!(
+            r#"{{"go_version": "go1.27.2", "go_settings": "{settings}", "failed_at": 1000.0}}"#
+        ),
+        format!(r#"{{"go_version": "go1.27.2", "go_settings": "{other}", "failed_at": {now}}}"#),
+        format!(r#"{{"go_version": "go1.27.2", "failed_at": {now}}}"#),
+    ] {
+        fs::write(&marker, &stale).unwrap();
+        let mut later = Events::default();
+        assert!(build::build_tool(&go, &helper, &home, &quick(), &mut later).is_none());
+        assert_eq!(later.keys(), vec![events::BUILD_FAILED], "{stale}");
+    }
 }
 
 #[cfg(unix)]
@@ -817,4 +836,178 @@ fn no_anchor_runs_nothing() {
     let outcome = super::type_facts(&request);
     assert!(outcome.events.0.is_empty());
     assert_eq!(outcome.facts, payload::Facts::default());
+}
+
+// --- GOFLAGS (#3797, #3805, #3806) ----------------------------------------
+
+/// The module file and the rest of `goflags`, as `_split_modfile` gives
+/// them.
+fn split(goflags: &str) -> (String, String) {
+    let split = goflags::split_modfile(OsStr::new(goflags));
+    (
+        split.modfile.into_string().unwrap(),
+        split.rest.into_string().unwrap(),
+    )
+}
+
+fn split_into(modfile: &str, rest: &str) -> (String, String) {
+    (modfile.to_owned(), rest.to_owned())
+}
+
+/// The GOFLAGS the helper is built with, as `_build_goflags` gives it.
+fn built(goflags: &str) -> String {
+    goflags::build_goflags(OsStr::new(goflags))
+        .into_string()
+        .unwrap()
+}
+
+/// The GOFLAGS a run is handed for `goflags`, `None` for unset.
+fn run_goflags(goflags: Option<&str>) -> Option<String> {
+    let mut env = Env::default();
+    if let Some(goflags) = goflags {
+        env.set(GOFLAGS, goflags);
+    }
+    goflags::without_modfile(&mut env);
+    env.get(GOFLAGS)
+        .map(|value| value.to_str().unwrap().to_owned())
+}
+
+#[test]
+fn a_quoted_field_is_one_flag_blanks_and_all() {
+    assert_eq!(
+        split("-tags=x '-modfile=alt b.mod' -mod=mod"),
+        split_into("alt b.mod", "-tags=x -mod=mod")
+    );
+    assert_eq!(
+        split("-tags=x\t\"-modfile=alt b.mod\""),
+        split_into("alt b.mod", "-tags=x")
+    );
+    // The field ends at its closing quote, and what follows is another.
+    assert_eq!(split("'-modfile=a'b"), split_into("a", "b"));
+    // A quote no same quote closes opens a field that runs to the next
+    // blank, here one named `'-modfile`.
+    assert_eq!(split("'-modfile=a b"), split_into("", "'-modfile=a b"));
+    assert_eq!(split("\"-modfile=a' b"), split_into("", "\"-modfile=a' b"));
+}
+
+#[test]
+fn both_spellings_are_cut_and_the_last_modfile_wins() {
+    assert_eq!(
+        split("-mod=mod --modfile=alt.mod"),
+        split_into("alt.mod", "-mod=mod")
+    );
+    assert_eq!(
+        split("-modfile=other.mod -modfile=/abs/alt.mod"),
+        split_into("/abs/alt.mod", "")
+    );
+    // Each field goes with the blanks before it; the blanks after stay.
+    assert_eq!(
+        split("--modfile=a.mod -mod=mod -modfile=b.mod"),
+        split_into("b.mod", " -mod=mod")
+    );
+    assert_eq!(
+        split("-modfile=alt.mod -mod=mod"),
+        split_into("alt.mod", " -mod=mod")
+    );
+    // A flag given no value, or of another name, is not a -modfile.
+    assert_eq!(split("-modfile"), split_into("", "-modfile"));
+    assert_eq!(split("-modfiles=x.mod"), split_into("", "-modfiles=x.mod"));
+    assert_eq!(
+        split("---modfile=x.mod"),
+        split_into("", "---modfile=x.mod")
+    );
+}
+
+#[test]
+fn an_empty_modfile_names_go_mod() {
+    assert_eq!(split("-modfile=alt.mod -modfile="), split_into("", ""));
+    assert_eq!(split("-modfile="), split_into("", ""));
+    assert_eq!(split("-modfile=a=b.mod"), split_into("a=b.mod", ""));
+}
+
+#[test]
+fn the_build_keeps_each_modcacherw_as_written_and_nothing_else() {
+    assert_eq!(built("-mod=vendor -modcacherw"), "-modcacherw");
+    assert_eq!(
+        built("--modcacherw '-modfile=alt b.mod' -mod=mod"),
+        "--modcacherw"
+    );
+    assert_eq!(
+        built("'-modcacherw=false'\t-modfile=alt.mod"),
+        "'-modcacherw=false'"
+    );
+    assert_eq!(
+        built("-modcacherw\t\t--modcacherw=true"),
+        "-modcacherw --modcacherw=true"
+    );
+    assert_eq!(built("-mod=vendor -tags=x"), goflags::NO_GOFLAGS);
+    assert_eq!(built("-modfile=alt.mod"), goflags::NO_GOFLAGS);
+    assert_eq!(built("   "), goflags::NO_GOFLAGS);
+}
+
+#[test]
+fn a_run_keeps_the_rest_and_a_lone_modfile_leaves_one_blank() {
+    assert_eq!(
+        run_goflags(Some("-modfile=alt.mod")).as_deref(),
+        Some(goflags::NO_GOFLAGS)
+    );
+    assert_eq!(
+        run_goflags(Some("-mod=mod -modfile=alt.mod")).as_deref(),
+        Some("-mod=mod")
+    );
+    // Blanks left after the cut are a GOFLAGS of their own.
+    assert_eq!(
+        run_goflags(Some("  -modfile=alt.mod  ")).as_deref(),
+        Some("  ")
+    );
+    // Without a -modfile GOFLAGS is left as it was, an empty one too.
+    assert_eq!(run_goflags(Some("-mod=mod")).as_deref(), Some("-mod=mod"));
+    assert_eq!(run_goflags(Some("-modfile")).as_deref(), Some("-modfile"));
+    assert_eq!(run_goflags(Some("")).as_deref(), Some(""));
+}
+
+#[test]
+fn an_unset_goflags_stays_unset_and_names_go_mod() {
+    assert_eq!(run_goflags(None), None);
+    assert_eq!(split(""), split_into("", ""));
+    assert_eq!(built(""), goflags::NO_GOFLAGS);
+}
+
+#[cfg(unix)]
+#[test]
+fn every_byte_outside_a_cut_field_is_kept() {
+    use std::os::unix::ffi::OsStrExt;
+    let split = goflags::split_modfile(OsStr::from_bytes(b"-tags=caf\xe9 -modfile=b\xffd.mod"));
+    assert_eq!(split.rest.as_bytes(), b"-tags=caf\xe9");
+    assert_eq!(split.modfile.as_bytes(), b"b\xffd.mod");
+}
+
+#[test]
+fn the_go_settings_digest_is_pythons() {
+    // hashlib.sha256("GOA=x\0GOTOOLCHAIN=local\0".encode()).hexdigest():
+    // only the GO variables, sorted by name.
+    let mut env = Env::default();
+    env.set("GOTOOLCHAIN", "local");
+    env.set("CGO_ENABLED", "0");
+    env.set("NOT_GO", "1");
+    env.set("GOA", "x");
+    assert_eq!(
+        build::go_settings(&env),
+        "f1edfcce394c70237c8294817c021265456df6bb472947c397408b119b3710bf"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_go_setting_that_is_not_utf8_is_digested_as_python_encodes_it() {
+    // As os.environ holds it, "caf\udce9", encoded with backslashreplace.
+    use std::os::unix::ffi::OsStrExt;
+    let mut env = Env::default();
+    env.set("GOTOOLCHAIN", "local");
+    env.set("GOA", "x");
+    env.set("GOB", OsStr::from_bytes(b"caf\xe9.example.com"));
+    assert_eq!(
+        build::go_settings(&env),
+        "63a451b410a558331ef55fb1edf5abf77db49a9a7025a6bfa6f9030ba913a4cf"
+    );
 }

@@ -7,14 +7,22 @@
 //! - **The build** (`build`, with `lock`): in
 //!   `<CGR_HOME>/go_gotypes-<the helper's go directive>/`, with the same
 //!   cache, the same lock, the same freshness rule and the same marker of a
-//!   failed build as Python's, so the two share one cache.
+//!   failed build as Python's, so the two share one cache. It is built with
+//!   `GOWORK=off` and GOFLAGS cut to `-modcacherw`, and the marker holds a
+//!   digest of the build's Go settings (#3806).
 //! - **The runs**: one per module anchor, in sorted order, as `gotypes
 //!   <anchor>` with `CGR_IGNORE_DIRS`, `CGR_GO_OVERLAY` when there is an
 //!   overlay, `GOTOOLCHAIN=local` and `CGO_ENABLED=0` over this process's
-//!   environment, each stopped at its timeout (`process`). A failed anchor
-//!   is recorded as degraded and the others keep their facts.
+//!   environment, each stopped at its timeout (`process`). A GOFLAGS
+//!   `-modfile` is cut out of the run's GOFLAGS and handed over in
+//!   `CGR_GO_MODFILE` instead, which the helper makes a build flag (#3805).
+//!   A failed anchor is recorded as degraded and the others keep their
+//!   facts.
 //! - **The overlay** (`overlay`): every pipe, socket and device the loads
-//!   could open, #3744's `replace` and `go.work` folders included.
+//!   could open, #3744's `replace` and `go.work` folders included, and the
+//!   `replace` of the module file a `-modfile` names (#3797).
+//! - **GOFLAGS** (`goflags`): split into fields once, the one way, for the
+//!   build, the runs and the overlay.
 //! - **The answer** (`payload`): facts or a refusal, never a part of them.
 //! - **The events** (`events`): what Python logs, in order, with today's
 //!   templates; the engine logs nothing itself.
@@ -28,6 +36,7 @@
 
 pub mod build;
 pub mod events;
+pub mod goflags;
 mod lock;
 pub mod overlay;
 pub mod payload;
@@ -58,6 +67,9 @@ const IGNORE_DIRS_ENV: &str = "CGR_IGNORE_DIRS";
 const IGNORE_DIRS_SEPARATOR: &str = ",";
 /// The overlay file the helper hands its loads.
 const OVERLAY_ENV: &str = "CGR_GO_OVERLAY";
+/// The module file a GOFLAGS `-modfile` names, which the helper hands its
+/// loads as a build flag (`_MODFILE_ENV`).
+const MODFILE_ENV: &str = "CGR_GO_MODFILE";
 /// What a module anchor at the repository's root is recorded as.
 const ROOT_ANCHOR: &str = ".";
 const EXIT_PREFIX: &str = "exit ";
@@ -145,13 +157,19 @@ fn in_repo_modules(modules: &[(String, PathBuf)]) -> InRepoModules {
     found
 }
 
-/// The environment of every helper run (`_run_tool_once`).
+/// The environment of every helper run (`_run_tool_once`): GOFLAGS with
+/// its `-modfile` fields cut out, since go/packages asks Go its version
+/// outside module mode, where Go refuses `-modfile`, and the module file
+/// in `CGR_GO_MODFILE`, always set, empty for go.mod (#3805). The user's
+/// GOWORK is kept.
 fn run_env(ignored_dirs: &[String], overlay: Option<&Path>) -> Env {
     let mut env = build::go_env();
+    goflags::without_modfile(&mut env);
     let mut names: Vec<&str> = ignored_dirs.iter().map(String::as_str).collect();
     names.sort_unstable();
     names.dedup();
     env.set(IGNORE_DIRS_ENV, names.join(IGNORE_DIRS_SEPARATOR));
+    env.set(MODFILE_ENV, goflags::modfile_flag());
     if let Some(overlay) = overlay {
         env.set(OVERLAY_ENV, overlay.as_os_str());
     }
