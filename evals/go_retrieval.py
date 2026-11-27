@@ -9,6 +9,8 @@ from typing import Annotated
 
 import typer
 
+from codebase_rag import index_engine
+
 from . import constants as ec
 from .retrieval_eval import (
     RETRIEVAL_SPECS,
@@ -46,7 +48,10 @@ def main(
     out_dir: Annotated[
         Path, typer.Option(help="Directory for go_retrieval_scores.csv and diff json.")
     ] = Path(ec.DEFAULT_OUT_DIR),
+    preview: Annotated[str, typer.Option(help=ec.PREVIEW_HELP)] = "",
 ) -> None:
+    if preview:
+        index_engine.PREVIEW = index_engine.parse_preview(preview)
     run_retrieval_eval(_SPEC, target, project_name, out_dir)
 
 

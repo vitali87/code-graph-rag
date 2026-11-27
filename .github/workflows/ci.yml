@@ -703,6 +703,33 @@ jobs:
           echo "${#files[@]} test files"
           uv run --no-sync pytest -n auto -m "not integration" --tb=short -rs "${files[@]}"
 
+      # The three Go evaluations (docs/reports/PHASE3_GO.md, section 9), on
+      # Python and on the Rust engine under the preview: each scores the
+      # same on both, so no step of the port can lose what they measure.
+      # The build variants at a small case count; the default move runs
+      # them at 400 (gate 5).
+      - name: Run the Go evaluations on Python and on the Rust engine
+        env:
+          GO_EVAL_TARGET: codebase_rag/parsers/go_frontend/gotypes
+        run: |
+          for engine in python rust; do
+            out="$RUNNER_TEMP/go-evals-$engine"
+            mkdir -p "$out"
+            preview=()
+            if [[ "$engine" == rust ]]; then preview=(--preview go); fi
+            CGR_INDEX_ENGINE="go=$engine" uv run --no-sync python -m evals.go_l1 \
+              --target "$GO_EVAL_TARGET" --out-dir "$out" "${preview[@]}"
+            CGR_INDEX_ENGINE="go=$engine" uv run --no-sync python -m evals.go_retrieval \
+              --target "$GO_EVAL_TARGET" --out-dir "$out" "${preview[@]}"
+            CGR_INDEX_ENGINE="go=$engine" uv run --no-sync python -m evals.go_build_variants \
+              --cases 40 --seed 7 --renames 4 "${preview[@]}" > "$out/go_build_variants.json"
+          done
+          for scores in go_scores.csv go_retrieval_scores.csv go_build_variants.json; do
+            echo "== $scores"
+            cat "$RUNNER_TEMP/go-evals-rust/$scores"
+            diff "$RUNNER_TEMP/go-evals-python/$scores" "$RUNNER_TEMP/go-evals-rust/$scores"
+          done
+
   # The graphs of pinned public repositories, one or more per language
   # (fixtures/reference_graphs, issue #3629). A change to what the indexer
   # records must come with the regenerated graph, so it shows in the pull
