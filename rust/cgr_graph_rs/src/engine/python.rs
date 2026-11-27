@@ -11,10 +11,12 @@
 //! The Go engine's methods (`go_*`, `engine::go`), which nothing a user
 //! runs calls yet: only a run under the preview asks for Go's index. A Go
 //! build constraint crosses as `builds.Expr`'s fields in order, `(op, name,
-//! parts, size, depth)`, each of `parts` the same.
+//! parts, size, depth)`, each of `parts` the same. `go_index` hands the
+//! index back with a `GoIndex`, which holds it until stage 6 hands it to
+//! `go_link`, the type checker's join and the interface link.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -25,7 +27,8 @@ use pyo3::types::{PyBytes, PyList, PyString, PyTuple};
 use super::discover;
 use super::go::builds::Expr;
 use super::go::imports::ModulePath;
-use super::go::{syntax, GO_LANGUAGE};
+use super::go::link::{self, Facts, Property};
+use super::go::{interfaces, syntax, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
 use super::merge::{self, FileSummary, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
@@ -619,6 +622,36 @@ impl PyEngine {
         syntax::FIELDS.to_vec()
     }
 
+    /// The graph's names the interface link's rows carry, each as `(name in
+    /// codebase_rag/constants, value)` (`engine::go::link::NAMES`).
+    #[classattr]
+    #[pyo3(name = "GO_LINK_NAMES")]
+    fn go_link_names() -> Vec<(&'static str, &'static str)> {
+        link::NAMES.to_vec()
+    }
+
+    /// Go's predeclared types, its predeclared aliases with the types they
+    /// stand for, and its predeclared interfaces with their methods'
+    /// `(name, params, results)`, as the link holds them
+    /// (`engine::go::interfaces`).
+    #[classattr]
+    #[pyo3(name = "GO_PREDECLARED")]
+    #[allow(clippy::type_complexity)]
+    fn go_predeclared() -> (
+        Vec<&'static str>,
+        Vec<(&'static str, &'static str)>,
+        Vec<(&'static str, Vec<interfaces::BuiltinMethod>)>,
+    ) {
+        (
+            interfaces::PREDECLARED_TYPES.to_vec(),
+            interfaces::PREDECLARED_ALIASES.to_vec(),
+            interfaces::BUILTIN_INTERFACES
+                .iter()
+                .map(|(name, methods)| (*name, methods.to_vec()))
+                .collect(),
+        )
+    }
+
     /// Each Go file of `paths` read and parsed on the pool, one parser per
     /// worker, with the Go grammar compiled in: its tree as
     /// `Grammar.describe` reports one, or None for a file that cannot be
@@ -668,9 +701,11 @@ impl PyEngine {
     /// discovery found them). Go's part crosses as `GoIndexParts`' fields
     /// (`codebase_rag/go_engine.py`): the Go modules, the registrations in
     /// order, each class's parents, each Go module's imports, the package
-    /// clauses, the method signatures, the first results and each Go file's
-    /// build constraint. Raises `ValueError` where Python raises on a
-    /// pattern pathspec refuses. The interpreter lock is released meanwhile.
+    /// clauses, the method signatures, the first results, each Go file's
+    /// build constraint and each interface's declaration `(qn, embeds,
+    /// package, file)`; then the `GoIndex` that holds the index for
+    /// `go_link`. Raises `ValueError` where Python raises on a pattern
+    /// pathspec refuses. The interpreter lock is released meanwhile.
     #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, module_paths, exclude = None, unignore = None))]
     #[allow(clippy::too_many_arguments)]
     fn go_index<'py>(
@@ -704,7 +739,65 @@ impl PyEngine {
         let index = py
             .detach(|| self.engine.go_index(claims, &inputs, &module_paths))
             .map_err(value_error)?;
-        go_index_tuple(py, index)
+        let parts = go_index_tuple(py, &index)?;
+        let held = Bound::new(
+            py,
+            PyGoIndex {
+                index,
+                root,
+                project_name,
+            },
+        )?;
+        let mut items: Vec<Bound<'py, PyAny>> = parts.iter().collect();
+        items.push(held.into_any());
+        PyTuple::new(py, items)
+    }
+
+    /// Stages 5 and 6 for Go over `index`, the one `go_index` handed back:
+    /// the type checker's proven pairs joined by position and the interface
+    /// link (`engine::go::link`). `imports` are each Go module's import map
+    /// as the run holds it at stage 6, `implements` each proven pair as two
+    /// `(file, line, column)` positions (the implementer's, the
+    /// interface's), `analysed` the module roots the type checker analysed,
+    /// `checked` the files it type-checked and `compared` the declarations it
+    /// compared. Crosses as `GoLinkParts`' fields (`go_engine.py`): the
+    /// relationship rows `(start label, start qn, rel_type, end label, end
+    /// qn, properties or None)` and the node rows `(label, properties)`, in
+    /// the order Python writes them, then the proven and guessed pairs, each
+    /// interface's bases, the builds of each pair, the predeclared names each
+    /// package declares, the build variants' methods and the interfaces
+    /// declared per build. The interpreter lock is released meanwhile.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn go_link<'py>(
+        &self,
+        py: Python<'py>,
+        index: &PyGoIndex,
+        imports: Vec<(String, Vec<(String, String)>)>,
+        implements: Vec<((String, usize, usize), (String, usize, usize))>,
+        analysed: Vec<String>,
+        checked: Vec<String>,
+        compared: Vec<(String, usize, usize)>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let imports: HashMap<String, HashMap<String, String>> = imports
+            .into_iter()
+            .map(|(module_qn, mapping)| (module_qn, mapping.into_iter().collect()))
+            .collect();
+        let facts = Facts {
+            implements,
+            analysed_roots: analysed.into_iter().collect(),
+            checked_files: checked.into_iter().collect(),
+            compared,
+        };
+        let found = py.detach(|| {
+            link::link(
+                &index.index,
+                &index.root,
+                &index.project_name,
+                &imports,
+                &facts,
+            )
+        });
+        go_link_tuple(py, found)
     }
 
     /// `read_package_clause(path)` for each Go file of `paths`, in order.
@@ -755,8 +848,83 @@ fn constraint_tuple<'py>(py: Python<'py>, constraint: &Expr) -> PyResult<Bound<'
         .into_pyobject(py)
 }
 
+/// A Go project index `go_index` read, held for `go_link` at stage 6: the
+/// index, the repository's root and its project.
+#[pyclass(frozen, name = "GoIndex", module = "cgr_graph_rs")]
+pub struct PyGoIndex {
+    index: merge::ProjectIndex,
+    root: PathBuf,
+    project_name: String,
+}
+
+/// A row's property value as Python's dict holds it.
+fn property<'py>(py: Python<'py>, value: &Property) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match value {
+        Property::Text(text) => PyString::new(py, text).into_any(),
+        Property::Number(number) => number.into_pyobject(py)?.into_any(),
+    })
+}
+
+fn properties<'py>(
+    py: Python<'py>,
+    found: &[(&'static str, Property)],
+) -> PyResult<Vec<(&'static str, Bound<'py, PyAny>)>> {
+    found
+        .iter()
+        .map(|(key, value)| Ok((*key, property(py, value)?)))
+        .collect()
+}
+
+/// The join's and the link's answers as they cross to Python (see
+/// `go_link`).
+fn go_link_tuple(py: Python<'_>, found: link::Link) -> PyResult<Bound<'_, PyTuple>> {
+    let relationships = found
+        .relationships
+        .iter()
+        .map(|row| {
+            let written = match &row.properties {
+                None => None,
+                Some(found) => Some(properties(py, found)?),
+            };
+            Ok((
+                row.start.0,
+                row.start.1.as_str(),
+                row.rel_type,
+                row.end.0,
+                row.end.1.as_str(),
+                written,
+            ))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let nodes = found
+        .nodes
+        .iter()
+        .map(|row| Ok((row.label, properties(py, &row.properties)?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    let pair_builds = found
+        .pair_builds
+        .iter()
+        .map(|(pair, builds)| Ok((pair.clone(), constraint_tuple(py, builds)?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    (
+        relationships,
+        nodes,
+        found.proven,
+        found.guessed,
+        found.parents,
+        pair_builds,
+        found.shadows,
+        found.variant_methods,
+        found.declaration_variants,
+    )
+        .into_pyobject(py)
+}
+
 /// Go's part of a project index as it crosses to Python (see `go_index`).
-fn go_index_tuple(py: Python<'_>, index: merge::ProjectIndex) -> PyResult<Bound<'_, PyTuple>> {
+fn go_index_tuple<'py>(
+    py: Python<'py>,
+    index: &merge::ProjectIndex,
+) -> PyResult<Bound<'py, PyTuple>> {
     let go_modules: Vec<(String, String)> = index
         .modules
         .iter()
@@ -786,14 +954,14 @@ fn go_index_tuple(py: Python<'_>, index: merge::ProjectIndex) -> PyResult<Bound<
     let methods: Vec<_> = index
         .go
         .methods
-        .into_iter()
+        .iter()
         .map(|(qn, spec)| {
             (
-                qn,
-                spec.signature.params,
-                spec.signature.results,
-                spec.package,
-                spec.file,
+                qn.as_str(),
+                &spec.signature.params,
+                &spec.signature.results,
+                spec.package.as_str(),
+                spec.file.as_str(),
             )
         })
         .collect();
@@ -803,15 +971,29 @@ fn go_index_tuple(py: Python<'_>, index: merge::ProjectIndex) -> PyResult<Bound<
         .iter()
         .map(|(path, constraint)| Ok((path.clone(), constraint_tuple(py, constraint)?)))
         .collect::<PyResult<Vec<_>>>()?;
+    let interfaces: Vec<_> = index
+        .go
+        .interfaces
+        .iter()
+        .map(|(qn, decl)| {
+            (
+                qn.as_str(),
+                &decl.embeds,
+                decl.package.as_str(),
+                decl.file.as_str(),
+            )
+        })
+        .collect();
     (
         go_modules,
         registered,
-        index.parents.into_iter().collect::<Vec<_>>(),
+        index.parents.iter().collect::<Vec<_>>(),
         imports,
-        index.go.packages.into_iter().collect::<Vec<_>>(),
+        index.go.packages.iter().collect::<Vec<_>>(),
         methods,
-        index.go.return_types.into_iter().collect::<Vec<_>>(),
+        index.go.return_types.iter().collect::<Vec<_>>(),
         builds,
+        interfaces,
     )
         .into_pyobject(py)
 }
@@ -1079,5 +1261,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyEngine>()?;
     m.add_class::<PyIgnoreRules>()?;
     m.add_class::<PyChangeBaseline>()?;
-    m.add_class::<PyModuleNaming>()
+    m.add_class::<PyModuleNaming>()?;
+    m.add_class::<PyGoIndex>()
 }

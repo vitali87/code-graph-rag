@@ -70,7 +70,12 @@ from . import logs as ls
 from .canonical_graph import difference_in_order
 from .embedded_graph.extension import rust_extension
 from .language_spec import LANGUAGE_SPECS, get_language_for_extension
-from .types_defs import DescribedNode, NodeIdentifier
+from .types_defs import (
+    DescribedNode,
+    GoLinkNode,
+    GoLinkRelationship,
+    NodeIdentifier,
+)
 from .utils.path_utils import (
     cached_relative_path,
     readable_name,
@@ -300,10 +305,35 @@ type RawGoIndex = tuple[
     list[RawGoMethod],
     list[tuple[str, str]],
     list[tuple[str, RawGoConstraint]],
+    list[RawGoInterface],
+    GoIndexHandle,
 ]
 # A Go module the discovery found: its module path, its folder from the root
 # dotted, and its folder (`discover_go_module_paths`).
 type GoModulePath = tuple[str, str, Path]
+# A Go interface's declaration as `Engine.go_index` hands it back: `(qn,
+# embeds as written, package, file)`.
+type RawGoInterface = tuple[str, list[str], str, str]
+# A position the type checker names a declaration by: its file from the root,
+# its line and column.
+type GoPosition = tuple[str, int, int]
+# `Engine.go_link`: `GoLinkParts` but each pair's builds as a raw constraint.
+type RawGoLink = tuple[
+    list[GoLinkRelationship],
+    list[GoLinkNode],
+    list[tuple[str, str]],
+    list[tuple[str, str]],
+    list[tuple[str, list[str]]],
+    list[tuple[tuple[str, str], RawGoConstraint]],
+    list[tuple[str, list[str]]],
+    list[tuple[str, list[tuple[str, list[str]]]]],
+    list[tuple[str, list[str]]],
+]
+
+
+class GoIndexHandle(Protocol):
+    """The Go project index `Engine.go_index` read, held for
+    `Engine.go_link` at stage 6."""
 
 
 class Engine(Protocol):
@@ -435,7 +465,8 @@ class Engine(Protocol):
 
     # Go's definitions (phase 3, step 4; go_engine.py), which only a run
     # under the preview asks for: the project index of a run's files with
-    # Go's part filled, read on the pool and folded in walk order.
+    # Go's part filled, read on the pool and folded in walk order, and the
+    # handle that holds it for the interface link.
     def go_index(
         self,
         root: Path,
@@ -447,6 +478,20 @@ class Engine(Protocol):
         exclude: Iterable[str] | None = None,
         unignore: Iterable[str] | None = None,
     ) -> RawGoIndex: ...
+
+    # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
+    # join and the interface link at stage 6, on the index `go_index` read,
+    # given each Go module's imports as the run holds them then and the type
+    # checker's facts.
+    def go_link(
+        self,
+        index: GoIndexHandle,
+        imports: Sequence[tuple[str, Sequence[tuple[str, str]]]],
+        implements: Sequence[tuple[GoPosition, GoPosition]],
+        analysed: Sequence[str],
+        checked: Sequence[str],
+        compared: Sequence[GoPosition],
+    ) -> RawGoLink: ...
 
 
 class IgnoreRules(Protocol):

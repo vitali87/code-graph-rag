@@ -48,8 +48,8 @@ languages whose port is under way, such as `go`: for the session it sets
 `index_engine.PREVIEW`, so `rust` and `both` put them on Rust too, and `both`
 compares every repository holding one. A module flag of this process: a
 `cgr` a test starts runs without it. The Rust side holds what the port has
-moved so far, for Go its definitions (go_engine.py), and Python's passes
-for the rest.
+moved so far, for Go its definitions and its interfaces (go_engine.py), and
+Python's passes for the rest.
 
 `@pytest.mark.index_engine("go=python")` sets one test's selection over the
 mode's, for an internals test that must stay on Python until it is

@@ -588,6 +588,9 @@ EG_RUST_MODULE_PLAN = "module_plan"
 # The Go engine's index (go_engine.py), which an extension from before phase
 # 3's step 4 lacks.
 EG_RUST_GO_INDEX = "go_index"
+# The Go engine's join and interface link (go_engine.py), which an extension
+# from before phase 3's step 6 lacks.
+EG_RUST_GO_LINK = "go_link"
 # The grammars compiled into it (crate_grammars.py), which an extension from
 # before phase 2's step 9 lacks, and the method that hands one to
 # py-tree-sitter, as a grammar package's `language` does.
