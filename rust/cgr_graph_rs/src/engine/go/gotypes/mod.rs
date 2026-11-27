@@ -1,0 +1,237 @@
+//! The Go type checker's driver (docs/reports/PHASE3_GO.md, section 2): a
+//! port of `codebase_rag/parsers/go_frontend/frontend.py`, which builds,
+//! runs and reads the Go helper in `parsers/go_frontend/gotypes/`. The
+//! helper stays a Go program, unchanged, since `go/types` exists only in
+//! Go; the engine drives it exactly as `frontend.py` does.
+//!
+//! - **The build** (`build`, with `lock`): in
+//!   `<CGR_HOME>/go_gotypes-<the helper's go directive>/`, with the same
+//!   cache, the same lock, the same freshness rule and the same marker of a
+//!   failed build as Python's, so the two share one cache.
+//! - **The runs**: one per module anchor, in sorted order, as `gotypes
+//!   <anchor>` with `CGR_IGNORE_DIRS`, `CGR_GO_OVERLAY` when there is an
+//!   overlay, `GOTOOLCHAIN=local` and `CGO_ENABLED=0` over this process's
+//!   environment, each stopped at its timeout (`process`). A failed anchor
+//!   is recorded as degraded and the others keep their facts.
+//! - **The overlay** (`overlay`): every pipe, socket and device the loads
+//!   could open, #3744's `replace` and `go.work` folders included.
+//! - **The answer** (`payload`): facts or a refusal, never a part of them.
+//! - **The events** (`events`): what Python logs, in order, with today's
+//!   templates; the engine logs nothing itself.
+//!
+//! Where Python raises past its own handlers and so ends the index (an
+//! unwritable cache, a `go` that cannot be started for the build, output
+//! that is not UTF-8), the engine degrades the type checker instead, with
+//! the warning that names the cause. Python finds `go` on `PATH` and the
+//! module anchors (`discover_go_module_paths`), and hands both over.
+
+pub mod build;
+pub mod events;
+mod lock;
+pub mod overlay;
+pub mod payload;
+pub mod process;
+pub mod pypath;
+pub mod pytext;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use events::{Events, Field};
+use payload::{Facts, InRepoModules};
+use process::{Env, Finished};
+use pytext::{os_text, spawn_error_text, timeout_text};
+
+use crate::engine::state::resolve;
+
+/// What the helper's build and runs set over the caller's environment:
+/// the installed toolchain, never a download of another, and no cgo, so a
+/// binary in a shared cache runs on every machine it may span.
+pub const GO_ENV: [(&str, &str); 2] = [("GOTOOLCHAIN", "local"), ("CGO_ENABLED", "0")];
+/// The ignored folder names the helper leaves out of its facts.
+const IGNORE_DIRS_ENV: &str = "CGR_IGNORE_DIRS";
+const IGNORE_DIRS_SEPARATOR: &str = ",";
+/// The overlay file the helper hands its loads.
+const OVERLAY_ENV: &str = "CGR_GO_OVERLAY";
+/// What a module anchor at the repository's root is recorded as.
+const ROOT_ANCHOR: &str = ".";
+const EXIT_PREFIX: &str = "exit ";
+
+/// The driver's bounds, each `frontend.py`'s.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    /// `go env GOVERSION` (`_VERSION_PROBE_TIMEOUT`).
+    pub probe: Duration,
+    /// `go build`, which may fetch modules (`_BUILD_TIMEOUT`).
+    pub build: Duration,
+    /// Each helper run (`_RUN_TIMEOUT`).
+    pub run: Duration,
+    /// Each `go mod edit -json`, `go work edit -json` and `go env GOWORK`
+    /// (`cs.GO_QUERY_TIMEOUT_S`).
+    pub query: Duration,
+    /// The entries listed under one `replace` target
+    /// (`cs.GO_REPLACE_TARGET_MAX_ENTRIES`).
+    pub listing: usize,
+    /// How long a failed build is remembered, in seconds
+    /// (`cs.GO_FRONTEND_BUILD_FAILURE_TTL_S`).
+    pub failure_ttl: f64,
+    /// The build lock's tries and their spacing (`_LOCK_TRIES`,
+    /// `_LOCK_POLL_SECONDS`).
+    pub lock_tries: usize,
+    pub lock_poll: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            probe: Duration::from_secs(30),
+            build: Duration::from_secs(300),
+            run: Duration::from_secs(900),
+            query: Duration::from_secs(30),
+            listing: 100_000,
+            failure_ttl: 3600.0,
+            lock_tries: 600,
+            lock_poll: Duration::from_millis(500),
+        }
+    }
+}
+
+/// One run of the type checker over a repository.
+pub struct Request<'a> {
+    /// The repository's root.
+    pub repo: &'a Path,
+    /// Each go.mod the module-path discovery keeps: its module path and
+    /// its folder (`discover_go_module_paths`).
+    pub modules: &'a [(String, PathBuf)],
+    /// The `go` on `PATH`.
+    pub go: &'a Path,
+    /// The helper's sources (`parsers/go_frontend/gotypes`).
+    pub helper: &'a Path,
+    /// `CGR_HOME`, its `~` expanded.
+    pub cgr_home: &'a Path,
+    /// The folder names the helper leaves out of its facts.
+    pub ignored_dirs: &'a [String],
+    pub limits: Limits,
+}
+
+/// What a run learned, and what Python logs of it, in order.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub facts: Facts,
+    pub events: Events,
+}
+
+/// `_module_anchors`: one run per module root, sorted as paths sort.
+fn anchors(modules: &[(String, PathBuf)]) -> Vec<PathBuf> {
+    let found: BTreeSet<&PathBuf> = modules.iter().map(|(_, anchor)| anchor).collect();
+    found.into_iter().cloned().collect()
+}
+
+/// `_in_repo_modules`: each module path and the resolved folders of every
+/// go.mod that declares it.
+fn in_repo_modules(modules: &[(String, PathBuf)]) -> InRepoModules {
+    let mut found = InRepoModules::new();
+    for (module, anchor) in modules {
+        found
+            .entry(module.clone())
+            .or_default()
+            .insert(resolve(anchor));
+    }
+    found
+}
+
+/// The environment of every helper run (`_run_tool_once`).
+fn run_env(ignored_dirs: &[String], overlay: Option<&Path>) -> Env {
+    let mut env = build::go_env();
+    let mut names: Vec<&str> = ignored_dirs.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    names.dedup();
+    env.set(IGNORE_DIRS_ENV, names.join(IGNORE_DIRS_SEPARATOR));
+    if let Some(overlay) = overlay {
+        env.set(OVERLAY_ENV, overlay.as_os_str());
+    }
+    env
+}
+
+/// `_run_tool_once`: one anchor's facts, or `None` when its run failed.
+fn run_tool_once(
+    binary: &Path,
+    anchor: &Path,
+    env: &Env,
+    in_repo: &InRepoModules,
+    limits: &Limits,
+    events: &mut Events,
+) -> Option<Facts> {
+    let args: Vec<OsString> = vec![anchor.as_os_str().to_owned()];
+    let failed = |error: String, events: &mut Events| {
+        events.warn(events::RUN_FAILED, vec![("error", events::text(error))]);
+        None
+    };
+    match process::run(binary, &args, None, env, limits.run) {
+        Finished::Exited {
+            code: 0,
+            stdout,
+            stderr,
+        } => payload::read(&stdout, &stderr, in_repo, events),
+        Finished::Exited { code, .. } => failed(format!("{EXIT_PREFIX}{code}"), events),
+        Finished::TimedOut => {
+            let argv = [os_text(binary.as_os_str()), os_text(anchor.as_os_str())];
+            failed(timeout_text(&argv, limits.run), events)
+        }
+        Finished::NotStarted(error) => failed(
+            spawn_error_text(&error, &os_text(binary.as_os_str())),
+            events,
+        ),
+    }
+}
+
+/// `run_go_frontend(repo, ignored_dirs)`, once Python has found `go`: the
+/// helper built (or reused), run on each module anchor with the overlay,
+/// and its answers merged.
+pub fn type_facts(request: &Request<'_>) -> Outcome {
+    let mut outcome = Outcome::default();
+    let anchors = anchors(request.modules);
+    if anchors.is_empty() {
+        return outcome;
+    }
+    let limits = &request.limits;
+    let events = &mut outcome.events;
+    let Some(binary) =
+        build::build_tool(request.go, request.helper, request.cgr_home, limits, events)
+    else {
+        return outcome;
+    };
+    let in_repo = in_repo_modules(request.modules);
+    let hidden = overlay::hidden_paths(request.go, request.repo, &anchors, limits, events);
+    let overlay = overlay::overlay_without(&hidden);
+    let env = run_env(
+        request.ignored_dirs,
+        overlay.as_ref().map(|o| o.file.as_path()),
+    );
+    let mut merged = Facts::default();
+    for anchor in &anchors {
+        let prefix = pypath::posix_relative(request.repo, anchor).unwrap_or_default();
+        let recorded = if prefix.is_empty() {
+            ROOT_ANCHOR.to_owned()
+        } else {
+            prefix.clone()
+        };
+        let Some(facts) = run_tool_once(&binary, anchor, &env, &in_repo, limits, events) else {
+            merged.degraded_modules.push(recorded);
+            events.warn(
+                events::ANCHOR_DEGRADED,
+                vec![("anchor", Field::Path(anchor.clone()))],
+            );
+            continue;
+        };
+        merged.analysed_modules.push(recorded);
+        merged.merge(facts.prefixed(&prefix));
+    }
+    drop(overlay);
+    outcome.facts = merged;
+    outcome
+}

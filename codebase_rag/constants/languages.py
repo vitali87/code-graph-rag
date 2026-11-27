@@ -173,6 +173,12 @@ class GoFrontend(StrEnum):
 # an hour (PR #2417 review).
 GO_FRONTEND_BUILD_FAILURE_TTL_S = 60 * 60
 
+# The Go toolchain's command, found on PATH, and the folder of the go/types
+# helper's sources within the package, which the Rust engine's driver builds
+# from (go_type_checker.py; docs/reports/PHASE3_GO.md, section 2).
+GO_TOOLCHAIN_COMMAND = "go"
+GO_HELPER_SOURCE_PARTS = ("parsers", "go_frontend", "gotypes")
+
 # The go/types helper's loads read a replaced module's source from the folder
 # a local `replace` names (issue #3744), and in a workspace also every module
 # the go.work uses and the folders its own `replace` names. `go mod edit

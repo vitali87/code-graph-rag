@@ -107,6 +107,12 @@ INDEX_ENGINE_FAMILY_SPLIT = (
     "{family} take one engine together, as they resolve each other's imports "
     "and includes; this value gives them {asked}."
 )
+# The Go type checker's driver asked of an extension built before the engine
+# (go_type_checker.py); a checkout always builds its own.
+GO_TYPES_NO_ENGINE = (
+    "The Rust extension has no engine to drive the Go type checker; rebuild "
+    "cgr-graph-rs."
+)
 CONFIG = "{role} configuration error: {error}"
 EMPTY_PROJECT_SCOPE = (
     "The assistant has no project to work on: an empty project scope would "
