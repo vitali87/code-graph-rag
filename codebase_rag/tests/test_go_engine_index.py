@@ -180,8 +180,9 @@ def _embedded_graph(path: Path) -> Iterator[MemgraphIngestor]:
         yield ingestor
 
 
-def _index(repo: Path, scratch: Path, spec: str) -> bytes:
-    """`repo` indexed afresh under `spec`: the `index.txt` the run wrote."""
+def _index_by(repo: Path, scratch: Path, spec: str) -> tuple[GraphUpdater, bytes]:
+    """`repo` indexed afresh under `spec`: the updater, and the `index.txt`
+    its run wrote."""
     parsers, queries = load_parsers()
     if L.GO not in parsers:
         pytest.skip("go parser not available")
@@ -198,7 +199,11 @@ def _index(repo: Path, scratch: Path, spec: str) -> bytes:
             index_engine=parse_index_engine(spec),
         )
         updater.run(force=True)
-    return (scratch / "handoffs" / _INDEX).read_bytes()
+    return updater, (scratch / "handoffs" / _INDEX).read_bytes()
+
+
+def _index(repo: Path, scratch: Path, spec: str) -> bytes:
+    return _index_by(repo, scratch, spec)[1]
 
 
 def _difference(python: bytes, rust: bytes) -> list[str]:
@@ -218,37 +223,52 @@ def _assert_same(python: bytes, rust: bytes) -> None:
     )
 
 
+class HandBacks:
+    """Each hand-back of a test, with the registry it wrote into, as how
+    many definitions it carried: a run that never asked the engine would
+    compare Python with itself. Counted by updater: the `both` engine mode
+    indexes a compared repository twice more, into registries of its own."""
+
+    def __init__(self) -> None:
+        self.made: list[tuple[FunctionRegistryTrie, int]] = []
+
+    def of(self, updater: GraphUpdater) -> list[int]:
+        return [
+            count
+            for registry, count in self.made
+            if registry is updater.function_registry
+        ]
+
+
 @pytest.fixture
-def handed_back(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """How many definitions each hand-back of the test carried: a run that
-    never asked the engine would compare Python with itself."""
-    counts: list[int] = []
+def handed_back(monkeypatch: pytest.MonkeyPatch) -> HandBacks:
+    made = HandBacks()
     real = go_engine.hand_back
 
     def counted(parts: go_engine.GoIndexParts, into: go_engine.GoRegistries) -> None:
-        counts.append(len(parts.definitions))
+        made.made.append((into.registry, len(parts.definitions)))
         real(parts, into)
 
     monkeypatch.setattr(go_engine, "hand_back", counted)
-    return counts
+    return made
 
 
 @pytest.mark.usefixtures("go_previewed")
 class TestTheEnginesIndexIsPythons:
     @pytest.mark.parametrize("corner", sorted(CORNERS))
     def test_on_each_corner_of_pass_2(
-        self, corner: str, tmp_path: Path, handed_back: list[int]
+        self, corner: str, tmp_path: Path, handed_back: HandBacks
     ) -> None:
         repo = _write(tmp_path / "repo", CORNERS[corner])
 
         python = _index(repo, tmp_path / "python", L.PYTHON)
-        rust = _index(repo, tmp_path / "rust", f"{L.GO}=rust")
+        updater, rust = _index_by(repo, tmp_path / "rust", f"{L.GO}=rust")
 
-        assert len(handed_back) == 1
+        assert len(handed_back.of(updater)) == 1
         _assert_same(python, rust)
 
     def test_on_every_go_snippet_the_tests_write(
-        self, tmp_path: Path, handed_back: list[int]
+        self, tmp_path: Path, handed_back: HandBacks
     ) -> None:
         snippets = _go_snippets()
         files = {
@@ -258,14 +278,14 @@ class TestTheEnginesIndexIsPythons:
         repo = _write(tmp_path / "repo", files)
 
         python = _index(repo, tmp_path / "python", L.PYTHON)
-        rust = _index(repo, tmp_path / "rust", f"{L.GO}=rust")
+        updater, rust = _index_by(repo, tmp_path / "rust", f"{L.GO}=rust")
 
         # The corpus must not shrink unnoticed.
         assert len(snippets) > 400
-        assert handed_back[0] > 1000
+        assert handed_back.of(updater)[0] > 1000
         _assert_same(python, rust)
 
-    def test_on_wide_sources(self, tmp_path: Path, handed_back: list[int]) -> None:
+    def test_on_wide_sources(self, tmp_path: Path, handed_back: HandBacks) -> None:
         # A UTF-16 or UTF-32 file with its mark is parsed as the UTF-8 it
         # holds (#3153); one that does not decode, as the bytes it is.
         text = "package w\n\nfunc Caf\u00e9() int { return 1 }\n"
@@ -281,9 +301,9 @@ class TestTheEnginesIndexIsPythons:
             (repo / name).write_bytes(data)
 
         python = _index(repo, tmp_path / "python", L.PYTHON)
-        rust = _index(repo, tmp_path / "rust", f"{L.GO}=rust")
+        updater, rust = _index_by(repo, tmp_path / "rust", f"{L.GO}=rust")
 
-        assert handed_back[0] == 2
+        assert handed_back.of(updater) == [2]
         _assert_same(python, rust)
 
 
@@ -293,14 +313,20 @@ class TestTheRunTakesTheEnginesAnswers:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # Python registered `New` too: only a hand-back that replaces what
-        # pass 2 registered drops it.
+        # pass 2 registered drops it. The test's own run hands back first;
+        # the `both` engine mode's scratch runs, after it, keep the engine's
+        # answers.
         real = go_engine.hand_back
+        first: list[FunctionRegistryTrie] = []
 
         def without_new(
             parts: go_engine.GoIndexParts, into: go_engine.GoRegistries
         ) -> None:
-            kept = [found for found in parts.definitions if found.name != "New"]
-            real(parts._replace(definitions=kept), into)
+            first.append(into.registry)
+            if into.registry is first[0]:
+                kept = [found for found in parts.definitions if found.name != "New"]
+                parts = parts._replace(definitions=kept)
+            real(parts, into)
 
         monkeypatch.setattr(go_engine, "hand_back", without_new)
         repo = _write(tmp_path / "repo", GO_SECTION_FIXTURES["go_package_across_files"])
@@ -311,17 +337,17 @@ class TestTheRunTakesTheEnginesAnswers:
         assert any("store.item.Item" in line for line in lines)
 
     def test_without_a_preview_no_run_asks_the_engine(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handed_back: list[int]
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handed_back: HandBacks
     ) -> None:
         monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
         repo = _write(tmp_path / "repo", CORNERS["receivers"])
 
         _index(repo, tmp_path / "rust", f"{L.GO}=rust")
 
-        assert handed_back == []
+        assert handed_back.made == []
 
     def test_an_incremental_run_keeps_pythons_answers(
-        self, tmp_path: Path, handed_back: list[int]
+        self, tmp_path: Path, handed_back: HandBacks
     ) -> None:
         # Its registries hold what Python read back from the graph, which
         # the engine's own change detection replaces (step 8).
@@ -346,7 +372,7 @@ class TestTheRunTakesTheEnginesAnswers:
             )
             updater.run()
 
-        assert len(handed_back) == 1
+        assert len(handed_back.of(updater)) == 1
 
 
 def _engine_index(repo: Path, threads: int) -> go_engine.GoIndexParts:
