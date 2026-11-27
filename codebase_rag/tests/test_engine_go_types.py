@@ -52,6 +52,7 @@ from codebase_rag.go_type_checker import (
     go_type_event_text,
 )
 from codebase_rag.parsers import build_lock
+from codebase_rag.parsers.go.module_paths import discover_go_module_paths
 from codebase_rag.parsers.go_frontend import GoSemanticFacts, frontend
 from codebase_rag.tests.go_types_parity import DEST, OPTION
 from codebase_rag.tests.test_symlink_policy import (
@@ -70,8 +71,9 @@ from scripts.reference_graphs import DEFAULT_CACHE, fetch, load_manifest
 SEED = 3629
 PAYLOADS = 2500
 SHOWN = 10
-# Where Python's driver logs from.
-FRONTEND_LOGGER = "codebase_rag.parsers.go_frontend"
+# Where Python's driver logs from, and this module, which logs for it where
+# it stands in for `_run_tool_once`.
+FRONTEND_LOGGERS = ("codebase_rag.parsers.go_frontend", __name__)
 SHOWN_LEVELS = frozenset({"WARNING", "ERROR"})
 ALL_LEVELS = frozenset({"DEBUG", "INFO", *SHOWN_LEVELS})
 FLOOR = "go1.27.2"
@@ -112,7 +114,7 @@ def python_messages(levels: frozenset[str] = SHOWN_LEVELS) -> Generator[list[Mes
         filter=lambda record: (
             record["level"].name in levels
             and record["name"] is not None
-            and record["name"].startswith(FRONTEND_LOGGER)
+            and record["name"].startswith(FRONTEND_LOGGERS)
         ),
     )
     try:
@@ -277,7 +279,17 @@ class _Corpus(NamedTuple):
         ]
         lines += [line] + [""] * self.rng.randint(0, 2)
         stderr = self.rng.choice(["", "", "  go: warning\n", "a\r\nb", "\t"])
-        return end.join(lines).encode(cs.ENCODING_UTF8), stderr.encode(cs.ENCODING_UTF8)
+        out = end.join(lines).encode(cs.ENCODING_UTF8)
+        err = stderr.encode(cs.ENCODING_UTF8)
+        # A byte that is not UTF-8, in a file name or a diagnostic (#3792).
+        if self.noisy and self.chance(0.05):
+            cut = self.rng.randint(0, len(out))
+            out = (
+                out[:cut] + self.rng.choice([b"\xe9", b"\xff", b"\xf0\x9f"]) + out[cut:]
+            )
+        if self.noisy and self.chance(0.03):
+            err += b"caf\xe9\n"
+        return out, err
 
 
 def _payload(rng: random.Random, lib: Path) -> tuple[bytes, bytes]:
@@ -285,8 +297,20 @@ def _payload(rng: random.Random, lib: Path) -> tuple[bytes, bytes]:
 
 
 def _decoded(raw: bytes) -> str:
-    # As `subprocess` hands text back.
-    return raw.decode(cs.ENCODING_UTF8).replace("\r\n", "\n").replace("\r", "\n")
+    # As `subprocess` hands a helper's output back (#3792).
+    text = raw.decode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_SURROGATEESCAPE)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _python_reading(
+    stdout: bytes, stderr: bytes, in_repo: dict[str, frozenset[Path]]
+) -> GoSemanticFacts | None:
+    """What `_run_tool_once` makes of the output of a run that exited 0."""
+    out, err = _decoded(stdout), _decoded(stderr)
+    if not frontend._is_utf8(out, err):
+        logger.warning(ls.GO_FRONTEND_RUN_NOT_UTF8)
+        return None
+    return frontend._parse_payload(out, err, in_repo)
 
 
 HAND_PAYLOADS: list[tuple[bytes, bytes]] = [
@@ -303,10 +327,22 @@ HAND_PAYLOADS: list[tuple[bytes, bytes]] = [
     ('{"checked": ["a\u2028b"]}'.encode(), b""),
     (b'{"externals": [{"module": "example.com/lib"}]}', b""),
     (b'{"externals": [{"module": "example.com/lib", "dir": "a\\u0000b"}]}', b""),
+    # What ended the index before #3792: a position of Infinity, an int past
+    # the int-string limit, nesting past the recursion limit, and output
+    # that is not UTF-8.
+    (
+        b'{"calls": [{"file": "a", "line": Infinity, "col": 1, "name": "F", '
+        b'"tfile": "a", "tline": 1, "tcol": 1}]}',
+        b"",
+    ),
+    (b'{"calls": [{"file": "a", "line": ' + b"9" * 4301 + b"}]}", b""),
+    (b'{"calls": ' + b"[" * 100_000 + b"]" * 100_000 + b"}", b""),
+    (b'{"checked": ["caf\xe9.go"]}', b""),
+    (b'{"checked": ["a.go"]}', b"caf\xe9\n"),
 ]
 
 
-def test_the_reader_accepts_and_refuses_what_parse_payload_does(
+def test_the_reader_accepts_and_refuses_what_run_tool_once_does(
     engine: engine_frame.Engine, tmp_path: Path
 ) -> None:
     lib = tmp_path / "lib"
@@ -319,9 +355,7 @@ def test_the_reader_accepts_and_refuses_what_parse_payload_does(
     with python_messages(ALL_LEVELS) as logged:
         for stdout, stderr in cases:
             logged.clear()
-            expected = frontend._parse_payload(
-                _decoded(stdout), _decoded(stderr), in_repo
-            )
+            expected = _python_reading(stdout, stderr, in_repo)
             expected_messages = list(logged)
             actual, events = engine_go_payload(stdout, stderr, in_repo, engine)
             actual_messages = [go_type_event_text(event) for event in events]
@@ -362,6 +396,10 @@ exit 1
 BUILD_OK = 'cp "$fake/helper" "$3"; chmod +x "$3"; exit 0\n'
 BUILD_FAILS = "echo 'go: go.mod requires go >= 9.0' >&2; exit 1\n"
 BUILD_HANGS = "exec sleep 60\n"
+# A byte that is not UTF-8 in a build's output, which is shown escaped and
+# leaves the exit status to decide (#3792).
+BUILD_FAILS_NOT_UTF8 = "printf 'go: cannot write /srv/caf\\351/out\\n' >&2; exit 1\n"
+BUILD_OK_NOT_UTF8 = "printf 'caf\\351\\n' >&2; " + BUILD_OK
 
 
 class FakeGo(NamedTuple):
@@ -436,13 +474,17 @@ def test_an_old_go_is_named_alike_and_never_built(
 
 
 @needs_posix
+@pytest.mark.parametrize(
+    "build", [BUILD_FAILS, BUILD_FAILS_NOT_UTF8], ids=["utf8", "not-utf8"]
+)
 def test_a_failed_build_is_warned_of_remembered_and_shared_alike(
     fake_go: FakeGo,
     tmp_path: Path,
     engine: engine_frame.Engine,
     monkeypatch: pytest.MonkeyPatch,
+    build: str,
 ) -> None:
-    fake_go.set(build=BUILD_FAILS)
+    fake_go.set(build=build)
     repo = _two_modules(tmp_path)
     python_home = _home(tmp_path, "python-home")
     rust_home = _home(tmp_path, "rust-home")
@@ -517,6 +559,13 @@ RUNS = {
     "an answer of the wrong shape": "echo '[1, 2]'",
     "an empty answer with diagnostics": "echo '{}'; echo 'go: no Go files' >&2",
     "an answer": 'echo \'{"externals": [{"file": "m.go", "line": 1, "col": 0, "name": "F"}]}\'',
+    # What ended the index before #3792.
+    "a position of Infinity": (
+        'echo \'{"calls": [{"file": "m.go", "line": Infinity, "col": 1, '
+        '"name": "F", "tfile": "m.go", "tline": 1, "tcol": 1}]}\''
+    ),
+    "an answer that is not UTF-8": 'printf \'{"checked": ["caf\\351.go"]}\\n\'',
+    "diagnostics that are not UTF-8": "echo '{}'; printf 'caf\\351\\n' >&2",
 }
 
 
@@ -563,6 +612,83 @@ def test_a_helper_either_builds_is_the_others(
     rust_run(repo, engine)
     python_run(repo)
     assert fake_go.builds() == 2
+
+
+@needs_posix
+def test_a_build_that_prints_bytes_that_are_not_utf8_succeeds_alike(
+    fake_go: FakeGo, tmp_path: Path, engine: engine_frame.Engine
+) -> None:
+    fake_go.set(build=BUILD_OK_NOT_UTF8, helper="echo '{}'")
+    repo = _two_modules(tmp_path)
+
+    expected = python_run(repo)
+    actual = rust_run(repo, engine, cgr_home=_home(tmp_path, "rust-home"))
+
+    assert actual == expected
+    assert expected[1] == []
+    assert expected[0].analysed_modules == (".", "sub")
+    assert fake_go.builds() == 2
+
+
+@needs_posix
+def test_a_cache_that_cannot_be_written_is_a_failed_build_alike(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A file where CGR_HOME must be: the cache cannot be made (#3792).
+    home = tmp_path / "home-file"
+    home.write_text("", encoding=cs.ENCODING_UTF8)
+    monkeypatch.setattr(settings, "CGR_HOME", home)
+    repo = _two_modules(tmp_path)
+
+    expected = [python_run(repo), python_run(repo)]
+    actual = [rust_run(repo, engine) for _ in range(2)]
+
+    assert actual == expected
+    cache = frontend._cache_dir()
+    assert [text for _, text in expected[0][1]] == [
+        ls.GO_FRONTEND_BUILD_FAILED.format(
+            stderr=f"[Errno 20] Not a directory: {str(cache)!r}"
+        )
+    ]
+    # Not remembered: the second sync says the same, not "earlier".
+    assert expected[1] == expected[0]
+    assert fake_go.builds() == 0
+
+
+@needs_posix
+def test_a_go_that_cannot_start_for_the_build_is_a_failed_build_alike(
+    tmp_path: Path, engine: engine_frame.Engine
+) -> None:
+    repo = _two_modules(tmp_path)
+    missing = tmp_path / "no-go-here"
+
+    with python_messages() as expected:
+        assert frontend._build_tool(str(missing)) is None
+    _raw, events = engine.go_type_facts(
+        repo,
+        discover_go_module_paths(repo),
+        missing,
+        HELPER_SOURCES,
+        _home(tmp_path, "rust-home"),
+        [],
+    )
+    actual = [
+        text for text in map(go_type_event_text, events) if text[0] in SHOWN_LEVELS
+    ]
+
+    assert actual == expected
+    assert expected == [
+        (
+            "WARNING",
+            ls.GO_FRONTEND_BUILD_FAILED.format(
+                stderr=f"[Errno 2] No such file or directory: {str(missing)!r}"
+            ),
+        )
+    ]
+    assert not list(tmp_path.rglob(frontend._BUILD_FAILED_MARKER))
 
 
 @needs_posix
