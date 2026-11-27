@@ -330,6 +330,7 @@ drives and checks:
 | `xml_elements` | the XML project-file reader (`formats::xml`) on any bytes |
 | `ignore_patterns` | the walk's ignore rules (`engine::ignore`) on any patterns and paths |
 | `go_build_constraint` | the Go build-constraint reader, `decide` and the package clause (`engine::go`) on any file name and head |
+| `gotypes_payload` | the reader of the Go type checker's answer (`engine::go::gotypes::payload`) on any bytes as the helper's output: facts or a refusal, never a part of them |
 
 To run one locally, with a nightly toolchain and `cargo install cargo-fuzz`:
 
