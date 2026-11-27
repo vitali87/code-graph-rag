@@ -113,25 +113,33 @@ def _embedded_graph(path: Path) -> Iterator[MemgraphIngestor]:
         yield ingestor
 
 
+def _updater(repo: Path, ingestor: MemgraphIngestor, scratch: Path) -> GraphUpdater:
+    parsers, queries = load_parsers()
+    return GraphUpdater(
+        ingestor=ingestor,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        project_name=_PROJECT,
+        skip_embeddings=True,
+        state_dir=scratch / "state",
+        handoff_dir=scratch / "handoffs",
+    )
+
+
+def _written(scratch: Path) -> list[str]:
+    """The lines of the `index.txt` a run wrote under `scratch`."""
+    data = (scratch / "handoffs" / _INDEX).read_bytes()
+    assert data.endswith(b"\n")
+    return data.decode("utf-8").split("\n")[:-1]
+
+
 def _index(files: dict[str, str], tmp_path: Path) -> list[str]:
     """`files` indexed afresh: the lines of the `index.txt` the run wrote."""
     repo = _write(tmp_path / "repo", files)
-    handoffs = tmp_path / "handoffs"
-    parsers, queries = load_parsers()
     with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
-        GraphUpdater(
-            ingestor=ingestor,
-            repo_path=repo,
-            parsers=parsers,
-            queries=queries,
-            project_name=_PROJECT,
-            skip_embeddings=True,
-            state_dir=tmp_path / "state",
-            handoff_dir=handoffs,
-        ).run()
-    data = (handoffs / _INDEX).read_bytes()
-    assert data.endswith(b"\n")
-    return data.decode("utf-8").split("\n")[:-1]
+        _updater(repo, ingestor, tmp_path).run()
+    return _written(tmp_path)
 
 
 def _go_lines(lines: list[str]) -> list[str]:
@@ -262,6 +270,39 @@ class TestTheGoSections:
         assert _go_lines(lines) == []
 
 
+class TestAfterADeletion:
+    # A reused updater, as the watcher and the MCP server keep one, after a
+    # Go file is deleted: its definitions leave the index with it, so Go's
+    # sections are a fresh index's of what is left. (The `imports` line of a
+    # deleted module stays in Python's map on such an updater too, a section
+    # every language fills and one this does not change.)
+    @pytest.mark.parametrize(
+        ("files", "deleted"),
+        [
+            (INTERFACE_WITH_EMBEDS, "shapes/cube.go"),
+            (INTERFACE_WITH_EMBEDS, "shapes/shape.go"),
+            (PACKAGE_ACROSS_FILES, "store/methods.go"),
+            (PACKAGE_ACROSS_FILES, "store/item.go"),
+            (BUILD_VARIANTS, "sys/wall_linux.go"),
+        ],
+    )
+    def test_the_hand_off_is_a_fresh_index_s(
+        self, files: dict[str, str], deleted: str, tmp_path: Path
+    ) -> None:
+        repo = _write(tmp_path / "repo", files)
+        reused = tmp_path / "reused"
+        with _embedded_graph(tmp_path / "reused.sqlite") as ingestor:
+            updater = _updater(repo, ingestor, reused)
+            updater.run()
+            (repo / deleted).unlink()
+            updater.run()
+        fresh = tmp_path / "fresh"
+        with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+            _updater(repo, ingestor, fresh).run()
+
+        assert _go_lines(_written(reused)) == _go_lines(_written(fresh))
+
+
 # Constraints as `//go:build` lines write them, each with its canonical text:
 # operands in the order written, compound operands of a compound grouped.
 _CONSTRAINTS = [
@@ -292,6 +333,20 @@ class TestTheConstraintText:
 
         assert canonical_text(constraint) == text
         assert header_constraint(_go_build(text)) == constraint
+
+    @pytest.mark.parametrize(("pairs", "reads_back"), [(166, True), (167, False)])
+    def test_it_reads_back_only_within_the_reader_s_limits(
+        self, pairs: int, reads_back: bool
+    ) -> None:
+        # `a0 && b0 || ...` is 4 tokens a pair; its text groups each pair, 6
+        # tokens a pair, so from 167 pairs on it passes the reader's 1,000.
+        expression = " || ".join(f"a{i} && b{i}" for i in range(pairs))
+        constraint = header_constraint(_go_build(expression))
+        assert constraint != UNKNOWN
+
+        again = header_constraint(_go_build(canonical_text(constraint)))
+
+        assert again == (constraint if reads_back else UNKNOWN)
 
     def test_a_file_name_reads_as_its_build(self) -> None:
         assert canonical_text(name_constraint("x/poll_linux_arm64.go")) == (
