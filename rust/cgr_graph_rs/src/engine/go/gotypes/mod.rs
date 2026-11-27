@@ -19,11 +19,12 @@
 //! - **The events** (`events`): what Python logs, in order, with today's
 //!   templates; the engine logs nothing itself.
 //!
-//! Where Python raises past its own handlers and so ends the index (an
-//! unwritable cache, a `go` that cannot be started for the build, output
-//! that is not UTF-8), the engine degrades the type checker instead, with
-//! the warning that names the cause. Python finds `go` on `PATH` and the
-//! module anchors (`discover_go_module_paths`), and hands both over.
+//! Bad input degrades as #3792 has Python degrade it: an unwritable cache
+//! or a `go` that cannot start for the build is a failed build that is not
+//! remembered, build output that is not UTF-8 is shown escaped, and a run
+//! whose output is not UTF-8 is a failed run. Python finds `go` on `PATH`
+//! and the module anchors (`discover_go_module_paths`), and hands both
+//! over.
 
 pub mod build;
 pub mod events;
@@ -176,7 +177,7 @@ fn run_tool_once(
             code: 0,
             stdout,
             stderr,
-        } => payload::read(&stdout, &stderr, in_repo, events),
+        } => payload::read_output(&stdout, &stderr, in_repo, events),
         Finished::Exited { code, .. } => failed(format!("{EXIT_PREFIX}{code}"), events),
         Finished::TimedOut => {
             let argv = [os_text(binary.as_os_str()), os_text(anchor.as_os_str())];

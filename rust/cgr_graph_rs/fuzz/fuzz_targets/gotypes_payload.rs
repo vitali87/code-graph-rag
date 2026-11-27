@@ -5,7 +5,9 @@
 //! The helper's standard output and error reach the reader as they are, so
 //! any bytes reach it. An answer is facts or a refusal, never a part of
 //! them: a panic is a bug, and so is an answer read two ways, a refusal
-//! without exactly Python's one error, facts with it, and facts that leave
+//! without exactly Python's one message (the error of an answer it cannot
+//! read, or the warning of output that is not UTF-8, and that only for such
+//! output), facts with one, and facts that leave
 //! an entry out (each pair of a list of pairs is one pair of the facts, each
 //! checked file one file, and a list of call sites, external sites or
 //! compared types is no longer than the facts it gives, and empty only with
@@ -18,8 +20,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use cgr_graph_rs::engine::go::gotypes::events::{Events, NO_FACTS, PARSE_FAILED};
-use cgr_graph_rs::engine::go::gotypes::payload::{answer_line, read, Facts, InRepoModules};
+use cgr_graph_rs::engine::go::gotypes::events::{Events, NO_FACTS, PARSE_FAILED, RUN_NOT_UTF8};
+use cgr_graph_rs::engine::go::gotypes::payload::{answer_line, read_output, Facts, InRepoModules};
 use cgr_graph_rs::engine::state::json::{document, Node};
 use cgr_graph_rs::json_text::push_string;
 use cgr_graph_rs_fuzz::{require, Input};
@@ -206,20 +208,23 @@ fuzz_target!(|data: &[u8]| {
     )]);
 
     let mut events = Events::default();
-    let facts = read(&stdout, &stderr, &in_repo, &mut events);
+    let facts = read_output(&stdout, &stderr, &in_repo, &mut events);
     let mut again = Events::default();
     require!(
-        read(&stdout, &stderr, &in_repo, &mut again) == facts && again.0 == events.0,
+        read_output(&stdout, &stderr, &in_repo, &mut again) == facts && again.0 == events.0,
         "read two ways"
     );
+    let utf8 = std::str::from_utf8(&stdout).is_ok() && std::str::from_utf8(&stderr).is_ok();
     let Some(facts) = facts else {
+        let refusal = if utf8 { PARSE_FAILED } else { RUN_NOT_UTF8 };
         require!(
-            events.keys() == [PARSE_FAILED],
+            events.keys() == [refusal],
             "a refusal logged {:?}",
             events.keys()
         );
         return;
     };
+    require!(utf8, "facts from output that is not UTF-8");
     require!(
         events.keys().is_empty() || events.keys() == [NO_FACTS],
         "facts logged {:?}",
@@ -262,7 +267,7 @@ fuzz_target!(|data: &[u8]| {
         );
     }
     let mut back = Events::default();
-    let reread = read(
+    let reread = read_output(
         written(&facts).as_bytes(),
         b"",
         &InRepoModules::new(),

@@ -34,6 +34,20 @@ pub fn strict_text(bytes: &[u8]) -> Option<String> {
     std::str::from_utf8(bytes).ok().map(translated)
 }
 
+/// A process's output as `errors="backslashreplace"` decodes it: each byte
+/// of an invalid sequence (the maximal subpart, in Python and in Rust) as
+/// `\xNN`.
+pub fn backslashed_text(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        for byte in chunk.invalid() {
+            out.push_str(&format!("\\x{byte:02x}"));
+        }
+    }
+    translated(&out)
+}
+
 /// A process's output as `errors="replace"` decodes it: each invalid
 /// sequence one U+FFFD (Python and `from_utf8_lossy` both replace the
 /// maximal subpart).
@@ -209,6 +223,20 @@ pub fn spawn_error_text(error: &io::Error, program: &str) -> String {
         format!("[WinError {code}] {message}")
     } else {
         format!("[Errno {code}] {message}: {}", repr(program))
+    }
+}
+
+/// The message of the `OSError` Python raises for `path`: `[Errno 13]
+/// Permission denied: '/x'`, on Windows `[WinError 5] Access is denied:
+/// 'C:\\x'`.
+pub fn path_error_text(error: &io::Error, path: &std::path::Path) -> String {
+    match error.raw_os_error() {
+        Some(_) => format!(
+            "{}: {}",
+            os_error_text(error),
+            repr(&os_text(path.as_os_str()))
+        ),
+        None => error.to_string(),
     }
 }
 

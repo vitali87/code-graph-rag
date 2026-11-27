@@ -19,6 +19,28 @@ pub fn abspath(path: &Path) -> PathBuf {
     }
 }
 
+/// `Path(path).mkdir(parents=True, exist_ok=True)`: each missing folder
+/// made, parents first; an error names the folder that could not be made,
+/// as Python's does. A folder already there is no error, whatever error
+/// making it again gives.
+pub fn mkdir_parents(path: &Path) -> Result<(), (std::io::Error, PathBuf)> {
+    match std::fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() && parent != path => {
+                mkdir_parents(parent)?;
+                match std::fs::create_dir(path) {
+                    Err(_) if path.is_dir() => Ok(()),
+                    made => made.map_err(|error| (error, path.to_path_buf())),
+                }
+            }
+            _ => Err((error, path.to_path_buf())),
+        },
+        Err(_) if path.is_dir() => Ok(()),
+        Err(error) => Err((error, path.to_path_buf())),
+    }
+}
+
 /// `os.path.lexists(path)`: whether `lstat` succeeds.
 pub fn lexists(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()

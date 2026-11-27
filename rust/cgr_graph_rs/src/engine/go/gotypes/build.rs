@@ -9,6 +9,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,9 +17,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use regex::Regex;
 
 use super::events::{self, text, Events, Field};
-use super::lock::build_cached_artifact;
+use super::lock::{build_cached_artifact, Raised};
 use super::process::{self, Env, Finished};
-use super::pytext::{lossy_text, os_error_text, spawn_error_text, strict_text};
+use super::pypath::mkdir_parents;
+use super::pytext::{
+    backslashed_text, lossy_text, os_error_text, os_text, path_error_text, seconds_text,
+    spawn_error_text,
+};
 use super::{Limits, GO_ENV};
 use crate::engine::go::read_head;
 use crate::engine::ignore::python_str::strip;
@@ -90,25 +95,25 @@ pub fn cache_dir(cgr_home: &Path, helper: &Path) -> PathBuf {
 }
 
 /// `newest_source_mtime`: the newest `st_mtime` of the helper's sources, a
-/// link followed; `None` when one cannot be read, where Python raises.
-fn newest_source_mtime(helper: &Path) -> Option<f64> {
-    SOURCES
-        .iter()
-        .map(|name| {
-            fs::metadata(helper.join(name))
-                .ok()
-                .map(|m| python_mtime(&m))
-        })
-        .try_fold(f64::NEG_INFINITY, |newest, mtime| Some(newest.max(mtime?)))
+/// link followed; an error names the source that cannot be read.
+fn newest_source_mtime(helper: &Path) -> Result<f64, Raised> {
+    let mut newest = f64::NEG_INFINITY;
+    for name in SOURCES {
+        let source = helper.join(name);
+        let metadata = fs::metadata(&source).map_err(|error| path_error_text(&error, &source))?;
+        newest = newest.max(python_mtime(&metadata));
+    }
+    Ok(newest)
 }
 
 /// `artifact_fresh`: the binary is a file no older than its newest source.
-fn artifact_fresh(binary: &Path, helper: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(binary) else {
-        return false;
-    };
-    metadata.is_file()
-        && newest_source_mtime(helper).is_some_and(|newest| python_mtime(&metadata) >= newest)
+/// The sources are read only once the binary is there.
+fn artifact_fresh(binary: &Path, helper: &Path) -> Result<bool, Raised> {
+    if !binary.is_file() {
+        return Ok(false);
+    }
+    let metadata = fs::metadata(binary).map_err(|error| path_error_text(&error, binary))?;
+    Ok(python_mtime(&metadata) >= newest_source_mtime(helper)?)
 }
 
 fn now() -> f64 {
@@ -186,7 +191,7 @@ fn failed_at(marker: &Path, version: Option<&str>) -> Option<f64> {
 /// failure with this Go is retried, or `None` to build now.
 fn failure_retry_in(marker: &Path, version: Option<&str>, helper: &Path, ttl: f64) -> Option<f64> {
     let failed_at = failed_at(marker, version)?;
-    if failed_at < newest_source_mtime(helper)? {
+    if failed_at < newest_source_mtime(helper).ok()? {
         return None;
     }
     let age = now() - failed_at;
@@ -238,8 +243,7 @@ fn skip_for_recent_failure(
 }
 
 /// How one `go build` ended: built, failed (remembered), or neither (it
-/// timed out, or the cache could not be written), which says nothing of
-/// whether the helper builds.
+/// timed out), which says nothing of whether the helper builds.
 #[derive(Debug, PartialEq, Eq)]
 enum Built {
     Yes,
@@ -247,19 +251,21 @@ enum Built {
     Unknown,
 }
 
-/// The sources copied into `src`, as `shutil.copy2` copies them: their
-/// bytes, permissions and times.
-fn copy_sources(helper: &Path, src: &Path, out: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(src)?;
-    for name in SOURCES {
-        let from = helper.join(name);
-        let to = src.join(name);
-        fs::copy(&from, &to)?;
-        // The copies' times matter to nothing the build reads, so one that
-        // cannot be set leaves the copy as it is.
-        let _ = copy_times(&from, &to);
-    }
-    fs::create_dir_all(out)
+/// `shutil.copy2(from, to)`: the bytes, the permissions and the times; an
+/// error names the file that could not be opened, as Python's does.
+fn copy_file(from: &Path, to: &Path) -> Result<(), Raised> {
+    let mut source = fs::File::open(from).map_err(|error| path_error_text(&error, from))?;
+    let mut copy = fs::File::create(to).map_err(|error| path_error_text(&error, to))?;
+    io::copy(&mut source, &mut copy).map_err(|error| os_error_text(&error))?;
+    let permissions = source
+        .metadata()
+        .map_err(|error| path_error_text(&error, from))?
+        .permissions();
+    fs::set_permissions(to, permissions).map_err(|error| path_error_text(&error, to))?;
+    // The copies' times matter to nothing the build reads, so one that
+    // cannot be set leaves the copy as it is.
+    let _ = copy_times(from, to);
+    Ok(())
 }
 
 /// `to` given the access and modification times of `from`.
@@ -271,25 +277,27 @@ fn copy_times(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::File::options().write(true).open(to)?.set_times(times)
 }
 
-/// `_compile_tool(go, src, out)`.
+/// `Path.mkdir(parents=True, exist_ok=True)`, its error as Python's.
+fn mkdir(path: &Path) -> Result<(), Raised> {
+    mkdir_parents(path).map_err(|(error, failed)| path_error_text(&error, &failed))
+}
+
+/// `_compile_tool(go, src, out)`. An error writing the cache or starting
+/// `go` is raised to `build_tool`, which warns of it (#3792).
 fn compile_tool(
     go: &Path,
     helper: &Path,
     cache: &Path,
     limits: &Limits,
     events: &mut Events,
-) -> Built {
+) -> Result<Built, Raised> {
     let src = cache.join(SOURCE_DIR);
     let out = cache.join(OUT_DIR);
-    // Python lets an error writing the cache end the index; here it ends
-    // only the type checker's run, as a timed-out build does.
-    if let Err(error) = copy_sources(helper, &src, &out) {
-        events.warn(
-            events::BUILD_FAILED,
-            vec![("stderr", text(os_error_text(&error)))],
-        );
-        return Built::Unknown;
+    mkdir(&src)?;
+    for name in SOURCES {
+        copy_file(&helper.join(name), &src.join(name))?;
     }
+    mkdir(&out)?;
     let args: Vec<OsString> = vec![
         BUILD_ARG.into(),
         OUTPUT_FLAG.into(),
@@ -298,31 +306,18 @@ fn compile_tool(
     ];
     match process::run(go, &args, Some(&src), &host_build_env(), limits.build) {
         Finished::TimedOut => {
-            events.warn(
-                events::BUILD_FAILED,
-                vec![(
-                    "stderr",
-                    text(format!(
-                        "timed out after {}s",
-                        super::pytext::seconds_text(limits.build)
-                    )),
-                )],
-            );
-            Built::Unknown
+            let stderr = format!("timed out after {}s", seconds_text(limits.build));
+            events.warn(events::BUILD_FAILED, vec![("stderr", text(stderr))]);
+            Ok(Built::Unknown)
         }
-        Finished::NotStarted(error) => {
-            let program = super::pytext::os_text(go.as_os_str());
-            events.warn(
-                events::BUILD_FAILED,
-                vec![("stderr", text(spawn_error_text(&error, &program)))],
-            );
-            Built::Unknown
-        }
-        Finished::Exited { code: 0, .. } => Built::Yes,
+        Finished::NotStarted(error) => Err(spawn_error_text(&error, &os_text(go.as_os_str()))),
+        // The output is only shown, never parsed, and the exit status
+        // decides, so a byte that is not UTF-8 is shown as `\xNN`.
+        Finished::Exited { code: 0, .. } => Ok(Built::Yes),
         Finished::Exited { stderr, .. } => {
-            let stderr = strict_text(&stderr).unwrap_or_else(|| lossy_text(&stderr));
+            let stderr = backslashed_text(&stderr);
             events.warn(events::BUILD_FAILED, vec![("stderr", text(strip(&stderr)))]);
-            Built::Failed
+            Ok(Built::Failed)
         }
     }
 }
@@ -336,12 +331,12 @@ fn compile_and_remember(
     version: Option<&str>,
     limits: &Limits,
     events: &mut Events,
-) -> bool {
+) -> Result<bool, Raised> {
     let marker = cache.join(BUILD_FAILED_MARKER);
     if skip_for_recent_failure(&marker, version, helper, limits, events) {
-        return false;
+        return Ok(false);
     }
-    let built = compile_tool(go, helper, cache, limits, events);
+    let built = compile_tool(go, helper, cache, limits, events)?;
     match built {
         Built::Yes => {
             let _ = fs::remove_file(&marker);
@@ -351,11 +346,14 @@ fn compile_and_remember(
         }
         Built::Unknown => {}
     }
-    built == Built::Yes
+    Ok(built == Built::Yes)
 }
 
 /// `_build_tool(go)`: the helper binary, or `None` after exactly one
-/// warning.
+/// warning. An error the cache or `go` raises on the way is a failed build
+/// that is not remembered, as a timed-out one is not: such a cache cannot
+/// hold the marker, and a `go` that cannot start says nothing of whether
+/// the helper builds (#3792).
 pub fn build_tool(
     go: &Path,
     helper: &Path,
@@ -363,8 +361,6 @@ pub fn build_tool(
     limits: &Limits,
     events: &mut Events,
 ) -> Option<PathBuf> {
-    let cache = cache_dir(cgr_home, helper);
-    let binary = cache.join(OUT_DIR).join(BINARY_NAME);
     let version = toolchain_version(go, limits);
     if let Some(required) = too_old(version.as_deref(), helper) {
         let found = version.as_deref().unwrap_or_default();
@@ -380,38 +376,44 @@ pub fn build_tool(
         );
         return None;
     }
-    if artifact_fresh(&binary, helper) {
-        return Some(binary);
-    }
-    let marker = cache.join(BUILD_FAILED_MARKER);
-    // The fast path: a remembered failure skips the lock and any wait on it.
-    if skip_for_recent_failure(&marker, version.as_deref(), helper, limits, events) {
-        return None;
-    }
-    let fresh = || artifact_fresh(&binary, helper);
-    let built = {
-        let mut compile =
-            || compile_and_remember(go, helper, &cache, version.as_deref(), limits, events);
-        build_cached_artifact(
-            &cache,
-            BUILD_LOCK,
-            &fresh,
-            &mut compile,
-            limits.lock_tries,
-            limits.lock_poll,
-        )
-    };
-    match built {
-        Ok(true) => Some(binary),
-        Ok(false) => None,
-        // Python lets this error end the index; here it ends only the type
-        // checker's run, with the error as the build's.
-        Err(error) => {
-            events.warn(
-                events::BUILD_FAILED,
-                vec![("stderr", text(os_error_text(&error)))],
-            );
+    match cached_tool(go, helper, cgr_home, version.as_deref(), limits, events) {
+        Ok(found) => found,
+        Err(raised) => {
+            events.warn(events::BUILD_FAILED, vec![("stderr", text(raised))]);
             None
         }
     }
+}
+
+/// `_cached_tool(go, version)`: the helper from the cache, built there first
+/// when it is stale, or `None` after one warning.
+fn cached_tool(
+    go: &Path,
+    helper: &Path,
+    cgr_home: &Path,
+    version: Option<&str>,
+    limits: &Limits,
+    events: &mut Events,
+) -> Result<Option<PathBuf>, Raised> {
+    let cache = cache_dir(cgr_home, helper);
+    let binary = cache.join(OUT_DIR).join(BINARY_NAME);
+    if artifact_fresh(&binary, helper)? {
+        return Ok(Some(binary));
+    }
+    let marker = cache.join(BUILD_FAILED_MARKER);
+    // The fast path: a remembered failure skips the lock and any wait on it.
+    if skip_for_recent_failure(&marker, version, helper, limits, events) {
+        return Ok(None);
+    }
+    let fresh = || artifact_fresh(&binary, helper);
+    let mut compile = || compile_and_remember(go, helper, &cache, version, limits, events);
+    let built = build_cached_artifact(
+        &cache,
+        BUILD_LOCK,
+        &fresh,
+        &mut compile,
+        limits.lock_tries,
+        limits.lock_poll,
+    )?;
+    Ok(built.then_some(binary))
 }

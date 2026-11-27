@@ -46,7 +46,7 @@ fn read_with(
     in_repo: &InRepoModules,
 ) -> (Option<payload::Facts>, Events) {
     let mut events = Events::default();
-    let facts = payload::read(stdout.as_bytes(), stderr.as_bytes(), in_repo, &mut events);
+    let facts = payload::read_output(stdout.as_bytes(), stderr.as_bytes(), in_repo, &mut events);
     (facts, events)
 }
 
@@ -210,15 +210,17 @@ fn output_is_read_as_subprocess_decodes_it() {
     // holding one is cut in two.
     let (facts, _) = read("{\"checked\": [\"a\u{85}b\"]}");
     assert!(facts.is_none());
-    let mut events = Events::default();
-    let facts = payload::read(
-        b"{\"checked\": [\"\xff\"]}",
-        b"",
-        &InRepoModules::new(),
-        &mut events,
-    );
-    assert!(facts.is_none());
-    assert_eq!(events.keys(), vec![events::PARSE_FAILED]);
+    // Output that is not UTF-8, on either stream, is a failed run (#3792).
+    for (stdout, stderr) in [
+        (&b"{\"checked\": [\"\xff\"]}"[..], &b""[..]),
+        (&b"{}"[..], &b"caf\xe9\n"[..]),
+    ] {
+        let mut events = Events::default();
+        let facts = payload::read_output(stdout, stderr, &InRepoModules::new(), &mut events);
+        assert!(facts.is_none());
+        assert_eq!(events.keys(), vec![events::RUN_NOT_UTF8]);
+        assert!(events.0[0].fields.is_empty());
+    }
     let (_, events) = read_with("garbage", "a\r\nb\rc", &InRepoModules::new());
     assert_eq!(
         events.0[0].fields[1],
@@ -510,11 +512,14 @@ fn a_held_lock_keeps_a_second_build_out_until_its_tries_run_out() {
     let lock = scratch.0.join(build::BUILD_LOCK);
     // A process another test starts holds the lock's file, as every child
     // does between its fork and its exec, so a take is given a few tries.
-    let take = |tries| super::lock::acquire(&lock, &|| false, tries, Duration::from_millis(2));
+    let take = |tries| {
+        super::lock::acquire(&lock, &|| Ok(false), tries, Duration::from_millis(2)).unwrap()
+    };
     let held = take(100).unwrap();
     assert!(take(3).is_none());
     // Another build producing the artifact meanwhile ends the wait.
-    assert!(super::lock::acquire(&lock, &|| true, 100, Duration::from_millis(1)).is_none());
+    let fresh = super::lock::acquire(&lock, &|| Ok(true), 100, Duration::from_millis(1));
+    assert!(fresh.unwrap().is_none());
     drop(held);
     assert!(take(100).is_some());
 }
@@ -527,12 +532,14 @@ fn a_folder_lock_of_a_dead_holder_is_cleared() {
     fs::create_dir_all(&lock).unwrap();
     // No process has this id: the kernel's ids stop well below it.
     fs::write(lock.join("pid"), "2147483000\n").unwrap();
-    assert!(super::lock::acquire(&lock, &|| false, 100, Duration::from_millis(2)).is_some());
+    let taken = super::lock::acquire(&lock, &|| Ok(false), 100, Duration::from_millis(2));
+    assert!(taken.unwrap().is_some());
     assert!(lock.is_file());
     let live = scratch.0.join("live");
     fs::create_dir_all(&live).unwrap();
     fs::write(live.join("pid"), std::process::id().to_string()).unwrap();
-    assert!(super::lock::acquire(&live, &|| false, 2, Duration::from_millis(1)).is_none());
+    let waited = super::lock::acquire(&live, &|| Ok(false), 2, Duration::from_millis(1));
+    assert!(waited.unwrap().is_none());
     assert!(live.is_dir());
 }
 
@@ -620,6 +627,92 @@ fn a_failed_anchor_degrades_only_itself() {
             events::ANCHOR_DEGRADED
         ]
     );
+}
+
+#[test]
+fn build_output_is_shown_as_backslashreplace_shows_it() {
+    use super::pytext::backslashed_text;
+    assert_eq!(backslashed_text(b"caf\xe9 ok\r\n"), "caf\\xe9 ok\n");
+    // Each byte of a cut-off sequence is shown, and a valid one is kept.
+    assert_eq!(
+        backslashed_text(b"\xc3\xa9\xf0\x9f\x98"),
+        "\u{e9}\\xf0\\x9f\\x98"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_that_prints_bytes_that_are_not_utf8_is_judged_by_its_exit() {
+    let scratch = Scratch::new("bytes");
+    let helper = helper(&scratch, "1.27.2");
+    let home = scratch.0.join("home");
+    let go = fake_go(
+        &scratch,
+        "go1.27.2",
+        "printf 'go: /srv/caf\\351/out\\n' >&2; exit 1",
+    );
+    let mut events = Events::default();
+    assert!(build::build_tool(&go, &helper, &home, &quick(), &mut events).is_none());
+    assert_eq!(
+        events.0[0].fields,
+        vec![("stderr", Field::Text("go: /srv/caf\\xe9/out".into()))]
+    );
+    assert!(home
+        .join("go_gotypes-1.27.2")
+        .join(build::BUILD_FAILED_MARKER)
+        .is_file());
+    let other = scratch.0.join("other-home");
+    let go = fake_go(
+        &scratch,
+        "go1.27.2",
+        "printf '\\351' >&2; echo built > \"$out\"; exit 0",
+    );
+    let mut events = Events::default();
+    assert!(build::build_tool(&go, &helper, &other, &quick(), &mut events).is_some());
+    assert!(events.0.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cache_that_cannot_be_written_or_a_go_that_cannot_start_is_a_failed_build() {
+    let scratch = Scratch::new("raised");
+    let helper = helper(&scratch, "1.27.2");
+    let home = scratch.0.join("home");
+    fs::write(&home, "").unwrap();
+    let go = fake_go(&scratch, "go1.27.2", "touch \"$out\"; exit 0");
+    let mut events = Events::default();
+    assert!(build::build_tool(&go, &helper, &home, &quick(), &mut events).is_none());
+    let cache = home.join("go_gotypes-1.27.2");
+    assert_eq!(
+        events.0,
+        vec![events::Event {
+            key: events::BUILD_FAILED,
+            level: events::Level::Warning,
+            fields: vec![(
+                "stderr",
+                Field::Text(format!("[Errno 20] Not a directory: '{}'", cache.display()))
+            )],
+        }]
+    );
+    let missing = scratch.0.join("missing-go");
+    let home = scratch.0.join("writable");
+    let mut events = Events::default();
+    assert!(build::build_tool(&missing, &helper, &home, &quick(), &mut events).is_none());
+    assert_eq!(
+        events.0[0].fields,
+        vec![(
+            "stderr",
+            Field::Text(format!(
+                "[Errno 2] No such file or directory: '{}'",
+                missing.display()
+            ))
+        )]
+    );
+    // Neither is remembered: the next sync tries again.
+    assert!(!home
+        .join("go_gotypes-1.27.2")
+        .join(build::BUILD_FAILED_MARKER)
+        .exists());
 }
 
 #[test]

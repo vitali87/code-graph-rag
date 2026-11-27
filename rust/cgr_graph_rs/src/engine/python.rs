@@ -742,9 +742,10 @@ impl PyEngine {
             .into_pyobject(py)
     }
 
-    /// `_parse_payload(stdout, stderr, in_repo_modules)` on a run's raw
-    /// output, each in-repo module mapped to its resolved folders: `(facts,
-    /// events)`, `facts` None where the answer is refused.
+    /// What `_run_tool_once` makes of the raw output of a run that exited
+    /// 0, the UTF-8 check and then `_parse_payload(stdout, stderr,
+    /// in_repo_modules)`, each in-repo module mapped to its resolved
+    /// folders: `(facts, events)`, `facts` None where the answer is refused.
     fn go_types_payload<'py>(
         &self,
         py: Python<'py>,
@@ -757,7 +758,7 @@ impl PyEngine {
             .map(|(module, folders)| (module, folders.into_iter().collect()))
             .collect();
         let mut events = gotypes::events::Events::default();
-        let facts = gotypes_payload::read(stdout, stderr, &in_repo, &mut events);
+        let facts = gotypes_payload::read_output(stdout, stderr, &in_repo, &mut events);
         let facts = facts.map(|facts| facts_tuple(py, &facts)).transpose()?;
         (facts, events_list(py, &events.0)?).into_pyobject(py)
     }

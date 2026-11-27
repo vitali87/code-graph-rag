@@ -1,25 +1,25 @@
-//! The helper's answer, read as `_parse_payload` in `frontend.py` reads it:
-//! the last non-blank line of its output (`str.splitlines`, `str.strip`),
-//! decoded by the crate's own `json.loads` (`state::json::document`), each
-//! section iterated as Python iterates the value it holds, each entry
-//! looked up as a `dict` looks it up and each position converted as `int()`
-//! converts it. Every way that fails refuses the whole answer, never a
-//! part of it (#1462), with the error Python logs.
+//! The helper's answer, read as `_run_tool_once` and `_parse_payload` in
+//! `frontend.py` read it once the helper exits 0: output that is not UTF-8
+//! is a failed run (#3792); then the last non-blank line of the output
+//! (`str.splitlines`, `str.strip`), decoded by the crate's own
+//! `json.loads` (`state::json::document`), each section iterated as Python
+//! iterates the value it holds, each entry looked up as a `dict` looks it
+//! up and each position converted as `int()` converts it. Every way that
+//! fails refuses the whole answer, never a part of it (#1462), with the
+//! error Python logs: `Infinity` as a position, an int of more digits than
+//! `int()` reads and nesting past `json.loads`' limit among them (#3792).
 //!
 //! Python takes a few values no answer of the helper holds, and Rust
 //! refuses them: a file or a name that is not a str (Python keeps the
 //! value as it is), a str holding a lone surrogate, which no Rust string
 //! holds, a position past an `i64` (Python's ints have no bound), and a
 //! number of digits other than ASCII ones in a position spelled as a str.
-//! Where Python raises past its handlers instead (`int()` of an infinity,
-//! a payload that is not UTF-8), the index ends there; Rust refuses the
-//! answer.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::events::{self, text, Events};
-use super::pytext::{int_of_str, lossy_text, strict_text};
+use super::pytext::{int_of_str, strict_text};
 use crate::engine::ignore::python_str::{splitlines, strip};
 use crate::engine::state::json::{document, Node, Text};
 use crate::engine::state::resolve;
@@ -163,26 +163,36 @@ pub struct Refused;
 
 type Read<T> = Result<T, Refused>;
 
-/// `_parse_payload(stdout, stderr, in_repo_modules)` on a run's raw
-/// output: its facts, or `None` once the refusal's error is logged; an
-/// answer that proves nothing while the helper wrote diagnostics is
-/// warned of.
-pub fn read(
+/// What `_run_tool_once` makes of the raw output of a run that exited 0:
+/// a failed run, warned of, where either stream is not UTF-8, else
+/// `read` of it as `subprocess` decodes it.
+pub fn read_output(
     stdout: &[u8],
     stderr: &[u8],
     in_repo: &InRepoModules,
     events: &mut Events,
 ) -> Option<Facts> {
-    let stderr_text = strict_text(stderr).unwrap_or_else(|| lossy_text(stderr));
-    let Some(stdout_text) = strict_text(stdout) else {
-        refuse(&lossy_text(stdout), &stderr_text, events);
+    let (Some(stdout), Some(stderr)) = (strict_text(stdout), strict_text(stderr)) else {
+        events.warn(events::RUN_NOT_UTF8, Vec::new());
         return None;
     };
-    let Ok(facts) = facts(&stdout_text, in_repo) else {
-        refuse(&stdout_text, &stderr_text, events);
+    read(&stdout, &stderr, in_repo, events)
+}
+
+/// `_parse_payload(stdout, stderr, in_repo_modules)`: the facts, or `None`
+/// once the refusal's error is logged; an answer that proves nothing while
+/// the helper wrote diagnostics is warned of.
+pub fn read(
+    stdout: &str,
+    stderr: &str,
+    in_repo: &InRepoModules,
+    events: &mut Events,
+) -> Option<Facts> {
+    let Ok(facts) = facts(stdout, in_repo) else {
+        refuse(stdout, stderr, events);
         return None;
     };
-    let diagnostics = strip(&stderr_text);
+    let diagnostics = strip(stderr);
     if facts.says_nothing() && !diagnostics.is_empty() {
         events.warn(events::NO_FACTS, vec![("stderr", text(diagnostics))]);
     }

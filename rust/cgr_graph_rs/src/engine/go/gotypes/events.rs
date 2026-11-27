@@ -16,6 +16,8 @@ pub const BUILD_FAILED_EARLIER: &str = "GO_FRONTEND_BUILD_FAILED_EARLIER";
 pub const PARSE_FAILED: &str = "GO_FRONTEND_PARSE_FAILED";
 /// `ls.GO_FRONTEND_RUN_FAILED`: `error`.
 pub const RUN_FAILED: &str = "GO_FRONTEND_RUN_FAILED";
+/// `ls.GO_FRONTEND_RUN_NOT_UTF8`, which has no fields.
+pub const RUN_NOT_UTF8: &str = "GO_FRONTEND_RUN_NOT_UTF8";
 /// `ls.GO_FRONTEND_ANCHOR_DEGRADED`: `anchor`.
 pub const ANCHOR_DEGRADED: &str = "GO_FRONTEND_ANCHOR_DEGRADED";
 /// `ls.GO_FRONTEND_NO_FACTS`: `stderr`.
@@ -32,6 +34,7 @@ pub const KEYS: &[&str] = &[
     BUILD_FAILED_EARLIER,
     PARSE_FAILED,
     RUN_FAILED,
+    RUN_NOT_UTF8,
     ANCHOR_DEGRADED,
     NO_FACTS,
     QUERY_FAILED,

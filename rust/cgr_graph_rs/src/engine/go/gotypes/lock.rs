@@ -11,7 +11,8 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::pytext::int_of_str;
+use super::pypath::mkdir_parents;
+use super::pytext::{int_of_str, path_error_text};
 use crate::engine::go::read_head;
 use crate::engine::state::python_mtime;
 
@@ -26,16 +27,20 @@ const PID_FILE_BYTES: usize = 4096;
 /// file, which releases the lock.
 pub struct Held(#[allow(dead_code)] File);
 
+/// What an `OSError` raised in the cache-and-build step prints, which
+/// `_build_tool` warns of (#3792).
+pub type Raised = String;
+
 /// `acquire_build_lock(lock, fresh, tries, poll)`: the lock, polled for up
 /// to `tries` times `poll` apart; `None` once `fresh` says another build
 /// produced the artifact meanwhile, once the tries run out, or when the
-/// file cannot be opened at all.
+/// file cannot be opened at all. An error `fresh` raises ends the wait.
 pub fn acquire(
     lock: &Path,
-    fresh: &dyn Fn() -> bool,
+    fresh: &dyn Fn() -> Result<bool, Raised>,
     tries: usize,
     poll: Duration,
-) -> Option<Held> {
+) -> Result<Option<Held>, Raised> {
     let mut file: Option<File> = None;
     for _ in 0..tries {
         if file.is_none() {
@@ -44,15 +49,15 @@ pub fn acquire(
         }
         if let Some(open) = &file {
             if open.try_lock().is_ok() {
-                return file.map(Held);
+                return Ok(file.map(Held));
             }
         }
         thread::sleep(poll);
-        if fresh() {
-            return None;
+        if fresh()? {
+            return Ok(None);
         }
     }
-    None
+    Ok(None)
 }
 
 /// `os.open(lock, O_RDWR | O_CREAT, 0o644)`, or `None` where it fails.
@@ -147,25 +152,25 @@ fn clear_stale_legacy_lock_dir(lock: &Path) {
 }
 
 /// `build_cached_artifact(cache, artifact, fresh, compile, lock_name, tries,
-/// poll)`: `artifact` when it is fresh afterwards, built at most once across
-/// every cgr sharing `cache`. `Err` carries the error that kept the cache
-/// folder from being made.
+/// poll)`: whether the artifact is fresh afterwards, built at most once
+/// across every cgr sharing `cache`; `Err` for an error the cache's folder,
+/// `fresh` or `compile` raised.
 pub fn build_cached_artifact(
     cache: &Path,
     lock_name: &str,
-    fresh: &dyn Fn() -> bool,
-    compile: &mut dyn FnMut() -> bool,
+    fresh: &dyn Fn() -> Result<bool, Raised>,
+    compile: &mut dyn FnMut() -> Result<bool, Raised>,
     tries: usize,
     poll: Duration,
-) -> Result<bool, std::io::Error> {
-    if fresh() {
+) -> Result<bool, Raised> {
+    if fresh()? {
         return Ok(true);
     }
-    fs::create_dir_all(cache)?;
-    let Some(held) = acquire(&cache.join(lock_name), fresh, tries, poll) else {
-        return Ok(fresh());
+    mkdir_parents(cache).map_err(|(error, path)| path_error_text(&error, &path))?;
+    let Some(held) = acquire(&cache.join(lock_name), fresh, tries, poll)? else {
+        return fresh();
     };
-    let built = fresh() || compile();
+    let built = fresh()? || compile()?;
     drop(held);
-    Ok(built && fresh())
+    Ok(built && fresh()?)
 }
