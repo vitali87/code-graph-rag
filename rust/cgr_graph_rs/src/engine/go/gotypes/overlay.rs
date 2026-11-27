@@ -4,23 +4,26 @@
 //! to one, by absolute path; and those under each folder a local `replace`
 //! or the active `go.work` has Go load from, outside the repository or
 //! reached through a link, spelled as Go joins them, the listing bounded
-//! and never following a link. One file, `{"Replace": {path: ""}}` in a
-//! folder of its own, serves every anchor of the run, and none is written
-//! when there is nothing to hide.
+//! and never following a link. With a GOFLAGS `-modfile`, the `replace`
+//! of each module is read from that file, and a workspace sends the loads
+//! nowhere, since Go refuses `-modfile` in one (#3797). One file,
+//! `{"Replace": {path: ""}}` in a folder of its own, serves every anchor of
+//! the run, and none is written when there is nothing to hide.
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::build::go_env;
 use super::events::{self, text, Events, Field};
+use super::goflags::modfile_flag;
 use super::process::{self, Finished};
 use super::pypath::{
     abspath, dirname, is_within, islink, join, lexists, normpath, parts_below, realpath,
 };
-use super::pytext::{lossy_text, os_text, shlex_join, spawn_error_text, timeout_text};
+use super::pytext::{code_points, lossy_text, os_text, shlex_join, spawn_error_text, timeout_text};
 use super::Limits;
 use crate::engine::go::read_head;
 use crate::engine::ignore::python_str::strip;
@@ -34,8 +37,8 @@ const REPLACE_KEYWORD: &str = "replace";
 const MOD_EDIT_JSON: [&str; 3] = ["mod", "edit", "-json"];
 const WORK_EDIT_JSON: [&str; 3] = ["work", "edit", "-json"];
 const ENV_GOWORK: [&str; 2] = ["env", "GOWORK"];
-const GOWORK: &str = "GOWORK";
-const GOWORK_OFF: &str = "off";
+pub(super) const GOWORK: &str = "GOWORK";
+pub(super) const GOWORK_OFF: &str = "off";
 /// The GOWORK values that have Go look for a go.work in the folders above.
 const GOWORK_SEARCH: [&str; 2] = ["", "auto"];
 /// Go spells its working folder as PWD does when PWD names that folder.
@@ -259,15 +262,37 @@ fn mentions(path: &Path, word: &str) -> bool {
             .is_some_and(|source| source.contains(word))
 }
 
-/// `_local_replace_targets(go, module)`: the folder each local `replace` of
-/// the module's go.mod names, joined to the module's folder.
+/// `Path(folder) / path` as pathlib spells it: the `.` parts of `path`
+/// dropped, its doubled and closing separators too, and an absolute `path`
+/// in the folder's place. Unlike `os.path.join`, nothing is joined by its
+/// spelling alone.
+fn pathlib_joined(folder: &Path, path: &Path) -> PathBuf {
+    let mut joined = folder.to_path_buf();
+    for part in path.components() {
+        if part != Component::CurDir {
+            joined.push(part.as_os_str());
+        }
+    }
+    joined
+}
+
+/// `_local_replace_targets(go, module, modfile)`: the folder each local
+/// `replace` of the module's module file names, joined to the module's
+/// folder wherever the file is. That file is `modfile`, a -modfile path Go
+/// opens from the module's folder, where the loads run; without one it is
+/// the module's go.mod.
 fn local_replace_targets(
     go: &Path,
     module: &Path,
+    modfile: &OsStr,
     limits: &Limits,
     events: &mut Events,
 ) -> Vec<PathBuf> {
-    let gomod = module.join(GO_MOD);
+    let gomod = if modfile.is_empty() {
+        module.join(GO_MOD)
+    } else {
+        pathlib_joined(module, Path::new(modfile))
+    };
     if !mentions(&gomod, REPLACE_KEYWORD) {
         return Vec::new();
     }
@@ -336,8 +361,31 @@ fn distinct<T: Clone + Ord>(items: impl IntoIterator<Item = T>) -> Vec<T> {
         .collect()
 }
 
+/// `{module: _active_workfile(go, module) for module in modules}`: each
+/// module asked in turn, each kept once, in its first place, with the
+/// answer of its last asking.
+fn active_workfiles(
+    go: &Path,
+    modules: &[PathBuf],
+    limits: &Limits,
+    events: &mut Events,
+) -> Vec<(PathBuf, Option<PathBuf>)> {
+    let mut active: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    for module in modules {
+        let workfile = active_workfile(go, module, limits, events);
+        match active.iter_mut().find(|(seen, _)| seen == module) {
+            Some(entry) => entry.1 = workfile,
+            None => active.push((module.clone(), workfile)),
+        }
+    }
+    active
+}
+
 /// `_loaded_folders(go, anchors)`: each folder a local `replace` or the
 /// active workspace has the helper's loads read, spelled as Go spells it.
+/// Under a GOFLAGS `-modfile` only the `replace` of that file counts, in
+/// each module no workspace holds: Go refuses `-modfile` in a workspace
+/// before it loads a package (#3797).
 fn loaded_folders(
     go: &Path,
     anchors: &[PathBuf],
@@ -345,10 +393,21 @@ fn loaded_folders(
     events: &mut Events,
 ) -> Vec<PathBuf> {
     let mut modules: Vec<PathBuf> = anchors.iter().map(|anchor| abspath(anchor)).collect();
+    let active = active_workfiles(go, &modules, limits, events);
+    let modfile = modfile_flag();
+    if !modfile.is_empty() {
+        let mut folders = Vec::new();
+        for (module, workfile) in &active {
+            if workfile.is_none() {
+                folders.extend(local_replace_targets(go, module, &modfile, limits, events));
+            }
+        }
+        return folders;
+    }
     let workfiles = distinct(
-        modules
-            .iter()
-            .filter_map(|module| active_workfile(go, module, limits, events))
+        active
+            .into_iter()
+            .filter_map(|(_, workfile)| workfile)
             .collect::<Vec<_>>(),
     );
     let mut folders = Vec::new();
@@ -359,7 +418,13 @@ fn loaded_folders(
         folders.extend(replaced);
     }
     for module in distinct(modules) {
-        folders.extend(local_replace_targets(go, &module, limits, events));
+        folders.extend(local_replace_targets(
+            go,
+            &module,
+            OsStr::new(""),
+            limits,
+            events,
+        ));
     }
     folders
 }
@@ -411,18 +476,6 @@ fn reached_special_files(
     found
 }
 
-/// A path's code points as a Python str holds them, a lone surrogate as
-/// itself, so paths sort as `sorted` sorts Python's strs.
-fn code_points(path: &Path) -> Vec<u32> {
-    os_text(path.as_os_str())
-        .chars()
-        .map(|c| match c as u32 {
-            code @ 0x10_F800..=0x10_FFFF => code - 0x10_F800 + 0xD800,
-            code => code,
-        })
-        .collect()
-}
-
 /// Every path the overlay leaves out, sorted as Python sorts them.
 pub fn hidden_paths(
     go: &Path,
@@ -435,7 +488,7 @@ pub fn hidden_paths(
     special.extend(reached_special_files(go, repo, anchors, limits, events));
     let mut keyed: Vec<(Vec<u32>, PathBuf)> = special
         .into_iter()
-        .map(|path| (code_points(&path), path))
+        .map(|path| (code_points(path.as_os_str()), path))
         .collect();
     keyed.sort();
     keyed.dedup_by(|a, b| a.0 == b.0);

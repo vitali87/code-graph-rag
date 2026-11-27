@@ -44,6 +44,13 @@ impl Env {
             .find(|(key, _)| same_name(key, name))
             .map(|(_, value)| value.as_os_str())
     }
+
+    /// Each variable, as `dict.items()` gives them.
+    pub fn iter(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+        self.0
+            .iter()
+            .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
+    }
 }
 
 fn same_name(key: &OsStr, name: &str) -> bool {

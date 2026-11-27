@@ -2,12 +2,14 @@
 //! `<CGR_HOME>/go_gotypes-<the helper's go directive>/`, its sources copied
 //! to `src/` and built to `out/gotypes` under the host's own `GOOS` and
 //! `GOARCH`, reused while it is newer than the newest of its sources. The
-//! `go` on `PATH` is held to the directive before reuse and before a build,
-//! a failed build is remembered in `.build-failed` and not retried with the
-//! same Go for an hour or until the sources change, and every build runs
-//! under the lock Python's takes (`lock`).
+//! build reads none of the indexed module's settings: GOWORK is `off` and
+//! GOFLAGS keeps only its `-modcacherw` fields (#3806). The `go` on `PATH`
+//! is held to the directive before reuse and before a build, a failed build
+//! is remembered in `.build-failed` and not retried with the same Go and
+//! the same Go settings for an hour or until the sources change, and every
+//! build runs under the lock Python's takes (`lock`).
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,14 +17,17 @@ use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
+use sha2::{Digest, Sha256};
 
 use super::events::{self, text, Events, Field};
+use super::goflags::{self, GOFLAGS};
 use super::lock::{build_cached_artifact, Raised};
+use super::overlay::{GOWORK, GOWORK_OFF};
 use super::process::{self, Env, Finished};
 use super::pypath::mkdir_parents;
 use super::pytext::{
-    backslashed_text, lossy_text, os_error_text, os_text, path_error_text, seconds_text,
-    spawn_error_text,
+    backslashed_text, backslashed_utf8, code_points, lossy_text, os_error_text, os_text,
+    path_error_text, seconds_text, spawn_error_text,
 };
 use super::{Limits, GO_ENV};
 use crate::engine::go::read_head;
@@ -30,6 +35,7 @@ use crate::engine::ignore::python_str::strip;
 use crate::engine::state::json::{self, float_repr, Value};
 use crate::engine::state::python_mtime;
 use crate::json_text::push_string;
+use crate::trees::hex;
 
 /// The helper's sources, which with `go.sum`'s pins are the whole input of
 /// its build (`_TOOL_SOURCES`).
@@ -44,10 +50,18 @@ const UNKNOWN_FLOOR: &str = "unknown";
 const SOURCE_DIR: &str = "src";
 const OUT_DIR: &str = "out";
 pub const BUILD_LOCK: &str = ".build-lock";
-/// Written when a build fails: `{"go_version": ..., "failed_at": ...}`.
+/// Written when a build fails: `{"go_version": ..., "go_settings": ...,
+/// "failed_at": ...}`, the digest of the build's Go settings in the middle
+/// (#3806).
 pub const BUILD_FAILED_MARKER: &str = ".build-failed";
 const MARKER_GO_VERSION: &str = "go_version";
+const MARKER_GO_SETTINGS: &str = "go_settings";
 const MARKER_FAILED_AT: &str = "failed_at";
+/// `_GO_SETTING_PREFIX`: Go takes its own settings from the variables
+/// whose names start with this.
+const GO_SETTING_PREFIX: [u32; 2] = ['G' as u32, 'O' as u32];
+const SETTING_ASSIGN: &[u8] = b"=";
+const SETTING_END: &[u8] = b"\0";
 const SECONDS_PER_MINUTE: f64 = 60.0;
 const GO_PREFIX: &str = "go";
 /// `go env GOVERSION`.
@@ -132,13 +146,57 @@ pub fn go_env() -> Env {
 }
 
 /// `_host_build_env()`: the build's environment, the host's `GOOS` and
-/// `GOARCH`, whatever the analysis reads.
-fn host_build_env() -> Env {
+/// `GOARCH`, whatever the analysis reads, and none of the indexed module's
+/// settings: GOWORK `off` and GOFLAGS cut to its `-modcacherw` fields, each
+/// set even when unset, so Go reads neither from its own settings file
+/// (#3806).
+pub(super) fn host_build_env() -> Env {
     let mut env = go_env();
     for name in TARGET_ENV {
         env.remove(name);
     }
+    let goflags = env.get(GOFLAGS).map(OsStr::to_owned).unwrap_or_default();
+    env.set(GOFLAGS, goflags::build_goflags(&goflags));
+    env.set(GOWORK, GOWORK_OFF);
     env
+}
+
+/// A variable's name as `os.environ` holds it: upper-cased on Windows.
+fn setting_name(name: &OsStr) -> Vec<u32> {
+    if cfg!(windows) {
+        let upper: OsString = os_text(name).to_uppercase().into();
+        code_points(&upper)
+    } else {
+        code_points(name)
+    }
+}
+
+/// `_go_settings(env)`: the SHA-256, in hex, of `NAME=VALUE\0` for each
+/// variable of `env` whose name starts with GO, sorted by name and encoded
+/// as Python encodes the strs it holds for them. A failed build is
+/// remembered against it, so a change to one builds again (#3806).
+pub(super) fn go_settings(env: &Env) -> String {
+    let mut found: Vec<(Vec<u32>, Vec<u32>)> = env
+        .iter()
+        .map(|(name, value)| (setting_name(name), code_points(value)))
+        .filter(|(name, _)| name.starts_with(&GO_SETTING_PREFIX))
+        .collect();
+    found.sort();
+    let mut digest = Sha256::new();
+    for (name, value) in found {
+        Digest::update(&mut digest, backslashed_utf8(&name));
+        Digest::update(&mut digest, SETTING_ASSIGN);
+        Digest::update(&mut digest, backslashed_utf8(&value));
+        Digest::update(&mut digest, SETTING_END);
+    }
+    hex(&digest.finalize())
+}
+
+/// `_BuildInputs`: what a failed build is remembered against besides the
+/// helper's sources, the Go that ran it and the digest of its Go settings.
+struct BuildInputs<'a> {
+    go_version: Option<&'a str>,
+    go_settings: String,
 }
 
 /// `_toolchain_version(go)`: `go env GOVERSION`, or `None`.
@@ -164,9 +222,9 @@ fn too_old(version: Option<&str>, helper: &Path) -> Option<Vec<u64>> {
     (found < required).then_some(required)
 }
 
-/// `_failed_at(marker, version)`: when a build with this Go failed, from a
-/// marker written for it.
-fn failed_at(marker: &Path, version: Option<&str>) -> Option<f64> {
+/// `_failed_at(marker, inputs)`: when a build with this Go and these
+/// settings failed, from a marker written for them.
+fn failed_at(marker: &Path, inputs: &BuildInputs<'_>) -> Option<f64> {
     let head = read_head(marker, usize::MAX)?;
     let text = String::from_utf8(head).ok()?;
     let members = json::object_members(&text).ok()??;
@@ -178,7 +236,11 @@ fn failed_at(marker: &Path, version: Option<&str>) -> Option<f64> {
             .map(|(_, value)| value.clone())
     };
     match last(MARKER_GO_VERSION) {
-        Some(Value::Str(Some(found))) if found == version.unwrap_or_default() => {}
+        Some(Value::Str(Some(found))) if found == inputs.go_version.unwrap_or_default() => {}
+        _ => return None,
+    }
+    match last(MARKER_GO_SETTINGS) {
+        Some(Value::Str(Some(found))) if found == inputs.go_settings => {}
         _ => return None,
     }
     match last(MARKER_FAILED_AT) {
@@ -187,10 +249,16 @@ fn failed_at(marker: &Path, version: Option<&str>) -> Option<f64> {
     }
 }
 
-/// `_failure_retry_in(marker, version)`: the seconds until a remembered
-/// failure with this Go is retried, or `None` to build now.
-fn failure_retry_in(marker: &Path, version: Option<&str>, helper: &Path, ttl: f64) -> Option<f64> {
-    let failed_at = failed_at(marker, version)?;
+/// `_failure_retry_in(marker, inputs)`: the seconds until a remembered
+/// failure with this Go and these settings is retried, or `None` to build
+/// now.
+fn failure_retry_in(
+    marker: &Path,
+    inputs: &BuildInputs<'_>,
+    helper: &Path,
+    ttl: f64,
+) -> Option<f64> {
+    let failed_at = failed_at(marker, inputs)?;
     if failed_at < newest_source_mtime(helper).ok()? {
         return None;
     }
@@ -202,12 +270,16 @@ fn failure_retry_in(marker: &Path, version: Option<&str>, helper: &Path, ttl: f6
     Some(ttl - age)
 }
 
-/// `_remember_failure(marker, version)`, as `json.dumps` writes it.
-fn remember_failure(marker: &Path, version: Option<&str>) -> std::io::Result<()> {
+/// `_remember_failure(marker, inputs)`, as `json.dumps` writes it.
+fn remember_failure(marker: &Path, inputs: &BuildInputs<'_>) -> std::io::Result<()> {
     let mut out = String::from("{");
     push_string(&mut out, MARKER_GO_VERSION);
     out.push_str(": ");
-    push_string(&mut out, version.unwrap_or_default());
+    push_string(&mut out, inputs.go_version.unwrap_or_default());
+    out.push_str(", ");
+    push_string(&mut out, MARKER_GO_SETTINGS);
+    out.push_str(": ");
+    push_string(&mut out, &inputs.go_settings);
     out.push_str(", ");
     push_string(&mut out, MARKER_FAILED_AT);
     out.push_str(": ");
@@ -216,22 +288,26 @@ fn remember_failure(marker: &Path, version: Option<&str>) -> std::io::Result<()>
     fs::write(marker, out)
 }
 
-/// `_skip_for_recent_failure(marker, version)`: true, after one warning,
-/// while a failed build with this Go is remembered and not yet due.
+/// `_skip_for_recent_failure(marker, inputs)`: true, after one warning,
+/// while a failed build with this Go and these settings is remembered and
+/// not yet due.
 fn skip_for_recent_failure(
     marker: &Path,
-    version: Option<&str>,
+    inputs: &BuildInputs<'_>,
     helper: &Path,
     limits: &Limits,
     events: &mut Events,
 ) -> bool {
-    let Some(retry_in) = failure_retry_in(marker, version, helper, limits.failure_ttl) else {
+    let Some(retry_in) = failure_retry_in(marker, inputs, helper, limits.failure_ttl) else {
         return false;
     };
     events.warn(
         events::BUILD_FAILED_EARLIER,
         vec![
-            ("version", Field::Optional(version.map(str::to_owned))),
+            (
+                "version",
+                Field::Optional(inputs.go_version.map(str::to_owned)),
+            ),
             (
                 "minutes",
                 Field::Int((retry_in / SECONDS_PER_MINUTE).ceil() as i64),
@@ -328,12 +404,12 @@ fn compile_and_remember(
     go: &Path,
     helper: &Path,
     cache: &Path,
-    version: Option<&str>,
+    inputs: &BuildInputs<'_>,
     limits: &Limits,
     events: &mut Events,
 ) -> Result<bool, Raised> {
     let marker = cache.join(BUILD_FAILED_MARKER);
-    if skip_for_recent_failure(&marker, version, helper, limits, events) {
+    if skip_for_recent_failure(&marker, inputs, helper, limits, events) {
         return Ok(false);
     }
     let built = compile_tool(go, helper, cache, limits, events)?;
@@ -342,7 +418,7 @@ fn compile_and_remember(
             let _ = fs::remove_file(&marker);
         }
         Built::Failed => {
-            let _ = remember_failure(&marker, version);
+            let _ = remember_failure(&marker, inputs);
         }
         Built::Unknown => {}
     }
@@ -376,7 +452,11 @@ pub fn build_tool(
         );
         return None;
     }
-    match cached_tool(go, helper, cgr_home, version.as_deref(), limits, events) {
+    let inputs = BuildInputs {
+        go_version: version.as_deref(),
+        go_settings: go_settings(&host_build_env()),
+    };
+    match cached_tool(go, helper, cgr_home, &inputs, limits, events) {
         Ok(found) => found,
         Err(raised) => {
             events.warn(events::BUILD_FAILED, vec![("stderr", text(raised))]);
@@ -385,13 +465,13 @@ pub fn build_tool(
     }
 }
 
-/// `_cached_tool(go, version)`: the helper from the cache, built there first
+/// `_cached_tool(go, inputs)`: the helper from the cache, built there first
 /// when it is stale, or `None` after one warning.
 fn cached_tool(
     go: &Path,
     helper: &Path,
     cgr_home: &Path,
-    version: Option<&str>,
+    inputs: &BuildInputs<'_>,
     limits: &Limits,
     events: &mut Events,
 ) -> Result<Option<PathBuf>, Raised> {
@@ -402,12 +482,12 @@ fn cached_tool(
     }
     let marker = cache.join(BUILD_FAILED_MARKER);
     // The fast path: a remembered failure skips the lock and any wait on it.
-    if skip_for_recent_failure(&marker, version, helper, limits, events) {
+    if skip_for_recent_failure(&marker, inputs, helper, limits, events) {
         return Ok(None);
     }
     let fresh = || artifact_fresh(&binary, helper);
     let mut compile =
-        |events: &mut Events| compile_and_remember(go, helper, &cache, version, limits, events);
+        |events: &mut Events| compile_and_remember(go, helper, &cache, inputs, limits, events);
     let built = build_cached_artifact(
         &cache,
         BUILD_LOCK,
