@@ -1,0 +1,820 @@
+//! The driver's parts against what `frontend.py` does with the same input;
+//! `codebase_rag/tests/test_engine_go_types.py` holds the whole driver to
+//! `frontend.py` itself, on real and fake toolchains.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::events::{self, Events, Field};
+use super::payload::{self, InRepoModules, Pair, Position, SiteKey};
+#[cfg(unix)]
+use super::pypath::{dirname, is_within, join, normpath, parts_below};
+use super::pytext::{int_of_str, list_repr, repr, seconds_text, shlex_join, shlex_quote};
+use super::{build, overlay, Limits};
+
+/// A folder of its own under the system's temporary folder, removed after.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let path = std::env::temp_dir().join(format!(
+            "cgr-gotypes-test-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Scratch(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn read(stdout: &str) -> (Option<payload::Facts>, Events) {
+    read_with(stdout, "", &InRepoModules::new())
+}
+
+fn read_with(
+    stdout: &str,
+    stderr: &str,
+    in_repo: &InRepoModules,
+) -> (Option<payload::Facts>, Events) {
+    let mut events = Events::default();
+    let facts = payload::read_output(stdout.as_bytes(), stderr.as_bytes(), in_repo, &mut events);
+    (facts, events)
+}
+
+fn site(file: &str, line: i64, col: i64, name: &str) -> SiteKey {
+    SiteKey {
+        file: file.to_owned(),
+        line,
+        col,
+        name: name.to_owned(),
+    }
+}
+
+const FULL: &str = r#"{"calls": [{"file": "a.go", "line": 3, "col": 2, "name": "F", "tfile": "b.go", "tline": 1, "tcol": 5}], "externals": [{"file": "a.go", "line": 4, "col": 1, "name": "Println"}], "implements": [{"file": "a.go", "line": 7, "col": 5, "ifile": "i.go", "iline": 2, "icol": 5}], "checked": ["a.go", "b.go"], "compared": [{"file": "a.go", "line": 7, "col": 5}]}"#;
+
+#[test]
+fn a_payload_reads_into_every_section() {
+    let (facts, events) = read(&format!("progress\n\n{FULL}\n\n"));
+    let facts = facts.unwrap();
+    assert!(events.0.is_empty());
+    assert_eq!(facts.call_sites[&site("a.go", 3, 2, "F")].file, "b.go");
+    assert!(facts
+        .external_sites
+        .contains(&site("a.go", 4, 1, "Println")));
+    assert_eq!(
+        facts.implements,
+        vec![Pair {
+            implementer: Position {
+                file: "a.go".into(),
+                line: 7,
+                col: 5
+            },
+            interface: Position {
+                file: "i.go".into(),
+                line: 2,
+                col: 5
+            },
+        }]
+    );
+    assert_eq!(facts.checked_files.len(), 2);
+    assert_eq!(facts.compared_types.len(), 1);
+}
+
+#[test]
+fn every_failure_refuses_the_whole_answer_with_pythons_error() {
+    for stdout in [
+        "",
+        "  \n\t\n",
+        "not json",
+        "[1, 2, 3]",
+        r#"{"calls": [{"file": "s.go"}]}"#,
+        r#"{"calls": null}"#,
+        r#"{"calls": "ab"}"#,
+        r#"{"calls": {"a": 1}}"#,
+        r#"{"calls": [[1]]}"#,
+        r#"{"checked": [1]}"#,
+        r#"{"checked": null}"#,
+        r#"{"compared": [{"file": "a.go", "line": "x", "col": 1}]}"#,
+        r#"{"implements": [{"file": "a", "line": 1, "col": 1, "ifile": "b", "iline": 1, "icol": NaN}]}"#,
+        r#"{"implements": [{"file": "a", "line": 1, "col": 1, "ifile": "b", "iline": 1, "icol": Infinity}]}"#,
+        r#"{"calls": []} trailing"#,
+    ] {
+        let (facts, events) = read(stdout);
+        assert!(facts.is_none(), "{stdout:?} was read");
+        assert_eq!(events.keys(), vec![events::PARSE_FAILED], "{stdout:?}");
+        assert_eq!(events.0[0].level, events::Level::Error);
+    }
+}
+
+#[test]
+fn a_section_iterates_as_python_iterates_its_value() {
+    // An empty dict or str iterates nothing; a str's characters and a
+    // dict's keys are files, as `_checked_file` takes any str.
+    let (facts, _) = read(r#"{"calls": {}, "externals": "", "checked": "ab", "compared": []}"#);
+    let facts = facts.unwrap();
+    assert!(facts.call_sites.is_empty());
+    let checked: Vec<&str> = facts.checked_files.iter().map(String::as_str).collect();
+    assert_eq!(checked, ["a", "b"]);
+    let (facts, _) = read(r#"{"checked": {"x.go": 1, "y.go": 2, "x.go": 3}}"#);
+    assert_eq!(facts.unwrap().checked_files.len(), 2);
+}
+
+#[test]
+fn a_position_is_converted_as_int_converts_it() {
+    let one = |value: &str| {
+        let (facts, _) = read(&format!(
+            r#"{{"externals": [{{"file": "a", "line": {value}, "col": 0, "name": "F"}}]}}"#
+        ));
+        facts.map(|facts| facts.external_sites.iter().next().unwrap().line)
+    };
+    assert_eq!(one("true"), Some(1));
+    assert_eq!(one("3.9"), Some(3));
+    assert_eq!(one("-3.9"), Some(-3));
+    assert_eq!(one("\" 1_000 \""), Some(1000));
+    assert_eq!(one("\"+7\""), Some(7));
+    assert_eq!(one("1e2"), Some(100));
+    assert_eq!(one("-0"), Some(0));
+    for refused in [
+        "\"1__0\"", "\"_1\"", "\"1.0\"", "null", "[1]", "\"\"", "NaN", "1e400",
+    ] {
+        assert_eq!(one(refused), None, "{refused}");
+    }
+}
+
+#[test]
+fn the_last_member_of_a_name_holds_and_the_last_call_site_wins() {
+    let (facts, _) = read(
+        r#"{"calls": [{"file": "a", "line": 1, "col": 1, "name": "F", "tfile": "x", "tline": 1, "tcol": 1, "tfile": "y"}, {"file": "a", "line": 1, "col": 1, "name": "F", "tfile": "z", "tline": 2, "tcol": 2}]}"#,
+    );
+    let facts = facts.unwrap();
+    assert_eq!(facts.call_sites.len(), 1);
+    assert_eq!(facts.call_sites[&site("a", 1, 1, "F")].file, "z");
+}
+
+#[test]
+fn an_external_site_into_an_in_repo_module_is_dropped_before_its_keys_are_read() {
+    let scratch = Scratch::new("inrepo");
+    let lib = scratch.0.join("lib");
+    fs::create_dir_all(&lib).unwrap();
+    let mut in_repo = InRepoModules::new();
+    in_repo.insert(
+        "example.com/lib".into(),
+        HashSet::from([crate::engine::state::resolve(&lib)]),
+    );
+    let stdout = format!(
+        r#"{{"externals": [{{"module": "example.com/lib"}}, {{"module": "example.com/lib", "dir": {dir:?}}}, {{"file": "a", "line": 1, "col": 1, "name": "G", "module": "example.com/lib", "dir": "/elsewhere"}}]}}"#,
+        dir = lib.join(".").join("..").join("lib").to_str().unwrap()
+    );
+    let (facts, _) = read_with(&stdout, "", &in_repo);
+    let facts = facts.unwrap();
+    assert_eq!(facts.external_sites.len(), 1);
+    assert!(facts.external_sites.contains(&site("a", 1, 1, "G")));
+    let (facts, events) = read_with(
+        r#"{"externals": [{"module": "example.com/lib", "dir": "a\u0000b"}]}"#,
+        "",
+        &in_repo,
+    );
+    assert!(facts.is_none());
+    assert_eq!(events.keys(), vec![events::PARSE_FAILED]);
+}
+
+#[test]
+fn an_empty_answer_with_diagnostics_is_warned_of() {
+    let (facts, events) = read_with(
+        r#"{"calls": []}"#,
+        "  go: build tag\r\n",
+        &InRepoModules::new(),
+    );
+    assert!(facts.is_some());
+    assert_eq!(events.keys(), vec![events::NO_FACTS]);
+    assert_eq!(
+        events.0[0].fields,
+        vec![("stderr", Field::Text("go: build tag".into()))]
+    );
+    let (_, events) = read_with(r#"{"checked": ["a"]}"#, "", &InRepoModules::new());
+    assert!(events.0.is_empty());
+}
+
+#[test]
+fn output_is_read_as_subprocess_decodes_it() {
+    // A line ends at NEL as `str.splitlines` ends one, so a JSON line
+    // holding one is cut in two.
+    let (facts, _) = read("{\"checked\": [\"a\u{85}b\"]}");
+    assert!(facts.is_none());
+    // Output that is not UTF-8, on either stream, is a failed run (#3792).
+    for (stdout, stderr) in [
+        (&b"{\"checked\": [\"\xff\"]}"[..], &b""[..]),
+        (&b"{}"[..], &b"caf\xe9\n"[..]),
+    ] {
+        let mut events = Events::default();
+        let facts = payload::read_output(stdout, stderr, &InRepoModules::new(), &mut events);
+        assert!(facts.is_none());
+        assert_eq!(events.keys(), vec![events::RUN_NOT_UTF8]);
+        assert!(events.0[0].fields.is_empty());
+    }
+    let (_, events) = read_with("garbage", "a\r\nb\rc", &InRepoModules::new());
+    assert_eq!(
+        events.0[0].fields[1],
+        ("stderr", Field::Text("a\nb\nc".into()))
+    );
+}
+
+#[test]
+fn facts_below_an_anchor_are_spelled_from_the_root() {
+    let (facts, _) = read(FULL);
+    let facts = facts.unwrap().prefixed("sub/tool");
+    assert!(facts
+        .call_sites
+        .contains_key(&site("sub/tool/a.go", 3, 2, "F")));
+    assert_eq!(
+        facts.call_sites[&site("sub/tool/a.go", 3, 2, "F")].file,
+        "sub/tool/b.go"
+    );
+    assert!(facts.checked_files.contains("sub/tool/b.go"));
+    assert_eq!(facts.implements[0].interface.file, "sub/tool/i.go");
+}
+
+#[test]
+fn ints_strs_and_commands_are_spelled_as_python_spells_them() {
+    assert_eq!(int_of_str("\u{3000}12\u{1f}"), Some(12));
+    assert_eq!(int_of_str("12_"), None);
+    assert_eq!(int_of_str("- 1"), None);
+    assert_eq!(int_of_str("99999999999999999999"), None);
+    assert_eq!(repr("a'b"), "\"a'b\"");
+    assert_eq!(repr("a'\"b"), "'a\\'\"b'");
+    assert_eq!(
+        repr("t\u{7}\u{e9}\u{a0}\u{2028}\u{10fcff}"),
+        "'t\\x07\u{e9}\\xa0\\u2028\\udcff'"
+    );
+    assert_eq!(
+        list_repr(&["/x/gotypes".into(), "/r".into()]),
+        "['/x/gotypes', '/r']"
+    );
+    assert_eq!(shlex_quote(""), "''");
+    assert_eq!(shlex_quote("a b'c"), "'a b'\"'\"'c'");
+    assert_eq!(
+        shlex_join(&["/usr/bin/go".into(), "mod".into(), "é".into()]),
+        "/usr/bin/go mod 'é'"
+    );
+    assert_eq!(seconds_text(Duration::from_secs(900)), "900");
+    assert_eq!(seconds_text(Duration::from_millis(500)), "0.5");
+}
+
+#[cfg(unix)]
+#[test]
+fn paths_are_spelled_as_posixpath_spells_them() {
+    let p = |s: &str| PathBuf::from(s);
+    assert_eq!(normpath(&p("")), p("."));
+    assert_eq!(normpath(&p("/a/./b/../c/")), p("/a/c"));
+    assert_eq!(normpath(&p("//a//b")), p("//a/b"));
+    assert_eq!(normpath(&p("///a")), p("/a"));
+    assert_eq!(normpath(&p("../a/..")), p(".."));
+    assert_eq!(normpath(&p("/..")), p("/"));
+    assert_eq!(join(&p("/a"), &p("/b")), p("/b"));
+    assert_eq!(join(&p("/a/"), &p("b")), p("/a/b"));
+    assert_eq!(dirname(&p("/a/b")), p("/a"));
+    assert_eq!(dirname(&p("/a")), p("/"));
+    assert_eq!(dirname(&p("//a")), p("//"));
+    assert!(is_within(&p("/r"), &p("/r/x")));
+    assert!(is_within(&p("/"), &p("/x")));
+    assert!(!is_within(&p("/r"), &p("/rx")));
+    assert_eq!(
+        parts_below(&p("/r"), &p("/r/a/b")),
+        [p("a"), p("b")].map(|x| x.into_os_string())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn realpath_follows_links_as_posixpath_does() {
+    use super::pypath::realpath;
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("realpath");
+    let root = crate::engine::state::resolve(&scratch.0);
+    fs::create_dir_all(root.join("d")).unwrap();
+    symlink("d", root.join("l")).unwrap();
+    symlink("missing/../d", root.join("m")).unwrap();
+    symlink("loop", root.join("loop")).unwrap();
+    assert_eq!(realpath(&root.join("l")).unwrap(), root.join("d"));
+    // `..` is taken back lexically, past a part that does not exist.
+    assert_eq!(realpath(&root.join("m")).unwrap(), root.join("d"));
+    assert_eq!(realpath(&root.join("loop")).unwrap(), root.join("loop"));
+}
+
+#[cfg(unix)]
+fn mkfifo(path: &Path) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o644) }, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_listing_finds_each_pipe_and_link_to_one_and_stops_at_its_bound() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("listing");
+    let root = &scratch.0;
+    fs::create_dir_all(root.join("sub/deeper")).unwrap();
+    fs::write(root.join("a.go"), "package a\n").unwrap();
+    mkfifo(&root.join("zz.go"));
+    mkfifo(&root.join("sub/deeper/zz.go"));
+    symlink(root.join("zz.go"), root.join("yy.go")).unwrap();
+    symlink("a.go", root.join("alias.go")).unwrap();
+    symlink("sub", root.join("linkdir")).unwrap();
+    symlink("missing.go", root.join("dangling.go")).unwrap();
+    let (mut found, complete) = overlay::special_entries(root, None);
+    found.sort();
+    assert!(complete);
+    assert_eq!(
+        found,
+        vec![
+            root.join("sub/deeper/zz.go"),
+            root.join("yy.go"),
+            root.join("zz.go")
+        ]
+    );
+    let (found, complete) = overlay::special_entries(root, Some(1));
+    assert!(!complete);
+    assert!(found.len() <= 1);
+}
+
+#[test]
+fn the_overlay_is_written_as_json_dumps_writes_it() {
+    let text = overlay::overlay_text(&[PathBuf::from("/r/zz.go"), PathBuf::from("/r/é.go")]);
+    assert_eq!(text, r#"{"Replace": {"/r/zz.go": "", "/r/\u00e9.go": ""}}"#);
+    assert!(overlay::overlay_without(&[]).is_none());
+    let written = overlay::overlay_without(&[PathBuf::from("/r/zz.go")]).unwrap();
+    let file = written.file.clone();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        r#"{"Replace": {"/r/zz.go": ""}}"#
+    );
+    drop(written);
+    assert!(!file.exists());
+}
+
+/// The helper's go.mod at `go <version>`, in a folder of its own.
+fn helper(scratch: &Scratch, version: &str) -> PathBuf {
+    let helper = scratch.0.join("helper");
+    fs::create_dir_all(&helper).unwrap();
+    fs::write(helper.join("main.go"), "package main\n").unwrap();
+    fs::write(
+        helper.join("go.mod"),
+        format!("module example.com/h\n\ngo {version}\n"),
+    )
+    .unwrap();
+    fs::write(helper.join("go.sum"), "").unwrap();
+    helper
+}
+
+#[test]
+fn the_cache_is_keyed_by_the_helpers_floor() {
+    let scratch = Scratch::new("cache");
+    let home = scratch.0.join("home");
+    let found = build::cache_dir(&home, &helper(&scratch, "1.27.2"));
+    assert_eq!(found, home.join("go_gotypes-1.27.2"));
+    fs::write(scratch.0.join("helper/go.mod"), "module x\n").unwrap();
+    assert_eq!(
+        build::cache_dir(&home, &scratch.0.join("helper")),
+        home.join("go_gotypes-unknown")
+    );
+    assert_eq!(build::required_go_version(&scratch.0.join("nowhere")), None);
+}
+
+/// A `go` that answers `env GOVERSION` with `version`, and builds by
+/// running `build` in the shell, as a script on `PATH` would.
+#[cfg(unix)]
+fn fake_go(scratch: &Scratch, version: &str, build: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let go = scratch.0.join("go");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = env ]; then echo {version}; exit 0; fi\n\
+         if [ \"$1\" = build ]; then out=\"$3\"; {build}; fi\nexit 1\n"
+    );
+    fs::write(&go, script).unwrap();
+    fs::set_permissions(&go, fs::Permissions::from_mode(0o755)).unwrap();
+    go
+}
+
+#[cfg(unix)]
+fn quick() -> Limits {
+    Limits {
+        lock_poll: Duration::from_millis(10),
+        ..Limits::default()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_old_go_is_named_once_and_never_built() {
+    let scratch = Scratch::new("floor");
+    let helper = helper(&scratch, "1.27.2");
+    let go = fake_go(&scratch, "go1.27.1", "touch \"$out\"; exit 0");
+    let mut events = Events::default();
+    let built = build::build_tool(&go, &helper, &scratch.0.join("home"), &quick(), &mut events);
+    assert!(built.is_none());
+    assert_eq!(events.keys(), vec![events::TOOLCHAIN_TOO_OLD]);
+    assert_eq!(
+        events.0[0].fields,
+        vec![
+            ("required", Field::Text("1.27.2".into())),
+            ("found", Field::Text("1.27.1".into()))
+        ]
+    );
+    assert!(!scratch.0.join("home/go_gotypes-1.27.2/src").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_build_is_remembered_and_not_retried() {
+    let scratch = Scratch::new("failed");
+    let helper = helper(&scratch, "1.27.2");
+    let go = fake_go(&scratch, "go1.27.2", "echo 'go: broken' >&2; exit 1");
+    let home = scratch.0.join("home");
+    let mut events = Events::default();
+    assert!(build::build_tool(&go, &helper, &home, &quick(), &mut events).is_none());
+    assert_eq!(events.keys(), vec![events::BUILD_FAILED]);
+    assert_eq!(
+        events.0[0].fields,
+        vec![("stderr", Field::Text("go: broken".into()))]
+    );
+    let marker = home
+        .join("go_gotypes-1.27.2")
+        .join(build::BUILD_FAILED_MARKER);
+    let written = fs::read_to_string(&marker).unwrap();
+    assert!(written.starts_with(r#"{"go_version": "go1.27.2", "failed_at": "#));
+    let mut again = Events::default();
+    assert!(build::build_tool(&go, &helper, &home, &quick(), &mut again).is_none());
+    assert_eq!(again.keys(), vec![events::BUILD_FAILED_EARLIER]);
+    assert_eq!(again.0[0].fields[1], ("minutes", Field::Int(60)));
+    // Past the hour, or with another Go, it is built again.
+    let old = r#"{"go_version": "go1.27.2", "failed_at": 1000.0}"#;
+    fs::write(&marker, old).unwrap();
+    let mut later = Events::default();
+    assert!(build::build_tool(&go, &helper, &home, &quick(), &mut later).is_none());
+    assert_eq!(later.keys(), vec![events::BUILD_FAILED]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_built_helper_is_reused_and_a_timed_out_build_is_not_remembered() {
+    let scratch = Scratch::new("built");
+    let helper = helper(&scratch, "1.27.2");
+    let home = scratch.0.join("home");
+    let slow = fake_go(&scratch, "go1.27.2", "sleep 5");
+    let limits = Limits {
+        build: Duration::from_millis(200),
+        ..quick()
+    };
+    let mut events = Events::default();
+    assert!(build::build_tool(&slow, &helper, &home, &limits, &mut events).is_none());
+    assert_eq!(events.keys(), vec![events::BUILD_FAILED]);
+    assert_eq!(
+        events.0[0].fields,
+        vec![("stderr", Field::Text("timed out after 0.2s".into()))]
+    );
+    let cache = home.join("go_gotypes-1.27.2");
+    assert!(!cache.join(build::BUILD_FAILED_MARKER).exists());
+    let go = fake_go(&scratch, "go1.27.2", "echo built > \"$out\"; exit 0");
+    let mut events = Events::default();
+    let binary = build::build_tool(&go, &helper, &home, &quick(), &mut events).unwrap();
+    assert_eq!(binary, cache.join("out").join(build::BINARY_NAME));
+    assert!(events.0.is_empty());
+    assert_eq!(
+        fs::read_to_string(cache.join("src/go.mod")).unwrap(),
+        fs::read_to_string(helper.join("go.mod")).unwrap()
+    );
+    // Reused: a `go` that can no longer build still gets it.
+    let broken = fake_go(&scratch, "go1.27.2", "exit 1");
+    let mut events = Events::default();
+    assert_eq!(
+        build::build_tool(&broken, &helper, &home, &quick(), &mut events),
+        Some(binary)
+    );
+    assert!(events.0.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_held_lock_keeps_a_second_build_out_until_its_tries_run_out() {
+    let scratch = Scratch::new("lock");
+    let lock = scratch.0.join(build::BUILD_LOCK);
+    // A process another test starts holds the lock's file, as every child
+    // does between its fork and its exec, so a take is given a few tries.
+    let take = |tries| {
+        super::lock::acquire(
+            &lock,
+            &|| Ok(false),
+            tries,
+            Duration::from_millis(2),
+            &mut Events::default(),
+        )
+        .unwrap()
+    };
+    let held = take(100).unwrap();
+    assert!(take(3).is_none());
+    // A wait that runs out says so, once.
+    let mut events = Events::default();
+    let waited = super::lock::acquire(
+        &lock,
+        &|| Ok(false),
+        3,
+        Duration::from_millis(10),
+        &mut events,
+    );
+    assert!(waited.unwrap().is_none());
+    assert_eq!(
+        events.0,
+        vec![events::Event {
+            key: events::BUILD_LOCK_TIMED_OUT,
+            level: events::Level::Warning,
+            fields: vec![
+                ("lock", Field::Path(lock.clone())),
+                ("seconds", Field::Float(0.03))
+            ],
+        }]
+    );
+    // Another build producing the artifact meanwhile ends the wait.
+    let fresh = super::lock::acquire(
+        &lock,
+        &|| Ok(true),
+        100,
+        Duration::from_millis(1),
+        &mut Events::default(),
+    );
+    assert!(fresh.unwrap().is_none());
+    drop(held);
+    assert!(take(100).is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_that_cannot_be_created_is_given_up_at_once() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("unusable");
+    // A file where the lock's folder must be, and a lock that is a link
+    // into a folder that is not there.
+    let folder = scratch.0.join("cache");
+    fs::write(&folder, "").unwrap();
+    let dangling = scratch.0.join("other").join(build::BUILD_LOCK);
+    fs::create_dir_all(dangling.parent().unwrap()).unwrap();
+    symlink(scratch.0.join("missing").join("x"), &dangling).unwrap();
+    for (lock, error) in [
+        (
+            folder.join(build::BUILD_LOCK),
+            format!("[Errno 17] File exists: '{}'", folder.display()),
+        ),
+        (
+            dangling.clone(),
+            format!(
+                "[Errno 2] No such file or directory: '{}'",
+                dangling.display()
+            ),
+        ),
+    ] {
+        let mut events = Events::default();
+        let started = std::time::Instant::now();
+        let taken = super::lock::acquire(
+            &lock,
+            &|| Ok(false),
+            600,
+            Duration::from_secs(1),
+            &mut events,
+        );
+        assert!(taken.unwrap().is_none());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(events.keys(), vec![events::BUILD_LOCK_UNUSABLE]);
+        assert_eq!(events.0[0].fields, vec![("error", Field::Text(error))]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_lock_of_a_dead_holder_is_cleared() {
+    let scratch = Scratch::new("legacy");
+    let lock = scratch.0.join(build::BUILD_LOCK);
+    fs::create_dir_all(&lock).unwrap();
+    // No process has this id: the kernel's ids stop well below it.
+    fs::write(lock.join("pid"), "2147483000\n").unwrap();
+    let taken = super::lock::acquire(
+        &lock,
+        &|| Ok(false),
+        100,
+        Duration::from_millis(2),
+        &mut Events::default(),
+    );
+    assert!(taken.unwrap().is_some());
+    assert!(lock.is_file());
+    let live = scratch.0.join("live");
+    fs::create_dir_all(&live).unwrap();
+    fs::write(live.join("pid"), std::process::id().to_string()).unwrap();
+    let waited = super::lock::acquire(
+        &live,
+        &|| Ok(false),
+        2,
+        Duration::from_millis(1),
+        &mut Events::default(),
+    );
+    assert!(waited.unwrap().is_none());
+    assert!(live.is_dir());
+}
+
+/// A repository of `anchors` modules, each with a go.mod.
+#[cfg(unix)]
+fn repo(scratch: &Scratch, anchors: &[&str]) -> (PathBuf, Vec<(String, PathBuf)>) {
+    let repo = scratch.0.join("repo");
+    let modules = anchors
+        .iter()
+        .map(|anchor| {
+            let folder = if anchor.is_empty() {
+                repo.clone()
+            } else {
+                repo.join(anchor)
+            };
+            fs::create_dir_all(&folder).unwrap();
+            let module = format!("example.com/{anchor}");
+            fs::write(
+                folder.join("go.mod"),
+                format!("module {module}\n\ngo 1.22\n"),
+            )
+            .unwrap();
+            (module, folder)
+        })
+        .collect();
+    (repo, modules)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_anchor_degrades_only_itself() {
+    let scratch = Scratch::new("anchors");
+    let helper = helper(&scratch, "1.27.2");
+    // The helper: the root's run crashes, `sub`'s answers, `slow` times out.
+    let tool = "#!/bin/sh\ncase \"$1\" in\n*/sub) echo '{\"calls\": [{\"file\": \"s.go\", \"line\": 3, \"col\": 1, \"name\": \"Do\", \"tfile\": \"s.go\", \"tline\": 1, \"tcol\": 5}]}' ;;\n*/slow) sleep 5 ;;\n*) echo boom >&2; exit 2 ;;\nesac\n";
+    let build = format!("cat > \"$out\" <<'EOF'\n{tool}EOF\nchmod +x \"$out\"; exit 0");
+    let go = fake_go(&scratch, "go1.27.2", &build);
+    let (repo, modules) = repo(&scratch, &["", "sub", "slow"]);
+    let home = scratch.0.join("home");
+    let request = super::Request {
+        repo: &repo,
+        modules: &modules,
+        go: &go,
+        helper: &helper,
+        cgr_home: &home,
+        ignored_dirs: &["vendor".to_owned()],
+        limits: Limits {
+            run: Duration::from_millis(300),
+            ..quick()
+        },
+    };
+    let outcome = super::type_facts(&request);
+    let facts = outcome.facts;
+    assert_eq!(facts.degraded_modules, [".", "slow"]);
+    assert_eq!(facts.analysed_modules, ["sub"]);
+    assert_eq!(
+        facts.call_sites[&site("sub/s.go", 3, 1, "Do")].file,
+        "sub/s.go"
+    );
+    let binary = home.join("go_gotypes-1.27.2/out/gotypes");
+    let binary = binary.to_str().unwrap();
+    let errors: Vec<_> = outcome
+        .events
+        .0
+        .iter()
+        .filter(|event| event.key == events::RUN_FAILED)
+        .map(|event| event.fields[0].1.clone())
+        .collect();
+    assert_eq!(
+        errors,
+        vec![
+            Field::Text("exit 2".into()),
+            Field::Text(format!(
+                "Command '['{binary}', '{}']' timed out after 0.3 seconds",
+                repo.join("slow").display()
+            )),
+        ]
+    );
+    assert_eq!(
+        outcome.events.keys(),
+        vec![
+            events::RUN_FAILED,
+            events::ANCHOR_DEGRADED,
+            events::RUN_FAILED,
+            events::ANCHOR_DEGRADED
+        ]
+    );
+}
+
+#[test]
+fn build_output_is_shown_as_backslashreplace_shows_it() {
+    use super::pytext::backslashed_text;
+    assert_eq!(backslashed_text(b"caf\xe9 ok\r\n"), "caf\\xe9 ok\n");
+    // Each byte of a cut-off sequence is shown, and a valid one is kept.
+    assert_eq!(
+        backslashed_text(b"\xc3\xa9\xf0\x9f\x98"),
+        "\u{e9}\\xf0\\x9f\\x98"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_that_prints_bytes_that_are_not_utf8_is_judged_by_its_exit() {
+    let scratch = Scratch::new("bytes");
+    let helper = helper(&scratch, "1.27.2");
+    let home = scratch.0.join("home");
+    let go = fake_go(
+        &scratch,
+        "go1.27.2",
+        "printf 'go: /srv/caf\\351/out\\n' >&2; exit 1",
+    );
+    let mut events = Events::default();
+    assert!(build::build_tool(&go, &helper, &home, &quick(), &mut events).is_none());
+    assert_eq!(
+        events.0[0].fields,
+        vec![("stderr", Field::Text("go: /srv/caf\\xe9/out".into()))]
+    );
+    assert!(home
+        .join("go_gotypes-1.27.2")
+        .join(build::BUILD_FAILED_MARKER)
+        .is_file());
+    let other = scratch.0.join("other-home");
+    let go = fake_go(
+        &scratch,
+        "go1.27.2",
+        "printf '\\351' >&2; echo built > \"$out\"; exit 0",
+    );
+    let mut events = Events::default();
+    assert!(build::build_tool(&go, &helper, &other, &quick(), &mut events).is_some());
+    assert!(events.0.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cache_that_cannot_be_written_or_a_go_that_cannot_start_is_a_failed_build() {
+    let scratch = Scratch::new("raised");
+    let helper = helper(&scratch, "1.27.2");
+    let home = scratch.0.join("home");
+    fs::write(&home, "").unwrap();
+    let go = fake_go(&scratch, "go1.27.2", "touch \"$out\"; exit 0");
+    let mut events = Events::default();
+    assert!(build::build_tool(&go, &helper, &home, &quick(), &mut events).is_none());
+    let cache = home.join("go_gotypes-1.27.2");
+    // The lock makes the cache's folder, and cannot (#3794).
+    assert_eq!(
+        events.0,
+        vec![events::Event {
+            key: events::BUILD_LOCK_UNUSABLE,
+            level: events::Level::Warning,
+            fields: vec![(
+                "error",
+                Field::Text(format!("[Errno 20] Not a directory: '{}'", cache.display()))
+            )],
+        }]
+    );
+    let missing = scratch.0.join("missing-go");
+    let home = scratch.0.join("writable");
+    let mut events = Events::default();
+    assert!(build::build_tool(&missing, &helper, &home, &quick(), &mut events).is_none());
+    assert_eq!(
+        events.0[0].fields,
+        vec![(
+            "stderr",
+            Field::Text(format!(
+                "[Errno 2] No such file or directory: '{}'",
+                missing.display()
+            ))
+        )]
+    );
+    // Neither is remembered: the next sync tries again.
+    assert!(!home
+        .join("go_gotypes-1.27.2")
+        .join(build::BUILD_FAILED_MARKER)
+        .exists());
+}
+
+#[test]
+fn no_anchor_runs_nothing() {
+    let request = super::Request {
+        repo: Path::new("/nowhere"),
+        modules: &[],
+        go: Path::new("/nowhere/go"),
+        helper: Path::new("/nowhere/helper"),
+        cgr_home: Path::new("/nowhere/home"),
+        ignored_dirs: &[],
+        limits: Limits::default(),
+    };
+    let outcome = super::type_facts(&request);
+    assert!(outcome.events.0.is_empty());
+    assert_eq!(outcome.facts, payload::Facts::default());
+}
