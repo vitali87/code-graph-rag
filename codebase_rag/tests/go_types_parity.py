@@ -37,6 +37,8 @@ import pytest
 from loguru import logger
 
 if TYPE_CHECKING:
+    from xdist.workermanage import WorkerController
+
     from codebase_rag.parsers.go_frontend import GoSemanticFacts
 
 OPTION = "--go-types-parity"
@@ -154,15 +156,18 @@ def _python_messages(
     run: Callable[[], GoSemanticFacts],
 ) -> tuple[GoSemanticFacts, list[tuple[str, str]]]:
     found: list[tuple[str, str]] = []
-
-    def sink(message: object) -> None:
-        record = message.record  # type: ignore[attr-defined]
-        if record["level"].name in _LEVELS and record["name"].startswith(
-            _FRONTEND_LOGGER
-        ):
-            found.append((record["level"].name, record["message"]))
-
-    handle = logger.add(sink, level=0, format="{message}")
+    handle = logger.add(
+        lambda message: found.append(
+            (message.record["level"].name, message.record["message"])
+        ),
+        level=0,
+        format="{message}",
+        filter=lambda record: (
+            record["level"].name in _LEVELS
+            and record["name"] is not None
+            and record["name"].startswith(_FRONTEND_LOGGER)
+        ),
+    )
     try:
         facts = run()
     finally:
@@ -246,7 +251,7 @@ def pytest_configure(config: pytest.Config) -> None:
     parity = _Parity()
     wrapped = _wrap(parity)
     for module in (frontend, go_frontend, go_adapter):
-        module.run_go_frontend = wrapped  # type: ignore[attr-defined]
+        setattr(module, "run_go_frontend", wrapped)
     config.stash[_PARITY] = parity
 
 
@@ -270,7 +275,7 @@ _WORKER_TALLIES = pytest.StashKey[list[tuple[int, int]]]()
 
 
 @pytest.hookimpl(optionalhook=True)
-def pytest_testnodedown(node: object, error: object) -> None:
+def pytest_testnodedown(node: WorkerController, error: str | None) -> None:
     """An xdist worker's tally, gathered by the controller."""
     output = getattr(node, "workeroutput", {})
     config = getattr(node, "config", None)

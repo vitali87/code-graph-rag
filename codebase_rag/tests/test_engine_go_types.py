@@ -33,7 +33,7 @@ import shutil
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
@@ -100,18 +100,21 @@ def engine() -> engine_frame.Engine:
 
 
 @contextmanager
-def python_messages(levels: frozenset[str] = SHOWN_LEVELS) -> Iterator[list[Message]]:
+def python_messages(levels: frozenset[str] = SHOWN_LEVELS) -> Generator[list[Message]]:
     """What `frontend.py` logs meanwhile, at `levels`."""
     found: list[Message] = []
-
-    def sink(message: object) -> None:
-        record = message.record  # type: ignore[attr-defined]
-        if record["level"].name in levels and record["name"].startswith(
-            FRONTEND_LOGGER
-        ):
-            found.append((record["level"].name, record["message"]))
-
-    handle = logger.add(sink, level=0, format="{message}")
+    handle = logger.add(
+        lambda message: found.append(
+            (message.record["level"].name, message.record["message"])
+        ),
+        level=0,
+        format="{message}",
+        filter=lambda record: (
+            record["level"].name in levels
+            and record["name"] is not None
+            and record["name"].startswith(FRONTEND_LOGGER)
+        ),
+    )
     try:
         yield found
     finally:
