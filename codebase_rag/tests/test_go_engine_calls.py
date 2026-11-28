@@ -13,11 +13,11 @@ and on the engine and compare the project index hand-offs and the stored
 graphs line for line: every corner of the resolution (method values,
 embedded promotion, generics, dot imports, the rule that a bare call never
 names a method, chains, literals, closures, ranges, shadowing, build
-variants, interface dispatch, factories and callable parameters), the type
-checker's facts on and off, and every Go snippet the Go tests write. The
-rows are the same on one thread, two and every core, at another path and
-under another hash seed; without a preview, and with the I/O group on, no
-run asks for them.
+variants, interface dispatch, factories, callable parameters and functions
+passed by name), the type checker's facts on and off, and every Go snippet
+the Go tests write. The rows are the same on one thread, two and every core,
+at another path and under another hash seed; without a preview, and with
+the I/O group on, no run asks for them.
 """
 
 from __future__ import annotations
@@ -152,6 +152,29 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
             "\tgo func() { fn() }()\n}\n\nfunc pass(fn func()) {\n\trun(fn)\n}\n\n"
             "func wrap() func(func()) { return run }\n\n"
             "func Main() {\n\trun(greet)\n\tpass(greet)\n\tw := wrap()\n\tw(greet)\n}\n"
+        ),
+    },
+    # A callable passed by name is resolved as a call by that name is: the
+    # local it names, not the package function it shadows (#2571), a sibling
+    # file's function exactly, and never a method (#3783).
+    "passed_local": {
+        "p/p.go": (
+            "package p\n\nfunc authors(authors []string) int {\n"
+            "\treturn len(authors)\n}\n"
+        ),
+    },
+    "passed_sibling": {
+        "p/a.go": "package p\n\nfunc handler() {}\n",
+        "p/b.go": (
+            'package p\n\nimport "sort"\n\nfunc Use(xs []int) {\n'
+            "\tsort.Slice(xs, handler)\n}\n"
+        ),
+    },
+    "passed_bare_name": {
+        "p/p.go": (
+            'package p\n\nimport "fmt"\n\ntype T struct{}\n\n'
+            'func (t T) format() string { return "" }\n\n'
+            "func (t T) Printf(format string) {\n\tfmt.Println(format)\n}\n"
         ),
     },
     "self_receivers": {

@@ -457,6 +457,72 @@ fn a_callback_lands_where_the_callable_parameter_is_invoked() {
     );
 }
 
+// A callable passed by name resolves under the caller's Go rules, as a call
+// by that name does. Python's call pass resolved such names with no language,
+// so none of the three rules below held for them, which golang/tools showed;
+// resolved with the caller's language, its rows are these.
+
+#[test]
+fn a_local_passed_by_name_is_the_local_not_the_package_function() {
+    let found = calls(
+        "passed_local",
+        &[(
+            "p.go",
+            "package p\n\nfunc authors(authors []string) int {\n\treturn len(authors)\n}\n",
+        )],
+    );
+    // The parameter, which only the name trie can guess at (#2571).
+    assert!(
+        has(&found, "proj.p.authors -CALLS-> proj.p.authors [heuristic]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(!has(
+        &found,
+        "proj.p.authors -CALLS-> proj.p.authors [exact]"
+    ));
+}
+
+#[test]
+fn a_function_of_a_sibling_file_passed_by_name_is_exact() {
+    let found = calls(
+        "passed_sibling",
+        &[
+            ("a.go", "package p\n\nfunc handler() {}\n"),
+            (
+                "b.go",
+                "package p\n\nimport \"sort\"\n\nfunc Use(xs []int) {\n\tsort.Slice(xs, handler)\n}\n",
+            ),
+        ],
+    );
+    assert!(
+        has(&found, "proj.b.Use -CALLS-> proj.a.handler [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+}
+
+#[test]
+fn a_bare_name_passed_in_a_method_names_no_method() {
+    let found = calls(
+        "passed_bare",
+        &[(
+            "p.go",
+            "package p\n\nimport \"fmt\"\n\ntype T struct{}\n\n\
+             func (t T) format() string { return \"\" }\n\n\
+             func (t T) Printf(format string) {\n\tfmt.Println(format)\n}\n",
+        )],
+    );
+    // `format` is the parameter: a bare name never reaches the method (#3783).
+    assert!(
+        !edges(&found)
+            .iter()
+            .any(|edge| edge.starts_with("proj.p.T.Printf -CALLS-> proj.p.T.format")),
+        "{:?}",
+        edges(&found)
+    );
+}
+
 #[test]
 fn the_same_rows_on_one_thread_two_and_four() {
     let files = [
