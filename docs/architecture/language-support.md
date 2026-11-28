@@ -107,8 +107,13 @@ tactic's argument (`simp [f]`, `exact f h`), a pipeline, dot notation on a
 typed parameter (`p.add q` with `p : Point`). A name is resolved the way Lean
 resolves it: the namespaces open where it is written (the declaration's own
 included), then what `open` brings in, then the file's imports. A name a
-binder, `let`, `fun`, pattern or introducing tactic binds is that local. A use
-is `exact` when the declaration is in the same file or one the file reaches
+binder, `let`, `fun`, pattern or introducing tactic binds is that local
+wherever the declaration uses it. In `p.add q`, `p` is the binding around the
+use: a `fun`'s, a `let`'s or a match arm's in its body, a `do` block's or a
+proof's `let` and `have` in the steps after them, a parameter in the rest of
+its declaration. Where a binding the tree cannot place (`intro p`, or one in a
+declaration the grammar could not read whole) gives `p` another type, the use
+names no function. A use is `exact` when the declaration is in the same file or one the file reaches
 through its imports, and `heuristic` when the only declaration of the name is
 in a file it does not import. A use outside any declaration (`#eval`,
 `example`) is the module's.

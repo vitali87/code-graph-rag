@@ -5,7 +5,6 @@ status: 0
 ┏━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┓
 ┃ Kind     ┃ Qualified Name                                         ┃ Path           ┃     Lines ┃
 ┡━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━┩
-│ Function │ lean4-cli.Cli.Basic.Cli.Cmd.update                     │ Cli/Basic.lean │   862-869 │
 │ Function │ lean4-cli.Cli.Basic.Cli.ParseM                         │ Cli/Basic.lean │ 1312-1312 │
 │ Function │ lean4-cli.Cli.Basic.Cli.ParseM.args                    │ Cli/Basic.lean │ 1317-1317 │
 │ Function │ lean4-cli.Cli.Basic.Cli.ParseM.cmd                     │ Cli/Basic.lean │ 1319-1319 │
@@ -40,5 +39,5 @@ status: 0
 │ Function │ lean4-cli.Cli.Basic.Cli.ParseM.setParent               │ Cli/Basic.lean │ 1336-1337 │
 │ Function │ lean4-cli.Cli.Basic.Cli.ParseM.skip                    │ Cli/Basic.lean │ 1344-1345 │
 └──────────┴────────────────────────────────────────────────────────┴────────────────┴───────────┘
-34 candidate(s) for review.
+33 candidate(s) for review.
 --- stderr

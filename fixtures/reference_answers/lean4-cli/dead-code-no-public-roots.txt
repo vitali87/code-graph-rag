@@ -156,14 +156,6 @@ status: 0
   },
   {
     "label": "Function",
-    "name": "applyExtensions",
-    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.applyExtensions",
-    "path": "Cli/Basic.lean",
-    "start_line": 1569,
-    "end_line": 1574
-  },
-  {
-    "label": "Function",
     "name": "error",
     "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.error",
     "path": "Cli/Basic.lean",
@@ -292,27 +284,11 @@ status: 0
   },
   {
     "label": "Function",
-    "name": "subCmds",
-    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.subCmds",
-    "path": "Cli/Basic.lean",
-    "start_line": 858,
-    "end_line": 858
-  },
-  {
-    "label": "Function",
     "name": "subCommandInfo",
     "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.subCommandInfo",
     "path": "Cli/Basic.lean",
     "start_line": 1171,
     "end_line": 1173
-  },
-  {
-    "label": "Function",
-    "name": "update",
-    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.update",
-    "path": "Cli/Basic.lean",
-    "start_line": 862,
-    "end_line": 869
   },
   {
     "label": "Function",

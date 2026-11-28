@@ -766,22 +766,181 @@ class TestWhatIsNotAUse:
         _index(project, mock_ingestor, source)
         assert (_qn("Main", "t"), _qn("Main", "f")) in _calls(mock_ingestor)
 
-    def test_a_name_bound_twice_with_two_types_is_of_neither(
+    _TWO_TYPES = (
+        "structure Point where\n  x : Nat\n"
+        "structure Other where\n  y : Nat\n\n"
+        "def Point.norm (p : Point) := p.x\n"
+        "def Other.norm (o : Other) := o.y\n\n"
+    )
+
+    def _norms(self, mock_ingestor: MagicMock) -> dict[str, list[int]]:
+        return {
+            kind: sorted(
+                site["line"]
+                for site in _sites(
+                    mock_ingestor, _qn("Main", "f"), _qn("Main", f"{kind}.norm")
+                )
+            )
+            for kind in ("Point", "Other")
+        }
+
+    def test_a_name_bound_again_inside_a_fun_is_the_inner_one_there(
         self, project: Path, mock_ingestor: MagicMock
     ) -> None:
-        source = (
-            "structure Point where\n  x : Nat\n"
-            "structure Other where\n  y : Nat\n\n"
-            "def Point.norm (p : Point) := p.x\n"
-            "def Other.norm (o : Other) := o.y\n\n"
+        source = self._TWO_TYPES + (
             "def f (p : Point) (o : Other) : Nat :=\n"
-            "  p.norm + (fun (p : Other) => p.norm) o\n"
+            "  p.norm +\n"
+            "  (fun (p : Other) => p.norm) o\n"
         )
         _index(project, mock_ingestor, source)
-        callees = {b for a, b in _calls(mock_ingestor) if a == _qn("Main", "f")}
-        # Never the wrong one; which `p` a use is, a per-command reading
-        # cannot tell, so it names neither.
-        assert _qn("Main", "Other.norm") not in callees
+        assert self._norms(mock_ingestor) == {"Point": [10], "Other": [11]}
+
+    def test_a_let_binds_its_name_in_its_body_alone(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # `p` in the let's own value is still the parameter.
+        source = self._TWO_TYPES + (
+            "def f (p : Point) : Nat :=\n  let p : Other := ⟨p.norm⟩\n  p.norm\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert self._norms(mock_ingestor) == {"Point": [10], "Other": [11]}
+
+    def test_a_match_arm_binds_its_pattern_in_its_body(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = self._TWO_TYPES + (
+            "def f (p : Point) (o : Other) : Nat :=\n"
+            "  match o with\n"
+            "  | (p : Other) => p.norm\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert self._norms(mock_ingestor) == {"Point": [], "Other": [11]}
+
+    def test_a_name_a_tactic_binds_again_is_of_no_type_after_it(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: `intro p` has no written type and no end a tree shows,
+        # so from there on `p` is of none; before it, the parameter.
+        source = self._TWO_TYPES + (
+            "def f (p : Point) : Nat → Nat := by\n"
+            "  have h := p.norm\n"
+            "  intro p\n"
+            "  exact p.norm\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert self._norms(mock_ingestor) == {"Point": [10], "Other": []}
+
+    def test_a_parameter_is_bound_in_the_type_after_it(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # An `example` declares nothing, and its parameters still reach its
+        # type as well as its body.
+        source = self._TWO_TYPES + "example (p : Point) : p.norm = p.norm := rfl\n"
+        _index(project, mock_ingestor, source)
+        sites = _sites(mock_ingestor, _qn("Main"), _qn("Main", "Point.norm"))
+        assert len(sites) == 2
+
+    def test_a_tactic_alternatives_names_outlive_its_arm(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: `cases o with | mk p => ?_` reads as a match arm, but its
+        # `p` is the one the tactics after it see.
+        source = self._TWO_TYPES + (
+            "theorem f {p : Point} (eq : p.norm = 1) :\n"
+            "    p.norm = 1 := by\n"
+            "  cases o with cases eq | mk p => ?_\n"
+            "  have : (p.norm + 1) = 2 :=\n"
+            "    rfl\n"
+            "  exact this\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert self._norms(mock_ingestor) == {"Point": [9, 10], "Other": []}
+
+    def test_a_caught_error_is_bound_in_its_handler_alone(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = self._TWO_TYPES + (
+            "def f (p : Point) : IO Nat := do\n"
+            "  try\n"
+            "    pure p.norm\n"
+            "  catch p =>\n"
+            "    pure 0\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert self._norms(mock_ingestor) == {"Point": [11], "Other": []}
+
+    def test_a_do_let_binds_its_name_in_the_rest_of_its_block(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # `p` in the let's own value is the parameter; after it, the let's.
+        # A `let` with a fallback makes the block's lets do-lets, which hold
+        # no body: the rest of the block is their scope.
+        source = self._TWO_TYPES + (
+            "def f (p : Point) (o : Option Nat) : Id Nat := do\n"
+            "  let p : Other := ⟨p.norm⟩\n"
+            "  let some q := o\n"
+            "    | return 0\n"
+            "  pure p.norm\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert self._norms(mock_ingestor) == {"Point": [10], "Other": [13]}
+
+    def test_a_do_let_does_not_reach_past_its_block(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: the inner `do`'s `p` ends with it.
+        source = self._TWO_TYPES + (
+            "def f (p : Point) (o : Option Nat) : Id Nat := do\n"
+            "  let n ← (do\n"
+            "    let p : Other := ⟨1⟩\n"
+            "    let some q := o\n"
+            "      | return 0\n"
+            "    pure p.norm)\n"
+            "  let some r := o\n"
+            "    | return 0\n"
+            "  pure (n + p.norm)\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert self._norms(mock_ingestor) == {"Point": [17], "Other": [14]}
+
+    def test_a_tactic_have_binds_its_name_in_the_tactics_after_it(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = self._TWO_TYPES + (
+            "theorem f (p : Point) : True := by\n"
+            "  have p : Other := ⟨p.norm⟩\n"
+            "  have : p.norm = p.norm := rfl\n"
+            "  trivial\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert self._norms(mock_ingestor) == {"Point": [10], "Other": [11, 11]}
+
+    def test_a_let_parameter_the_tree_cannot_place_names_no_type(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: the grammar reads `if let some (p : Other) := o then` as
+        # `let some (p : Other) := o`, whose `p` would be bound in `o` alone;
+        # in Lean it is the `then` branch's. Neither use is told apart.
+        source = self._TWO_TYPES + (
+            "def f (p : Point) (o : Option Other) : Nat :=\n"
+            "  if let some (p : Other) := o then p.norm else p.norm\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert self._norms(mock_ingestor) == {"Point": [], "Other": []}
+
+    def test_a_name_bound_only_in_a_fun_is_no_binding_outside_it(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: the `p` after the `fun` is not its parameter. It names
+        # the project's `p`, which a per-command reading still hides.
+        source = self._TWO_TYPES + (
+            "def p : Other := ⟨1⟩\n\n"
+            "def f (o : Other) : Nat :=\n"
+            "  (fun (p : Point) => p.norm) ⟨1⟩ +\n"
+            "  p.norm\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert self._norms(mock_ingestor) == {"Point": [12], "Other": []}
 
     def test_a_name_bound_twice_with_one_type_keeps_it(
         self, project: Path, mock_ingestor: MagicMock

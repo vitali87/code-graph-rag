@@ -9,7 +9,11 @@ command and sorts each name into one or the other.
 
 A name bound anywhere in the command hides the project's declaration of the
 same name for the whole command. That is coarser than Lean's own scoping
-and errs toward no edge: a wrong CALLS is worse than a missing one.
+and errs toward no edge: a wrong CALLS is worse than a missing one. Which
+type a bound `p` in `p.f` is of is read closer: from the binding around the
+use, the innermost where the tree shows where each binding ends (a `fun`'s,
+a `let`'s or a match arm's body, a declaration's parameters), and from none
+where a binding the tree cannot place could stand between.
 
 Patterns are the one place syntax cannot say which a name is: in
 `| some x => ...`, `some` is a constructor and `x` a variable. The head of
@@ -19,7 +23,7 @@ an applied pattern is read as a use and every other name as a binding.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
 from tree_sitter import Node
@@ -59,6 +63,27 @@ _BINDERS = frozenset(
 _DECLARATIONS = frozenset(
     {*cs.LEAN_FUNCTION_DEFINITION_TYPES, *cs.LEAN_TYPE_DEFINITION_TYPES}
 )
+# Nodes whose parameters are bound over the rest of them: the type after a
+# parameter can name it as the body can.
+_PARAMETER_HOLDERS = frozenset(
+    {*_DECLARATIONS, cs.TS_LEAN_EXAMPLE, cs.TS_LEAN_WHERE_DECL}
+)
+# Where a node binds what one of its fields names, when that is not its
+# body: `try ... catch e => handler` binds `e` in the handler.
+_BOUND_IN: dict[str, tuple[tuple[str, str], ...]] = {
+    "try": (("var", "handler"),),
+    "if_let": (("pattern", "then"),),
+    "do_if_let": (("pattern", "then"),),
+    "subtype": (("var", "property"),),
+}
+# Fields whose names the tree cannot place. `let f (x : T) := value; body`
+# binds `x` in the value alone, but the grammar reads `if let some (x : T)
+# := o then a else b` as that same `let`, with `x` bound in `a`.
+_UNPLACED_FIELDS = frozenset({("let", "parameters")})
+# A step of a `do` block or of a tactic proof that binds a name for the
+# steps after it, in the block it is a step of.
+_STEPS = frozenset({"do_let", "let_bind", "let_mut", "tactic_let", "tactic_have"})
+_STEP_BLOCKS = frozenset({"do", "by", "tactic_case"})
 # Where a bare name among a node's own children is a binding: `(binders x
 # y)`, a `let f x := ...` parameter list, a `case inl h =>` alternative.
 _BARE_NAME_BINDS = frozenset({cs.TS_LEAN_BINDERS, "parameters", "tactic_case"})
@@ -171,11 +196,23 @@ class LeanUse(NamedTuple):
     arg_count: int | None
 
 
+class LeanBinding(NamedTuple):
+    # The name of the type the binding gave, where it gave one: `(p : Point)`
+    # binds `p` of `Point`.
+    type_name: str | None
+    # The bytes it binds the name over.
+    start: int
+    end: int
+    # Whether those are where Lean binds it, as the tree shows: a body, or
+    # the declaration a parameter is of. Otherwise they run from the binder
+    # to the command's end, as far as it can reach.
+    exact: bool
+
+
 class LeanUses(NamedTuple):
     uses: list[LeanUse]
-    # Each name the command binds, with the name of the type it was given,
-    # where it was given one: `(p : Point)` is `p` of `Point`.
-    bound: dict[str, str | None]
+    # Each name the command binds, with each of its bindings.
+    bound: dict[str, list[LeanBinding]]
 
 
 def _child_mode(parent: Node, field: str | None, child: Node, mode: int) -> int:
@@ -278,7 +315,7 @@ def lean_uses(command: Node) -> LeanUses:
         return LeanUses([], {})
     base = command.start_byte
     uses: list[LeanUse] = []
-    bound: dict[str, str | None] = {}
+    bound: dict[str, list[LeanBinding]] = {}
     covered = base
     parameters: dict[int, _Parameters] = {}
     start_mode = _SKIP if command.type in _SKIPPED_NODES else _USE
@@ -312,23 +349,97 @@ def lean_uses(command: Node) -> LeanUses:
             # `(f x).y`, `.inl`: a member of something that is not a name.
             continue
         if mode in (_BIND, _PATTERN):
-            _bind(bound, name.split(cs.SEPARATOR_DOT, 1)[0], _bound_type(node))
+            head = name.split(cs.SEPARATOR_DOT, 1)[0]
+            binding = LeanBinding(_bound_type(node), *_binding_span(node, command))
+            bound.setdefault(head, []).append(binding)
             continue
         if _is_written_parameter(node, raw, start - base, end - base, parameters):
-            _bind(bound, name, None)
+            binding = LeanBinding(None, *_binding_span(node, command))
+            bound.setdefault(name, []).append(binding)
             continue
         uses.append(LeanUse(name, node, _applied_to(node, end)))
     return LeanUses(uses, bound)
 
 
-def _bind(bound: dict[str, str | None], name: str, type_name: str | None) -> None:
-    # The bindings are the whole command's, so a name bound twice with two
-    # types is of neither: which binding a use is, they cannot tell, and a
-    # use read through the wrong type is a wrong edge.
-    if name in bound and bound[name] != type_name:
-        bound[name] = None
+def _holds(node: Node | None, position: int) -> bool:
+    return node is not None and node.start_byte <= position < node.end_byte
+
+
+def _binding_span(leaf: Node, command: Node) -> tuple[int, int, bool]:
+    # Where the name bound at `leaf` is bound: for a declaration's (or an
+    # `example`'s, or a `where` helper's) parameter, the rest of it, its type
+    # included; for a step of a `do` block or a proof (`let`, `have`), the
+    # steps after it; otherwise the body of the nearest node around it that
+    # has one the binder is not in (`fun`, `let`, `have`, a match arm, `for`).
+    # A binder no such node holds (`intro p` in a tactic block) is bound
+    # from where it stands to the command's end, as far as it can reach. So
+    # is every body binding of a command the grammar could not read whole:
+    # `cases s with | cons s => ?_` reads as a match arm, but its `s` lives
+    # on in the tactics after it.
+    position = leaf.start_byte
+    unplaced = (position, command.end_byte, False)
+    node = leaf.parent
+    while node is not None:
+        if node.type in _STEPS:
+            block = node.parent
+            if block is None or block.type not in _STEP_BLOCKS or command.has_error:
+                return unplaced
+            return node.end_byte, block.end_byte, True
+        if any(
+            _holds(node.child_by_field_name(field), position)
+            for holder, field in _UNPLACED_FIELDS
+            if node.type == holder
+        ):
+            return unplaced
+        body = node.child_by_field_name(cs.LEAN_FIELD_BODY)
+        if not _holds(body, position):
+            if node.type in _PARAMETER_HOLDERS:
+                return position, node.end_byte, True
+            bound_in = next(
+                (
+                    scope_field
+                    for field, scope_field in _BOUND_IN.get(node.type, ())
+                    if _holds(node.child_by_field_name(field), position)
+                ),
+                None,
+            )
+            if bound_in is not None or body is not None:
+                scope = body if bound_in is None else node.child_by_field_name(bound_in)
+                if scope is None or command.has_error:
+                    return unplaced
+                return scope.start_byte, scope.end_byte, True
+        if node == command:
+            break
+        node = node.parent
+    return unplaced
+
+
+def lean_bound_type(bindings: Sequence[LeanBinding], position: int) -> str | None:
+    """The type the bound name used at `position` is of: the innermost of
+    `bindings` around it whose end the tree shows. None when it gave none,
+    or when another binding that could be nearer gives another."""
+    around = [
+        binding for binding in bindings if binding.start <= position < binding.end
+    ]
+    exact = [binding for binding in around if binding.exact]
+    if exact:
+        nearest = min(exact, key=lambda binding: binding.end - binding.start)
+        # One binder can bind a name twice (`fun (p : A) (p : B)`), and a
+        # binding with no end the tree shows, from inside the nearest, may
+        # be nearer still.
+        rivals = [
+            binding
+            for binding in around
+            if (binding.start, binding.end) == (nearest.start, nearest.end)
+            or (not binding.exact and binding.start >= nearest.start)
+        ]
+    elif around:
+        nearest, rivals = around[0], around
     else:
-        bound[name] = type_name
+        return None
+    if any(binding.type_name != nearest.type_name for binding in rivals):
+        return None
+    return nearest.type_name
 
 
 class _Parameters(NamedTuple):
@@ -513,7 +624,7 @@ def _member(
 
 def lean_awaited_name(
     use: LeanUse,
-    bound: Mapping[str, str | None],
+    bound: Mapping[str, Sequence[LeanBinding]],
     scope: lean_utils.LeanScope,
     module_qn: str,
     names: LeanNames,
@@ -533,7 +644,7 @@ def lean_awaited_name(
 
 def resolve_lean_use(
     use: LeanUse,
-    bound: Mapping[str, str | None],
+    bound: Mapping[str, Sequence[LeanBinding]],
     scope: lean_utils.LeanScope,
     module_qn: str,
     names: LeanNames,
@@ -544,8 +655,10 @@ def resolve_lean_use(
     head, _, member = use.name.partition(cs.SEPARATOR_DOT)
     if head not in bound:
         return _named(use, scope, module_qn, names)
-    type_name = bound[head]
-    if not member or type_name is None:
+    if not member:
+        return None
+    type_name = lean_bound_type(bound[head], use.node.start_byte)
+    if type_name is None:
         return None
     return _member(type_name, member, use, scope, module_qn, names, class_inheritance)
 
