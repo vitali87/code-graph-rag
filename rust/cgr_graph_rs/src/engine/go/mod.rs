@@ -28,7 +28,8 @@
 //!
 //! Step 8 adds Go's part of change detection (`changes`): the same-folder
 //! rule, which names the files a sync re-parses beside each Go file it
-//! re-parses or deletes.
+//! re-parses or deletes: a changed file's whole folder, and an unchanged
+//! one's method owners, from pairs Python reads in the graph.
 
 pub mod builds;
 pub mod calls;

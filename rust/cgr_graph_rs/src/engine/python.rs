@@ -921,13 +921,22 @@ impl PyEngine {
         (files, rows_tuple(&found.flow_rows)?).into_pyobject(py)
     }
 
-    /// Go's same-folder rule (`engine::go::changes`): the walked Go files
-    /// beside a Go file of `changed`, the keys a sync re-parses or deletes,
-    /// which re-parse with it as its dependents, sorted. `walked` are the
-    /// run's files, each by its path from the root.
+    /// Go's same-folder rule (`engine::go::changes`): the walked files a
+    /// sync re-parses as dependents beside its Go files, sorted. A Go file
+    /// of `changed`, the keys whose source changed, the new ones and the
+    /// deleted ones, brings every walked Go file of its folder; a Go file of
+    /// `reparsed`, the keys the sync re-parses, brings the owner of each of
+    /// its `(member, owner)` pairs in `owners`, the files declaring the types
+    /// its methods hang off, which Python reads from the graph. `walked` are
+    /// the run's files, each by its path from the root.
     #[staticmethod]
-    fn go_package_siblings(changed: Vec<String>, walked: Vec<String>) -> Vec<String> {
-        changes::package_siblings(&changed, &walked)
+    fn go_package_siblings(
+        changed: Vec<String>,
+        reparsed: Vec<String>,
+        owners: Vec<(String, String)>,
+        walked: Vec<String>,
+    ) -> Vec<String> {
+        changes::package_siblings(&changed, &reparsed, &owners, &walked)
     }
 
     /// `read_package_clause(path)` for each Go file of `paths`, in order.
