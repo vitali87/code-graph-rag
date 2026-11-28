@@ -2070,7 +2070,8 @@ class GraphUpdater:
         # The bodied inline `mod`s the graph records in each file the module
         # seed read, which it leaves out of the module map (issue #3810): the
         # rehydrated set above names them, and a file's state drop must take
-        # them out of it as it takes the file's own qn.
+        # them out of it as it takes the file's own qn, and sweep the
+        # functions in them as its own.
         self._graph_inline_mods: dict[Path, set[str]] = {}
         # Go files whose `package` clause a rehydration already read back.
         self._go_clauses_read: set[str] = set()
@@ -7064,7 +7065,15 @@ class GraphUpdater:
         module_map = self.factory.definition_processor.module_qn_to_file_path
         recorded_qns = {qn for qn, path in module_map.items() if path == file_path}
         if recorded_qns:
-            module_qn_prefixes = recorded_qns
+            # With the bodied inline `mod`s the seed read back for the file and
+            # kept out of the map (issue #3810): the function spans read back
+            # from the graph key a function in one by the `mod`'s Module, so
+            # without them the sweep took the spans for another file's and
+            # kept those functions registered, a deleted one still resolvable
+            # and a kept one registered again as a `@line` duplicate.
+            module_qn_prefixes = recorded_qns | self._graph_inline_mods.get(
+                file_path, set()
+            )
         elif (
             get_language_for_extension(file_path.suffix) is not None
             and module_map.get(path_derived_qn) is None

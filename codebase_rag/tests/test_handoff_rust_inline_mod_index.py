@@ -6,21 +6,25 @@ file's module, so the project index hand-off (`index.txt`) has no `module`
 line for it. An incremental run read every Module back from the graph and
 registered the inline `mod` under its file's path as a module of its own, so
 its index listed one (issue #3810). The run now registers the file's module
-alone and, as before, forgets the inline `mod`s with their file.
+alone and, as before, forgets the inline `mod`s, and the functions in
+them, with their file.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
 
+from codebase_rag import constants as cs
 from codebase_rag.config import settings
 from codebase_rag.tests.test_graph_updater_index_engine import _write
 from codebase_rag.tests.test_handoff import (
     _FILES,
     _FRONTENDS,
     _INDEX,
+    _PROJECT,
     _embedded_graph,
     _lines,
     _updater,
@@ -66,12 +70,26 @@ MODULES = {
     "demo.other",
 }
 INLINE_MODS = {"demo.crab.src.lib.inner", "demo.crab.src.lib.inner.deeper"}
+# `lib.rs` re-parsed with `inner` and its `run` kept and `deeper` gone, or
+# deleted, and the functions under it a fresh index of that tree registers.
+LIB_CHANGES = {
+    "edited": (
+        "pub mod a;\npub mod util;\n\n"
+        "mod inner {\n    pub fn run() -> i32 {\n        2\n    }\n}\n"
+    ),
+    "deleted": None,
+}
+LIB_FUNCTIONS = {"edited": {"demo.crab.src.lib.inner.run"}, "deleted": set()}
 
 
 @pytest.fixture(autouse=True)
 def _frontends_need_no_compiler(monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in _FRONTENDS.items():
         monkeypatch.setattr(settings, name, value)
+
+
+def _under_lib(qns: Iterable[str]) -> set[str]:
+    return {qn for qn in qns if qn.startswith("demo.crab.src.lib.")}
 
 
 def _modules(index: list[str]) -> set[str]:
@@ -118,3 +136,33 @@ def test_a_reingest_forgets_the_inline_mods_of_a_file_it_drops(
         updater.reingest([lib])
 
         assert not INLINE_MODS & updater.known_module_paths().keys()
+
+
+@pytest.mark.parametrize("change", sorted(LIB_CHANGES))
+def test_a_fresh_reingest_sweeps_the_functions_of_a_file_s_inline_mods(
+    tmp_path: Path, change: str
+) -> None:
+    # The function spans read back from the graph key a function in an inline
+    # `mod` by the `mod`'s Module. Its file's state drop has to count the
+    # `mod`s the seed kept out of the map as the file's own modules, or the
+    # sweep takes their spans for another file's and keeps the functions'
+    # registry entries: a deleted one stays resolvable, and a kept one is
+    # registered again beside itself and written as a `@line` duplicate.
+    repo = _write(tmp_path / "repo", TREE)
+    lib = repo / "crab/src/lib.rs"
+    with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+        _updater(repo, ingestor, state_dir=None, handoff_dir=None).run()
+        updater = _updater(repo, ingestor, state_dir=None, handoff_dir=None)
+        if (text := LIB_CHANGES[change]) is None:
+            lib.unlink()
+        else:
+            lib.write_text(text, encoding="utf-8")
+        updater.reingest([lib])
+        rows = ingestor.fetch_all(
+            cs.CYPHER_ALL_FUNCTION_LOCATIONS,
+            {cs.KEY_PROJECT_PREFIX: _PROJECT + cs.SEPARATOR_DOT},
+        )
+
+    written = [str(row.get(cs.KEY_QUALIFIED_NAME)) for row in rows]
+    assert _under_lib(updater.function_registry.keys()) == LIB_FUNCTIONS[change]
+    assert _under_lib(written) == LIB_FUNCTIONS[change]
