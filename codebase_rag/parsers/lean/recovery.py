@@ -98,7 +98,7 @@ _ENCODING_ERRORS = "surrogateescape"
 _IDENT_REST = rb"[\w'!?\x80-\xff]"
 _NOT_IN_NAME = rb"(?![\w'!?.\x80-\xff])"
 _KEYWORD = (
-    rb"(?:def|theorem|lemma|abbrev|instance|opaque|axiom|structure"
+    rb"(?:def|theorem|lemma|abbrev|instance|opaque|axiom|constant|structure"
     rb"|class[ \t]+inductive|class|inductive)"
 )
 _MODIFIER = (
@@ -163,7 +163,7 @@ _CLOSERS = (b")", b"]", b"}", b"\xe2\x9f\xa9")
 _PIPE = 0x7C
 
 _DEFINITION_KEYWORDS = frozenset(
-    {b"def", b"theorem", b"lemma", b"abbrev", b"instance", b"opaque"}
+    {b"def", b"theorem", b"lemma", b"abbrev", b"instance", b"opaque", b"constant"}
 )
 _DECLARATION_TYPES = frozenset(
     {*cs.LEAN_FUNCTION_DEFINITION_TYPES, *cs.LEAN_TYPE_DEFINITION_TYPES}

@@ -1064,6 +1064,39 @@ class TestQuotations:
         ]
 
 
+class TestEveryDeclarationKeyword:
+    @pytest.mark.parametrize(
+        "keyword",
+        [b"def", b"theorem", b"lemma", b"abbrev", b"opaque", b"axiom", b"constant"],
+    )
+    def test_each_keyword_the_index_records_opens_a_declaration(
+        self, keyword: bytes
+    ) -> None:
+        # What the indexer records as a declaration, the recovery counts:
+        # one it did not would be lost with no warning.
+        source = keyword + b" c : Nat\n"
+        (command,) = commands(source, code_mask(source))
+        assert command.keyword == 0
+
+    def test_a_swallowed_constant_is_counted_and_won_back(self, parser: Parser) -> None:
+        # The empty `where` takes the command under it for a field: as
+        # written, both declarations are lost, and both are counted.
+        source = b"instance : Foo Bar where\n\n\nconstant c : Nat\n"
+        assert lost_lean_declarations(source, parser.parse(source).root_node) == 2
+        recovered = recover_lean(parser, source)
+        assert "c" in _top_level_names(recovered.tree.root_node)
+        assert lost_lean_declarations(source, recovered.tree.root_node) == 0
+
+    @pytest.mark.parametrize(
+        "source", [b"#eval constantly 1\n", b"constants := 1\n", b"#check constant\n"]
+    )
+    def test_a_word_that_only_starts_like_constant_declares_nothing(
+        self, source: bytes
+    ) -> None:
+        (command,) = commands(source, code_mask(source))
+        assert command.keyword is None
+
+
 class TestModifiersTheGrammarLacks:
     def test_a_nonrec_declaration_is_kept(self, parser: Parser) -> None:
         source = (
