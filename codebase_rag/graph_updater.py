@@ -3475,11 +3475,11 @@ class GraphUpdater:
             # project-wide query would be wasted work -- skip it.
             if not force and not self._is_full_build:
                 self._rehydrate_csharp_type_locations()
-                # Same posture for the col-keyed indexes (issue #1240): the Go
-                # IMPLEMENTS and semantic-call joins below resolve against
-                # locations Pass 2 filled only for re-parsed files. The
-                # engine holds every walked Go file's (go_engine.py).
+                # The Rust engine holds every walked Go file's (go_engine.py).
                 if self._go_read_back():
+                    # Same posture for the col-keyed indexes (issue #1240): the
+                    # Go IMPLEMENTS and semantic-call joins below resolve
+                    # against locations Pass 2 filled only for re-parsed files.
                     self._rehydrate_go_type_locations()
                 self._rehydrate_function_locations()
 
