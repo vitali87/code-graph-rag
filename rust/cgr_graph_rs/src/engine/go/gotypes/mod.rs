@@ -9,7 +9,8 @@
 //!   cache, the same lock, the same freshness rule and the same marker of a
 //!   failed build as Python's, so the two share one cache. It is built with
 //!   `GOWORK=off` and GOFLAGS cut to `-modcacherw`, and the marker holds a
-//!   digest of the build's Go settings (#3806).
+//!   digest of the build's Go settings (#3806). A build that exits 0 but
+//!   leaves no fresh helper is warned of (#3800).
 //! - **The runs**: one per module anchor, in sorted order, as `gotypes
 //!   <anchor>` with `CGR_IGNORE_DIRS`, `CGR_GO_OVERLAY` when there is an
 //!   overlay, `GOTOOLCHAIN=local` and `CGO_ENABLED=0` over this process's
@@ -18,6 +19,10 @@
 //!   `CGR_GO_MODFILE` instead, which the helper makes a build flag (#3805).
 //!   A failed anchor is recorded as degraded and the others keep their
 //!   facts.
+//! - **Go's settings** (`go_env`): GOFLAGS and GOWORK are read as a `go`
+//!   command in each folder takes them, from the environment or else from
+//!   the file `go env -w` keeps them in, for the scan, each run and the
+//!   build alike (#3804, #3807).
 //! - **The overlay** (`overlay`): every pipe, socket and device the loads
 //!   could open, #3744's `replace` and `go.work` folders included, and the
 //!   `replace` of the module file a `-modfile` names (#3797).
@@ -36,6 +41,7 @@
 
 pub mod build;
 pub mod events;
+pub mod go_env;
 pub mod goflags;
 mod lock;
 pub mod overlay;
@@ -54,6 +60,7 @@ use std::time::Duration;
 use events::{Events, Field};
 use payload::{Facts, InRepoModules};
 use process::{Env, Finished};
+use pypath::abspath;
 use pytext::{os_text, spawn_error_text, timeout_text};
 
 use crate::engine::state::resolve;
@@ -157,19 +164,22 @@ fn in_repo_modules(modules: &[(String, PathBuf)]) -> InRepoModules {
     found
 }
 
-/// The environment of every helper run (`_run_tool_once`): GOFLAGS with
-/// its `-modfile` fields cut out, since go/packages asks Go its version
-/// outside module mode, where Go refuses `-modfile`, and the module file
-/// in `CGR_GO_MODFILE`, always set, empty for go.mod (#3805). The user's
-/// GOWORK is kept.
-fn run_env(ignored_dirs: &[String], overlay: Option<&Path>) -> Env {
+/// The environment of the helper's run on `anchor` (`_run_tool_once`):
+/// GOFLAGS with its `-modfile` fields cut out, since go/packages asks Go
+/// its version outside module mode, where Go refuses `-modfile`, and the
+/// module file in `CGR_GO_MODFILE`, always set, empty for go.mod (#3805).
+/// The user's GOWORK is kept. GOFLAGS is the one the loads take in the
+/// anchor's folder, where Go reads a relative GOENV from, so each anchor's
+/// is its own.
+fn run_env(ignored_dirs: &[String], overlay: Option<&Path>, anchor: &Path) -> Env {
+    let module = abspath(anchor);
     let mut env = build::go_env();
-    goflags::without_modfile(&mut env);
+    goflags::without_modfile(&mut env, &module);
     let mut names: Vec<&str> = ignored_dirs.iter().map(String::as_str).collect();
     names.sort_unstable();
     names.dedup();
     env.set(IGNORE_DIRS_ENV, names.join(IGNORE_DIRS_SEPARATOR));
-    env.set(MODFILE_ENV, goflags::modfile_flag());
+    env.set(MODFILE_ENV, goflags::modfile_flag(&module));
     if let Some(overlay) = overlay {
         env.set(OVERLAY_ENV, overlay.as_os_str());
     }
@@ -227,10 +237,6 @@ pub fn type_facts(request: &Request<'_>) -> Outcome {
     let in_repo = in_repo_modules(request.modules);
     let hidden = overlay::hidden_paths(request.go, request.repo, &anchors, limits, events);
     let overlay = overlay::overlay_without(&hidden);
-    let env = run_env(
-        request.ignored_dirs,
-        overlay.as_ref().map(|o| o.file.as_path()),
-    );
     let mut merged = Facts::default();
     for anchor in &anchors {
         let prefix = pypath::posix_relative(request.repo, anchor).unwrap_or_default();
@@ -239,6 +245,11 @@ pub fn type_facts(request: &Request<'_>) -> Outcome {
         } else {
             prefix.clone()
         };
+        let env = run_env(
+            request.ignored_dirs,
+            overlay.as_ref().map(|o| o.file.as_path()),
+            anchor,
+        );
         let Some(facts) = run_tool_once(&binary, anchor, &env, &in_repo, limits, events) else {
             merged.degraded_modules.push(recorded);
             events.warn(

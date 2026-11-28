@@ -5,8 +5,10 @@
 //! or the active `go.work` has Go load from, outside the repository or
 //! reached through a link, spelled as Go joins them, the listing bounded
 //! and never following a link. With a GOFLAGS `-modfile`, the `replace`
-//! of each module is read from that file, and a workspace sends the loads
-//! nowhere, since Go refuses `-modfile` in one (#3797). One file,
+//! of each module is read from that file, and a workspace sends that
+//! module's loads nowhere, since Go refuses `-modfile` in one (#3797).
+//! GOFLAGS and GOWORK are each module's, kept in Go's settings file or
+//! not (`go_env`, PR #3804 review). One file,
 //! `{"Replace": {path: ""}}` in a folder of its own, serves every anchor of
 //! the run, and none is written when there is nothing to hide.
 
@@ -18,8 +20,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::build::go_env;
 use super::events::{self, text, Events, Field};
+use super::go_env::go_setting;
 use super::goflags::modfile_flag;
-use super::process::{self, Finished};
+use super::process::{self, Env, Finished};
 use super::pypath::{
     abspath, dirname, is_within, islink, join, lexists, normpath, parts_below, realpath,
 };
@@ -316,14 +319,16 @@ fn workfile_above(folder: &Path) -> bool {
 
 /// `_active_workfile(go, module)`: the go.work the helper's loads in
 /// `module` use, as `go env GOWORK` names it there; not asked when GOWORK
-/// is `off`, nor when it is unset and no folder above holds one.
+/// is `off`, nor when it is unset and no folder above holds one. GOWORK is
+/// the one Go takes there, from the environment or else from its settings
+/// file.
 fn active_workfile(
     go: &Path,
     module: &Path,
     limits: &Limits,
     events: &mut Events,
 ) -> Option<PathBuf> {
-    let chosen = std::env::var_os(GOWORK).unwrap_or_default();
+    let chosen = go_setting(GOWORK, module, &Env::inherited());
     if chosen == GOWORK_OFF {
         return None;
     }
@@ -361,57 +366,34 @@ fn distinct<T: Clone + Ord>(items: impl IntoIterator<Item = T>) -> Vec<T> {
         .collect()
 }
 
-/// `{module: _active_workfile(go, module) for module in modules}`: each
-/// module asked in turn, each kept once, in its first place, with the
-/// answer of its last asking.
-fn active_workfiles(
-    go: &Path,
-    modules: &[PathBuf],
-    limits: &Limits,
-    events: &mut Events,
-) -> Vec<(PathBuf, Option<PathBuf>)> {
-    let mut active: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-    for module in modules {
-        let workfile = active_workfile(go, module, limits, events);
-        match active.iter_mut().find(|(seen, _)| seen == module) {
-            Some(entry) => entry.1 = workfile,
-            None => active.push((module.clone(), workfile)),
-        }
-    }
-    active
-}
-
 /// `_loaded_folders(go, anchors)`: each folder a local `replace` or the
 /// active workspace has the helper's loads read, spelled as Go spells it.
-/// Under a GOFLAGS `-modfile` only the `replace` of that file counts, in
-/// each module no workspace holds: Go refuses `-modfile` in a workspace
-/// before it loads a package (#3797).
+/// Under a GOFLAGS `-modfile` in a module only the `replace` of that file
+/// counts, and none when a workspace holds the module: Go refuses
+/// `-modfile` in a workspace before it loads a package (#3797). Each
+/// module's GOFLAGS and GOWORK are its own, so each is asked in turn.
 fn loaded_folders(
     go: &Path,
     anchors: &[PathBuf],
     limits: &Limits,
     events: &mut Events,
 ) -> Vec<PathBuf> {
-    let mut modules: Vec<PathBuf> = anchors.iter().map(|anchor| abspath(anchor)).collect();
-    let active = active_workfiles(go, &modules, limits, events);
-    let modfile = modfile_flag();
-    if !modfile.is_empty() {
-        let mut folders = Vec::new();
-        for (module, workfile) in &active {
-            if workfile.is_none() {
-                folders.extend(local_replace_targets(go, module, &modfile, limits, events));
-            }
-        }
-        return folders;
-    }
-    let workfiles = distinct(
-        active
-            .into_iter()
-            .filter_map(|(_, workfile)| workfile)
-            .collect::<Vec<_>>(),
-    );
     let mut folders = Vec::new();
-    for workfile in workfiles {
+    let mut modules: Vec<PathBuf> = Vec::new();
+    let mut workfiles: Vec<PathBuf> = Vec::new();
+    for module in anchors.iter().map(|anchor| abspath(anchor)) {
+        let workfile = active_workfile(go, &module, limits, events);
+        let modfile = modfile_flag(&module);
+        if !modfile.is_empty() {
+            if workfile.is_none() {
+                folders.extend(local_replace_targets(go, &module, &modfile, limits, events));
+            }
+            continue;
+        }
+        modules.push(module);
+        workfiles.extend(workfile);
+    }
+    for workfile in distinct(workfiles) {
         let (used, replaced) = workspace_folders(go, &workfile, limits, events);
         modules.extend(used.iter().cloned());
         folders.extend(used);

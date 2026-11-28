@@ -3,11 +3,12 @@
 //! to `src/` and built to `out/gotypes` under the host's own `GOOS` and
 //! `GOARCH`, reused while it is newer than the newest of its sources. The
 //! build reads none of the indexed module's settings: GOWORK is `off` and
-//! GOFLAGS keeps only its `-modcacherw` fields (#3806). The `go` on `PATH`
-//! is held to the directive before reuse and before a build, a failed build
-//! is remembered in `.build-failed` and not retried with the same Go and
-//! the same Go settings for an hour or until the sources change, and every
-//! build runs under the lock Python's takes (`lock`).
+//! GOFLAGS keeps only its `-modcacherw` fields (#3806), one kept in Go's
+//! settings file by `go env -w` included (PR #3807 review). The `go` on
+//! `PATH` is held to the directive before reuse and before a build, a
+//! failed build is remembered in `.build-failed` and not retried with the
+//! same Go and the same Go settings for an hour or until the sources
+//! change, and every build runs under the lock Python's takes (`lock`).
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -20,6 +21,7 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use super::events::{self, text, Events, Field};
+use super::go_env::go_setting;
 use super::goflags::{self, GOFLAGS};
 use super::lock::{build_cached_artifact, Raised};
 use super::overlay::{GOWORK, GOWORK_OFF};
@@ -149,13 +151,14 @@ pub fn go_env() -> Env {
 /// `GOARCH`, whatever the analysis reads, and none of the indexed module's
 /// settings: GOWORK `off` and GOFLAGS cut to its `-modcacherw` fields, each
 /// set even when unset, so Go reads neither from its own settings file
-/// (#3806).
-pub(super) fn host_build_env() -> Env {
+/// (#3806). The GOFLAGS cut is the one the build in `cache`'s `src` takes,
+/// so a `-modcacherw` kept in that file is kept (PR #3807 review).
+pub(super) fn host_build_env(cache: &Path) -> Env {
     let mut env = go_env();
     for name in TARGET_ENV {
         env.remove(name);
     }
-    let goflags = env.get(GOFLAGS).map(OsStr::to_owned).unwrap_or_default();
+    let goflags = go_setting(GOFLAGS, &cache.join(SOURCE_DIR), &env);
     env.set(GOFLAGS, goflags::build_goflags(&goflags));
     env.set(GOWORK, GOWORK_OFF);
     env
@@ -380,7 +383,7 @@ fn compile_tool(
         out.join(BINARY_NAME).into_os_string(),
         THIS_FOLDER.into(),
     ];
-    match process::run(go, &args, Some(&src), &host_build_env(), limits.build) {
+    match process::run(go, &args, Some(&src), &host_build_env(cache), limits.build) {
         Finished::TimedOut => {
             let stderr = format!("timed out after {}s", seconds_text(limits.build));
             events.warn(events::BUILD_FAILED, vec![("stderr", text(stderr))]);
@@ -454,7 +457,7 @@ pub fn build_tool(
     }
     let inputs = BuildInputs {
         go_version: version.as_deref(),
-        go_settings: go_settings(&host_build_env()),
+        go_settings: go_settings(&host_build_env(&cache_dir(cgr_home, helper))),
     };
     match cached_tool(go, helper, cgr_home, &inputs, limits, events) {
         Ok(found) => found,
@@ -490,6 +493,7 @@ fn cached_tool(
         |events: &mut Events| compile_and_remember(go, helper, &cache, inputs, limits, events);
     let built = build_cached_artifact(
         &cache,
+        &binary,
         BUILD_LOCK,
         &fresh,
         &mut compile,
