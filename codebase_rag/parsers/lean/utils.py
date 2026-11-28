@@ -69,9 +69,18 @@ class LeanScope(NamedTuple):
     opened: tuple[str, ...]
     # Names opened one at a time (`open Foo (a b)`): the short name and what
     # it stands for.
-    opened_names: dict[str, str]
+    opened_names: dict[str, LeanAlias]
     # What an `open Foo hiding a b` leaves out of `Foo`.
     hidden: dict[str, frozenset[str]]
+
+
+class LeanAlias(NamedTuple):
+    """What `open Foo (a)` makes `a` stand for: `Foo.a`, read in the scope
+    the open was written in. Lean resolves it when the open runs, so a later
+    `open`, or a namespace the use is nested in, does not change it."""
+
+    target: str
+    scope: LeanScope
 
 
 _MUTUAL_WORD = cs.LEAN_KEYWORD_MUTUAL.encode()
@@ -86,7 +95,7 @@ class _Frame(NamedTuple):
     is_namespace: bool
     name: str | None
     opened: list[str]
-    opened_names: dict[str, str]
+    opened_names: dict[str, LeanAlias]
     hidden: dict[str, frozenset[str]]
     # A `mutual` block, which the next bare `end` closes before anything.
     is_mutual: bool = False
@@ -102,7 +111,7 @@ class _LocalOpen(NamedTuple):
     start_byte: int
     end_byte: int
     opened: tuple[str, ...]
-    opened_names: dict[str, str]
+    opened_names: dict[str, LeanAlias]
     hidden: dict[str, frozenset[str]]
 
 
@@ -531,7 +540,7 @@ def _close(frames: list[_Frame], name: str | None) -> None:
 def _scope_of(frames: list[_Frame]) -> LeanScope:
     namespace: list[str] = []
     opened: list[str] = []
-    opened_names: dict[str, str] = {}
+    opened_names: dict[str, LeanAlias] = {}
     hidden: dict[str, frozenset[str]] = {}
     for frame in frames:
         if frame.is_namespace and frame.name:
@@ -627,10 +636,14 @@ def _build_index(root: Node) -> _ScopeIndex:
                 names = _field_names(command, cs.LEAN_FIELD_NAME)
                 _close(frames, names[0] if names else None)
             case _:
-                opened, opened_names, hidden = _open_parts(command)
+                opened, targets, hidden = _open_parts(command)
                 opened = tuple(
                     name for name in opened if name != cs.LEAN_KEYWORD_MUTUAL
                 )
+                here = _scope_of(frames) if targets else _EMPTY_SCOPE
+                opened_names = {
+                    name: LeanAlias(target, here) for name, target in targets.items()
+                }
                 wrapped = _wrapped_command(command)
                 if wrapped is not None:
                     local_opens.append(

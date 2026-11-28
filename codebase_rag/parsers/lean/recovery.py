@@ -1001,6 +1001,17 @@ def _suspects(found: list[Command], lost: list[int]) -> set[int]:
     return suspects
 
 
+def _loses_less(lost: list[int], best_lost: list[int], unreadable: set[int]) -> bool:
+    # Fewer declarations lost; or as many, but only ones no form of which
+    # reads alone, where the other loses one that does. A file parsed whole
+    # can read a fragment of an unreadable command as a declaration (the
+    # `structure _root_` of `structure _root_.A.B`) and lose the readable one
+    # after it: the same count, but the wrong one lost.
+    if len(lost) != len(best_lost):
+        return len(lost) < len(best_lost)
+    return set(lost) <= unreadable and not set(best_lost) <= unreadable
+
+
 def recover_lean(parser: Parser, source: bytes) -> LeanParse:
     """The file's tree, and the bytes it was parsed from: the file's own, but
     for the white space of its blank lines, unless a copy in which each
@@ -1011,8 +1022,8 @@ def recover_lean(parser: Parser, source: bytes) -> LeanParse:
     best = LeanParse(tree, settled)
     found = commands(settled, mask)
     openings = _openings(found)
-    fewest_lost = len(_lost(tree.root_node, openings, settled, mask))
-    if not fewest_lost:
+    best_lost = _lost(tree.root_node, openings, settled, mask)
+    if not best_lost:
         return best
     texts = [settled[c.start : c.end] for c in found]
     masks = [mask[c.start : c.end] for c in found]
@@ -1029,14 +1040,19 @@ def recover_lean(parser: Parser, source: bytes) -> LeanParse:
     def attempt() -> list[int]:
         # Parse the copy as it now stands, keep it if it loses the fewest,
         # and say what it loses.
-        nonlocal best, fewest_lost
+        nonlocal best, best_lost
         parsed = _settled(
             b"".join(_without_orphan_ends(parts, texts, masks, codes)), mask
         )
         candidate = parser.parse(parsed)
         lost = _lost(candidate.root_node, openings, parsed, mask)
-        if len(lost) < fewest_lost:
-            best, fewest_lost = LeanParse(candidate, parsed), len(lost)
+        unreadable = {
+            index
+            for index, part in enumerate(parts)
+            if part == _blanked(texts[index], masks[index])
+        }
+        if _loses_less(lost, best_lost, unreadable):
+            best, best_lost = LeanParse(candidate, parsed), lost
         return lost
 
     lost = attempt()

@@ -6113,9 +6113,10 @@ class GraphUpdater:
         except Exception:
             logger.warning(ls.PRUNE_QUERY_FAILED, label="Lean modules")
             return set()
+        # `svc.` also selects `svc.v2`'s modules (issue #1970).
         return {
             path
-            for row in rows
+            for row in self._owned_rows(rows, cs.KEY_QUALIFIED_NAME)
             if isinstance(path := row.get(cs.KEY_CALLER_PATH), str)
             and path.endswith(cs.EXT_LEAN)
         }

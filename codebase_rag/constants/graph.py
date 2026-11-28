@@ -1600,7 +1600,8 @@ CYPHER_LEAN_MODULES = (
     "WHERE module.path IS NOT NULL "
     "AND module.qualified_name STARTS WITH $project_prefix "
     "AND module.path ENDS WITH '.lean' "
-    "RETURN DISTINCT module.path AS caller_path"
+    "RETURN DISTINCT module.path AS caller_path, "
+    "module.qualified_name AS qualified_name"
 )
 # Modules carrying at least one unresolved relative specifier, with the
 # specifiers themselves. The specifier is relative to the IMPORTING module's

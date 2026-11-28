@@ -300,6 +300,22 @@ class TestRecoveredDeclarations:
             "outside",
         ]
 
+    def test_a_readable_declaration_is_not_given_up_for_an_unreadable_one(
+        self, parser: Parser
+    ) -> None:
+        # The whole file reads `structure _root_` and loses `survivor`; the
+        # copy loses the structure, which no form of it reads, and keeps
+        # `survivor`. As many lost either way, the copy is the one to keep.
+        source = (
+            "namespace Demo\n\nstructure _root_.Demo.Broken where\n  x : Nat\n\n"
+            "/-- Still here. -/\ndef survivor (n : Nat) : Nat := n + 1\n\nend Demo\n"
+        )
+        recovered = recover_lean(parser, source.encode())
+        root = recovered.tree.root_node
+        assert _top_level_names(root) == ["Demo.survivor"]
+        # Negative: what no form reads is still counted lost, for the warning.
+        assert lost_lean_declarations(source.encode(), root) == 1
+
     def test_a_declaration_whose_body_cannot_be_read_keeps_its_header(
         self, parser: Parser
     ) -> None:

@@ -452,7 +452,10 @@ class TestOpenNamespaces:
         # `open Foo (a b)` brings in `a` and `b` alone; `hiding` everything
         # but what it lists.
         assert scope.opened == ("Bar",)
-        assert scope.opened_names == {"a": "Foo.a", "b": "Foo.b"}
+        assert {name: alias.target for name, alias in scope.opened_names.items()} == {
+            "a": "Foo.a",
+            "b": "Foo.b",
+        }
         assert scope.hidden == {"Bar": frozenset({"c"})}
 
 
@@ -463,7 +466,7 @@ class TestCandidates:
     def _scope(
         opened: tuple[str, ...] = (),
         namespace: tuple[str, ...] = (),
-        opened_names: dict[str, str] | None = None,
+        opened_names: dict[str, lean_utils.LeanAlias] | None = None,
     ) -> lean_utils.LeanScope:
         return lean_utils.LeanScope(namespace, opened, opened_names or {}, {})
 
@@ -475,10 +478,37 @@ class TestCandidates:
         assert "C.B.Point" not in found
         assert "B.A.Point" not in found
 
-    def test_a_restricted_open_reaches_through_an_open_namespace(self) -> None:
-        scope = self._scope(("A",), opened_names={"Point": "B.Point"})
+    def test_a_restricted_open_is_read_where_it_was_written(self) -> None:
+        # `open A` then `open B (Point)`: `B` may be `A.B` there.
+        written_in = self._scope(("A",))
+        alias = lean_utils.LeanAlias("B.Point", written_in)
+        found = lean_candidates("Point", self._scope(opened_names={"Point": alias}))
+        assert "A.B.Point" in found
+        assert "B.Point" in found
+
+    def test_what_is_open_at_the_use_does_not_redirect_a_restricted_open(
+        self,
+    ) -> None:
+        # Negative: `open B (Point)` written at the root, used after `open A`
+        # inside `namespace N`, is never `A.B.Point` or `N.B.Point`.
+        alias = lean_utils.LeanAlias("B.Point", self._scope())
+        scope = self._scope(("A",), namespace=("N",), opened_names={"Point": alias})
         found = lean_candidates("Point", scope)
-        assert found.index("A.B.Point") < found.index("B.Point")
+        assert "B.Point" in found
+        assert "A.B.Point" not in found
+        assert "N.B.Point" not in found
+
+    def test_the_open_scopes_record_each_restricted_open_where_written(
+        self, parser: Parser
+    ) -> None:
+        source = "namespace A\nopen B (f)\nnamespace C\nopen D\ndef here := 1\n"
+        root = parser.parse(source.encode()).root_node
+        node = next(n for n in _declarations(root))
+        alias = lean_utils.lean_scope_at(node).opened_names["f"]
+        assert alias.target == "B.f"
+        assert alias.scope.namespace == ("A",)
+        # Negative: what came after the open is not in its scope.
+        assert alias.scope.opened == ()
 
     def test_a_long_run_of_opens_is_tried_a_bounded_number_of_ways(self) -> None:
         opened = tuple(f"N{index}" for index in range(30))

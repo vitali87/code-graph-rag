@@ -843,6 +843,12 @@ def test_a_reparse_drops_the_dart_prefix_state(tmp_path: Path) -> None:
     processor.js_export_bindings = {"m": {"Svc": JsExport("m.svc.Svc", local=False)}}
     processor._julia_scope_map_keys = {"m": {"m.Inner"}}
     processor._js_side_effect_imports = {}
+    # A Lean `module` file's private imports are its own (issue #3838): `m`'s
+    # go, another file's stay.
+    processor._lean_private_imports = {
+        "m": frozenset({"m.Lib"}),
+        "other": frozenset({"other.Lib"}),
+    }
 
     processor._clear_module_import_state("m")
 
@@ -855,6 +861,7 @@ def test_a_reparse_drops_the_dart_prefix_state(tmp_path: Path) -> None:
     assert processor.dart_exposed_libraries.get("m") is None
     assert processor.dart_bare_imports.get("m") is None
     assert processor._julia_scope_map_keys.get("m") is None
+    assert processor._lean_private_imports == {"other": frozenset({"other.Lib"})}
     assert processor._cpp_include_targets == {("other", "other.foo")}
     # The control: the mapping it sits beside is emptied, not dropped, so
     # this is the documented reset rather than a wholesale delete.

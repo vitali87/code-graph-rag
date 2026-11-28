@@ -2981,14 +2981,17 @@ class _StatefulIngestor:
         prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
         if not prefix:
             return []
-        found: set[str] = set()
+        found: set[tuple[str, str]] = set()
         for (label, uid), props in self.nodes.items():
             if label != _MODULE_LABEL or not _str(uid).startswith(prefix):
                 continue
             path = _str(props.get(cs.KEY_PATH))
             if path.endswith(cs.EXT_LEAN):
-                found.add(path)
-        return [{cs.KEY_CALLER_PATH: path} for path in sorted(found)]
+                found.add((path, _str(uid)))
+        return [
+            {cs.KEY_CALLER_PATH: path, cs.KEY_QUALIFIED_NAME: qn}
+            for path, qn in sorted(found)
+        ]
 
     def _broken_link_rows(self, params: PropertyDict) -> list[ResultRow]:
         # CYPHER_BROKEN_LINK_DOCUMENTS (issue #2458): emulated rather than left

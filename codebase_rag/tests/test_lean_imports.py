@@ -204,6 +204,48 @@ class TestImports:
         )
         assert (_qn("Lib", "User"), "Module", _qn("Util")) in _imports(mock_ingestor)
 
+    def test_a_directory_beside_the_lakefile_is_no_source_root(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Lake's default source directory is the package's own: with no
+        # `srcDir`, `Lib/` beside the lakefile is not a root of its own.
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "lakefile.toml": 'name = "proj"\n',
+                "Util.lean": "def util := 1\n",
+                "Lib/Util.lean": "def libUtil := 1\n",
+                "Lib/User.lean": "import Util\n",
+            },
+        )
+        assert (_qn("Lib", "User"), "Module", _qn("Util")) in _imports(mock_ingestor)
+
+    @pytest.mark.parametrize(
+        ("lakefile", "text"),
+        [
+            ("lakefile.toml", 'name = "proj"\nsrcDir = "src"\n'),
+            ("lakefile.toml", '[[lean_lib]]\nname = "Foo"\nsrcDir = "./src"\n'),
+            ("lakefile.lean", 'package proj where\n  srcDir := "src"\n'),
+        ],
+    )
+    def test_the_lakefiles_src_dir_is_a_source_root(
+        self, project: Path, mock_ingestor: MagicMock, lakefile: str, text: str
+    ) -> None:
+        _index(
+            project,
+            mock_ingestor,
+            {
+                lakefile: text,
+                "src/Foo/Bar.lean": "def bar := 1\n",
+                "src/Foo/Bar/Bar.lean": "def inner := 1\n",
+                "Main.lean": "import Foo.Bar\n",
+            },
+        )
+        assert (_qn("Main"), "Module", _qn("src", "Foo", "Bar")) in _imports(
+            mock_ingestor
+        )
+
     def test_a_tree_without_a_lakefile_still_imports_from_its_own_directory(
         self, project: Path, mock_ingestor: MagicMock
     ) -> None:

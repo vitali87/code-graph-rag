@@ -397,6 +397,36 @@ class TestScopes:
             mock_ingestor
         )
 
+    def test_a_restricted_open_names_what_it_named_where_it_was_written(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # `open B (f)` is `B.f`; the `open A` after it does not make it `A.B.f`.
+        source = (
+            "namespace B\ndef f (n : Nat) := n\nend B\n"
+            "namespace A\nnamespace B\ndef f (n : Nat) := n\nend B\nend A\n"
+            "open B (f)\nopen A\ndef g := f 0\n"
+        )
+        _index(project, mock_ingestor, source)
+        callees = {b for a, b in _calls(mock_ingestor) if a == _qn("Main", "g")}
+        assert callees == {_qn("Main", "B", "f")}
+
+    def test_a_restricted_open_is_not_read_again_in_a_nested_namespace(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Lean resolves `open B (f)` under `namespace A` to `A.B.f` when the
+        # open runs; a use inside `namespace C` with its own `B.f` is still it.
+        source = (
+            "namespace A\nnamespace B\ndef f : Nat := 1\nend B\n"
+            "open B (f)\n"
+            "namespace C\nnamespace B\ndef f : Nat := 2\nend B\n"
+            "def g : Nat := f\nend C\nend A\n"
+        )
+        _index(project, mock_ingestor, source)
+        callees = {
+            b for a, b in _calls(mock_ingestor) if a == _qn("Main", "A", "C", "g")
+        }
+        assert callees == {_qn("Main", "A", "B", "f")}
+
     def test_a_namespace_an_earlier_open_brought_in_opens_its_own(
         self, project: Path, mock_ingestor: MagicMock
     ) -> None:

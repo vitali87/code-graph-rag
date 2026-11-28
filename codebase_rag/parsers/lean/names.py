@@ -10,16 +10,17 @@ is asked here in two steps: which Lean names can the written one stand for
 
 An `import A.B.C` names the file `A/B/C.lean` under a source root, and the
 source does not say where the roots are. `LeanNames.module_for` takes the
-repository and a directory with a lakefile (or just above its `srcDir`),
-the nearest the importing file is under first; and only when no such root
+repository, a directory with a lakefile and each `srcDir` a lakefile
+declares, the nearest the importing file is under first; and only when no such root
 holds the file, any directory the importing file itself is under.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from ... import constants as cs
@@ -29,6 +30,7 @@ from .utils import LeanScope
 
 _ROOT_PREFIX = cs.LEAN_ROOT_NAMESPACE + cs.SEPARATOR_DOT
 _GUILLEMETS = str.maketrans("", "", "«»")
+_SRC_DIR = re.compile(cs.LEAN_SRC_DIR_PATTERN)
 
 
 class _Module(NamedTuple):
@@ -86,15 +88,12 @@ def lean_candidates(written: str, scope: LeanScope) -> list[str]:
     forms = _open_forms(scope, namespaces)
     found.extend(f"{namespace}.{written}" for namespace in namespaces)
     head, dot, rest = written.partition(cs.SEPARATOR_DOT)
-    if head in scope.opened_names:
-        target = f"{scope.opened_names[head]}{dot}{rest}"
-        # `open B (f)` finds `B` as `open B` would: `A.B.f` under `namespace
-        # A`, or after `open A`.
-        found.extend(f"{namespace}.{target}" for namespace in namespaces)
-        found.extend(
-            f"{form}.{target}" for opened_forms in forms for form in opened_forms
-        )
-        found.append(target)
+    alias = scope.opened_names.get(head)
+    if alias is not None:
+        # `open B (f)` makes `f` what `B.f` named where the open was written:
+        # `A.B.f` under `namespace A`, or after `open A`, there; what is open
+        # where `f` is used does not change it.
+        found.extend(lean_candidates(f"{alias.target}{dot}{rest}", alias.scope))
     found.append(written)
     for opened, opened_forms in zip(scope.opened, forms):
         if head in scope.hidden.get(opened, ()):
@@ -120,6 +119,7 @@ class LeanNames:
         "_declared",
         "_registry_size",
         "_package_roots",
+        "_src_dirs",
         "_closures",
     )
 
@@ -143,12 +143,14 @@ class LeanNames:
         self._declared: dict[str, list[_Declared]] | None = None
         self._registry_size = -1
         self._package_roots: dict[tuple[str, ...], bool] = {}
+        self._src_dirs: dict[tuple[str, ...], frozenset[tuple[str, ...]]] = {}
         self._closures: dict[str, frozenset[str]] = {}
 
     def reset(self) -> None:
         self._modules = None
         self._declared = None
         self._package_roots = {}
+        self._src_dirs = {}
         self._closures = {}
 
     # -- modules ---------------------------------------------------------
@@ -183,12 +185,13 @@ class LeanNames:
         return index
 
     def _is_package_root(self, root: tuple[str, ...]) -> bool:
-        # A directory Lake builds from: one with a lakefile, or the `srcDir`
-        # one level under it.
+        # A directory Lake builds from: one with a lakefile, or a `srcDir`
+        # one declares. Lake's default source directory is the package's
+        # own, so a directory beside the lakefile is not one of itself.
         known = self._package_roots.get(root)
         if known is None:
-            known = self._has_lakefile(root) or (
-                bool(root) and self._has_lakefile(root[:-1])
+            known = self._has_lakefile(root) or any(
+                root in self._source_dirs(root[:depth]) for depth in range(len(root))
             )
             self._package_roots[root] = known
         return known
@@ -196,6 +199,27 @@ class LeanNames:
     def _has_lakefile(self, root: tuple[str, ...]) -> bool:
         directory = self._repo_path.joinpath(*root)
         return any((directory / name).is_file() for name in cs.LEAN_LAKEFILES)
+
+    def _source_dirs(self, root: tuple[str, ...]) -> frozenset[tuple[str, ...]]:
+        # The `srcDir`s the lakefiles in `root` declare, from the repository.
+        known = self._src_dirs.get(root)
+        if known is not None:
+            return known
+        found: set[tuple[str, ...]] = set()
+        directory = self._repo_path.joinpath(*root)
+        for name in cs.LEAN_LAKEFILES:
+            try:
+                text = (directory / name).read_text(encoding=cs.ENCODING_UTF8)
+            except (OSError, UnicodeDecodeError):
+                continue
+            for written in _SRC_DIR.findall(text):
+                parts = PurePosixPath(written).parts
+                if cs.PATH_PARENT_DIR in parts or PurePosixPath(written).is_absolute():
+                    continue
+                found.add((*root, *(part for part in parts if part != ".")))
+        known = frozenset(found)
+        self._src_dirs[root] = known
+        return known
 
     def module_for(self, dotted: str, importer_qn: str) -> str | None:
         """The project module `import <dotted>` names from `importer_qn`, or

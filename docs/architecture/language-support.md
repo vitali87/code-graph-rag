@@ -89,8 +89,10 @@ the namespace `Point`, so every declaration that is not a type is a
 | a use of a declaration | `CALLS` from the declaration it is written in |
 | a directory with `lakefile.lean` or `lakefile.toml` | `Package` |
 
-A declaration's qualified name is its module, the namespaces open where it is
-written, and its own dotted name; `_root_.A.b` ignores the namespaces. An
+`import A.B` names `A/B.lean` under a source root: the repository, a directory
+with a lakefile, or a `srcDir` a lakefile declares, the nearest one the
+importing file is under first. A declaration's qualified name is its module,
+the namespaces open where it is written, and its own dotted name; `_root_.A.b` ignores the namespaces. An
 anonymous `instance : Add Point` is named `instAddPoint`, as Lean names it
 (Lean also adds the classes the instance assumes, which the graph leaves
 out).
@@ -106,7 +108,9 @@ function is a `CALLS` edge: an application, a bare name, a proof term, a
 tactic's argument (`simp [f]`, `exact f h`), a pipeline, dot notation on a
 typed parameter (`p.add q` with `p : Point`). A name is resolved the way Lean
 resolves it: the namespaces open where it is written (the declaration's own
-included), then what `open` brings in, then the file's imports. A name a
+included), then what `open` brings in, then the file's imports. `open B (f)`
+makes `f` whatever `B.f` named where the `open` was written, as Lean fixes it
+then. A name a
 binder, `let`, `fun`, pattern or introducing tactic binds is that local
 wherever the declaration uses it. In `p.add q`, `p` is the binding around the
 use: a `fun`'s, a `let`'s or a match arm's in its body, a `do` block's or a
