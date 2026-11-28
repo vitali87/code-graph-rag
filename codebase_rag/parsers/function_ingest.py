@@ -48,6 +48,7 @@ from .go import interfaces as go_interfaces
 from .go import utils as go_utils
 from .go.builds import GoBuilds
 from .js_ts import utils as js_ts_utils
+from .lean import utils as lean_utils
 from .lua import utils as lua_utils
 from .parameter_nodes import (
     PendingParameterType,
@@ -437,6 +438,11 @@ class FunctionIngestMixin:
                 )
             case cs.SupportedLanguage.GO:
                 return self._defer_go_receiver_method(func_node, module_qn)
+            case cs.SupportedLanguage.LEAN:
+                # A declaration the source gives no name (`theorem : P`, an
+                # `instance` with no type to be named after) is not given
+                # an invented one.
+                return lean_utils.lean_declaration_name(func_node) is None
             case (
                 cs.SupportedLanguage.PYTHON
                 | cs.SupportedLanguage.TS
@@ -1964,7 +1970,7 @@ class FunctionIngestMixin:
             props.update(rs_utils.function_visibility_props(func_node))
         props.update(fingerprint_props(func_node))
         props.update(anchor_hash_props(func_node, decorators))
-        props.update(decorated_start_props(func_node))
+        props.update(decorated_start_props(func_node, language))
         return props
 
     def _create_function_relationships(

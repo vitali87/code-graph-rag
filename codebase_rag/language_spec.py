@@ -464,7 +464,19 @@ def _lean_get_name(node: Node) -> str | None:
     # is deferred because language_spec is imported from inside parsers.
     from .parsers.lean import utils as lean_utils
 
+    if node.type in cs.LEAN_TYPE_DEFINITION_TYPES:
+        # A type's `name` is its last part; `_lean_get_scope_name` gives the
+        # whole dotted name its qn is built from.
+        return lean_utils.lean_simple_name(node)
     return lean_utils.lean_declaration_name(node)
+
+
+def _lean_get_scope_name(node: Node) -> str | None:
+    from .parsers.lean import utils as lean_utils
+
+    if node.type in cs.LEAN_TYPE_DEFINITION_TYPES:
+        return lean_utils.lean_declaration_name(node)
+    return None
 
 
 PYTHON_FQN_SPEC = FQNSpec(
@@ -579,6 +591,7 @@ LEAN_FQN_SPEC = FQNSpec(
     function_node_types=frozenset(cs.FQN_LEAN_FUNCTION_TYPES),
     get_name=_lean_get_name,
     file_to_module_parts=_generic_file_to_module,
+    get_scope_name=_lean_get_scope_name,
 )
 
 LANGUAGE_FQN_SPECS: dict[cs.SupportedLanguage, FQNSpec] = {

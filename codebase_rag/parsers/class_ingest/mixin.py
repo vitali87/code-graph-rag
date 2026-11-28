@@ -1540,7 +1540,7 @@ class ClassIngestMixin:
         # (STALE/EXACT), movable by hash, and re-validatable by the quote
         # move, which refuses a hash-less candidate (issue #1808).
         class_props.update(anchor_hash_props(class_node, decorators))
-        class_props.update(decorated_start_props(class_node))
+        class_props.update(decorated_start_props(class_node, language))
         # Stored on the node so an incremental run that does not re-parse
         # this file can register them again.
         if non_method_members := _python_non_method_members(class_node, language):

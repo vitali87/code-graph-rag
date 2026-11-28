@@ -235,6 +235,142 @@ def lean_local_name(node: Node) -> str | None:
     return _declared_name(node)
 
 
+def lean_simple_name(node: Node) -> str | None:
+    """The last part of a declaration's name: `add` for `Point.add`."""
+    local = lean_local_name(node)
+    return local.rsplit(cs.SEPARATOR_DOT, 1)[-1] if local else None
+
+
+def lean_keyword(node: Node) -> str | None:
+    """The keyword a declaration is written with: `def`, `theorem`,
+    `instance`, `structure`, `class`, `inductive`."""
+    kind = node.child_by_field_name(cs.LEAN_FIELD_KIND)
+    if kind is not None:
+        return kind.type
+    return next(
+        (
+            child.type
+            for child in node.children
+            if not child.is_named and child.type in _DECLARATION_KEYWORDS
+        ),
+        None,
+    )
+
+
+def _attributed(node: Node) -> Node:
+    # The `declaration` that holds a declaration's attributes, or the
+    # declaration itself when it has none.
+    parent = node.parent
+    if parent is not None and parent.type == cs.TS_LEAN_DECLARATION:
+        return parent
+    return node
+
+
+def _modifiers_before(node: Node) -> list[str]:
+    found: list[str] = []
+    current = node.prev_sibling
+    while (
+        current is not None
+        and not current.is_named
+        and current.type in cs.LEAN_MODIFIER_KEYWORDS
+    ):
+        found.append(current.type)
+        current = current.prev_sibling
+    found.reverse()
+    return found
+
+
+def lean_modifiers(node: Node) -> list[str]:
+    """The modifiers written before a declaration's keyword, in order:
+    `private`, `protected`, `noncomputable`, ..."""
+    outer = _attributed(node)
+    before_attributes = _modifiers_before(outer) if outer is not node else []
+    return [*before_attributes, *_modifiers_before(node)]
+
+
+def lean_decorators(node: Node) -> list[str]:
+    """A declaration's attributes, one per entry of its `@[...]` lists."""
+    outer = _attributed(node)
+    if outer is node:
+        return []
+    decorators: list[str] = []
+    for attributes in outer.children_by_field_name(cs.LEAN_FIELD_ATTRIBUTES):
+        for entry in attributes.named_children:
+            if entry.type != cs.TS_LEAN_ATTRIBUTE_ENTRY or entry.text is None:
+                continue
+            text = " ".join(decode_node_text(entry.text).split())
+            if text and text not in decorators:
+                decorators.append(text)
+    return decorators
+
+
+def lean_modifiers_and_decorators(node: Node) -> tuple[list[str], list[str]]:
+    """What a Lean declaration records as its modifiers and decorators.
+
+    A function's modifiers end with its keyword unless that is `def`:
+    `theorem`, `lemma`, `abbrev`, `instance`, `opaque` and `axiom` say what
+    kind of declaration it is, which no other property does.
+    """
+    modifiers = lean_modifiers(node)
+    keyword = lean_keyword(node)
+    if (
+        node.type in cs.LEAN_FUNCTION_DEFINITION_TYPES
+        and keyword
+        and keyword != cs.TS_LEAN_KW_DEF
+    ):
+        modifiers.append(keyword)
+    return modifiers, lean_decorators(node)
+
+
+def lean_is_private(node: Node) -> bool:
+    return cs.TS_LEAN_KW_PRIVATE in lean_modifiers(node)
+
+
+def lean_decorated_start_row(node: Node) -> int:
+    """The row a declaration's attributes start on, or its own."""
+    return _attributed(node).start_point[0]
+
+
+def lean_is_type_class(node: Node) -> bool:
+    """Whether a type declaration is a type class: `class`, or `class
+    inductive`."""
+    return node.type == cs.TS_LEAN_CLASS_INDUCTIVE or (
+        node.type == cs.TS_LEAN_STRUCTURE and lean_keyword(node) == cs.TS_LEAN_KW_CLASS
+    )
+
+
+def lean_text(node: Node | None) -> str | None:
+    """A node's source text on one line, or None when it has none."""
+    if node is None or node.text is None:
+        return None
+    return " ".join(decode_node_text(node.text).split()) or None
+
+
+def lean_binders(node: Node) -> list[Node]:
+    """A declaration's binders in order: each `(a b : T)`, `{α}`, `[C α]`,
+    or a bare name. `def` holds them in one `binders` node, `instance`
+    directly."""
+    found: list[Node] = []
+    for child in node.children_by_field_name(cs.LEAN_FIELD_BINDERS):
+        if child.type == cs.TS_LEAN_BINDERS:
+            found.extend(child.named_children)
+        elif child.is_named:
+            found.append(child)
+    return [binder for binder in found if binder.type != cs.TS_ERROR]
+
+
+def lean_binder_names(binder: Node) -> list[Node]:
+    """The identifiers a binder (or a structure field) binds: itself when it
+    is a bare name, else the children under its `name` field."""
+    if binder.type in _NAME_LEAVES:
+        return [binder]
+    return [
+        child
+        for child in binder.children_by_field_name(cs.LEAN_FIELD_NAME)
+        if child.type in _NAME_LEAVES
+    ]
+
+
 def lean_declaration_name(node: Node) -> str | None:
     """A declaration's full dotted name: its namespace, then its own name.
 

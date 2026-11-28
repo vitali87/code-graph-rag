@@ -20,6 +20,7 @@ from functools import lru_cache
 from types import MappingProxyType
 from typing import NamedTuple
 
+from .. import constants as cs
 from ..constants import SupportedLanguage
 from ..types_defs import ASTNode
 from .module_docstring import (
@@ -62,6 +63,9 @@ _OUTER_BLOCK_MARKERS = ("/**",)
 # that nothing checks.
 _INTERLEAVED: dict[SupportedLanguage, frozenset[str]] = {
     SupportedLanguage.RUST: frozenset({"attribute_item"}),
+    # Lean's modifiers are tokens of their own between the doc comment and
+    # the declaration: `/-- doc -/ private noncomputable def f`.
+    SupportedLanguage.LEAN: cs.LEAN_MODIFIER_KEYWORDS,
 }
 
 # Node types that WRAP the declaration the ingester hands us, so that the doc
@@ -101,6 +105,10 @@ _WRAPPERS: dict[SupportedLanguage, frozenset[str]] = {
     SupportedLanguage.TSX: _JS_WRAPPERS,
     SupportedLanguage.GO: frozenset({"type_declaration"}),
     SupportedLanguage.DART: frozenset({"method_signature"}),
+    # A Lean declaration with attributes is wrapped in a `declaration`, and
+    # one under `open Foo in` in that `open`; the doc comment is written
+    # above the wrapper.
+    SupportedLanguage.LEAN: frozenset({cs.TS_LEAN_DECLARATION, cs.TS_LEAN_OPEN}),
 }
 
 
@@ -209,6 +217,9 @@ def _definition_spec(language: SupportedLanguage) -> ModuleDocSpec | None:
             line_markers=_OUTER_LINE_MARKERS,
             block_markers=_OUTER_BLOCK_MARKERS,
         )
+    if language == SupportedLanguage.LEAN:
+        # `/-!` documents the file; `/--` documents the next declaration.
+        return spec._replace(block_markers=(cs.LEAN_DOC_COMMENT_MARKER,))
     # Go needs nothing: its doc comment is an ordinary `//` at both levels and
     # the module spec's `anchor_types` is consulted only by the module walk.
     # An earlier version cleared it here "or every definition doc is

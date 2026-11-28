@@ -33,6 +33,7 @@ from . import native_trees
 from .anchor_hash import anchor_hash_props
 from .ast_fingerprint import fingerprint_props
 from .endpoints import emit_endpoints, queue_endpoints
+from .lean import utils as lean_utils
 
 if TYPE_CHECKING:
     from ..language_spec import LanguageSpec
@@ -389,6 +390,11 @@ def get_function_captures(
 def extract_modifiers_and_decorators(
     node: ASTNode, lang_queries: LanguageQueries
 ) -> tuple[list[str], list[str]]:
+    if lang_queries[cs.QUERY_CONFIG].language == cs.SupportedLanguage.LEAN:
+        # Lean's modifiers are tokens before the declaration, and its
+        # attributes sit in a wrapper around it: read from the tree, not
+        # from a highlights query (the grammar's crate packages none).
+        return lean_utils.lean_modifiers_and_decorators(node)
     query = lang_queries.get(cs.QUERY_HIGHLIGHTS)
     if not query:
         return [], []
@@ -436,7 +442,9 @@ def _annotated_nodes(node: ASTNode) -> list[ASTNode]:
     return nodes
 
 
-def decorated_start_props(node: ASTNode) -> PropertyDict:
+def decorated_start_props(
+    node: ASTNode, language: cs.SupportedLanguage | None = None
+) -> PropertyDict:
     """`decorated_start_line` when decorators or attributes sit above `node`
     but outside its own span, else nothing (issue #2428).
 
@@ -445,7 +453,10 @@ def decorated_start_props(node: ASTNode) -> PropertyDict:
     on the definition's own line (`export class`) widens nothing. The node's
     `start_line` stays where it is: everything line-based keys on it.
     """
-    first_row = _annotated_nodes(node)[0].start_point[0]
+    if language == cs.SupportedLanguage.LEAN:
+        first_row = lean_utils.lean_decorated_start_row(node)
+    else:
+        first_row = _annotated_nodes(node)[0].start_point[0]
     if first_row >= node.start_point[0]:
         return {}
     return {cs.KEY_DECORATED_START_LINE: first_row + 1}

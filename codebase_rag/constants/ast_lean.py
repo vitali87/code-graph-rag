@@ -61,6 +61,26 @@ TS_LEAN_KW_STRUCTURE = "structure"
 TS_LEAN_KW_CLASS = "class"
 TS_LEAN_KW_PRIVATE = "private"
 TS_LEAN_KW_PROTECTED = "protected"
+# The modifiers a declaration can be written after (the grammar's
+# `_modifier`), each an anonymous token before the declaration's keyword.
+LEAN_MODIFIER_KEYWORDS = frozenset(
+    {
+        "noncomputable",
+        "partial",
+        TS_LEAN_KW_PROTECTED,
+        TS_LEAN_KW_PRIVATE,
+        "public",
+        "meta",
+        "unsafe",
+        "scoped",
+        "local",
+    }
+)
+# Doc comment markers: `/--` documents the declaration under it, `/-!` the
+# file (or the section) it stands in. A plain `/-` or `--` is a remark.
+LEAN_DOC_COMMENT_MARKER = "/--"
+LEAN_MODULE_DOC_MARKER = "/-!"
+LEAN_BLOCK_COMMENT_CLOSE = "-/"
 
 # Fields.
 LEAN_FIELD_NAME = "name"
@@ -74,6 +94,10 @@ LEAN_FIELD_NAMESPACE = "namespace"
 LEAN_FIELD_ARGUMENTS = "arguments"
 LEAN_FIELD_TERM = "term"
 LEAN_FIELD_ONLY = "only"
+LEAN_FIELD_ATTRIBUTES = "attributes"
+LEAN_FIELD_FIELDS = "fields"
+LEAN_FIELD_CONSTRUCTORS = "constructors"
+LEAN_FIELD_DEFAULT = "default"
 LEAN_FIELD_HIDING = "hiding"
 
 # The declaration node types, by what cgr records them as.
@@ -109,9 +133,7 @@ LEAN_ID_REST_CHARS = f"{LEAN_ID_START_CHARS}0-9'!?{LEAN_SUBSCRIPT_CHARS}"
 LEAN_NAME_ATOM_PATTERN = (
     f"(?:[{LEAN_ID_START_CHARS}][{LEAN_ID_REST_CHARS}]*|\u00ab[^\u00bb\n]*\u00bb)"
 )
-LEAN_DOTTED_NAME_PATTERN = (
-    f"{LEAN_NAME_ATOM_PATTERN}(?:\\.{LEAN_NAME_ATOM_PATTERN})*"
-)
+LEAN_DOTTED_NAME_PATTERN = f"{LEAN_NAME_ATOM_PATTERN}(?:\\.{LEAN_NAME_ATOM_PATTERN})*"
 
 # A name that starts here is absolute, whatever namespace is open.
 LEAN_ROOT_NAMESPACE = "_root_"
