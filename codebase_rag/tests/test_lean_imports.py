@@ -188,6 +188,39 @@ class TestImports:
             (_qn("two", "Foo", "Use"), "Module", _qn("two", "Foo", "Bar")),
         }
 
+    def test_a_directory_that_is_no_source_root_does_not_win_over_one(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # `Lib/` has no lakefile: `import Util` from `Lib/User.lean` is the
+        # repository's `Util.lean`; `Lib/Util.lean` is `import Lib.Util`.
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "Util.lean": "def util := 1\n",
+                "Lib/Util.lean": "def libUtil := 1\n",
+                "Lib/User.lean": "import Util\n",
+            },
+        )
+        assert (_qn("Lib", "User"), "Module", _qn("Util")) in _imports(mock_ingestor)
+
+    def test_a_tree_without_a_lakefile_still_imports_from_its_own_directory(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: with no source root holding the file, the nearest
+        # directory the importer is under is the best there is.
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "src/Foo/Bar.lean": "def bar := 1\n",
+                "src/Foo/Use.lean": "import Foo.Bar\n",
+            },
+        )
+        assert (_qn("src", "Foo", "Use"), "Module", _qn("src", "Foo", "Bar")) in (
+            _imports(mock_ingestor)
+        )
+
     def test_a_file_that_only_ends_like_the_import_is_not_its_target(
         self, project: Path, mock_ingestor: MagicMock
     ) -> None:
@@ -557,6 +590,54 @@ class TestWhatIsVisibleComesFirst:
             "Class",
             _qn("Main", "A", "B", "Point"),
         ) in inherits
+
+    def test_a_restricted_open_is_found_through_a_namespace_already_open(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # `open A` then `open B (Point)`: `B` is `A.B`.
+        source = (
+            "namespace A\nnamespace B\nstructure Point where\n  x : Nat\nend B\nend A\n"
+            "open A\nopen B (Point)\n"
+            "structure Child extends Point where\n  y : Nat\n"
+        )
+        _index(project, mock_ingestor, {"Main.lean": source})
+        inherits = _edges(mock_ingestor, cs.RelationshipType.INHERITS)
+        assert (
+            _qn("Main", "Child"),
+            "Class",
+            _qn("Main", "A", "B", "Point"),
+        ) in inherits
+
+    def test_successive_opens_reach_through_each_other(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # `open A B C` opens `A`, then `A.B`, then `A.B.C`.
+        source = (
+            "namespace A\nnamespace B\nnamespace C\n"
+            "structure Point where\n  x : Nat\nend C\nend B\nend A\n"
+            "open A B C\n"
+            "structure Child extends Point where\n  y : Nat\n"
+        )
+        _index(project, mock_ingestor, {"Main.lean": source})
+        inherits = _edges(mock_ingestor, cs.RelationshipType.INHERITS)
+        assert (
+            _qn("Main", "Child"),
+            "Class",
+            _qn("Main", "A", "B", "C", "Point"),
+        ) in inherits
+
+    def test_a_restricted_open_of_a_root_namespace_still_names_it(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative.
+        source = (
+            "namespace B\nstructure Point where\n  x : Nat\nend B\n"
+            "open B (Point)\n"
+            "structure Child extends Point where\n  y : Nat\n"
+        )
+        _index(project, mock_ingestor, {"Main.lean": source})
+        inherits = _edges(mock_ingestor, cs.RelationshipType.INHERITS)
+        assert (_qn("Main", "Child"), "Class", _qn("Main", "B", "Point")) in inherits
 
     def test_a_declaration_is_owned_by_the_file_that_declares_it(
         self, project: Path, mock_ingestor: MagicMock

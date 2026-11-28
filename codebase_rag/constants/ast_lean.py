@@ -183,6 +183,11 @@ LEAN_ROOT_NAMESPACE = "_root_"
 # followed by the capitalised names of its type.
 LEAN_INSTANCE_NAME_PREFIX = "inst"
 
+# How many full names one opened namespace is tried as. `open A B C` can
+# open `A.B.C`, `B.C`, `A.C` or `C`, and each later open doubles that, so
+# a long run of opens is cut short here; the name as written is kept.
+LEAN_OPEN_FORMS_LIMIT = 16
+
 # Lake's project files, which mark a directory as a Lean package.
 PKG_LAKEFILE_LEAN = "lakefile.lean"
 PKG_LAKEFILE_TOML = "lakefile.toml"

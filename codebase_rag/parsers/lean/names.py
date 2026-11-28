@@ -10,8 +10,9 @@ is asked here in two steps: which Lean names can the written one stand for
 
 An `import A.B.C` names the file `A/B/C.lean` under a source root, and the
 source does not say where the roots are. `LeanNames.module_for` takes the
-repository, a directory with a lakefile (or just above its `srcDir`), and
-any directory the importing file itself is under.
+repository and a directory with a lakefile (or just above its `srcDir`),
+the nearest the importing file is under first; and only when no such root
+holds the file, any directory the importing file itself is under.
 """
 
 from __future__ import annotations
@@ -54,6 +55,22 @@ class LeanLookup(NamedTuple):
     imported: bool = False
 
 
+def _open_forms(scope: LeanScope, namespaces: list[str]) -> list[list[str]]:
+    # The full names each namespace opened whole can be, in the order it was
+    # opened. Lean finds an opened namespace as it finds a name: `open B`
+    # under `namespace A` opens `A.B` where there is one, and `open A B C`
+    # opens `A.B.C` through the `A.B` it opened before. A root `B` comes last.
+    forms: list[list[str]] = []
+    for opened in scope.opened:
+        nearer = [f"{namespace}.{opened}" for namespace in namespaces]
+        nearer.extend(f"{form}.{opened}" for earlier in forms for form in earlier)
+        kept = [form for form in dict.fromkeys(nearer) if form != opened][
+            : cs.LEAN_OPEN_FORMS_LIMIT - 1
+        ]
+        forms.append([*kept, opened])
+    return forms
+
+
 def lean_candidates(written: str, scope: LeanScope) -> list[str]:
     """The full Lean names `written` can stand for where `scope` holds, in
     the order they are tried: under each open namespace, innermost first;
@@ -66,25 +83,23 @@ def lean_candidates(written: str, scope: LeanScope) -> list[str]:
         cs.SEPARATOR_DOT.join(scope.namespace[:depth])
         for depth in range(len(scope.namespace), 0, -1)
     ]
+    forms = _open_forms(scope, namespaces)
     found.extend(f"{namespace}.{written}" for namespace in namespaces)
     head, dot, rest = written.partition(cs.SEPARATOR_DOT)
     if head in scope.opened_names:
         target = f"{scope.opened_names[head]}{dot}{rest}"
-        # `open B (f)` under `namespace A` names `A.B.f` where there is one.
+        # `open B (f)` finds `B` as `open B` would: `A.B.f` under `namespace
+        # A`, or after `open A`.
         found.extend(f"{namespace}.{target}" for namespace in namespaces)
+        found.extend(
+            f"{form}.{target}" for opened_forms in forms for form in opened_forms
+        )
         found.append(target)
     found.append(written)
-    for index, opened in enumerate(scope.opened):
+    for opened, opened_forms in zip(scope.opened, forms):
         if head in scope.hidden.get(opened, ()):
             continue
-        # Lean finds an opened namespace as it finds a name: `open B` under
-        # `namespace A` opens `A.B` where there is one, and `open A B` opens
-        # `A.B` through the `A` it opened first. A root `B` comes last.
-        found.extend(f"{namespace}.{opened}.{written}" for namespace in namespaces)
-        found.extend(
-            f"{earlier}.{opened}.{written}" for earlier in scope.opened[:index]
-        )
-        found.append(f"{opened}.{written}")
+        found.extend(f"{form}.{written}" for form in opened_forms)
     return list(dict.fromkeys(found))
 
 
@@ -192,15 +207,28 @@ class LeanNames:
         importer = self._module_paths.get(importer_qn)
         importer_parts = self._relative_parts(importer) if importer else None
         directory = importer_parts[:-1] if importer_parts else ()
-        # A root the importer is under is its own package's; the deepest one
-        # is the nearest.
+        # A source root the importer is under is its own package's, and the
+        # deepest is the nearest. A directory with no lakefile is not one:
+        # `import Util` from `Lib/User.lean` is the repository's `Util.lean`,
+        # not `Lib/Util.lean`.
         own = [
             module for module in found if directory[: len(module.root)] == module.root
         ]
-        if own:
-            return max(own, key=lambda module: len(module.root)).qualified_name
+        rooted = [
+            module
+            for module in own
+            if not module.root or self._is_package_root(module.root)
+        ]
+        if rooted:
+            return max(rooted, key=lambda module: len(module.root)).qualified_name
         packages = [module for module in found if self._is_package_root(module.root)]
-        return packages[0].qualified_name if len(packages) == 1 else None
+        if len(packages) == 1:
+            return packages[0].qualified_name
+        # No source root holds the path: the nearest directory the importer
+        # is under is the best there is.
+        if own and not packages:
+            return max(own, key=lambda module: len(module.root)).qualified_name
+        return None
 
     def is_ambiguous_import(self, dotted: str) -> bool:
         """Whether more than one package of the project holds the path, so

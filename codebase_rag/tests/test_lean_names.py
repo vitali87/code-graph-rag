@@ -14,6 +14,7 @@ from tree_sitter import Node, Parser
 from codebase_rag import constants as cs
 from codebase_rag.crate_grammars import crate_language
 from codebase_rag.parsers.lean import utils as lean_utils
+from codebase_rag.parsers.lean.names import lean_candidates
 
 DECLARATIONS = frozenset(
     {*cs.LEAN_FUNCTION_DEFINITION_TYPES, *cs.LEAN_TYPE_DEFINITION_TYPES}
@@ -453,3 +454,42 @@ class TestOpenNamespaces:
         assert scope.opened == ("Bar",)
         assert scope.opened_names == {"a": "Foo.a", "b": "Foo.b"}
         assert scope.hidden == {"Bar": frozenset({"c"})}
+
+
+class TestCandidates:
+    """The full names a written name is tried as, from `lean_candidates`."""
+
+    @staticmethod
+    def _scope(
+        opened: tuple[str, ...] = (),
+        namespace: tuple[str, ...] = (),
+        opened_names: dict[str, str] | None = None,
+    ) -> lean_utils.LeanScope:
+        return lean_utils.LeanScope(namespace, opened, opened_names or {}, {})
+
+    def test_each_open_reaches_through_the_ones_before_it(self) -> None:
+        found = lean_candidates("Point", self._scope(("A", "B", "C")))
+        assert "A.B.C.Point" in found
+        assert "A.B.Point" in found
+        # Negative: an open does not reach through one opened after it.
+        assert "C.B.Point" not in found
+        assert "B.A.Point" not in found
+
+    def test_a_restricted_open_reaches_through_an_open_namespace(self) -> None:
+        scope = self._scope(("A",), opened_names={"Point": "B.Point"})
+        found = lean_candidates("Point", scope)
+        assert found.index("A.B.Point") < found.index("B.Point")
+
+    def test_a_long_run_of_opens_is_tried_a_bounded_number_of_ways(self) -> None:
+        opened = tuple(f"N{index}" for index in range(30))
+        found = lean_candidates("f", self._scope(opened, namespace=("Top",)))
+        assert len(found) <= 2 + len(opened) * cs.LEAN_OPEN_FORMS_LIMIT
+        # Every open is still tried as written, and under the namespace.
+        for name in opened:
+            assert f"{name}.f" in found
+            assert f"Top.{name}.f" in found
+
+    def test_a_root_name_is_only_itself(self) -> None:
+        # Negative: `_root_.f` is never completed by what is open.
+        found = lean_candidates("_root_.f", self._scope(("A",), namespace=("N",)))
+        assert found == ["f"]
