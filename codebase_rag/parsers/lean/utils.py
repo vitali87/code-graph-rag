@@ -25,7 +25,7 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ...language_spec import decode_node_text
-from .recovery import CODE, code_mask
+from .recovery import CODE, code_mask, quotations
 
 _DOTTED_NAME = re.compile(rf"\s*({cs.LEAN_DOTTED_NAME_PATTERN})")
 # How far past a keyword a name is looked for: a name is on the keyword's
@@ -75,8 +75,10 @@ class LeanScope(NamedTuple):
 
 
 _MUTUAL_WORD = cs.LEAN_KEYWORD_MUTUAL.encode()
+# A line that is `mutual`, and perhaps a comment after it.
 _MUTUAL_LINE = re.compile(
-    rb"^[ \t]*(?P<keyword>" + _MUTUAL_WORD + rb")[ \t]*\r?$", re.MULTILINE
+    rb"^[ \t]*(?P<keyword>" + _MUTUAL_WORD + rb")(?=[ \t]*(?:--|/-|\r?$))",
+    re.MULTILINE,
 )
 
 
@@ -575,18 +577,21 @@ def lean_import_is_private(statement: Node) -> bool:
 
 
 def _mutual_lines(root: Node) -> list[int]:
-    """Where each line that is `mutual` alone ends. The grammar has no rule
-    for the keyword and reads it as a name, often of the command above it
-    (`open A` then `mutual` is `open A mutual` to it), so the blocks it opens
-    are found in the text."""
+    """Where each `mutual` that opens a block ends: a line that is the word
+    alone, or with a comment after it. The grammar has no rule for the
+    keyword and reads it as a name, often of the command above it (`open A`
+    then `mutual` is `open A mutual` to it), so the blocks it opens are found
+    in the text. One a syntax quotation holds is the macro's text."""
     text = root.text
     if text is None or _MUTUAL_WORD not in text:
         return []
     mask = code_mask(text)
+    quoted = quotations(text, mask)
     return [
         root.start_byte + found.end()
         for found in _MUTUAL_LINE.finditer(text)
         if mask[found.start("keyword")] == CODE
+        and not any(start < found.start() < end for start, end in quoted)
     ]
 
 

@@ -146,7 +146,9 @@ _NAME_WINDOW = 512
 # A name as Lean reads one: a start character, then the rest. A subscript
 # or a prime on its own (the `ₛ` of `=ₛ`) is no name.
 _NAME_RUN = re.compile(f"[{cs.LEAN_ID_START_CHARS}][{cs.LEAN_ID_REST_CHARS}]*")
-_LEXICAL_START = re.compile(rb"--|/-|\"|'|r#*\"")
+_GUILLEMET_OPEN = "\u00ab".encode()
+_GUILLEMET_CLOSE = "\u00bb".encode()
+_LEXICAL_START = re.compile(rb"--|/-|\"|'|r#*\"|" + _GUILLEMET_OPEN)
 # A syntax quotation's opening: `(...)`, `(cat| ...)` or ``(...).
 _QUOTATION_OPEN = re.compile(rb"`{1,2}\(")
 # A line break, then lines that hold nothing, or white space alone.
@@ -242,6 +244,12 @@ def code_mask(source: bytes) -> bytearray:
         start = found.start()
         opener = found.group()
         kind = STRING
+        if opener == _GUILLEMET_OPEN:
+            # A quoted name may hold `/-`, `--` and quotes: it is code to
+            # its closing guillemet, or to the end of an unclosed one.
+            closer = source.find(_GUILLEMET_CLOSE, start)
+            position = size if closer < 0 else closer + len(_GUILLEMET_CLOSE)
+            continue
         if opener == b"--":
             end = source.find(b"\n", start)
             end = size if end < 0 else end
@@ -448,7 +456,7 @@ def _keyword_offset(source: bytes, mask: bytearray, start: int, end: int) -> int
     return None
 
 
-def _quotations(source: bytes, mask: bytearray) -> list[tuple[int, int]]:
+def quotations(source: bytes, mask: bytearray) -> list[tuple[int, int]]:
     """Where each outermost syntax quotation is: from its backtick to the
     parenthesis that closes it. What a macro writes inside one is code of the
     command it is written in, whatever it looks like."""
@@ -480,7 +488,7 @@ def commands(source: bytes, mask: bytearray) -> list[Command]:
     next command's, so that together they are the whole file."""
     starts: list[int] = []
     prefixed = False
-    quoted = _quotations(source, mask)
+    quoted = quotations(source, mask)
     next_quote = 0
     for line_start, line_end in _lines(source, 0, len(source)):
         while next_quote < len(quoted) and quoted[next_quote][1] <= line_start:

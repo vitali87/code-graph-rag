@@ -1006,6 +1006,27 @@ class TestIndentedScopes:
         assert len(found) == 1
 
 
+class TestQuotedNames:
+    @pytest.mark.parametrize(
+        "name",
+        ["«a/-b»", "«a--b»", '«a"b»', "«it's»"],
+    )
+    def test_what_a_quoted_name_holds_is_code(self, name: str) -> None:
+        # Lean allows `/-`, `--` and quotes between guillemets: none of them
+        # opens a comment or a literal there.
+        source = f"def {name} := 1\n\ndef after := 2\n".encode()
+        mask = code_mask(source)
+        assert all(byte == recovery.CODE for byte in mask[: source.index(b":=")])
+        assert len(commands(source, mask)) == 2
+
+    def test_a_comment_after_a_quoted_name_is_still_one(self) -> None:
+        # Negative.
+        source = "def «a» := 1 -- /- note\n\ndef after := 2\n".encode()
+        mask = code_mask(source)
+        assert mask[source.index(b"--")] == recovery.COMMENT
+        assert len(commands(source, mask)) == 2
+
+
 class TestQuotations:
     # A macro that writes a whole section out (batteries' ProofWanted.lean).
     QUOTED_SECTION = (

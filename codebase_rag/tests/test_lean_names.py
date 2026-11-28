@@ -414,6 +414,18 @@ class TestOpenNamespaces:
     ) -> None:
         assert self._scope(parser, source, "def g").namespace == ("N",)
 
+    def test_a_mutual_line_with_a_comment_after_it_opens_a_block(
+        self, parser: Parser
+    ) -> None:
+        source = self.MUTUAL_IN_SECTION.replace("mutual\n", "mutual -- even and odd\n")
+        assert self._scope(parser, source, "after_mutual").opened == ("A",)
+        assert self._scope(parser, source, "outside").opened == ()
+
+    def test_a_mutual_line_a_macro_quotes_opens_no_block(self, parser: Parser) -> None:
+        # Negative: what a syntax quotation holds is the macro's text.
+        source = "section\nopen A\ndef emit := `(\nmutual\n)\nend\ndef after := 1\n"
+        assert self._scope(parser, source, "def after").opened == ()
+
     @pytest.mark.parametrize(
         "source",
         [
