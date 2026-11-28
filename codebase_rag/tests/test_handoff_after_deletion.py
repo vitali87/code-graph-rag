@@ -123,6 +123,18 @@ _NESTED = pytest.mark.parametrize(
     "nested", list(JULIA_FILE_SCOPE_NESTED), ids=list(JULIA_FILE_SCOPE_NESTED)
 )
 JULIA_FILE_SCOPE_KEY = "demo.src.a.B"
+# `src/a.jl`'s `module B; module C` and `src/a/B.jl`'s `module C` both bind
+# `Shared` under `demo.src.a.B.C`, which `src/a/B/C.jl`, when there, owns. A
+# fresh index parses `src/a/B.jl` after `src/a.jl`, so its `Stats` binding is
+# the one the key keeps while no file module owns it.
+JULIA_SAME_NAME_FIXTURE = {
+    "src/Util.jl": "module Util\nexport Shared\nShared(x) = x\nend\n",
+    "src/Stats.jl": "module Stats\nexport Shared\nShared(x) = 2x\nend\n",
+    "src/a.jl": "module B\nmodule C\nusing Util: Shared\nend\nend\n",
+    "src/a/B.jl": "module C\nusing Stats: Shared\nend\n",
+}
+JULIA_SAME_NAME_OWNER = {"src/a/B/C.jl": "f() = 1\n"}
+JULIA_SAME_NAME_KEY = "demo.src.a.B.C"
 # Added between the run that parsed a file and the one that deletes it, so
 # that run's per-run resets come between, the Julia path caches' among them.
 LATER_ADDITIONS = {
@@ -352,77 +364,77 @@ def test_a_deletion_runs_later_leaves_what_a_fresh_index_leaves(
 
 
 class _Left(NamedTuple):
-    """What a run leaves: its project index (unless asked for none), its
-    graph, and the import map under the shared key (unless asked for none)."""
+    """What a run leaves: its project index (none from a reingest, which
+    writes no hand-off), its graph, and the import map under the key the test
+    names (none from a new updater, which holds no map of a file it did not
+    parse)."""
 
     index: list[str] | None
     graph: list[str]
     scope: dict[str, str] | None
 
 
-# A reused updater compares its index and graph. A new one compares its graph:
-# its index lists only the modules it parsed until #3796's fix, and it holds
-# no import maps for the files it did not parse. A reingest writes no index.
 _SHAPES = ("reused", "new", "reingest")
 
 
+class _Step(NamedTuple):
+    """A file rewritten with `text`, or deleted when `text` is None."""
+
+    rel: str
+    text: str | None
+
+
 def _left(
-    updater: GraphUpdater, export: list[str], handoffs: Path, shape: str
+    updater: GraphUpdater, export: list[str], handoffs: Path, shape: str, key: str
 ) -> _Left:
     return _Left(
-        _lines(handoffs / _INDEX) if shape == "reused" else None,
+        None if shape == "reingest" else _lines(handoffs / _INDEX),
         export,
         None
         if shape == "new"
-        else updater.factory.import_processor.import_mapping.get(JULIA_FILE_SCOPE_KEY),
+        else updater.factory.import_processor.import_mapping.get(key),
     )
 
 
 def _against_fresh(
-    tmp_path: Path,
-    nested: str,
-    shape: str,
-    edit: bool = False,
-    deleted: str | None = None,
+    tmp_path: Path, files: dict[str, str], key: str, steps: list[_Step], shape: str
 ) -> tuple[_Left, _Left]:
-    """`JULIA_FILE_SCOPE_FIXTURE` with the `nested` form of `src/a.jl`
-    indexed, then `src/a.jl` edited and `deleted` gone, on the updater
-    `shape` names; and a fresh index of what is left. With both, the edit has
-    a run of its own, on the first updater."""
-    given, rewritten = JULIA_FILE_SCOPE_NESTED[nested]
-    repo = _write(tmp_path / "repo", {**JULIA_FILE_SCOPE_FIXTURE, "src/a.jl": given})
-    edited = {"src/a.jl": rewritten} if edit else None
+    """`files` indexed, then each step in a run of its own on that updater,
+    the last on the updater `shape` names; and a fresh index of what is
+    left."""
+    repo = _write(tmp_path / "repo", files)
     state = tmp_path / "changed" / "state"
     handoffs = tmp_path / "changed" / "handoffs"
     with _embedded_graph(tmp_path / "changed.sqlite") as ingestor:
         updater = _updater(repo, ingestor, state_dir=state, handoff_dir=handoffs)
         updater.run()
-        changed: list[str] = []
-        if edited is not None:
-            _write(repo, edited)
-            # An incremental run re-hashes only a file stamped later than its
-            # hash cache, here under the updater's own state directory.
-            stamp = (state / cs.HASH_CACHE_FILENAME).stat().st_mtime + 1.0
-            for rel in edited:
-                os.utime(repo / rel, (stamp, stamp))
-            changed = list(edited)
-            if deleted is not None:
+        for number, step in enumerate(steps, start=1):
+            path = repo / step.rel
+            if step.text is None:
+                path.unlink()
+            else:
+                path.write_text(step.text, encoding="utf-8")
+                # An incremental run re-hashes only a file stamped later than
+                # its hash cache, here under the updater's own state directory.
+                stamp = (state / cs.HASH_CACHE_FILENAME).stat().st_mtime + 1.0
+                os.utime(path, (stamp, stamp))
+            if number < len(steps) or shape == "reused":
                 updater.run()
-                changed = []
-        if deleted is not None:
-            (repo / deleted).unlink()
-        match shape:
-            case "reingest":
-                updater.reingest(changed, deleted=[deleted] if deleted else [])
-            case "new":
+            elif shape == "new":
                 updater = _updater(
                     repo, ingestor, state_dir=state, handoff_dir=handoffs
                 )
                 updater.run()
-            case _:
-                updater.run()
+            elif step.text is None:
+                updater.reingest([], deleted=[step.rel])
+            else:
+                updater.reingest([step.rel])
         left = _left(
-            updater, canonical(ingestor.export_graph_to_dict(), repo), handoffs, shape
+            updater,
+            canonical(ingestor.export_graph_to_dict(), repo),
+            handoffs,
+            shape,
+            key,
         )
     fresh_handoffs = tmp_path / "fresh" / "handoffs"
     with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
@@ -438,8 +450,13 @@ def _against_fresh(
             canonical(ingestor.export_graph_to_dict(), repo),
             fresh_handoffs,
             shape,
+            key,
         )
     return left, fresh_left
+
+
+def _file_scope_tree(nested: str) -> dict[str, str]:
+    return {**JULIA_FILE_SCOPE_FIXTURE, "src/a.jl": JULIA_FILE_SCOPE_NESTED[nested][0]}
 
 
 @_NESTED
@@ -453,7 +470,13 @@ def test_a_deletion_leaves_a_file_module_s_scope_as_a_fresh_index_does(
     # Deleting `src/a/B.jl` hands its key to `src/a.jl`'s `module B`, whose
     # bindings no run writes again unless it re-parses `src/a.jl`; deleting
     # `src/a.jl` leaves the file's map as its parse wrote it (#3787 review).
-    left, fresh = _against_fresh(tmp_path, nested, shape, deleted=deleted)
+    left, fresh = _against_fresh(
+        tmp_path,
+        _file_scope_tree(nested),
+        JULIA_FILE_SCOPE_KEY,
+        [_Step(deleted, None)],
+        shape,
+    )
 
     assert left == fresh
 
@@ -472,6 +495,36 @@ def test_an_edit_leaves_a_file_module_s_scope_as_a_fresh_index_does(
     # nested module's bindings to the file's map, nor the file's to the nested
     # module's IMPORTS edges, and its later deletion must not leave them there
     # (#3787 review).
-    left, fresh = _against_fresh(tmp_path, nested, shape, edit=True, deleted=deleted)
+    edit = _Step("src/a.jl", JULIA_FILE_SCOPE_NESTED[nested][1])
+    left, fresh = _against_fresh(
+        tmp_path,
+        _file_scope_tree(nested),
+        JULIA_FILE_SCOPE_KEY,
+        [edit] if deleted is None else [edit, _Step(deleted, None)],
+        shape,
+    )
 
     assert left == fresh
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+@pytest.mark.parametrize(
+    "order",
+    [("src/a.jl", "src/a/B.jl"), ("src/a/B.jl", "src/a.jl")],
+    ids=["a_then_b", "b_then_a"],
+)
+@pytest.mark.parametrize("owner", [False, True], ids=["no_owner", "owner_deleted"])
+def test_two_writers_of_one_name_leave_what_a_fresh_index_does(
+    owner: bool, order: tuple[str, str], shape: str, tmp_path: Path
+) -> None:
+    # Whichever writer a run re-parsed last, the shared key keeps the binding
+    # of the writer a fresh index parses last, on a re-parse that rebuilds it
+    # and on the deletion of the file module that owned it (#3787 review).
+    files = {**JULIA_SAME_NAME_FIXTURE, **(JULIA_SAME_NAME_OWNER if owner else {})}
+    steps = [_Step(rel, f"{files[rel]}# edited\n") for rel in order]
+    if owner:
+        steps.extend(_Step(rel, None) for rel in JULIA_SAME_NAME_OWNER)
+    left, fresh = _against_fresh(tmp_path, files, JULIA_SAME_NAME_KEY, steps, shape)
+
+    assert left == fresh
+    assert shape == "new" or fresh.scope == {"Shared": "demo.src.Stats"}

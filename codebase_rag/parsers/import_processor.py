@@ -3,7 +3,7 @@ import posixpath
 import re
 import threading
 import tomllib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from enum import Enum, auto
 from functools import lru_cache
@@ -51,6 +51,7 @@ from ..utils.path_utils import (
     module_extension,
     should_skip_rel_file,
     walk_eligible_files,
+    walk_position,
 )
 from ..utils.source_encoding import grammar_bytes
 from .cpp.utils import cpp_include_local_name
@@ -2979,7 +2980,11 @@ class ImportProcessor:
         from the bindings the other files recorded, which no re-parse of
         theirs writes again (#3787 review).
         """
-        for key in self._julia_scope_bindings.pop(module_qn, {}):
+        self._rebuild_julia_scope_keys(self._julia_scope_bindings.pop(module_qn, {}))
+
+    def _rebuild_julia_scope_keys(self, keys: Iterable[str]) -> None:
+        """Rebuild each nested-scope key no file module owns."""
+        for key in keys:
             if key not in self.module_qn_to_file_path:
                 self._restore_julia_scope_key(key)
 
@@ -2989,15 +2994,36 @@ class ImportProcessor:
 
         Also the deleted file module's own key: `a.jl`'s `module B` writes
         under `a/B.jl`'s qn, held back while that file owns the map, and
-        takes it once the file goes (#3787 review)."""
+        takes it once the file goes. The writers merge in walk order, so a
+        name two of them bind keeps the binding of the one a fresh index
+        parses last, whichever this updater parsed last (#3787 review)."""
+        writers = sorted(
+            (
+                writer
+                for writer, scopes in self._julia_scope_bindings.items()
+                if key in scopes
+            ),
+            key=self._julia_writer_position,
+        )
         if kept := {
             local_name: target
-            for scopes in self._julia_scope_bindings.values()
-            for local_name, target in scopes.get(key, {}).items()
+            for writer in writers
+            for local_name, target in self._julia_scope_bindings[writer][key].items()
         }:
             self.import_mapping[key] = kept
         else:
             self.import_mapping.pop(key, None)
+
+    def _julia_writer_position(
+        self, writer_qn: str
+    ) -> tuple[tuple[str, ...], str, str]:
+        """Where a fresh index parses the file `writer_qn` names, by its path;
+        the qn breaks a tie."""
+        path = self.module_qn_to_file_path.get(writer_qn)
+        rel_path = "" if path is None else path.as_posix()
+        if path is not None and path.is_relative_to(self.repo_path):
+            rel_path = cached_relative_path(path, self.repo_path).as_posix()
+        return (*walk_position(rel_path), writer_qn)
 
     def _clear_module_side_tables(self, module_qn: str) -> None:
         """Drop the rest of what a previous parse of this module recorded.
@@ -8778,14 +8804,16 @@ class ImportProcessor:
                     self._julia_scope_bindings.setdefault(module_qn, {}).setdefault(
                         map_qn, {}
                     )[local_name] = target
-                # A nested module named like a file module (`a.jl`'s `module
-                # B`, the file `a/B.jl`) leaves that file's map alone: a fresh
-                # index parses the file later, which empties it, so a re-parse
-                # of `a.jl` alone must not add to it. The record above takes
-                # the key once the file goes (#3787 review).
-                if not scope or map_qn not in self.module_qn_to_file_path:
+                else:
                     self.import_mapping.setdefault(map_qn, {})[local_name] = target
                 self._record_import_site(module_qn, local_name, stmt_node, dotted)
+        # Nested bindings reach the map through the rebuild, not a write: a
+        # re-parse of `a.jl` alone must not let its binding of a name `a/B.jl`
+        # binds too win, as a fresh index parses `a/B.jl` later. A key named
+        # like a file module (`a.jl`'s `module B`, the file `a/B.jl`) is that
+        # file's map, which its parse empties in a fresh index; the record
+        # takes the key once the file goes (#3787 review).
+        self._rebuild_julia_scope_keys(self._julia_scope_bindings.get(module_qn, {}))
 
     def _julia_import_pairs(self, stmt_node: Node):
         # Yields (local_name, dotted_target, depth) for every binding a

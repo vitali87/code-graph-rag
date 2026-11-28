@@ -196,6 +196,7 @@ from .utils.path_utils import (
     should_skip_path,
     should_skip_rel_file,
     walk_eligible_files,
+    walk_position,
 )
 from .utils.source_encoding import grammar_bytes
 from .utils.source_extraction import extract_source_with_fallback
@@ -1198,13 +1199,6 @@ def _natural_qn(qualified_name: str) -> str:
     return qn_markers.natural_qn(qualified_name)
 
 
-def _walk_position(rel_path: str) -> tuple[tuple[str, ...], str]:
-    """Where `walk_eligible_files` yields a file, which is the order a clean
-    build parses in: a directory's files by name, then its subdirectories'."""
-    path = PurePosixPath(rel_path)
-    return path.parent.parts, path.name
-
-
 def _registration_order(
     row: ResultRow,
 ) -> tuple[tuple[tuple[str, ...], str], tuple[int, int]]:
@@ -1219,7 +1213,7 @@ def _registration_order(
     qn = row.get(cs.KEY_QUALIFIED_NAME)
     path = row.get(cs.KEY_PATH)
     position = qn_markers.marker_position(qn) if isinstance(qn, str) else None
-    return _walk_position(path if isinstance(path, str) else ""), position or (0, -1)
+    return walk_position(path if isinstance(path, str) else ""), position or (0, -1)
 
 
 _GLOSS_RELS = frozenset(
@@ -11362,7 +11356,7 @@ class GraphUpdater:
         reparse = dict(
             sorted(
                 {**present, **survivors, **affected}.items(),
-                key=lambda item: _walk_position(item[0]),
+                key=lambda item: walk_position(item[0]),
             )
         )
         self._reingest_delete(reparse, gone, hashes)
