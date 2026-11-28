@@ -5173,6 +5173,26 @@ class GraphUpdater:
             )
         if path.endswith(cs.EXT_GO):
             self._rehydrate_go_package_clause(path)
+        if path.endswith(cs.EXT_LEAN):
+            # Which file declares it, which a qualified name alone cannot
+            # say when two modules' names overlap (LeanNames._owning_module).
+            self.factory.import_processor.lean_declaration_modules[qn] = (
+                self._lean_module_of(path)
+            )
+
+    def _lean_module_of(self, path: str) -> str:
+        # The module qn the definition pass gave the file: the one its path
+        # makes, unless two files made the same one and this file's was
+        # told apart (DefinitionProcessor._disambiguate_module_qn).
+        module_paths = self.factory.definition_processor.module_qn_to_file_path
+        file_path = self.repo_path / path
+        module_qn = base_module_qn(Path(path), self.project_name)
+        if module_paths.get(module_qn) in (None, file_path):
+            return module_qn
+        return next(
+            (qn for qn, known in module_paths.items() if known == file_path),
+            module_qn,
+        )
 
     def _rehydrate_go_package_clause(self, path: str) -> None:
         # Only parsing records a Go file's `package` clause, and Go package
@@ -6071,14 +6091,14 @@ class GraphUpdater:
         }
 
     def _lean_lakefile_waiters(self, keys: Iterable[str]) -> set[str]:
-        """Lean importers, when a lakefile is added, deleted or edited.
+        """Every Lean file, when a lakefile is added, deleted or edited.
 
         A lakefile marks a source root an `import` resolves under
         (parsers.lean.names), so one appearing or going moves an import
-        between a project module and an external one while the importer is
-        unchanged on disk, and no edge leads from it to the lakefile for the
-        dependents lookup to follow. Lakefiles change rarely, so every Lean
-        file with an import re-parses. A failed read degrades to the
+        between a project module and an external one, or settles one that
+        named two files and so had no edge, while the importer is unchanged
+        on disk and no edge leads from it to the lakefile. Lakefiles change
+        rarely, so every Lean file re-parses. A failed read degrades to the
         previous behaviour, never worse.
         """
         if self._is_full_build or not isinstance(self.ingestor, QueryProtocol):
@@ -6087,11 +6107,11 @@ class GraphUpdater:
             return set()
         try:
             rows = self.ingestor.fetch_all(
-                cs.CYPHER_LEAN_IMPORTERS,
+                cs.CYPHER_LEAN_MODULES,
                 {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT},
             )
         except Exception:
-            logger.warning(ls.PRUNE_QUERY_FAILED, label="Lean importers")
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="Lean modules")
             return set()
         return {
             path

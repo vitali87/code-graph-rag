@@ -744,6 +744,16 @@ class TestWhatIsNotAUse:
             if edge[0] == _qn("Main", "Cmd", "mk'")
         ]
 
+    def test_a_name_in_a_parameters_default_is_a_use(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # `(f : Nat)` inside a default value is `f`, said to be a Nat, not a
+        # parameter: binding it would hide every use of `f` in `g`.
+        source = "def f : Nat := 1\n\ndef g (x : Nat := (f : Nat)) : Nat := f + x\n"
+        _index(project, mock_ingestor, source)
+        sites = _sites(mock_ingestor, _qn("Main", "g"), _qn("Main", "f"))
+        assert len(sites) == 2
+
     def test_an_ascription_in_a_statement_is_still_a_use(
         self, project: Path, mock_ingestor: MagicMock
     ) -> None:

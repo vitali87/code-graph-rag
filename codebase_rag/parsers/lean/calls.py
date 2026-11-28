@@ -40,6 +40,7 @@ _BINDER_WINDOW = 256
 _PARAMETER_OPENERS = (b"(", b"[", b"{", "\u2983".encode())
 _PARAMETER_CLOSERS = (b")", b"]", b"}", "\u2984".encode())
 _COLON = 0x3A
+_DEFAULT_MARK = b":="
 _DOT = 0x2E
 
 # How the names under a node are read.
@@ -279,7 +280,7 @@ def lean_uses(command: Node) -> LeanUses:
     uses: list[LeanUse] = []
     bound: dict[str, str | None] = {}
     covered = base
-    parameters: dict[int, int] = {}
+    parameters: dict[int, _Parameters] = {}
     start_mode = _SKIP if command.type in _SKIPPED_NODES else _USE
     stack: list[tuple[Node, int]] = [(command, start_mode)]
     while stack:
@@ -330,14 +331,22 @@ def _bind(bound: dict[str, str | None], name: str, type_name: str | None) -> Non
         bound[name] = type_name
 
 
+class _Parameters(NamedTuple):
+    # Where a declaration's parameters end, and the spans of their default
+    # values, which are terms: `(f : Nat)` in `(x : Nat := (f : Nat))` is `f`.
+    end: int
+    defaults: list[tuple[int, int]]
+
+
 def _is_written_parameter(
-    leaf: Node, raw: bytes, start: int, end: int, parameters: dict[int, int]
+    leaf: Node, raw: bytes, start: int, end: int, parameters: dict[int, _Parameters]
 ) -> bool:
     """Whether the name at `start`..`end` of the command's text is written as
     a parameter, `(name : T)`, where nothing else can be written so: in a
     constructor, or in a declaration's parameters, before the colon of its
-    type. However the grammar read it (`(«meta» : Meta)` defeats it), it
-    names no declaration. After that colon `(f 0 : T)` is `f` applied."""
+    type and outside a default value. However the grammar read it
+    (`(«meta» : Meta)` defeats it), it names no declaration. After that
+    colon, and in a default, `(f 0 : T)` is `f` applied."""
     if not _BINDER_AFTER.match(raw, end) or not _BINDER_BEFORE.search(
         raw, max(0, start - _BINDER_WINDOW), start
     ):
@@ -350,28 +359,41 @@ def _is_written_parameter(
     if node is None:
         return False
     if node.id not in parameters:
-        parameters[node.id] = _parameters_end(node)
-    return leaf.start_byte < parameters[node.id]
+        parameters[node.id] = _declared_parameters(node)
+    found = parameters[node.id]
+    return leaf.start_byte < found.end and not any(
+        default_start <= leaf.start_byte < default_end
+        for default_start, default_end in found.defaults
+    )
 
 
-def _parameters_end(declaration: Node) -> int:
-    # Where a declaration's parameters end: at the first `:` outside any
-    # bracket after its name, which opens its type, or at its body.
+def _declared_parameters(declaration: Node) -> _Parameters:
+    # A declaration's parameters end at the first `:` outside any bracket
+    # after its name, which opens its type, or at its body. A default value
+    # runs from a `:=` in a parameter's own bracket to the bracket's close.
     raw = declaration.text or b""
+    base = declaration.start_byte
     name = declaration.child_by_field_name(cs.LEAN_FIELD_NAME)
-    position = name.end_byte - declaration.start_byte if name is not None else 0
+    position = name.end_byte - base if name is not None else 0
     mask = code_mask(raw)
     depth = 0
+    defaults: list[tuple[int, int]] = []
+    default_start: int | None = None
     while position < len(raw):
         if mask[position] == CODE:
             if raw.startswith(_PARAMETER_OPENERS, position):
                 depth += 1
             elif raw.startswith(_PARAMETER_CLOSERS, position):
                 depth = max(0, depth - 1)
+                if not depth and default_start is not None:
+                    defaults.append((base + default_start, base + position))
+                    default_start = None
+            elif depth == 1 and raw.startswith(_DEFAULT_MARK, position):
+                default_start = position
             elif not depth and raw[position] == _COLON:
-                return declaration.start_byte + position
+                return _Parameters(base + position, defaults)
         position += 1
-    return declaration.end_byte
+    return _Parameters(declaration.end_byte, defaults)
 
 
 class LeanCallee(NamedTuple):

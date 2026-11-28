@@ -2227,8 +2227,8 @@ class _StatefulIngestor:
                 return self._linking_document_rows(params or {})
             case cs.CYPHER_PACKAGE_URI_IMPORTS:
                 return self._package_uri_import_rows(params or {})
-            case cs.CYPHER_LEAN_IMPORTERS:
-                return self._lean_importer_rows(params or {})
+            case cs.CYPHER_LEAN_MODULES:
+                return self._lean_module_rows(params or {})
             case (
                 cs.CYPHER_INTERFACE_FINGERPRINTS
                 | cs.CYPHER_INTERFACE_BOUNDARY_EDGES
@@ -2975,24 +2975,17 @@ class _StatefulIngestor:
             for path, from_qn, uri, to_qn in sorted(found)
         ]
 
-    def _lean_importer_rows(self, params: PropertyDict) -> list[ResultRow]:
-        # CYPHER_LEAN_IMPORTERS: the Lean modules with any IMPORTS edge, by
-        # path, which a lakefile added or removed can move.
+    def _lean_module_rows(self, params: PropertyDict) -> list[ResultRow]:
+        # CYPHER_LEAN_MODULES: every Lean module, by path, whose imports a
+        # lakefile added or removed can change.
         prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
         if not prefix:
             return []
         found: set[str] = set()
-        for edge in self.keyed_edges:
-            from_label, from_val, rel_type, _to_label, _to_val, _site = edge
-            if (
-                rel_type != cs.RelationshipType.IMPORTS.value
-                or from_label != _MODULE_LABEL
-            ):
+        for (label, uid), props in self.nodes.items():
+            if label != _MODULE_LABEL or not _str(uid).startswith(prefix):
                 continue
-            importer = self.nodes.get((from_label, from_val))
-            if importer is None or not _str(from_val).startswith(prefix):
-                continue
-            path = _str(importer.get(cs.KEY_PATH))
+            path = _str(props.get(cs.KEY_PATH))
             if path.endswith(cs.EXT_LEAN):
                 found.add(path)
         return [{cs.KEY_CALLER_PATH: path} for path in sorted(found)]

@@ -340,6 +340,84 @@ def test_a_lakefile_removed_moves_the_imports_it_made_resolve(
     assert not [edge for edge in main_edges if edge[4] == "proj.pkg.Lib.Base"]
 
 
+def test_an_unchanged_lean_declaration_keeps_its_owner(temp_repo: Path) -> None:
+    # `Geo.lean`'s `Geo.Point` is `proj.Geo.Geo.Point`, which also starts with
+    # the module of `Geo/Geo.lean`. Editing only the file that extends it must
+    # still find it, as a clean index does.
+    files = {
+        "Geo.lean": "namespace Geo\nstructure Point where\n  x : Nat\nend Geo\n",
+        "Geo/Geo.lean": "def other := 1\n",
+        "Main.lean": "import Geo\n\nstructure P3 extends Geo.Point where\n  z : Nat\n",
+    }
+    root = temp_repo / "proj"
+    _materialise(root, files)
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.LEAN, force=True)
+    edited = files["Main.lean"] + "-- edited\n"
+    _add_after_cache(root, "Main.lean", edited)
+    _index(store, root, cs.SupportedLanguage.LEAN, force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, {**files, "Main.lean": edited})
+    clean_store = _StatefulIngestor()
+    _index(clean_store, clean_root, cs.SupportedLanguage.LEAN, force=True)
+
+    def inherits(store: _StatefulIngestor) -> set[tuple[str, ...]]:
+        return {
+            edge
+            for edge in _snapshot(store)[1]
+            if edge[2] == cs.RelationshipType.INHERITS
+        }
+
+    assert ("Class", "proj.Main.P3", "INHERITS", "Class", "proj.Geo.Geo.Point") in (
+        inherits(clean_store)
+    )
+    assert inherits(store) == inherits(clean_store)
+
+
+def test_a_lakefile_removed_settles_an_import_that_was_ambiguous(
+    temp_repo: Path,
+) -> None:
+    # Two packages hold `Lib/Base.lean`: `import Lib.Base` names neither and
+    # writes no edge. Without the second lakefile it names the first.
+    files = {
+        "Main.lean": "import Lib.Base\n\ndef run := 1\n",
+        "pkgA/lakefile.toml": "",
+        "pkgA/Lib/Base.lean": "def base := 1\n",
+        "pkgB/lakefile.toml": "",
+        "pkgB/Lib/Base.lean": "def base := 2\n",
+    }
+    root = temp_repo / "proj"
+    _materialise(root, files)
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.LEAN, force=True)
+    (root / "pkgB" / "lakefile.toml").unlink()
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    os.utime(root / "pkgB", (cache_mtime + 1, cache_mtime + 1))
+    _index(store, root, cs.SupportedLanguage.LEAN, force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(
+        clean_root, {k: v for k, v in files.items() if k != "pkgB/lakefile.toml"}
+    )
+    clean_store = _StatefulIngestor()
+    _index(clean_store, clean_root, cs.SupportedLanguage.LEAN, force=True)
+
+    def imports(store: _StatefulIngestor) -> set[tuple[str, ...]]:
+        return {
+            edge
+            for edge in _snapshot(store)[1]
+            if edge[1] == "proj.Main" and edge[2] == cs.RelationshipType.IMPORTS
+        }
+
+    assert ("Module", "proj.Main", "IMPORTS", "Module", "proj.pkgA.Lib.Base") in (
+        imports(clean_store)
+    )
+    assert imports(store) == imports(clean_store)
+
+
 def test_the_batch_path_asks_both_added_file_lookups(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
