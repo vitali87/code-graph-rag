@@ -369,6 +369,56 @@ class TestScopes:
         (site,) = _sites(mock_ingestor, _qn("C", "use"), _qn("A", "only"))
         assert site["resolution"] == cs.EdgeResolution.EXACT
 
+    def test_a_visible_function_wins_over_an_unimported_one_nearer_in_scope(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "Lib.lean": "def f (n : Nat) := n\n",
+                "Unused.lean": "namespace A\ndef f (n : Nat) := n\nend A\n",
+                "Main.lean": "import Lib\n\nnamespace A\ndef g := f 0\nend A\n",
+            },
+        )
+        callees = {b for a, b in _calls(mock_ingestor) if a == _qn("Main", "A", "g")}
+        assert callees == {_qn("Lib", "f")}
+
+    def test_a_restricted_open_inside_a_namespace_names_the_nested_one(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Inside `namespace A`, `open B (f)` is `A.B.f` when that is declared.
+        source = (
+            "namespace A\nnamespace B\ndef f (n : Nat) := n\nend B\n"
+            "open B (f)\ndef g := f 0\nend A\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert (_qn("Main", "A", "g"), _qn("Main", "A", "B", "f")) in _calls(
+            mock_ingestor
+        )
+
+    def test_a_namespace_an_earlier_open_brought_in_opens_its_own(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # `open A B` opens `A.B` through the `A` just opened.
+        source = (
+            "namespace A\nnamespace B\ndef f (n : Nat) := n\nend B\nend A\n"
+            "open A B\ndef g := f 0\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert (_qn("Main", "g"), _qn("Main", "A", "B", "f")) in _calls(mock_ingestor)
+
+    def test_a_root_namespace_opened_by_its_full_name_is_still_found(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: the plain case keeps working.
+        source = (
+            "namespace A\nnamespace B\ndef f (n : Nat) := n\nend B\nend A\n"
+            "open A.B (f)\ndef g := f 0\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert (_qn("Main", "g"), _qn("Main", "A", "B", "f")) in _calls(mock_ingestor)
+
     def test_what_open_does_not_cover_is_not_found(
         self, project: Path, mock_ingestor: MagicMock
     ) -> None:

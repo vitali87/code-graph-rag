@@ -1220,16 +1220,10 @@ class ClassIngestMixin:
         written, *candidates = entry.written_ref.split(cs.LEAN_CANDIDATE_SEPARATOR)
         names = self.import_processor.lean_names
         kinds = bt.base_target_kinds(entry.language)
-        declared = False
-        for candidate in candidates:
-            found = names.lookup(candidate, entry.module_qn, kinds)
-            if not found.declared or found.qualified_name == entry.child_qn:
-                declared = declared or found.declared
-                continue
-            if found.qualified_name is None:
-                return None
+        found = names.find(candidates, entry.module_qn, kinds, excluding=entry.child_qn)
+        if found.qualified_name is not None:
             return found.qualified_name, False
-        if declared:
+        if found.declared:
             return None
         return self._externalize_written_base(written, entry.language)
 
@@ -1642,6 +1636,8 @@ class ClassIngestMixin:
         self._add_class_field_types_prop(class_qn, class_props)
         self.ingestor.ensure_node_batch(node_type, class_props)
         self.function_registry[class_qn] = node_type
+        if language == cs.SupportedLanguage.LEAN:
+            self.import_processor.lean_declaration_modules[class_qn] = module_qn
         mark_js_ts_module_private(
             self.function_registry, class_qn, is_exported, language
         )

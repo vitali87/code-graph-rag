@@ -404,13 +404,10 @@ def _declared_function(
     module_qn: str,
     names: LeanNames,
 ) -> LeanLookup | None:
-    # The first of the names `written` can stand for that the project
-    # declares as a function.
-    for candidate in lean_candidates(written, scope):
-        found = names.lookup(candidate, module_qn, _FUNCTION_KINDS)
-        if found.declared:
-            return found
-    return None
+    # What `written` names among the project's functions, the visible first
+    # (LeanNames.find).
+    found = names.find(lean_candidates(written, scope), module_qn, _FUNCTION_KINDS)
+    return found if found.declared else None
 
 
 def _named(

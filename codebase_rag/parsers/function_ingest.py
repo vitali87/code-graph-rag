@@ -83,6 +83,7 @@ if TYPE_CHECKING:
     from ..services import IngestorProtocol
     from ..types_defs import LanguageQueries
     from .handlers import LanguageHandler
+    from .import_processor import ImportProcessor
 
 
 def _name_start_point(func_node: Node) -> tuple[int, int]:
@@ -333,6 +334,7 @@ class FunctionIngestMixin:
     repo_path: Path
     project_name: str
     function_registry: FunctionRegistryTrieProtocol
+    import_processor: ImportProcessor
     simple_name_lookup: SimpleNameLookup
     module_qn_to_file_path: dict[str, Path]
     go_package_names: dict[str, str]
@@ -421,6 +423,9 @@ class FunctionIngestMixin:
                 func_node, language, resolution.qualified_name
             )
             if language == cs.SupportedLanguage.LEAN:
+                self.import_processor.lean_declaration_modules[
+                    resolution.qualified_name
+                ] = module_qn
                 self._defer_lean_instance(func_node, module_qn)
 
     def _defer_lean_instance(self, func_node: Node, module_qn: str) -> None:

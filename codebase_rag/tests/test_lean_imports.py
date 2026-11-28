@@ -469,6 +469,113 @@ class TestInheritance:
         assert self._inherits(mock_ingestor) == []
 
 
+class TestWhatIsVisibleComesFirst:
+    """A name is first what the file can see; the only declaration of it in
+    a file nothing imports is a guess, kept for when there is nothing else."""
+
+    def test_a_visible_base_wins_over_an_unimported_one_nearer_in_scope(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "Parent.lean": "structure Parent where\n  x : Nat\n",
+                "Unused.lean": "namespace N\nstructure Parent where\n  y : Nat\nend N\n",
+                "Child.lean": (
+                    "import Parent\n\nnamespace N\n"
+                    "structure Child extends Parent where\n  z : Nat\nend N\n"
+                ),
+            },
+        )
+        inherits = _edges(mock_ingestor, cs.RelationshipType.INHERITS)
+        assert (
+            _qn("Child", "N", "Child"),
+            "Class",
+            _qn("Parent", "Parent"),
+        ) in inherits
+        assert not [
+            edge for edge in inherits if edge[2] == _qn("Unused", "N", "Parent")
+        ]
+
+    def test_an_unimported_base_is_still_the_only_one_there_is(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: with nothing visible, the guess stands.
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "Unused.lean": "namespace N\nstructure Parent where\n  y : Nat\nend N\n",
+                "Child.lean": "namespace N\nstructure Child extends Parent where\n  z : Nat\nend N\n",
+            },
+        )
+        inherits = _edges(mock_ingestor, cs.RelationshipType.INHERITS)
+        assert (
+            _qn("Child", "N", "Child"),
+            "Class",
+            _qn("Unused", "N", "Parent"),
+        ) in inherits
+
+    def test_an_instance_names_the_visible_class(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "Unused.lean": "namespace N\nclass C (α : Type) where\n  c : α\nend N\n",
+                "Main.lean": (
+                    "class C (α : Type) where\n  c : α\n"
+                    "structure T where\n  t : Nat\n\n"
+                    "namespace N\ninstance inst : C T := ⟨⟨0⟩⟩\nend N\n"
+                ),
+            },
+        )
+        implements = _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
+        assert (_qn("Main", "T"), "Interface", _qn("Main", "C")) in implements
+        assert not [edge for edge in implements if edge[2] == _qn("Unused", "N", "C")]
+
+    def test_a_namespace_opened_inside_the_current_one_is_looked_in_first(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Inside `namespace A`, `open B` opens `A.B` before a root `B`.
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "Main.lean": (
+                    "namespace B\nstructure Point where\n  x : Nat\nend B\n"
+                    "namespace A\nnamespace B\nstructure Point where\n  y : Nat\nend B\n"
+                    "open B\nstructure P3 extends Point where\n  z : Nat\nend A\n"
+                ),
+            },
+        )
+        inherits = _edges(mock_ingestor, cs.RelationshipType.INHERITS)
+        assert (
+            _qn("Main", "A", "P3"),
+            "Class",
+            _qn("Main", "A", "B", "Point"),
+        ) in inherits
+
+    def test_a_declaration_is_owned_by_the_file_that_declares_it(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # `Geo.lean` declares `Geo.Point`: `lean_defs.Geo.Geo.Point`, which
+        # also starts with the module of `Geo/Geo.lean`.
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "Geo.lean": "namespace Geo\nstructure Point where\n  x : Nat\nend Geo\n",
+                "Geo/Geo.lean": "def other := 1\n",
+                "Main.lean": "import Geo\n\nstructure P3 extends Geo.Point where\n  z : Nat\n",
+            },
+        )
+        inherits = _edges(mock_ingestor, cs.RelationshipType.INHERITS)
+        assert (_qn("Main", "P3"), "Class", _qn("Geo", "Geo", "Point")) in inherits
+
+
 class TestInstances:
     SHAPES = (
         "namespace Geo\n"

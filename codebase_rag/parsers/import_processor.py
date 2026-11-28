@@ -2257,6 +2257,7 @@ class ImportProcessor:
         "_julia_scope_map_keys",
         "_lean_names",
         "_lean_private_imports",
+        "lean_declaration_modules",
         "_deferred_import_edges",
         "unresolved_specifiers",
         "unresolved_references",
@@ -2408,6 +2409,9 @@ class ImportProcessor:
         # Per Lean module qn: the imports it keeps to itself, which do not
         # reach what imports it (Lean's module system, `public import`).
         self._lean_private_imports: dict[str, set[str]] = {}
+        # Per Lean declaration qn: the module that declares it, as the
+        # definition pass registered it (LeanNames._owning_module).
+        self.lean_declaration_modules: dict[str, str] = {}
         # IMPORTS edges held back until every file is parsed, so internal
         # targets verify against the full module registry (issue #652).
         self._deferred_import_edges: list[DeferredImportEdge] = []
@@ -7427,6 +7431,7 @@ class ImportProcessor:
                 self.function_registry,
                 self.import_mapping,
                 self._lean_private_imports,
+                self.lean_declaration_modules,
             )
         return self._lean_names
 

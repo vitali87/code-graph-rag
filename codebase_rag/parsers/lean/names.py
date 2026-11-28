@@ -69,14 +69,22 @@ def lean_candidates(written: str, scope: LeanScope) -> list[str]:
     found.extend(f"{namespace}.{written}" for namespace in namespaces)
     head, dot, rest = written.partition(cs.SEPARATOR_DOT)
     if head in scope.opened_names:
-        found.append(f"{scope.opened_names[head]}{dot}{rest}")
+        target = f"{scope.opened_names[head]}{dot}{rest}"
+        # `open B (f)` under `namespace A` names `A.B.f` where there is one.
+        found.extend(f"{namespace}.{target}" for namespace in namespaces)
+        found.append(target)
     found.append(written)
-    for opened in scope.opened:
+    for index, opened in enumerate(scope.opened):
         if head in scope.hidden.get(opened, ()):
             continue
-        found.append(f"{opened}.{written}")
-        # `open B` under `namespace A` opens `A.B` where there is one.
+        # Lean finds an opened namespace as it finds a name: `open B` under
+        # `namespace A` opens `A.B` where there is one, and `open A B` opens
+        # `A.B` through the `A` it opened first. A root `B` comes last.
         found.extend(f"{namespace}.{opened}.{written}" for namespace in namespaces)
+        found.extend(
+            f"{earlier}.{opened}.{written}" for earlier in scope.opened[:index]
+        )
+        found.append(f"{opened}.{written}")
     return list(dict.fromkeys(found))
 
 
@@ -91,6 +99,7 @@ class LeanNames:
         "_registry",
         "_import_mapping",
         "_private_imports",
+        "_owners",
         "_modules",
         "_module_count",
         "_declared",
@@ -106,12 +115,14 @@ class LeanNames:
         registry: FunctionRegistryTrieProtocol | None,
         import_mapping: Mapping[str, Mapping[str, str]],
         private_imports: Mapping[str, AbstractSet[str]],
+        owners: Mapping[str, str],
     ) -> None:
         self._repo_path = repo_path
         self._module_paths = module_paths
         self._registry = registry
         self._import_mapping = import_mapping
         self._private_imports = private_imports
+        self._owners = owners
         self._modules: dict[str, list[_Module]] | None = None
         self._module_count = -1
         self._declared: dict[str, list[_Declared]] | None = None
@@ -230,7 +241,17 @@ class LeanNames:
     # -- declarations ----------------------------------------------------
 
     def _owning_module(self, qualified_name: str) -> str | None:
-        # The longest prefix of the qualified name that is a Lean module.
+        # The module that registered the declaration; the longest prefix of
+        # its qualified name that is a Lean module only for one not recorded.
+        # `Geo.lean`'s `Geo.Point` is `P.Geo.Geo.Point`, which is also a name
+        # under `Geo/Geo.lean`'s module `P.Geo.Geo`.
+        owner = self._owners.get(strip_dup_marker(qualified_name))
+        if (
+            owner is not None
+            and qualified_name.startswith(owner + cs.SEPARATOR_DOT)
+            and self.is_lean_module(owner)
+        ):
+            return owner
         position = len(qualified_name)
         while (position := qualified_name.rfind(cs.SEPARATOR_DOT, 0, position)) > 0:
             prefix = qualified_name[:position]
@@ -303,6 +324,34 @@ class LeanNames:
             return LeanLookup(False, None)
         return self._pick(declared, module_qn)
 
+    def find(
+        self,
+        candidates: Iterable[str],
+        module_qn: str,
+        kinds: frozenset[NodeType] | None = None,
+        excluding: str | None = None,
+    ) -> LeanLookup:
+        """The declaration the first of `candidates` names that `module_qn`
+        can see, of `kinds` only when given; failing one, the first it cannot
+        see, which is a guess: an unimported `N.f` nearer in scope must not
+        hide the imported `f` Lean would find. A candidate that names
+        `excluding` is passed over: a type is not its own base. Declared but
+        settled by none, it is `LeanLookup(True, None)`."""
+        fallback: LeanLookup | None = None
+        declared = False
+        for name in candidates:
+            found = self.lookup(name, module_qn, kinds)
+            if not found.declared:
+                continue
+            declared = True
+            if found.qualified_name is None or found.qualified_name == excluding:
+                continue
+            if found.imported:
+                return found
+            if fallback is None:
+                fallback = found
+        return fallback if fallback is not None else LeanLookup(declared, None)
+
     def resolve(
         self,
         candidates: Iterable[str],
@@ -310,14 +359,5 @@ class LeanNames:
         kinds: frozenset[NodeType] | None = None,
         excluding: str | None = None,
     ) -> str | None:
-        """The declaration the first of `candidates` to be declared names,
-        seen from `module_qn`; of `kinds` only, when given. A candidate that
-        names `excluding` is passed over: a type is not its own base."""
-        for name in candidates:
-            found = self.lookup(name, module_qn, kinds)
-            if not found.declared or (
-                excluding is not None and found.qualified_name == excluding
-            ):
-                continue
-            return found.qualified_name
-        return None
+        """The qualified name `find` settles on, or None."""
+        return self.find(candidates, module_qn, kinds, excluding).qualified_name
