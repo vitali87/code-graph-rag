@@ -172,3 +172,26 @@ def test_lean_lakefile_waiters_are_this_projects_own(tmp_path: Path) -> None:
     waiters = updater._lean_lakefile_waiters(["lakefile.toml"])
     assert "Main.lean" in waiters
     assert "Extra.lean" not in waiters
+
+
+def test_lean_lakefile_waiters_wait_on_nothing_when_the_registry_is_unread(
+    tmp_path: Path,
+) -> None:
+    # Negative: unread, ownership falls back to the prefix rule and would pass
+    # `svc.v2`'s modules as `svc`'s, so no Lean module waits, as when the
+    # lookup itself fails; the importers re-parse when they next change.
+    store = _StatefulIngestor()
+    for project in ("svc", "svc.v2"):
+        root = tmp_path / project
+        root.mkdir()
+        (root / "Main.lean").write_text("def main := 1\n", encoding="utf-8")
+        _updater(root, store, project).run(force=True)
+    healthy = _updater(tmp_path / "svc", store, "svc")
+    healthy._is_full_build = False
+    assert "Main.lean" in healthy._lean_lakefile_waiters(["lakefile.toml"])
+
+    down = _RegistryDown()
+    down.__dict__.update(store.__dict__)
+    blind = _updater(tmp_path / "svc", down, "svc")
+    blind._is_full_build = False
+    assert blind._lean_lakefile_waiters(["lakefile.toml"]) == set()

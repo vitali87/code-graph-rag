@@ -427,6 +427,17 @@ class TestScopes:
         }
         assert callees == {_qn("Main", "A", "B", "f")}
 
+    def test_a_restricted_open_inside_another_open_in_is_read_through_it(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # `open A in open B (f) in`: `B` is `A.B` there.
+        source = (
+            "namespace A\nnamespace B\ndef f (n : Nat) := n\nend B\nend A\n"
+            "open A in\nopen B (f) in\ndef g := f 0\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert (_qn("Main", "g"), _qn("Main", "A", "B", "f")) in _calls(mock_ingestor)
+
     def test_a_namespace_an_earlier_open_brought_in_opens_its_own(
         self, project: Path, mock_ingestor: MagicMock
     ) -> None:

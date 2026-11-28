@@ -192,10 +192,11 @@ LEAN_OPEN_FORMS_LIMIT = 16
 PKG_LAKEFILE_LEAN = "lakefile.lean"
 PKG_LAKEFILE_TOML = "lakefile.toml"
 LEAN_LAKEFILES = (PKG_LAKEFILE_LEAN, PKG_LAKEFILE_TOML)
-# A lakefile's `srcDir`, in either format: `srcDir = "src"` in TOML,
-# `srcDir := "src"` in Lean. The package's or a library's; each is a source
-# root, relative to the lakefile's directory.
-LEAN_SRC_DIR_PATTERN = r'\bsrcDir\s*:?=\s*"([^"\n]*)"'
+# A lakefile's `srcDir`: the package's or a library's, each a source root
+# relative to the lakefile's directory. A key in `lakefile.toml`; in
+# `lakefile.lean`, `srcDir := "src"`.
+LEAN_SRC_DIR_KEY = "srcDir"
+LEAN_SRC_DIR_PATTERN = r'\bsrcDir\s*:=\s*"([^"\n]*)"'
 
 # Between the Lean names a written base can stand for, where they travel as
 # one string (a deferred INHERITS edge's `written_ref`): a character no Lean

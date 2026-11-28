@@ -640,7 +640,15 @@ def _build_index(root: Node) -> _ScopeIndex:
                 opened = tuple(
                     name for name in opened if name != cs.LEAN_KEYWORD_MUTUAL
                 )
-                here = _scope_of(frames) if targets else _EMPTY_SCOPE
+                # Read where the open is written, inside any `open ... in`
+                # around it: `open A in open B (f) in` finds `B` as `A.B`.
+                here = (
+                    _with_local_opens(
+                        _scope_of(frames), local_opens, command.start_byte
+                    )
+                    if targets
+                    else _EMPTY_SCOPE
+                )
                 opened_names = {
                     name: LeanAlias(target, here) for name, target in targets.items()
                 }
@@ -700,10 +708,15 @@ def lean_scope_at(node: Node) -> LeanScope:
             high = middle
     if low:
         scope = index.snapshots[low - 1].scope
+    return _with_local_opens(scope, index.local_opens, position)
+
+
+def _with_local_opens(
+    scope: LeanScope, local_opens: list[_LocalOpen], position: int
+) -> LeanScope:
+    # `scope` and what the `open ... in`s around `position` bring in.
     covering = [
-        local
-        for local in index.local_opens
-        if local.start_byte <= position < local.end_byte
+        local for local in local_opens if local.start_byte <= position < local.end_byte
     ]
     if not covering:
         return scope

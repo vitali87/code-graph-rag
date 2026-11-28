@@ -246,6 +246,36 @@ class TestImports:
             mock_ingestor
         )
 
+    @pytest.mark.parametrize(
+        ("lakefile", "text"),
+        [
+            ("lakefile.toml", 'name = "proj"\n# srcDir = "archive/old"\n'),
+            (
+                "lakefile.toml",
+                'name = "proj"\ndescription = "srcDir = \\"archive/old\\""\n',
+            ),
+            ("lakefile.lean", 'package proj where\n  -- srcDir := "archive/old"\n'),
+            ("lakefile.lean", 'package proj where\n  /- srcDir := "archive/old" -/\n'),
+        ],
+    )
+    def test_a_src_dir_in_a_comment_or_a_string_is_no_source_root(
+        self, project: Path, mock_ingestor: MagicMock, lakefile: str, text: str
+    ) -> None:
+        # Negative.
+        _index(
+            project,
+            mock_ingestor,
+            {
+                lakefile: text,
+                "Util.lean": "def util := 1\n",
+                "archive/old/Util.lean": "def oldUtil := 1\n",
+                "archive/old/User.lean": "import Util\n",
+            },
+        )
+        assert (_qn("archive", "old", "User"), "Module", _qn("Util")) in _imports(
+            mock_ingestor
+        )
+
     def test_a_tree_without_a_lakefile_still_imports_from_its_own_directory(
         self, project: Path, mock_ingestor: MagicMock
     ) -> None:

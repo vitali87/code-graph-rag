@@ -6114,12 +6114,16 @@ class GraphUpdater:
             logger.warning(ls.PRUNE_QUERY_FAILED, label="Lean modules")
             return set()
         # `svc.` also selects `svc.v2`'s modules (issue #1970).
-        return {
+        waiters = {
             path
             for row in self._owned_rows(rows, cs.KEY_QUALIFIED_NAME)
             if isinstance(path := row.get(cs.KEY_CALLER_PATH), str)
             and path.endswith(cs.EXT_LEAN)
         }
+        # With the registry unread, ownership falls back to the prefix rule,
+        # which passes `svc.v2`'s modules as `svc`'s: wait on none, as when
+        # the lookup itself fails.
+        return set() if self._registry_unread else waiters
 
     def _unresolved_reference_waiters(
         self,

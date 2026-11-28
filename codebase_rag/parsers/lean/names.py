@@ -18,6 +18,7 @@ holds the file, any directory the importing file itself is under.
 from __future__ import annotations
 
 import re
+import tomllib
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from pathlib import Path, PurePosixPath
@@ -26,11 +27,12 @@ from typing import NamedTuple
 from ... import constants as cs
 from ...types_defs import FunctionRegistryTrieProtocol, NodeType
 from ...utils.qn_markers import strip_dup_marker
+from .recovery import CODE, code_mask
 from .utils import LeanScope
 
 _ROOT_PREFIX = cs.LEAN_ROOT_NAMESPACE + cs.SEPARATOR_DOT
 _GUILLEMETS = str.maketrans("", "", "«»")
-_SRC_DIR = re.compile(cs.LEAN_SRC_DIR_PATTERN)
+_SRC_DIR = re.compile(cs.LEAN_SRC_DIR_PATTERN.encode(cs.ENCODING_UTF8))
 
 
 class _Module(NamedTuple):
@@ -100,6 +102,36 @@ def lean_candidates(written: str, scope: LeanScope) -> list[str]:
             continue
         found.extend(f"{form}.{written}" for form in opened_forms)
     return list(dict.fromkeys(found))
+
+
+def _toml_src_dirs(text: str) -> list[str]:
+    # Every `srcDir` of a `lakefile.toml`: the package's, and each target's
+    # (`[[lean_lib]]`). A file TOML cannot read declares none.
+    try:
+        table = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return []
+    tables = [table]
+    for value in table.values():
+        if isinstance(value, list):
+            tables.extend(item for item in value if isinstance(item, dict))
+    return [
+        value
+        for each in tables
+        if isinstance(value := each.get(cs.LEAN_SRC_DIR_KEY), str)
+    ]
+
+
+def _lean_src_dirs(text: str) -> list[str]:
+    # Every `srcDir := "..."` written as code in a `lakefile.lean`, not in a
+    # comment or a string.
+    raw = text.encode(cs.ENCODING_UTF8)
+    mask = code_mask(raw)
+    return [
+        found.group(1).decode(cs.ENCODING_UTF8)
+        for found in _SRC_DIR.finditer(raw)
+        if mask[found.start()] == CODE
+    ]
 
 
 class LeanNames:
@@ -212,11 +244,16 @@ class LeanNames:
                 text = (directory / name).read_text(encoding=cs.ENCODING_UTF8)
             except (OSError, UnicodeDecodeError):
                 continue
-            for written in _SRC_DIR.findall(text):
-                parts = PurePosixPath(written).parts
-                if cs.PATH_PARENT_DIR in parts or PurePosixPath(written).is_absolute():
+            written = (
+                _toml_src_dirs(text)
+                if name == cs.PKG_LAKEFILE_TOML
+                else _lean_src_dirs(text)
+            )
+            for value in written:
+                path = PurePosixPath(value)
+                if cs.PATH_PARENT_DIR in path.parts or path.is_absolute():
                     continue
-                found.add((*root, *(part for part in parts if part != ".")))
+                found.add((*root, *(part for part in path.parts if part != ".")))
         known = frozenset(found)
         self._src_dirs[root] = known
         return known
