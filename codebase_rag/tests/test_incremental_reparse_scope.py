@@ -298,14 +298,18 @@ def test_an_edited_go_file_still_reparses_its_whole_package(temp_repo: Path) -> 
     assert synced == clean, _diff(synced, clean)
 
 
-def _count_flow_scans(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
-    scans: dict[str, int] = {}
+def _count_flow_scans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[tuple[GraphUpdater, str], int]:
+    # By updater and file name: `--engine-mode both` syncs scratch graphs
+    # beside the test's own, each scanning the files its run re-parses.
+    scans: dict[tuple[GraphUpdater, str], int] = {}
     original = GraphUpdater._file_flow_functions
 
     def counted(
         self: GraphUpdater, filepath: Path, file_bytes: bytes
     ) -> FileFlowFunctions | None:
-        key = filepath.name
+        key = (self, filepath.name)
         scans[key] = scans.get(key, 0) + 1
         return original(self, filepath, file_bytes)
 
@@ -345,11 +349,13 @@ def test_the_flow_closure_scans_each_reparsed_file_once(
     _updater(store, root).run(force=True)
     _edit_after_cache(root, _UTIL_COMMENT)
     scans = _count_flow_scans(monkeypatch)
+    updater = _updater(store, root)
 
-    _updater(store, root).run()
+    updater.run()
 
-    assert set(scans) == {"util.go", "box.go", "box_extra.go"}
-    assert set(scans.values()) == {1}, scans
+    own = {name: count for (by, name), count in scans.items() if by is updater}
+    assert set(own) == {"util.go", "box.go", "box_extra.go"}
+    assert set(own.values()) == {1}, own
 
 
 def _embedded_graph(path: Path) -> tuple[set[tuple[str, ...]], set[tuple[str, ...]]]:
