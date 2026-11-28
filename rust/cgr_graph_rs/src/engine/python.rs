@@ -38,7 +38,7 @@ use super::go::gotypes::payload::{self as gotypes_payload, Facts, InRepoModules}
 use super::go::gotypes::{self, Limits, Request};
 use super::go::imports::ModulePath;
 use super::go::link::{self, Property};
-use super::go::{calls, interfaces, syntax, GO_LANGUAGE};
+use super::go::{calls, changes, interfaces, syntax, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
 use super::merge::{self, FileSummary, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
@@ -919,6 +919,15 @@ impl PyEngine {
             ))?;
         }
         (files, rows_tuple(&found.flow_rows)?).into_pyobject(py)
+    }
+
+    /// Go's same-folder rule (`engine::go::changes`): the walked Go files
+    /// beside a Go file of `changed`, the keys a sync re-parses or deletes,
+    /// which re-parse with it as its dependents, sorted. `walked` are the
+    /// run's files, each by its path from the root.
+    #[staticmethod]
+    fn go_package_siblings(changed: Vec<String>, walked: Vec<String>) -> Vec<String> {
+        changes::package_siblings(&changed, &walked)
     }
 
     /// `read_package_clause(path)` for each Go file of `paths`, in order.

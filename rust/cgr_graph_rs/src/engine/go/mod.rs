@@ -25,9 +25,14 @@
 //! link over the index (`link`, on the method sets of `interfaces`), whose
 //! rows and tables a run under the preview takes in place of Python's join
 //! and link.
+//!
+//! Step 8 adds Go's part of change detection (`changes`): the same-folder
+//! rule, which names the files a sync re-parses beside each Go file it
+//! re-parses or deletes.
 
 pub mod builds;
 pub mod calls;
+pub mod changes;
 pub mod extract;
 pub mod gotypes;
 pub mod imports;
