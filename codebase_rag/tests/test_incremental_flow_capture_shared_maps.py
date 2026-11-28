@@ -202,7 +202,9 @@ def test_the_call_processor_reads_the_runs_own_maps(tmp_path: Path) -> None:
     modules = factory.module_qn_to_file_path
     clauses = definitions.go_package_names
     locations = definitions.function_locations
-    assert not (modules or clauses or locations)
+    assert not modules
+    assert not clauses
+    assert not locations
 
     held = {
         "module paths": [
