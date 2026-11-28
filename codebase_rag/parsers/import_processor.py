@@ -2965,16 +2965,24 @@ class ImportProcessor:
         theirs writes again (#3787 review).
         """
         for key in self._julia_scope_bindings.pop(module_qn, {}):
-            if key in self.module_qn_to_file_path:
-                continue
-            if kept := {
-                local_name: target
-                for scopes in self._julia_scope_bindings.values()
-                for local_name, target in scopes.get(key, {}).items()
-            }:
-                self.import_mapping[key] = kept
-            else:
-                self.import_mapping.pop(key, None)
+            if key not in self.module_qn_to_file_path:
+                self._restore_julia_scope_key(key)
+
+    def _restore_julia_scope_key(self, key: str) -> None:
+        """Rebuild an unowned map key from the nested `module` bindings the
+        files still parsed record under it, or drop it when none do.
+
+        Also the deleted file module's own key: `a.jl`'s `module B` writes
+        under `a/B.jl`'s qn, held back while that file owns the map, and
+        takes it once the file goes (#3787 review)."""
+        if kept := {
+            local_name: target
+            for scopes in self._julia_scope_bindings.values()
+            for local_name, target in scopes.get(key, {}).items()
+        }:
+            self.import_mapping[key] = kept
+        else:
+            self.import_mapping.pop(key, None)
 
     def _clear_module_side_tables(self, module_qn: str) -> None:
         """Drop the rest of what a previous parse of this module recorded.
@@ -3057,14 +3065,15 @@ class ImportProcessor:
         # (flush_deferred_import_edges).
         sites = self._import_sites.get(module_qn, {})
         # Nested Julia `module` bindings are keyed under `module_qn.scope`,
-        # but the IMPORTS edge stays on the file module (#652). The explicit
-        # registry keeps a sibling FILE module whose qn is a prefix
-        # (`proj.a.b` beside `proj.a`) from leaking in.
-        map_keys = {module_qn, *self._julia_scope_bindings.get(module_qn, ())}
-        for map_key in map_keys:
-            bindings = self.import_mapping.get(map_key)
-            if not bindings:
-                continue
+        # but the IMPORTS edge stays on the file module (#652). Read from
+        # the bindings this parse recorded, not the shared map: a key can
+        # hold another file's bindings too (`module C` in `a.jl` and in
+        # `a/B.jl`), or be a file module's map that holds none of these
+        # (`a.jl`'s `module B` beside `a/B.jl`), and the explicit record
+        # keeps a sibling FILE module whose qn is a prefix (`proj.a.b`
+        # beside `proj.a`) out.
+        scoped = self._julia_scope_bindings.get(module_qn, {})
+        for bindings in (self.import_mapping.get(module_qn, {}), *scoped.values()):
             for local_name, full_name in bindings.items():
                 if (module_qn, full_name) in self._cpp_declaration_mappings:
                     continue
@@ -3457,7 +3466,7 @@ class ImportProcessor:
         """
         self._clear_module_import_state(module_qn)
         self._clear_module_side_tables(module_qn)
-        self.import_mapping.pop(module_qn, None)
+        self._restore_julia_scope_key(module_qn)
         # The file's own scope key keeps what an inline module of another file
         # wrote under it (`_retract_import_sites`), and goes when nothing does.
         if not self._import_sites.get(module_qn):
@@ -8750,11 +8759,17 @@ class ImportProcessor:
                 target = self._julia_resolve_module_path(
                     dotted, depth, module_qn, scope
                 )
-                self.import_mapping.setdefault(map_qn, {})[local_name] = target
                 if scope:
                     self._julia_scope_bindings.setdefault(module_qn, {}).setdefault(
                         map_qn, {}
                     )[local_name] = target
+                # A nested module named like a file module (`a.jl`'s `module
+                # B`, the file `a/B.jl`) leaves that file's map alone: a fresh
+                # index parses the file later, which empties it, so a re-parse
+                # of `a.jl` alone must not add to it. The record above takes
+                # the key once the file goes (#3787 review).
+                if not scope or map_qn not in self.module_qn_to_file_path:
+                    self.import_mapping.setdefault(map_qn, {})[local_name] = target
                 self._record_import_site(module_qn, local_name, stmt_node, dotted)
 
     def _julia_import_pairs(self, stmt_node: Node):

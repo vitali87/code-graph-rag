@@ -13,6 +13,7 @@ span records kept alive.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
@@ -20,6 +21,7 @@ from typing import NamedTuple
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag.canonical_graph import canonical
 from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.tests.test_graph_updater_index_engine import LANGUAGE_FIXTURES, _write
@@ -93,6 +95,34 @@ JULIA_SHARED_SCOPE_FIXTURE = {
     "src/a.jl": "module B\nmodule C\nusing Util: helper\nend\nend\n",
     "src/a/B.jl": "module C\nusing Util\nend\n",
 }
+# `src/a.jl`'s `module B` keys its bindings under `demo.src.a.B`, which is the
+# file module of `src/a/B.jl` too. That map is the file's parse output, as the
+# file's parse empties it in a fresh index; the nested module's bindings take
+# the key only while no file module has it. `src/a.jl` as given (one with no
+# function in `module B`, one with a function there, which a reused updater
+# re-parses when `src/a/B.jl` goes), and as an edit rewrites it. The function's
+# import stays whole-module: a selected `g` resolves its call exactly only
+# through the key, and a new updater or a reingest re-resolves no call of
+# `src/a.jl` when `src/a/B.jl` goes, which is not what these check.
+JULIA_FILE_SCOPE_FIXTURE = {
+    "src/Util.jl": "module Util\nexport helper\nhelper(x) = x + 1\nend\n",
+    "src/Other.jl": "module Other\nexport g\ng(x) = x\nend\n",
+    "src/a/B.jl": "using Util\nf() = helper(1)\n",
+}
+JULIA_FILE_SCOPE_NESTED = {
+    "imports_only": (
+        "module B\nusing Other\nend\n",
+        "module B\nusing Other: g\nend\n",
+    ),
+    "with_function": (
+        "module B\nusing Other\nrun() = g(1)\nend\n",
+        "module B\nusing Other\nrun() = g(2)\nend\n",
+    ),
+}
+_NESTED = pytest.mark.parametrize(
+    "nested", list(JULIA_FILE_SCOPE_NESTED), ids=list(JULIA_FILE_SCOPE_NESTED)
+)
+JULIA_FILE_SCOPE_KEY = "demo.src.a.B"
 # Added between the run that parsed a file and the one that deletes it, so
 # that run's per-run resets come between, the Julia path caches' among them.
 LATER_ADDITIONS = {
@@ -319,3 +349,129 @@ def test_a_deletion_runs_later_leaves_what_a_fresh_index_leaves(
     assert _naming(indexed.reused, indexed.module_qns, indexed.path) == _naming(
         indexed.fresh, indexed.module_qns, indexed.path
     )
+
+
+class _Left(NamedTuple):
+    """What a run leaves: its project index (unless asked for none), its
+    graph, and the import map under the shared key (unless asked for none)."""
+
+    index: list[str] | None
+    graph: list[str]
+    scope: dict[str, str] | None
+
+
+# A reused updater compares its index and graph. A new one compares its graph:
+# its index lists only the modules it parsed until #3796's fix, and it holds
+# no import maps for the files it did not parse. A reingest writes no index.
+_SHAPES = ("reused", "new", "reingest")
+
+
+def _left(
+    updater: GraphUpdater, export: list[str], handoffs: Path, shape: str
+) -> _Left:
+    return _Left(
+        _lines(handoffs / _INDEX) if shape == "reused" else None,
+        export,
+        None
+        if shape == "new"
+        else updater.factory.import_processor.import_mapping.get(JULIA_FILE_SCOPE_KEY),
+    )
+
+
+def _against_fresh(
+    tmp_path: Path,
+    nested: str,
+    shape: str,
+    edit: bool = False,
+    deleted: str | None = None,
+) -> tuple[_Left, _Left]:
+    """`JULIA_FILE_SCOPE_FIXTURE` with the `nested` form of `src/a.jl`
+    indexed, then `src/a.jl` edited and `deleted` gone, on the updater
+    `shape` names; and a fresh index of what is left. With both, the edit has
+    a run of its own, on the first updater."""
+    given, rewritten = JULIA_FILE_SCOPE_NESTED[nested]
+    repo = _write(tmp_path / "repo", {**JULIA_FILE_SCOPE_FIXTURE, "src/a.jl": given})
+    edited = {"src/a.jl": rewritten} if edit else None
+    state = tmp_path / "changed" / "state"
+    handoffs = tmp_path / "changed" / "handoffs"
+    with _embedded_graph(tmp_path / "changed.sqlite") as ingestor:
+        updater = _updater(repo, ingestor, state_dir=state, handoff_dir=handoffs)
+        updater.run()
+        changed: list[str] = []
+        if edited is not None:
+            _write(repo, edited)
+            # An incremental run re-hashes only a file stamped later than its
+            # hash cache, here under the updater's own state directory.
+            stamp = (state / cs.HASH_CACHE_FILENAME).stat().st_mtime + 1.0
+            for rel in edited:
+                os.utime(repo / rel, (stamp, stamp))
+            changed = list(edited)
+            if deleted is not None:
+                updater.run()
+                changed = []
+        if deleted is not None:
+            (repo / deleted).unlink()
+        match shape:
+            case "reingest":
+                updater.reingest(changed, deleted=[deleted] if deleted else [])
+            case "new":
+                updater = _updater(
+                    repo, ingestor, state_dir=state, handoff_dir=handoffs
+                )
+                updater.run()
+            case _:
+                updater.run()
+        left = _left(
+            updater, canonical(ingestor.export_graph_to_dict(), repo), handoffs, shape
+        )
+    fresh_handoffs = tmp_path / "fresh" / "handoffs"
+    with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+        fresh = _updater(
+            repo,
+            ingestor,
+            state_dir=tmp_path / "fresh" / "state",
+            handoff_dir=fresh_handoffs,
+        )
+        fresh.run()
+        fresh_left = _left(
+            fresh,
+            canonical(ingestor.export_graph_to_dict(), repo),
+            fresh_handoffs,
+            shape,
+        )
+    return left, fresh_left
+
+
+@_NESTED
+@pytest.mark.parametrize("shape", _SHAPES)
+@pytest.mark.parametrize(
+    "deleted", ["src/a/B.jl", "src/a.jl"], ids=["file_module", "nested_module"]
+)
+def test_a_deletion_leaves_a_file_module_s_scope_as_a_fresh_index_does(
+    deleted: str, shape: str, nested: str, tmp_path: Path
+) -> None:
+    # Deleting `src/a/B.jl` hands its key to `src/a.jl`'s `module B`, whose
+    # bindings no run writes again unless it re-parses `src/a.jl`; deleting
+    # `src/a.jl` leaves the file's map as its parse wrote it (#3787 review).
+    left, fresh = _against_fresh(tmp_path, nested, shape, deleted=deleted)
+
+    assert left == fresh
+
+
+@_NESTED
+@pytest.mark.parametrize("shape", _SHAPES)
+@pytest.mark.parametrize(
+    "deleted",
+    [None, "src/a/B.jl", "src/a.jl"],
+    ids=["nothing", "file_module", "nested_module"],
+)
+def test_an_edit_leaves_a_file_module_s_scope_as_a_fresh_index_does(
+    deleted: str | None, shape: str, nested: str, tmp_path: Path
+) -> None:
+    # Re-parsing `src/a.jl` while `src/a/B.jl` holds the key must not add the
+    # nested module's bindings to the file's map, nor the file's to the nested
+    # module's IMPORTS edges, and its later deletion must not leave them there
+    # (#3787 review).
+    left, fresh = _against_fresh(tmp_path, nested, shape, edit=True, deleted=deleted)
+
+    assert left == fresh
