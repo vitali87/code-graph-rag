@@ -25,6 +25,7 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ...language_spec import decode_node_text
+from .recovery import CODE, code_mask
 
 _DOTTED_NAME = re.compile(rf"\s*({cs.LEAN_DOTTED_NAME_PATTERN})")
 # How far past a keyword a name is looked for: a name is on the keyword's
@@ -73,12 +74,20 @@ class LeanScope(NamedTuple):
     hidden: dict[str, frozenset[str]]
 
 
+_MUTUAL_WORD = cs.LEAN_KEYWORD_MUTUAL.encode()
+_MUTUAL_LINE = re.compile(
+    rb"^[ \t]*(?P<keyword>" + _MUTUAL_WORD + rb")[ \t]*\r?$", re.MULTILINE
+)
+
+
 class _Frame(NamedTuple):
     is_namespace: bool
     name: str | None
     opened: list[str]
     opened_names: dict[str, str]
     hidden: dict[str, frozenset[str]]
+    # A `mutual` block, which the next bare `end` closes before anything.
+    is_mutual: bool = False
 
 
 class _Snapshot(NamedTuple):
@@ -498,11 +507,10 @@ def _wrapped_command(open_node: Node) -> Node | None:
 
 def _close(frames: list[_Frame], name: str | None) -> None:
     # `end A` closes the innermost scope named `A`, and those inside it. A
-    # bare `end` closes an anonymous section; a namespace is closed by name,
-    # so a bare `end` under one belongs to something the grammar does not
-    # know (a `mutual` block) and closes nothing.
+    # bare `end` closes a `mutual` block or an anonymous section; a
+    # namespace is closed by name, so a bare `end` under one closes nothing.
     if name is None:
-        if len(frames) > 1 and frames[-1].name is None:
+        if len(frames) > 1 and (frames[-1].is_mutual or frames[-1].name is None):
             frames.pop()
         return
     for index in range(len(frames) - 1, 0, -1):
@@ -549,11 +557,38 @@ def _scope_commands(root: Node) -> list[Node]:
     return commands
 
 
+def _mutual_lines(root: Node) -> list[int]:
+    """Where each line that is `mutual` alone ends. The grammar has no rule
+    for the keyword and reads it as a name, often of the command above it
+    (`open A` then `mutual` is `open A mutual` to it), so the blocks it opens
+    are found in the text."""
+    text = root.text
+    if text is None or _MUTUAL_WORD not in text:
+        return []
+    mask = code_mask(text)
+    return [
+        root.start_byte + found.end()
+        for found in _MUTUAL_LINE.finditer(text)
+        if mask[found.start("keyword")] == CODE
+    ]
+
+
 def _build_index(root: Node) -> _ScopeIndex:
     frames = [_Frame(False, None, [], {}, {})]
     snapshots = [_Snapshot(0, _EMPTY_SCOPE)]
     local_opens: list[_LocalOpen] = []
+    mutual_ends = _mutual_lines(root)
+    next_mutual = 0
     for command in _scope_commands(root):
+        # A `mutual` block opens where its line ends, so every command after
+        # it is inside, and its `end` closes it first.
+        while (
+            next_mutual < len(mutual_ends)
+            and mutual_ends[next_mutual] <= command.start_byte
+        ):
+            frames.append(_Frame(False, None, [], {}, {}, is_mutual=True))
+            snapshots.append(_Snapshot(mutual_ends[next_mutual], _scope_of(frames)))
+            next_mutual += 1
         match command.type:
             case cs.TS_LEAN_NAMESPACE:
                 names = _field_names(command, cs.LEAN_FIELD_NAME)
@@ -568,6 +603,9 @@ def _build_index(root: Node) -> _ScopeIndex:
                 _close(frames, names[0] if names else None)
             case _:
                 opened, opened_names, hidden = _open_parts(command)
+                opened = tuple(
+                    name for name in opened if name != cs.LEAN_KEYWORD_MUTUAL
+                )
                 wrapped = _wrapped_command(command)
                 if wrapped is not None:
                     local_opens.append(

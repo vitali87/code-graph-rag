@@ -324,6 +324,60 @@ class TestOpenNamespaces:
         assert self._scope(parser, source, "outside").opened == ()
         assert self._scope(parser, source, "outside").namespace == ()
 
+    MUTUAL_IN_SECTION = (
+        "section\nopen A\n"
+        "mutual\n"
+        "  def even : Nat → Bool\n    | 0 => true\n    | n + 1 => odd n\n"
+        "  def odd : Nat → Bool\n    | 0 => false\n    | n + 1 => even n\n"
+        "end\n"
+        "def after_mutual := 1\n"
+        "end\n"
+        "def outside := 2\n"
+    )
+
+    def test_the_end_of_a_mutual_block_closes_only_the_block(
+        self, parser: Parser
+    ) -> None:
+        # The grammar knows no `mutual`: the `end` that closes one must not
+        # close the section around it, nor take its `open` away.
+        source = self.MUTUAL_IN_SECTION
+        assert self._scope(parser, source, "after_mutual").opened == ("A",)
+        assert self._scope(parser, source, "outside").opened == ()
+
+    def test_mutual_is_no_namespace_an_open_brings_in(self, parser: Parser) -> None:
+        # `open A` on the line above `mutual` reads, to the grammar, as
+        # `open A mutual`.
+        source = self.MUTUAL_IN_SECTION
+        assert self._scope(parser, source, "even").opened == ("A",)
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            # In a namespace: the namespace stays open after the block.
+            "namespace N\nmutual\n  def f := 1\nend\ndef g := 2\nend N\n",
+            # Indented, inside an indented namespace.
+            "namespace N\n  mutual\n    def f := 1\n  end\n  def g := 2\nend N\n",
+        ],
+    )
+    def test_a_mutual_block_in_a_namespace_leaves_it_open(
+        self, parser: Parser, source: str
+    ) -> None:
+        assert self._scope(parser, source, "def g").namespace == ("N",)
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "section\nopen X\n-- mutual\ndef f := 1\nend\ndef g := 2\n",
+            'section\nopen X\ndef s := "\nmutual\n"\nend\ndef g := 2\n',
+            "section\nopen X\ndef mutual' := 1\nend\ndef g := 2\n",
+        ],
+    )
+    def test_mutual_in_a_comment_a_string_or_a_name_opens_no_block(
+        self, parser: Parser, source: str
+    ) -> None:
+        # Negative: the section's own `end` still closes it, open and all.
+        assert self._scope(parser, source, "def g").opened == ()
+
     def test_open_in_covers_the_one_command_it_wraps(self, parser: Parser) -> None:
         source = "open Foo in\ndef covered := 1\ndef bare := 2\n"
         assert self._scope(parser, source, "covered").opened == ("Foo",)

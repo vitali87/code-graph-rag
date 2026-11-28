@@ -289,6 +289,23 @@ class TestScopes:
             (_qn("Main", "after"), _qn("Main", "A", "b")),
         }
 
+    def test_a_mutual_block_keeps_the_section_open_around_it(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "namespace A\ndef x := 1\nend A\n\n"
+            "section\nopen A\n"
+            "mutual\n"
+            "  def even : Nat → Bool\n    | 0 => true\n    | n + 1 => odd n\n"
+            "  def odd : Nat → Bool\n    | 0 => false\n    | n + 1 => even n\n"
+            "end\n"
+            "def h := x\n"
+            "end\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert (_qn("Main", "h"), _qn("Main", "A", "x")) in _calls(mock_ingestor)
+        assert (_qn("Main", "even"), _qn("Main", "odd")) in _calls(mock_ingestor)
+
     def test_what_open_does_not_cover_is_not_found(
         self, project: Path, mock_ingestor: MagicMock
     ) -> None:

@@ -35,6 +35,9 @@ TS_LEAN_MATCH_ARM = "match_arm"
 # `in` of `open Foo in`.
 LEAN_BODY_OPENERS = frozenset({":=", "where"})
 LEAN_TOKEN_IN = "in"
+# A keyword the grammar does not know: `mutual` opens a block of
+# declarations that a bare `end` closes.
+LEAN_KEYWORD_MUTUAL = "mutual"
 TS_LEAN_ATTRIBUTES = "attributes"
 TS_LEAN_ATTRIBUTE_ENTRY = "attribute_entry"
 
