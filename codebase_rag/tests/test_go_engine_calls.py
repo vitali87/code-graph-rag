@@ -177,6 +177,39 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
             "func (t T) Printf(format string) {\n\tfmt.Println(format)\n}\n"
         ),
     },
+    # The local hides the function only where it is in scope, so a passed
+    # name is resolved at its own position: before an inner block declaring
+    # the name, or after the block closes, it is the package's function
+    # (PR #3829 review). A factory bound there stays exact.
+    "passed_around_block": {
+        "p/p.go": (
+            'package p\n\nimport "sort"\n\n'
+            "func helper(i, j int) bool { return i < j }\n\n"
+            "func run(f func(int, int) bool) bool { return f(1, 2) }\n\n"
+            "func Before(xs []int) {\n\tsort.Slice(xs, helper)\n\tkept := helper\n"
+            "\t_ = kept\n\tif true {\n\t\thelper := 1\n\t\t_ = helper + 1\n\t}\n}\n\n"
+            "func After(xs []int) func(int, int) bool {\n\tif true {\n"
+            "\t\thelper := 1\n\t\t_ = helper + 1\n\t}\n\tsort.Slice(xs, helper)\n"
+            "\tkept := helper\n\t_ = kept\n\trun(helper)\n\treturn helper\n}\n"
+        ),
+    },
+    "passed_inside_block": {
+        "p/p.go": (
+            'package p\n\nimport "sort"\n\n'
+            "func helper(i, j int) bool { return i < j }\n\n"
+            "func Inside(xs []int) {\n\tif true {\n"
+            "\t\thelper := func(i, j int) bool { return i > j }\n"
+            "\t\tsort.Slice(xs, helper)\n\t}\n}\n"
+        ),
+    },
+    "factory_after_block": {
+        "p/p.go": (
+            "package p\n\nfunc helper(i, j int) bool { return i < j }\n\n"
+            "func factory() func(int, int) bool { return helper }\n\n"
+            "func Alias() {\n\tif true {\n\t\tfactory := 1\n\t\t_ = factory + 1\n"
+            "\t}\n\tf := factory()\n\tf(1, 2)\n}\n"
+        ),
+    },
     "self_receivers": {
         "o/o.go": (
             "package o\n\ntype T struct{ next *T }\n\nfunc (self *T) A() { self.B() }\n\n"

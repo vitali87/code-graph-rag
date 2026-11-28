@@ -523,6 +523,106 @@ fn a_bare_name_passed_in_a_method_names_no_method() {
     );
 }
 
+// A local hides the package function only where it is in scope, so a name
+// passed by name is resolved at its own position, as a call is: before an
+// inner block that declares the same name, or after that block closes, it is
+// the package's function again (PR #3829 review). Python's
+// `test_go_passed_function_language.py` holds its pass to the same snippet.
+const SHADOW: &str = "package shadow\n\nimport \"sort\"\n\n\
+     func helper(i, j int) bool { return i < j }\n\n\
+     func run(f func(int, int) bool) bool { return f(1, 2) }\n\n\
+     func factory() func(int, int) bool { return helper }\n\n\
+     func Before(xs []int) {\n\tsort.Slice(xs, helper)\n\tkept := helper\n\t_ = kept\n\
+     \tif true {\n\t\thelper := 1\n\t\t_ = helper + 1\n\t}\n}\n\n\
+     func After(xs []int) func(int, int) bool {\n\tif true {\n\t\thelper := 1\n\
+     \t\t_ = helper + 1\n\t}\n\tsort.Slice(xs, helper)\n\tkept := helper\n\t_ = kept\n\
+     \trun(helper)\n\treturn helper\n}\n\n\
+     func Inside(xs []int) {\n\tif true {\n\
+     \t\thelper := func(i, j int) bool { return i > j }\n\
+     \t\tsort.Slice(xs, helper)\n\t}\n}\n\n\
+     func Alias() {\n\tif true {\n\t\tfactory := 1\n\t\t_ = factory + 1\n\t}\n\
+     \tf := factory()\n\tf(1, 2)\n}\n";
+
+/// The resolutions of every row from `start` to `end` of `rel_type`.
+fn resolutions(found: &Calls, start: &str, rel_type: &str, end: &str) -> BTreeSet<String> {
+    rows(found)
+        .into_iter()
+        .filter(|row| row.start.1 == start && row.rel_type == rel_type && row.end.1 == end)
+        .map(|row| text(row, "resolution").unwrap_or_default())
+        .collect()
+}
+
+fn exact() -> BTreeSet<String> {
+    BTreeSet::from(["exact".to_owned()])
+}
+
+#[test]
+fn a_name_passed_before_or_after_the_block_of_its_local_is_the_function() {
+    let found = calls("passed_outside_block", &[("shadow.go", SHADOW)]);
+    // `sort.Slice(xs, helper)` and `kept := helper` before an inner block's
+    // `helper := 1`, or after it closes: no local is in scope there.
+    for caller in ["proj.shadow.Before", "proj.shadow.After"] {
+        for rel_type in ["CALLS", "REFERENCES"] {
+            assert_eq!(
+                resolutions(&found, caller, rel_type, "proj.shadow.helper"),
+                exact(),
+                "{caller} {rel_type}: {:?}",
+                edges(&found)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_name_passed_to_a_first_party_callee_after_the_block_is_exact() {
+    let found = calls("passed_after_block", &[("shadow.go", SHADOW)]);
+    // `run(helper)`: the edge from `run`, which invokes its parameter, keeps
+    // the verdict the passed name resolved with.
+    assert_eq!(
+        resolutions(&found, "proj.shadow.run", "CALLS", "proj.shadow.helper"),
+        exact(),
+        "{:?}",
+        edges(&found)
+    );
+}
+
+#[test]
+fn a_name_passed_inside_the_block_of_its_local_is_a_guess() {
+    let found = calls("passed_inside_block", &[("shadow.go", SHADOW)]);
+    // Inside the block the name is the local closure: the package function
+    // is only the name trie's guess.
+    assert_eq!(
+        resolutions(&found, "proj.shadow.Inside", "CALLS", "proj.shadow.helper"),
+        BTreeSet::from(["heuristic".to_owned()]),
+        "{:?}",
+        edges(&found)
+    );
+}
+
+#[test]
+fn a_factory_bound_after_the_block_of_its_local_keeps_its_call() {
+    let found = calls("factory_after_block", &[("shadow.go", SHADOW)]);
+    // `f := factory()` after the block binds the package's `factory`
+    // exactly, so `f(1, 2)`, which hands it no callback, is still recorded
+    // for the finalize; taken for a guess, it was dropped.
+    assert_eq!(
+        resolutions(&found, "proj.shadow.Alias", "CALLS", "proj.shadow.factory"),
+        exact(),
+        "{:?}",
+        edges(&found)
+    );
+    let recorded: Vec<(&str, &str)> = found
+        .files
+        .iter()
+        .flat_map(|file| &file.flow.factory_calls)
+        .map(|call| (call.scope_qn.as_str(), call.factory_qn.as_str()))
+        .collect();
+    assert!(
+        recorded.contains(&("proj.shadow.Alias", "proj.shadow.factory")),
+        "{recorded:?}"
+    );
+}
+
 #[test]
 fn the_same_rows_on_one_thread_two_and_four() {
     let files = [

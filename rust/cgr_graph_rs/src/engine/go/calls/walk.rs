@@ -881,13 +881,16 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             return;
         }
         let arg_text = self.text(arg);
+        // The value's own site, as a call's: with none, a local declared in
+        // any block of the caller, before or after the value, would hide the
+        // package function it names (PR #3829 review).
         let resolved = self.resolver.resolve(
             &arg_text,
             &self.module_qn.clone(),
             caller.locals.as_ref(),
             caller.class_context.as_deref(),
             caller_qn,
-            None,
+            Some(arg.start_byte()),
         );
         if let Some((res_label, res_qn)) = resolved {
             let target = if res_label == Label::Class {
@@ -1007,7 +1010,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 for returned in named_children(node) {
                     if returned.kind() == IDENTIFIER {
                         if let Some(name) = name_text(returned, self.source) {
-                            self.record_returned_callable(caller, &name);
+                            self.record_returned_callable(caller, &name, node.start_byte());
                         }
                     }
                 }
@@ -1016,7 +1019,8 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         }
     }
 
-    fn record_returned_callable(&mut self, caller: &Caller<'_>, name: &str) {
+    /// `_record_returned_callable`, at the return statement's site.
+    fn record_returned_callable(&mut self, caller: &Caller<'_>, name: &str, call_point: usize) {
         let nested = format!("{}{DOT}{name}", caller.qn);
         let target = if self.view().contains(&nested) {
             nested
@@ -1027,7 +1031,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 caller.locals.as_ref(),
                 caller.class_context.as_deref(),
                 Some(&caller.qn),
-                None,
+                Some(call_point),
             );
             match resolved {
                 Some((Label::Function | Label::Method | Label::Class, qn)) => qn,
@@ -1078,7 +1082,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 caller.locals.as_ref(),
                 caller.class_context.as_deref(),
                 caller.resolve_as.as_deref(),
-                None,
+                Some(arg.start_byte()),
             );
             if let Some((Label::Function | Label::Method | Label::Class, qn)) = resolved {
                 self.out.flow.args.push(FlowArg {
@@ -1125,7 +1129,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     caller.locals.as_ref(),
                     caller.class_context.as_deref(),
                     caller.resolve_as.as_deref(),
-                    None,
+                    Some(arg.start_byte()),
                 );
                 if let Some((res_label, res_qn)) = resolved {
                     self.record_passed(callee_label, callee_qn, &param_name, res_label, &res_qn);
@@ -1229,7 +1233,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                             caller.locals.as_ref(),
                             caller.class_context.as_deref(),
                             Some(&caller.qn),
-                            None,
+                            Some(arg.start_byte()),
                         )
                         .filter(|(label, _)| {
                             matches!(label, Label::Function | Label::Method | Label::Class)
@@ -1288,7 +1292,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                             caller.locals.as_ref(),
                             caller.class_context.as_deref(),
                             Some(&caller.qn),
-                            None,
+                            Some(node.start_byte()),
                         );
                         if let Some((_, qn)) = resolved {
                             let exact = self.resolver.last_resolution == Resolution::Exact;
