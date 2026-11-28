@@ -7,6 +7,7 @@ import json
 import math
 import os
 import posixpath
+import re
 import secrets
 import stat
 import sys
@@ -55,6 +56,7 @@ from .language_spec import (
     LANGUAGE_FQN_SPECS,
     csharp_namespaced_from_graph,
     csharp_partial_key_from_graph,
+    decode_node_text,
     get_language_for_extension,
     get_language_spec,
     sql_object_reference_name,
@@ -1288,18 +1290,8 @@ def _is_c_family(module_qn: str, module_paths: Mapping[str, Path]) -> bool:
     )
 
 
-def _captured_includers(rows: Iterable[ResultRow]) -> dict[str, set[str]]:
-    """{module: the modules whose captured IMPORTS edge ends in it}."""
-    includers: dict[str, set[str]] = {}
-    for row in rows:
-        if (
-            row.get(cs.KEY_REL) == cs.RelationshipType.IMPORTS.value
-            and row.get(cs.KEY_CALLER_LABEL) == cs.NodeLabel.MODULE.value
-            and isinstance(caller := row.get(cs.KEY_CALLER_QN), str)
-            and isinstance(target := row.get(cs.KEY_TARGET_QN), str)
-        ):
-            includers.setdefault(target, set()).add(caller)
-    return includers
+# Where a quoted include's path splits into the segments it resolves by.
+_INCLUDE_PATH_SEPARATORS = re.compile(cs.CPP_INCLUDE_PATH_SEPARATORS_PATTERN)
 
 
 def _project_root_for_single_file(target: Path) -> Path:
@@ -2794,18 +2786,15 @@ class GraphUpdater:
             if key not in reparsed_keys and self._is_dependency_file(path.name, path):
                 self.factory.definition_processor.process_dependencies(path)
 
-    def _resolve_deferred_definitions(
-        self, rehydrate: bool, carried: Sequence[ResultRow]
-    ) -> dict[str, str]:
+    def _resolve_deferred_definitions(self, rehydrate: bool) -> dict[str, str]:
         """Every deferred definition-level resolution that must follow Pass 2.
 
         Shared by run() and reingest() (issue #1524): a scoped re-ingest
         deletes a file's Module subtree like an incremental run does, so the
         C/C++ macro, containment, forward-declaration, inheritance and
         module-implementation relationships it held have to be rebuilt by
-        the same stages, or they vanish until a full update. `carried` are
-        the inbound edges captured before that delete, not yet restored.
-        Returns the module qn -> path map the IMPORTS flush verifies against.
+        the same stages, or they vanish until a full update. Returns the
+        module qn -> path map the IMPORTS flush verifies against.
         """
         # First: every module of the run is named now, and everything below
         # (inheritance, Pass 3) resolves through the import map.
@@ -2835,7 +2824,7 @@ class GraphUpdater:
         self._restore_unparsed_rust_impl_self_paths()
         # After rehydration, which tells a re-export from a definition, and
         # before every stage below that resolves through the import maps.
-        self._restore_reached_import_state(carried)
+        self._restore_reached_import_state()
 
         # After rehydration: an incremental run re-parses the `.cpp` holding
         # an out-of-class method while its class stays in an unchanged
@@ -2950,7 +2939,7 @@ class GraphUpdater:
             logger.info(ls.TYPE_EDGES_EMITTED, count=typed)
         return known_module_paths
 
-    def _restore_reached_import_state(self, carried: Sequence[ResultRow]) -> None:
+    def _restore_reached_import_state(self) -> None:
         """Parse the imports of the unchanged modules re-parsed files reach.
 
         An incremental run parses only the changed files, yet resolving them
@@ -2965,27 +2954,26 @@ class GraphUpdater:
         definition carries the walk on too, since resolving its own
         annotations (`def make() -> Client` in an unchanged module) reads its
         module's map, and that can lead to yet another re-export. A module no
-        re-parsed file reaches is never opened, and a module whose imports
+        re-parsed file reaches is never parsed, and a module whose imports
         this updater already holds is not parsed again.
 
         A C/C++ header is reached the other way too: the files that include
         it, directly or through other headers, decide which `static`
-        functions its calls may bind, so their maps are restored first and
-        the walk then follows them on to what they include (issue #3802).
+        functions its calls may bind, so their maps are restored first, found
+        in their source rather than in the graph, and the walk then follows
+        them on to what they include (issue #3802).
         """
         mapping = self.factory.import_processor.import_mapping
         module_paths = self.factory.definition_processor.module_qn_to_file_path
         if all(module_qn in mapping for module_qn in module_paths):
             # A full build or a reused updater: every map is already held.
             return
-        restored = self._restore_c_includer_imports(module_paths, carried)
+        restored = self._restore_c_includer_imports(module_paths)
         restored += self._restore_import_closure(module_paths)
         if restored:
             logger.info(ls.IMPORT_STATE_RESTORED, count=restored)
 
-    def _restore_c_includer_imports(
-        self, module_paths: Mapping[str, Path], carried: Sequence[ResultRow]
-    ) -> int:
+    def _restore_c_includer_imports(self, module_paths: Mapping[str, Path]) -> int:
         """Restore the imports of every unchanged C/C++ file that includes a
         held one, directly or through other headers.
 
@@ -2996,73 +2984,107 @@ class GraphUpdater:
         and those of the direct includers it re-parsed as dependents, so
         main.c was never found and the edge a fresh index writes was lost.
 
-        The walk climbs one include at a time. The graph's IMPORTS edges say
-        which files to read, one query per step; an unchanged file's edge
-        into a re-parsed one went with its target's subtree and comes from
-        `carried`, the inbound edges captured before that delete. The edges
-        alone are not what the resolver reads: libclang writes them for files
-        whose imports Pass 2 never parses, which a fresh index does not count
-        as includers, and each includer's own includes (main.c's earlier
-        `#include "early.h"`) decide what it compiles. So the maps are parsed
-        from source, as Pass 2 parses them and only where it would, and the
-        closure walk after this follows each one on. Returns how many modules
-        had their imports restored.
+        A fresh index finds those includers in the maps Pass 2 parses from
+        source, whatever the capture writes, so the walk reads the source too
+        and never the graph's IMPORTS edges, which a capture without them
+        does not hold. A file can include a header only by spelling its name
+        as a segment of a quoted path, so only the files whose source spells
+        a held file's name (`_c_include_candidates`) have their maps parsed,
+        as Pass 2 parses them and only where it would; the parsed map then
+        says whether the file includes it. The walk climbs one include at a
+        time, and the closure walk after this follows each restored map on to
+        what it includes (main.c's earlier `#include "early.h"`). Returns how
+        many modules had their imports restored.
         """
-        mapping = self.factory.import_processor.import_mapping
-        frontier = sorted(qn for qn in mapping if _is_c_family(qn, module_paths))
+        imports = self.factory.import_processor
+        mapping = imports.import_mapping
+        frontier = {qn for qn in mapping if _is_c_family(qn, module_paths)}
         if not frontier:
             return 0
-        includers = _captured_includers(carried)
-        walked = set(frontier)
+        candidates = self._c_include_candidates(module_paths)
         siblings: StemSiblingModules | None = None
         restored = 0
-        while frontier:
-            reached = {
-                *self._graph_importers(frontier),
-                *(qn for target in frontier for qn in includers.get(target, ())),
-            }
-            frontier = []
-            # Every held C/C++ module started the walk, so what is left to
-            # reach is unheld.
-            for holder in sorted(reached - walked):
-                walked.add(holder)
-                if not _is_c_family(holder, module_paths):
+        while frontier and candidates:
+            names = {module_paths[qn].name for qn in frontier}
+            reached = sorted(
+                qn for qn, spelled in candidates.items() if spelled & names
+            )
+            for module_qn in reached:
+                if module_qn in mapping:
+                    # Parsed in an earlier step, for a header it spells but
+                    # does not include.
                     continue
                 if siblings is None:
-                    siblings = self.factory.import_processor.stem_sibling_modules(
-                        module_paths
-                    )
-                if not self._restore_repointed_imports(holder, module_paths, siblings):
-                    continue
-                restored += 1
-                frontier.append(holder)
+                    siblings = imports.stem_sibling_modules(module_paths)
+                if self._restore_repointed_imports(module_qn, module_paths, siblings):
+                    restored += 1
+                else:
+                    del candidates[module_qn]
+            displaced = imports.displaced_include_targets()
+            includers = {
+                module_qn
+                for module_qn in reached
+                if module_qn in candidates
+                and self._includes_one_of(module_qn, frontier, displaced)
+            }
+            for module_qn in includers:
+                del candidates[module_qn]
+            frontier = includers
         return restored
 
-    def _graph_importers(self, module_qns: list[str]) -> set[str]:
-        """The project's modules whose IMPORTS edges end in `module_qns`."""
-        if not isinstance(self.ingestor, QueryProtocol):
-            return set()
-        try:
-            rows = self.ingestor.fetch_all(
-                cq.CYPHER_GRAPH_IMPORTERS_OF,
-                {
-                    cs.KEY_QNS: module_qns,
-                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
-                },
+    def _includes_one_of(
+        self,
+        module_qn: str,
+        targets: Collection[str],
+        displaced: Mapping[str, frozenset[str]],
+    ) -> bool:
+        """Whether `module_qn`'s held map includes one of `targets`, read as
+        the resolver reads it (`_c_includers`): its bindings and the includes
+        a later one displaced, but not its own `module X;` declaration."""
+        imports = self.factory.import_processor
+        return any(
+            target in targets and not imports.declares_cpp_module(module_qn, target)
+            for target in (
+                *imports.import_mapping.get(module_qn, {}).values(),
+                *displaced.get(module_qn, ()),
             )
-        except Exception:
-            # A full build parsed every file and holds every include, so it
-            # goes on. An incremental run that read the outage as "none" lost
-            # the calls an includer's statics bind and still committed its
-            # hashes, so a retry found nothing to sync; it aborts, as the
-            # inbound capture does.
-            if not self._is_full_build:
-                raise
-            logger.warning(ls.C_INCLUDERS_UNREAD)
-            return set()
-        return {
-            qn for row in rows if isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str)
+        )
+
+    def _c_include_candidates(
+        self, module_paths: Mapping[str, Path]
+    ) -> dict[str, frozenset[str]]:
+        """{unheld C/C++ module: the C/C++ file names its source spells as a
+        path segment}, for each one Pass 2 parses that spells any.
+
+        Read and decoded as Pass 2 reads an include's path (`grammar_bytes`,
+        `decode_node_text`). A quoted include resolves to a file only through
+        a path whose last segment is that file's name, between the quotes and
+        the separators, so splitting the source there loses no include; a
+        name spelled anywhere else only costs a parse that finds nothing.
+        """
+        mapping = self.factory.import_processor.import_mapping
+        c_family = {
+            module_qn: path
+            for module_qn, path in module_paths.items()
+            if _is_c_family(module_qn, module_paths)
         }
+        names = {path.name for path in c_family.values()}
+        candidates: dict[str, frozenset[str]] = {}
+        for module_qn, path in c_family.items():
+            if (
+                module_qn in mapping
+                or (language := self._imports_language(path)) is None
+            ):
+                continue
+            try:
+                source = grammar_bytes(path.read_bytes(), language, path)
+            except OSError:
+                # Unreadable, so Pass 2 could not parse its includes either.
+                continue
+            segments = _INCLUDE_PATH_SEPARATORS.split(decode_node_text(source))
+            if spelled := names.intersection(segments):
+                candidates[module_qn] = frozenset(spelled)
+        return candidates
 
     def _restore_repointed_imports(
         self,
@@ -3554,9 +3576,7 @@ class GraphUpdater:
             # unaffected.
             self._prune_stale_seeded_module_qns()
 
-            known_module_paths = self._resolve_deferred_definitions(
-                rehydrate=not force, carried=self._pending_inbound_edges
-            )
+            known_module_paths = self._resolve_deferred_definitions(rehydrate=not force)
             self._write_project_index(known_module_paths)
         finally:
             # After the deferred stages, as `_reingest_resolve` does, so an
@@ -11124,9 +11144,7 @@ class GraphUpdater:
         # inheritance, Rust inline-mod arbitration): the deleted subtrees
         # held those relationships too. The registry is already live or was
         # hydrated above, so no registry read-back here.
-        known_module_paths = self._resolve_deferred_definitions(
-            rehydrate=False, carried=captured
-        )
+        known_module_paths = self._resolve_deferred_definitions(rehydrate=False)
         # A fresh updater read the implementer pairs back BEFORE the delete,
         # so a class the edit stopped implementing still counted as the sole
         # implementer and the re-parsed caller kept its edge (#2403 review).

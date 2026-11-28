@@ -10,15 +10,13 @@ issue #3154).
 
 from __future__ import annotations
 
-from functools import partial
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import cypher_queries as cq
-from codebase_rag import logs as ls
+from codebase_rag.capture import CaptureSelection, resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import (
@@ -26,7 +24,6 @@ from codebase_rag.tests.conftest import (
     force_mtime_after_cache,
     get_relationships,
 )
-from codebase_rag.types_defs import PropertyDict, ResultRow
 from evals.cgr_graph import _StatefulIngestor
 
 _CSTATIC = {
@@ -320,10 +317,16 @@ def test_a_header_a_same_named_include_displaced_still_reaches(
     assert ("main.main", "b.util.second") in calls, calls
 
 
-def _updater(root: Path, store: _StatefulIngestor) -> GraphUpdater:
+def _updater(
+    root: Path, store: _StatefulIngestor, capture: CaptureSelection | None = None
+) -> GraphUpdater:
     parsers, queries = load_parsers()
     return GraphUpdater(
-        ingestor=store, repo_path=root, parsers=parsers, queries=queries
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        capture=capture,
     )
 
 
@@ -413,11 +416,28 @@ def test_an_incremental_sync_of_a_header_keeps_its_includers_statics(
     assert after == fresh, (after, fresh)
 
 
+# main.c includes util.h itself. Nothing calls `wrap()` and, with IMPORTS
+# left out of the capture, nothing in the graph links main.c to util.h.
+_ONE_UP = {
+    "main.c": (
+        "static int helper(void) { return 1; }\n"
+        '#include "util.h"\nint main(void) { return 0; }\n'
+    ),
+    "util.h": "static inline int wrap(void) { return helper(); }\n",
+}
+# The include names util.h through a directory: its name is the last segment.
+_NESTED_UP = {
+    "src/main.c": (
+        "static int helper(void) { return 1; }\n"
+        '#include "../util.h"\nint main(void) { return 0; }\n'
+    ),
+    "util.h": "static inline int wrap(void) { return helper(); }\n",
+}
 # util.h is compiled into main.c two includes up, through mid.h, so its
 # `wrap()` reaches main.c's `static helper()` and the `static inline early()`
 # main.c includes first. Nothing calls `wrap()`: a sync of util.h re-parses
-# mid.h, which includes it, and leaves main.c to the graph (issue #3802).
-# lone.c includes neither, and a sync of util.h has no reason to read it.
+# at most mid.h, which includes it, and never main.c (issue #3802).
+# lone.c includes neither, and a sync of util.h has no reason to parse it.
 _TWO_UP = {
     "early.h": "static inline int early(void) { return 2; }\n",
     "main.c": (
@@ -488,13 +508,16 @@ def _graph(store: _StatefulIngestor) -> _Graph:
 
 
 def _sync_util_h(
-    root: Path, files: dict[str, str], updater: str
+    root: Path,
+    files: dict[str, str],
+    updater: str,
+    capture: CaptureSelection | None = None,
 ) -> tuple[GraphUpdater, _StatefulIngestor]:
-    """Index `files`, add a function to util.h and sync it on `updater`,
-    whose graph must then be a fresh index's."""
+    """Index `files` under `capture`, add a function to util.h and sync it on
+    `updater`, whose graph must then be a fresh index's under it."""
     _write(root, files)
     store = _StatefulIngestor()
-    first = _updater(root, store)
+    first = _updater(root, store, capture)
     first.run(force=True)
     _write(root, {"util.h": files["util.h"] + _ADDED})
     force_mtime_after_cache(root, root / "util.h")
@@ -503,37 +526,60 @@ def _sync_util_h(
             synced = first
             synced.run()
         case "new":
-            synced = _updater(root, store)
+            synced = _updater(root, store, capture)
             synced.run()
         case _:
-            synced = _updater(root, store)
+            synced = _updater(root, store, capture)
             synced.reingest([root / "util.h"])
     clean = _StatefulIngestor()
-    _updater(root, clean).run(force=True)
+    _updater(root, clean, capture).run(force=True)
     assert _graph(store) == _graph(clean)
     return synced, store
 
 
+# A capture selection filters what is written, not what is parsed: each one
+# below keeps the calls, and a fresh index under it still reads every
+# file's includes from source. Without the imports group the graph holds no
+# edge that says who includes util.h. An opt-in group (parameters) turns the
+# interface skip off, so every dependent the graph names is re-parsed.
+_NO_IMPORTS = f"{cs.CAPTURE_DROP_PREFIX}{cs.CaptureGroup.IMPORTS}"
+_CAPTURES = [
+    (),
+    (_NO_IMPORTS,),
+    (cs.CAPTURE_TOKEN_NONE, cs.CaptureGroup.STRUCTURE, cs.CaptureGroup.CALLS),
+    (_NO_IMPORTS, cs.CaptureGroup.PARAMETERS),
+]
+_CAPTURE_IDS = ["default", "no-imports", "structure-calls", "parameters-no-imports"]
+
+
+@pytest.mark.parametrize("tokens", _CAPTURES, ids=_CAPTURE_IDS)
 @pytest.mark.parametrize("updater", ["new", "reused", "reingest"])
 @pytest.mark.parametrize(
     ("files", "edges"),
     [
+        (_ONE_UP, {("util.wrap", "main.helper")}),
+        (_NESTED_UP, {("util.wrap", "src.main.helper")}),
         (_TWO_UP, {("util.wrap", "main.helper"), ("util.wrap", "early.early")}),
         (_THREE_UP, {("util.wrap", "main.helper")}),
         (_DISPLACED_UP, {("util.wrap", "a.leaf.leaf")}),
         (_TWO_UNITS, {("util.wrap", "a.helper")}),
     ],
-    ids=["two-up", "three-up", "displaced-up", "two-units"],
+    ids=["one-up", "nested-up", "two-up", "three-up", "displaced-up", "two-units"],
 )
 def test_a_sync_of_a_header_finds_every_unit_that_compiles_it(
-    tmp_path: Path, files: dict[str, str], edges: set[tuple[str, str]], updater: str
+    tmp_path: Path,
+    files: dict[str, str],
+    edges: set[tuple[str, str]],
+    updater: str,
+    tokens: tuple[str, ...],
 ) -> None:
     # The includers above the re-parsed headers are unchanged, so a new
     # updater holds none of their includes, yet they decide what util.h's
-    # calls may reach: its graph must be a fresh index's.
+    # calls may reach: its graph must be a fresh index's under the same
+    # capture, whether or not that capture writes the IMPORTS edges.
     if "c" not in load_parsers()[0]:
         pytest.skip("c parser not available")
-    _, store = _sync_util_h(tmp_path / "repo", files, updater)
+    _, store = _sync_util_h(tmp_path / "repo", files, updater, resolve_capture(tokens))
     calls = {
         (_short(src), _short(dst))
         for _, src, rel, _, dst in store.edges
@@ -542,6 +588,7 @@ def test_a_sync_of_a_header_finds_every_unit_that_compiles_it(
     assert edges <= calls, calls
 
 
+@pytest.mark.parametrize("tokens", _CAPTURES, ids=_CAPTURE_IDS)
 @pytest.mark.parametrize(
     ("files", "read"),
     [
@@ -552,77 +599,16 @@ def test_a_sync_of_a_header_finds_every_unit_that_compiles_it(
     ids=["two-up", "displaced-up", "two-units"],
 )
 def test_a_sync_of_a_header_reads_the_units_that_compile_it_and_no_other(
-    tmp_path: Path, files: dict[str, str], read: set[str]
+    tmp_path: Path, files: dict[str, str], read: set[str], tokens: tuple[str, ...]
 ) -> None:
-    # util.h and mid.h are re-parsed; the files that compile them, and what
-    # those include, are read back. lone.c and lone.h lead to neither, so a
-    # new updater never opens them.
+    # util.h is re-parsed; the files that compile it, and what those
+    # include, have their includes read back. lone.c and lone.h lead to
+    # neither, so a new updater never parses them.
     if "c" not in load_parsers()[0]:
         pytest.skip("c parser not available")
-    synced, _ = _sync_util_h(tmp_path / "repo", files, "new")
+    synced, _ = _sync_util_h(tmp_path / "repo", files, "new", resolve_capture(tokens))
     held = {_short(qn) for qn in synced.factory.import_processor.import_mapping}
     assert held == read, held
-
-
-class _ImporterOutage(_StatefulIngestor):
-    """Fails the importer query once `down` is set, answers the rest."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.down = False
-
-    def fetch_all(
-        self, query: str, params: PropertyDict | None = None
-    ) -> list[ResultRow]:
-        if self.down and query == cq.CYPHER_GRAPH_IMPORTERS_OF:
-            raise RuntimeError("importer query outage")
-        return super().fetch_all(query, params)
-
-
-@pytest.mark.parametrize("updater", ["new", "reingest"])
-def test_a_sync_that_cannot_read_a_headers_includers_aborts(
-    tmp_path: Path, updater: str
-) -> None:
-    # The captured edges restore top.h, but only the importer query finds
-    # main.c above it. Read as "no importers", the sync dropped
-    # util.wrap -> main.helper and committed its hashes, so the next sync saw
-    # the repository in sync and never put the edge back. It fails instead,
-    # as a failed inbound capture does: it commits nothing and reports the
-    # graph partial, so the caller keeps its unfinished-run marker.
-    if "c" not in load_parsers()[0]:
-        pytest.skip("c parser not available")
-    root = tmp_path / "repo"
-    _write(root, _THREE_UP)
-    store = _ImporterOutage()
-    _updater(root, store).run(force=True)
-    _write(root, {"util.h": _THREE_UP["util.h"] + _ADDED})
-    force_mtime_after_cache(root, root / "util.h")
-    synced = _updater(root, store)
-    cache = synced.state_dir / cs.HASH_CACHE_FILENAME
-    hashes = cache.read_bytes()
-    store.down = True
-    sync = (
-        synced.run if updater == "new" else partial(synced.reingest, [root / "util.h"])
-    )
-    with pytest.raises(RuntimeError, match="importer query outage"):
-        sync()
-    assert cache.read_bytes() == hashes
-    assert not synced.committed
-    assert synced.reingest_mutated is (updater == "reingest")
-
-
-def test_a_full_build_reads_an_unreadable_importer_query_as_none(
-    tmp_path: Path,
-) -> None:
-    # A full build parses every file, so it holds every include already and
-    # goes on, saying what it could not read.
-    store = _ImporterOutage()
-    store.down = True
-    updater = GraphUpdater(ingestor=store, repo_path=tmp_path, parsers={}, queries={})
-    updater._is_full_build = True
-    with patch("codebase_rag.graph_updater.logger") as log:
-        assert updater._graph_importers(["proj.util"]) == set()
-    log.warning.assert_called_once_with(ls.C_INCLUDERS_UNREAD)
 
 
 # a.cpp declares module `foo`, which binds the name `foo` to foo.cpp's module
