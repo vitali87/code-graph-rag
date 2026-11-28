@@ -1111,6 +1111,41 @@ class TestMutualBlocks:
         assert self._scope_of(recovered.tree.root_node, "outside").opened == ()
 
 
+class TestHollowedBodies:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            b"def f : Nat \xe2\x86\x92 Nat\n|\n  0 => 1\n",
+            b"def f : Nat \xe2\x86\x92 Nat\n|\r\n  0 => 1\r\n",
+            b"def f : Nat \xe2\x86\x92 Nat\n| 0 => 1\n",
+            b"def f : Nat := (\n  1\n",
+        ],
+    )
+    def test_a_hollowed_body_keeps_every_line_break(self, text: bytes) -> None:
+        # `:=` written over a `|` and the line feed after it would put every
+        # later declaration of the file one line early.
+        mask = code_mask(text)
+        form = recovery._hollowed(text, mask, 0, True)
+        assert form is None or _keeps_places(form, text)
+        if form is not None:
+            assert [i for i, b in enumerate(form) if b in b"\r\n"] == [
+                i for i, b in enumerate(text) if b in b"\r\n"
+            ]
+
+    def test_a_pattern_opened_alone_on_its_line_keeps_the_rows_after_it(
+        self, parser: Parser
+    ) -> None:
+        source = b"def f : Nat \xe2\x86\x92 Nat\n|\n  0 => broken (\n\ndef after := 1\n"
+        recovered = recover_lean(parser, source)
+        assert _keeps_places(recovered.parsed, source)
+        (after,) = [
+            node
+            for node in _declarations(recovered.tree.root_node)
+            if lean_utils.lean_declaration_name(node) == "after"
+        ]
+        assert after.start_point[0] == 4
+
+
 class TestEveryDeclarationKeyword:
     @pytest.mark.parametrize(
         "keyword",

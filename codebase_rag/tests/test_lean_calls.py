@@ -670,6 +670,68 @@ class TestWhatIsNotAUse:
         _index(project, mock_ingestor, source)
         assert _calls(mock_ingestor) == {(_qn("Main", "g"), _qn("Main", "run"))}
 
+    def test_a_parameter_after_one_the_grammar_cannot_read_is_no_use(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # The grammar cannot read `(«meta» : Meta)`, and reads the parameters
+        # after it as terms (leanprover/lean4-cli's `Cmd.mk'`).
+        source = (
+            "namespace Cmd\n"
+            "def run (c : Nat) := c\n"
+            "def subCmds (c : Nat) := c\n\n"
+            "partial def mk'\n"
+            "  («meta»     : Meta)\n"
+            "  (run        : Parsed → IO UInt32)\n"
+            "  (subCmds    : Array Cmd        := #[])\n"
+            "  : Cmd :=\n"
+            "    init «meta» run subCmds\n"
+            "end Cmd\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert not [
+            edge
+            for edge in _calls(mock_ingestor)
+            if edge[0] == _qn("Main", "Cmd", "mk'")
+        ]
+
+    def test_an_ascription_in_a_statement_is_still_a_use(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: after a declaration's colon, `(f 0 : Nat)` is `f` applied.
+        source = "def f (n : Nat) := n\n\ntheorem t : (f 0 : Nat) = 0 := rfl\n"
+        _index(project, mock_ingestor, source)
+        assert (_qn("Main", "t"), _qn("Main", "f")) in _calls(mock_ingestor)
+
+    def test_a_name_bound_twice_with_two_types_is_of_neither(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "structure Point where\n  x : Nat\n"
+            "structure Other where\n  y : Nat\n\n"
+            "def Point.norm (p : Point) := p.x\n"
+            "def Other.norm (o : Other) := o.y\n\n"
+            "def f (p : Point) (o : Other) : Nat :=\n"
+            "  p.norm + (fun (p : Other) => p.norm) o\n"
+        )
+        _index(project, mock_ingestor, source)
+        callees = {b for a, b in _calls(mock_ingestor) if a == _qn("Main", "f")}
+        # Never the wrong one; which `p` a use is, a per-command reading
+        # cannot tell, so it names neither.
+        assert _qn("Main", "Other.norm") not in callees
+
+    def test_a_name_bound_twice_with_one_type_keeps_it(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative.
+        source = (
+            "structure Point where\n  x : Nat\n\n"
+            "def Point.norm (p : Point) := p.x\n\n"
+            "def f (p : Point) : Nat :=\n"
+            "  p.norm + (fun (p : Point) => p.norm) p\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert (_qn("Main", "f"), _qn("Main", "Point.norm")) in _calls(mock_ingestor)
+
     def test_names_in_comments_strings_and_name_literals_are_not_uses(
         self, project: Path, mock_ingestor: MagicMock
     ) -> None:

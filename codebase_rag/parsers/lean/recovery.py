@@ -154,6 +154,7 @@ _BLANK_LINES = re.compile(rb"\r?\n(?:[ \t]*\r?\n)+")
 _WRITTEN = re.compile(rb"\S")
 _NOT_COMMENT = re.compile(rb"[^" + re.escape(bytes([COMMENT])) + rb"]")
 _COMMENT_EDGE = re.compile(rb"/-|-/")
+_LINE_BREAK = re.compile(rb"[\r\n]")
 _STRING_END = re.compile(rb"(?s:[^\"\\]|\\.)*\"")
 _CHARACTER = re.compile(rb"'(?:\\[^\n][^'\n]*|[^'\\\n][\x80-\xbf]*)'")
 _OPENERS = (b"(", b"[", b"{", b"\xe2\x9f\xa8")
@@ -799,6 +800,9 @@ def _hollowed(
         # A structure or an inductive type needs no body at all.
         return bytes(hollow)
     if last >= at + len(_DEFINED_AS) + 1:
+        if any(byte in _LINE_BREAKS for byte in text[at : at + len(_DEFINED_AS)]):
+            # A `|` alone on its line: `:=` would take the line break.
+            return None
         hollow[at : at + len(_DEFINED_AS)] = _DEFINED_AS
         hollow[last] = _HOLE
         return bytes(hollow)
@@ -921,8 +925,11 @@ def _standing_alone(
         forms, reach = _weaker_forms(parser, text, mask, command.keyword)
         check = check._replace(reach=reach)
     tried = {text}
+    breaks = _line_breaks(text)
     for form in forms:
-        if form in tried:
+        if form in tried or _line_breaks(form) != breaks:
+            # A form that moves a line break would put what follows it on
+            # another line.
             continue
         tried.add(form)
         if _stands_alone(parser, form, mask, check):
@@ -964,6 +971,10 @@ def _opens_scope(text: bytes, mask: bytearray) -> bool:
     # like, which the names of the declarations after it depend on.
     first = _first_code(text, mask, 0, len(text))
     return first is not None and _SCOPE_COMMAND.match(text, first) is not None
+
+
+def _line_breaks(text: bytes) -> list[int]:
+    return [found.start() for found in _LINE_BREAK.finditer(text)]
 
 
 def _suspects(found: list[Command], lost: list[int]) -> set[int]:

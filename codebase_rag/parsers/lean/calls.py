@@ -28,6 +28,7 @@ from ... import constants as cs
 from ...types_defs import NodeType
 from . import utils as lean_utils
 from .names import LeanLookup, LeanNames, lean_candidates
+from .recovery import CODE, code_mask
 
 _NAME_LEAVES = frozenset({cs.TS_LEAN_IDENTIFIER, cs.TS_LEAN_ESCAPED_IDENTIFIER})
 # A name written as a binder's: after an opening bracket and other names,
@@ -36,6 +37,9 @@ _NAME_LEAVES = frozenset({cs.TS_LEAN_IDENTIFIER, cs.TS_LEAN_ESCAPED_IDENTIFIER})
 _BINDER_BEFORE = re.compile(rb"(?:[(\[{]|\xe2\xa6\x83)[ \t\r\n\w'!?\x80-\xff]*\Z")
 _BINDER_AFTER = re.compile(rb"[ \t\r\n\w'!?\x80-\xff]*:(?!=)")
 _BINDER_WINDOW = 256
+_PARAMETER_OPENERS = (b"(", b"[", b"{", "\u2983".encode())
+_PARAMETER_CLOSERS = (b")", b"]", b"}", "\u2984".encode())
+_COLON = 0x3A
 _DOT = 0x2E
 
 # How the names under a node are read.
@@ -275,6 +279,7 @@ def lean_uses(command: Node) -> LeanUses:
     uses: list[LeanUse] = []
     bound: dict[str, str | None] = {}
     covered = base
+    parameters: dict[int, int] = {}
     start_mode = _SKIP if command.type in _SKIPPED_NODES else _USE
     stack: list[tuple[Node, int]] = [(command, start_mode)]
     while stack:
@@ -306,18 +311,33 @@ def lean_uses(command: Node) -> LeanUses:
             # `(f x).y`, `.inl`: a member of something that is not a name.
             continue
         if mode in (_BIND, _PATTERN):
-            bound[name.split(cs.SEPARATOR_DOT, 1)[0]] = _bound_type(node)
+            _bind(bound, name.split(cs.SEPARATOR_DOT, 1)[0], _bound_type(node))
             continue
-        if _is_constructor_parameter(node, raw, start - base, end - base):
-            bound[name] = None
+        if _is_written_parameter(node, raw, start - base, end - base, parameters):
+            _bind(bound, name, None)
             continue
         uses.append(LeanUse(name, node, _applied_to(node, end)))
     return LeanUses(uses, bound)
 
 
-def _is_constructor_parameter(leaf: Node, raw: bytes, start: int, end: int) -> bool:
-    # Whether the name at `start`..`end` of the command's text is one of a
-    # constructor's parameters, written `(name : T)`.
+def _bind(bound: dict[str, str | None], name: str, type_name: str | None) -> None:
+    # The bindings are the whole command's, so a name bound twice with two
+    # types is of neither: which binding a use is, they cannot tell, and a
+    # use read through the wrong type is a wrong edge.
+    if name in bound and bound[name] != type_name:
+        bound[name] = None
+    else:
+        bound[name] = type_name
+
+
+def _is_written_parameter(
+    leaf: Node, raw: bytes, start: int, end: int, parameters: dict[int, int]
+) -> bool:
+    """Whether the name at `start`..`end` of the command's text is written as
+    a parameter, `(name : T)`, where nothing else can be written so: in a
+    constructor, or in a declaration's parameters, before the colon of its
+    type. However the grammar read it (`(«meta» : Meta)` defeats it), it
+    names no declaration. After that colon `(f 0 : T)` is `f` applied."""
     if not _BINDER_AFTER.match(raw, end) or not _BINDER_BEFORE.search(
         raw, max(0, start - _BINDER_WINDOW), start
     ):
@@ -327,7 +347,31 @@ def _is_constructor_parameter(leaf: Node, raw: bytes, start: int, end: int) -> b
         if node.type == cs.TS_LEAN_CONSTRUCTOR:
             return True
         node = node.parent
-    return False
+    if node is None:
+        return False
+    if node.id not in parameters:
+        parameters[node.id] = _parameters_end(node)
+    return leaf.start_byte < parameters[node.id]
+
+
+def _parameters_end(declaration: Node) -> int:
+    # Where a declaration's parameters end: at the first `:` outside any
+    # bracket after its name, which opens its type, or at its body.
+    raw = declaration.text or b""
+    name = declaration.child_by_field_name(cs.LEAN_FIELD_NAME)
+    position = name.end_byte - declaration.start_byte if name is not None else 0
+    mask = code_mask(raw)
+    depth = 0
+    while position < len(raw):
+        if mask[position] == CODE:
+            if raw.startswith(_PARAMETER_OPENERS, position):
+                depth += 1
+            elif raw.startswith(_PARAMETER_CLOSERS, position):
+                depth = max(0, depth - 1)
+            elif not depth and raw[position] == _COLON:
+                return declaration.start_byte + position
+        position += 1
+    return declaration.end_byte
 
 
 class LeanCallee(NamedTuple):

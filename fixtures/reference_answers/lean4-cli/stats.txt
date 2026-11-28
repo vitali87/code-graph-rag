@@ -24,7 +24,7 @@ Scoped to: lean4-cli
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │   317 │
+│ CALLS               │   299 │
 │ DEFINES             │   230 │
 │ CONTAINS_FILE       │    12 │
 │ IMPORTS             │     9 │
@@ -33,7 +33,7 @@ Scoped to: lean4-cli
 │ CONTAINS_FOLDER     │     4 │
 │ CONTAINS_PACKAGE    │     1 │
 ├─────────────────────┼───────┤
-│ Total Relationships │   586 │
+│ Total Relationships │   568 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

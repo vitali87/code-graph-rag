@@ -513,6 +513,13 @@ def _close(frames: list[_Frame], name: str | None) -> None:
         if len(frames) > 1 and (frames[-1].is_mutual or frames[-1].name is None):
             frames.pop()
         return
+    # `end A.B` closes the innermost scopes that together are `A.B`: two
+    # namespaces, `A` then `B`, or one section named `A.B`.
+    for index in range(len(frames) - 1, 0, -1):
+        names = [frame.name for frame in frames[index:]]
+        if None not in names and cs.SEPARATOR_DOT.join(map(str, names)) == name:
+            del frames[index:]
+            return
     for index in range(len(frames) - 1, 0, -1):
         if frames[index].name == name:
             del frames[index:]
@@ -604,7 +611,10 @@ def _build_index(root: Node) -> _ScopeIndex:
                 names = _field_names(command, cs.LEAN_FIELD_NAME)
                 if not names:
                     continue
-                frames.append(_Frame(True, names[0], [], {}, {}))
+                # `namespace A.B` opens `A`, then `B` inside it: `end B`
+                # closes `B` alone.
+                for part in names[0].split(cs.SEPARATOR_DOT):
+                    frames.append(_Frame(True, part, [], {}, {}))
             case cs.TS_LEAN_SECTION:
                 names = _field_names(command, cs.LEAN_FIELD_NAME)
                 frames.append(_Frame(False, names[0] if names else None, [], {}, {}))

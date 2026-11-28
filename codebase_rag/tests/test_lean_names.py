@@ -310,6 +310,31 @@ class TestScopeEnds:
             "A.e",
         ]
 
+    def test_a_dotted_end_closes_the_namespaces_it_names(self, parser: Parser) -> None:
+        source = "namespace A\nnamespace B\ndef d := 1\nend A.B\ndef after := 2\n"
+        assert _names(parser, source) == ["A.B.d", "after"]
+
+    def test_ending_the_last_part_of_a_dotted_namespace_leaves_the_rest_open(
+        self, parser: Parser
+    ) -> None:
+        # `namespace A.B` opens `A`, then `B` in it.
+        source = "namespace A.B\ndef d := 1\nend B\ndef e := 2\nend A\ndef f := 3\n"
+        assert _names(parser, source) == ["A.B.d", "A.e", "f"]
+
+    def test_a_dotted_namespace_is_closed_by_its_whole_name(
+        self, parser: Parser
+    ) -> None:
+        # Negative: the common case keeps working.
+        source = "namespace A.B\ndef d := 1\nend A.B\ndef e := 2\n"
+        assert _names(parser, source) == ["A.B.d", "e"]
+
+    def test_an_end_naming_no_suffix_of_the_open_scopes_closes_by_its_name(
+        self, parser: Parser
+    ) -> None:
+        # Negative: `end B` with `A` innermost does not close `A`.
+        source = "namespace B\nnamespace A\ndef d := 1\nend B\ndef e := 2\n"
+        assert _names(parser, source) == ["B.A.d", "e"]
+
     def test_scopes_are_read_per_tree(self, parser: Parser) -> None:
         # Two files of the same shape and length: the second is not answered
         # from the first.
