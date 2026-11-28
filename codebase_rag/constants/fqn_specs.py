@@ -109,7 +109,6 @@ from .ast_lean import (
     TS_LEAN_APPLICATION,
     TS_LEAN_IMPORT,
     TS_LEAN_MODULE,
-    TS_LEAN_OPEN,
 )
 from .ast_lua import (
     TS_LUA_CHUNK,
@@ -729,6 +728,6 @@ SPEC_LEAN_FUNCTION_TYPES = FQN_LEAN_FUNCTION_TYPES
 SPEC_LEAN_CLASS_TYPES = LEAN_TYPE_DEFINITION_TYPES
 SPEC_LEAN_MODULE_TYPES = (TS_LEAN_MODULE,)
 SPEC_LEAN_CALL_TYPES = (TS_LEAN_APPLICATION,)
-# `open` brings a namespace's names into scope as an import brings a
-# module's, so the import pass reads both.
-SPEC_LEAN_IMPORT_TYPES = (TS_LEAN_IMPORT, TS_LEAN_OPEN)
+# `open` brings a namespace's names into scope, not a module's: it is read
+# where a name is resolved (parsers.lean.utils.lean_scope_at), not here.
+SPEC_LEAN_IMPORT_TYPES = (TS_LEAN_IMPORT,)

@@ -17,6 +17,7 @@ from ..types_defs import (
     CppDefinitionSpan,
     CSharpCallShape,
     DeferredCppInherit,
+    DeferredLeanInstance,
     DeferredParentLink,
     FunctionLocation,
     FunctionLocations,
@@ -49,6 +50,7 @@ from .go import utils as go_utils
 from .go.builds import GoBuilds
 from .js_ts import utils as js_ts_utils
 from .lean import utils as lean_utils
+from .lean.names import lean_candidates
 from .lua import utils as lua_utils
 from .parameter_nodes import (
     PendingParameterType,
@@ -358,6 +360,7 @@ class FunctionIngestMixin:
     _deferred_cpp_prototypes: list[_DeferredCppPrototype]
     class_inheritance: dict[str, list[str]]
     _deferred_cpp_inherits: list[DeferredCppInherit]
+    _deferred_lean_instances: list[DeferredLeanInstance]
     rehydrated_definition_paths: dict[str, str]
     class_owner_module: dict[str, str]
     csharp_methods: set[str]
@@ -417,6 +420,24 @@ class FunctionIngestMixin:
             self._record_free_function_return_type(
                 func_node, language, resolution.qualified_name
             )
+            if language == cs.SupportedLanguage.LEAN:
+                self._defer_lean_instance(func_node, module_qn)
+
+    def _defer_lean_instance(self, func_node: Node, module_qn: str) -> None:
+        # `instance : C T`: which declarations `C` and `T` are is settled
+        # once every file's types are registered (_resolve_lean_instances).
+        parts = lean_utils.lean_instance_parts(func_node)
+        if parts is None:
+            return
+        scope = lean_utils.lean_scope_at(func_node)
+        class_name, type_name = parts
+        self._deferred_lean_instances.append(
+            DeferredLeanInstance(
+                module_qn,
+                tuple(lean_candidates(class_name, scope)),
+                tuple(lean_candidates(type_name, scope)),
+            )
+        )
 
     def _skip_language_function(
         self,

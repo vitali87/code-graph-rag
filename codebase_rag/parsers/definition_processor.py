@@ -17,6 +17,7 @@ from ..types_defs import (
     CSharpCallShape,
     DeferredCppInherit,
     DeferredInherit,
+    DeferredLeanInstance,
     FunctionLocations,
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
@@ -423,6 +424,9 @@ class DefinitionProcessor(
         # Non-C++ INHERITS/IMPLEMENTS held back until every class is
         # registered; resolve_deferred_inherits re-resolves the guesses.
         self._deferred_inherits: list[DeferredInherit] = []
+        # Lean `instance : C T` declarations, held for the same pass: `T`
+        # implements `C` when the registry holds both.
+        self._deferred_lean_instances: list[DeferredLeanInstance] = []
         # Rust `impl Trait for Type` blocks paired with the method qns they
         # ingested. Whether the trait is external is only knowable once every
         # trait is registered, so resolve_deferred_inherits judges it and

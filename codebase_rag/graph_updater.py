@@ -8261,6 +8261,7 @@ class GraphUpdater:
         self.factory.import_processor.reset_rust_path_caches()
         self.factory.import_processor.reset_java_path_caches()
         self.factory.import_processor.reset_julia_path_caches()
+        self.factory.import_processor.reset_lean_caches()
         self.factory.import_processor.reset_dart_path_caches()
         cache_path = self.state_dir / cs.HASH_CACHE_FILENAME
         dir_mtimes_path = self.state_dir / cs.DIR_MTIMES_FILENAME
@@ -10915,6 +10916,11 @@ class GraphUpdater:
             # per-layout cache: any .jl change invalidates the whole set.
             if path.suffix == cs.EXT_JL:
                 import_processor.reset_julia_path_caches()
+            # Lean's module index and name index are the same: which file
+            # an import names, and which declaration a name, both move with
+            # any .lean file or lakefile.
+            if path.suffix == cs.EXT_LEAN or path.name in cs.LEAN_LAKEFILES:
+                import_processor.reset_lean_caches()
             # A pubspec's `name:` is what Dart `package:` imports resolve by.
             if path.name == cs.DEP_FILE_PUBSPEC:
                 import_processor.reset_dart_path_caches()
@@ -10924,6 +10930,8 @@ class GraphUpdater:
             # A deleted .jl file invalidates the same path caches reparse does.
             if path.suffix == cs.EXT_JL:
                 import_processor.reset_julia_path_caches()
+            if path.suffix == cs.EXT_LEAN or path.name in cs.LEAN_LAKEFILES:
+                import_processor.reset_lean_caches()
             if path.name == cs.DEP_FILE_PUBSPEC:
                 import_processor.reset_dart_path_caches()
             if isinstance(self.ingestor, QueryProtocol):

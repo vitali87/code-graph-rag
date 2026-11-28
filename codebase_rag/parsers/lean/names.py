@@ -1,0 +1,299 @@
+"""What a Lean name or an `import` refers to, across the project.
+
+Lean's names are global: `import A` makes every declaration of `A`, and of
+everything `A` imports, visible under its full name, and a name written
+short is completed by the namespaces open where it is written. cgr's
+qualified names are per file, `<module>.<Lean name>`, so the same question
+is asked here in two steps: which Lean names can the written one stand for
+(`lean_candidates`), and which declaration in the project has one of them
+(`LeanNames.resolve`).
+
+An `import A.B.C` names the file `A/B/C.lean` under a source root, and the
+source does not say where the roots are. `LeanNames.module_for` takes the
+repository, a directory with a lakefile (or just above its `srcDir`), and
+any directory the importing file itself is under.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import NamedTuple
+
+from ... import constants as cs
+from ...types_defs import FunctionRegistryTrieProtocol, NodeType
+from ...utils.qn_markers import strip_dup_marker
+from .utils import LeanScope
+
+_ROOT_PREFIX = cs.LEAN_ROOT_NAMESPACE + cs.SEPARATOR_DOT
+_GUILLEMETS = str.maketrans("", "", "«»")
+
+
+class _Module(NamedTuple):
+    qualified_name: str
+    # The directories above the dotted path, from the repository: the source
+    # root this module would be imported from.
+    root: tuple[str, ...]
+
+
+class _Declared(NamedTuple):
+    qualified_name: str
+    module_qn: str
+
+
+class LeanLookup(NamedTuple):
+    # Whether the project declares the name at all.
+    declared: bool
+    # Which declaration it is; None when it is not declared, or is declared
+    # in two files with nothing to choose between them.
+    qualified_name: str | None
+
+
+def lean_candidates(written: str, scope: LeanScope) -> list[str]:
+    """The full Lean names `written` can stand for where `scope` holds, in
+    the order they are tried: under each open namespace, innermost first;
+    as written; then under what `open` brought in. `_root_.A.b` is `A.b`
+    and nothing else."""
+    if written.startswith(_ROOT_PREFIX):
+        return [written.removeprefix(_ROOT_PREFIX)]
+    found: list[str] = []
+    namespaces = [
+        cs.SEPARATOR_DOT.join(scope.namespace[:depth])
+        for depth in range(len(scope.namespace), 0, -1)
+    ]
+    found.extend(f"{namespace}.{written}" for namespace in namespaces)
+    head, dot, rest = written.partition(cs.SEPARATOR_DOT)
+    if head in scope.opened_names:
+        found.append(f"{scope.opened_names[head]}{dot}{rest}")
+    found.append(written)
+    for opened in scope.opened:
+        if head in scope.hidden.get(opened, ()):
+            continue
+        found.append(f"{opened}.{written}")
+        # `open B` under `namespace A` opens `A.B` where there is one.
+        found.extend(f"{namespace}.{opened}.{written}" for namespace in namespaces)
+    return list(dict.fromkeys(found))
+
+
+class LeanNames:
+    """The project's Lean modules and declarations, by the names Lean code
+    writes them with. Built from the indexer's own maps on first use; `reset`
+    drops what was built when files change."""
+
+    __slots__ = (
+        "_repo_path",
+        "_module_paths",
+        "_registry",
+        "_import_mapping",
+        "_modules",
+        "_module_count",
+        "_declared",
+        "_registry_size",
+        "_package_roots",
+        "_closures",
+    )
+
+    def __init__(
+        self,
+        repo_path: Path,
+        module_paths: Mapping[str, Path],
+        registry: FunctionRegistryTrieProtocol | None,
+        import_mapping: Mapping[str, Mapping[str, str]],
+    ) -> None:
+        self._repo_path = repo_path
+        self._module_paths = module_paths
+        self._registry = registry
+        self._import_mapping = import_mapping
+        self._modules: dict[str, list[_Module]] | None = None
+        self._module_count = -1
+        self._declared: dict[str, list[_Declared]] | None = None
+        self._registry_size = -1
+        self._package_roots: dict[tuple[str, ...], bool] = {}
+        self._closures: dict[str, frozenset[str]] = {}
+
+    def reset(self) -> None:
+        self._modules = None
+        self._declared = None
+        self._package_roots = {}
+        self._closures = {}
+
+    # -- modules ---------------------------------------------------------
+
+    def is_lean_module(self, module_qn: str) -> bool:
+        path = self._module_paths.get(module_qn)
+        return path is not None and path.suffix == cs.EXT_LEAN
+
+    def _relative_parts(self, path: Path) -> tuple[str, ...] | None:
+        try:
+            relative = path.relative_to(self._repo_path)
+        except ValueError:
+            return None
+        return relative.with_suffix("").parts
+
+    def _module_index(self) -> dict[str, list[_Module]]:
+        if self._modules is not None and self._module_count == len(self._module_paths):
+            return self._modules
+        index: dict[str, list[_Module]] = {}
+        for module_qn, path in sorted(self._module_paths.items()):
+            if path.suffix != cs.EXT_LEAN:
+                continue
+            parts = self._relative_parts(path)
+            if not parts:
+                continue
+            for start in range(len(parts)):
+                dotted = cs.SEPARATOR_DOT.join(parts[start:])
+                index.setdefault(dotted, []).append(_Module(module_qn, parts[:start]))
+        self._modules = index
+        self._module_count = len(self._module_paths)
+        self._closures = {}
+        return index
+
+    def _is_package_root(self, root: tuple[str, ...]) -> bool:
+        # A directory Lake builds from: one with a lakefile, or the `srcDir`
+        # one level under it.
+        known = self._package_roots.get(root)
+        if known is None:
+            known = self._has_lakefile(root) or (
+                bool(root) and self._has_lakefile(root[:-1])
+            )
+            self._package_roots[root] = known
+        return known
+
+    def _has_lakefile(self, root: tuple[str, ...]) -> bool:
+        directory = self._repo_path.joinpath(*root)
+        return any((directory / name).is_file() for name in cs.LEAN_LAKEFILES)
+
+    def module_for(self, dotted: str, importer_qn: str) -> str | None:
+        """The project module `import <dotted>` names from `importer_qn`, or
+        None when the project holds no such file, or holds two and nothing
+        says which."""
+        found = self._module_index().get(dotted.translate(_GUILLEMETS))
+        if not found:
+            return None
+        importer = self._module_paths.get(importer_qn)
+        importer_parts = self._relative_parts(importer) if importer else None
+        directory = importer_parts[:-1] if importer_parts else ()
+        # A root the importer is under is its own package's; the deepest one
+        # is the nearest.
+        own = [
+            module for module in found if directory[: len(module.root)] == module.root
+        ]
+        if own:
+            return max(own, key=lambda module: len(module.root)).qualified_name
+        packages = [module for module in found if self._is_package_root(module.root)]
+        return packages[0].qualified_name if len(packages) == 1 else None
+
+    def is_ambiguous_import(self, dotted: str) -> bool:
+        """Whether more than one package of the project holds the path, so
+        that an import of it that `module_for` could not place is one of the
+        project's and not a library's."""
+        found = self._module_index().get(dotted.translate(_GUILLEMETS), ())
+        return sum(self._is_package_root(module.root) for module in found) > 1
+
+    def imported_modules(self, module_qn: str) -> frozenset[str]:
+        """Every project module `module_qn` imports, directly or through an
+        import, itself included: what its names can come from."""
+        cached = self._closures.get(module_qn)
+        if cached is not None:
+            return cached
+        self._module_index()
+        seen = {module_qn}
+        pending = [module_qn]
+        while pending:
+            current = pending.pop()
+            for dotted in self._import_mapping.get(current, {}).values():
+                target = self.module_for(dotted, current)
+                if target is not None and target not in seen:
+                    seen.add(target)
+                    pending.append(target)
+        closure = frozenset(seen)
+        self._closures[module_qn] = closure
+        return closure
+
+    # -- declarations ----------------------------------------------------
+
+    def _owning_module(self, qualified_name: str) -> str | None:
+        # The longest prefix of the qualified name that is a Lean module.
+        position = len(qualified_name)
+        while (position := qualified_name.rfind(cs.SEPARATOR_DOT, 0, position)) > 0:
+            prefix = qualified_name[:position]
+            if self.is_lean_module(prefix):
+                return prefix
+        return None
+
+    def _declaration_index(self) -> dict[str, list[_Declared]]:
+        registry = self._registry
+        if registry is None:
+            return {}
+        if self._declared is not None and self._registry_size == len(registry.keys()):
+            return self._declared
+        index: dict[str, list[_Declared]] = {}
+        for qualified_name in sorted(registry.keys()):
+            module_qn = self._owning_module(qualified_name)
+            if module_qn is None:
+                continue
+            name = strip_dup_marker(qualified_name[len(module_qn) + 1 :])
+            index.setdefault(name, []).append(_Declared(qualified_name, module_qn))
+        self._declared = index
+        self._registry_size = len(registry.keys())
+        return index
+
+    def declaring_module(self, qualified_name: str) -> str | None:
+        """The Lean module a registered declaration is written in."""
+        return self._owning_module(qualified_name)
+
+    def _pick(self, declared: list[_Declared], module_qn: str) -> str | None:
+        # One name declared in several files: the file asking, then what it
+        # imports, then the only one there is. Two that nothing tells apart
+        # are not guessed between.
+        own = [entry for entry in declared if entry.module_qn == module_qn]
+        if own:
+            return min(entry.qualified_name for entry in own)
+        imported = self.imported_modules(module_qn)
+        reachable = [entry for entry in declared if entry.module_qn in imported]
+        pool = reachable or declared
+        modules = {entry.module_qn for entry in pool}
+        if len(modules) != 1:
+            return None
+        return min(entry.qualified_name for entry in pool)
+
+    def lookup(
+        self,
+        name: str,
+        module_qn: str,
+        kinds: frozenset[NodeType] | None = None,
+    ) -> LeanLookup:
+        """Whether the project declares the full Lean name `name` (as one of
+        `kinds`, when given), and which declaration that is seen from
+        `module_qn`: none when two files declare it and nothing tells them
+        apart."""
+        registry = self._registry
+        declared = self._declaration_index().get(name) if registry else None
+        if declared and kinds is not None and registry is not None:
+            declared = [
+                entry
+                for entry in declared
+                if registry.get(entry.qualified_name) in kinds
+            ]
+        if not declared:
+            return LeanLookup(False, None)
+        return LeanLookup(True, self._pick(declared, module_qn))
+
+    def resolve(
+        self,
+        candidates: Iterable[str],
+        module_qn: str,
+        kinds: frozenset[NodeType] | None = None,
+        excluding: str | None = None,
+    ) -> str | None:
+        """The declaration the first of `candidates` to be declared names,
+        seen from `module_qn`; of `kinds` only, when given. A candidate that
+        names `excluding` is passed over: a type is not its own base."""
+        for name in candidates:
+            found = self.lookup(name, module_qn, kinds)
+            if not found.declared or (
+                excluding is not None and found.qualified_name == excluding
+            ):
+                continue
+            return found.qualified_name
+        return None

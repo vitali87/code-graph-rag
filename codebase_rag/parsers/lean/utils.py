@@ -371,6 +371,65 @@ def lean_binder_names(binder: Node) -> list[Node]:
     ]
 
 
+def lean_base_names(node: Node) -> list[str]:
+    """The types a `structure` or `class` extends, each by the name its
+    base starts with: `extends Point, Functor F` is `Point`, `Functor`."""
+    bases: list[str] = []
+    for base in node.children_by_field_name(cs.LEAN_FIELD_EXTENDS):
+        if not base.is_named:
+            continue
+        names = lean_names_in(base)
+        if names:
+            bases.append(names[0][1])
+    return bases
+
+
+def _single_argument(text: str) -> str | None:
+    # The text of an application's one argument: a name, or one bracketed
+    # group that runs to the end. None when there are none or several.
+    text = text.strip()
+    if not text:
+        return None
+    if _DOTTED_NAME.fullmatch(text):
+        return text
+    if text[0] != "(" or text[-1] != ")":
+        return None
+    depth = 0
+    for index, character in enumerate(text):
+        if character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+            if depth == 0 and index != len(text) - 1:
+                return None
+    return text[1:-1] if depth == 0 else None
+
+
+def lean_instance_parts(node: Node) -> tuple[str, str] | None:
+    """The class and the type of `instance : C T`, each by name: `(Area,
+    Box)` for `instance [Area α] : Area (Box α)`.
+
+    Only a class applied to one type: `Coe Nat Int` relates two types and is
+    neither's alone. Read from the type's text, since the grammar puts the
+    dot of a dotted argument (`Area Geo.Box`) on the application.
+    """
+    if not _is_instance(node):
+        return None
+    text = lean_text(node.child_by_field_name(cs.LEAN_FIELD_TYPE))
+    if text is None:
+        return None
+    head = _DOTTED_NAME.match(text)
+    if head is None:
+        return None
+    argument = _single_argument(text[head.end() :])
+    if argument is None:
+        return None
+    type_name = _DOTTED_NAME.match(argument)
+    if type_name is None:
+        return None
+    return head.group(1), type_name.group(1)
+
+
 def lean_declaration_name(node: Node) -> str | None:
     """A declaration's full dotted name: its namespace, then its own name.
 

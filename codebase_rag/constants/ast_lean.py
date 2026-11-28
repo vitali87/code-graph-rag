@@ -144,3 +144,9 @@ LEAN_INSTANCE_NAME_PREFIX = "inst"
 # Lake's project files, which mark a directory as a Lean package.
 PKG_LAKEFILE_LEAN = "lakefile.lean"
 PKG_LAKEFILE_TOML = "lakefile.toml"
+LEAN_LAKEFILES = (PKG_LAKEFILE_LEAN, PKG_LAKEFILE_TOML)
+
+# Between the Lean names a written base can stand for, where they travel as
+# one string (a deferred INHERITS edge's `written_ref`): a character no Lean
+# name holds.
+LEAN_CANDIDATE_SEPARATOR = "\x1f"
