@@ -216,6 +216,9 @@ class _ImportMapWalk:
         return None, cut
 
 
+_MODULE_PRIVATE_LANGUAGES = cs.JS_TS_LANGUAGES | {cs.SupportedLanguage.LEAN}
+
+
 def mark_js_ts_module_private(
     function_registry: FunctionRegistryTrieProtocol,
     qualified_name: str,
@@ -225,7 +228,9 @@ def mark_js_ts_module_private(
     # `export * from` passes on only what a module exports, so the star lookup
     # in follow_reexports must tell a private declaration from an exported
     # one; the flag the node already carries is recorded where it can ask.
-    if language in cs.JS_TS_LANGUAGES and not is_exported:
+    # A Lean `private` declaration is likewise its own file's alone, which
+    # a name written in another file must not resolve to (issue #3838).
+    if language in _MODULE_PRIVATE_LANGUAGES and not is_exported:
         function_registry.mark_module_private(qualified_name)
 
 

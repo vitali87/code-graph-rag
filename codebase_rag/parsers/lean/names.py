@@ -47,6 +47,10 @@ class LeanLookup(NamedTuple):
     # Which declaration it is; None when it is not declared, or is declared
     # in two files with nothing to choose between them.
     qualified_name: str | None
+    # Whether the asking file's imports reach the declaration, as Lean needs
+    # them to. False for the only declaration of the name in a file nothing
+    # imports: the best there is, and a guess.
+    imported: bool = False
 
 
 def lean_candidates(written: str, scope: LeanScope) -> list[str]:
@@ -242,20 +246,22 @@ class LeanNames:
         """The Lean module a registered declaration is written in."""
         return self._owning_module(qualified_name)
 
-    def _pick(self, declared: list[_Declared], module_qn: str) -> str | None:
+    def _pick(self, declared: list[_Declared], module_qn: str) -> LeanLookup:
         # One name declared in several files: the file asking, then what it
         # imports, then the only one there is. Two that nothing tells apart
         # are not guessed between.
         own = [entry for entry in declared if entry.module_qn == module_qn]
         if own:
-            return min(entry.qualified_name for entry in own)
+            return LeanLookup(True, min(entry.qualified_name for entry in own), True)
         imported = self.imported_modules(module_qn)
         reachable = [entry for entry in declared if entry.module_qn in imported]
         pool = reachable or declared
         modules = {entry.module_qn for entry in pool}
         if len(modules) != 1:
-            return None
-        return min(entry.qualified_name for entry in pool)
+            return LeanLookup(True, None)
+        return LeanLookup(
+            True, min(entry.qualified_name for entry in pool), bool(reachable)
+        )
 
     def lookup(
         self,
@@ -268,16 +274,21 @@ class LeanNames:
         `module_qn`: none when two files declare it and nothing tells them
         apart."""
         registry = self._registry
-        declared = self._declaration_index().get(name) if registry else None
-        if declared and kinds is not None and registry is not None:
-            declared = [
-                entry
-                for entry in declared
-                if registry.get(entry.qualified_name) in kinds
-            ]
+        if registry is None:
+            return LeanLookup(False, None)
+        declared = [
+            entry
+            for entry in self._declaration_index().get(name, ())
+            if (kinds is None or registry.get(entry.qualified_name) in kinds)
+            # A `private` declaration is its own file's alone.
+            and (
+                entry.module_qn == module_qn
+                or not registry.is_module_private(entry.qualified_name)
+            )
+        ]
         if not declared:
             return LeanLookup(False, None)
-        return LeanLookup(True, self._pick(declared, module_qn))
+        return self._pick(declared, module_qn)
 
     def resolve(
         self,

@@ -1,0 +1,569 @@
+"""Which Lean 4 declarations use which (issue #3838).
+
+Lean has no call syntax of its own: `f x` applies `f`, `exact f h` and
+`simp [f]` use it as a proof, and `:= f` is it. Every use of a project
+function inside a declaration is a CALLS edge from that declaration, found
+by Lean's rule for names: the namespaces open where it is written (the
+declaration's own included), then what `open` brought in. A name a binder,
+a `let`, a `fun` or a pattern binds is that local, whatever the project
+declares under the same name.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.tests.conftest import get_relationships, run_updater
+
+SKIP = "lean"
+PROJECT = "lean_calls"
+
+
+@pytest.fixture
+def project(temp_repo: Path) -> Path:
+    root = temp_repo / PROJECT
+    root.mkdir()
+    return root
+
+
+def _index(root: Path, mock_ingestor: MagicMock, files: dict[str, str] | str) -> None:
+    if isinstance(files, str):
+        files = {"Main.lean": files}
+    for relative, source in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+    run_updater(root, mock_ingestor, skip_if_missing=SKIP)
+
+
+def _qn(*parts: str) -> str:
+    return ".".join((PROJECT, *parts))
+
+
+def _properties(call: object) -> dict:
+    args = call.args  # type: ignore[attr-defined]
+    return args[3] if len(args) > 3 else call.kwargs.get("properties", {})  # type: ignore[attr-defined]
+
+
+def _calls(mock_ingestor: MagicMock) -> set[tuple[str, str]]:
+    return {
+        (call.args[0][2], call.args[2][2])
+        for call in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+    }
+
+
+def _sites(mock_ingestor: MagicMock, caller: str, callee: str) -> list[dict]:
+    return sorted(
+        (
+            _properties(call)
+            for call in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+            if (call.args[0][2], call.args[2][2]) == (caller, callee)
+        ),
+        key=lambda props: (props["line"], props["col"]),
+    )
+
+
+class TestUses:
+    def test_an_application_is_a_call(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        _index(project, mock_ingestor, "def f (n : Nat) := n\n\ndef g := f 1\n")
+        assert _calls(mock_ingestor) == {(_qn("Main", "g"), _qn("Main", "f"))}
+        (edge,) = get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+        assert str(edge.args[0][0]) == "Function"
+        assert str(edge.args[2][0]) == "Function"
+
+    def test_a_site_says_where_and_with_how_many_arguments(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = "def f (a b c : Nat) := a\n\ndef g :=\n  f 1 2 3\n"
+        _index(project, mock_ingestor, source)
+        (site,) = _sites(mock_ingestor, _qn("Main", "g"), _qn("Main", "f"))
+        assert (site["line"], site["col"]) == (4, 2)
+        assert (site["end_line"], site["end_col"]) == (4, 3)
+        assert site["arg_count"] == 3
+        assert site["resolution"] == cs.EdgeResolution.EXACT
+
+    def test_a_bare_name_is_a_use_with_no_arguments(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        _index(project, mock_ingestor, "def f := 1\n\ndef g := f\n")
+        (site,) = _sites(mock_ingestor, _qn("Main", "g"), _qn("Main", "f"))
+        assert "arg_count" not in site
+        assert (site["line"], site["col"]) == (3, 9)
+
+    def test_arguments_that_are_functions_are_uses_too(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "def f (n : Nat) := n\ndef h (n : Nat) := n\n"
+            "def apply' (k : Nat → Nat) (n : Nat) := k n\n\n"
+            "def g := apply' f (h 2)\n"
+        )
+        _index(project, mock_ingestor, source)
+        caller = _qn("Main", "g")
+        assert {callee for who, callee in _calls(mock_ingestor) if who == caller} == {
+            _qn("Main", "apply'"),
+            _qn("Main", "f"),
+            _qn("Main", "h"),
+        }
+        (applied,) = _sites(mock_ingestor, caller, _qn("Main", "apply'"))
+        assert applied["arg_count"] == 2
+
+    def test_a_theorems_statement_and_proof_use_what_they_name(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "def f (n : Nat) := n\n"
+            "theorem f_eq (n : Nat) : f n = n := rfl\n"
+            "theorem helper : True := trivial\n\n"
+            "theorem t (n : Nat) : f (f n) = n := by\n"
+            "  simp [f_eq, helper]\n"
+            "  exact f_eq n\n"
+        )
+        _index(project, mock_ingestor, source)
+        caller = _qn("Main", "t")
+        assert {callee for who, callee in _calls(mock_ingestor) if who == caller} == {
+            _qn("Main", "f"),
+            _qn("Main", "f_eq"),
+            _qn("Main", "helper"),
+        }
+        # Twice in the statement; once in `simp`, once applied in `exact`.
+        assert len(_sites(mock_ingestor, caller, _qn("Main", "f"))) == 2
+        lemma = _sites(mock_ingestor, caller, _qn("Main", "f_eq"))
+        assert [site["line"] for site in lemma] == [6, 7]
+        assert [site.get("arg_count") for site in lemma] == [None, 1]
+        # A use in a statement belongs to the theorem, never to the file.
+        assert not any(who == _qn("Main") for who, _ in _calls(mock_ingestor))
+
+    def test_recursion_is_a_call_to_itself(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "def fib : Nat → Nat\n  | 0 => 0\n  | 1 => 1\n"
+            "  | n + 2 => fib n + fib (n + 1)\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == {(_qn("Main", "fib"), _qn("Main", "fib"))}
+        assert len(_sites(mock_ingestor, _qn("Main", "fib"), _qn("Main", "fib"))) == 2
+
+    def test_do_notation_pipelines_and_lambdas_are_read(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "def load (n : Nat) : IO Nat := pure n\n"
+            "def show' (n : Nat) : IO Unit := pure ()\n"
+            "def twice (n : Nat) := n + n\n"
+            "def neg (n : Nat) := n\n\n"
+            "def main : IO Unit := do\n"
+            "  let n ← load 1\n"
+            "  let m := n |> twice\n"
+            "  let k := neg <| twice m\n"
+            "  let xs := [1, 2].map fun x => twice x\n"
+            "  show' (k + xs.length)\n"
+        )
+        _index(project, mock_ingestor, source)
+        caller = _qn("Main", "main")
+        assert {callee for who, callee in _calls(mock_ingestor) if who == caller} == {
+            _qn("Main", name) for name in ("load", "show'", "twice", "neg")
+        }
+
+    def test_a_where_body_belongs_to_its_instance(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "def helper (n : Nat) := n\n"
+            "class Area (α : Type) where\n  area : α → Nat\n"
+            "inductive Shape where\n  | square (side : Nat)\n\n"
+            "instance : Area Shape where\n"
+            "  area\n    | .square s => helper s\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == {
+            (_qn("Main", "instAreaShape"), _qn("Main", "helper"))
+        }
+
+    def test_a_name_keeps_its_subscript(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = "def f₁ := 1\ndef f₂ := 2\n\ndef g := f₂ + 1\n"
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == {(_qn("Main", "g"), _qn("Main", "f₂"))}
+
+    def test_a_use_outside_any_declaration_is_the_files(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = "def f (n : Nat) := n\n\n#eval f 1\n\nexample : f 2 = 2 := rfl\n"
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == {(_qn("Main"), _qn("Main", "f"))}
+        edges = get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+        assert {str(edge.args[0][0]) for edge in edges} == {"Module"}
+        assert sorted(_properties(edge)["line"] for edge in edges) == [3, 5]
+
+    def test_uses_after_a_command_the_grammar_cannot_read_keep_their_caller(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "def f (n : Nat) := n\n\n"
+            "@[simp, grind =] theorem first : f 1 = 1 := rfl\n\n"
+            "def countdown (n : Nat) : Nat :=\n"
+            "  if n = 0 then f 0 else countdown (n - 1)\n"
+            "termination_by n\n\n"
+            "theorem last : f 2 = 2 := rfl\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == {
+            (_qn("Main", "first"), _qn("Main", "f")),
+            (_qn("Main", "countdown"), _qn("Main", "f")),
+            (_qn("Main", "countdown"), _qn("Main", "countdown")),
+            (_qn("Main", "last"), _qn("Main", "f")),
+        }
+
+
+class TestScopes:
+    def test_a_name_is_completed_by_the_namespace_it_is_written_in(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "def top := 0\n"
+            "namespace A\ndef b := 1\n"
+            "namespace C\ndef d := b + top\nend C\n"
+            "def e := C.d\nend A\n\n"
+            "def outside := A.C.d + A.b\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == {
+            (_qn("Main", "A", "C", "d"), _qn("Main", "A", "b")),
+            (_qn("Main", "A", "C", "d"), _qn("Main", "top")),
+            (_qn("Main", "A", "e"), _qn("Main", "A", "C", "d")),
+            (_qn("Main", "outside"), _qn("Main", "A", "C", "d")),
+            (_qn("Main", "outside"), _qn("Main", "A", "b")),
+        }
+
+    def test_the_innermost_namespace_wins(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "def x := 0\nnamespace A\ndef x := 1\ndef use := x\n"
+            "def root := _root_.x\nend A\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == {
+            (_qn("Main", "A", "use"), _qn("Main", "A", "x")),
+            (_qn("Main", "A", "root"), _qn("Main", "x")),
+        }
+
+    def test_a_declarations_own_namespace_is_open_inside_it(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Inside `Point.double`, `add` is `Point.add`.
+        source = (
+            "structure Point where\n  x : Nat\n\n"
+            "def Point.add (p q : Point) : Point := p\n"
+            "def Point.double (p : Point) : Point := add p p\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == {
+            (_qn("Main", "Point", "double"), _qn("Main", "Point", "add"))
+        }
+
+    def test_open_brings_names_in(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "namespace A\ndef b := 1\ndef c := 2\nend A\n"
+            "namespace B\ndef d := 3\nend B\n\n"
+            "def before := 0\n"
+            "open A\ndef whole := b + c\n"
+            "open B (d) in\ndef listed := d\n"
+            "def after := b\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == {
+            (_qn("Main", "whole"), _qn("Main", "A", "b")),
+            (_qn("Main", "whole"), _qn("Main", "A", "c")),
+            (_qn("Main", "listed"), _qn("Main", "B", "d")),
+            (_qn("Main", "after"), _qn("Main", "A", "b")),
+        }
+
+    def test_what_open_does_not_cover_is_not_found(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "namespace A\ndef b := 1\ndef c := 2\nend A\n\n"
+            "def unopened := b\n"
+            "section\nopen A hiding c\ndef hidden := c\nend\n"
+            "def closed := b\n"
+            "open A (b) in\ndef one := c\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == set()
+
+    def test_a_name_in_another_file_is_found_through_its_import(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "Lib/Util.lean": "namespace Util\ndef double (n : Nat) := n + n\nend Util\n",
+                "Lib/Mid.lean": "import Lib.Util\n",
+                "Main.lean": (
+                    "import Lib.Mid\nopen Util\n\n"
+                    "def a := Util.double 1\ndef b := double 2\n"
+                ),
+            },
+        )
+        target = _qn("Lib", "Util", "Util", "double")
+        assert _calls(mock_ingestor) == {
+            (_qn("Main", "a"), target),
+            (_qn("Main", "b"), target),
+        }
+        # Reached through an import of an import, as Lean reaches it.
+        for site in _sites(mock_ingestor, _qn("Main", "a"), target):
+            assert site["resolution"] == cs.EdgeResolution.EXACT
+
+    def test_a_name_no_import_reaches_is_a_guess(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "Lib/Util.lean": "def double (n : Nat) := n + n\n",
+                "Main.lean": "def a := double 1\n",
+            },
+        )
+        (site,) = _sites(mock_ingestor, _qn("Main", "a"), _qn("Lib", "Util", "double"))
+        assert site["resolution"] == cs.EdgeResolution.HEURISTIC
+
+    def test_two_files_declaring_the_name_with_no_import_give_no_edge(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "One.lean": "def double (n : Nat) := n + n\n",
+                "Two.lean": "def double (n : Nat) := 2 * n\n",
+                "Main.lean": "def a := double 1\n",
+            },
+        )
+        assert _calls(mock_ingestor) == set()
+
+    def test_the_imported_one_of_two_is_the_one(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "One.lean": "def double (n : Nat) := n + n\n",
+                "Two.lean": "def double (n : Nat) := 2 * n\n",
+                "Main.lean": "import Two\n\ndef a := double 1\n",
+            },
+        )
+        assert _calls(mock_ingestor) == {(_qn("Main", "a"), _qn("Two", "double"))}
+
+    def test_another_files_private_declaration_is_out_of_reach(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "Lib.lean": ("private def secret := 1\ndef opened := secret\n"),
+                "Main.lean": "import Lib\n\ndef a := secret\n",
+            },
+        )
+        assert _calls(mock_ingestor) == {(_qn("Lib", "opened"), _qn("Lib", "secret"))}
+
+
+class TestDotNotation:
+    POINT = (
+        "structure Point where\n  x : Nat\n\n"
+        "def Point.add (p q : Point) : Point := p\n"
+        "def Point.norm (p : Point) : Nat := p.x\n"
+    )
+
+    def test_a_typed_locals_member_is_the_function_in_its_types_namespace(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = self.POINT + "\ndef use (p q : Point) : Nat := (p.add q).x + p.norm\n"
+        _index(project, mock_ingestor, source)
+        caller = _qn("Main", "use")
+        assert {callee for who, callee in _calls(mock_ingestor) if who == caller} == {
+            _qn("Main", "Point", "add"),
+            _qn("Main", "Point", "norm"),
+        }
+        (site,) = _sites(mock_ingestor, caller, _qn("Main", "Point", "add"))
+        # The receiver is the first argument; `q` is the second.
+        assert site["arg_count"] == 2
+        assert site["resolution"] == cs.EdgeResolution.EXACT
+
+    def test_a_member_is_found_in_what_the_type_extends(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            self.POINT
+            + "\nstructure Point3 extends Point where\n  z : Nat\n"
+            + "\ndef use (p : Point3) : Nat := p.norm\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert (_qn("Main", "use"), _qn("Main", "Point", "norm")) in _calls(
+            mock_ingestor
+        )
+
+    def test_a_field_is_not_a_function(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = self.POINT + "\ndef use (p : Point) : Nat := p.x\n"
+        _index(project, mock_ingestor, source)
+        assert not any(who == _qn("Main", "use") for who, _ in _calls(mock_ingestor))
+
+    def test_an_untyped_locals_member_is_not_guessed(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = self.POINT + "\ndef use (p) := p.norm\n"
+        _index(project, mock_ingestor, source)
+        assert not any(who == _qn("Main", "use") for who, _ in _calls(mock_ingestor))
+
+    def test_a_dotted_argument_is_one_name(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # The grammar reads `apply' Point.norm p` as `(apply' Point).norm p`.
+        source = (
+            self.POINT
+            + "\ndef apply' (k : Point → Nat) (p : Point) := k p\n"
+            + "\ndef use (p : Point) := apply' Point.norm p\n"
+        )
+        _index(project, mock_ingestor, source)
+        caller = _qn("Main", "use")
+        assert {callee for who, callee in _calls(mock_ingestor) if who == caller} == {
+            _qn("Main", "apply'"),
+            _qn("Main", "Point", "norm"),
+        }
+        (applied,) = _sites(mock_ingestor, caller, _qn("Main", "apply'"))
+        assert applied["arg_count"] == 2
+
+    def test_a_projection_of_a_functions_result_uses_the_function(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = self.POINT + "\ndef origin : Point := ⟨0⟩\n\ndef use := origin.x\n"
+        _index(project, mock_ingestor, source)
+        assert (_qn("Main", "use"), _qn("Main", "origin")) in _calls(mock_ingestor)
+
+
+class TestWhatIsNotAUse:
+    def test_a_parameter_shadows_a_declaration(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = "def n := 5\ndef k := 6\n\ndef f (n : Nat) {k : Nat} : Nat := n + k\n"
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == set()
+
+    def test_what_a_let_a_fun_or_a_pattern_binds_is_local(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "def a := 1\ndef b := 2\ndef c := 3\ndef d := 4\ndef e := 5\n\n"
+            "def f (xs : List Nat) : Nat :=\n"
+            "  let a := 10\n"
+            "  let g := fun b => b + a\n"
+            "  match xs with\n"
+            "  | c :: _ => g c\n"
+            "  | [] => 0\n\n"
+            "def g : IO Nat := do\n"
+            "  let d ← pure 1\n"
+            "  for e in [1, 2] do\n"
+            "    pure ()\n"
+            "  return d\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == set()
+
+    def test_a_hypothesis_a_tactic_introduces_is_local(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "theorem h : True := trivial\ntheorem hx : True := trivial\n\n"
+            "theorem t (p : Prop) : p → p := by\n"
+            "  intro h\n"
+            "  have hx : p := h\n"
+            "  exact hx\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == set()
+
+    def test_field_names_and_named_arguments_are_not_uses(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "def x := 1\ndef depth := 2\n"
+            "structure Point where\n  x : Nat\n\n"
+            "def make (depth : Nat := 0) : Point := { x := 3 }\n"
+            "def use := make (depth := 4)\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == {(_qn("Main", "use"), _qn("Main", "make"))}
+
+    def test_attribute_and_tactic_names_are_not_uses(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "def simp := 1\ndef exact := 2\ndef inline := 3\n\n"
+            "@[inline] theorem t : True := by\n  simp\n  exact trivial\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == set()
+
+    def test_a_declarations_own_name_is_not_a_use_of_itself(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = "namespace A\ndef b := 1\ntheorem b_eq : b = 1 := rfl\nend A\n"
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == {
+            (_qn("Main", "A", "b_eq"), _qn("Main", "A", "b"))
+        }
+
+    def test_names_in_comments_strings_and_name_literals_are_not_uses(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "def f := 1\n\n"
+            "/-- Uses `f`. -/\n"
+            'def g : String := "f f f" -- f\n'
+            "def h := `f\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == set()
+
+    def test_a_name_the_project_does_not_declare_is_no_edge(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = "def g (xs : List Nat) := List.map Nat.succ xs |>.length\n"
+        _index(project, mock_ingestor, source)
+        assert get_relationships(mock_ingestor, cs.RelationshipType.CALLS) == []
+
+    def test_naming_a_type_is_neither_a_call_nor_an_instantiation(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = (
+            "structure Point where\n  x : Nat\n"
+            "inductive Shape where\n  | dot\n"
+            "class Area (α : Type) where\n  area : α → Nat\n\n"
+            "def f [Area Shape] (p : Point) (s : Shape) : Point := p\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert get_relationships(mock_ingestor, cs.RelationshipType.CALLS) == []
+        assert get_relationships(mock_ingestor, cs.RelationshipType.INSTANTIATES) == []
+
+    def test_a_file_with_nothing_to_call_records_nothing(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        _index(project, mock_ingestor, "-- nothing here\n")
+        assert get_relationships(mock_ingestor, cs.RelationshipType.CALLS) == []

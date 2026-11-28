@@ -1,0 +1,487 @@
+"""The names a Lean command uses, and the names it binds.
+
+Lean has no call syntax of its own. `f x` applies `f`; `exact f h` and
+`simp [f]` use it as a proof; `:= f` is it. So a use is any name written
+where an expression can be, and what is left is telling a use from the
+places a name is only being given: a binder, a `let`, a `fun`, a pattern, a
+field label, an attribute, a tactic's own name. `lean_uses` walks one
+command and sorts each name into one or the other.
+
+A name bound anywhere in the command hides the project's declaration of the
+same name for the whole command. That is coarser than Lean's own scoping
+and errs toward no edge: a wrong CALLS is worse than a missing one.
+
+Patterns are the one place syntax cannot say which a name is: in
+`| some x => ...`, `some` is a constructor and `x` a variable. The head of
+an applied pattern is read as a use and every other name as a binding.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import NamedTuple
+
+from tree_sitter import Node
+
+from ... import constants as cs
+from ...types_defs import NodeType
+from . import utils as lean_utils
+from .names import LeanLookup, LeanNames, lean_candidates
+
+_NAME_LEAVES = frozenset({cs.TS_LEAN_IDENTIFIER, cs.TS_LEAN_ESCAPED_IDENTIFIER})
+_DOT = 0x2E
+
+# How the names under a node are read.
+_USE = 0
+_BIND = 1
+_PATTERN = 2
+_SKIP = 3
+
+_BINDERS = frozenset(
+    {
+        cs.TS_LEAN_EXPLICIT_BINDER,
+        cs.TS_LEAN_IMPLICIT_BINDER,
+        cs.TS_LEAN_INSTANCE_BINDER,
+    }
+)
+_DECLARATIONS = frozenset(
+    {*cs.LEAN_FUNCTION_DEFINITION_TYPES, *cs.LEAN_TYPE_DEFINITION_TYPES}
+)
+# Where a bare name among a node's own children is a binding: `(binders x
+# y)`, a `let f x := ...` parameter list, a `case inl h =>` alternative.
+_BARE_NAME_BINDS = frozenset({cs.TS_LEAN_BINDERS, "parameters", "tactic_case"})
+# (node type, field) of a child whose names are bound, not used.
+_BINDING_FIELDS = frozenset(
+    {
+        (cs.TS_LEAN_EXPLICIT_BINDER, cs.LEAN_FIELD_NAME),
+        (cs.TS_LEAN_IMPLICIT_BINDER, cs.LEAN_FIELD_NAME),
+        (cs.TS_LEAN_INSTANCE_BINDER, cs.LEAN_FIELD_NAME),
+        (cs.TS_LEAN_WHERE_DECL, cs.LEAN_FIELD_NAME),
+        (cs.TS_LEAN_WHERE_DECL, cs.LEAN_FIELD_BINDERS),
+        ("let", cs.LEAN_FIELD_NAME),
+        ("have", cs.LEAN_FIELD_NAME),
+        ("let_mut", cs.LEAN_FIELD_NAME),
+        ("if", "hyp"),
+        ("do_if", "hyp"),
+        ("quantifier", cs.LEAN_FIELD_BINDERS),
+        ("as_pattern", "binder"),
+        ("subtype", "var"),
+        ("try", "var"),
+        ("do_catch", "var"),
+    }
+)
+# (node type, field) of a child that is a pattern: its names are bound,
+# but for the head of each applied one.
+_PATTERN_FIELDS = frozenset(
+    {
+        ("fun", cs.LEAN_FIELD_BINDERS),
+        ("let", "pattern"),
+        ("do_let", "pattern"),
+        ("tactic_let", "pattern"),
+        ("let_bind", cs.LEAN_FIELD_NAME),
+        ("tactic_have", cs.LEAN_FIELD_NAME),
+        ("if_let", "pattern"),
+        ("do_if_let", "pattern"),
+        ("for_in", "var"),
+        ("match_arm", "patterns"),
+        ("do_match_arm", "patterns"),
+    }
+)
+# (node type, field) of a child that names nothing in the project: a label,
+# a tactic's own name, a declaration's own name.
+_SKIPPED_FIELDS = frozenset(
+    {
+        ("field_assignment", cs.LEAN_FIELD_NAME),
+        ("named_argument", cs.LEAN_FIELD_NAME),
+        (cs.TS_LEAN_STRUCTURE_FIELD, cs.LEAN_FIELD_NAME),
+        (cs.TS_LEAN_CONSTRUCTOR, cs.LEAN_FIELD_NAME),
+        ("reassign", cs.LEAN_FIELD_NAME),
+        ("tactic_apply", "tactic"),
+        (cs.TS_LEAN_DECLARATION, cs.LEAN_FIELD_ATTRIBUTES),
+        (cs.TS_LEAN_STRUCTURE, cs.LEAN_FIELD_EXTENDS),
+        (cs.TS_LEAN_STRUCTURE, "deriving"),
+        (cs.TS_LEAN_INDUCTIVE, "deriving"),
+        (cs.TS_LEAN_CLASS_INDUCTIVE, "deriving"),
+        *((declaration, cs.LEAN_FIELD_NAME) for declaration in _DECLARATIONS),
+    }
+)
+# Nodes none of whose names is a use: `` `f `` is the name itself, and the
+# scope commands name namespaces and modules, not declarations.
+_SKIPPED_NODES = frozenset(
+    {
+        "quoted_name",
+        cs.TS_LEAN_ATTRIBUTES,
+        cs.TS_LEAN_NAMESPACE,
+        cs.TS_LEAN_SECTION,
+        cs.TS_LEAN_END,
+        cs.TS_LEAN_EXPORT,
+        cs.TS_LEAN_IMPORT,
+        "universe",
+        "include",
+        "omit",
+        "set_option",
+        "syntax",
+        "notation",
+    }
+)
+# Tactics whose bare arguments name what they introduce.
+_INTRODUCING_TACTICS = frozenset(
+    {
+        "intro",
+        "intros",
+        "rintro",
+        "rename_i",
+        "ext",
+        "funext",
+        "by_cases",
+        "set",
+        "generalize",
+        "obtain",
+        "rcases",
+        "cases'",
+        "induction'",
+        "next",
+    }
+)
+# In a pattern, the nodes whose first part is applied to the rest.
+_FUNCTION_KINDS = frozenset({NodeType.FUNCTION, NodeType.METHOD})
+_TYPE_KINDS = frozenset({NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM})
+_APPLIED_PATTERNS = frozenset({cs.TS_LEAN_APPLICATION, "constructor_pattern"})
+_APPLIED_HEAD_FIELDS = frozenset({cs.LEAN_FIELD_NAME, "constructor"})
+
+
+class LeanUse(NamedTuple):
+    # The name as written, dots and all.
+    name: str
+    # The identifier it starts at.
+    node: Node
+    # How many arguments it is applied to; None for a name standing alone.
+    arg_count: int | None
+
+
+class LeanUses(NamedTuple):
+    uses: list[LeanUse]
+    # Each name the command binds, with the name of the type it was given,
+    # where it was given one: `(p : Point)` is `p` of `Point`.
+    bound: dict[str, str | None]
+
+
+def _child_mode(parent: Node, field: str | None, child: Node, mode: int) -> int:
+    if mode == _SKIP or child.type in _SKIPPED_NODES:
+        return _SKIP
+    key = (parent.type, field)
+    if key in _SKIPPED_FIELDS:
+        return _SKIP
+    if mode == _PATTERN:
+        return _pattern_child_mode(parent, field, child)
+    if key in _PATTERN_FIELDS:
+        return _PATTERN
+    if key in _BINDING_FIELDS:
+        # A bracketed binder among them binds through its own `name` field.
+        return _BIND if child.type in _NAME_LEAVES else _USE
+    if parent.type in _BARE_NAME_BINDS and child.type in _NAME_LEAVES:
+        return _BIND
+    if parent.type == "tactic_apply" and child.type in _NAME_LEAVES:
+        tactic = parent.child_by_field_name("tactic")
+        if tactic is not None and lean_utils.lean_text(tactic) in _INTRODUCING_TACTICS:
+            return _BIND
+    if parent.type == "tactic_rewrite" and child.type in _NAME_LEAVES:
+        # `rw [h] at h₁ h₂`: the hypotheses rewritten, which are local.
+        return _SKIP
+    return _USE
+
+
+def _pattern_child_mode(parent: Node, field: str | None, child: Node) -> int:
+    if parent.type in _APPLIED_PATTERNS and field in _APPLIED_HEAD_FIELDS:
+        return _USE
+    if child.type == cs.TS_LEAN_PROJECTION or field == cs.LEAN_FIELD_TYPE:
+        # `Foo.bar x` names a constructor by its full name; `(x : T)` a type.
+        return _USE
+    if child.type in _BINDERS:
+        return _USE
+    return _PATTERN
+
+
+def _bound_type(leaf: Node) -> str | None:
+    # The type a bound name was declared with: the name its binder's (or
+    # its `let`'s) type starts with.
+    parent = leaf.parent
+    if parent is None:
+        return None
+    type_node = parent.child_by_field_name(cs.LEAN_FIELD_TYPE)
+    if type_node is None:
+        return None
+    names = lean_utils.lean_names_in(type_node)
+    if not names or names[0][0] != type_node.start_byte:
+        return None
+    return names[0][1]
+
+
+def _applied_to(leaf: Node, name_end: int) -> int | None:
+    # How many arguments the name is applied to: the applications it is the
+    # function of, counted outwards. A dotted name is the projections that
+    # span it; the grammar reads `f A.b` as `(f A).b`, so a projection that
+    # reaches back past the name is not one of them.
+    node = leaf
+    while (
+        (parent := node.parent) is not None
+        and parent.type == cs.TS_LEAN_PROJECTION
+        and parent.start_byte == leaf.start_byte
+        and parent.end_byte <= name_end
+    ):
+        node = parent
+    count = 0
+    while (parent := node.parent) is not None:
+        if parent.type == cs.TS_LEAN_APPLICATION:
+            field = cs.LEAN_FIELD_NAME
+        elif (
+            parent.type == cs.TS_LEAN_PROJECTION and node.type == cs.TS_LEAN_APPLICATION
+        ):
+            # `f a.b c` read as `((f a).b) c`: the projection is of the
+            # last argument, and the application goes on around it.
+            field = cs.LEAN_FIELD_TERM
+        else:
+            break
+        inner = parent.child_by_field_name(field)
+        if inner is None or inner.byte_range != node.byte_range:
+            break
+        count += parent.type == cs.TS_LEAN_APPLICATION
+        node = parent
+    return count or None
+
+
+def _attribute_names_end(node: Node) -> int:
+    # `attribute [simp, inline] foo bar`: the attributes are named between
+    # the brackets, the declarations after them.
+    for child in node.children:
+        if not child.is_named and child.type == "]":
+            return child.end_byte
+    return node.start_byte
+
+
+def lean_uses(command: Node) -> LeanUses:
+    """Every name `command` uses, in source order, and every name it binds."""
+    raw = command.text
+    if raw is None:
+        return LeanUses([], {})
+    base = command.start_byte
+    uses: list[LeanUse] = []
+    bound: dict[str, str | None] = {}
+    covered = base
+    start_mode = _SKIP if command.type in _SKIPPED_NODES else _USE
+    stack: list[tuple[Node, int]] = [(command, start_mode)]
+    while stack:
+        node, mode = stack.pop()
+        if node.type not in _NAME_LEAVES:
+            skip_until = _attribute_names_end(node) if node.type == "attribute" else -1
+            children = node.children
+            for index in range(len(children) - 1, -1, -1):
+                child = children[index]
+                child_mode = _child_mode(
+                    node, node.field_name_for_child(index), child, mode
+                )
+                if child.end_byte <= skip_until:
+                    child_mode = _SKIP
+                stack.append((child, child_mode))
+            continue
+        start = node.start_byte
+        if start < covered:
+            # A later part of a dotted name already read.
+            continue
+        name = lean_utils.lean_name_at(command, start - base)
+        if name is None:
+            continue
+        end = start + len(name.encode(cs.ENCODING_UTF8))
+        covered = end
+        if mode == _SKIP:
+            continue
+        if start > base and raw[start - base - 1] == _DOT:
+            # `(f x).y`, `.inl`: a member of something that is not a name.
+            continue
+        if mode in (_BIND, _PATTERN):
+            bound[name.split(cs.SEPARATOR_DOT, 1)[0]] = _bound_type(node)
+            continue
+        uses.append(LeanUse(name, node, _applied_to(node, end)))
+    return LeanUses(uses, bound)
+
+
+class LeanCallee(NamedTuple):
+    qualified_name: str
+    # Whether Lean's own rule reaches it: by scope, and through the file's
+    # imports. False for the one declaration of the name in a file nothing
+    # imports.
+    exact: bool
+    arg_count: int | None
+
+
+def lean_caller_scope(node: Node) -> lean_utils.LeanScope:
+    """What is in scope inside a declaration: where it stands, and its own
+    namespace, which Lean opens for its body (`add` inside `Point.double`
+    is `Point.add`)."""
+    scope = lean_utils.lean_scope_at(node)
+    local = lean_utils.lean_local_name(node)
+    if not local or cs.SEPARATOR_DOT not in local:
+        return scope
+    root_prefix = cs.LEAN_ROOT_NAMESPACE + cs.SEPARATOR_DOT
+    absolute = local.startswith(root_prefix)
+    parts = local.removeprefix(root_prefix).split(cs.SEPARATOR_DOT)[:-1]
+    namespace = (*(() if absolute else scope.namespace), *parts)
+    return scope._replace(namespace=namespace)
+
+
+def _declared_function(
+    written: str,
+    scope: lean_utils.LeanScope,
+    module_qn: str,
+    names: LeanNames,
+) -> LeanLookup | None:
+    # The first of the names `written` can stand for that the project
+    # declares as a function.
+    for candidate in lean_candidates(written, scope):
+        found = names.lookup(candidate, module_qn, _FUNCTION_KINDS)
+        if found.declared:
+            return found
+    return None
+
+
+def _named(
+    use: LeanUse, scope: lean_utils.LeanScope, module_qn: str, names: LeanNames
+) -> LeanCallee | None:
+    # `a.b.c` is the function `a.b.c`, or `a.b` and a projection of what it
+    # returns, or `a` and two.
+    written = use.name
+    while True:
+        found = _declared_function(written, scope, module_qn, names)
+        if found is not None:
+            if found.qualified_name is None:
+                return None
+            arg_count = use.arg_count if written == use.name else None
+            return LeanCallee(found.qualified_name, found.imported, arg_count)
+        if cs.SEPARATOR_DOT not in written:
+            return None
+        written = written.rsplit(cs.SEPARATOR_DOT, 1)[0]
+
+
+def _type_namespaces(
+    type_name: str,
+    scope: lean_utils.LeanScope,
+    module_qn: str,
+    names: LeanNames,
+    class_inheritance: Mapping[str, list[str]],
+) -> list[str]:
+    # The full Lean names of a project type and of what it extends, nearest
+    # first: where `p.f` is looked for when `p` is of that type.
+    type_qn = names.resolve(lean_candidates(type_name, scope), module_qn, _TYPE_KINDS)
+    found: list[str] = []
+    pending = [type_qn] if type_qn is not None else []
+    seen: set[str] = set()
+    while pending:
+        current = pending.pop(0)
+        if current in seen:
+            continue
+        seen.add(current)
+        owner = names.declaring_module(current)
+        if owner is None:
+            continue
+        found.append(current[len(owner) + 1 :])
+        pending.extend(class_inheritance.get(current, ()))
+    return found
+
+
+def _member(
+    type_name: str,
+    member: str,
+    use: LeanUse,
+    scope: lean_utils.LeanScope,
+    module_qn: str,
+    names: LeanNames,
+    class_inheritance: Mapping[str, list[str]],
+) -> LeanCallee | None:
+    # `p.f x` with `p : T` is `T.f p x`: the function `f` in the namespace
+    # of `T`, or of a type `T` extends. `p.f.g` is that and a projection.
+    namespaces = _type_namespaces(type_name, scope, module_qn, names, class_inheritance)
+    written = member
+    while True:
+        for namespace in namespaces:
+            found = names.lookup(f"{namespace}.{written}", module_qn, _FUNCTION_KINDS)
+            if found.declared:
+                break
+        else:
+            # A type the project does not declare can still have functions
+            # the project declares in its namespace (`def List.total`).
+            found = _declared_function(
+                f"{type_name}.{written}", scope, module_qn, names
+            ) or LeanLookup(False, None)
+        if found.declared:
+            if found.qualified_name is None:
+                return None
+            # The receiver is the function's first argument.
+            applied = (use.arg_count or 0) if written == member else 0
+            return LeanCallee(found.qualified_name, found.imported, applied + 1)
+        if cs.SEPARATOR_DOT not in written:
+            return None
+        written = written.rsplit(cs.SEPARATOR_DOT, 1)[0]
+
+
+def resolve_lean_use(
+    use: LeanUse,
+    bound: Mapping[str, str | None],
+    scope: lean_utils.LeanScope,
+    module_qn: str,
+    names: LeanNames,
+    class_inheritance: Mapping[str, list[str]],
+) -> LeanCallee | None:
+    """The project function a use names, or None: a local, a field, a type,
+    or something the project does not declare."""
+    head, _, member = use.name.partition(cs.SEPARATOR_DOT)
+    if head not in bound:
+        return _named(use, scope, module_qn, names)
+    type_name = bound[head]
+    if not member or type_name is None:
+        return None
+    return _member(type_name, member, use, scope, module_qn, names, class_inheritance)
+
+
+def lean_callers(root: Node) -> tuple[list[Node], list[Node]]:
+    """A file's commands as the declarations that are callers of their own,
+    and everything else, whose uses are the file's.
+
+    A function declaration is found where a command can be: at the top, in
+    a `declaration` holding its attributes, under `open ... in`, or in an
+    error the parser recovered from.
+    """
+    functions: list[Node] = []
+    others: list[Node] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        for child in reversed(node.children):
+            if not child.is_named or child.type == cs.TS_LEAN_COMMENT:
+                continue
+            if child.type in cs.LEAN_FUNCTION_DEFINITION_TYPES:
+                functions.append(child)
+            elif child.type in (
+                cs.TS_LEAN_DECLARATION,
+                cs.TS_LEAN_OPEN,
+                cs.TS_ERROR,
+            ) and _holds_function(child):
+                stack.append(child)
+            else:
+                others.append(child)
+    functions.sort(key=lambda node: node.start_byte)
+    others.sort(key=lambda node: node.start_byte)
+    return functions, others
+
+
+def _holds_function(node: Node) -> bool:
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        for child in current.children:
+            if not child.is_named:
+                continue
+            if child.type in cs.LEAN_FUNCTION_DEFINITION_TYPES:
+                return True
+            if child.type in (cs.TS_LEAN_DECLARATION, cs.TS_LEAN_OPEN, cs.TS_ERROR):
+                stack.append(child)
+    return False

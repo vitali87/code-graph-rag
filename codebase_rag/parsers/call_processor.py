@@ -67,6 +67,8 @@ from .java import utils as java_utils
 from .java.method_resolver import java_signature_accepts
 from .js_ts import utils as js_ts_utils
 from .julia import utils as julia_utils
+from .lean import calls as lean_calls
+from .lean import utils as lean_utils
 from .lua import utils as lua_utils
 from .php import class_names as php_class_names
 from .php import references as php_references
@@ -3730,6 +3732,13 @@ class CallProcessor:
 
             self._dispatch_registry.process_file(root_node, module_qn, language)
 
+            if language == cs.SupportedLanguage.LEAN:
+                # Lean has no call syntax to capture: a use is a name
+                # written where an expression can be, found by Lean's rule
+                # for names (parsers.lean.calls).
+                self._process_lean_calls(root_node, module_qn)
+                return
+
             call_name_cache: dict[int, str | None] = {}
 
             combined_captures = self._file_combined_captures(
@@ -3841,6 +3850,73 @@ class CallProcessor:
             # JS/TS module for the rest of the pass.
             if module_qn is not None:
                 self._js_file_receiver_bindings.pop(module_qn, None)
+
+    def _process_lean_calls(self, root_node: Node, module_qn: str) -> None:
+        """CALLS from each Lean declaration, or from the file for what is
+        outside one, to every project function it uses."""
+        module_spec = (cs.NodeLabel.MODULE.value, cs.KEY_QUALIFIED_NAME, module_qn)
+        functions, others = lean_calls.lean_callers(root_node)
+        for node in functions:
+            recorded = self._recorded_caller(node, module_qn)
+            caller_spec = (
+                module_spec
+                if recorded is None
+                else (recorded.label, cs.KEY_QUALIFIED_NAME, recorded.qualified_name)
+            )
+            self._emit_lean_uses(
+                node, caller_spec, module_qn, lean_calls.lean_caller_scope(node)
+            )
+        for node in others:
+            self._emit_lean_uses(
+                node, module_spec, module_qn, lean_utils.lean_scope_at(node)
+            )
+
+    def _emit_lean_uses(
+        self,
+        node: Node,
+        caller_spec: tuple[str, str, str],
+        module_qn: str,
+        scope: lean_utils.LeanScope,
+    ) -> None:
+        resolver = self._resolver
+        names = resolver.import_processor.lean_names
+        registry = resolver.function_registry
+        collected = lean_calls.lean_uses(node)
+        for use in collected.uses:
+            callee = lean_calls.resolve_lean_use(
+                use,
+                collected.bound,
+                scope,
+                module_qn,
+                names,
+                resolver.class_inheritance,
+            )
+            if callee is None:
+                continue
+            kind = registry.get(callee.qualified_name)
+            if kind is None:
+                continue
+            row, col = use.node.start_point
+            properties: PropertyDict = {
+                cs.KEY_LINE: row + 1,
+                cs.KEY_COL: col,
+                cs.KEY_END_LINE: row + 1,
+                cs.KEY_END_COL: col + len(use.name.encode(cs.ENCODING_UTF8)),
+                cs.KEY_RESOLUTION: (
+                    cs.EdgeResolution.EXACT
+                    if callee.exact
+                    else cs.EdgeResolution.HEURISTIC
+                ),
+            }
+            if callee.arg_count is not None:
+                properties[cs.KEY_ARG_COUNT] = callee.arg_count
+                properties[cs.KEY_KWARG_NAMES] = []
+            self.ingestor.ensure_relationship_batch(
+                caller_spec,
+                cs.RelationshipType.CALLS,
+                (kind.value, cs.KEY_QUALIFIED_NAME, callee.qualified_name),
+                properties=properties,
+            )
 
     @staticmethod
     def _file_combined_captures(
