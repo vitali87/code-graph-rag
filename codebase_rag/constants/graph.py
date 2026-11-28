@@ -1592,6 +1592,15 @@ CYPHER_PACKAGE_URI_IMPORTS = (
     "target.qualified_name AS to_qn"
 )
 CYPHER_PARAM_URI_PREFIX = "uri_prefix"
+# Lean modules with any import, which a lakefile added or removed can move
+# between a project module and an external one.
+CYPHER_LEAN_IMPORTERS = (
+    "MATCH (importer:Module)-[:IMPORTS]->() "
+    "WHERE importer.path IS NOT NULL "
+    "AND importer.qualified_name STARTS WITH $project_prefix "
+    "AND importer.path ENDS WITH '.lean' "
+    "RETURN DISTINCT importer.path AS caller_path"
+)
 # Modules carrying at least one unresolved relative specifier, with the
 # specifiers themselves. The specifier is relative to the IMPORTING module's
 # directory, so the match against a created file is resolved in Python rather

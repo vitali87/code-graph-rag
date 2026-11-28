@@ -129,6 +129,7 @@ from .parsers.java_lombok import (
     overlay_identity,
 )
 from .parsers.js_ts.reexports import js_ts_module_qn
+from .parsers.lean import utils as lean_utils
 from .parsers.notebook import NotebookSkipped, is_notebook_path, read_notebook
 from .parsers.parameter_nodes import PendingParameterType
 from .parsers.py.ast_analyzer import clear_scope_facts
@@ -6069,6 +6070,36 @@ class GraphUpdater:
             != row.get(cs.KEY_TO_QN)
         }
 
+    def _lean_lakefile_waiters(self, keys: Iterable[str]) -> set[str]:
+        """Lean importers, when a lakefile is added, deleted or edited.
+
+        A lakefile marks a source root an `import` resolves under
+        (parsers.lean.names), so one appearing or going moves an import
+        between a project module and an external one while the importer is
+        unchanged on disk, and no edge leads from it to the lakefile for the
+        dependents lookup to follow. Lakefiles change rarely, so every Lean
+        file with an import re-parses. A failed read degrades to the
+        previous behaviour, never worse.
+        """
+        if self._is_full_build or not isinstance(self.ingestor, QueryProtocol):
+            return set()
+        if all(PurePosixPath(key).name not in cs.LEAN_LAKEFILES for key in keys):
+            return set()
+        try:
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_LEAN_IMPORTERS,
+                {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT},
+            )
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="Lean importers")
+            return set()
+        return {
+            path
+            for row in rows
+            if isinstance(path := row.get(cs.KEY_CALLER_PATH), str)
+            and path.endswith(cs.EXT_LEAN)
+        }
+
     def _unresolved_reference_waiters(
         self,
         added: list[tuple[str, bytes]],
@@ -6448,6 +6479,13 @@ class GraphUpdater:
                     # really gains the routine.
                     if routine := sql_object_reference_name(node):
                         names.update({routine, routine.rsplit(cs.SEPARATOR_DOT, 1)[-1]})
+                    continue
+                if language == cs.SupportedLanguage.LEAN:
+                    # `def Util.helper` offers `helper`, the last part of its
+                    # name, read by Lean's identifier rule: the grammar's
+                    # first `name` child is `Util`.
+                    if simple := lean_utils.lean_simple_name(node):
+                        names.add(simple)
                     continue
                 names.update(_definition_names(node))
         return names
@@ -8363,6 +8401,7 @@ class GraphUpdater:
             *self._unresolved_importer_keys(added_keys),
             *self._unresolved_reference_waiters(added_entries, modified_entries),
             *self._dart_package_waiters({*present, *deleted_before_parse}),
+            *self._lean_lakefile_waiters({*present, *deleted_before_parse}),
             # Dispatch dependents join the waiters, not the affected
             # callers: a new override or conformer rebinds callers the
             # caller query cannot see, and a waiter re-parses even when
@@ -10790,6 +10829,7 @@ class GraphUpdater:
             *self._unresolved_importer_keys(sorted(present)),
             *self._unresolved_reference_waiters(created_entries, modified_entries),
             *self._dart_package_waiters(keys),
+            *self._lean_lakefile_waiters(keys),
             # Dispatch dependents join the waiters, as on the batch
             # path: a new override or conformer rebinds callers the
             # caller query cannot see, and a waiter re-parses even when

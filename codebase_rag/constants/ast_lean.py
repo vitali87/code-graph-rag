@@ -42,6 +42,36 @@ LEAN_TOKEN_IN = "in"
 # A keyword the grammar does not know: `mutual` opens a block of
 # declarations that a bare `end` closes.
 LEAN_KEYWORD_MUTUAL = "mutual"
+# Words Lean reserves, which no declaration is named: the grammar reads one
+# as a name in a command it cannot parse, and a use of it waits on nothing.
+LEAN_RESERVED_WORDS = frozenset(
+    {
+        "at",
+        "by",
+        "do",
+        "else",
+        "for",
+        "from",
+        "fun",
+        "have",
+        "if",
+        "in",
+        "let",
+        "match",
+        "mut",
+        "return",
+        "show",
+        "then",
+        "try",
+        "catch",
+        "finally",
+        "unless",
+        "where",
+        "with",
+        "break",
+        "continue",
+    }
+)
 TS_LEAN_ATTRIBUTES = "attributes"
 TS_LEAN_ATTRIBUTE_ENTRY = "attribute_entry"
 

@@ -489,6 +489,26 @@ def _member(
         written = written.rsplit(cs.SEPARATOR_DOT, 1)[0]
 
 
+def lean_awaited_name(
+    use: LeanUse,
+    bound: Mapping[str, str | None],
+    scope: lean_utils.LeanScope,
+    module_qn: str,
+    names: LeanNames,
+) -> str | None:
+    """The name a use that resolved to no function waits on: the last part
+    of what it names, as a declaring file offers it (`helper` for
+    `Util.helper` and for `p.helper`). None for a local and a reserved word,
+    which no file can declare, and for a name the project declares already
+    (a type, or one declared twice): nothing new would settle it."""
+    head, _, member = use.name.partition(cs.SEPARATOR_DOT)
+    if (head in bound and not member) or head in cs.LEAN_RESERVED_WORDS:
+        return None
+    if not member and names.find(lean_candidates(use.name, scope), module_qn).declared:
+        return None
+    return use.name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+
+
 def resolve_lean_use(
     use: LeanUse,
     bound: Mapping[str, str | None],

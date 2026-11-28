@@ -31,6 +31,12 @@ GO: dict[str, str] = {
     "base.go": "package app\n\ntype Base struct{}\n\nfunc (b Base) Run() int { return 1 }\n",
     "derived.go": "package app\n\nfunc Make() int {\n\tb := Base{}\n\treturn b.Run()\n}\n",
 }
+# No import: Lean needs one, but the only declaration of a name in a file
+# nothing imports is still the edge a clean index records, as a heuristic.
+LEAN: dict[str, str] = {
+    "Main.lean": "def run := Util.helper 1\n",
+    "Lib.lean": "def Util.helper (n : Nat) := n\n",
+}
 TYPESCRIPT: dict[str, str] = {
     "base.ts": "export class Base {\n  run(): number { return 1 }\n}\n",
     "derived.ts": (
@@ -59,6 +65,7 @@ def _add_after_cache(root: Path, rel: str, text: str) -> None:
         (cs.SupportedLanguage.CPP, CPP, "shape.h", "proj.shape"),
         (cs.SupportedLanguage.GO, GO, "base.go", "proj.derived.Make"),
         (cs.SupportedLanguage.TS, TYPESCRIPT, "base.ts", "proj.derived.Derived"),
+        (cs.SupportedLanguage.LEAN, LEAN, "Lib.lean", "proj.Main.run"),
     ],
     ids=[
         "java-base-class",
@@ -66,6 +73,7 @@ def _add_after_cache(root: Path, rel: str, text: str) -> None:
         "cpp-header",
         "go-call",
         "ts-base",
+        "lean-use",
     ],
 )
 def test_adding_a_file_reparses_the_files_that_waited_for_it(
@@ -219,6 +227,117 @@ def test_a_go_module_records_its_unresolved_calls(temp_repo: Path) -> None:
     _index(store, root, cs.SupportedLanguage.GO, force=True)
     module = store.nodes[(cs.NodeLabel.MODULE.value, "proj.derived")]
     assert "Run" in module[cs.KEY_UNRESOLVED_REFERENCES]
+
+
+def test_a_lean_module_records_the_names_it_could_not_resolve(
+    temp_repo: Path,
+) -> None:
+    """A Lean use may name a declaration of a file that is not there yet, so
+    its last part is what the file that will declare it is matched by: the
+    `helper` of `Util.helper`, as `def Util.helper` offers it."""
+    root = temp_repo / "proj"
+    _materialise(
+        root,
+        {
+            "Main.lean": (
+                "def run (local : Nat) := Util.helper local\ndef known := run 1\n"
+            )
+        },
+    )
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.LEAN, force=True)
+    module = store.nodes[(cs.NodeLabel.MODULE.value, "proj.Main")]
+    recorded = module[cs.KEY_UNRESOLVED_REFERENCES]
+    assert "helper" in recorded
+    # A local and a use that resolved are not waited on.
+    assert "local" not in recorded
+    assert "run" not in recorded
+
+
+def test_a_lean_module_does_not_wait_on_what_it_already_has(
+    temp_repo: Path,
+) -> None:
+    # Negative: a project type is declared already, and a keyword the
+    # grammar reads as a name in a command it cannot parse names nothing.
+    root = temp_repo / "proj"
+    _materialise(
+        root,
+        {
+            "Main.lean": (
+                "structure Point where\n  x : Nat\n\n"
+                "def run (p : Point) : Nat := if true then p.x else 0\n"
+                "def odd : IO Unit := do\n  for x in xs do\n    pure ()\n"
+            )
+        },
+    )
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.LEAN, force=True)
+    recorded = store.nodes[(cs.NodeLabel.MODULE.value, "proj.Main")][
+        cs.KEY_UNRESOLVED_REFERENCES
+    ]
+    assert "Point" not in recorded
+    assert not {"if", "then", "else", "for", "in", "do"} & set(recorded)
+
+
+LEAN_PACKAGE: dict[str, str] = {
+    "Main.lean": "import Lib.Base\n\ndef run := base\n",
+    "pkg/Lib/Base.lean": "def base := 1\n",
+}
+
+
+@pytest.mark.parametrize("lakefile", ["pkg/lakefile.toml", "pkg/lakefile.lean"])
+def test_a_lakefile_added_moves_the_imports_it_makes_resolve(
+    temp_repo: Path, lakefile: str
+) -> None:
+    # `pkg/` becomes a source root: `import Lib.Base` in the unchanged
+    # Main.lean is then `pkg/Lib/Base.lean`, as a clean index has it.
+    root = temp_repo / "proj"
+    _materialise(root, LEAN_PACKAGE)
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.LEAN, force=True)
+    _add_after_cache(root, lakefile, "")
+    _index(store, root, cs.SupportedLanguage.LEAN, force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, {**LEAN_PACKAGE, lakefile: ""})
+    clean_store = _StatefulIngestor()
+    _index(clean_store, clean_root, cs.SupportedLanguage.LEAN, force=True)
+
+    def imports(store: _StatefulIngestor) -> set[tuple[str, ...]]:
+        return {
+            edge
+            for edge in _snapshot(store)[1]
+            if edge[1] == "proj.Main" and edge[2] == cs.RelationshipType.IMPORTS
+        }
+
+    assert ("Module", "proj.Main", "IMPORTS", "Module", "proj.pkg.Lib.Base") in imports(
+        clean_store
+    )
+    assert imports(store) == imports(clean_store)
+
+
+def test_a_lakefile_removed_moves_the_imports_it_made_resolve(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / "proj"
+    _materialise(root, {**LEAN_PACKAGE, "pkg/lakefile.toml": ""})
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.LEAN, force=True)
+    (root / "pkg" / "lakefile.toml").unlink()
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    os.utime(root / "pkg", (cache_mtime + 1, cache_mtime + 1))
+    _index(store, root, cs.SupportedLanguage.LEAN, force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, LEAN_PACKAGE)
+    clean_store = _StatefulIngestor()
+    _index(clean_store, clean_root, cs.SupportedLanguage.LEAN, force=True)
+    after, clean = _snapshot(store), _snapshot(clean_store)
+    main_edges = {edge for edge in after[1] if edge[1] == "proj.Main"}
+    assert main_edges == {edge for edge in clean[1] if edge[1] == "proj.Main"}
+    assert not [edge for edge in main_edges if edge[4] == "proj.pkg.Lib.Base"]
 
 
 def test_the_batch_path_asks_both_added_file_lookups(
