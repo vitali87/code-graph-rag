@@ -1064,6 +1064,53 @@ class TestQuotations:
         ]
 
 
+class TestMutualBlocks:
+    # An empty `where` loses a declaration as written, so the file is parsed
+    # from the copy, in which the `mutual` line, that declares nothing and
+    # does not parse alone, is blanked.
+    FORCED = "instance : Foo Bar where\n\n\ninstance : Baz Qux where\n  y := 1\n\n"
+    BLOCK = (
+        "section\nopen A\n"
+        "mutual\n"
+        "  def even : Nat → Bool\n    | 0 => true\n    | n + 1 => odd n\n"
+        "  def odd : Nat → Bool\n    | 0 => false\n    | n + 1 => even n\n"
+        "end\n"
+        "def h := x\n"
+        "end\n"
+        "def outside := 1\n"
+    )
+
+    def _scope_of(self, root: Node, name: str) -> lean_utils.LeanScope:
+        (node,) = [
+            node
+            for node in _declarations(root)
+            if lean_utils.lean_declaration_name(node) == name
+        ]
+        return lean_utils.lean_scope_at(node)
+
+    def test_a_blanked_mutual_takes_the_end_that_closes_it_along(
+        self, parser: Parser
+    ) -> None:
+        source = (self.FORCED + self.BLOCK).encode()
+        recovered = recover_lean(parser, source)
+        assert recovered.parsed is not source
+        lines = recovered.parsed.decode().splitlines()
+        assert lines.count("end") == 1
+        root = recovered.tree.root_node
+        assert self._scope_of(root, "h").opened == ("A",)
+        assert self._scope_of(root, "even").opened == ("A",)
+        assert self._scope_of(root, "outside").opened == ()
+
+    def test_an_end_that_closes_no_mutual_is_kept(self, parser: Parser) -> None:
+        # Negative: the section's own `end` still closes it.
+        source = (
+            self.FORCED + "section\nopen A\n#eval broken (\nend\ndef outside := 1\n"
+        ).encode()
+        recovered = recover_lean(parser, source)
+        assert "end" in recovered.parsed.decode().splitlines()
+        assert self._scope_of(recovered.tree.root_node, "outside").opened == ()
+
+
 class TestEveryDeclarationKeyword:
     @pytest.mark.parametrize(
         "keyword",

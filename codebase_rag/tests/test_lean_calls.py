@@ -289,10 +289,19 @@ class TestScopes:
             (_qn("Main", "after"), _qn("Main", "A", "b")),
         }
 
+    @pytest.mark.parametrize(
+        "before",
+        [
+            "",
+            # An empty `where` loses a declaration as written, so the file
+            # is read from the command-by-command copy.
+            "instance : Foo Bar where\n\n\ninstance : Baz Qux where\n  y := 1\n\n",
+        ],
+    )
     def test_a_mutual_block_keeps_the_section_open_around_it(
-        self, project: Path, mock_ingestor: MagicMock
+        self, project: Path, mock_ingestor: MagicMock, before: str
     ) -> None:
-        source = (
+        source = before + (
             "namespace A\ndef x := 1\nend A\n\n"
             "section\nopen A\n"
             "mutual\n"

@@ -193,6 +193,8 @@ _LAST_KEYWORD = _NEXT_COMMANDS.rindex(b"theorem")
 _NEXT_COMMANDS_MASK = _CODE_BYTE * len(_NEXT_COMMANDS)
 _ATTRIBUTED = frozenset({cs.TS_LEAN_DECLARATION})
 _ERROR_ROUNDS = 4
+_MUTUAL = cs.LEAN_KEYWORD_MUTUAL.encode()
+_BARE_END = cs.TS_LEAN_END.encode()
 
 
 class Command(NamedTuple):
@@ -939,6 +941,24 @@ def _declares(parser: Parser, text: bytes, mask: bytearray) -> bool:
     return False
 
 
+def _without_orphan_ends(
+    parts: list[bytes], texts: list[bytes], masks: list[bytearray], codes: list[bytes]
+) -> list[bytes]:
+    """`parts` with the bare `end` that closes a blanked `mutual` blanked too.
+    The grammar has no rule for `mutual`, which does not parse alone, so its
+    line is blanked; the `end` left would close the section around the block,
+    and take its `open`s with it."""
+    effective = list(parts)
+    blanked_mutual = False
+    for index, code in enumerate(codes):
+        if code == _MUTUAL:
+            blanked_mutual = effective[index] != texts[index]
+        elif blanked_mutual and code == _BARE_END:
+            effective[index] = _blanked(texts[index], masks[index])
+            blanked_mutual = False
+    return effective
+
+
 def _opens_scope(text: bytes, mask: bytearray) -> bool:
     # Whether a command is `namespace`, `section`, `end`, `open` and the
     # like, which the names of the declarations after it depend on.
@@ -982,11 +1002,18 @@ def recover_lean(parser: Parser, source: bytes) -> LeanParse:
         for index, command in enumerate(found)
     ]
 
+    codes = [
+        _code_of(text, masks[index], 0, len(text)).strip()
+        for index, text in enumerate(texts)
+    ]
+
     def attempt() -> list[int]:
         # Parse the copy as it now stands, keep it if it loses the fewest,
         # and say what it loses.
         nonlocal best, fewest_lost
-        parsed = _settled(b"".join(parts), mask)
+        parsed = _settled(
+            b"".join(_without_orphan_ends(parts, texts, masks, codes)), mask
+        )
         candidate = parser.parse(parsed)
         lost = _lost(candidate.root_node, openings, parsed, mask)
         if len(lost) < fewest_lost:
