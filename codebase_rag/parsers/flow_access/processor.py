@@ -863,6 +863,9 @@ class _FlowCtx(NamedTuple):
     # Whether the caller's Python module opens with `from __future__ import
     # annotations`, so no annotation in it runs.
     py_annotations_deferred: bool = False
+    # The caller's positional parameter slots and variadic slot when the Rust
+    # engine read them (engine_io_view.py); None reads them from the tree.
+    parameter_slots: tuple[list[str | None], int | None] | None = None
 
 
 # Languages whose local declarations hoist to the whole function scope (JS/TS
@@ -1326,6 +1329,7 @@ class FlowProcessor:
         class_context: str | None,
         local_var_types: dict[str, str] | None = None,
         has_own_pass: Callable[[Node], bool] | None = None,
+        parameter_slots: tuple[list[str | None], int | None] | None = None,
     ) -> None:
         if not self._enabled:
             return
@@ -1359,6 +1363,7 @@ class FlowProcessor:
             local_var_types=local_var_types,
             py_annotations_deferred=language == cs.SupportedLanguage.PYTHON
             and _py_defers_annotations(caller_node),
+            parameter_slots=parameter_slots,
         )
         # Non-Python languages take the lean flow walk (issue #714): taint
         # from a read source (process.env, fetch, fs.readFile) reaching a
@@ -1502,7 +1507,11 @@ class FlowProcessor:
         # walk). The composition machinery in finalize is language-agnostic; only
         # languages with a parameter-name extractor (Go/JS/TS/C++/Java/C#/Rust/C)
         # get names, so the rest are seeded with nothing and are unaffected.
-        lean_names, lean_variadic = _lean_parameter_slots(caller_node, ctx.language)
+        lean_names, lean_variadic = (
+            _lean_parameter_slots(caller_node, ctx.language)
+            if ctx.parameter_slots is None
+            else ctx.parameter_slots
+        )
         for pname in lean_names:
             if pname is not None:
                 state.taint[pname] = Taint(frozenset(), frozenset(), frozenset({pname}))
@@ -2405,6 +2414,7 @@ class FlowProcessor:
             jc.flow.caller_qn,
             jc.flow.language,
             jc.flow.local_var_types,
+            call_node=node,
         )
         if callee is not None:
             self._return_edge_candidates.append(
@@ -2445,6 +2455,7 @@ class FlowProcessor:
             jc.flow.caller_qn,
             jc.flow.language,
             jc.flow.local_var_types,
+            call_node=node,
         )
         if callee is None:
             # An UNRESOLVED call may still be a libc arg-shaped handle write
@@ -3733,6 +3744,7 @@ class FlowProcessor:
             jc.flow.caller_qn,
             jc.flow.language,
             jc.flow.local_var_types,
+            call_node=expr,
         )
         if callee is None:
             return
@@ -5806,9 +5818,18 @@ class FlowProcessor:
         caller_qn: str,
         language: cs.SupportedLanguage,
         local_var_types: dict[str, str] | None = None,
+        call_node: Node | None = None,
     ) -> tuple[str, str] | None:
+        # The call itself, by which a Go call's callee is read from the Rust
+        # engine when it walks Go's calls (engine_io_view.py).
         info = self._resolver.resolve_function_call(
-            raw_name, module_qn, local_var_types, class_context, caller_qn, language
+            raw_name,
+            module_qn,
+            local_var_types,
+            class_context,
+            caller_qn,
+            language,
+            call_node=call_node,
         )
         if info is None or info[1].startswith(_BUILTIN_QN_PREFIX):
             return None

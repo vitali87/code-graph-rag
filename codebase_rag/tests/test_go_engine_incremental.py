@@ -560,20 +560,26 @@ class TestNothingOfGoIsReadBack:
             self.READ_BACK
         )
 
-    def test_with_the_io_group_on_python_reads_them_back(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("how", ["sync", "reingest"])
+    def test_with_the_io_group_on_neither(
+        self, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Python's call pass walks Go with the I/O group on until step 9.
+        # Since step 9 the I/O group's walks read Go's callers from the
+        # engine, so Python's call pass, which read these, walks no Go file.
         monkeypatch.setattr(graph_updater, "default_capture", lambda: ALL_ENABLED)
         files, edit = SYNC_CORNERS["deleted_file"]
+        edit = {**edit, "p/t.go": _TYPE + "\nfunc Other() {}\n"}
         repo = _repo(tmp_path / "repo", files)
         rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
         made = self._watched(monkeypatch)
 
         _write(repo, edit)
-        rust.run()
+        if how == "sync":
+            rust.run()
+        else:
+            rust.reingest(["p/t.go"], ["p/m.go"])
 
-        assert (rust.held, "_rehydrate_go_method_sets") in made
+        assert [name for updater, name in made if updater is rust.held] == []
 
 
 def _keys(rng: random.Random) -> list[str]:

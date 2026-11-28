@@ -17,8 +17,6 @@ from .. import constants as cs
 from ..capture import CaptureSelection
 from ..services import IngestorProtocol
 from ..types_defs import ASTCacheProtocol, FunctionRegistryTrieProtocol, NodeType
-from .go import utils as go_utils
-from .go.type_inference import GoTypeInferenceEngine
 from .import_processor import ImportProcessor
 from .io_access.constants import KEY_KIND, RESOURCE_QN_FORMAT, ResourceKind
 from .io_access.processor import _RPC_PACKAGE_SUFFIX, _rpc_qualifier_resolves
@@ -28,6 +26,75 @@ from .utils import safe_decode_text
 # generated package whose name ends in `connect` (the client-side mirror is
 # `New<Stem>Client` in io_access).
 _RPC_HANDLER_RE = re.compile(r"^New([A-Z]\w*)Handler$")
+
+
+# The three readings of Go syntax this pass shares with Go's analysis, kept
+# here so the pass reads Go's trees without it: it runs on Python until phase
+# 5, after Go's analysis has moved to the Rust engine (docs/reports/
+# PHASE3_GO.md, section 1).
+def _type_identifier_text(type_node: Node) -> str | None:
+    # A type's bare name: `T` for `T`, `*T` and `T[P]`.
+    if type_node.type == cs.TS_TYPE_IDENTIFIER and type_node.text:
+        return safe_decode_text(type_node)
+    for child in type_node.children:
+        if name := _type_identifier_text(child):
+            return name
+    return None
+
+
+def _written_type_text(type_node: Node) -> str | None:
+    # `_type_identifier_text` keeping a package qualifier: `geo.Shape` for
+    # `[]*geo.Shape`'s element.
+    if type_node.type == cs.TS_GO_QUALIFIED_TYPE:
+        package = type_node.child_by_field_name(cs.FIELD_GO_PACKAGE)
+        name = type_node.child_by_field_name(cs.FIELD_NAME)
+        if package is None or name is None:
+            return None
+        return f"{safe_decode_text(package)}{cs.SEPARATOR_DOT}{safe_decode_text(name)}"
+    if type_node.type == cs.TS_TYPE_IDENTIFIER and type_node.text:
+        return safe_decode_text(type_node)
+    for child in type_node.children:
+        if name := _written_type_text(child):
+            return name
+    return None
+
+
+def _callee_segments(call: Node) -> list[str] | None:
+    # The callee of a call as identifier segments: `New` is one, `e.trees.get`
+    # three; None for any other part (index, parenthesis, generic), so a
+    # binding through it stays unresolved.
+    func = call.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    if func is None:
+        return None
+    if func.type == cs.TS_IDENTIFIER:
+        return [safe_decode_text(func) or ""] if func.text else None
+    if func.type != cs.TS_GO_SELECTOR_EXPRESSION:
+        return None
+    segments: list[str] = []
+    current: Node | None = func
+    while current is not None and current.type == cs.TS_GO_SELECTOR_EXPRESSION:
+        field = current.child_by_field_name(cs.FIELD_FIELD)
+        if field is None or field.type != cs.TS_GO_FIELD_IDENTIFIER:
+            return None
+        segments.append(safe_decode_text(field) or "")
+        current = current.child_by_field_name(cs.FIELD_OPERAND)
+    if current is None or current.type != cs.TS_IDENTIFIER or not current.text:
+        return None
+    segments.append(safe_decode_text(current) or "")
+    segments.reverse()
+    return segments if all(segments) else None
+
+
+def _value_type(value: Node) -> str | None:
+    # The type a value is written with: a composite literal's (`T{}`), through
+    # `&`, or an asserted one (`x.(*T)`).
+    if value.type in (cs.TS_GO_COMPOSITE_LITERAL, cs.TS_GO_TYPE_ASSERTION_EXPRESSION):
+        type_node = value.child_by_field_name(cs.FIELD_TYPE)
+        return _written_type_text(type_node) if type_node else None
+    if value.type == cs.TS_GO_UNARY_EXPRESSION:
+        operand = value.child_by_field_name(cs.FIELD_OPERAND)
+        return _value_type(operand) if operand else None
+    return None
 
 
 class _Binding(NamedTuple):
@@ -66,7 +133,6 @@ class GoRpcExposureProcessor:
         "_go_package_names",
         "_go_function_return_types",
         "_ast_cache",
-        "_go_engine",
         "_dir_members_cache",
         "_embedded_cache",
     )
@@ -92,7 +158,6 @@ class GoRpcExposureProcessor:
         self._go_package_names = go_package_names
         self._go_function_return_types = go_function_return_types
         self._ast_cache = ast_cache
-        self._go_engine = GoTypeInferenceEngine()
         # Package membership is stable by the call pass (the definition pass
         # has completed), so member lists memoise safely.
         self._dir_members_cache: dict[str, list[str]] = {}
@@ -189,7 +254,7 @@ class GoRpcExposureProcessor:
     @staticmethod
     def _collect_param_entries(param: Node, types: dict[str, str]) -> None:
         type_node = param.child_by_field_name(cs.FIELD_TYPE)
-        type_name = go_utils.type_identifier_text(type_node) if type_node else None
+        type_name = _type_identifier_text(type_node) if type_node else None
         if type_name is None:
             return
         for child in param.named_children:
@@ -250,7 +315,7 @@ class GoRpcExposureProcessor:
             if spec.type != cs.TS_GO_VAR_SPEC:
                 continue
             type_node = spec.child_by_field_name(cs.FIELD_TYPE)
-            type_name = go_utils.type_identifier_text(type_node) if type_node else None
+            type_name = _type_identifier_text(type_node) if type_node else None
             kind = "type" if type_name else None
             for child in spec.named_children:
                 if child.type == cs.TS_GO_IDENTIFIER and (
@@ -262,9 +327,9 @@ class GoRpcExposureProcessor:
 
     def _value_kind(self, value: Node) -> tuple[str | None, list[str] | str | None]:
         if value.type == cs.TS_GO_CALL_EXPRESSION:
-            segments = self._go_engine.callee_segments(value)
+            segments = _callee_segments(value)
             return ("call", segments) if segments else (None, None)
-        if type_name := self._go_engine.infer_value_type(value):
+        if type_name := _value_type(value):
             return ("type", type_name)
         return (None, None)
 
@@ -297,9 +362,9 @@ class GoRpcExposureProcessor:
                 module_qn, arg, position, param_types, bindings
             )
         if arg.type == cs.TS_GO_CALL_EXPRESSION:
-            segments = self._go_engine.callee_segments(arg)
+            segments = _callee_segments(arg)
             return self._ctor_return_impl(module_qn, segments) if segments else None
-        if type_name := self._go_engine.infer_value_type(arg):
+        if type_name := _value_type(arg):
             return self._resolve_type_in_package(
                 type_name, self._package_members(module_qn)
             )
@@ -574,7 +639,7 @@ class GoRpcExposureProcessor:
                     ),
                     None,
                 )
-            if name := go_utils.type_identifier_text(child):
+            if name := _type_identifier_text(child):
                 return (qualifier, name)
         return None
 

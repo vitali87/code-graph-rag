@@ -16,8 +16,7 @@ names a method, chains, literals, closures, ranges, shadowing, build
 variants, interface dispatch, factories and callable parameters), the type
 checker's facts on and off, and every Go snippet the Go tests write. The
 rows are the same on one thread, two and every core, at another path and
-under another hash seed; without a preview, and with the I/O group on, no
-run asks for them.
+under another hash seed; without a preview no run asks for them.
 """
 
 from __future__ import annotations
@@ -388,18 +387,20 @@ class TestTheRunTakesTheEnginesCalls:
 
         assert called.made == []
 
-    def test_with_the_io_group_on_pythons_pass_runs(
+    def test_with_the_io_group_on_the_engine_walks_them_too(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls
     ) -> None:
-        # The I/O group's walks read Go's trees in Python until step 9.
+        # Since step 9 the I/O group's walks read Go's callers from the
+        # engine (test_go_engine_io_view.py), so its call pass runs with them.
         monkeypatch.setattr(
             "codebase_rag.graph_updater.default_capture", lambda: ALL_ENABLED
         )
         repo = _write(tmp_path / "repo", CALL_CORNERS["dispatch"])
 
-        Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
 
-        assert called.made == []
+        (found,) = called.of(rust)
+        assert all(file.callers for file in found.files)
 
 
 def _engine_calls(repo: Path, threads: int) -> GoCallParts:

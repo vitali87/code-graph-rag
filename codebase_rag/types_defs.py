@@ -27,6 +27,7 @@ from .constants import (
     DUPLICATES_MAX_CANDIDATE_PAIRS,
     DUPLICATES_MAX_SIMILAR_GROUPS,
     AuditCheck,
+    EdgeResolution,
     FileTier,
     IndexEngine,
     NodeLabel,
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
     from tree_sitter import Language, Node, Parser, Query
 
     from .models import LanguageSpec
+    from .parsers.frontends.protocol import CallSiteKey
     from .parsers.go.builds import Expr, GoBuilds
     from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec
 
@@ -959,18 +961,44 @@ class GoLinkParts(NamedTuple):
 # label, start qn, rel_type, end label, end qn, properties)`, each end found
 # by its qualified name.
 type GoCallRow = tuple[str, str, str, str, str, list[tuple[str, PropertyValue]]]
+# What `resolve_function_call` answers for a Go call, with its verdict.
+type GoCallee = tuple[tuple[NodeType, str] | None, EdgeResolution]
+
+
+class GoCaller(NamedTuple):
+    """One Go caller as the I/O group's walks read it from the Rust engine
+    (docs/reports/PHASE3_GO.md, section 5), where Python's call pass would
+    reach it: its node's kind and byte span in the file's tree, its
+    qualified name, its label (`Module` for the file's module-scope pass)
+    and the type a method's calls are made in, its local variable types,
+    its positional parameter slots (None where a slot binds no name) with
+    the index of its variadic slot, and the callee `resolve_function_call`
+    binds each call under it to, keyed as the type checker keys a site,
+    with that binding's verdict."""
+
+    kind: str
+    start_byte: int
+    end_byte: int
+    qualified_name: str
+    label: str
+    class_context: str | None
+    local_types: dict[str, str]
+    parameter_slots: tuple[list[str | None], int | None]
+    callees: Mapping[CallSiteKey, GoCallee]
 
 
 class GoFileCalls(NamedTuple):
     """What the Rust engine's call pass answers for one Go file (docs/
     reports/PHASE3_GO.md, section 3, stage 7): its path from the root, its
     module, its CALLS, INSTANTIATES and REFERENCES rows in the order Python
-    writes them, and the names its calls left unresolved."""
+    writes them, the names its calls left unresolved, and, with the I/O
+    group on, its callers as that group's walks read them."""
 
     path: str
     module_qn: str
     rows: Sequence[GoCallRow]
     unresolved: Sequence[str]
+    callers: Sequence[GoCaller] = ()
 
 
 class GoCallParts(NamedTuple):

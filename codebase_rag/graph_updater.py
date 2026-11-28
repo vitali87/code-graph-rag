@@ -161,6 +161,7 @@ from .types_defs import (
     FunctionLocation,
     FunctionLocations,
     FunctionSpanKey,
+    GoCallParts,
     GoProjectIndex,
     IndexEngineSelection,
     JsonValue,
@@ -10135,9 +10136,8 @@ class GraphUpdater:
     def _go_calls_on_the_engine(self) -> list[Path] | None:
         """An empty list to gather the run's Go files in when the Rust engine
         walks their calls (go_engine.py): a run or a re-ingest whose Go index
-        and link were the engine's, with the I/O group, whose walks read Go's
-        trees in Python until step 9 of phase 3, off. None on any other."""
-        if self._go_engine_calls is None or self._io_group_on():
+        and link were the engine's. None on any other."""
+        if self._go_engine_calls is None:
             return None
         return []
 
@@ -10161,9 +10161,8 @@ class GraphUpdater:
         types, method sets, package clauses and type locations), and prunes
         a re-parsed file's return types. Not when the Rust engine walks Go's
         calls: it re-reads every walked Go file on every run, so its index is
-        a fresh one's (docs/reports/PHASE3_GO.md, section 4). With the I/O
-        group on, Python's call pass walks Go until step 9 and reads them."""
-        return not self._go_on_the_engine() or self._io_group_on()
+        a fresh one's (docs/reports/PHASE3_GO.md, section 4)."""
+        return not self._go_on_the_engine()
 
     def _go_siblings(
         self, keys: Iterable[str], eligible_by_key: Mapping[str, Path]
@@ -10183,18 +10182,42 @@ class GraphUpdater:
         if held is None:
             return
         dp = self.factory.definition_processor
+        by_key = {
+            cached_relative_path(path, self.repo_path).as_posix(): path
+            for path in paths
+        }
+        io = self._io_group_on()
         found = go_engine.go_calls(
             held,
-            [cached_relative_path(path, self.repo_path).as_posix() for path in paths],
+            list(by_key),
             go_engine.GoCallFacts(
                 call_sites=dp.go_call_sites,
                 external_sites=dp.go_external_sites,
                 checked_files=dp.go_checked_files,
             ),
+            io=io,
         )
         go_engine.hand_back_calls(
             found, self.factory.import_processor.unresolved_references, self._sink
         )
+        if io:
+            self._walk_go_io_on_the_engine(found, by_key)
+
+    def _walk_go_io_on_the_engine(
+        self, found: GoCallParts, by_key: Mapping[str, Path]
+    ) -> None:
+        """The I/O group's walks over the Go files the Rust engine walked:
+        each caller it listed, in the file's tree as the AST cache holds it,
+        with Go's facts of it read from the engine (engine_io_view.py)."""
+        call_processor = self.factory.call_processor
+        for file in found.files:
+            path = by_key.get(file.path)
+            root_node = None if path is None else self._ast_for(path)
+            if path is None or root_node is None:
+                continue
+            call_processor.walk_engine_callers(
+                path, root_node, file.module_qn, file.callers
+            )
 
     def _reingest_target(self, raw: Path | str) -> tuple[str, Path]:
         """(relative posix key, absolute path) for a file inside the repo.
