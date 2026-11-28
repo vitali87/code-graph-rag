@@ -253,6 +253,31 @@ class TestWhatHasNoName:
         ] == [None] * len(_declarations(root))
 
 
+class TestImportVisibility:
+    @pytest.mark.parametrize(
+        ("source", "private"),
+        [
+            (b"module\n\nimport A\n", True),
+            (b"module\n\nmeta import A\n", True),
+            (b"module\n\nimport all A\n", True),
+            (b"module\n\npublic import A\n", False),
+            (b"module\n\npublic meta import A\n", False),
+            # Outside the module system every import is passed on.
+            (b"import A\n", False),
+            (b"-- module\nimport A\n", False),
+            (b"/- module -/\nimport A\n", False),
+        ],
+    )
+    def test_only_a_module_files_plain_import_is_its_own(
+        self, parser: Parser, source: bytes, private: bool
+    ) -> None:
+        root = parser.parse(source).root_node
+        (statement,) = [
+            node for node in root.named_children if node.type == cs.TS_LEAN_IMPORT
+        ]
+        assert lean_utils.lean_import_is_private(statement) is private
+
+
 class TestScopeEnds:
     """`end` closes what it names, and nothing else."""
 

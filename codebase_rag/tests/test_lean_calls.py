@@ -306,6 +306,60 @@ class TestScopes:
         assert (_qn("Main", "h"), _qn("Main", "A", "x")) in _calls(mock_ingestor)
         assert (_qn("Main", "even"), _qn("Main", "odd")) in _calls(mock_ingestor)
 
+    @pytest.mark.parametrize(
+        ("header", "b_imports_a", "reaches"),
+        [
+            # In a module file a plain import is the file's own: C, which
+            # imports B, does not see A, so `dup` is D's alone.
+            ("module\n\n", "import A\n", "D"),
+            ("module\n\n", "meta import A\n", "D"),
+            # `public import` passes A on, and outside the module system
+            # every import is passed on: two `dup`s, so neither is chosen.
+            ("module\n\n", "public import A\n", None),
+            ("module\n\n", "public meta import A\n", None),
+            ("", "import A\n", None),
+        ],
+    )
+    def test_only_what_an_import_passes_on_is_reached_through_it(
+        self,
+        project: Path,
+        mock_ingestor: MagicMock,
+        header: str,
+        b_imports_a: str,
+        reaches: str | None,
+    ) -> None:
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "A.lean": f"{header}def dup := 1\n",
+                "D.lean": f"{header}def dup := 2\n",
+                "B.lean": f"{header}{b_imports_a}",
+                "C.lean": f"{header}import B\nimport D\n\ndef use := dup\n",
+            },
+        )
+        callees = {
+            callee
+            for caller, callee in _calls(mock_ingestor)
+            if caller == _qn("C", "use")
+        }
+        assert callees == (set() if reaches is None else {_qn(reaches, "dup")})
+
+    def test_a_files_own_imports_are_all_its_own(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: a plain import hides A from what imports C, not from C.
+        _index(
+            project,
+            mock_ingestor,
+            {
+                "A.lean": "module\n\ndef only := 1\n",
+                "C.lean": "module\n\nimport A\n\ndef use := only\n",
+            },
+        )
+        (site,) = _sites(mock_ingestor, _qn("C", "use"), _qn("A", "only"))
+        assert site["resolution"] == cs.EdgeResolution.EXACT
+
     def test_what_open_does_not_cover_is_not_found(
         self, project: Path, mock_ingestor: MagicMock
     ) -> None:

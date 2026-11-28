@@ -2256,6 +2256,7 @@ class ImportProcessor:
         "_julia_scope_declared",
         "_julia_scope_map_keys",
         "_lean_names",
+        "_lean_private_imports",
         "_deferred_import_edges",
         "unresolved_specifiers",
         "unresolved_references",
@@ -2404,6 +2405,9 @@ class ImportProcessor:
         # Lean's project-wide names and module paths, built on first use
         # from the maps above (parsers.lean.names).
         self._lean_names: LeanNames | None = None
+        # Per Lean module qn: the imports it keeps to itself, which do not
+        # reach what imports it (Lean's module system, `public import`).
+        self._lean_private_imports: dict[str, set[str]] = {}
         # IMPORTS edges held back until every file is parsed, so internal
         # targets verify against the full module registry (issue #652).
         self._deferred_import_edges: list[DeferredImportEdge] = []
@@ -2911,6 +2915,7 @@ class ImportProcessor:
         """
         self.import_mapping[module_qn] = {}
         self._js_side_effect_imports.pop(module_qn, None)
+        self._lean_private_imports.pop(module_qn, None)
         # Re-recorded once the Scala parse completes; a parse that fails
         # midway must not leave the previous imports to be restored.
         self._scala_imports.pop(module_qn, None)
@@ -7421,6 +7426,7 @@ class ImportProcessor:
                 self.module_qn_to_file_path,
                 self.function_registry,
                 self.import_mapping,
+                self._lean_private_imports,
             )
         return self._lean_names
 
@@ -7441,6 +7447,8 @@ class ImportProcessor:
                 continue
             self.import_mapping.setdefault(module_qn, {})[dotted] = dotted
             self._record_import_site(module_qn, dotted, statement, dotted)
+            if lean_utils.lean_import_is_private(statement):
+                self._lean_private_imports.setdefault(module_qn, set()).add(dotted)
 
     def _flush_lean_import(self, entry: DeferredImportEdge) -> int:
         target = self.lean_names.module_for(entry.full_name, entry.module_qn)

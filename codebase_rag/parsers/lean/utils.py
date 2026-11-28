@@ -557,6 +557,16 @@ def _scope_commands(root: Node) -> list[Node]:
     return commands
 
 
+def lean_import_is_private(statement: Node) -> bool:
+    """Whether an `import` is the importing file's alone: in a file of Lean's
+    module system (one that opens with `module`), every import but a `public`
+    one. Outside it, every import is passed on to what imports the file."""
+    if statement.child_by_field_name(cs.LEAN_FIELD_VISIBILITY) is not None:
+        return False
+    root = _root_of(statement)
+    return any(child.type == cs.TS_LEAN_MODULE_HEADER for child in root.named_children)
+
+
 def _mutual_lines(root: Node) -> list[int]:
     """Where each line that is `mutual` alone ends. The grammar has no rule
     for the keyword and reads it as a name, often of the command above it

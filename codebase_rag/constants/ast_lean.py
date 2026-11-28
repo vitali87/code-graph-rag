@@ -31,6 +31,10 @@ TS_LEAN_WHERE_DECL = "where_decl"
 TS_LEAN_STRUCTURE_FIELD = "structure_field"
 TS_LEAN_CONSTRUCTOR = "constructor"
 TS_LEAN_MATCH_ARM = "match_arm"
+# `module` at the top of a file puts it in Lean's module system, where only
+# a `public import` is passed on to what imports the file.
+TS_LEAN_MODULE_HEADER = "module_header"
+LEAN_FIELD_VISIBILITY = "visibility"
 # The tokens that open a declaration's body, after its signature, and the
 # `in` of `open Foo in`.
 LEAN_BODY_OPENERS = frozenset({":=", "where"})

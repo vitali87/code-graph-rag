@@ -17,6 +17,7 @@ any directory the importing file itself is under.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import NamedTuple
 
@@ -89,6 +90,7 @@ class LeanNames:
         "_module_paths",
         "_registry",
         "_import_mapping",
+        "_private_imports",
         "_modules",
         "_module_count",
         "_declared",
@@ -103,11 +105,13 @@ class LeanNames:
         module_paths: Mapping[str, Path],
         registry: FunctionRegistryTrieProtocol | None,
         import_mapping: Mapping[str, Mapping[str, str]],
+        private_imports: Mapping[str, AbstractSet[str]],
     ) -> None:
         self._repo_path = repo_path
         self._module_paths = module_paths
         self._registry = registry
         self._import_mapping = import_mapping
+        self._private_imports = private_imports
         self._modules: dict[str, list[_Module]] | None = None
         self._module_count = -1
         self._declared: dict[str, list[_Declared]] | None = None
@@ -196,7 +200,9 @@ class LeanNames:
 
     def imported_modules(self, module_qn: str) -> frozenset[str]:
         """Every project module `module_qn` imports, directly or through an
-        import, itself included: what its names can come from."""
+        import that passes it on, itself included: what its names can come
+        from. A file's own imports are all its own; past them, an import a
+        module keeps to itself (`import` in a `module` file) is not followed."""
         cached = self._closures.get(module_qn)
         if cached is not None:
             return cached
@@ -205,7 +211,14 @@ class LeanNames:
         pending = [module_qn]
         while pending:
             current = pending.pop()
+            kept = (
+                frozenset()
+                if current == module_qn
+                else self._private_imports.get(current, frozenset())
+            )
             for dotted in self._import_mapping.get(current, {}).values():
+                if dotted in kept:
+                    continue
                 target = self.module_for(dotted, current)
                 if target is not None and target not in seen:
                     seen.add(target)
