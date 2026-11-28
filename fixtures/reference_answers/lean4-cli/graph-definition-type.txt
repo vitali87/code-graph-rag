@@ -1,0 +1,18 @@
+$ cgr -q graph definition lean4-cli.Cli.Basic.Cli.ParseableType --project lean4-cli --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "decorators": [],
+  "docstring": "Represents a type that can be parsed to a string and the corresponding name of the type.\n  Used for converting parsed user input to the respective expected type.",
+  "end_line": 195,
+  "found": true,
+  "label": "Interface",
+  "name": "ParseableType",
+  "name_line": 191,
+  "path": "Cli/Basic.lean",
+  "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseableType",
+  "source": "class ParseableType (\u03c4) where\n    /-- Name of the type, used when displaying the help. -/\n    name   : String\n    /-- Function to parse a value to the type that returns `none` if it cannot be parsed. -/\n    parse? : String \u2192 Option \u03c4",
+  "start_col": 2,
+  "start_line": 191
+}
+--- stderr

@@ -431,6 +431,7 @@ The function- and class-defining AST node types captured per language (auto-gene
 - **Java**: `annotation_type_declaration`, `class_declaration`, `compact_constructor_declaration`, `constructor_declaration`, `enum_declaration`, `interface_declaration`, `method_declaration`, `record_declaration`
 - **JavaScript**: `arrow_function`, `class`, `class_declaration`, `function_declaration`, `function_expression`, `generator_function`, `generator_function_declaration`, `method_definition`
 - **Julia**: `abstract_definition`, `arrow_function_expression`, `assignment`, `function_definition`, `macro_definition`, `primitive_definition`, `struct_definition`
+- **Lean 4**: `axiom`, `class_inductive`, `constant`, `definition`, `inductive`, `opaque`, `structure`
 - **Lua**: `function_declaration`, `function_definition`
 - **PHP**: `anonymous_class`, `anonymous_function`, `arrow_function`, `class_declaration`, `enum_declaration`, `function_definition`, `interface_declaration`, `method_declaration`, `trait_declaration`
 - **Python**: `class_definition`, `function_definition`

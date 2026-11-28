@@ -38,7 +38,8 @@ pub struct Grammar {
     /// uv.lock.
     pub pin: &'static str,
     /// Its `queries/highlights.scm`: the file its Python package's
-    /// `HIGHLIGHTS_QUERY` reads, at the same release or commit.
+    /// `HIGHLIGHTS_QUERY` reads, at the same release or commit. Empty for a
+    /// grammar whose crate packages no queries (Lean).
     pub highlights: &'static str,
     language: LanguageFn,
 }
@@ -89,8 +90,9 @@ pub static GRAMMARS: [Grammar; 4] = [
     Grammar {
         name: "lean",
         pin: "0.3.0",
-        // The crate packages no queries; cgr's own highlights file is
-        // Lean's only one (codebase_rag/queries/highlights/lean.scm).
+        // The crate packages no queries, and cgr needs none for Lean: a
+        // declaration's modifiers and attributes are read from the tree
+        // (codebase_rag/parsers/lean/utils.py).
         highlights: "",
         // SAFETY: `lean_language` takes nothing and returns the grammar's
         // static `TSLanguage`, as `LanguageFn` requires.

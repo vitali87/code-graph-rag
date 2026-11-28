@@ -353,7 +353,8 @@ def _parse(language: Language, source: bytes) -> Node:
 def _crate_highlights(name: str) -> str:
     """The query the loader builds from the crate alone: the grammar's own,
     then cgr's additions where it has a file for the language. Lean's crate
-    packages no queries, so cgr's file is all of Lean's."""
+    packages no queries and cgr adds none, so Lean has no highlights query:
+    its modifiers and attributes are read from the tree."""
     own = Path(parser_loader.__file__).parent / "queries" / "highlights" / f"{name}.scm"
     query = crate_grammar(name).highlights
     if not own.exists():
@@ -658,9 +659,11 @@ class TestLoader:
             return real(module, *args)
 
         with patch.object(parser_loader.importlib, "import_module", no_grammar_package):
-            assert parser_loader._highlights_source(name) == _crate_highlights(name)
+            expected = _crate_highlights(name)
+            assert parser_loader._highlights_source(name) == expected
             _, queries = parser_loader.load_parsers()
-            assert queries[name][cs.QUERY_HIGHLIGHTS] is not None
+            assert (queries[name][cs.QUERY_HIGHLIGHTS] is not None) == bool(expected)
+            assert bool(expected) == (name in cs.C_FAMILY_LANGUAGES)
 
     def test_an_extension_without_grammars_gives_no_c_rather_than_upstreams(
         self,

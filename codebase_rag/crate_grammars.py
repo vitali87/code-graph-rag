@@ -2,10 +2,11 @@
 
 `cgr_graph_rs` compiles Go's grammar and the patched C and C++ forks in
 (rust/cgr_graph_rs/src/grammars, docs/reports/PHASE2_FRAME.md, section 11),
-each at exactly the release or commit `uv.lock` holds for its Python package.
-For the languages in `cs.CRATE_GRAMMAR_LANGUAGES` the parser loader takes the
-grammar and its highlights query from here, on every install, and never from
-a Python package. PyPI refuses dependencies fetched from git, so a PyPI
+each at exactly the release or commit `uv.lock` holds for its Python package,
+and Lean 4's, which is published as a crate and has no Python package at all
+(issue #3838). For the languages in `cs.CRATE_GRAMMAR_LANGUAGES` the parser
+loader takes the grammar and its highlights query from here, on every
+install, and never from a Python package. PyPI refuses dependencies fetched from git, so a PyPI
 install could only get the upstream C and C++ grammars, which drop the
 declaration after a `#define` whose value holds a block comment (#555); and
 the Python engine would parse C differently from the Rust engine, which uses

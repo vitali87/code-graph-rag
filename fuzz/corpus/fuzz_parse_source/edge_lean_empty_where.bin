@@ -1,0 +1,8 @@
+instance : Foo Bar where
+
+
+instance : Baz Qux where
+  x := 1
+
+def after := 1
+

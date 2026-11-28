@@ -13,5 +13,6 @@
   {"name": "lume", "language": "lua", "repository": "rxi/lume", "commit": "b539dc74c7957a12722ef9c4a38554b662f10bcc"},
   {"name": "equatable", "language": "dart", "repository": "felangel/equatable", "commit": "834d16779c9eb36b1bc769a99a6f16f6605a9bb6"},
   {"name": "scopt", "language": "scala", "repository": "scopt/scopt", "commit": "2fa057d35517219a465d0181b83bc60f46e92646"},
-  {"name": "example-jl", "language": "julia", "repository": "JuliaLang/Example.jl", "commit": "f703bdd8c4ccb13da46fc7bf5be7bd6119b5aa10"}
+  {"name": "example-jl", "language": "julia", "repository": "JuliaLang/Example.jl", "commit": "f703bdd8c4ccb13da46fc7bf5be7bd6119b5aa10"},
+  {"name": "lean4-cli", "language": "lean", "repository": "leanprover/lean4-cli", "commit": "c830de39b67d5d447d854a4e390fff9bb0a9c897"}
 ]

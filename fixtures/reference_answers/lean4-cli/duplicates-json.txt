@@ -1,0 +1,120 @@
+$ cgr -q duplicates --project lean4-cli --format json
+status: 0
+--- stdout
+{
+  "groups": [
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 16,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.Cmd.subCmd?",
+          "name": "subCmd?",
+          "path": "Cli/Basic.lean",
+          "start_line": 520,
+          "end_line": 520
+        },
+        {
+          "label": "Function",
+          "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.flag?",
+          "name": "flag?",
+          "path": "Cli/Basic.lean",
+          "start_line": 551,
+          "end_line": 551
+        },
+        {
+          "label": "Function",
+          "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.positionalArg?",
+          "name": "positionalArg?",
+          "path": "Cli/Basic.lean",
+          "start_line": 553,
+          "end_line": 553
+        },
+        {
+          "label": "Function",
+          "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.subCmd?",
+          "name": "subCmd?",
+          "path": "Cli/Basic.lean",
+          "start_line": 791,
+          "end_line": 791
+        },
+        {
+          "label": "Function",
+          "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.subCmd?",
+          "name": "subCmd?",
+          "path": "Cli/Basic.lean",
+          "start_line": 929,
+          "end_line": 929
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 20,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.pushParsedFlag",
+          "name": "pushParsedFlag",
+          "path": "Cli/Basic.lean",
+          "start_line": 1338,
+          "end_line": 1339
+        },
+        {
+          "label": "Function",
+          "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.pushParsedPositionalArg",
+          "name": "pushParsedPositionalArg",
+          "path": "Cli/Basic.lean",
+          "start_line": 1340,
+          "end_line": 1341
+        },
+        {
+          "label": "Function",
+          "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.pushParsedVariableArg",
+          "name": "pushParsedVariableArg",
+          "path": "Cli/Basic.lean",
+          "start_line": 1342,
+          "end_line": 1343
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 30,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.mk",
+          "name": "mk",
+          "path": "Cli/Basic.lean",
+          "start_line": 693,
+          "end_line": 708
+        },
+        {
+          "label": "Function",
+          "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.mkWithHelpAndVersionFlags",
+          "name": "mkWithHelpAndVersionFlags",
+          "path": "Cli/Basic.lean",
+          "start_line": 724,
+          "end_line": 739
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    }
+  ],
+  "skipped_symbols": 12,
+  "truncated": false
+}
+--- stderr

@@ -1,0 +1,1486 @@
+$ cgr -q dead-code --project lean4-cli --no-public-roots --format json
+status: 0
+--- stdout
+[
+  {
+    "label": "Function",
+    "name": "renderTable!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Array.renderTable!",
+    "path": "Cli/Basic.lean",
+    "start_line": 170,
+    "end_line": 172
+  },
+  {
+    "label": "Function",
+    "name": "renderTable?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Array.renderTable?",
+    "path": "Cli/Basic.lean",
+    "start_line": 135,
+    "end_line": 160
+  },
+  {
+    "label": "Function",
+    "name": "addHelpAndVersionFlags",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.addHelpAndVersionFlags",
+    "path": "Cli/Basic.lean",
+    "start_line": 488,
+    "end_line": 499
+  },
+  {
+    "label": "Function",
+    "name": "flag!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.flag!",
+    "path": "Cli/Basic.lean",
+    "start_line": 462,
+    "end_line": 462
+  },
+  {
+    "label": "Function",
+    "name": "flag?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.flag?",
+    "path": "Cli/Basic.lean",
+    "start_line": 457,
+    "end_line": 457
+  },
+  {
+    "label": "Function",
+    "name": "flagByShortName!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.flagByShortName!",
+    "path": "Cli/Basic.lean",
+    "start_line": 479,
+    "end_line": 479
+  },
+  {
+    "label": "Function",
+    "name": "flagByShortName?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.flagByShortName?",
+    "path": "Cli/Basic.lean",
+    "start_line": 472,
+    "end_line": 476
+  },
+  {
+    "label": "Function",
+    "name": "fullName",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.fullName",
+    "path": "Cli/Basic.lean",
+    "start_line": 440,
+    "end_line": 440
+  },
+  {
+    "label": "Function",
+    "name": "furtherInformation!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.furtherInformation!",
+    "path": "Cli/Basic.lean",
+    "start_line": 445,
+    "end_line": 445
+  },
+  {
+    "label": "Function",
+    "name": "hasFlag",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.hasFlag",
+    "path": "Cli/Basic.lean",
+    "start_line": 467,
+    "end_line": 467
+  },
+  {
+    "label": "Function",
+    "name": "hasFlagByShortName",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.hasFlagByShortName",
+    "path": "Cli/Basic.lean",
+    "start_line": 482,
+    "end_line": 482
+  },
+  {
+    "label": "Function",
+    "name": "hasFurtherInformation",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.hasFurtherInformation",
+    "path": "Cli/Basic.lean",
+    "start_line": 452,
+    "end_line": 452
+  },
+  {
+    "label": "Function",
+    "name": "hasPositionalArg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.hasPositionalArg",
+    "path": "Cli/Basic.lean",
+    "start_line": 469,
+    "end_line": 469
+  },
+  {
+    "label": "Function",
+    "name": "hasVariableArg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.hasVariableArg",
+    "path": "Cli/Basic.lean",
+    "start_line": 454,
+    "end_line": 454
+  },
+  {
+    "label": "Function",
+    "name": "hasVersion",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.hasVersion",
+    "path": "Cli/Basic.lean",
+    "start_line": 450,
+    "end_line": 450
+  },
+  {
+    "label": "Function",
+    "name": "positionalArg!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.positionalArg!",
+    "path": "Cli/Basic.lean",
+    "start_line": 464,
+    "end_line": 464
+  },
+  {
+    "label": "Function",
+    "name": "positionalArg?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.positionalArg?",
+    "path": "Cli/Basic.lean",
+    "start_line": 459,
+    "end_line": 459
+  },
+  {
+    "label": "Function",
+    "name": "variableArg!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.variableArg!",
+    "path": "Cli/Basic.lean",
+    "start_line": 447,
+    "end_line": 447
+  },
+  {
+    "label": "Function",
+    "name": "version!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.Meta.version!",
+    "path": "Cli/Basic.lean",
+    "start_line": 443,
+    "end_line": 443
+  },
+  {
+    "label": "Function",
+    "name": "applyExtensions",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.applyExtensions",
+    "path": "Cli/Basic.lean",
+    "start_line": 1569,
+    "end_line": 1574
+  },
+  {
+    "label": "Function",
+    "name": "error",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.error",
+    "path": "Cli/Basic.lean",
+    "start_line": 1187,
+    "end_line": 1191
+  },
+  {
+    "label": "Function",
+    "name": "flagInfo",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.flagInfo",
+    "path": "Cli/Basic.lean",
+    "start_line": 1154,
+    "end_line": 1160
+  },
+  {
+    "label": "Function",
+    "name": "hasExtension",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.hasExtension",
+    "path": "Cli/Basic.lean",
+    "start_line": 939,
+    "end_line": 939
+  },
+  {
+    "label": "Function",
+    "name": "hasSubCmd",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.hasSubCmd",
+    "path": "Cli/Basic.lean",
+    "start_line": 937,
+    "end_line": 937
+  },
+  {
+    "label": "Function",
+    "name": "help",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.help",
+    "path": "Cli/Basic.lean",
+    "start_line": 1176,
+    "end_line": 1184
+  },
+  {
+    "label": "Function",
+    "name": "metaDataInfo",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.metaDataInfo",
+    "path": "Cli/Basic.lean",
+    "start_line": 1140,
+    "end_line": 1145
+  },
+  {
+    "label": "Function",
+    "name": "mk",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.mk",
+    "path": "Cli/Basic.lean",
+    "start_line": 912,
+    "end_line": 926
+  },
+  {
+    "label": "Function",
+    "name": "mk'",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.mk'",
+    "path": "Cli/Basic.lean",
+    "start_line": 888,
+    "end_line": 896
+  },
+  {
+    "label": "Function",
+    "name": "parse",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.parse",
+    "path": "Cli/Basic.lean",
+    "start_line": 1565,
+    "end_line": 1566
+  },
+  {
+    "label": "Function",
+    "name": "positionalArgInfo",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.positionalArgInfo",
+    "path": "Cli/Basic.lean",
+    "start_line": 1162,
+    "end_line": 1169
+  },
+  {
+    "label": "Function",
+    "name": "printError",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.printError",
+    "path": "Cli/Basic.lean",
+    "start_line": 1196,
+    "end_line": 1196
+  },
+  {
+    "label": "Function",
+    "name": "printHelp",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.printHelp",
+    "path": "Cli/Basic.lean",
+    "start_line": 1194,
+    "end_line": 1194
+  },
+  {
+    "label": "Function",
+    "name": "printVersion!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.printVersion!",
+    "path": "Cli/Basic.lean",
+    "start_line": 1198,
+    "end_line": 1198
+  },
+  {
+    "label": "Function",
+    "name": "run",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.run",
+    "path": "Cli/Basic.lean",
+    "start_line": 856,
+    "end_line": 856
+  },
+  {
+    "label": "Function",
+    "name": "subCmd!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.subCmd!",
+    "path": "Cli/Basic.lean",
+    "start_line": 934,
+    "end_line": 934
+  },
+  {
+    "label": "Function",
+    "name": "subCmd?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.subCmd?",
+    "path": "Cli/Basic.lean",
+    "start_line": 929,
+    "end_line": 929
+  },
+  {
+    "label": "Function",
+    "name": "subCmds",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.subCmds",
+    "path": "Cli/Basic.lean",
+    "start_line": 858,
+    "end_line": 858
+  },
+  {
+    "label": "Function",
+    "name": "subCommandInfo",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.subCommandInfo",
+    "path": "Cli/Basic.lean",
+    "start_line": 1171,
+    "end_line": 1173
+  },
+  {
+    "label": "Function",
+    "name": "update",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.update",
+    "path": "Cli/Basic.lean",
+    "start_line": 862,
+    "end_line": 869
+  },
+  {
+    "label": "Function",
+    "name": "updateParentNames",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.updateParentNames",
+    "path": "Cli/Basic.lean",
+    "start_line": 872,
+    "end_line": 878
+  },
+  {
+    "label": "Function",
+    "name": "usageInfo",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.usageInfo",
+    "path": "Cli/Basic.lean",
+    "start_line": 1147,
+    "end_line": 1152
+  },
+  {
+    "label": "Function",
+    "name": "validate",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.validate",
+    "path": "Cli/Basic.lean",
+    "start_line": 1611,
+    "end_line": 1624
+  },
+  {
+    "label": "Function",
+    "name": "\u00abmeta\u00bb",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.\u00abmeta\u00bb",
+    "path": "Cli/Basic.lean",
+    "start_line": 854,
+    "end_line": 854
+  },
+  {
+    "label": "Function",
+    "name": "description",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.description",
+    "path": "Cli/Basic.lean",
+    "start_line": 746,
+    "end_line": 746
+  },
+  {
+    "label": "Function",
+    "name": "flag!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.flag!",
+    "path": "Cli/Basic.lean",
+    "start_line": 779,
+    "end_line": 779
+  },
+  {
+    "label": "Function",
+    "name": "flag?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.flag?",
+    "path": "Cli/Basic.lean",
+    "start_line": 774,
+    "end_line": 774
+  },
+  {
+    "label": "Function",
+    "name": "flagByShortName!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.flagByShortName!",
+    "path": "Cli/Basic.lean",
+    "start_line": 794,
+    "end_line": 794
+  },
+  {
+    "label": "Function",
+    "name": "flagByShortName?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.flagByShortName?",
+    "path": "Cli/Basic.lean",
+    "start_line": 789,
+    "end_line": 789
+  },
+  {
+    "label": "Function",
+    "name": "flags",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.flags",
+    "path": "Cli/Basic.lean",
+    "start_line": 750,
+    "end_line": 750
+  },
+  {
+    "label": "Function",
+    "name": "fullName",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.fullName",
+    "path": "Cli/Basic.lean",
+    "start_line": 757,
+    "end_line": 757
+  },
+  {
+    "label": "Function",
+    "name": "furtherInformation!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.furtherInformation!",
+    "path": "Cli/Basic.lean",
+    "start_line": 762,
+    "end_line": 762
+  },
+  {
+    "label": "Function",
+    "name": "furtherInformation?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.furtherInformation?",
+    "path": "Cli/Basic.lean",
+    "start_line": 748,
+    "end_line": 748
+  },
+  {
+    "label": "Function",
+    "name": "hasFlag",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.hasFlag",
+    "path": "Cli/Basic.lean",
+    "start_line": 784,
+    "end_line": 784
+  },
+  {
+    "label": "Function",
+    "name": "hasFlagByShortName",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.hasFlagByShortName",
+    "path": "Cli/Basic.lean",
+    "start_line": 799,
+    "end_line": 799
+  },
+  {
+    "label": "Function",
+    "name": "hasFurtherInformation",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.hasFurtherInformation",
+    "path": "Cli/Basic.lean",
+    "start_line": 769,
+    "end_line": 769
+  },
+  {
+    "label": "Function",
+    "name": "hasPositionalArg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.hasPositionalArg",
+    "path": "Cli/Basic.lean",
+    "start_line": 786,
+    "end_line": 786
+  },
+  {
+    "label": "Function",
+    "name": "hasSubCmd",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.hasSubCmd",
+    "path": "Cli/Basic.lean",
+    "start_line": 801,
+    "end_line": 801
+  },
+  {
+    "label": "Function",
+    "name": "hasVariableArg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.hasVariableArg",
+    "path": "Cli/Basic.lean",
+    "start_line": 771,
+    "end_line": 771
+  },
+  {
+    "label": "Function",
+    "name": "hasVersion",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.hasVersion",
+    "path": "Cli/Basic.lean",
+    "start_line": 767,
+    "end_line": 767
+  },
+  {
+    "label": "Function",
+    "name": "mk",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.mk",
+    "path": "Cli/Basic.lean",
+    "start_line": 693,
+    "end_line": 708
+  },
+  {
+    "label": "Function",
+    "name": "mk'",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.mk'",
+    "path": "Cli/Basic.lean",
+    "start_line": 659,
+    "end_line": 664
+  },
+  {
+    "label": "Function",
+    "name": "mkWithHelpAndVersionFlags",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.mkWithHelpAndVersionFlags",
+    "path": "Cli/Basic.lean",
+    "start_line": 724,
+    "end_line": 739
+  },
+  {
+    "label": "Function",
+    "name": "mkWithHelpAndVersionFlags'",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.mkWithHelpAndVersionFlags'",
+    "path": "Cli/Basic.lean",
+    "start_line": 673,
+    "end_line": 678
+  },
+  {
+    "label": "Function",
+    "name": "name",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.name",
+    "path": "Cli/Basic.lean",
+    "start_line": 742,
+    "end_line": 742
+  },
+  {
+    "label": "Function",
+    "name": "ofFullCmd",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.ofFullCmd",
+    "path": "Cli/Basic.lean",
+    "start_line": 964,
+    "end_line": 965
+  },
+  {
+    "label": "Function",
+    "name": "originalFullName?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.originalFullName?",
+    "path": "Cli/Basic.lean",
+    "start_line": 609,
+    "end_line": 609
+  },
+  {
+    "label": "Function",
+    "name": "positionalArg!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.positionalArg!",
+    "path": "Cli/Basic.lean",
+    "start_line": 781,
+    "end_line": 781
+  },
+  {
+    "label": "Function",
+    "name": "positionalArg?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.positionalArg?",
+    "path": "Cli/Basic.lean",
+    "start_line": 776,
+    "end_line": 776
+  },
+  {
+    "label": "Function",
+    "name": "positionalArgs",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.positionalArgs",
+    "path": "Cli/Basic.lean",
+    "start_line": 752,
+    "end_line": 752
+  },
+  {
+    "label": "Function",
+    "name": "run",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.run",
+    "path": "Cli/Basic.lean",
+    "start_line": 606,
+    "end_line": 606
+  },
+  {
+    "label": "Function",
+    "name": "subCmd!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.subCmd!",
+    "path": "Cli/Basic.lean",
+    "start_line": 796,
+    "end_line": 796
+  },
+  {
+    "label": "Function",
+    "name": "subCmd?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.subCmd?",
+    "path": "Cli/Basic.lean",
+    "start_line": 791,
+    "end_line": 791
+  },
+  {
+    "label": "Function",
+    "name": "subCmds",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.subCmds",
+    "path": "Cli/Basic.lean",
+    "start_line": 608,
+    "end_line": 608
+  },
+  {
+    "label": "Function",
+    "name": "toFullCmd",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.toFullCmd",
+    "path": "Cli/Basic.lean",
+    "start_line": 968,
+    "end_line": 988
+  },
+  {
+    "label": "Function",
+    "name": "toFullCmdWithoutExtensions",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.toFullCmdWithoutExtensions",
+    "path": "Cli/Basic.lean",
+    "start_line": 991,
+    "end_line": 992
+  },
+  {
+    "label": "Function",
+    "name": "update",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.update",
+    "path": "Cli/Basic.lean",
+    "start_line": 637,
+    "end_line": 651
+  },
+  {
+    "label": "Function",
+    "name": "update'",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.update'",
+    "path": "Cli/Basic.lean",
+    "start_line": 617,
+    "end_line": 623
+  },
+  {
+    "label": "Function",
+    "name": "variableArg!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.variableArg!",
+    "path": "Cli/Basic.lean",
+    "start_line": 764,
+    "end_line": 764
+  },
+  {
+    "label": "Function",
+    "name": "variableArg?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.variableArg?",
+    "path": "Cli/Basic.lean",
+    "start_line": 754,
+    "end_line": 754
+  },
+  {
+    "label": "Function",
+    "name": "version!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.version!",
+    "path": "Cli/Basic.lean",
+    "start_line": 760,
+    "end_line": 760
+  },
+  {
+    "label": "Function",
+    "name": "version?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.version?",
+    "path": "Cli/Basic.lean",
+    "start_line": 744,
+    "end_line": 744
+  },
+  {
+    "label": "Function",
+    "name": "\u00abmeta\u00bb",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ExtendableCmd.\u00abmeta\u00bb",
+    "path": "Cli/Basic.lean",
+    "start_line": 604,
+    "end_line": 604
+  },
+  {
+    "label": "Function",
+    "name": "then",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Extension.then",
+    "path": "Cli/Basic.lean",
+    "start_line": 834,
+    "end_line": 838
+  },
+  {
+    "label": "Function",
+    "name": "hasShortName",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Flag.hasShortName",
+    "path": "Cli/Basic.lean",
+    "start_line": 328,
+    "end_line": 328
+  },
+  {
+    "label": "Function",
+    "name": "isParamless",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Flag.isParamless",
+    "path": "Cli/Basic.lean",
+    "start_line": 331,
+    "end_line": 331
+  },
+  {
+    "label": "Function",
+    "name": "paramless",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Flag.paramless",
+    "path": "Cli/Basic.lean",
+    "start_line": 314,
+    "end_line": 323
+  },
+  {
+    "label": "Function",
+    "name": "shortName!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Flag.shortName!",
+    "path": "Cli/Basic.lean",
+    "start_line": 326,
+    "end_line": 326
+  },
+  {
+    "label": "Function",
+    "name": "matchLength",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.List.matchLength",
+    "path": "Cli/Basic.lean",
+    "start_line": 15,
+    "end_line": 19
+  },
+  {
+    "label": "Function",
+    "name": "isValid",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ModuleName.isValid",
+    "path": "Cli/Basic.lean",
+    "start_line": 233,
+    "end_line": 240
+  },
+  {
+    "label": "Function",
+    "name": "msg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseError.Kind.msg",
+    "path": "Cli/Basic.lean",
+    "start_line": 1284,
+    "end_line": 1293
+  },
+  {
+    "label": "Function",
+    "name": "ParseM",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM",
+    "path": "Cli/Basic.lean",
+    "start_line": 1312,
+    "end_line": 1312
+  },
+  {
+    "label": "Function",
+    "name": "args",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.args",
+    "path": "Cli/Basic.lean",
+    "start_line": 1317,
+    "end_line": 1317
+  },
+  {
+    "label": "Function",
+    "name": "cmd",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.cmd",
+    "path": "Cli/Basic.lean",
+    "start_line": 1319,
+    "end_line": 1319
+  },
+  {
+    "label": "Function",
+    "name": "ensureFlagUnique",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.ensureFlagUnique",
+    "path": "Cli/Basic.lean",
+    "start_line": 1382,
+    "end_line": 1384
+  },
+  {
+    "label": "Function",
+    "name": "ensureFlagWellTyped",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.ensureFlagWellTyped",
+    "path": "Cli/Basic.lean",
+    "start_line": 1386,
+    "end_line": 1388
+  },
+  {
+    "label": "Function",
+    "name": "flag?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.flag?",
+    "path": "Cli/Basic.lean",
+    "start_line": 1326,
+    "end_line": 1330
+  },
+  {
+    "label": "Function",
+    "name": "idx",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.idx",
+    "path": "Cli/Basic.lean",
+    "start_line": 1318,
+    "end_line": 1318
+  },
+  {
+    "label": "Function",
+    "name": "parent?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.parent?",
+    "path": "Cli/Basic.lean",
+    "start_line": 1320,
+    "end_line": 1320
+  },
+  {
+    "label": "Function",
+    "name": "parse",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.parse",
+    "path": "Cli/Basic.lean",
+    "start_line": 1532,
+    "end_line": 1556
+  },
+  {
+    "label": "Function",
+    "name": "parseArgs",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.parseArgs",
+    "path": "Cli/Basic.lean",
+    "start_line": 1522,
+    "end_line": 1530
+  },
+  {
+    "label": "Function",
+    "name": "parseEndOfFlags",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.parseEndOfFlags",
+    "path": "Cli/Basic.lean",
+    "start_line": 1363,
+    "end_line": 1369
+  },
+  {
+    "label": "Function",
+    "name": "parseError",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.parseError",
+    "path": "Cli/Basic.lean",
+    "start_line": 1347,
+    "end_line": 1347
+  },
+  {
+    "label": "Function",
+    "name": "parseFlag",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.parseFlag",
+    "path": "Cli/Basic.lean",
+    "start_line": 1485,
+    "end_line": 1498
+  },
+  {
+    "label": "Function",
+    "name": "parsePositionalArg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.parsePositionalArg",
+    "path": "Cli/Basic.lean",
+    "start_line": 1500,
+    "end_line": 1509
+  },
+  {
+    "label": "Function",
+    "name": "parseSubCmds",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.parseSubCmds",
+    "path": "Cli/Basic.lean",
+    "start_line": 1349,
+    "end_line": 1361
+  },
+  {
+    "label": "Function",
+    "name": "parseVariableArg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.parseVariableArg",
+    "path": "Cli/Basic.lean",
+    "start_line": 1511,
+    "end_line": 1520
+  },
+  {
+    "label": "Function",
+    "name": "parsedFlags",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.parsedFlags",
+    "path": "Cli/Basic.lean",
+    "start_line": 1321,
+    "end_line": 1321
+  },
+  {
+    "label": "Function",
+    "name": "parsedPositionalArgs",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.parsedPositionalArgs",
+    "path": "Cli/Basic.lean",
+    "start_line": 1322,
+    "end_line": 1322
+  },
+  {
+    "label": "Function",
+    "name": "parsedVariableArgs",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.parsedVariableArgs",
+    "path": "Cli/Basic.lean",
+    "start_line": 1323,
+    "end_line": 1323
+  },
+  {
+    "label": "Function",
+    "name": "peek?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.peek?",
+    "path": "Cli/Basic.lean",
+    "start_line": 1324,
+    "end_line": 1324
+  },
+  {
+    "label": "Function",
+    "name": "peekNext?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.peekNext?",
+    "path": "Cli/Basic.lean",
+    "start_line": 1325,
+    "end_line": 1325
+  },
+  {
+    "label": "Function",
+    "name": "pushParsedFlag",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.pushParsedFlag",
+    "path": "Cli/Basic.lean",
+    "start_line": 1338,
+    "end_line": 1339
+  },
+  {
+    "label": "Function",
+    "name": "pushParsedPositionalArg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.pushParsedPositionalArg",
+    "path": "Cli/Basic.lean",
+    "start_line": 1340,
+    "end_line": 1341
+  },
+  {
+    "label": "Function",
+    "name": "pushParsedVariableArg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.pushParsedVariableArg",
+    "path": "Cli/Basic.lean",
+    "start_line": 1342,
+    "end_line": 1343
+  },
+  {
+    "label": "Function",
+    "name": "readEqFlag?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.readEqFlag?",
+    "path": "Cli/Basic.lean",
+    "start_line": 1422,
+    "end_line": 1438
+  },
+  {
+    "label": "Function",
+    "name": "readFlagContent?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.readFlagContent?",
+    "path": "Cli/Basic.lean",
+    "start_line": 1371,
+    "end_line": 1380
+  },
+  {
+    "label": "Function",
+    "name": "readMultiFlag?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.readMultiFlag?",
+    "path": "Cli/Basic.lean",
+    "start_line": 1390,
+    "end_line": 1420
+  },
+  {
+    "label": "Function",
+    "name": "readParamlessFlag?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.readParamlessFlag?",
+    "path": "Cli/Basic.lean",
+    "start_line": 1473,
+    "end_line": 1483
+  },
+  {
+    "label": "Function",
+    "name": "readPrefixFlag?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.readPrefixFlag?",
+    "path": "Cli/Basic.lean",
+    "start_line": 1455,
+    "end_line": 1471
+  },
+  {
+    "label": "Function",
+    "name": "readWsFlag?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.readWsFlag?",
+    "path": "Cli/Basic.lean",
+    "start_line": 1440,
+    "end_line": 1453
+  },
+  {
+    "label": "Function",
+    "name": "setCmd",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.setCmd",
+    "path": "Cli/Basic.lean",
+    "start_line": 1334,
+    "end_line": 1335
+  },
+  {
+    "label": "Function",
+    "name": "setIdx",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.setIdx",
+    "path": "Cli/Basic.lean",
+    "start_line": 1332,
+    "end_line": 1333
+  },
+  {
+    "label": "Function",
+    "name": "setParent",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.setParent",
+    "path": "Cli/Basic.lean",
+    "start_line": 1336,
+    "end_line": 1337
+  },
+  {
+    "label": "Function",
+    "name": "skip",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.ParseM.skip",
+    "path": "Cli/Basic.lean",
+    "start_line": 1344,
+    "end_line": 1345
+  },
+  {
+    "label": "Function",
+    "name": "as!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.Arg.as!",
+    "path": "Cli/Basic.lean",
+    "start_line": 410,
+    "end_line": 411
+  },
+  {
+    "label": "Function",
+    "name": "as?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.Arg.as?",
+    "path": "Cli/Basic.lean",
+    "start_line": 402,
+    "end_line": 403
+  },
+  {
+    "label": "Function",
+    "name": "hasSubCmd",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.Cmd.hasSubCmd",
+    "path": "Cli/Basic.lean",
+    "start_line": 526,
+    "end_line": 526
+  },
+  {
+    "label": "Function",
+    "name": "ofFullCmd",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.Cmd.ofFullCmd",
+    "path": "Cli/Basic.lean",
+    "start_line": 945,
+    "end_line": 946
+  },
+  {
+    "label": "Function",
+    "name": "subCmd!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.Cmd.subCmd!",
+    "path": "Cli/Basic.lean",
+    "start_line": 523,
+    "end_line": 523
+  },
+  {
+    "label": "Function",
+    "name": "subCmd?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.Cmd.subCmd?",
+    "path": "Cli/Basic.lean",
+    "start_line": 520,
+    "end_line": 520
+  },
+  {
+    "label": "Function",
+    "name": "subCmds",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.Cmd.subCmds",
+    "path": "Cli/Basic.lean",
+    "start_line": 517,
+    "end_line": 517
+  },
+  {
+    "label": "Function",
+    "name": "toFullCmd",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.Cmd.toFullCmd",
+    "path": "Cli/Basic.lean",
+    "start_line": 949,
+    "end_line": 954
+  },
+  {
+    "label": "Function",
+    "name": "\u00abmeta\u00bb",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.Cmd.\u00abmeta\u00bb",
+    "path": "Cli/Basic.lean",
+    "start_line": 515,
+    "end_line": 515
+  },
+  {
+    "label": "Function",
+    "name": "as!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.Flag.as!",
+    "path": "Cli/Basic.lean",
+    "start_line": 377,
+    "end_line": 378
+  },
+  {
+    "label": "Function",
+    "name": "as?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.Flag.as?",
+    "path": "Cli/Basic.lean",
+    "start_line": 369,
+    "end_line": 370
+  },
+  {
+    "label": "Function",
+    "name": "error",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.error",
+    "path": "Cli/Basic.lean",
+    "start_line": 1206,
+    "end_line": 1206
+  },
+  {
+    "label": "Function",
+    "name": "hasParent",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.hasParent",
+    "path": "Cli/Basic.lean",
+    "start_line": 548,
+    "end_line": 548
+  },
+  {
+    "label": "Function",
+    "name": "hasPositionalArg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.hasPositionalArg",
+    "path": "Cli/Basic.lean",
+    "start_line": 563,
+    "end_line": 563
+  },
+  {
+    "label": "Function",
+    "name": "help",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.help",
+    "path": "Cli/Basic.lean",
+    "start_line": 1203,
+    "end_line": 1203
+  },
+  {
+    "label": "Function",
+    "name": "instToStringArg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.instToStringArg",
+    "path": "Cli/Basic.lean",
+    "start_line": 392,
+    "end_line": 393
+  },
+  {
+    "label": "Function",
+    "name": "instToStringFlag",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.instToStringFlag",
+    "path": "Cli/Basic.lean",
+    "start_line": 359,
+    "end_line": 360
+  },
+  {
+    "label": "Function",
+    "name": "instToStringParsed",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.instToStringParsed",
+    "path": "Cli/Basic.lean",
+    "start_line": 583,
+    "end_line": 586
+  },
+  {
+    "label": "Function",
+    "name": "parent!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.parent!",
+    "path": "Cli/Basic.lean",
+    "start_line": 545,
+    "end_line": 545
+  },
+  {
+    "label": "Function",
+    "name": "printError",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.printError",
+    "path": "Cli/Basic.lean",
+    "start_line": 1211,
+    "end_line": 1211
+  },
+  {
+    "label": "Function",
+    "name": "printHelp",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.printHelp",
+    "path": "Cli/Basic.lean",
+    "start_line": 1209,
+    "end_line": 1209
+  },
+  {
+    "label": "Function",
+    "name": "printVersion!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.printVersion!",
+    "path": "Cli/Basic.lean",
+    "start_line": 1213,
+    "end_line": 1213
+  },
+  {
+    "label": "Function",
+    "name": "toCmd",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Parsed.toCmd",
+    "path": "Cli/Basic.lean",
+    "start_line": 958,
+    "end_line": 959
+  },
+  {
+    "label": "Function",
+    "name": "indent",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.String.indent",
+    "path": "Cli/Basic.lean",
+    "start_line": 115,
+    "end_line": 118
+  },
+  {
+    "label": "Function",
+    "name": "optJoin",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.String.optJoin",
+    "path": "Cli/Basic.lean",
+    "start_line": 123,
+    "end_line": 124
+  },
+  {
+    "label": "Function",
+    "name": "trimTrailingSpaces",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.String.trimTrailingSpaces",
+    "path": "Cli/Basic.lean",
+    "start_line": 55,
+    "end_line": 56
+  },
+  {
+    "label": "Function",
+    "name": "wrapAt!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.String.wrapAt!",
+    "path": "Cli/Basic.lean",
+    "start_line": 49,
+    "end_line": 50
+  },
+  {
+    "label": "Function",
+    "name": "wrapAt?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.String.wrapAt?",
+    "path": "Cli/Basic.lean",
+    "start_line": 27,
+    "end_line": 42
+  },
+  {
+    "label": "Function",
+    "name": "wrapWordsAt!",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.String.wrapWordsAt!",
+    "path": "Cli/Basic.lean",
+    "start_line": 108,
+    "end_line": 109
+  },
+  {
+    "label": "Function",
+    "name": "wrapWordsAt?",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.String.wrapWordsAt?",
+    "path": "Cli/Basic.lean",
+    "start_line": 66,
+    "end_line": 98
+  },
+  {
+    "label": "Function",
+    "name": "expandFlag",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.expandFlag",
+    "path": "Cli/Basic.lean",
+    "start_line": 1049,
+    "end_line": 1062
+  },
+  {
+    "label": "Function",
+    "name": "expandLiteralIdent",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.expandLiteralIdent",
+    "path": "Cli/Basic.lean",
+    "start_line": 1024,
+    "end_line": 1029
+  },
+  {
+    "label": "Function",
+    "name": "expandNameableStringArg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.expandNameableStringArg",
+    "path": "Cli/Basic.lean",
+    "start_line": 1021,
+    "end_line": 1022
+  },
+  {
+    "label": "Function",
+    "name": "expandPositionalArg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.expandPositionalArg",
+    "path": "Cli/Basic.lean",
+    "start_line": 1039,
+    "end_line": 1042
+  },
+  {
+    "label": "Function",
+    "name": "expandRunFun",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.expandRunFun",
+    "path": "Cli/Basic.lean",
+    "start_line": 1031,
+    "end_line": 1037
+  },
+  {
+    "label": "Function",
+    "name": "expandVariableArg",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.expandVariableArg",
+    "path": "Cli/Basic.lean",
+    "start_line": 1044,
+    "end_line": 1047
+  },
+  {
+    "label": "Function",
+    "name": "indentation",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.indentation",
+    "path": "Cli/Basic.lean",
+    "start_line": 1098,
+    "end_line": 1098
+  },
+  {
+    "label": "Function",
+    "name": "instBEqParamType",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.instBEqParamType",
+    "path": "Cli/Basic.lean",
+    "start_line": 280,
+    "end_line": 281
+  },
+  {
+    "label": "Function",
+    "name": "instCoeDepTypeParamType",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.instCoeDepTypeParamType",
+    "path": "Cli/Basic.lean",
+    "start_line": 286,
+    "end_line": 287
+  },
+  {
+    "label": "Function",
+    "name": "instParseableTypeArray",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.instParseableTypeArray",
+    "path": "Cli/Basic.lean",
+    "start_line": 259,
+    "end_line": 267
+  },
+  {
+    "label": "Function",
+    "name": "instParseableTypeBool",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.instParseableTypeBool",
+    "path": "Cli/Basic.lean",
+    "start_line": 201,
+    "end_line": 206
+  },
+  {
+    "label": "Function",
+    "name": "instParseableTypeInt",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.instParseableTypeInt",
+    "path": "Cli/Basic.lean",
+    "start_line": 219,
+    "end_line": 224
+  },
+  {
+    "label": "Function",
+    "name": "instParseableTypeModuleName",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.instParseableTypeModuleName",
+    "path": "Cli/Basic.lean",
+    "start_line": 245,
+    "end_line": 257
+  },
+  {
+    "label": "Function",
+    "name": "instParseableTypeNat",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.instParseableTypeNat",
+    "path": "Cli/Basic.lean",
+    "start_line": 212,
+    "end_line": 217
+  },
+  {
+    "label": "Function",
+    "name": "instParseableTypeString",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.instParseableTypeString",
+    "path": "Cli/Basic.lean",
+    "start_line": 208,
+    "end_line": 210
+  },
+  {
+    "label": "Function",
+    "name": "instParseableTypeUnit",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.instParseableTypeUnit",
+    "path": "Cli/Basic.lean",
+    "start_line": 197,
+    "end_line": 199
+  },
+  {
+    "label": "Function",
+    "name": "instReprParamType",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.instReprParamType",
+    "path": "Cli/Basic.lean",
+    "start_line": 283,
+    "end_line": 284
+  },
+  {
+    "label": "Function",
+    "name": "instToStringInputFlag",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.instToStringInputFlag",
+    "path": "Cli/Basic.lean",
+    "start_line": 1225,
+    "end_line": 1228
+  },
+  {
+    "label": "Function",
+    "name": "line",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.line",
+    "path": "Cli/Basic.lean",
+    "start_line": 1102,
+    "end_line": 1102
+  },
+  {
+    "label": "Function",
+    "name": "lines",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.lines",
+    "path": "Cli/Basic.lean",
+    "start_line": 1104,
+    "end_line": 1104
+  },
+  {
+    "label": "Function",
+    "name": "maxIndentedWidth",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.maxIndentedWidth",
+    "path": "Cli/Basic.lean",
+    "start_line": 1100,
+    "end_line": 1100
+  },
+  {
+    "label": "Function",
+    "name": "maxWidth",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.maxWidth",
+    "path": "Cli/Basic.lean",
+    "start_line": 1096,
+    "end_line": 1096
+  },
+  {
+    "label": "Function",
+    "name": "renderSection",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.renderSection",
+    "path": "Cli/Basic.lean",
+    "start_line": 1112,
+    "end_line": 1125
+  },
+  {
+    "label": "Function",
+    "name": "renderTable",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.renderTable",
+    "path": "Cli/Basic.lean",
+    "start_line": 1131,
+    "end_line": 1137
+  },
+  {
+    "label": "Function",
+    "name": "rightUnionBy",
+    "qualified_name": "lean4-cli.Cli.Extensions.Cli.Array.rightUnionBy",
+    "path": "Cli/Extensions.lean",
+    "start_line": 30,
+    "end_line": 37
+  },
+  {
+    "label": "Function",
+    "name": "author",
+    "qualified_name": "lean4-cli.Cli.Extensions.Cli.author",
+    "path": "Cli/Extensions.lean",
+    "start_line": 49,
+    "end_line": 51
+  },
+  {
+    "label": "Function",
+    "name": "defaultValues!",
+    "qualified_name": "lean4-cli.Cli.Extensions.Cli.defaultValues!",
+    "path": "Cli/Extensions.lean",
+    "start_line": 106,
+    "end_line": 117
+  },
+  {
+    "label": "Function",
+    "name": "helpSubCommand",
+    "qualified_name": "lean4-cli.Cli.Extensions.Cli.helpSubCommand",
+    "path": "Cli/Extensions.lean",
+    "start_line": 64,
+    "end_line": 81
+  },
+  {
+    "label": "Function",
+    "name": "longDescription",
+    "qualified_name": "lean4-cli.Cli.Extensions.Cli.longDescription",
+    "path": "Cli/Extensions.lean",
+    "start_line": 54,
+    "end_line": 61
+  },
+  {
+    "label": "Function",
+    "name": "require!",
+    "qualified_name": "lean4-cli.Cli.Extensions.Cli.require!",
+    "path": "Cli/Extensions.lean",
+    "start_line": 128,
+    "end_line": 138
+  },
+  {
+    "label": "Function",
+    "name": "versionSubCommand!",
+    "qualified_name": "lean4-cli.Cli.Extensions.Cli.versionSubCommand!",
+    "path": "Cli/Extensions.lean",
+    "start_line": 84,
+    "end_line": 97
+  }
+]
+--- stderr

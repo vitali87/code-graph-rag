@@ -503,7 +503,7 @@ LANGUAGE_METADATA: dict[SupportedLanguage, LanguageMetadata] = {
     ),
     SupportedLanguage.LEAN: LanguageMetadata(
         LanguageStatus.FULL,
-        "def/theorem/lemma/abbrev/instance/opaque/axiom declarations, structures, type classes and inductive types with their fields and constructors, extends inheritance, namespaces and sections, open/export, attributes and modifiers, doc comments, imports resolved to modules, Lake packages and dependencies, applications and references as calls (dot notation, pipelines, tactic arguments). The grammar parses a subset of Lean's extensible syntax: a command it cannot parse keeps its declaration and loses only the part it could not read",
+        "def/theorem/lemma/abbrev/instance/opaque/axiom declarations, structures, type classes and inductive types with their fields and constructors, extends inheritance, instances as implementations, namespaces, sections and open, attributes, modifiers and doc comments, imports resolved to modules, Lake packages, every use of a declaration as a call (applications, proof terms, tactic arguments, dot notation on typed locals). The grammar reads a subset of Lean's extensible syntax: a command it cannot parse keeps its declaration and loses only what could not be read",
         "Lean 4",
     ),
 }

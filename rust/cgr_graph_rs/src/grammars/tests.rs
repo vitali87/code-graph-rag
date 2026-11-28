@@ -40,8 +40,8 @@ fn every_grammar_loads_on_this_runtime() {
         let language = grammar.language();
         let name = language.name();
         assert!(name.is_none() || name == Some(grammar.name), "{name:?}");
-        // Lean's crate ships no queries, so cgr's own file is its only
-        // highlights query (codebase_rag/queries/highlights/lean.scm).
+        // Lean's crate ships no queries. cgr reads a Lean declaration's
+        // modifiers and attributes from the tree, so it needs none.
         assert_eq!(
             grammar.highlights.is_empty(),
             grammar.name == "lean",

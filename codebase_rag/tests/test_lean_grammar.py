@@ -150,7 +150,10 @@ class TestLoader:
             assert lean[cs.QUERY_CLASSES] is not None
             assert lean[cs.QUERY_CALLS] is not None
             assert lean[cs.QUERY_IMPORTS] is not None
-            assert lean[cs.QUERY_HIGHLIGHTS] is not None
+            # The crate packages no queries and cgr adds none: a Lean
+            # declaration's modifiers and attributes are read from the tree
+            # (parsers.lean.utils), not from a highlights query.
+            assert lean[cs.QUERY_HIGHLIGHTS] is None
 
     def test_no_python_package_names_the_lean_grammar(self) -> None:
         # Nothing to import, so nothing to fall back on: the name is free on

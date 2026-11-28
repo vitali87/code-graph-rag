@@ -1,0 +1,14 @@
+> tools/call glosses {"target": "lean4-cli.Cli.Basic.Cli.Cmd.help"}
+isError: false
+--- text
+{
+  "target": {
+    "label": "Function",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.help",
+    "path": "Cli/Basic.lean",
+    "start_line": 1176,
+    "end_line": 1184
+  },
+  "annotating": [],
+  "mentioning": []
+}
