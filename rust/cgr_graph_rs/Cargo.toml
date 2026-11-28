@@ -1,6 +1,6 @@
 [package]
 name = "cgr_graph_rs"
-version = "0.1.19"
+version = "0.1.20"
 edition = "2021"
 description = "Native acceleration for code-graph-rag: its embedded graph, and its indexer's tree walks"
 license = "MIT"
@@ -46,6 +46,13 @@ tree-sitter = "=0.27.2"
 tree-sitter-c = { git = "https://github.com/vitali87/tree-sitter-c", rev = "fa327ad98f847f8173fc46926be4165c7971f960" }
 tree-sitter-cpp = { git = "https://github.com/vitali87/tree-sitter-cpp", rev = "b4a7be2f62f36dd460a14b2d1728d42d81d2c486" }
 tree-sitter-go = "=0.25.0"
+# Lean 4 (issue #3838) has no Python package, so the crate is its only
+# grammar: py-tree-sitter parses Lean with the copy compiled here, as it
+# does C and C++. The exact crates.io release, which carries its generated
+# `parser.c` and the layout scanner. It names the tree-sitter 0.25 runtime
+# for its entry point's return type; `[patch.crates-io]` below says how that
+# builds beside the 0.27.2 pinned above.
+tree-sitter-lean4 = "=0.3.0"
 # The grammars' entry points (`LanguageFn`). Already in the build through
 # tree-sitter, so this adds no crate.
 tree-sitter-language = "0.1"
@@ -58,6 +65,17 @@ libc = "0.2"
 
 [dev-dependencies]
 tree-sitter-python = "=0.25.0"
+
+# tree-sitter-lean4 0.3.0 depends on `tree-sitter = "0.25"`, where every
+# other grammar depends on tree-sitter-language. Cargo allows one crate per
+# `links` value and every tree-sitter runtime declares `links =
+# "tree-sitter"`, so the real 0.25 cannot be resolved beside the 0.27.2 the
+# tree walks need. The grammar uses the runtime for the `Language` type
+# alone, so a crate holding only that type takes 0.25's place, and no second
+# C runtime is compiled. The fuzz workspace carries the same patch. Drop
+# both, and the shim, when the grammar moves to tree-sitter-language.
+[patch.crates-io]
+tree-sitter = { path = "shims/tree-sitter-0.25" }
 
 [profile.release]
 lto = "thin"

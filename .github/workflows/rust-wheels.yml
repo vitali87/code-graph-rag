@@ -50,7 +50,9 @@ jobs:
             echo "The crate is new on this branch."
             exit 0
           fi
-          if git diff --quiet "$BASE"...HEAD -- "$CRATE/src" "$CRATE/Cargo.toml" "$CRATE/Cargo.lock"; then
+          # `shims` holds the path crates compiled into the library beside
+          # `src` (Cargo.toml, `[patch.crates-io]`).
+          if git diff --quiet "$BASE"...HEAD -- "$CRATE/src" "$CRATE/shims" "$CRATE/Cargo.toml" "$CRATE/Cargo.lock"; then
             echo "The library is unchanged."
             exit 0
           fi

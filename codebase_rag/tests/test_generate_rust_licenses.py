@@ -93,3 +93,129 @@ def test_a_crate_without_a_repository_looks_only_in_its_own_package(
 
     with pytest.raises(SystemExit, match="lonely 1.0.0: no MIT file"):
         _text(crate, [crate, sibling], found)
+
+
+# tree-sitter-lean4 0.3.0 (issue #3838) declares MIT and packages no licence
+# file, and its repository keeps none either, so there is no text to copy.
+# For the crates named in `WITHOUT_LICENCE_FILE`, and only those, the notice
+# is the SPDX text of the declared licence over the crate's own authors.
+
+_LEAN = "tree-sitter-lean4"
+_LEAN_REPO = "https://github.com/wvhulle/tree-sitter-lean"
+_LEAN_AUTHORS = ("Willem Vanhulle <willemvanhulle@protonmail.com>",)
+
+
+def _crate_text(
+    crate: grl.Crate, crates: list[grl.Crate], found: dict[tuple[str, str], grl.Source]
+) -> str:
+    return grl.crate_licence_text(crate, grl.chosen_licence(crate), crates, found)
+
+
+def test_a_crate_known_to_ship_no_licence_file_gets_the_spdx_text(
+    tmp_path: Path,
+) -> None:
+    assert _LEAN in grl.WITHOUT_LICENCE_FILE
+    crate = grl.Crate(_LEAN, "0.3.0", "MIT")
+    found = {
+        (_LEAN, "0.3.0"): grl.Source(
+            _package(tmp_path, "lean", None), _LEAN_REPO, _LEAN_AUTHORS
+        )
+    }
+
+    text = _crate_text(crate, [crate], found)
+
+    assert text.startswith(grl.TEMPLATE_NOTE.format(licence="MIT"))
+    assert "Copyright (c) Willem Vanhulle\n" in text
+    # The holder's name, not an address to write to.
+    assert "@" not in text
+    assert "<year>" not in text and "<copyright holders>" not in text
+    assert "Permission is hereby granted, free of charge" in text
+    assert 'THE SOFTWARE IS PROVIDED "AS IS"' in text
+
+
+def test_several_authors_are_all_named(tmp_path: Path) -> None:
+    crate = grl.Crate(_LEAN, "0.3.0", "MIT")
+    found = {
+        (_LEAN, "0.3.0"): grl.Source(
+            _package(tmp_path, "lean", None),
+            _LEAN_REPO,
+            ("Julian Berman", "Willem Vanhulle <w@example.org>"),
+        )
+    }
+
+    text = _crate_text(crate, [crate], found)
+
+    assert "Copyright (c) Julian Berman, Willem Vanhulle\n" in text
+
+
+def test_a_listed_crate_that_ships_its_licence_keeps_its_own_text(
+    tmp_path: Path,
+) -> None:
+    # The list is a fallback for a missing file, never a replacement for one:
+    # a later release that packages its licence is quoted, not templated.
+    crate = grl.Crate(_LEAN, "0.4.0", "MIT")
+    found = {
+        (_LEAN, "0.4.0"): grl.Source(
+            _package(tmp_path, "lean", "LICENSE"), _LEAN_REPO, _LEAN_AUTHORS
+        )
+    }
+
+    assert _crate_text(crate, [crate], found) == _MIT
+
+
+def test_an_unlisted_crate_without_a_licence_file_is_still_refused(
+    tmp_path: Path,
+) -> None:
+    crate = grl.Crate("someone-elses-grammar", "1.0.0", "MIT")
+    found = {
+        ("someone-elses-grammar", "1.0.0"): grl.Source(
+            _package(tmp_path, "other", None), _LEAN_REPO, ("A. Author",)
+        )
+    }
+
+    with pytest.raises(SystemExit, match="someone-elses-grammar 1.0.0: no MIT file"):
+        _crate_text(crate, [crate], found)
+
+
+@pytest.mark.parametrize("authors", [(), ("",), ("<only@an.address>",)])
+def test_a_listed_crate_that_names_no_author_is_refused(
+    tmp_path: Path, authors: tuple[str, ...]
+) -> None:
+    # A licence notice needs a copyright holder; none is invented.
+    crate = grl.Crate(_LEAN, "0.3.0", "MIT")
+    found = {
+        (_LEAN, "0.3.0"): grl.Source(
+            _package(tmp_path, "lean", None), _LEAN_REPO, authors
+        )
+    }
+
+    with pytest.raises(SystemExit, match="tree-sitter-lean4 0.3.0: no author"):
+        _crate_text(crate, [crate], found)
+
+
+def test_a_listed_crate_under_a_licence_with_no_template_is_refused(
+    tmp_path: Path,
+) -> None:
+    crate = grl.Crate(_LEAN, "0.3.0", "Zlib")
+    found = {
+        (_LEAN, "0.3.0"): grl.Source(
+            _package(tmp_path, "lean", None), _LEAN_REPO, _LEAN_AUTHORS
+        )
+    }
+
+    with pytest.raises(SystemExit, match="tree-sitter-lean4 0.3.0: no Zlib file"):
+        _crate_text(crate, [crate], found)
+
+
+def test_the_path_crate_standing_in_for_a_runtime_is_not_third_party() -> None:
+    # `shims/tree-sitter-0.25` is this project's own code under its own
+    # licence; only the tree-sitter Cargo fetched is listed.
+    listed = [
+        crate.version for crate in grl.linked_crates() if crate.name == "tree-sitter"
+    ]
+    assert listed == ["0.27.2"]
+    assert _LEAN in {crate.name for crate in grl.linked_crates()}
+
+
+def test_the_committed_licence_file_is_current() -> None:
+    assert grl.main(["--check"]) == 0, "run python scripts/generate_rust_licenses.py"

@@ -1,0 +1,339 @@
+"""The names Lean declarations are given, and the scopes they stand in.
+
+A Lean file is one flat run of commands: `namespace` and `end` are siblings
+of the declarations between them, so a declaration's full name is its own
+dotted name under whatever namespaces are open where it stands. These hold
+that reading, on trees parsed with the grammar the crate compiles in.
+"""
+
+from __future__ import annotations
+
+import pytest
+from tree_sitter import Node, Parser
+
+from codebase_rag import constants as cs
+from codebase_rag.crate_grammars import crate_language
+from codebase_rag.parsers.lean import utils as lean_utils
+
+DECLARATIONS = frozenset(
+    {*cs.LEAN_FUNCTION_DEFINITION_TYPES, *cs.LEAN_TYPE_DEFINITION_TYPES}
+)
+
+
+@pytest.fixture(scope="module")
+def parser() -> Parser:
+    language = crate_language(cs.SupportedLanguage.LEAN)
+    assert language is not None, "cgr_graph_rs compiles no Lean; rebuild the crate"
+    return Parser(language)
+
+
+def _declarations(root: Node) -> list[Node]:
+    found: list[Node] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        # A keyword token has its keyword as its type, so `structure` is both
+        # the declaration and the word that opens it; only the first is named.
+        if node.is_named and node.type in DECLARATIONS:
+            found.append(node)
+        stack.extend(reversed(node.children))
+    return found
+
+
+def _names(parser: Parser, source: str) -> list[str | None]:
+    root = parser.parse(source.encode()).root_node
+    return [lean_utils.lean_declaration_name(node) for node in _declarations(root)]
+
+
+class TestDeclarationNames:
+    def test_a_plain_definition_is_its_name(self, parser: Parser) -> None:
+        assert _names(parser, "def add (a b : Nat) : Nat := a + b\n") == ["add"]
+
+    def test_every_declaration_keyword_names_what_it_declares(
+        self, parser: Parser
+    ) -> None:
+        source = (
+            "def d := 1\n"
+            "theorem t : True := trivial\n"
+            "lemma l : True := trivial\n"
+            "abbrev a := Nat\n"
+            "opaque o : Nat\n"
+            "axiom x : True\n"
+            "structure S where\n  f : Nat\n"
+            "class C (α : Type) where\n  m : α\n"
+            "inductive I where\n  | mk\n"
+            "class inductive CI where\n  | mk\n"
+        )
+        assert _names(parser, source) == [
+            "d",
+            "t",
+            "l",
+            "a",
+            "o",
+            "x",
+            "S",
+            "C",
+            "I",
+            "CI",
+        ]
+
+    def test_a_dotted_name_is_kept_whole(self, parser: Parser) -> None:
+        assert _names(parser, "def Point.add (p q : Point) : Point := p\n") == [
+            "Point.add"
+        ]
+
+    def test_a_namespace_prefixes_what_it_holds(self, parser: Parser) -> None:
+        source = (
+            "def before := 0\n"
+            "namespace Geometry.Plane\n"
+            "def Point.add := 1\n"
+            "structure Point where\n  x : Nat\n"
+            "end Geometry.Plane\n"
+            "def after := 2\n"
+        )
+        assert _names(parser, source) == [
+            "before",
+            "Geometry.Plane.Point.add",
+            "Geometry.Plane.Point",
+            "after",
+        ]
+
+    def test_namespaces_nest(self, parser: Parser) -> None:
+        source = (
+            "namespace A\n"
+            "def one := 1\n"
+            "namespace B\n"
+            "def two := 2\n"
+            "end B\n"
+            "def three := 3\n"
+            "end A\n"
+            "def four := 4\n"
+        )
+        assert _names(parser, source) == ["A.one", "A.B.two", "A.three", "four"]
+
+    def test_a_section_names_nothing(self, parser: Parser) -> None:
+        source = (
+            "namespace A\n"
+            "section Helpers\n"
+            "def one := 1\n"
+            "end Helpers\n"
+            "section\n"
+            "def two := 2\n"
+            "end\n"
+            "def three := 3\n"
+            "end A\n"
+        )
+        assert _names(parser, source) == ["A.one", "A.two", "A.three"]
+
+    def test_root_is_absolute_inside_a_namespace(self, parser: Parser) -> None:
+        source = "namespace A\ndef _root_.B.c := 1\ndef d := 2\nend A\n"
+        assert _names(parser, source) == ["B.c", "A.d"]
+
+    def test_a_name_keeps_the_characters_the_grammar_cannot_lex(
+        self, parser: Parser
+    ) -> None:
+        # The grammar's identifier has no subscripts, so it reads `beq_nil`
+        # and an error. The declaration is `beq_nil₂`, and a different one
+        # from `beq_nil₁`.
+        source = (
+            "theorem beq_nil₁ : True := trivial\n"
+            "theorem beq_nil₂ : True := trivial\n"
+            "def h₁foo.bar₂ := 1\n"
+            "def 𝒜x := 1\n"
+        )
+        assert _names(parser, source) == [
+            "beq_nil₁",
+            "beq_nil₂",
+            "h₁foo.bar₂",
+            "𝒜x",
+        ]
+
+    def test_an_escaped_name_keeps_its_guillemets(self, parser: Parser) -> None:
+        assert _names(parser, "def «my def».x := 1\n") == ["«my def».x"]
+
+    def test_attributes_and_modifiers_are_no_part_of_the_name(
+        self, parser: Parser
+    ) -> None:
+        source = (
+            "namespace N\n"
+            "@[simp] private theorem t : True := trivial\n"
+            "protected noncomputable def d := 1\n"
+            "end N\n"
+        )
+        assert _names(parser, source) == ["N.t", "N.d"]
+
+
+class TestInstanceNames:
+    def test_a_named_instance_is_its_name(self, parser: Parser) -> None:
+        source = 'instance instShow : ToString Point := ⟨fun _ => "p"⟩\n'
+        assert _names(parser, source) == ["instShow"]
+
+    @pytest.mark.parametrize(
+        ("header", "name"),
+        [
+            ("instance : Add Point", "instAddPoint"),
+            ("instance : ToString (Option α)", "instToStringOption"),
+            ("instance [Monad m] : Foo (StateT σ m)", "instFooStateT"),
+            ("instance : Inhabited Geometry.Point", "instInhabitedPoint"),
+            ("instance : Coe Nat Int", "instCoeNatInt"),
+        ],
+    )
+    def test_an_anonymous_instance_is_named_after_its_type(
+        self, parser: Parser, header: str, name: str
+    ) -> None:
+        assert _names(parser, f"{header} where\n  x := 1\n") == [name]
+
+    def test_an_anonymous_instance_stands_in_its_namespace(
+        self, parser: Parser
+    ) -> None:
+        source = "namespace Geo\ninstance : Add Point where\n  add := f\nend Geo\n"
+        assert _names(parser, source) == ["Geo.instAddPoint"]
+
+
+class TestDottedNames:
+    """A dotted name is one name wherever the grammar puts its dot."""
+
+    def _names_in(self, parser: Parser, source: str) -> list[str]:
+        root = parser.parse(source.encode()).root_node
+        return [name for _, name in lean_utils.lean_names_in(root)]
+
+    def test_a_dotted_argument_is_one_name(self, parser: Parser) -> None:
+        # The grammar reads `f A.b` as `(f A).b`; Lean reads `f (A.b)`.
+        assert self._names_in(parser, "def d := f A.b c\n") == ["d", "f", "A.b", "c"]
+
+    def test_a_member_of_an_expression_is_no_name(self, parser: Parser) -> None:
+        # `(f x).y` and `.inl` name a member of something that is not a name.
+        assert self._names_in(parser, "def d := (f x).y\n") == ["d", "f", "x"]
+        assert self._names_in(parser, "def d : A := .inl x\n") == ["d", "A", "x"]
+
+    def test_names_come_in_source_order_with_their_place(self, parser: Parser) -> None:
+        source = "def q := g (h₁ x) Nat.succ"
+        root = parser.parse(source.encode()).root_node
+        found = lean_utils.lean_names_in(root)
+        assert [name for _, name in found] == ["q", "g", "h₁", "x", "Nat.succ"]
+        encoded = source.encode()
+        assert [start for start, _ in found] == [
+            encoded.index(name.encode()) for _, name in found
+        ]
+
+    def test_a_string_or_a_comment_holds_no_name(self, parser: Parser) -> None:
+        source = 'def d := "f x" -- g y\n/- h z -/\n'
+        assert self._names_in(parser, source) == ["d"]
+
+    def test_a_tree_without_names_gives_none(self, parser: Parser) -> None:
+        assert self._names_in(parser, "") == []
+        assert self._names_in(parser, "-- only a comment\n") == []
+
+
+class TestWhatHasNoName:
+    def test_an_example_declares_nothing(self, parser: Parser) -> None:
+        root = parser.parse(b"example : 1 + 1 = 2 := rfl\n").root_node
+        assert _declarations(root) == []
+        assert lean_utils.lean_declaration_name(root.named_children[0]) is None
+
+    def test_a_node_that_is_no_declaration_has_no_name(self, parser: Parser) -> None:
+        root = parser.parse(b"namespace A\nopen B\nend A\n").root_node
+        assert lean_utils.lean_declaration_name(root) is None
+        for child in root.named_children:
+            assert lean_utils.lean_declaration_name(child) is None
+
+    def test_a_declaration_cut_off_before_its_name_has_none(
+        self, parser: Parser
+    ) -> None:
+        root = parser.parse(b"def\n").root_node
+        assert all(
+            lean_utils.lean_declaration_name(node) is None
+            for node in _declarations(root)
+        )
+
+    def test_an_instance_with_no_type_has_no_name(self, parser: Parser) -> None:
+        root = parser.parse(b"instance := 1\n").root_node
+        assert [
+            lean_utils.lean_declaration_name(node) for node in _declarations(root)
+        ] == [None] * len(_declarations(root))
+
+
+class TestScopeEnds:
+    """`end` closes what it names, and nothing else."""
+
+    def test_an_end_that_names_nothing_open_closes_nothing(
+        self, parser: Parser
+    ) -> None:
+        source = "namespace A\nend Wrong\ndef d := 1\nend A\ndef e := 2\n"
+        assert _names(parser, source) == ["A.d", "e"]
+
+    def test_a_bare_end_does_not_close_a_namespace(self, parser: Parser) -> None:
+        # A bare `end` closes an anonymous section (or a `mutual` block the
+        # grammar does not know); a namespace is closed by name.
+        source = "namespace A\nend\ndef d := 1\nend A\ndef e := 2\n"
+        assert _names(parser, source) == ["A.d", "e"]
+
+    def test_an_end_with_nothing_open_is_ignored(self, parser: Parser) -> None:
+        assert _names(parser, "end A\nend\ndef d := 1\n") == ["d"]
+
+    def test_ending_an_outer_namespace_closes_the_inner_ones(
+        self, parser: Parser
+    ) -> None:
+        source = "namespace A\nnamespace B\ndef d := 1\nend A\ndef e := 2\n"
+        assert _names(parser, source) == ["A.B.d", "e"]
+
+    def test_a_namespace_left_open_runs_to_the_end_of_the_file(
+        self, parser: Parser
+    ) -> None:
+        assert _names(parser, "namespace A\ndef d := 1\ndef e := 2\n") == [
+            "A.d",
+            "A.e",
+        ]
+
+    def test_scopes_are_read_per_tree(self, parser: Parser) -> None:
+        # Two files of the same shape and length: the second is not answered
+        # from the first.
+        first = "namespace A\ndef d := 1\nend A\n"
+        second = "namespace B\ndef d := 1\nend B\n"
+        assert _names(parser, first) == ["A.d"]
+        assert _names(parser, second) == ["B.d"]
+        assert _names(parser, first) == ["A.d"]
+
+
+class TestOpenNamespaces:
+    def _scope(self, parser: Parser, source: str, marker: str) -> lean_utils.LeanScope:
+        encoded = source.encode()
+        root = parser.parse(encoded).root_node
+        node = root.descendant_for_byte_range(
+            encoded.index(marker.encode()), encoded.index(marker.encode()) + 1
+        )
+        assert node is not None
+        return lean_utils.lean_scope_at(node)
+
+    def test_open_brings_namespaces_into_scope_from_there_on(
+        self, parser: Parser
+    ) -> None:
+        source = "def first := 1\nopen Foo Bar.Baz\ndef second := 2\n"
+        assert self._scope(parser, source, "first").opened == ()
+        assert self._scope(parser, source, "second").opened == ("Foo", "Bar.Baz")
+
+    def test_an_open_ends_with_the_scope_it_was_made_in(self, parser: Parser) -> None:
+        source = (
+            "section\nopen Foo\ndef inside := 1\nend\n"
+            "namespace N\nopen Bar\ndef within := 2\nend N\n"
+            "def outside := 3\n"
+        )
+        assert self._scope(parser, source, "inside").opened == ("Foo",)
+        assert self._scope(parser, source, "within").opened == ("Bar",)
+        assert self._scope(parser, source, "within").namespace == ("N",)
+        assert self._scope(parser, source, "outside").opened == ()
+        assert self._scope(parser, source, "outside").namespace == ()
+
+    def test_open_in_covers_the_one_command_it_wraps(self, parser: Parser) -> None:
+        source = "open Foo in\ndef covered := 1\ndef bare := 2\n"
+        assert self._scope(parser, source, "covered").opened == ("Foo",)
+        assert self._scope(parser, source, "bare").opened == ()
+
+    def test_open_only_names_what_it_lists(self, parser: Parser) -> None:
+        source = "open Foo (a b)\nopen Bar hiding c\ndef here := 1\n"
+        scope = self._scope(parser, source, "here")
+        # `open Foo (a b)` brings in `a` and `b` alone; `hiding` everything
+        # but what it lists.
+        assert scope.opened == ("Bar",)
+        assert scope.opened_names == {"a": "Foo.a", "b": "Foo.b"}
+        assert scope.hidden == {"Bar": frozenset({"c"})}

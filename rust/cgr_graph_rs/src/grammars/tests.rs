@@ -40,19 +40,30 @@ fn every_grammar_loads_on_this_runtime() {
         let language = grammar.language();
         let name = language.name();
         assert!(name.is_none() || name == Some(grammar.name), "{name:?}");
-        assert!(!grammar.highlights.is_empty(), "{}", grammar.name);
+        // Lean's crate ships no queries, so cgr's own file is its only
+        // highlights query (codebase_rag/queries/highlights/lean.scm).
+        assert_eq!(
+            grammar.highlights.is_empty(),
+            grammar.name == "lean",
+            "{}",
+            grammar.name
+        );
     }
 }
 
 #[test]
 fn grammars_are_found_by_name_only() {
     let names: Vec<&str> = GRAMMARS.iter().map(|grammar| grammar.name).collect();
-    assert_eq!(names, ["c", "cpp", "go"]);
+    assert_eq!(names, ["c", "cpp", "go", "lean"]);
     for name in names {
         assert_eq!(grammar(name).map(|grammar| grammar.name), Some(name));
     }
     assert!(grammar("python").is_none());
     assert!(grammar("C").is_none());
+    // Lean 4 goes by the name its grammar gives itself, and by no other.
+    assert!(grammar("lean4").is_none());
+    assert!(grammar("Lean").is_none());
+    assert!(grammar("").is_none());
 }
 
 #[test]
@@ -106,6 +117,90 @@ fn go_parses_without_errors() {
     );
 }
 
+/// Lean 4 as a library writes it: a namespace, a documented definition with
+/// an attribute and a modifier, a proof by tactics, a structure that extends
+/// another, an inductive type and an instance.
+const LEAN_LIBRARY: &str = "import Init.Data.Nat.Basic\n\nnamespace Geometry\n\n/-- A point. -/\nstructure Point where\n  x : Nat\n  y : Nat\n  deriving Repr\n\nstructure Point3 extends Point where\n  z : Nat\n\ninductive Shape where\n  | circle (r : Nat)\n  | square (side : Nat)\n\n@[simp] private def Point.add (p q : Point) : Point :=\n  { x := p.x + q.x, y := p.y + q.y }\n\ntheorem add_comm' (p q : Point) : Point.add p q = Point.add q p := by\n  simp [Point.add, Nat.add_comm]\n\ninstance : Add Point where\n  add := Point.add\n\nend Geometry\n";
+
+#[test]
+fn lean_parses_a_library_without_errors() {
+    let tree = parse("lean", LEAN_LIBRARY);
+    let root = tree.root_node();
+    assert!(!root.has_error(), "{}", root.to_sexp());
+    assert_eq!(root.kind(), "module");
+    assert_eq!(
+        named_kinds(root),
+        [
+            "import",
+            "namespace",
+            "comment",
+            "structure",
+            "structure",
+            "inductive",
+            "declaration",
+            "definition",
+            "definition",
+            "end"
+        ]
+    );
+}
+
+#[test]
+fn lean_is_the_release_the_crate_pins() {
+    let lean = grammar("lean").expect("compiled in");
+    assert_eq!(lean.pin, "0.3.0");
+    let found = fingerprint(&lean.language());
+    assert_eq!(found.abi_version, 15);
+    assert_eq!(found.name.as_deref(), Some("lean"));
+    assert!(found.node_kind_count > 0 && found.field_count > 0 && found.parse_state_count > 0);
+}
+
+#[test]
+fn leans_layout_scanner_is_linked_in() {
+    // A `do` block's statements are split by the grammar's external scanner,
+    // on indentation alone: without `scanner.c` the two lines are one
+    // application, or the link fails.
+    let tree = parse(
+        "lean",
+        "def main : IO Unit := do\n  IO.println \"a\"\n  IO.println \"b\"\n",
+    );
+    let root = tree.root_node();
+    assert!(!root.has_error(), "{}", root.to_sexp());
+    let definition = root.named_child(0).unwrap();
+    let body = definition.child_by_field_name("body").unwrap();
+    assert_eq!(body.kind(), "do");
+    assert_eq!(named_kinds(body), ["application", "application"]);
+}
+
+#[test]
+fn lean_reports_what_it_cannot_parse() {
+    // Not Lean at all, and a declaration cut off mid-binder: both come back
+    // as trees that say so, never as a clean parse.
+    for broken in [
+        "def broken (x : Nat :=\n",
+        "structure where where where\n",
+        "#include <stdio.h>\nint main(void) { return 0; }\n",
+    ] {
+        let tree = parse("lean", broken);
+        assert!(tree.root_node().has_error(), "{broken:?}");
+    }
+    // An empty file is a module with nothing in it, and no error.
+    let empty = parse("lean", "");
+    assert!(!empty.root_node().has_error());
+    assert_eq!(empty.root_node().named_child_count(), 0);
+}
+
+#[test]
+fn lean_is_not_parsed_by_another_grammar() {
+    // The same source under C's grammar is an error forest: a name finds its
+    // own grammar, not whichever was compiled in first.
+    assert!(parse("c", LEAN_LIBRARY).root_node().has_error());
+    assert_ne!(
+        grammar("lean").unwrap().raw(),
+        grammar("c").unwrap().raw()
+    );
+}
+
 #[test]
 fn a_fingerprint_reads_the_grammar_it_is_given() {
     let c = fingerprint(&grammar("c").unwrap().language());
@@ -117,7 +212,7 @@ fn a_fingerprint_reads_the_grammar_it_is_given() {
         .bytes()
         .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
     assert!(c.node_kind_count > 0 && c.field_count > 0 && c.parse_state_count > 0);
-    for other in ["cpp", "go"] {
+    for other in ["cpp", "go", "lean"] {
         let found = fingerprint(&grammar(other).unwrap().language());
         assert_ne!(found.digest, c.digest, "{other}");
     }
