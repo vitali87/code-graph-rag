@@ -3123,8 +3123,13 @@ class GraphUpdater:
         mapping = import_processor.import_mapping
         # Read once: each restored map is re-pointed before the walk reads it.
         siblings = import_processor.stem_sibling_modules(module_paths)
-        go_packages = _go_package_modules(
-            module_paths, self.repo_path, self.project_name
+        # A run whose Go index is the engine's takes every walked Go file's
+        # map from its fresh read at the hand-back (go_engine.py), which
+        # replaces any restored here, so it restores none of Go's.
+        go_packages = (
+            {}
+            if self._go_on_the_engine()
+            else _go_package_modules(module_paths, self.repo_path, self.project_name)
         )
         # The walk is a closure, so the order scopes are taken in is moot.
         pending = list(mapping)
@@ -3144,13 +3149,14 @@ class GraphUpdater:
                 *import_processor.rust_mod_scope_targets(scope),
             ]
             targets += _js_entry_modules(targets, module_paths)
-            targets += _go_package_files(
-                scope,
-                targets,
-                module_paths,
-                go_packages,
-                (self.repo_path, self.project_name),
-            )
+            if go_packages:
+                targets += _go_package_files(
+                    scope,
+                    targets,
+                    module_paths,
+                    go_packages,
+                    (self.repo_path, self.project_name),
+                )
             for target in targets:
                 holder = _file_module_holding(target, module_paths)
                 if holder is None or holder in walked:
@@ -6688,15 +6694,44 @@ class GraphUpdater:
             if len(present) == joined:
                 return reindexed_keys
 
+    def _go_member_owners(
+        self, keys: Collection[str], eligible_by_key: Mapping[str, Path]
+    ) -> list[str]:
+        """The files declaring the types the re-parsed Go files at `keys`
+        hang methods off, which re-parse with them: by the engine's rule,
+        given the graph's pairs, when Go's index is the engine's
+        (go_engine.py), by `_go_member_owner_keys` otherwise. The two are one
+        rule, read from one query."""
+        if not self._go_on_the_engine():
+            return self._go_member_owner_keys(keys)
+        pairs = [
+            (member, owner)
+            for row in self._go_member_owner_rows(keys)
+            if isinstance(member := row.get(cs.KEY_MEMBER_PATH), str)
+            and isinstance(owner := row.get(cs.KEY_PATH), str)
+        ]
+        return go_engine.go_package_siblings((), eligible_by_key, keys, pairs)
+
     def _go_member_owner_keys(self, keys: Collection[str]) -> list[str]:
         """The files declaring the types the Go files at `keys` attach
         methods to, read from the graph as `_foreign_member_keys` reads the
         other direction."""
+        return sorted(
+            {
+                path
+                for row in self._go_member_owner_rows(keys)
+                if isinstance(path := row.get(cs.KEY_PATH), str) and path
+            }
+        )
+
+    def _go_member_owner_rows(self, keys: Collection[str]) -> list[ResultRow]:
+        """The graph's rows pairing each Go file at `keys` with a file
+        declaring a type it attaches methods to (`cs.CYPHER_MEMBER_OWNER_PATHS`)."""
         go_keys = sorted(key for key in keys if key.endswith(cs.EXT_GO))
         if not go_keys or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
-            rows = self.ingestor.fetch_all(
+            return self.ingestor.fetch_all(
                 cs.CYPHER_MEMBER_OWNER_PATHS,
                 {
                     cs.CYPHER_PARAM_PATHS: go_keys,
@@ -6712,13 +6747,6 @@ class GraphUpdater:
                 raise
             logger.warning(ls.PRUNE_QUERY_FAILED, label="member owners")
             return []
-        return sorted(
-            {
-                path
-                for row in rows
-                if isinstance(path := row.get(cs.KEY_PATH), str) and path
-            }
-        )
 
     def _member_files(
         self, keys: list[str], eligible_by_key: dict[str, Path]
@@ -9442,7 +9470,7 @@ class GraphUpdater:
             # its methods hang off, whose re-parse alone deletes those
             # methods' old nodes; their own other members join below, as
             # every type's do (issues #2483, #3781).
-            owners = self._go_member_owner_keys(present)
+            owners = self._go_member_owners(present, eligible_by_key)
             reindexed_keys = self._queue_affected_callers(
                 owners,
                 present,
@@ -10332,8 +10360,9 @@ class GraphUpdater:
     def _go_siblings(
         self, keys: Iterable[str], eligible_by_key: Mapping[str, Path]
     ) -> list[str]:
-        """The walked Go files beside a Go file the sync re-parses or
-        deletes, which re-parse with it as its dependents: by the engine's
+        """The walked Go files beside a Go file at `keys`, which re-parse
+        with it as its dependents: those a sync finds changed, added or
+        deleted, or those a re-ingest re-parses or deletes. By the engine's
         same-folder rule when Go's index is the engine's (go_engine.py), by
         `_go_package_siblings` otherwise. The two are one rule."""
         if self._go_on_the_engine():

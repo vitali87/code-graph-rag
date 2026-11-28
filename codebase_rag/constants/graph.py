@@ -1491,13 +1491,15 @@ CYPHER_FOREIGN_MEMBER_PATHS = (
 # $paths, such as the type a Go method in methods.go hangs off in types.go.
 # The re-parse delete of methods.go cannot reach those nodes, so its stale
 # methods and their edges go only with their owner's re-parse (issue #3781).
+# Each row names the file at $paths too, as the Go engine's rule takes a pair
+# per member file (go_engine.py).
 CYPHER_MEMBER_OWNER_PATHS = (
     "MATCH (c) WHERE c.path IN $paths "
     f"MATCH (m:Module)-[:{MODULE_SUBTREE_REL_PATTERN}*1..]->(c) "
     "WHERE m.path IS NOT NULL AND NOT m.path IN $paths "
     "AND (m.qualified_name = $project_name "
     "OR m.qualified_name STARTS WITH $project_prefix) "
-    "RETURN DISTINCT m.path AS path"
+    "RETURN DISTINCT c.path AS member_path, m.path AS path"
 )
 CYPHER_AFFECTED_CALLER_PATHS = (
     "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
@@ -1871,6 +1873,7 @@ CYPHER_PARAM_PATHS = "paths"
 CYPHER_PARAM_MODULE_NAMES = "module_names"
 CYPHER_PARAM_TARGET_PREFIXES = "target_prefixes"
 KEY_CALLER_PATH = "caller_path"
+KEY_MEMBER_PATH = "member_path"
 KEY_CALLER_LABEL = "caller_label"
 KEY_CALLER_QN = "caller_qn"
 KEY_REL = "rel"
