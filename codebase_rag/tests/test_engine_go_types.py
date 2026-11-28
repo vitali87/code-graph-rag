@@ -24,6 +24,10 @@ events Python logs. Each is held to `frontend.py` here:
   go.work named by GOWORK, the facts are the same, and so is the graph the
   updater writes from each side's facts; a cold cache under -mod=vendor
   builds on both;
+- a GOFLAGS or GOWORK kept in Go's settings file, where `go env -w` keeps
+  one, is read alike, by the scan, each run, the build and its marker,
+  with the real helper too (#3804, #3807); and a build that exits 0 but
+  leaves no fresh helper is warned of once, alike (#3800);
 - with the real helper, uuid and afero give the same facts, where the Go
   Frontend job turns `--go-types-parity` on.
 
@@ -68,12 +72,18 @@ from codebase_rag.parsers.frontends import go as go_frontend_adapter
 from codebase_rag.parsers.go.module_paths import discover_go_module_paths
 from codebase_rag.parsers.go_frontend import GoSemanticFacts, frontend
 from codebase_rag.tests.go_types_parity import DEST, OPTION
-from codebase_rag.tests.test_go_frontend_modfile import _graph, _module_with_alt_mod
+from codebase_rag.tests.test_go_frontend_modfile import (
+    _graph,
+    _keep_goflags,
+    _module_with_alt_mod,
+)
 from codebase_rag.tests.test_symlink_policy import (
     _MODFILE_FLAGS,
     _REPLACE_LAYOUTS,
     _WORKSPACE_LAYOUTS,
     _go_module_repo,
+    _go_settings_file,
+    _kept_by_go_env,
     _link,
     _modfile_layout,
     _needs_go_type_checker,
@@ -191,7 +201,7 @@ def test_the_engines_bounds_and_templates_are_frontend_pys(
         )
     ) | set(
         re.findall(
-            r"ls\.(FRONTEND_BUILD_LOCK_\w+)",
+            r"ls\.(FRONTEND_BUILD_\w+)",
             Path(build_lock.__file__).read_text(encoding=cs.ENCODING_UTF8),
         )
     )
@@ -1309,6 +1319,279 @@ def test_a_workspace_under_a_modfile_adds_nothing_to_the_overlay_alike(
 
     assert actual == expected
     assert expected[0] == ["none"]
+
+
+# --- Go's settings file and a build that leaves no tool (#3804, #3807, #3800)
+
+# GOFLAGS kept in Go's settings file, the GOFLAGS each run is handed, `None`
+# for the environment's own, and the module file: a kept -modfile is cut out
+# and the rest set over the file's; a kept GOFLAGS without one is left for Go
+# to read itself (PR #3807 review).
+_KEPT_RUN_GOFLAGS = [
+    ("-modfile=alt.mod", frontend._NO_GOFLAGS, "alt.mod"),
+    ("-tags=x '-modfile=alt b.mod'", "-tags=x", "alt b.mod"),
+    ("-mod=mod", None, ""),
+]
+
+
+@needs_posix
+@pytest.mark.parametrize("environment", [None, ""])
+@pytest.mark.parametrize(("kept", "handed", "modfile"), _KEPT_RUN_GOFLAGS)
+def test_each_run_is_handed_the_same_goflags_and_module_file_from_go_settings(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    kept: str,
+    handed: str | None,
+    modfile: str,
+    environment: str | None,
+) -> None:
+    # A GOFLAGS the environment leaves unset or empty is read from the file.
+    record = fake_go.folder / "run-env"
+    fake_go.set(helper=_ENV_RECORDER.format(record=record, unset=_NOT_SET))
+    repo = _two_modules(tmp_path)
+    _keep_goflags(tmp_path, monkeypatch, kept)
+    _set_env(monkeypatch, cs.GO_ENV_GOFLAGS, environment)
+
+    expected = python_run(repo, ALL_LEVELS)
+    expected_records = _records(record)
+    actual = rust_run(repo, engine, ALL_LEVELS)
+
+    assert (actual, _records(record)) == (expected, expected_records)
+    goflags = _NOT_SET if environment is None else environment
+    assert expected_records == [f"{handed or goflags}|{modfile}|{_NOT_SET}"] * 2
+    assert expected[0].analysed_modules == (".", "sub")
+
+
+@needs_posix
+def test_a_relative_goenv_is_read_from_each_modules_folder_alike(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Go opens a relative GOENV from the folder it runs in, each module's
+    # for its loads: the root module's names a -modfile, `sub` has none.
+    record = fake_go.folder / "run-env"
+    fake_go.set(helper=_ENV_RECORDER.format(record=record, unset=_NOT_SET))
+    repo = _two_modules(tmp_path)
+    _write(repo / "go-settings.env", "GOFLAGS=-modfile=alt.mod\n")
+    monkeypatch.delenv(cs.GO_ENV_GOFLAGS, raising=False)
+    monkeypatch.setenv(cs.GO_ENV_GOENV, "go-settings.env")
+
+    expected = python_run(repo, ALL_LEVELS)
+    expected_records = _records(record)
+    actual = rust_run(repo, engine, ALL_LEVELS)
+
+    assert (actual, _records(record)) == (expected, expected_records)
+    assert expected_records == [
+        f"{frontend._NO_GOFLAGS}|alt.mod|{_NOT_SET}",
+        f"{_NOT_SET}||{_NOT_SET}",
+    ]
+
+
+_KEPT_BUILD_GOFLAGS = "GOFLAGS=-mod=vendor -modcacherw"
+
+
+@needs_posix
+@pytest.mark.parametrize("goenv", ["absolute", "relative"])
+def test_each_build_keeps_a_kept_modcacherw_alone_alike(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    goenv: str,
+) -> None:
+    # `go env -w GOFLAGS=-modcacherw` is the usual way to keep it; the build
+    # opens a relative GOENV from `<cache>/src`, where it runs.
+    fake_go.set(build=_BUILD_ENV_RECORDER, helper="echo '{}'")
+    record = fake_go.folder / "build-env"
+    repo = _two_modules(tmp_path)
+    rust_home = _home(tmp_path, "rust-home")
+    monkeypatch.delenv(cs.GO_ENV_GOFLAGS, raising=False)
+    if goenv == "absolute":
+        _go_settings_file(tmp_path, monkeypatch, _KEPT_BUILD_GOFLAGS)
+    else:
+        for home in (settings.CGR_HOME, rust_home):
+            cache = home / frontend._cache_dir().name
+            _write(cache / frontend._BUILD_SRC / "go-settings.env", _KEPT_BUILD_GOFLAGS)
+        monkeypatch.setenv(cs.GO_ENV_GOENV, "go-settings.env")
+
+    expected = python_run(repo)
+    expected_records = _records(record)
+    actual = rust_run(repo, engine, cgr_home=rust_home)
+
+    assert (actual, _records(record)) == (expected, expected_records)
+    assert expected_records == [f"-modcacherw|{cs.GO_WORK_OFF}|{_NOT_SET}|{_NOT_SET}"]
+    assert fake_go.builds() == 2
+
+
+@needs_posix
+def test_a_failed_builds_marker_under_a_kept_goflags_is_honoured_alike(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The kept -modcacherw is one of the build's Go settings, so it is in
+    # the marker's digest on both sides, and a change to it builds again.
+    fake_go.set(build=BUILD_FAILS)
+    repo = _two_modules(tmp_path)
+    _keep_goflags(tmp_path, monkeypatch, "-modcacherw")
+
+    python_fails = python_run(repo)
+    rust_honours = rust_run(repo, engine)
+    _keep_goflags(tmp_path, monkeypatch, "-mod=mod")
+    rust_fails = rust_run(repo, engine)
+    python_honours = python_run(repo)
+
+    assert rust_fails == python_fails
+    assert rust_honours == python_honours
+    assert python_fails[1][0][1].startswith(ls.GO_FRONTEND_BUILD_FAILED.split("{")[0])
+    assert python_honours[1][0][1].startswith(
+        ls.GO_FRONTEND_BUILD_FAILED_EARLIER.split("{")[0]
+    )
+    assert fake_go.builds() == 2
+
+
+@needs_posix
+@pytest.mark.parametrize("environment", [None, ""])
+@pytest.mark.parametrize("setting", [cs.GO_ENV_GOFLAGS, cs.GO_ENV_GOWORK])
+def test_the_scan_under_a_kept_go_setting_hands_the_same_overlay(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+    environment: str | None,
+) -> None:
+    # A -modfile or a go.work kept in Go's settings file sends the loads to
+    # the pipe; the scan reads each as the loads do (PR #3804 review).
+    _needs_go()
+    fake_go.set(helper=_RECORDER.format(record=fake_go.folder / "overlays"))
+    repo, pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
+    _set_env(monkeypatch, setting, environment)
+
+    expected = _overlays(fake_go, lambda: python_run(repo, ALL_LEVELS))
+    actual = _overlays(fake_go, lambda: rust_run(repo, engine, ALL_LEVELS))
+
+    assert actual == expected
+    assert expected[0] == [json.dumps({"Replace": {str(pipe): ""}})]
+    assert expected[1].degraded_modules == ()
+
+
+@needs_posix
+@pytest.mark.parametrize("setting", [cs.GO_ENV_GOFLAGS, cs.GO_ENV_GOWORK])
+def test_a_go_setting_the_environment_gives_wins_over_the_kept_one_alike(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+) -> None:
+    _needs_go()
+    fake_go.set(helper=_RECORDER.format(record=fake_go.folder / "overlays"))
+    repo, _pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
+    given = "-mod=mod" if setting == cs.GO_ENV_GOFLAGS else cs.GO_WORK_OFF
+    monkeypatch.setenv(setting, given)
+
+    expected = _overlays(fake_go, lambda: python_run(repo, ALL_LEVELS))
+    actual = _overlays(fake_go, lambda: rust_run(repo, engine, ALL_LEVELS))
+
+    assert actual == expected
+    assert expected[0] == ["none"]
+
+
+# Long enough for the real helper's run on a small module, and short enough
+# that a run blocked on the pipe fails the test soon.
+_KEPT_RUN_TIMEOUT = 60
+_PIPE_RELEASES = 20
+
+
+def _release(pipe: Path) -> None:
+    """Each open of `pipe` still blocked, by a load the helper left behind
+    when its run was stopped, let through: opened for writing, a reader's
+    open returns."""
+    for _ in range(_PIPE_RELEASES):
+        try:
+            os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            return
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize("setting", [cs.GO_ENV_GOFLAGS, cs.GO_ENV_GOWORK])
+def test_the_facts_and_graph_are_pythons_under_a_kept_go_setting(
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+) -> None:
+    # Kept in Go's settings file, a -modfile or a go.work reaches the
+    # helper's loads, the pipe in `lib` with them; each side builds the
+    # helper in a cold cache of its own, then runs it.
+    _needs_go_type_checker()
+    _no_user_go_settings(monkeypatch)
+    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
+    monkeypatch.setattr(settings, "CGR_HOME", _home(tmp_path, "python-home"))
+    monkeypatch.setattr(frontend, "_RUN_TIMEOUT", _KEPT_RUN_TIMEOUT)
+    rust_home = _home(tmp_path, "rust-home")
+    repo, pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
+    limits: dict[str, float | int] = {"run_timeout": _KEPT_RUN_TIMEOUT}
+
+    try:
+        expected = python_run(repo)
+        actual = rust_run(repo, engine, limits=limits, cgr_home=rust_home)
+    finally:
+        _release(pipe)
+
+    assert actual == expected
+    facts, messages = expected
+    assert messages == []
+    assert facts.degraded_modules == ()
+    assert facts.analysed_modules == (".",)
+    assert facts.external_sites
+    python_graph = _graph(repo)
+    monkeypatch.setattr(
+        go_frontend_adapter, "run_go_frontend", _engine_frontend(engine, rust_home)
+    )
+    assert _graph(repo) == python_graph
+
+
+# A build that exits 0 and leaves no fresh helper: none at all, or one older
+# than its sources, as clocks that disagree leave it.
+_BUILDS_LEAVING_NO_TOOL = {
+    "missing": "exit 0\n",
+    "older than its sources": (
+        'cp "$fake/helper" "$3"; chmod +x "$3"; touch -t 197001020000 "$3"; exit 0\n'
+    ),
+}
+
+
+@needs_posix
+@pytest.mark.parametrize("left", sorted(_BUILDS_LEAVING_NO_TOOL))
+def test_a_build_that_leaves_no_fresh_tool_is_warned_of_once_alike(
+    fake_go: FakeGo, tmp_path: Path, engine: engine_frame.Engine, left: str
+) -> None:
+    # Neither the build nor the lock says why the type checker is skipped
+    # then (PR #3800 review).
+    fake_go.set(build=_BUILDS_LEAVING_NO_TOOL[left])
+    repo = _two_modules(tmp_path)
+    rust_home = _home(tmp_path, "rust-home")
+
+    expected = python_run(repo)
+    actual = rust_run(repo, engine, cgr_home=rust_home)
+
+    assert _in(settings.CGR_HOME, expected[1]) == _in(rust_home, actual[1])
+    assert actual[0] == expected[0]
+    binary = frontend._cache_dir() / "out" / frontend._BINARY_NAME
+    assert expected[1] == [
+        ("WARNING", ls.FRONTEND_BUILD_ARTIFACT_STALE.format(artifact=binary))
+    ]
+    assert fake_go.builds() == 2
+    for home in (settings.CGR_HOME, rust_home):
+        assert not list(home.rglob(frontend._BUILD_FAILED_MARKER))
 
 
 # --- the real helper on the pinned repositories ------------------------------
