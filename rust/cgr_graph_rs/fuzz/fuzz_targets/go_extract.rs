@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Fuzz target: the Go engine's extraction, fold, interface link and call
-//! pass (`engine::go::extract`, `index`, `link`, `calls`) on any bytes as a
-//! Go file.
+//! pass (`engine::go::extract`, `index`, `link`, `calls`, with the callers
+//! the I/O group's walks read) on any bytes as a Go file.
 //!
 //! A Go file is read whole from the disk, so any bytes reach the parser and
 //! every walk over its tree. A panic is a bug, and so is a summary or a row
@@ -165,6 +165,8 @@ fn run(root: &PathBuf, threads: usize) -> (ProjectIndex, Link, Calls) {
         imports: &imports,
         facts: &facts,
         checked_files: &checked,
+        // The callers the I/O group's walks read are listed too.
+        io: true,
     };
     let calls = engine.go_calls(&call_inputs, &[FUZZED.to_owned(), CALLER.to_owned()]);
     (index, linked, calls)

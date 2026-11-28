@@ -65,6 +65,8 @@ pub struct Resolver<'v, 'a> {
     pub last_resolution: Resolution,
     /// `_simple_resolution_cache` and its labels, for the file's module.
     cache: HashMap<String, (Option<Callee>, Resolution)>,
+    /// The same memo for what the I/O group's flow walk asks (`for_flow`).
+    flow_cache: HashMap<String, (Option<Callee>, Resolution)>,
     /// `go_local_scopes`: each caller's local names and their spans.
     pub local_scopes: HashMap<String, HashMap<String, Vec<(usize, usize)>>>,
     protocol_impls: Option<HashMap<String, String>>,
@@ -81,6 +83,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
             view,
             last_resolution: Resolution::Exact,
             cache: HashMap::new(),
+            flow_cache: HashMap::new(),
             local_scopes: HashMap::new(),
             protocol_impls: None,
             free_fn_index: None,
@@ -90,6 +93,28 @@ impl<'v, 'a> Resolver<'v, 'a> {
     /// A new file starts with no memo: its key holds the module.
     pub fn start_file(&mut self) {
         self.cache.clear();
+        self.flow_cache.clear();
+    }
+
+    /// `resolve` as the I/O group's flow walk asks it of a call
+    /// (`FlowProcessor._resolve`), with its verdict, against a memo of its
+    /// own: Python's flow resolves only the calls its taint reaches, so
+    /// sharing the call pass's memo here would change what the call pass
+    /// answers from it.
+    pub fn for_flow(
+        &mut self,
+        call_name: &str,
+        module_qn: &str,
+        locals: Option<&Locals>,
+        class_context: Option<&str>,
+        caller_qn: Option<&str>,
+    ) -> (Option<Callee>, Resolution) {
+        let saved = self.last_resolution;
+        std::mem::swap(&mut self.cache, &mut self.flow_cache);
+        let found = self.resolve(call_name, module_qn, locals, class_context, caller_qn, None);
+        std::mem::swap(&mut self.cache, &mut self.flow_cache);
+        let verdict = std::mem::replace(&mut self.last_resolution, saved);
+        (found, verdict)
     }
 
     fn registered(&self, qn: &str) -> Option<Callee> {

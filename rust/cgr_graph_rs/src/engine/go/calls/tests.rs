@@ -38,6 +38,18 @@ fn naming() -> NamingRules {
 /// and their calls walked on `threads` threads, with the type checker's
 /// `facts`.
 fn calls_on(threads: usize, name: &str, files: &[(&str, &str)], facts: &SiteFacts) -> Calls {
+    calls_listing(threads, name, files, facts, false)
+}
+
+/// `calls_on`, listing each file's callers for the I/O group's walks when
+/// `io`.
+pub(super) fn calls_listing(
+    threads: usize,
+    name: &str,
+    files: &[(&str, &str)],
+    facts: &SiteFacts,
+    io: bool,
+) -> Calls {
     let scratch = Scratch::new(name);
     for (rel, text) in files {
         let path = scratch.0.join(rel);
@@ -82,6 +94,7 @@ fn calls_on(threads: usize, name: &str, files: &[(&str, &str)], facts: &SiteFact
         imports: &imports,
         facts,
         checked_files: &checked,
+        io,
     };
     let paths: Vec<String> = files.iter().map(|(rel, _)| (*rel).to_owned()).collect();
     engine.go_calls(&call_inputs, &paths)
