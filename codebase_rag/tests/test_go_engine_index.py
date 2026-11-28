@@ -346,11 +346,12 @@ class TestTheRunTakesTheEnginesAnswers:
 
         assert handed_back.made == []
 
-    def test_an_incremental_run_keeps_pythons_answers(
+    def test_an_incremental_run_takes_the_engines_answers_too(
         self, tmp_path: Path, handed_back: HandBacks
     ) -> None:
-        # Its registries hold what Python read back from the graph, which
-        # the engine's own change detection replaces (step 8).
+        # The engine reads every walked Go file on a sync as on a full build,
+        # and its index replaces what Python registered and would have read
+        # back (step 8; test_go_engine_incremental.py).
         repo = _write(tmp_path / "repo", CORNERS["receivers"])
         parsers, queries = load_parsers()
         if L.GO not in parsers:
@@ -372,7 +373,7 @@ class TestTheRunTakesTheEnginesAnswers:
             )
             updater.run()
 
-        assert len(handed_back.of(updater)) == 1
+        assert len(handed_back.of(updater)) == 2
 
 
 def _engine_index(repo: Path, threads: int) -> go_engine.GoIndexParts:

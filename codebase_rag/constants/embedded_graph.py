@@ -594,6 +594,9 @@ EG_RUST_GO_LINK = "go_link"
 # The Go engine's call pass (go_engine.py), which an extension from before
 # phase 3's step 7 lacks.
 EG_RUST_GO_CALLS = "go_calls"
+# The Go engine's same-folder rule (go_engine.py), which an extension from
+# before phase 3's step 8 lacks.
+EG_RUST_GO_SIBLINGS = "go_package_siblings"
 # The grammars compiled into it (crate_grammars.py), which an extension from
 # before phase 2's step 9 lacks, and the method that hands one to
 # py-tree-sitter, as a grammar package's `language` does.

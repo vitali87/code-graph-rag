@@ -2,6 +2,8 @@
 
 from enum import StrEnum
 
+from .languages import SupportedLanguage
+
 KEY_NODES = "nodes"
 KEY_RELATIONSHIPS = "relationships"
 KEY_NODE_ID = "node_id"
@@ -552,6 +554,18 @@ class RelationshipType(StrEnum):
     # DEFINES / DEFINES_METHOD, because a module DEFINES its constants;
     # HAS_FIELD reads from the owner's side because a field is part of it.
     DEFINES_CONSTANT = "DEFINES_CONSTANT"
+
+
+# The relationships out of a language's files that its link writes again on
+# every run, from every file's declarations, unchanged ones included, so an
+# incremental run restores none it captured: restored, one an edit took away
+# stayed beside the link's (docs/reports/PHASE3_GO.md, section 4). Go's
+# implicit interfaces and the overrides they join (issue #2483).
+RELINKED_EVERY_RUN: dict[SupportedLanguage, frozenset[RelationshipType]] = {
+    SupportedLanguage.GO: frozenset(
+        {RelationshipType.IMPLEMENTS, RelationshipType.OVERRIDES}
+    ),
+}
 
 
 class CaptureGroup(StrEnum):

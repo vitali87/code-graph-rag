@@ -35,12 +35,19 @@ callable flow's finalize after every file. The run writes those rows, and
 records the names they left unresolved, in place of Python's call pass,
 which walks no Go file then (`hand_back_calls`).
 
+Step 8 moves Go's incremental runs and the watcher: an incremental run and
+a re-ingest take the engine's index, link and calls as a full build does.
+The engine reads every walked Go file on every run, so nothing of Go is
+read back from the graph (`GraphUpdater._go_read_back`): its index on a
+sync is a fresh index's, and its rows are written for the re-parsed files
+alone. The files a sync re-parses beside each Go file it re-parses or
+deletes are the engine's (`go_package_siblings`), and the run's file plan
+names them as dependents.
+
 Python's pass 2 still writes Go's definition rows and its IMPORTS rows from
 the engine's index, and the shared type-edge pass and the I/O group's walks
 still read Go's trees in Python; with the I/O group on, Python's call pass
-walks Go too, until step 9. Only a full build hands back: an incremental
-run's registries hold what Python read back from the graph, which the
-engine's re-read replaces with its own change detection (step 8). With no
+walks Go too, and reads Go's tables back on a sync, until step 9. With no
 preview nothing here runs.
 """
 
@@ -228,6 +235,18 @@ def go_index(
         },
     )
     return GoEngineIndex(parts, held)
+
+
+def go_package_siblings(changed: Iterable[str], walked: Iterable[str]) -> list[str]:
+    """Go's same-folder rule on the engine: the walked Go files beside a Go
+    file of `changed` (the files a sync re-parses or deletes, each by its
+    path from the root), which re-parse with it, sorted. `walked` are the
+    run's files by the same paths. Raises `RuntimeError` when the extension
+    holds no Go engine."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_GO_SIBLINGS):
+        raise RuntimeError(ex.GO_ENGINE_MISSING)
+    return made.go_package_siblings(sorted(set(changed)), list(walked))
 
 
 def go_link(

@@ -529,6 +529,13 @@ class Engine(Protocol):
         checked: Sequence[str],
     ) -> tuple[list[RawGoFileCalls], list[GoCallRow]]: ...
 
+    # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked Go
+    # files beside a Go file a sync re-parses or deletes, sorted.
+    @staticmethod
+    def go_package_siblings(
+        changed: Sequence[str], walked: Sequence[str]
+    ) -> list[str]: ...
+
     # The Go type checker's driver (phase 3, step 5; go_type_checker.py),
     # which nothing a user runs calls yet: `run_go_frontend` once `go` is
     # found, and `_parse_payload` on one run's raw output, each with the
