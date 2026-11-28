@@ -9,10 +9,12 @@ Lean has no methods: `Point.add` is a function in the namespace `Point`.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from loguru import logger
 
 from codebase_rag import constants as cs
 from codebase_rag.capture import resolve_capture
@@ -109,6 +111,16 @@ def _index(
     create_and_run_updater(
         project, mock_ingestor, SKIP, capture=resolve_capture(capture)
     )
+
+
+def _unreadable_reports(index: Callable[[], None]) -> list[str]:
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="WARNING", format="{message}")
+    try:
+        index()
+    finally:
+        logger.remove(sink)
+    return [m.strip() for m in messages if "Lean declaration" in m]
 
 
 def _line_of(text: str, source: str = GEOMETRY) -> int:
@@ -265,6 +277,68 @@ class TestFunctions:
         plain = _props(mock_ingestor, NodeType.FUNCTION, f"{MODULE}.plain")
         assert plain["docstring"] is None
 
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "open Batteries in\n/-- Under the open. -/\n@[inline]\ndef heap := 1\n",
+            "open A in\nopen B in\n/-- Under the open. -/\ndef heap := 1\n",
+            "/-- Under the open. -/\nopen Batteries in\ndef heap := 1\n",
+        ],
+    )
+    def test_a_doc_comment_under_or_above_open_in_is_the_docstring(
+        self, lean_project: Path, mock_ingestor: MagicMock, source: str
+    ) -> None:
+        _index(lean_project, mock_ingestor, "end X\n\n" + source)
+        heap = _props(mock_ingestor, NodeType.FUNCTION, f"{MODULE}.heap")
+        assert heap["docstring"] == "Under the open."
+
+    @pytest.mark.parametrize(
+        "comment",
+        ["-- just a remark", "/- a block comment, not documentation -/"],
+    )
+    def test_an_ordinary_comment_under_open_in_is_not_a_docstring(
+        self, lean_project: Path, mock_ingestor: MagicMock, comment: str
+    ) -> None:
+        source = f"/-- About `first`. -/\ndef first := 1\n\nopen B in\n{comment}\ndef heap := 1\n"
+        _index(lean_project, mock_ingestor, source)
+        heap = _props(mock_ingestor, NodeType.FUNCTION, f"{MODULE}.heap")
+        assert heap["docstring"] is None
+
+    @pytest.mark.parametrize(
+        "declaration",
+        ["def b := 1", "@[simp] def b := 1", "private theorem b : True := trivial"],
+    )
+    def test_a_doc_comment_the_grammar_gives_to_the_declaration_above_is_found(
+        self, lean_project: Path, mock_ingestor: MagicMock, declaration: str
+    ) -> None:
+        # `v₀` is an error to the grammar; ending `a` with one makes it take
+        # the doc comment under it for its own last child.
+        source = (
+            f"def a (v₀ : Nat) : Nat :=\n  f v₀\n\n/-- Doc of b. -/\n{declaration}\n"
+        )
+        _index(lean_project, mock_ingestor, source)
+        b = _props(mock_ingestor, NodeType.FUNCTION, f"{MODULE}.b")
+        assert b["docstring"] == "Doc of b."
+        a = _props(mock_ingestor, NodeType.FUNCTION, f"{MODULE}.a")
+        assert a["docstring"] is None
+
+    @pytest.mark.parametrize(
+        "between",
+        [
+            "-- a remark\n",
+            "/- a block comment -/\n",
+            # A doc comment with a line between documents nothing below.
+            "/-- Detached. -/\n\n",
+        ],
+    )
+    def test_what_the_grammar_gives_to_the_declaration_above_is_not_always_a_doc(
+        self, lean_project: Path, mock_ingestor: MagicMock, between: str
+    ) -> None:
+        source = f"def a (v₀ : Nat) : Nat :=\n  f v₀\n\n{between}def b := 1\n"
+        _index(lean_project, mock_ingestor, source)
+        b = _props(mock_ingestor, NodeType.FUNCTION, f"{MODULE}.b")
+        assert b["docstring"] is None
+
     def test_a_doc_comment_documents_only_what_is_under_it(
         self, lean_project: Path, mock_ingestor: MagicMock
     ) -> None:
@@ -336,6 +410,76 @@ class TestFunctions:
         assert first["start_line"] == 3
 
 
+class TestUnreadableDeclarations:
+    """A declaration no parse can read is missing from the graph: the sync
+    names the file and says how many, as it does for SQL (#3180)."""
+
+    def test_an_unreadable_declaration_is_reported_by_file_and_count(
+        self, lean_project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = "def whole := 1\n\ndef\n\ntheorem\n\ndef after := 2\n"
+        reports = _unreadable_reports(
+            lambda: _index(lean_project, mock_ingestor, source)
+        )
+        assert reports == [
+            "Geometry/Basic.lean: 2 Lean declaration(s) could not be parsed and "
+            "are not in the graph (tree-sitter-lean4 reads a subset of Lean's "
+            "syntax)"
+        ]
+        # What stands around them is indexed all the same.
+        assert get_node_names(mock_ingestor, NodeType.FUNCTION) == {
+            f"{MODULE}.whole",
+            f"{MODULE}.after",
+        }
+
+    def test_a_declaration_recovered_command_by_command_is_not_reported(
+        self, lean_project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: the whole-file parse loses `last`, the recovery finds it.
+        source = (
+            "@[simp, grind =] theorem first : True := trivial\n\n"
+            "def countdown (n : Nat) : Nat :=\n"
+            "  if n = 0 then 0 else countdown (n - 1)\n"
+            "termination_by n\n\n"
+            "theorem last : True := trivial\n"
+        )
+        reports = _unreadable_reports(
+            lambda: _index(lean_project, mock_ingestor, source)
+        )
+        assert reports == []
+        assert f"{MODULE}.last" in get_node_names(mock_ingestor, NodeType.FUNCTION)
+
+    def test_a_file_that_parses_is_not_reported(
+        self, lean_project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        assert _unreadable_reports(lambda: _index(lean_project, mock_ingestor)) == []
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "",
+            "#include <stdio.h>\nint main(void) {\n  return 0;\n}\n",
+            # Named as far as it was written, so it is in the graph.
+            "def whole := 1\n\ndef cut :=\n",
+            # Not a declaration at all: nothing to lose.
+            "/- def commented -/\n-- theorem\n#eval 1 +\n",
+        ],
+    )
+    def test_what_opens_no_declaration_is_not_reported(
+        self, lean_project: Path, mock_ingestor: MagicMock, source: str
+    ) -> None:
+        reports = _unreadable_reports(
+            lambda: _index(lean_project, mock_ingestor, source)
+        )
+        assert reports == []
+
+    def test_another_languages_broken_file_is_not_reported_as_lean(
+        self, lean_project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        (lean_project / "broken.py").write_text("def\n\ndef\n", encoding="utf-8")
+        assert _unreadable_reports(lambda: _index(lean_project, mock_ingestor)) == []
+
+
 class TestWhatIsNotAFunction:
     def test_an_example_is_not_indexed(
         self, lean_project: Path, mock_ingestor: MagicMock
@@ -377,6 +521,10 @@ class TestWhatIsNotAFunction:
         source = (
             "/- def commented := 1 -/\n"
             "-- theorem also_commented : True := trivial\n"
+            "/- Commented out, nested comment and all:\n"
+            "/-- Its doc. -/\n"
+            "def nested_out := 1\n"
+            "-/\n"
             'def real := "def in_string := 1"\n'
         )
         _index(lean_project, mock_ingestor, source)

@@ -3864,11 +3864,15 @@ class CallProcessor:
                 else (recorded.label, cs.KEY_QUALIFIED_NAME, recorded.qualified_name)
             )
             self._emit_lean_uses(
-                node, caller_spec, module_qn, lean_calls.lean_caller_scope(node)
+                node,
+                caller_spec,
+                module_qn,
+                lean_calls.lean_caller_scope(node),
+                lean_calls.lean_signature_end(node),
             )
         for node in others:
             self._emit_lean_uses(
-                node, module_spec, module_qn, lean_utils.lean_scope_at(node)
+                node, module_spec, module_qn, lean_utils.lean_scope_at(node), 0
             )
 
     def _emit_lean_uses(
@@ -3877,6 +3881,7 @@ class CallProcessor:
         caller_spec: tuple[str, str, str],
         module_qn: str,
         scope: lean_utils.LeanScope,
+        signature_end: int,
     ) -> None:
         resolver = self._resolver
         names = resolver.import_processor.lean_names
@@ -3892,6 +3897,12 @@ class CallProcessor:
                 resolver.class_inheritance,
             )
             if callee is None:
+                continue
+            if (
+                callee.qualified_name == caller_spec[2]
+                and use.node.start_byte < signature_end
+            ):
+                # In its own signature a declaration's name is not yet one.
                 continue
             kind = registry.get(callee.qualified_name)
             if kind is None:

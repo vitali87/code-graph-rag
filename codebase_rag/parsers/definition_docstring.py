@@ -107,9 +107,20 @@ _WRAPPERS: dict[SupportedLanguage, frozenset[str]] = {
     SupportedLanguage.DART: frozenset({"method_signature"}),
     # A Lean declaration with attributes is wrapped in a `declaration`, and
     # one under `open Foo in` in that `open`; the doc comment is written
-    # above the wrapper.
+    # above the wrapper, or for `open`, inside it (see below).
     SupportedLanguage.LEAN: frozenset({cs.TS_LEAN_DECLARATION, cs.TS_LEAN_OPEN}),
 }
+# Wrappers whose own children can hold the doc comment, between the
+# wrapper's opening and the definition: `open Foo in`, then `/-- ... -/`,
+# then the declaration. The doc is looked for there first, then above.
+_DOC_INSIDE_WRAPPERS: dict[SupportedLanguage, frozenset[str]] = {
+    SupportedLanguage.LEAN: frozenset({cs.TS_LEAN_OPEN}),
+}
+# Languages whose grammar can give a definition's doc comment to the
+# definition above it, as that one's last child: tree-sitter-lean4 does once
+# a declaration ends in a name it cannot lex (`f v₀`), which leaves its
+# parser recovering from an error when the comment comes.
+_TRAILING_DOC_LANGUAGES = frozenset({SupportedLanguage.LEAN})
 
 
 # A child's place among its siblings is looked up by (start, end, type); see
@@ -178,8 +189,13 @@ def _sibling_index(parent: ASTNode) -> _SiblingIndex:
     return _SiblingIndex(children, MappingProxyType(positions))
 
 
-def _climb_wrappers(node: ASTNode, language: SupportedLanguage) -> ASTNode:
-    """The outermost single-declaration wrapper around `node`, or `node`.
+def _climb_wrappers(
+    node: ASTNode,
+    language: SupportedLanguage,
+    wrappers: frozenset[str] | None = None,
+) -> ASTNode:
+    """The outermost single-declaration wrapper around `node`, or `node`;
+    climbing only through `wrappers` when given.
 
     Climbs only while the parent is a wrapper type AND holds exactly one child
     of the node's type. A grouped Go `type ( A struct{}; B struct{} )` or a
@@ -187,7 +203,8 @@ def _climb_wrappers(node: ASTNode, language: SupportedLanguage) -> ASTNode:
     describes the group, and each member's own doc -- if any -- is already its
     sibling inside the group, where the ordinary walk finds it.
     """
-    wrappers = _WRAPPERS.get(language)
+    if wrappers is None:
+        wrappers = _WRAPPERS.get(language)
     if not wrappers:
         return node
     while (parent := node.parent) is not None and parent.type in wrappers:
@@ -351,7 +368,57 @@ def extract_definition_docstring(
     spec = _definition_spec(language)
     if spec is None:
         return None
-    node = _climb_wrappers(node, language)
+    outer = _climb_wrappers(node, language)
+    levels = [outer]
+    if inside := _DOC_INSIDE_WRAPPERS.get(language):
+        inner = _climb_wrappers(
+            node, language, _WRAPPERS.get(language, frozenset()) - inside
+        )
+        if _position_key(inner) != _position_key(outer):
+            levels.insert(0, inner)
+    for level in levels:
+        found = _documented_at(level, spec, language)
+        if found is not None:
+            return found.text
+    if language in _TRAILING_DOC_LANGUAGES:
+        return _trailing_doc(outer, spec)
+    return None
+
+
+def _trailing_doc(node: ASTNode, spec: ModuleDocSpec) -> str | None:
+    """The doc comment the grammar made the last child of the definition
+    above `node`, when it is written directly above `node`."""
+    previous = node.prev_named_sibling
+    if previous is None:
+        return None
+    last = previous
+    while last.child_count:
+        child = last.children[-1]
+        if child.end_byte != last.end_byte:
+            break
+        last = child
+    if last is previous or last.type not in spec.block_types:
+        return None
+    if _last_row(last) + 1 < node.start_point[0]:
+        return None
+    text = safe_decode_with_fallback(last).strip()
+    if not _is_marked(text, spec.block_markers):
+        return None
+    cleaned = _clean_block(text)
+    return None if not cleaned or _is_directive(cleaned) else cleaned
+
+
+class _Documented(NamedTuple):
+    # The doc block found above a node: its text, or None when the block
+    # found is no documentation (an ordinary comment, a directive).
+    text: str | None
+
+
+def _documented_at(
+    node: ASTNode, spec: ModuleDocSpec, language: SupportedLanguage
+) -> _Documented | None:
+    """The doc block among `node`'s siblings above it, or None when there is
+    no comment block there at all."""
     parent = node.parent
     if parent is None:
         return None
@@ -371,8 +438,8 @@ def extract_definition_docstring(
     text = safe_decode_with_fallback(opener).strip()
     if opener.type in spec.block_types and _is_marked(text, spec.block_markers):
         cleaned = _clean_block(text)
-        return None if not cleaned or _is_directive(cleaned) else cleaned
-    return _line_doc_for(siblings, start, target, spec)
+        return _Documented(None if not cleaned or _is_directive(cleaned) else cleaned)
+    return _Documented(_line_doc_for(siblings, start, target, spec))
 
 
 def _line_doc_for(

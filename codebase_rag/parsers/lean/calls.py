@@ -18,6 +18,7 @@ an applied pattern is read as a use and every other name as a binding.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import NamedTuple
 
@@ -29,6 +30,12 @@ from . import utils as lean_utils
 from .names import LeanLookup, LeanNames, lean_candidates
 
 _NAME_LEAVES = frozenset({cs.TS_LEAN_IDENTIFIER, cs.TS_LEAN_ESCAPED_IDENTIFIER})
+# A name written as a binder's: after an opening bracket and other names,
+# before a `:` that is not `:=`. In a constructor's signature that is what
+# it is, however the grammar read it (`(«meta» : Meta)` defeats it).
+_BINDER_BEFORE = re.compile(rb"(?:[(\[{]|\xe2\xa6\x83)[ \t\r\n\w'!?\x80-\xff]*\Z")
+_BINDER_AFTER = re.compile(rb"[ \t\r\n\w'!?\x80-\xff]*:(?!=)")
+_BINDER_WINDOW = 256
 _DOT = 0x2E
 
 # How the names under a node are read.
@@ -301,8 +308,26 @@ def lean_uses(command: Node) -> LeanUses:
         if mode in (_BIND, _PATTERN):
             bound[name.split(cs.SEPARATOR_DOT, 1)[0]] = _bound_type(node)
             continue
+        if _is_constructor_parameter(node, raw, start - base, end - base):
+            bound[name] = None
+            continue
         uses.append(LeanUse(name, node, _applied_to(node, end)))
     return LeanUses(uses, bound)
+
+
+def _is_constructor_parameter(leaf: Node, raw: bytes, start: int, end: int) -> bool:
+    # Whether the name at `start`..`end` of the command's text is one of a
+    # constructor's parameters, written `(name : T)`.
+    if not _BINDER_AFTER.match(raw, end) or not _BINDER_BEFORE.search(
+        raw, max(0, start - _BINDER_WINDOW), start
+    ):
+        return False
+    node = leaf.parent
+    while node is not None and node.type not in _DECLARATIONS:
+        if node.type == cs.TS_LEAN_CONSTRUCTOR:
+            return True
+        node = node.parent
+    return False
 
 
 class LeanCallee(NamedTuple):
@@ -442,6 +467,18 @@ def resolve_lean_use(
     return _member(type_name, member, use, scope, module_qn, names, class_inheritance)
 
 
+def lean_signature_end(declaration: Node) -> int:
+    """Where a declaration's signature ends: at its `:=`, its `where` or its
+    first match arm. Its own name names nothing before that, as the
+    declaration does not exist until it is declared."""
+    for child in declaration.children:
+        if child.type == cs.TS_LEAN_MATCH_ARM or (
+            not child.is_named and child.type in cs.LEAN_BODY_OPENERS
+        ):
+            return child.start_byte
+    return declaration.end_byte
+
+
 def lean_callers(root: Node) -> tuple[list[Node], list[Node]]:
     """A file's commands as the declarations that are callers of their own,
     and everything else, whose uses are the file's.
@@ -455,22 +492,39 @@ def lean_callers(root: Node) -> tuple[list[Node], list[Node]]:
     stack = [root]
     while stack:
         node = stack.pop()
-        for child in reversed(node.children):
+        children = node.children
+        for index in range(len(children) - 1, -1, -1):
+            child = children[index]
             if not child.is_named or child.type == cs.TS_LEAN_COMMENT:
+                continue
+            if node.type == cs.TS_LEAN_OPEN and node.field_name_for_child(index):
+                # What `open` names: namespaces and the names it brings in.
                 continue
             if child.type in cs.LEAN_FUNCTION_DEFINITION_TYPES:
                 functions.append(child)
-            elif child.type in (
-                cs.TS_LEAN_DECLARATION,
-                cs.TS_LEAN_OPEN,
-                cs.TS_ERROR,
-            ) and _holds_function(child):
+            elif (
+                child.type
+                in (
+                    cs.TS_LEAN_DECLARATION,
+                    cs.TS_LEAN_OPEN,
+                    cs.TS_ERROR,
+                )
+                and _holds_function(child)
+            ) or _opens_for_a_command(child):
                 stack.append(child)
             else:
                 others.append(child)
     functions.sort(key=lambda node: node.start_byte)
     others.sort(key=lambda node: node.start_byte)
     return functions, others
+
+
+def _opens_for_a_command(node: Node) -> bool:
+    # `open Foo in` and the command it opens `Foo` for: what that command
+    # uses is read inside the opening, as Lean reads it.
+    return node.type == cs.TS_LEAN_OPEN and any(
+        not child.is_named and child.type == cs.LEAN_TOKEN_IN for child in node.children
+    )
 
 
 def _holds_function(node: Node) -> bool:

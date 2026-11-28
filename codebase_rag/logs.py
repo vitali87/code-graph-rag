@@ -217,6 +217,10 @@ SQL_FUNCTIONS_UNPARSED = (
     "not in the graph (tree-sitter-sql cannot read their header, e.g. OUT/INOUT "
     "parameters)"
 )
+LEAN_DECLARATIONS_UNPARSED = (
+    "{path}: {count} Lean declaration(s) could not be parsed and are not in "
+    "the graph (tree-sitter-lean4 reads a subset of Lean's syntax)"
+)
 DEF_PARSE_FAILED = "Failed to parse or ingest {path}: {error}"
 DEF_PARSING_DEPENDENCY = "  Parsing dependency file: {path}"
 DEF_FOUND_DEPENDENCY = "    Found dependency: {name} (spec: {spec})"

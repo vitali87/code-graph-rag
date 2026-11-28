@@ -12,7 +12,7 @@ declares under the same name.
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, _Call
 
 import pytest
 
@@ -44,9 +44,8 @@ def _qn(*parts: str) -> str:
     return ".".join((PROJECT, *parts))
 
 
-def _properties(call: object) -> dict:
-    args = call.args  # type: ignore[attr-defined]
-    return args[3] if len(args) > 3 else call.kwargs.get("properties", {})  # type: ignore[attr-defined]
+def _properties(call: _Call) -> dict:
+    return call.args[3] if len(call.args) > 3 else call.kwargs.get("properties", {})
 
 
 def _calls(mock_ingestor: MagicMock) -> set[tuple[str, str]]:
@@ -529,6 +528,67 @@ class TestWhatIsNotAUse:
         assert _calls(mock_ingestor) == {
             (_qn("Main", "A", "b_eq"), _qn("Main", "A", "b"))
         }
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            # `Arbitrary` in its own signature is the class: the instance
+            # named `Sum.Arbitrary` does not exist until it is declared.
+            "class Arbitrary (α : Type) where\n  arbitrary : Nat\n\n"
+            "instance Sum.Arbitrary [Arbitrary α] : Arbitrary (Sum α β) where\n"
+            "  arbitrary := 1\n",
+            "def Point.size (size : Nat) : Nat := size\n",
+            "theorem Nat.le_refl' : ∀ n, Nat.le_refl' n = n := sorry\n",
+        ],
+    )
+    def test_a_declarations_signature_never_uses_the_declaration(
+        self, project: Path, mock_ingestor: MagicMock, source: str
+    ) -> None:
+        _index(project, mock_ingestor, source)
+        assert not [edge for edge in _calls(mock_ingestor) if edge[0] == edge[1]]
+
+    def test_its_body_still_can(self, project: Path, mock_ingestor: MagicMock) -> None:
+        # Negative: past the signature the name is the declaration itself.
+        source = (
+            "instance Nat.Arbitrary : Arbitrary Nat where\n"
+            "  arbitrary := Nat.Arbitrary.arbitrary\n\n"
+            "def Point.size (n : Nat) : Nat := match n with\n"
+            "  | 0 => 0\n"
+            "  | k + 1 => size k\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert (_qn("Main", "Point.size"), _qn("Main", "Point.size")) in _calls(
+            mock_ingestor
+        )
+
+    def test_a_constructors_parameters_are_not_uses(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # The grammar cannot read `(«meta» : Meta)` there, and reads what
+        # follows as terms: `run` would be a use of `Cmd.run`. What the
+        # default value of a parameter uses is still a use.
+        source = (
+            "def Cmd.run (c : Nat) := c\n"
+            "def Cmd.«meta» (c : Nat) := c\n"
+            "def Cmd.optStr (s : String) := s\n\n"
+            "open Cmd in\n"
+            "inductive Cmd\n"
+            "  | init\n"
+            "    («meta»     : Meta)\n"
+            "    (run        : Parsed → IO UInt32)\n"
+            '    (msg : String := optStr "x")\n'
+            "  deriving Inhabited\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == {(_qn("Main"), _qn("Main", "Cmd.optStr"))}
+
+    def test_an_ascription_in_a_body_is_still_a_use(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: outside a constructor, `(f : T)` is `f`, said to be a T.
+        source = "def run (c : Nat) := c\n\ndef g := (run : Nat → Nat)\n"
+        _index(project, mock_ingestor, source)
+        assert _calls(mock_ingestor) == {(_qn("Main", "g"), _qn("Main", "run"))}
 
     def test_names_in_comments_strings_and_name_literals_are_not_uses(
         self, project: Path, mock_ingestor: MagicMock

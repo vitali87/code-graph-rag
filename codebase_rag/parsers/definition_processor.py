@@ -54,6 +54,7 @@ from .interface_fingerprint import interface_fingerprint
 from .java_generated import generator_hint
 from .js_ts.ingest import JsTsIngestMixin
 from .js_ts.overloads import folded_overload_signatures, implementation_signatures
+from .lean.recovery import lost_lean_declarations
 from .module_docstring import extract_module_docstring
 from .notebook import is_notebook_path
 from .parameter_nodes import PendingParameterType
@@ -682,6 +683,10 @@ class DefinitionProcessor(
                 self._settle_sql_file(
                     file_path, relative_path_str, root_node, source_bytes
                 )
+            elif language == cs.SupportedLanguage.LEAN:
+                self._warn_lost_lean_declarations(
+                    file_path, relative_path_str, root_node, source_bytes
+                )
 
             module_qn = base_module_qn(relative_path, self.project_name)
             module_qn = self._disambiguate_module_qn(module_qn, file_path)
@@ -901,6 +906,21 @@ class DefinitionProcessor(
             source = file_path.read_bytes()
         if count := lost_sql_functions(source, root_node):
             logger.warning(ls.SQL_FUNCTIONS_UNPARSED, path=relative_path, count=count)
+
+    @staticmethod
+    def _warn_lost_lean_declarations(
+        file_path: Path, relative_path: str, root_node: ASTNode, source: bytes | None
+    ) -> None:
+        # The grammar reads a subset of Lean's extensible syntax. A
+        # declaration that no parse of its command can read is missing from
+        # the graph with its uses; the sync says so (issue #3838).
+        if source is None:
+            source = file_path.read_bytes()
+        source = grammar_bytes(source, cs.SupportedLanguage.LEAN, file_path)
+        if count := lost_lean_declarations(source, root_node):
+            logger.warning(
+                ls.LEAN_DECLARATIONS_UNPARSED, path=relative_path, count=count
+            )
 
     def _ingest_module_node(
         self,

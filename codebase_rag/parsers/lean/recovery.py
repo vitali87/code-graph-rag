@@ -7,32 +7,62 @@ grammar's layout scanner stops closing blocks once the parser is recovering
 from an error. The declaration that failed then runs on over the ones after
 it, which are in the tree as its arguments and in no graph (issue #3838).
 
+The scanner also measures a line that looks blank and holds spaces as an
+indented line, with no error at all: the block above it runs on over the
+next declaration's doc comment and attributes. So a file is always parsed
+from a copy in which the white space of such lines stands at the end of the
+line above them, where it means nothing.
+
+A declaration is held by a tree when one starts at its keyword and ends
+before the next command begins. The grammar reads a keyword as a name where
+it needs one, so a bare `def` takes the `def after := 2` below it for its
+name and binder, again with no error: a declaration read past its own
+command has taken another for its own, and counts as lost.
+
 When the whole-file tree loses a declaration, the file is parsed again from
 a copy in which each top-level command stands alone. The copy has the same
 length and keeps every newline, so lines and columns are unchanged, and it
 never touches a comment. Each command is the first of these that, parsed on
-its own before another command, declares what it should and leaves that
-other command alone:
+its own before another command, declares what it should, ends where it
+should, and leaves that other command whole, attribute and all:
 
 - the command as written;
 - its attribute arguments reduced to names (`@[simp, grind =]` keeps `simp`
-  and `grind`), and its `termination_by` and `decreasing_by` clauses blanked;
+  and `grind`), the modifiers the grammar lacks (`nonrec`) blanked, and its
+  `termination_by` and `decreasing_by` clauses blanked;
 - that, with each span the grammar reports as an error blanked;
+- that, with a hole (`_`) where the declaration's last character was, when
+  it was blanked: the body keeps what the grammar reads of it, and its span;
 - its header with the body replaced by a hole (`:= _`), which keeps its
   name, parameters, type and span, and loses the calls its body made;
 - its keyword and name alone;
 - nothing: the command is blanked whole.
 
-A command that declares nothing (`macro`, `syntax`, `#eval`) must also
-parse without error, or it is blanked: it has nothing to index, and an error
-in it is what hides the declarations after it. The copy is used only when it
-finds more declarations than the file as written.
+A command that declares nothing (`macro`, `syntax`, `#eval`, `example`)
+must also parse without error, or it is blanked: it has nothing to index,
+and an error in it is what hides the declarations after it. The parser's
+recovery from an error is global, though, so commands that each stand alone
+can still fail together. When a declaration is still lost with every
+command made error-free, the commands between it and the last declaration
+found that declare nothing and open no scope are blanked whole. The copy is
+used only when it finds more declarations than the file as written.
+
+Every form after the first must still run to the command's last written
+character, so that what is blanked of a declaration never shortens it.
 
 Commands are split by lexical rules, not by the tree: a line that starts in
 the first column starts a command, unless it continues one (`termination_by`,
 `where`, `|`), and so does an indented line that opens with a declaration
-keyword (inside `mutual` or an indented `namespace`). A doc comment, an
-attribute line and `open ... in` belong to the command after them.
+keyword (inside `mutual` or an indented `namespace`) or a scope command
+(`end X`, `namespace X`, an `open` without `in`). A doc comment, an attribute
+line and `open ... in` belong to the command after them; `#guard_msgs in def
+f` on one line declares `f`. Nothing inside a syntax quotation starts a
+command, and a header named by an antiquotation (`def $name`) declares
+nothing: both are what a macro writes.
+
+Lean's block comments nest and the grammar's do not, so the marks of a
+comment nested in an ordinary block comment are blanked in every parse: code
+commented out with its doc comments is not read as code.
 
 A name is never cut. The characters of a name the grammar cannot lex (the
 `₁` of `h₁`) stay in the copy as the small errors they are, and
@@ -53,8 +83,11 @@ COMMENT = 0
 CODE = 1
 STRING = 2
 
-_NEWLINE = 0x0A
 _LINE_BREAKS = (0x0A, 0x0D)
+_LINE_BREAK_BYTES = b"\r\n"
+_SPACE_BYTES = b" \t"
+_COMMENT_BYTE = bytes([COMMENT])
+_CODE_BYTE = bytes([CODE])
 _BLANK = 0x20
 _HOLE = 0x5F  # _
 _DEFINED_AS = b":="
@@ -74,10 +107,17 @@ _MODIFIER = (
 )
 _ATTRIBUTES = rb"(?:@\[[^\]\n]*\][ \t]*)"
 # A declaration's opening: its attributes, its modifiers and its keyword.
+# One named by an antiquotation (`def $name`) is a template in a syntax
+# quotation, which the macro it is written in fills in: no declaration of
+# the file, and no command of its own.
 _HEADER = re.compile(
     rb"[ \t]*(?P<attributes>" + _ATTRIBUTES + rb"*)"
     rb"(?P<modifiers>(?:" + _MODIFIER + rb"[ \t]+)*)"
-    rb"(?P<keyword>" + _KEYWORD + rb")" + _NOT_IN_NAME
+    rb"(?P<keyword>" + _KEYWORD + rb")" + _NOT_IN_NAME + rb"(?![ \t]*\$)"
+)
+# Modifiers Lean has and the grammar does not, which it cannot read past.
+_MODIFIERS_THE_GRAMMAR_LACKS = re.compile(
+    rb"(?<![\w'!?.\x80-\xff])nonrec" + _NOT_IN_NAME
 )
 # A line that is only attributes or only modifiers: the command is below it.
 _PREFIX_LINE = re.compile(
@@ -85,6 +125,8 @@ _PREFIX_LINE = re.compile(
 )
 # `open Foo in`, `set_option x true in`: the command it applies to is next.
 _ENDS_WITH_IN = re.compile(rb"(?<![\w'!?.\x80-\xff])in[ \t\r]*$")
+# The same on one line: `#guard_msgs in def foo := 1`.
+_IN_WORD = re.compile(rb"(?<![\w'!?.\x80-\xff])in[ \t]+")
 # What a first-column line continues a command with, instead of starting one.
 _CONTINUATION = re.compile(
     rb"(?:termination_by|decreasing_by|where|with|else|then|at"
@@ -101,16 +143,22 @@ _DOTTED_NAME = re.compile(rf"[ \t]*({cs.LEAN_DOTTED_NAME_PATTERN})")
 _NAME_CHARACTER = re.compile(f"[{cs.LEAN_ID_REST_CHARS}«»]")
 _ATTRIBUTE_SEPARATORS = ", \t"
 _NAME_WINDOW = 512
-# Bytes of a name the grammar may not lex: what follows, or is followed by,
-# an identifier character without a space between.
-_NAME_TAIL = re.compile(
-    rb"(?<=" + _IDENT_REST + rb")[\x80-\xff]+|[\x80-\xff]+(?=" + _IDENT_REST + rb")"
-)
+# A name as Lean reads one: a start character, then the rest. A subscript
+# or a prime on its own (the `ₛ` of `=ₛ`) is no name.
+_NAME_RUN = re.compile(f"[{cs.LEAN_ID_START_CHARS}][{cs.LEAN_ID_REST_CHARS}]*")
 _LEXICAL_START = re.compile(rb"--|/-|\"|'|r#*\"")
+# A syntax quotation's opening: `(...)`, `(cat| ...)` or ``(...).
+_QUOTATION_OPEN = re.compile(rb"`{1,2}\(")
+# A line break, then lines that hold nothing, or white space alone.
+_BLANK_LINES = re.compile(rb"\r?\n(?:[ \t]*\r?\n)+")
+_WRITTEN = re.compile(rb"\S")
+_NOT_COMMENT = re.compile(rb"[^" + re.escape(bytes([COMMENT])) + rb"]")
 _COMMENT_EDGE = re.compile(rb"/-|-/")
 _STRING_END = re.compile(rb"(?s:[^\"\\]|\\.)*\"")
 _CHARACTER = re.compile(rb"'(?:\\[^\n][^'\n]*|[^'\\\n][\x80-\xbf]*)'")
 _OPENERS = (b"(", b"[", b"{", b"\xe2\x9f\xa8")
+_OPEN_PAREN = 0x28
+_CLOSE_PAREN = 0x29
 _CLOSERS = (b")", b"]", b"}", b"\xe2\x9f\xa9")
 _PIPE = 0x7C
 
@@ -130,15 +178,21 @@ _SCOPE_TYPES = frozenset(
         cs.TS_LEAN_EXPORT,
     }
 )
-# The command a candidate is parsed before, to see whether it is left alone:
-# an attribute and a keyword, what a runaway body takes for its arguments.
-_NEXT_COMMAND = b"\n\n@[simp] theorem cgrNextCommand : True := trivial\n"
-_NEXT_COMMAND_KEYWORD = _NEXT_COMMAND.index(b"theorem")
+# The commands a candidate is parsed before, to see whether they are left
+# alone. The first opens with a modifier, which an operator left with
+# nothing after it takes for its operand; the second with an attribute and a
+# keyword, what a runaway body takes for its arguments.
+_NEXT_COMMANDS = (
+    b"\n\nprivate theorem cgrNextCommand : True := trivial\n"
+    b"\n@[simp] theorem cgrLastCommand : True := trivial\n"
+)
+_NEXT_MODIFIER = _NEXT_COMMANDS.index(b"private")
+_NEXT_KEYWORD = _NEXT_COMMANDS.index(b"theorem")
+_LAST_ATTRIBUTE = _NEXT_COMMANDS.index(b"@")
+_LAST_KEYWORD = _NEXT_COMMANDS.rindex(b"theorem")
+_NEXT_COMMANDS_MASK = _CODE_BYTE * len(_NEXT_COMMANDS)
+_ATTRIBUTED = frozenset({cs.TS_LEAN_DECLARATION})
 _ERROR_ROUNDS = 4
-# The whole file is parsed at most this many times: as written, with each
-# command standing alone, with the commands around a loss made error-free,
-# and with every command made error-free.
-_FILE_ROUNDS = 3
 
 
 class Command(NamedTuple):
@@ -163,6 +217,17 @@ class _Check(NamedTuple):
     scope: int | None
     # Whether it must also parse without error.
     strict: bool
+    # The byte the declaration must still run over, so that a form of it
+    # keeps the span the command has as written; None for no such byte.
+    reach: int | None = None
+
+
+class _Opening(NamedTuple):
+    # A declaration the source opens: which command it is, where its keyword
+    # is, and where its command ends.
+    command: int
+    keyword: int
+    end: int
 
 
 def code_mask(source: bytes) -> bytearray:
@@ -242,10 +307,94 @@ def _code_of(source: bytes, mask: bytearray, start: int, end: int) -> bytes:
 
 
 def _first_code(source: bytes, mask: bytearray, start: int, end: int) -> int | None:
-    for index in range(start, end):
-        if mask[index] == CODE and not source[index : index + 1].isspace():
+    index = mask.find(_CODE_BYTE, start, end)
+    while index >= 0:
+        if not source[index : index + 1].isspace():
             return index
+        index = mask.find(_CODE_BYTE, index + 1, end)
     return None
+
+
+def _in_written_string(text: bytes, mask: bytes | bytearray, position: int) -> bool:
+    # Whether `position` is inside a string literal that is still there: one
+    # that was blanked is spaces from its opening quote on.
+    if mask[position] != STRING:
+        return False
+    opening = (
+        max(
+            mask.rfind(_CODE_BYTE, 0, position),
+            mask.rfind(_COMMENT_BYTE, 0, position),
+        )
+        + 1
+    )
+    return text[opening] != _BLANK
+
+
+def _unnested(text: bytes, mask: bytearray) -> bytes:
+    """`text` with the marks of each comment nested in an ordinary block
+    comment blanked. Lean's block comments nest and the grammar's end at the
+    first `-/`, so code commented out with its doc comments would otherwise
+    be read as code. A doc comment is left as written: it is text someone
+    reads. `text` itself is returned when there is nothing to blank."""
+    work: bytearray | None = None
+    for start in _block_comment_starts(text, mask):
+        if text[start + 2 : start + 3] in (b"-", b"!"):
+            continue
+        end = _block_comment_end(text, start)
+        inner = [
+            edge.start()
+            for edge in _COMMENT_EDGE.finditer(text, start + 2, max(start + 2, end - 2))
+        ]
+        if not inner:
+            continue
+        if work is None:
+            work = bytearray(text)
+        for mark in inner:
+            work[mark : mark + 2] = b"  "
+    return text if work is None else bytes(work)
+
+
+def _block_comment_starts(text: bytes, mask: bytearray) -> list[int]:
+    # Where each outermost block comment opens. A run of comment in the mask
+    # is comments one after another, each read as the lexer reads it.
+    starts: list[int] = []
+    position, size = 0, len(text)
+    while (run := mask.find(_COMMENT_BYTE, position)) >= 0:
+        run_end = _NOT_COMMENT.search(mask, run)
+        limit = size if run_end is None else run_end.start()
+        position = run
+        while position < limit:
+            if text.startswith(b"/-", position):
+                starts.append(position)
+                position = _block_comment_end(text, position)
+            else:
+                newline = text.find(b"\n", position, limit)
+                position = limit if newline < 0 else newline + 1
+        position = max(position, limit)
+    return starts
+
+
+def _settled(text: bytes, mask: bytes | bytearray) -> bytes:
+    """`text` with the white space of each blank line moved to the end of
+    the line above it: the same bytes at the same lines and columns, and no
+    line that looks blank and is measured as indented. A comment and a
+    string literal are left as written; `text` itself is returned when
+    nothing moves."""
+    work: bytearray | None = None
+    for found in _BLANK_LINES.finditer(text):
+        start, end = found.span()
+        run = found.group()
+        spaces = run.translate(None, _LINE_BREAK_BYTES)
+        if (
+            not spaces
+            or mask.find(_COMMENT_BYTE, start, end) >= 0
+            or _in_written_string(text, mask, start)
+        ):
+            continue
+        if work is None:
+            work = bytearray(text)
+        work[start:end] = spaces + run.translate(None, _SPACE_BYTES)
+    return text if work is None else bytes(work)
 
 
 def _starts_command(source: bytes, mask: bytearray, start: int, end: int) -> bool:
@@ -259,7 +408,15 @@ def _starts_command(source: bytes, mask: bytearray, start: int, end: int) -> boo
     if indent == 0:
         return _CONTINUATION.match(line) is None
     header = _HEADER.match(line)
-    return header is not None and mask[start + header.start("keyword")] == CODE
+    if header is not None:
+        return mask[start + header.start("keyword")] == CODE
+    # `end X` and `namespace X` under an indented scope. `open ... in` is
+    # also a term and a tactic, so only an `open` that applies to what
+    # follows it on its own is one.
+    return (
+        _SCOPE_COMMAND.match(line, indent) is not None
+        and _ENDS_WITH_IN.search(_code_of(source, mask, start, end)) is None
+    )
 
 
 def _is_prefix(code: bytes) -> bool:
@@ -278,9 +435,41 @@ def _keyword_offset(source: bytes, mask: bytearray, start: int, end: int) -> int
         header = _HEADER.match(source, line_start, line_end)
         if header is not None and header.start("keyword") >= first:
             return header.start("keyword") - start
-        if not _is_prefix(_code_of(source, mask, line_start, line_end)):
+        code = _code_of(source, mask, line_start, line_end)
+        for found in _IN_WORD.finditer(code):
+            after = _HEADER.match(source, line_start + found.end(), line_end)
+            if after is not None and mask[after.start("keyword")] == CODE:
+                return after.start("keyword") - start
+        if not _is_prefix(code):
             return None
     return None
+
+
+def _quotations(source: bytes, mask: bytearray) -> list[tuple[int, int]]:
+    """Where each outermost syntax quotation is: from its backtick to the
+    parenthesis that closes it. What a macro writes inside one is code of the
+    command it is written in, whatever it looks like."""
+    spans: list[tuple[int, int]] = []
+    position = 0
+    while (found := _QUOTATION_OPEN.search(source, position)) is not None:
+        start = found.start()
+        if mask[start] != CODE or _continues_name(source, start):
+            position = start + 1
+            continue
+        depth, index, size = 0, found.end() - 1, len(source)
+        while index < size:
+            if mask[index] == CODE:
+                if source[index] == _OPEN_PAREN:
+                    depth += 1
+                elif source[index] == _CLOSE_PAREN:
+                    depth -= 1
+                    if not depth:
+                        break
+            index += 1
+        end = min(index + 1, size)
+        spans.append((start, end))
+        position = end
+    return spans
 
 
 def commands(source: bytes, mask: bytearray) -> list[Command]:
@@ -288,7 +477,13 @@ def commands(source: bytes, mask: bytearray) -> list[Command]:
     next command's, so that together they are the whole file."""
     starts: list[int] = []
     prefixed = False
+    quoted = _quotations(source, mask)
+    next_quote = 0
     for line_start, line_end in _lines(source, 0, len(source)):
+        while next_quote < len(quoted) and quoted[next_quote][1] <= line_start:
+            next_quote += 1
+        if next_quote < len(quoted) and quoted[next_quote][0] < line_start:
+            continue
         if not _starts_command(source, mask, line_start, line_end):
             continue
         if not prefixed:
@@ -310,25 +505,101 @@ def _blank(buffer: bytearray, mask: bytearray, start: int, end: int) -> None:
             buffer[index] = _BLANK
 
 
-def _starts_at(root: Node, offset: int, types: frozenset[str]) -> bool:
+def _starts_at(
+    root: Node,
+    offset: int,
+    types: frozenset[str],
+    limit: int | None = None,
+    reach: int | None = None,
+) -> bool:
     node = root.descendant_for_byte_range(offset, offset + 1)
     while node is not None and node.start_byte == offset:
         if node.is_named and node.type in types:
-            return True
+            return (limit is None or node.end_byte <= limit) and (
+                reach is None or node.end_byte > reach
+            )
         node = node.parent
     return False
 
 
-def _declaration_at(root: Node, offset: int) -> bool:
-    return _starts_at(root, offset, _DECLARATION_TYPES)
+def _keyword_at(root: Node, offset: int) -> bool:
+    # Whether the word at `offset` is read as the keyword it is, not as a
+    # name: the grammar reads a keyword as a name wherever it needs one.
+    node = root.descendant_for_byte_range(offset, offset + 1)
+    return node is not None and node.start_byte == offset and not node.is_named
+
+
+def _declaration_at(
+    root: Node, offset: int, limit: int | None = None, reach: int | None = None
+) -> bool:
+    """Whether a declaration starts at `offset` and, given a `limit`, ends
+    by it; given a `reach`, past that byte."""
+    return _starts_at(root, offset, _DECLARATION_TYPES, limit, reach)
+
+
+def _openings(found: list[Command]) -> list[_Opening]:
+    return [
+        _Opening(index, command.start + command.keyword, command.end)
+        for index, command in enumerate(found)
+        if command.keyword is not None
+    ]
+
+
+def _next_written(text: bytes, mask: bytearray, start: int) -> int:
+    # The first byte from `start` on that is neither white space nor a
+    # comment; the text's end when there is none.
+    position = start
+    while (found := _WRITTEN.search(text, position)) is not None:
+        position = found.start()
+        if mask[position] != COMMENT:
+            return position
+        after = _NOT_COMMENT.search(mask, position)
+        if after is None:
+            break
+        position = after.start()
+    return len(text)
+
+
+def _lost(
+    root: Node, openings: list[_Opening], parsed: bytes, mask: bytearray
+) -> list[int]:
+    """The commands whose declaration `root`, a tree of `parsed`, does not
+    hold: none starts at its keyword, or the one that does is read past
+    where the next thing written after its command begins, and so has taken
+    another command for its own."""
+    return [
+        opening.command
+        for opening in openings
+        if not _declaration_at(
+            root, opening.keyword, _next_written(parsed, mask, opening.end)
+        )
+    ]
 
 
 def _name_tails(text: bytes) -> bytearray:
-    # One byte per byte of `text`: 1 where it is part of a name the grammar
-    # may report as an error, which is kept so that no name is cut.
+    # One byte per byte of `text`: 1 where it is a character beyond ASCII in
+    # a name, which the grammar may report as an error (the `₁` of `h₁`, all
+    # of `ℕ`) and which is kept so that no name is cut. A symbol is no part
+    # of a name: `←` and `∀` are errors like any other where they are one.
     tails = bytearray(len(text))
-    for found in _NAME_TAIL.finditer(text):
-        tails[found.start() : found.end()] = b"\x01" * (found.end() - found.start())
+    if text.isascii():
+        return tails
+    decoded = text.decode(cs.ENCODING_UTF8, _ENCODING_ERRORS)
+    offset = position = 0
+    for found in _NAME_RUN.finditer(decoded):
+        run = found.group()
+        if run.isascii():
+            continue
+        offset += len(
+            decoded[position : found.start()].encode(cs.ENCODING_UTF8, _ENCODING_ERRORS)
+        )
+        position = found.start()
+        for character in run:
+            width = len(character.encode(cs.ENCODING_UTF8, _ENCODING_ERRORS))
+            if width > 1 or not character.isascii():
+                tails[offset : offset + width] = b"\x01" * width
+            offset += width
+        position = found.end()
     return tails
 
 
@@ -344,10 +615,10 @@ def _error_spans(root: Node) -> list[tuple[int, int]]:
     return spans
 
 
-def _parses_cleanly(parser: Parser, text: bytes) -> bool:
+def _parses_cleanly(parser: Parser, text: bytes, mask: bytearray) -> bool:
     """Whether the command parses with no error but the characters of a name
     the grammar cannot lex."""
-    root = parser.parse(text).root_node
+    root = parser.parse(_settled(text, mask)).root_node
     if not root.has_error:
         return True
     tails = _name_tails(text)
@@ -367,15 +638,26 @@ def _parses_cleanly(parser: Parser, text: bytes) -> bool:
     return True
 
 
-def _stands_alone(parser: Parser, text: bytes, check: _Check) -> bool:
-    """Whether the command keeps to itself: parsed before another command, it
-    is still what it should be and that command is still found."""
-    if check.strict and not _parses_cleanly(parser, text):
+def _stands_alone(parser: Parser, text: bytes, mask: bytearray, check: _Check) -> bool:
+    """Whether the command keeps to itself: parsed before other commands, it
+    is still what it should be, ends in its own lines, and those commands
+    are still whole, from their first word on."""
+    if check.strict and not _parses_cleanly(parser, text, mask):
         return False
-    root = parser.parse(text + _NEXT_COMMAND).root_node
-    if not _declaration_at(root, len(text) + _NEXT_COMMAND_KEYWORD):
+    size = len(text)
+    root = parser.parse(
+        _settled(text + _NEXT_COMMANDS, bytes(mask) + _NEXT_COMMANDS_MASK)
+    ).root_node
+    if not (
+        _keyword_at(root, size + _NEXT_MODIFIER)
+        and _declaration_at(root, size + _NEXT_KEYWORD)
+        and _starts_at(root, size + _LAST_ATTRIBUTE, _ATTRIBUTED)
+        and _declaration_at(root, size + _LAST_KEYWORD)
+    ):
         return False
-    if check.keyword is not None and not _declaration_at(root, check.keyword):
+    if check.keyword is not None and not _declaration_at(
+        root, check.keyword, size + _NEXT_MODIFIER, check.reach
+    ):
         return False
     return check.scope is None or _starts_at(root, check.scope, _SCOPE_TYPES)
 
@@ -385,7 +667,7 @@ def _without_errors(parser: Parser, text: bytes, mask: bytearray) -> bytes:
     and blanked again while that finds more."""
     work = bytearray(text)
     for _ in range(_ERROR_ROUNDS):
-        spans = _error_spans(parser.parse(bytes(work)).root_node)
+        spans = _error_spans(parser.parse(_settled(bytes(work), mask)).root_node)
         if not spans:
             break
         before = bytes(work)
@@ -420,6 +702,19 @@ def _plain_attributes(text: bytes, mask: bytearray) -> bytes:
                 _blank(work, mask, position, position + width)
             position += width
     return bytes(work)
+
+
+def _plain_modifiers(text: bytes, mask: bytearray, keyword: int) -> bytes:
+    """`text` with the modifiers before `keyword` that the grammar has no
+    rule for blanked: `nonrec theorem` is read as `theorem`."""
+    work: bytearray | None = None
+    for found in _MODIFIERS_THE_GRAMMAR_LACKS.finditer(text, 0, keyword):
+        if mask[found.start()] != CODE:
+            continue
+        if work is None:
+            work = bytearray(text)
+        _blank(work, mask, found.start(), found.end())
+    return text if work is None else bytes(work)
 
 
 def _joins_names(text: str, index: int) -> bool:
@@ -557,24 +852,46 @@ def _blanked(text: bytes, mask: bytearray) -> bytes:
     return bytes(gone)
 
 
-def _weaker_forms(
-    parser: Parser, text: bytes, mask: bytearray, keyword: int
-) -> list[bytes]:
-    # A declaration's forms from the nearest to the source to the farthest.
+class _Forms(NamedTuple):
+    # A declaration's forms from the nearest to the source to the farthest,
+    # and the last byte written of the nearest, which each must run over.
+    forms: list[bytes]
+    reach: int | None
+
+
+def _weaker_forms(parser: Parser, text: bytes, mask: bytearray, keyword: int) -> _Forms:
     header = _HEADER.match(text, text.rfind(b"\n", 0, keyword) + 1)
     is_definition = (
         header is not None and header.group("keyword") in _DEFINITION_KEYWORDS
     )
-    plain = _without_trailer(_plain_attributes(text, mask), mask, keyword)
+    plain = _without_trailer(
+        _plain_modifiers(_plain_attributes(text, mask), mask, keyword), mask, keyword
+    )
     cleared = _without_errors(parser, plain, mask)
+    last = _last_written(plain, mask, keyword)
     forms = [
         plain,
         cleared,
+        # What clearing the errors left, ending where the declaration did:
+        # the body keeps what the grammar can read of it, and its span.
+        _ending_at(cleared, last),
         _hollowed(cleared, mask, keyword, is_definition),
         _hollowed(plain, mask, keyword, is_definition),
         _stubbed(plain, mask, keyword, is_definition),
     ]
-    return [form for form in forms if form is not None]
+    return _Forms(
+        [form for form in forms if form is not None], last if last >= 0 else None
+    )
+
+
+def _ending_at(text: bytes, last: int) -> bytes | None:
+    # `text` with a hole at `last`, where its declaration ran to before its
+    # errors were blanked; None when nothing was blanked there.
+    if last < 0 or text[last] != _BLANK:
+        return None
+    ended = bytearray(text)
+    ended[last] = _HOLE
+    return bytes(ended)
 
 
 def _standing_alone(
@@ -588,20 +905,45 @@ def _standing_alone(
     # A command that declares nothing has nothing to lose by being blanked,
     # and an error left in it is what hides the declarations after it.
     check = _Check(command.keyword, scope, strict or command.keyword is None)
-    if _stands_alone(parser, text, check):
+    if _stands_alone(parser, text, mask, check):
         return text
     if command.keyword is None:
-        forms = [_without_errors(parser, text, mask)]
+        # What declares nothing as written must declare nothing still:
+        # blanking the `$` of `def $name` would leave a declaration.
+        forms = [
+            form
+            for form in (_without_errors(parser, text, mask),)
+            if not _declares(parser, form, mask)
+        ]
     else:
-        forms = _weaker_forms(parser, text, mask, command.keyword)
+        forms, reach = _weaker_forms(parser, text, mask, command.keyword)
+        check = check._replace(reach=reach)
     tried = {text}
     for form in forms:
         if form in tried:
             continue
         tried.add(form)
-        if _stands_alone(parser, form, check):
+        if _stands_alone(parser, form, mask, check):
             return form
     return _blanked(text, mask)
+
+
+def _declares(parser: Parser, text: bytes, mask: bytearray) -> bool:
+    # Whether `text`, parsed on its own, holds a declaration.
+    stack = [parser.parse(_settled(text, mask)).root_node]
+    while stack:
+        node = stack.pop()
+        if node.is_named and node.type in _DECLARATION_TYPES:
+            return True
+        stack.extend(node.children)
+    return False
+
+
+def _opens_scope(text: bytes, mask: bytearray) -> bool:
+    # Whether a command is `namespace`, `section`, `end`, `open` and the
+    # like, which the names of the declarations after it depend on.
+    first = _first_code(text, mask, 0, len(text))
+    return first is not None and _SCOPE_COMMAND.match(text, first) is not None
 
 
 def _suspects(found: list[Command], lost: list[int]) -> set[int]:
@@ -621,55 +963,65 @@ def _suspects(found: list[Command], lost: list[int]) -> set[int]:
 
 
 def recover_lean(parser: Parser, source: bytes) -> LeanParse:
-    """The file's tree, and the bytes it was parsed from: the file's own
-    unless a copy in which each command stands alone declares more."""
-    tree = parser.parse(source)
-    if not tree.root_node.has_error:
-        return LeanParse(tree, source)
+    """The file's tree, and the bytes it was parsed from: the file's own, but
+    for the white space of its blank lines, unless a copy in which each
+    command stands alone declares more."""
     mask = code_mask(source)
-    found = commands(source, mask)
-    declaring = [index for index, c in enumerate(found) if c.keyword is not None]
-
-    def lost_in(root: Node) -> list[int]:
-        return [
-            index
-            for index in declaring
-            if not _declaration_at(
-                root, found[index].start + (found[index].keyword or 0)
-            )
-        ]
-
-    best = LeanParse(tree, source)
-    fewest_lost = len(lost_in(tree.root_node))
+    settled = _settled(_unnested(source, mask), mask)
+    tree = parser.parse(settled)
+    best = LeanParse(tree, settled)
+    found = commands(settled, mask)
+    openings = _openings(found)
+    fewest_lost = len(_lost(tree.root_node, openings, settled, mask))
     if not fewest_lost:
         return best
-    texts = [source[c.start : c.end] for c in found]
+    texts = [settled[c.start : c.end] for c in found]
     masks = [mask[c.start : c.end] for c in found]
     parts = [
         _standing_alone(parser, texts[index], masks[index], command, False)
         for index, command in enumerate(found)
     ]
-    strict: set[int] = set()
-    for round_number in range(_FILE_ROUNDS):
-        parsed = b"".join(parts)
+
+    def attempt() -> list[int]:
+        # Parse the copy as it now stands, keep it if it loses the fewest,
+        # and say what it loses.
+        nonlocal best, fewest_lost
+        parsed = _settled(b"".join(parts), mask)
         candidate = parser.parse(parsed)
-        lost = lost_in(candidate.root_node)
+        lost = _lost(candidate.root_node, openings, parsed, mask)
         if len(lost) < fewest_lost:
             best, fewest_lost = LeanParse(candidate, parsed), len(lost)
+        return lost
+
+    lost = attempt()
+    # Commands that stand alone can still fail together: the parser's
+    # recovery from an error is global. Make the ones around each loss parse
+    # without error, then every one.
+    strict: set[int] = set()
+    for every in (False, True):
         if not lost:
-            break
-        # Commands that stand alone can still fail together. Make the ones
-        # around each loss parse without error, then every one.
+            return best
         suspects = (
-            _suspects(found, lost) if round_number == 0 else set(range(len(found)))
+            set(range(len(found))) if every else _suspects(found, lost)
         ) - strict
-        if not suspects:
-            break
-        for index in suspects:
-            parts[index] = _standing_alone(
-                parser, texts[index], masks[index], found[index], True
-            )
-        strict |= suspects
+        if suspects:
+            for index in suspects:
+                parts[index] = _standing_alone(
+                    parser, texts[index], masks[index], found[index], True
+                )
+            strict |= suspects
+            lost = attempt()
+    # Then what stands between a loss and the declaration found before it,
+    # and declares nothing, has nothing to lose by going.
+    isolating = [
+        index
+        for index in (_suspects(found, lost) if lost else ())
+        if found[index].keyword is None and not _opens_scope(texts[index], masks[index])
+    ]
+    if isolating:
+        for index in isolating:
+            parts[index] = _blanked(texts[index], masks[index])
+        attempt()
     return best
 
 
@@ -682,8 +1034,16 @@ def parse_lean(parser: Parser, source: bytes) -> Tree:
 def lost_lean_declarations(source: bytes, root: Node) -> int:
     """How many declarations the source opens that `root` does not hold."""
     mask = code_mask(source)
-    return sum(
-        not _declaration_at(root, command.start + command.keyword)
-        for command in commands(source, mask)
-        if command.keyword is not None
+    found = commands(_settled(source, mask), mask)
+    # What the tree was parsed from, which is not `source` where a command
+    # was blanked. Outside the root there is nothing written.
+    parsed = b"".join(
+        (
+            b" " * root.start_byte,
+            root.text or b"",
+            b" " * (len(source) - root.end_byte),
+        )
     )
+    if len(parsed) != len(source):
+        parsed = source
+    return len(_lost(root, _openings(found), parsed, mask))

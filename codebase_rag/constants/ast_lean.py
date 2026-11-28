@@ -30,6 +30,11 @@ TS_LEAN_EXAMPLE = "example"
 TS_LEAN_WHERE_DECL = "where_decl"
 TS_LEAN_STRUCTURE_FIELD = "structure_field"
 TS_LEAN_CONSTRUCTOR = "constructor"
+TS_LEAN_MATCH_ARM = "match_arm"
+# The tokens that open a declaration's body, after its signature, and the
+# `in` of `open Foo in`.
+LEAN_BODY_OPENERS = frozenset({":=", "where"})
+LEAN_TOKEN_IN = "in"
 TS_LEAN_ATTRIBUTES = "attributes"
 TS_LEAN_ATTRIBUTE_ENTRY = "attribute_entry"
 
