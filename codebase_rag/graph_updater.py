@@ -63,7 +63,11 @@ from .parser_fingerprint import compute_parser_fingerprint
 from .parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
 from .parsers import utils as parser_utils
 from .parsers.ast_grep_tier import AstGrepTier
-from .parsers.callable_flow_scope import FileFlowFunctions, settled_flow_names
+from .parsers.callable_flow_scope import (
+    FileFlowFunctions,
+    flow_caller_paths,
+    settled_flow_names,
+)
 from .parsers.constant_nodes import PendingConstantType
 from .parsers.contract_linking import link_contracts
 from .parsers.cpp.preproc_recovery import parse_with_preproc_recovery
@@ -1255,6 +1259,44 @@ def _file_module_holding(name: str, module_paths: Mapping[str, Path]) -> str | N
     return holder
 
 
+def _go_package_modules(
+    module_paths: Mapping[str, Path], repo_path: Path, project_name: str
+) -> dict[str, list[str]]:
+    """The Go file modules of each package, under the qn an import names it by."""
+    packages: dict[str, list[str]] = {}
+    for module_qn, path in module_paths.items():
+        if path.suffix == cs.EXT_GO:
+            package = go_utils.file_package_qn(module_qn, path, repo_path, project_name)
+            packages.setdefault(package, []).append(module_qn)
+    return packages
+
+
+def _go_package_files(
+    scope: str,
+    targets: Iterable[str],
+    module_paths: Mapping[str, Path],
+    packages: Mapping[str, list[str]],
+    project: tuple[Path, str],
+) -> list[str]:
+    """The files of the Go packages `scope` reaches: its own and each it imports.
+
+    A Go import names a package, a directory of files, never one file, so
+    the walk found no module behind it and restored no unchanged Go file's
+    map. A re-parsed caller's `pgf.Cursor().Preorder()` then read Cursor's
+    `inspector.Cursor` result in parsego/file.go's map, found none, and lost
+    the edge a clean index has (issue #3781). The same holds for a function
+    of the caller's own package declared in a file beside it.
+    """
+    path = module_paths.get(scope)
+    if path is None or path.suffix != cs.EXT_GO:
+        return []
+    repo_path, project_name = project
+    own = go_utils.file_package_qn(scope, path, repo_path, project_name)
+    return [
+        module for package in (own, *targets) for module in packages.get(package, ())
+    ]
+
+
 def _js_entry_modules(
     targets: Iterable[str], module_paths: Mapping[str, Path]
 ) -> list[str]:
@@ -1748,6 +1790,17 @@ def _carried_pair_rows(
     return implements, overrides
 
 
+def _prefix_test(module_qn_prefixes: Collection[str]) -> Callable[[str], bool]:
+    """Whether a qn is one of `module_qn_prefixes` or sits beneath one.
+
+    The state sweeps ask it of every entry of every map for each re-parsed
+    file, so the dotted forms are built once per sweep rather than per entry
+    (issue #3781)."""
+    exact = frozenset(module_qn_prefixes)
+    dotted = tuple(f"{prefix}{cs.SEPARATOR_DOT}" for prefix in exact)
+    return lambda qn: qn in exact or qn.startswith(dotted)
+
+
 def _go_package_dirs(keys: Iterable[str]) -> set[str]:
     return {
         PurePosixPath(key).parent.as_posix() for key in keys if key.endswith(cs.EXT_GO)
@@ -1757,7 +1810,8 @@ def _go_package_dirs(keys: Iterable[str]) -> set[str]:
 def _go_package_siblings(
     keys: Iterable[str], eligible_by_key: Mapping[str, Path]
 ) -> list[str]:
-    """The walked Go files beside a Go file the sync re-parses or deletes.
+    """The walked Go files beside a Go file the sync finds changed, added or
+    deleted.
 
     A Go method hangs off its receiver type, which another file of the
     package may declare, so re-parsing the type's file deleted the methods
@@ -1765,7 +1819,10 @@ def _go_package_siblings(
     method's file alone could not find its type and filed the method under
     a second name beside the stale one. Package files re-parse together,
     and the type's methods, a build's declarations of one among them, come
-    back as a clean index has them (issue #2483).
+    back as a clean index has them (issue #2483). A changed file can pair
+    with any file beside it in a way the graph does not hold yet; an
+    unchanged one pairs only as the graph says, so it brings in just those
+    files (`_go_member_owner_keys`, `_queue_foreign_members`, issue #3781).
     """
     keys = set(keys)
     dirs = _go_package_dirs(keys)
@@ -3066,6 +3123,9 @@ class GraphUpdater:
         mapping = import_processor.import_mapping
         # Read once: each restored map is re-pointed before the walk reads it.
         siblings = import_processor.stem_sibling_modules(module_paths)
+        go_packages = _go_package_modules(
+            module_paths, self.repo_path, self.project_name
+        )
         # The walk is a closure, so the order scopes are taken in is moot.
         pending = list(mapping)
         walked = set(pending)
@@ -3084,6 +3144,13 @@ class GraphUpdater:
                 *import_processor.rust_mod_scope_targets(scope),
             ]
             targets += _js_entry_modules(targets, module_paths)
+            targets += _go_package_files(
+                scope,
+                targets,
+                module_paths,
+                go_packages,
+                (self.repo_path, self.project_name),
+            )
             for target in targets:
                 holder = _file_module_holding(target, module_paths)
                 if holder is None or holder in walked:
@@ -5051,6 +5118,17 @@ class GraphUpdater:
             if row.get(cs.KEY_LABEL) != cs.NodeLabel.METHOD.value:
                 type_inference.method_return_types[qn] = chain
                 continue
+            # An interface's method stores its result as every Go method
+            # does, but parsing records none for it, so a clean index leaves
+            # a chain through it (`i.Common().StaticCallee()`) unresolved;
+            # read back, the chain resolved (issue #3781).
+            if (
+                self.function_registry.get(
+                    _natural_qn(qn).rpartition(cs.SEPARATOR_DOT)[0]
+                )
+                == NodeType.INTERFACE
+            ):
+                continue
             # Parsing keys a method's result by its natural qn, which each
             # build file declaring it again (`Self`, `Self@5`) shares, and
             # writes each over the last in registration order: replayed in
@@ -6610,6 +6688,38 @@ class GraphUpdater:
             if len(present) == joined:
                 return reindexed_keys
 
+    def _go_member_owner_keys(self, keys: Collection[str]) -> list[str]:
+        """The files declaring the types the Go files at `keys` attach
+        methods to, read from the graph as `_foreign_member_keys` reads the
+        other direction."""
+        go_keys = sorted(key for key in keys if key.endswith(cs.EXT_GO))
+        if not go_keys or not isinstance(self.ingestor, QueryProtocol):
+            return []
+        try:
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_MEMBER_OWNER_PATHS,
+                {
+                    cs.CYPHER_PARAM_PATHS: go_keys,
+                    cs.KEY_PROJECT_NAME: self.project_name,
+                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
+                },
+            )
+        except Exception:
+            # The stale methods would outlive the run under a completed hash
+            # commit, so an incremental run aborts, as the foreign-member
+            # read does.
+            if not self._is_full_build:
+                raise
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="member owners")
+            return []
+        return sorted(
+            {
+                path
+                for row in rows
+                if isinstance(path := row.get(cs.KEY_PATH), str) and path
+            }
+        )
+
     def _member_files(
         self, keys: list[str], eligible_by_key: dict[str, Path]
     ) -> dict[str, Path]:
@@ -7298,10 +7408,19 @@ class GraphUpdater:
         # be preserved as a stale entry that goes on steering call resolution
         # (raised by CodeRabbit on #1844). Require the recorded path to belong
         # to a module that is still live.
-        live_paths = {
-            cached_relative_path(path, self.repo_path).as_posix()
-            for path in self.factory.definition_processor.module_qn_to_file_path.values()
-        }
+        # Built on the first rehydrated qn that asks: most sweeps meet none,
+        # and the set walks every module (issue #3781).
+        live: list[set[str]] = []
+
+        def live_paths() -> set[str]:
+            if not live:
+                live.append(
+                    {
+                        cached_relative_path(path, self.repo_path).as_posix()
+                        for path in self.factory.definition_processor.module_qn_to_file_path.values()
+                    }
+                )
+            return live[0]
 
         def _owned_by_a_surviving_file(qn: str) -> bool:
             owner = owner_module.get(qn)
@@ -7314,7 +7433,7 @@ class GraphUpdater:
             if rehydrated_path is not None:
                 return (
                     str(rehydrated_path) != deleted_rel
-                    and str(rehydrated_path) in live_paths
+                    and str(rehydrated_path) in live_paths()
                 )
             return False
 
@@ -7339,11 +7458,9 @@ class GraphUpdater:
         owned_by_a_surviving_file: Callable[[str], bool],
     ) -> None:
         """Deregister every registry qn the removed file owns."""
+        under = _prefix_test(module_qn_prefixes)
         for qn in list(self.function_registry.keys()):
-            matched_prefix = any(
-                qn.startswith(f"{prefix}.") or qn == prefix
-                for prefix in module_qn_prefixes
-            )
+            matched_prefix = under(qn)
             if matched_prefix and qn not in owned_qns and owned_by_a_surviving_file(qn):
                 # Declared by a file that still exists; the prefix match is an
                 # accident of the shared stem. `owned_qns` still wins, since
@@ -7368,17 +7485,11 @@ class GraphUpdater:
         # file still owns survives; the map's own keys are checked as well as
         # `qns_to_remove` because an entry can outlive its registry row.
         go_return_types = self.factory.type_inference.go_function_return_types
+        under = _prefix_test(module_qn_prefixes)
         stale_go_qns = [
             qn
             for qn in go_return_types
-            if qn in qns_to_remove
-            or (
-                any(
-                    qn.startswith(f"{prefix}.") or qn == prefix
-                    for prefix in module_qn_prefixes
-                )
-                and qn not in foreign_qns
-            )
+            if qn in qns_to_remove or (under(qn) and qn not in foreign_qns)
         ]
         if stale_go_qns:
             self.factory.type_inference.drop_go_return_types(stale_go_qns)
@@ -7423,18 +7534,13 @@ class GraphUpdater:
             | type_inference.csharp_method_return_types.keys()
         )
         owned_natural = {_natural_qn(qn) for qn in owned_qns}
+        under = _prefix_test(module_qn_prefixes)
         stale_method_qns = [
             qn
             for qn in method_return_types
             if qn in qns_to_remove
             or _natural_qn(qn) in owned_natural
-            or (
-                qn not in foreign_qns
-                and any(
-                    qn.startswith(f"{prefix}.") or qn == prefix
-                    for prefix in module_qn_prefixes
-                )
-            )
+            or (qn not in foreign_qns and under(qn))
         ]
         if stale_method_qns:
             self.factory.type_inference.drop_method_return_types(stale_method_qns)
@@ -7442,7 +7548,13 @@ class GraphUpdater:
 
     def _drop_module_records(self, file_path: Path, qns_to_remove: set[str]) -> None:
         """Drop the removed file's simple-name, module and rehydrated records."""
-        for simple_name, qn_set in self.simple_name_lookup.items():
+        # A sweep that removed nothing shrinks no set, and a set holding none
+        # of the removed qns stays as it is: neither is rebuilt (issue #3781).
+        for simple_name, qn_set in (
+            self.simple_name_lookup.items() if qns_to_remove else ()
+        ):
+            if qn_set.isdisjoint(qns_to_remove):
+                continue
             original_count = len(qn_set)
             new_qn_set = qn_set - qns_to_remove
             if len(new_qn_set) < original_count:
@@ -7625,9 +7737,7 @@ class GraphUpdater:
     @staticmethod
     def _under(qn: str, module_qn_prefixes: Collection[str]) -> bool:
         """True when `qn` is one of the prefixes or sits beneath one."""
-        return any(
-            qn.startswith(f"{prefix}.") or qn == prefix for prefix in module_qn_prefixes
-        )
+        return _prefix_test(module_qn_prefixes)(qn)
 
     def _existing_module_paths(self) -> frozenset[str] | None:
         """Paths of this project's Module nodes already in the graph.
@@ -8460,21 +8570,33 @@ class GraphUpdater:
             scan,
             reindexed_keys,
         )
+        # The whole package of a Go file whose source changed; the files
+        # joined above are unchanged, and bring in only the files their
+        # members hang in, in the closure below (issue #3781).
         reindexed_keys = self._queue_affected_callers(
-            self._go_siblings({*present, *deleted_before_parse}, eligible_by_key),
+            self._go_siblings(
+                {
+                    *(key for _p, key, _n, _b in scan.changed_entries[:edited_count]),
+                    *deleted_before_parse,
+                },
+                eligible_by_key,
+            ),
             present,
             eligible_by_key,
             scan,
             reindexed_keys,
         )
-        reindexed_keys = self._queue_callable_flow_closure(
-            edited_count,
-            deleted_before_parse,
-            present,
-            eligible_by_key,
-            scan,
-            reindexed_keys,
-        )
+        # A full build re-parses every walked file already, so the closure
+        # could only queue files it skips; its scan read every file once more.
+        if not is_full_build:
+            reindexed_keys = self._queue_callable_flow_closure(
+                edited_count,
+                deleted_before_parse,
+                present,
+                eligible_by_key,
+                scan,
+                reindexed_keys,
+            )
         # Pass 2 order decides which same-stem file claims the bare module
         # qn; a clean build processes files in walk order, so the re-parse
         # set follows it too instead of the order the dependents were found.
@@ -9293,8 +9415,9 @@ class GraphUpdater:
         scan: _FileScan,
         reindexed_keys: list[str],
     ) -> list[str]:
-        """Queue the callable-flow passers, then the Go package files and the
-        member files of everything re-parsed, until none brings in more.
+        """Queue the callable-flow passers, then the files Go methods of the
+        re-parsed files hang in and the member files of everything re-parsed,
+        until none brings in more.
 
         A file the last two bring in can hold a receiver itself: registry.cpp
         joins for the out-of-line members of registry.h, a dependent, and
@@ -9302,17 +9425,28 @@ class GraphUpdater:
         plugins.cpp, re-parses too. So the callable flow is walked again over
         every file they add.
         """
+        # Each round scans every re-parsed file again; a file's functions are
+        # what its bytes say, so each is read once for the whole closure.
+        flow_functions: dict[str, FileFlowFunctions | None] = {}
         while True:
             reindexed_keys = self._queue_callable_flow_passers(
-                edited_count, present, eligible_by_key, scan, reindexed_keys
-            )
-            flowed = len(present)
-            # A Go caller the callable flow brought in re-parses with its
-            # package too, as every other re-parsed Go file does (issue #2483).
-            reindexed_keys = self._queue_affected_callers(
-                self._go_siblings(present, eligible_by_key),
+                edited_count,
                 present,
                 eligible_by_key,
+                scan,
+                reindexed_keys,
+                flow_functions,
+            )
+            flowed = len(present)
+            # A Go file re-parsed unchanged brings in the files whose types
+            # its methods hang off, whose re-parse alone deletes those
+            # methods' old nodes; their own other members join below, as
+            # every type's do (issues #2483, #3781).
+            owners = self._go_member_owner_keys(present)
+            reindexed_keys = self._queue_affected_callers(
+                owners,
+                present,
+                self._member_files(owners, eligible_by_key),
                 scan,
                 reindexed_keys,
             )
@@ -9331,6 +9465,7 @@ class GraphUpdater:
         eligible_by_key: dict[str, Path],
         scan: _FileScan,
         reindexed_keys: list[str],
+        flow_functions: dict[str, FileFlowFunctions | None] | None = None,
     ) -> list[str]:
         """Queue the files that pass callables into a re-parsed function."""
         queued = len(scan.changed_entries)
@@ -9349,6 +9484,7 @@ class GraphUpdater:
             [(path, key, data) for path, key, _new, data in scan.changed_entries],
             {key for _path, key, _new, _data in scan.changed_entries[:edited_count]},
             queue_callers,
+            flow_functions,
         )
         if len(scan.changed_entries) == queued:
             return reindexed_keys
@@ -9359,6 +9495,7 @@ class GraphUpdater:
         reparsed: list[tuple[Path, str, bytes]],
         edited: Collection[str],
         queue_callers: Callable[[list[str]], list[tuple[Path, str, bytes]]],
+        flow_functions: dict[str, FileFlowFunctions | None] | None = None,
     ) -> None:
         """Bring the callers of the re-parsed callable-flow holders into the
         re-parse, until no joined file holds one.
@@ -9376,31 +9513,58 @@ class GraphUpdater:
         A file is checked only when it is re-parsed, so a dependent whose
         functions take no part in callable flow widens nothing.
         """
+        known = {} if flow_functions is None else flow_functions
+
+        def scanned(path: Path, key: str, data: bytes) -> FileFlowFunctions | None:
+            if key not in known:
+                known[key] = self._file_flow_functions(path, data)
+            return known[key]
+
         files = {
             key: flow
             for path, key, data in reparsed
-            if (flow := self._file_flow_functions(path, data)) is not None
+            if (flow := scanned(path, key, data)) is not None
         }
         flow_names: frozenset[str] = frozenset()
         holders: set[str] = set()
         while True:
             flow_names = settled_flow_names(list(files.values()), flow_names)
-            joined = sorted(
-                key
-                for key, flow in files.items()
+            joined = {
+                key: names
+                for key, flow in sorted(files.items())
                 if key not in holders
                 and (
-                    flow.forwarders(flow_names)
-                    if key in edited
-                    else flow.names(flow_names)
+                    names := (
+                        flow.forwarders(flow_names)
+                        if key in edited
+                        else flow.names(flow_names)
+                    )
                 )
-            )
+            }
             if not joined:
                 return
             holders.update(joined)
-            for path, key, data in queue_callers(self._affected_caller_keys(joined)):
-                if (flow := self._file_flow_functions(path, data)) is not None:
+            for path, key, data in queue_callers(self._flow_caller_keys(joined)):
+                if (flow := scanned(path, key, data)) is not None:
                     files[key] = flow
+
+    def _flow_caller_keys(self, holders: Mapping[str, Collection[str]]) -> list[str]:
+        """The files calling into the flow functions `holders` names for
+        each holder file, whose walks write its callable-flow edges."""
+        if not isinstance(self.ingestor, QueryProtocol):
+            return []
+        try:
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_FLOW_CALLER_TARGETS,
+                {
+                    cs.CYPHER_PARAM_PATHS: sorted(holders),
+                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
+                },
+            )
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow callers")
+            return []
+        return flow_caller_paths(rows, holders)
 
     def _file_flow_functions(
         self, filepath: Path, file_bytes: bytes
