@@ -37,6 +37,7 @@ from ...utils.path_utils import (
 from ..build_lock import artifact_fresh, build_cached_artifact, newest_source_mtime
 from ..frontend_mode import resolve_frontend_mode
 from ..go.module_paths import discover_go_module_paths
+from .go_env import go_setting
 
 # Call-site join key: (rel_file, name_token_line, name_token_byte_col, simple_name).
 # The NAME token, not the call-expression start: nested calls (`make().Handle(x)`
@@ -131,6 +132,8 @@ _UNKNOWN_FLOOR = "unknown"
 # #2395, #3806). The time is stored in the file, not read from its mtime, which
 # copying or restoring the cache can reset (PR #2417 review).
 _BUILD_FAILED_MARKER = ".build-failed"
+# The cache folder the helper is built in, from a copy of its sources.
+_BUILD_SRC = "src"
 _MARKER_GO_VERSION = "go_version"
 _MARKER_GO_SETTINGS = "go_settings"
 _MARKER_FAILED_AT = "failed_at"
@@ -282,13 +285,16 @@ def _host_build_env() -> dict[str, str]:
     #3806): in the helper's folder the build failed to open a relative
     -modfile, took an absolute one or the user's go.work as the helper's
     own, or found no vendor folder for -mod=vendor. Both are set even when
-    unset, so Go does not read either from its own settings file.
+    unset, so Go does not read either from its own settings file; a
+    -modcacherw kept there by `go env -w` is kept all the same (PR #3807
+    review).
     """
     env = {key: value for key, value in os.environ.items() if key not in _TARGET_ENV}
+    goflags = go_setting(cs.GO_ENV_GOFLAGS, str(_cache_dir() / _BUILD_SRC), env)
     return {
         **env,
         **_GO_ENV,
-        cs.GO_ENV_GOFLAGS: _build_goflags(env.get(cs.GO_ENV_GOFLAGS, "")),
+        cs.GO_ENV_GOFLAGS: _build_goflags(goflags),
         cs.GO_ENV_GOWORK: cs.GO_WORK_OFF,
     }
 
@@ -499,7 +505,7 @@ def _cached_tool(go: str, inputs: _BuildInputs) -> Path | None:
     """The helper from the cache, built there first when it is stale, or
     None after one warning."""
     cache = _cache_dir()
-    src = cache / "src"
+    src = cache / _BUILD_SRC
     out = cache / "out"
     binary = out / _BINARY_NAME
     if artifact_fresh(binary, _newest_source_mtime):
@@ -870,30 +876,34 @@ def _split_modfile(goflags: str) -> _SplitGoFlags:
     return _SplitGoFlags(modfile, "".join(kept))
 
 
-def _modfile_flag() -> str:
-    """The module file the -modfile in the helper's GOFLAGS names, as Go
-    reads the flag, or empty for the module's go.mod (issue #3797).
+def _modfile_flag(module: str) -> str:
+    """The module file the -modfile in the GOFLAGS of the helper's loads in
+    `module` names, as Go reads the flag, or empty for the module's go.mod
+    (issue #3797).
 
-    GOFLAGS is read from the environment the helper runs in, as GOWORK is,
-    so one kept in Go's own settings file by `go env -w` is not looked for.
+    GOFLAGS is the one Go takes there, from the environment or else from
+    Go's own settings file, where `go env -w` keeps it (PR #3804 review).
     `go env GOMOD` cannot answer in its place: `go env` takes no -modfile,
     and names the go.mod all the same.
     """
-    return _split_modfile(os.environ.get(cs.GO_ENV_GOFLAGS, "")).modfile
+    return _split_modfile(go_setting(cs.GO_ENV_GOFLAGS, module)).modfile
 
 
-def _without_modfile(env: Mapping[str, str]) -> dict[str, str]:
-    """`env` with every -modfile taken out of its GOFLAGS, for the helper's
-    run, which keeps the rest of GOFLAGS and the user's GOWORK.
+def _without_modfile(env: Mapping[str, str], module: str) -> dict[str, str]:
+    """`env` with every -modfile taken out of the GOFLAGS the helper's loads
+    in `module` take, for the helper's run, which keeps the rest of GOFLAGS
+    and the user's GOWORK.
 
     Its loads take the file as a build flag instead (issue #3805):
     go/packages asks Go its version with GO111MODULE=off, and without the
     build flags, before it loads, and Go refuses -modfile outside module
     mode, so the inherited flag failed every run. As a build flag it still
-    reaches every load, run from the module's folder as before. A GOFLAGS
-    with nothing else stays set, as a blank.
+    reaches every load, run from the module's folder as before. That
+    GOFLAGS can come from Go's own settings file, where `go env -w` keeps
+    it, so a -modfile cut out of it is overridden by setting GOFLAGS (PR
+    #3807 review). A GOFLAGS with nothing else stays set, as a blank.
     """
-    goflags = env.get(cs.GO_ENV_GOFLAGS, "")
+    goflags = go_setting(cs.GO_ENV_GOFLAGS, module, env)
     rest = _split_modfile(goflags).rest
     if rest == goflags:
         return dict(env)
@@ -934,10 +944,10 @@ def _active_workfile(go: str, module: str) -> str | None:
     `go env GOWORK`, run there with the helper's environment, answers as
     the loads choose. It is not run when GOWORK is `off`, nor when GOWORK
     is unset and no folder above holds a go.work, the usual case, where Go
-    finds none either; a GOWORK kept in Go's own settings file by `go env
-    -w` is then not looked for.
+    finds none either. GOWORK is the one Go takes there, from the
+    environment or else from Go's own settings file (PR #3804 review).
     """
-    chosen = os.environ.get(cs.GO_ENV_GOWORK, "")
+    chosen = go_setting(cs.GO_ENV_GOWORK, module)
     if chosen == cs.GO_WORK_OFF:
         return None
     if chosen in cs.GO_WORK_SEARCH and not _workfile_above(module):
@@ -965,20 +975,22 @@ def _loaded_folders(go: str, anchors: list[Path]) -> list[str]:
     loads the workspace's modules too, wherever they are. A go.work can
     sit above the repository or be named by GOWORK, so each anchor's is
     asked for (PR #3777 review); each is read once. Go refuses -modfile in
-    a workspace before it loads a package, so a workspace then sends the
-    loads nowhere (issue #3797).
+    a workspace before it loads a package, so a workspace then sends that
+    anchor's loads nowhere (issue #3797).
     """
-    modules = [os.path.abspath(anchor) for anchor in anchors]
-    active = {module: _active_workfile(go, module) for module in modules}
-    if modfile := _modfile_flag():
-        return [
-            folder
-            for module, workfile in active.items()
-            if workfile is None
-            for folder in _local_replace_targets(go, module, modfile)
-        ]
     folders: list[str] = []
-    for workfile in dict.fromkeys(filter(None, active.values())):
+    modules: list[str] = []
+    workfiles: dict[str, None] = {}
+    for module in [os.path.abspath(anchor) for anchor in anchors]:
+        workfile = _active_workfile(go, module)
+        if modfile := _modfile_flag(module):
+            if workfile is None:
+                folders.extend(_local_replace_targets(go, module, modfile))
+            continue
+        modules.append(module)
+        if workfile is not None:
+            workfiles[workfile] = None
+    for workfile in workfiles:
         used, replaced = _workspace_folders(go, workfile)
         modules.extend(used)
         folders.extend(used + replaced)
@@ -1067,11 +1079,14 @@ def _run_tool_once(
     in yields empty facts and is fine, while a timed-out or crashed run means
     that module was never analysed at all (issue #1462).
     """
+    # The helper's loads run in the module's folder, where Go reads a
+    # relative GOENV from.
+    module = os.path.abspath(module_root)
     env = {
-        **_without_modfile(os.environ),
+        **_without_modfile(os.environ, module),
         **_GO_ENV,
         "CGR_IGNORE_DIRS": ",".join(sorted(ignored_dirs)),
-        _MODFILE_ENV: _modfile_flag(),
+        _MODFILE_ENV: _modfile_flag(module),
     }
     if overlay is not None:
         env[_OVERLAY_ENV] = str(overlay)
