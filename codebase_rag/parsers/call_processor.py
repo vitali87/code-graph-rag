@@ -157,6 +157,7 @@ class _FileCallableFlow:
         "factory_calls",
         "invocations",
         "passed",
+        "param_callers",
     )
 
     def __init__(self) -> None:
@@ -170,6 +171,9 @@ class _FileCallableFlow:
         # function invokes that parameter: where a callback it receives runs.
         self.invocations: dict[tuple[str, str], tuple[PropertyDict, ...]] = {}
         self.passed: list[_PassedCallback] = []
+        # The callers whose parameter list this file's walk recorded in the
+        # processor's shared table, which a deleted file must leave.
+        self.param_callers: set[str] = set()
 
 
 class _RefEmitScope(NamedTuple):
@@ -2996,20 +3000,31 @@ class CallProcessor:
         # Dispatchers that name their callee in a string argument, declared in
         # the repository's .cgr.toml. Empty unless the project opts in.
         self._string_call_specs = load_string_call_specs(repo_path)
-        self.module_qn_to_file_path = module_qn_to_file_path or {}
+        # The run's maps are held as given, never replaced by an empty copy:
+        # the passes fill them after this processor may exist (a sync with
+        # FLOWS_TO captured builds it during the deletes, before the
+        # definition pass), and a private copy would miss those writes
+        # (issue #3818).
+        self.module_qn_to_file_path = (
+            module_qn_to_file_path if module_qn_to_file_path is not None else {}
+        )
         self._path_to_module_qn: dict[Path, str] | None = None
         # Package-prefix index over module_qn_to_file_path (issue #930),
         # rebuilt lazily whenever the underlying map grows.
         self._package_index: dict[Path, list[str]] = {}
         self._package_index_size = -1
-        self._go_package_names: Mapping[str, str] = go_package_names or {}
-        # The definition pass fills this map after the processor exists, so
-        # it is held as given, never replaced by an empty copy.
+        self._go_package_names: Mapping[str, str] = (
+            go_package_names if go_package_names is not None else {}
+        )
         self._sql_sources: Mapping[Path, bytes] = (
             sql_sources if sql_sources is not None else {}
         )
-        self.cpp_out_of_class_methods = cpp_out_of_class_methods or {}
-        self.function_locations = function_locations or {}
+        self.cpp_out_of_class_methods = (
+            cpp_out_of_class_methods if cpp_out_of_class_methods is not None else {}
+        )
+        self.function_locations = (
+            function_locations if function_locations is not None else {}
+        )
         self.macro_qns = macro_qns if macro_qns is not None else set()
         # Per-module map of identifier -> introductions as (function node,
         # container) for the #988 lexical receiver resolution; built once per
@@ -6834,6 +6849,7 @@ class CallProcessor:
             # closures it returns, so a later `x = factory(); x(cb)` alias call can
             # flow cb into the returned closure regardless of source language.
             self._flow_param_names[caller_qn] = ordered_params
+            self._flow_bucket.param_callers.add(caller_qn)
             caller_params = frozenset(ordered_params)
             self._record_param_invocations(caller_node, caller_qn, language)
             self._collect_returned_callables(
@@ -14819,7 +14835,13 @@ class CallProcessor:
     def forget_callable_flow(self, file_path: Path) -> None:
         # A deleted file is never re-walked, so nothing else replaces its
         # records; left in place they keep emitting its call sites' edges.
-        self._callable_flow.pop(file_path, None)
+        # Its callers' parameter lists go with them: a re-walk overwrites
+        # each, but nothing removes one, so a deleted file's stayed for the
+        # updater's life, read for any record still naming its callers
+        # (issue #3787).
+        flow = self._callable_flow.pop(file_path, None)
+        for qn in flow.param_callers if flow is not None else ():
+            self._flow_param_names.pop(qn, None)
 
     def reset_callable_flow(self) -> None:
         # For a pass that re-walks every file: records of a file deleted

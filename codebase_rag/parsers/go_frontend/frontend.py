@@ -9,6 +9,7 @@
 # leave the facts empty, so indexing stays pure tree-sitter.
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -125,13 +126,19 @@ _BUILD_LOCK = ".build-lock"
 _CACHE_DIR_PREFIX = "go_gotypes"
 _UNKNOWN_FLOOR = "unknown"
 # Written when a build fails, as JSON holding the `go env GOVERSION` it failed
-# with and when it failed: a failed build is not retried every sync, only once
-# Go or the helper's sources change or GO_FRONTEND_BUILD_FAILURE_TTL_S passes
-# (issue #2395). The time is stored in the file, not read from its mtime, which
+# with, a digest of the Go settings it failed under, and when it failed: a
+# failed build is not retried every sync, only once Go, those settings or the
+# helper's sources change or GO_FRONTEND_BUILD_FAILURE_TTL_S passes (issues
+# #2395, #3806). The time is stored in the file, not read from its mtime, which
 # copying or restoring the cache can reset (PR #2417 review).
 _BUILD_FAILED_MARKER = ".build-failed"
+# The cache folder the helper is built in, from a copy of its sources.
+_BUILD_SRC = "src"
 _MARKER_GO_VERSION = "go_version"
+_MARKER_GO_SETTINGS = "go_settings"
 _MARKER_FAILED_AT = "failed_at"
+# Go takes its own settings from the variables whose names start with this.
+_GO_SETTING_PREFIX = "GO"
 _SECONDS_PER_MINUTE = 60
 _GO_MOD = "go.mod"
 _GO_DIRECTIVE = re.compile(r"^go\s+(\d+(?:\.\d+)*)\s*$", re.MULTILINE)
@@ -140,7 +147,12 @@ _GO_VERSION = re.compile(r"^go(\d+(?:\.\d+)*)$")
 # next same quote, with nothing unescaped, and any other to the next blank.
 # Go refuses a GOFLAGS it cannot split, and a run under it loads nothing, so
 # only one Go accepts has to be read exactly.
+_GOFLAGS_BLANKS = " \t\n\r"
 _GOFLAGS_FIELD = re.compile(r"""[ \t\n\r]*(?:'([^']*)'|"([^"]*)"|([^ \t\n\r]+))""")
+_GOFLAGS_JOIN = " "
+# A GOFLAGS with no flag left in it, kept set: Go reads GOFLAGS from its own
+# settings file when the variable is empty, and splits a blank into no flags.
+_NO_GOFLAGS = " "
 _VERSION_PROBE_TIMEOUT = 30
 # Same mkdir-lock discipline as the C# frontend: build the binary ONCE, then
 # parallel workers run it read-only and never race a shared build output.
@@ -166,6 +178,9 @@ _TARGET_ENV = frozenset({"GOOS", "GOARCH"})
 _OVERLAY_ENV = "CGR_GO_OVERLAY"
 _OVERLAY_FILE = "overlay.json"
 _OVERLAY_REPLACE = "Replace"
+# The module file a -modfile in GOFLAGS names, which the helper's loads take
+# as a build flag, out of the GOFLAGS it inherits (issue #3805).
+_MODFILE_ENV = "CGR_GO_MODFILE"
 
 
 def go_frontend_available() -> bool:
@@ -259,14 +274,58 @@ def _compile_tool(go: str, src: Path, out: Path) -> bool | None:
 
 
 def _host_build_env() -> dict[str, str]:
-    """The environment the helper is built in: the host's GOOS and GOARCH.
+    """The environment the helper is built in: the host's GOOS and GOARCH,
+    and none of the indexed module's settings.
 
     A GOOS or GOARCH set for the analysis (`GOOS=windows cgr ...` on Linux)
     picks the build go/types reads, and the helper's run honours it; built
     under it, the helper was a Windows binary this host cannot run, and the
-    index fell back to tree-sitter (#3360 review)."""
+    index fell back to tree-sitter (#3360 review). A go.work and the GOFLAGS
+    flags are meant for the indexed module too, never the helper's (issue
+    #3806): in the helper's folder the build failed to open a relative
+    -modfile, took an absolute one or the user's go.work as the helper's
+    own, or found no vendor folder for -mod=vendor. Both are set even when
+    unset, so Go does not read either from its own settings file; a
+    -modcacherw kept there by `go env -w` is kept all the same (PR #3807
+    review).
+    """
     env = {key: value for key, value in os.environ.items() if key not in _TARGET_ENV}
-    return {**env, **_GO_ENV}
+    goflags = go_setting(cs.GO_ENV_GOFLAGS, str(_cache_dir() / _BUILD_SRC), env)
+    return {
+        **env,
+        **_GO_ENV,
+        cs.GO_ENV_GOFLAGS: _build_goflags(goflags),
+        cs.GO_ENV_GOWORK: cs.GO_WORK_OFF,
+    }
+
+
+def _build_goflags(goflags: str) -> str:
+    """The fields of `goflags` the helper's build keeps, -modcacherw alone,
+    each as written, or a blank when there are none."""
+    kept = [
+        field.group(0).lstrip(_GOFLAGS_BLANKS)
+        for field in _GOFLAGS_FIELD.finditer(goflags)
+        if _field_parts(field)[0] in cs.GO_FLAG_MODCACHERW
+    ]
+    return _GOFLAGS_JOIN.join(kept) or _NO_GOFLAGS
+
+
+def _go_settings(env: Mapping[str, str]) -> str:
+    """A digest of the Go settings in `env`: every variable whose name
+    starts with GO, sorted by name. A failed build is remembered against
+    it, so a change to one, such as a GOPROXY or GOMODCACHE that caused
+    the failure, builds again (issue #3806). A digest, since the marker
+    sits in a cache every repository shares and a GOPROXY can carry a
+    token."""
+    found = sorted(
+        (name, value)
+        for name, value in env.items()
+        if name.startswith(_GO_SETTING_PREFIX)
+    )
+    text = "".join(f"{name}={value}\0" for name, value in found)
+    return hashlib.sha256(
+        text.encode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_BACKSLASHREPLACE)
+    ).hexdigest()
 
 
 def _dotted(version: tuple[int, ...]) -> str:
@@ -316,16 +375,26 @@ def _too_old(version: str | None) -> tuple[int, ...] | None:
     return required if found < required else None
 
 
-def _failed_at(marker: Path, version: str | None) -> float | None:
-    """When the build failed with this Go, or None without a readable marker
-    for it."""
+class _BuildInputs(NamedTuple):
+    """What a failed build is remembered against besides the helper's
+    sources: the Go that ran it and the digest of its Go settings."""
+
+    go_version: str | None
+    go_settings: str
+
+
+def _failed_at(marker: Path, inputs: _BuildInputs) -> float | None:
+    """When the build failed with this Go and these settings, or None
+    without a readable marker for them."""
     try:
         payload = json.loads(marker.read_text(encoding=cs.ENCODING_UTF8))
     except (OSError, ValueError):
         return None
     if not isinstance(payload, dict):
         return None
-    if payload.get(_MARKER_GO_VERSION) != (version or ""):
+    if payload.get(_MARKER_GO_VERSION) != (inputs.go_version or ""):
+        return None
+    if payload.get(_MARKER_GO_SETTINGS) != inputs.go_settings:
         return None
     failed_at = payload.get(_MARKER_FAILED_AT)
     # bool is an int subclass, but a `true` in the marker holds no time.
@@ -334,10 +403,10 @@ def _failed_at(marker: Path, version: str | None) -> float | None:
     return float(failed_at)
 
 
-def _failure_retry_in(marker: Path, version: str | None) -> float | None:
-    """Seconds until a remembered failure with this Go is retried, or None to
-    build now."""
-    failed_at = _failed_at(marker, version)
+def _failure_retry_in(marker: Path, inputs: _BuildInputs) -> float | None:
+    """Seconds until a remembered failure with this Go and these settings
+    is retried, or None to build now."""
+    failed_at = _failed_at(marker, inputs)
     try:
         if failed_at is None or failed_at < _newest_source_mtime():
             return None
@@ -351,22 +420,28 @@ def _failure_retry_in(marker: Path, version: str | None) -> float | None:
     return cs.GO_FRONTEND_BUILD_FAILURE_TTL_S - age
 
 
-def _remember_failure(marker: Path, version: str | None) -> None:
+def _remember_failure(marker: Path, inputs: _BuildInputs) -> None:
     marker.write_text(
-        json.dumps({_MARKER_GO_VERSION: version or "", _MARKER_FAILED_AT: time.time()}),
+        json.dumps(
+            {
+                _MARKER_GO_VERSION: inputs.go_version or "",
+                _MARKER_GO_SETTINGS: inputs.go_settings,
+                _MARKER_FAILED_AT: time.time(),
+            }
+        ),
         encoding=cs.ENCODING_UTF8,
     )
 
 
-def _skip_for_recent_failure(marker: Path, version: str | None) -> bool:
-    """True, after one warning, while a failed build with this Go is
-    remembered and not yet due for a retry."""
-    retry_in = _failure_retry_in(marker, version)
+def _skip_for_recent_failure(marker: Path, inputs: _BuildInputs) -> bool:
+    """True, after one warning, while a failed build with this Go and these
+    settings is remembered and not yet due for a retry."""
+    retry_in = _failure_retry_in(marker, inputs)
     if retry_in is None:
         return False
     logger.warning(
         ls.GO_FRONTEND_BUILD_FAILED_EARLIER.format(
-            version=version,
+            version=inputs.go_version,
             minutes=math.ceil(retry_in / _SECONDS_PER_MINUTE),
             marker=marker,
         )
@@ -375,7 +450,7 @@ def _skip_for_recent_failure(marker: Path, version: str | None) -> bool:
 
 
 def _compile_and_remember(
-    go: str, src: Path, out: Path, marker: Path, version: str | None
+    go: str, src: Path, out: Path, marker: Path, inputs: _BuildInputs
 ) -> bool:
     # Runs under the build lock. A worker that passed `_build_tool`'s marker
     # check while another worker's build held the lock checks again here:
@@ -383,14 +458,14 @@ def _compile_and_remember(
     # anyway would cost every queued sync one more failing build (PR #2417
     # review). A build that succeeded meanwhile never gets here, because
     # build_cached_artifact rechecks the binary's freshness under the lock.
-    if _skip_for_recent_failure(marker, version):
+    if _skip_for_recent_failure(marker, inputs):
         return False
     built = _compile_tool(go, src, out)
     try:
         if built:
             marker.unlink(missing_ok=True)
         elif built is False:
-            _remember_failure(marker, version)
+            _remember_failure(marker, inputs)
     except OSError:
         pass
     return bool(built)
@@ -415,7 +490,7 @@ def _build_tool(go: str) -> Path | None:
         )
         return None
     try:
-        return _cached_tool(go, version)
+        return _cached_tool(go, _BuildInputs(version, _go_settings(_host_build_env())))
     except OSError as error:
         # A CGR_HOME that cannot be written, or a `go` that cannot start, is
         # a failed build, and the error ended the index (#3792). It is not
@@ -426,11 +501,11 @@ def _build_tool(go: str) -> Path | None:
         return None
 
 
-def _cached_tool(go: str, version: str | None) -> Path | None:
+def _cached_tool(go: str, inputs: _BuildInputs) -> Path | None:
     """The helper from the cache, built there first when it is stale, or
     None after one warning."""
     cache = _cache_dir()
-    src = cache / "src"
+    src = cache / _BUILD_SRC
     out = cache / "out"
     binary = out / _BINARY_NAME
     if artifact_fresh(binary, _newest_source_mtime):
@@ -438,13 +513,13 @@ def _cached_tool(go: str, version: str | None) -> Path | None:
     marker = cache / _BUILD_FAILED_MARKER
     # The fast path: a remembered failure skips the lock, and any wait on it,
     # entirely. `_compile_and_remember` checks again once the lock is held.
-    if _skip_for_recent_failure(marker, version):
+    if _skip_for_recent_failure(marker, inputs):
         return None
     return build_cached_artifact(
         cache,
         binary,
         lambda: artifact_fresh(binary, _newest_source_mtime),
-        lambda: _compile_and_remember(go, src, out, marker, version),
+        lambda: _compile_and_remember(go, src, out, marker, inputs),
         _BUILD_LOCK,
         _LOCK_TRIES,
         _LOCK_POLL_SECONDS,
@@ -769,6 +844,38 @@ def _mentions(path: Path, word: str) -> bool:
         return False
 
 
+def _field_parts(field: re.Match[str]) -> tuple[str, str, str]:
+    """A GOFLAGS field as its flag name, `=` and value, the last two empty
+    for a flag given no value."""
+    return "".join(field.groups("")).partition(cs.GO_FLAG_VALUE_SEPARATOR)
+
+
+class _SplitGoFlags(NamedTuple):
+    """A GOFLAGS with its -modfile taken out."""
+
+    # The module file the last -modfile names, or empty for go.mod.
+    modfile: str
+    # The GOFLAGS with each -modfile field, and the blanks before it, cut
+    # out, and every other byte kept.
+    rest: str
+
+
+def _split_modfile(goflags: str) -> _SplitGoFlags:
+    """`goflags` split as Go splits GOFLAGS, with each -modfile field taken
+    out, and the module file the last one names."""
+    modfile = ""
+    kept: list[str] = []
+    start = 0
+    for field in _GOFLAGS_FIELD.finditer(goflags):
+        name, given, value = _field_parts(field)
+        if given and name in cs.GO_FLAG_MODFILE:
+            modfile = value
+            kept.append(goflags[start : field.start()])
+            start = field.end()
+    kept.append(goflags[start:])
+    return _SplitGoFlags(modfile, "".join(kept))
+
+
 def _modfile_flag(module: str) -> str:
     """The module file the -modfile in the GOFLAGS of the helper's loads in
     `module` names, as Go reads the flag, or empty for the module's go.mod
@@ -779,14 +886,28 @@ def _modfile_flag(module: str) -> str:
     `go env GOMOD` cannot answer in its place: `go env` takes no -modfile,
     and names the go.mod all the same.
     """
-    modfile = ""
-    for field in _GOFLAGS_FIELD.finditer(go_setting(cs.GO_ENV_GOFLAGS, module)):
-        name, given, value = "".join(field.groups("")).partition(
-            cs.GO_FLAG_VALUE_SEPARATOR
-        )
-        if given and name in cs.GO_FLAG_MODFILE:
-            modfile = value
-    return modfile
+    return _split_modfile(go_setting(cs.GO_ENV_GOFLAGS, module)).modfile
+
+
+def _without_modfile(env: Mapping[str, str], module: str) -> dict[str, str]:
+    """`env` with every -modfile taken out of the GOFLAGS the helper's loads
+    in `module` take, for the helper's run, which keeps the rest of GOFLAGS
+    and the user's GOWORK.
+
+    Its loads take the file as a build flag instead (issue #3805):
+    go/packages asks Go its version with GO111MODULE=off, and without the
+    build flags, before it loads, and Go refuses -modfile outside module
+    mode, so the inherited flag failed every run. As a build flag it still
+    reaches every load, run from the module's folder as before. That
+    GOFLAGS can come from Go's own settings file, where `go env -w` keeps
+    it, so a -modfile cut out of it is overridden by setting GOFLAGS (PR
+    #3807 review). A GOFLAGS with nothing else stays set, as a blank.
+    """
+    goflags = go_setting(cs.GO_ENV_GOFLAGS, module, env)
+    rest = _split_modfile(goflags).rest
+    if rest == goflags:
+        return dict(env)
+    return {**env, cs.GO_ENV_GOFLAGS: rest or _NO_GOFLAGS}
 
 
 def _local_replace_targets(go: str, module: str, modfile: str = "") -> list[str]:
@@ -958,10 +1079,14 @@ def _run_tool_once(
     in yields empty facts and is fine, while a timed-out or crashed run means
     that module was never analysed at all (issue #1462).
     """
+    # The helper's loads run in the module's folder, where Go reads a
+    # relative GOENV from.
+    module = os.path.abspath(module_root)
     env = {
-        **os.environ,
+        **_without_modfile(os.environ, module),
         **_GO_ENV,
         "CGR_IGNORE_DIRS": ",".join(sorted(ignored_dirs)),
+        _MODFILE_ENV: _modfile_flag(module),
     }
     if overlay is not None:
         env[_OVERLAY_ENV] = str(overlay)

@@ -208,6 +208,10 @@ GO_ENV_PWD = "PWD"
 GO_ENV_GOFLAGS = "GOFLAGS"
 GO_FLAG_MODFILE = frozenset({"-modfile", "--modfile"})
 GO_FLAG_VALUE_SEPARATOR = "="
+# The one GOFLAGS flag the go/types helper's own build keeps (issue #3806):
+# it leaves the module cache the build fills writable, so a shared cache
+# stays deletable. Every other flag is meant for the indexed module.
+GO_FLAG_MODCACHERW = frozenset({"-modcacherw", "--modcacherw"})
 # Go's own settings file, where `go env -w` keeps a setting (PR #3804
 # review). GOENV names it, and `off` turns it off; unset or empty, it is
 # `go/env` in the user's config folder: %AppData% on Windows, $HOME/Library/
@@ -362,6 +366,12 @@ C_FAMILY_LANGUAGES = frozenset({SupportedLanguage.C, SupportedLanguage.CPP})
 CRATE_GRAMMAR_LANGUAGES = frozenset(
     {SupportedLanguage.C, SupportedLanguage.CPP, SupportedLanguage.LEAN}
 )
+
+# The languages py-tree-sitter parses with the extension's copy of the Python
+# package's grammar whose external scanner cannot write past the runtime's
+# buffer (crate_grammars.py): tree-sitter-python's overruns it 511
+# indentation levels deep and crashes the process (issue #3831).
+BOUNDED_SCANNER_LANGUAGES = frozenset({SupportedLanguage.PYTHON})
 
 # Languages whose definitions store `positional_params` with the optionality
 # the signature declares (issue #2517); Python stores CPython's positional
