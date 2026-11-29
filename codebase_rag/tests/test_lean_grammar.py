@@ -211,6 +211,48 @@ class TestLoader:
             assert crate_grammars.highlights_query(LEAN) is None
 
 
+class TestNonAsciiTokens:
+    """The grammar names `→`, `×` and `·` with universal character names
+    (`"\\u2192"`), which MSVC encodes in the system code page unless told to
+    use UTF-8: on Windows the names came out as bytes py-tree-sitter could not
+    decode. The repository's Cargo config gives every MSVC build `/utf-8`."""
+
+    @pytest.mark.parametrize("token", ["→", "←", "×", "·", "≤", "≠"])
+    def test_a_non_ascii_token_is_named_in_utf8(self, token: str) -> None:
+        language = crate_language(LEAN)
+        assert language is not None
+        kinds = {
+            language.node_kind_for_id(kind_id)
+            for kind_id in range(language.node_kind_count)
+        }
+        assert token in kinds
+
+    @pytest.mark.parametrize(
+        "target",
+        ["x86_64_pc_windows_msvc", "aarch64_pc_windows_msvc", "i686_pc_windows_msvc"],
+    )
+    def test_every_msvc_build_reads_c_strings_as_utf8(self, target: str) -> None:
+        import tomllib
+        from pathlib import Path
+
+        config = Path(__file__).resolve().parents[2] / ".cargo" / "config.toml"
+        assert config.is_file(), config
+        env = tomllib.loads(config.read_text(encoding="utf-8")).get("env", {})
+        flags = env.get(f"CFLAGS_{target}")
+        assert isinstance(flags, str), sorted(env)
+        assert "/utf-8" in flags.split()
+
+    def test_no_other_target_is_given_an_msvc_flag(self) -> None:
+        # Negative: GCC and Clang reject `/utf-8`, so it stays per target.
+        import tomllib
+        from pathlib import Path
+
+        config = Path(__file__).resolve().parents[2] / ".cargo" / "config.toml"
+        env = tomllib.loads(config.read_text(encoding="utf-8")).get("env", {})
+        assert "CFLAGS" not in env
+        assert all(name.endswith("_msvc") for name in env if "CFLAGS" in name)
+
+
 class TestParsing:
     def test_the_loaded_parser_parses_lean(self, fresh_store: None) -> None:
         parsers, _ = parser_loader.load_parsers()
