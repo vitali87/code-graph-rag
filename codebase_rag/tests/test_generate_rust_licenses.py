@@ -128,7 +128,8 @@ def test_a_crate_known_to_ship_no_licence_file_gets_the_spdx_text(
     assert "Copyright (c) Willem Vanhulle\n" in text
     # The holder's name, not an address to write to.
     assert "@" not in text
-    assert "<year>" not in text and "<copyright holders>" not in text
+    assert "<year>" not in text
+    assert "<copyright holders>" not in text
     assert "Permission is hereby granted, free of charge" in text
     assert 'THE SOFTWARE IS PROVIDED "AS IS"' in text
 

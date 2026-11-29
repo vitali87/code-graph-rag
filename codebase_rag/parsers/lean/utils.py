@@ -620,58 +620,68 @@ def _build_index(root: Node) -> _ScopeIndex:
             frames.append(_Frame(False, None, [], {}, {}, is_mutual=True))
             snapshots.append(_Snapshot(mutual_ends[next_mutual], _scope_of(frames)))
             next_mutual += 1
-        match command.type:
-            case cs.TS_LEAN_NAMESPACE:
-                names = _field_names(command, cs.LEAN_FIELD_NAME)
-                if not names:
-                    continue
-                # `namespace A.B` opens `A`, then `B` inside it: `end B`
-                # closes `B` alone.
-                for part in names[0].split(cs.SEPARATOR_DOT):
-                    frames.append(_Frame(True, part, [], {}, {}))
-            case cs.TS_LEAN_SECTION:
-                names = _field_names(command, cs.LEAN_FIELD_NAME)
-                frames.append(_Frame(False, names[0] if names else None, [], {}, {}))
-            case cs.TS_LEAN_END:
-                names = _field_names(command, cs.LEAN_FIELD_NAME)
-                _close(frames, names[0] if names else None)
-            case _:
-                opened, targets, hidden = _open_parts(command)
-                opened = tuple(
-                    name for name in opened if name != cs.LEAN_KEYWORD_MUTUAL
-                )
-                # Read where the open is written, inside any `open ... in`
-                # around it: `open A in open B (f) in` finds `B` as `A.B`.
-                here = (
-                    _with_local_opens(
-                        _scope_of(frames), local_opens, command.start_byte
-                    )
-                    if targets
-                    else _EMPTY_SCOPE
-                )
-                opened_names = {
-                    name: LeanAlias(target, here) for name, target in targets.items()
-                }
-                wrapped = _wrapped_command(command)
-                if wrapped is not None:
-                    local_opens.append(
-                        _LocalOpen(
-                            wrapped.start_byte,
-                            wrapped.end_byte,
-                            opened,
-                            opened_names,
-                            hidden,
-                        )
-                    )
-                    continue
-                top = frames[-1]
-                top.opened.extend(opened)
-                top.opened_names.update(opened_names)
-                top.hidden.update(hidden)
-        # A wrapped command starts inside its `open`, so the open's own
-        # snapshot would hide it; an open that wraps nothing ends its line.
-        snapshots.append(_Snapshot(command.end_byte, _scope_of(frames)))
+        if _apply_scope_command(command, frames, local_opens):
+            # A wrapped command starts inside its `open`, so the open's own
+            # snapshot would hide it; an open that wraps nothing ends its
+            # line.
+            snapshots.append(_Snapshot(command.end_byte, _scope_of(frames)))
     return _ScopeIndex(root, snapshots, local_opens)
+
+
+def _apply_scope_command(
+    command: Node, frames: list[_Frame], local_opens: list[_LocalOpen]
+) -> bool:
+    # Open, close or change the scope `command` does. False when what
+    # follows it is in the scope before it: a nameless `namespace`, or an
+    # `open ... in`, which covers only the command it wraps.
+    match command.type:
+        case cs.TS_LEAN_NAMESPACE:
+            names = _field_names(command, cs.LEAN_FIELD_NAME)
+            if not names:
+                return False
+            # `namespace A.B` opens `A`, then `B` inside it: `end B` closes
+            # `B` alone.
+            for part in names[0].split(cs.SEPARATOR_DOT):
+                frames.append(_Frame(True, part, [], {}, {}))
+        case cs.TS_LEAN_SECTION:
+            names = _field_names(command, cs.LEAN_FIELD_NAME)
+            frames.append(_Frame(False, names[0] if names else None, [], {}, {}))
+        case cs.TS_LEAN_END:
+            names = _field_names(command, cs.LEAN_FIELD_NAME)
+            _close(frames, names[0] if names else None)
+        case _:
+            return _apply_open(command, frames, local_opens)
+    return True
+
+
+def _apply_open(
+    command: Node, frames: list[_Frame], local_opens: list[_LocalOpen]
+) -> bool:
+    # An `open`: into the innermost scope, or, for `open ... in`, over the
+    # command it wraps alone (and then False).
+    opened, targets, hidden = _open_parts(command)
+    opened = tuple(name for name in opened if name != cs.LEAN_KEYWORD_MUTUAL)
+    # Read where the open is written, inside any `open ... in` around it:
+    # `open A in open B (f) in` finds `B` as `A.B`.
+    here = (
+        _with_local_opens(_scope_of(frames), local_opens, command.start_byte)
+        if targets
+        else _EMPTY_SCOPE
+    )
+    opened_names = {name: LeanAlias(target, here) for name, target in targets.items()}
+    wrapped = _wrapped_command(command)
+    if wrapped is not None:
+        local_opens.append(
+            _LocalOpen(
+                wrapped.start_byte, wrapped.end_byte, opened, opened_names, hidden
+            )
+        )
+        return False
+    top = frames[-1]
+    top.opened.extend(opened)
+    top.opened_names.update(opened_names)
+    top.hidden.update(hidden)
+    return True
 
 
 def _root_of(node: Node) -> Node:

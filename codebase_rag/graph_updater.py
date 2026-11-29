@@ -117,6 +117,7 @@ from .parsers.go import read_package_clause
 from .parsers.go import utils as go_utils
 from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
 from .parsers.go_frontend import find_go_module
+from .parsers.import_processor import ImportProcessor
 from .parsers.interface_fingerprint import INTERFACE_LANGUAGES, interface_fingerprint
 from .parsers.java_generated import (
     discover_generated_source_roots,
@@ -1370,6 +1371,43 @@ def _cache_lists_under(cache: Path, root: Path, checkout: Path) -> bool:
     except (OSError, ValueError):
         return False
     return isinstance(entries, dict) and any(key.startswith(prefix) for key in entries)
+
+
+def _offered_names(node: Node, language: cs.SupportedLanguage) -> set[str]:
+    """The simple names a captured definition offers waiting modules."""
+    if language == cs.SupportedLanguage.SQL:
+        # A SQL caller waits on the normalized name it wrote: `fee` (any
+        # schema) or `billing.fee` (that schema only). The raw identifier
+        # (`FEE`, `"Fee"`) would match neither. The graph keeps only the
+        # last segment, so an edited file re-offers its qualified names: a
+        # caller waiting on one is either linked into the file (re-parsed
+        # anyway) or really gains the routine.
+        routine = sql_object_reference_name(node)
+        return {routine, routine.rsplit(cs.SEPARATOR_DOT, 1)[-1]} if routine else set()
+    if language == cs.SupportedLanguage.LEAN:
+        # `def Util.helper` offers `helper`, the last part of its name, read
+        # by Lean's identifier rule: the grammar's first `name` child is
+        # `Util`.
+        simple = lean_utils.lean_simple_name(node)
+        return {simple} if simple else set()
+    return _definition_names(node)
+
+
+def _reset_layout_caches(import_processor: ImportProcessor, path: Path) -> None:
+    """Drop the per-layout path caches a changed or deleted file
+    invalidates."""
+    # Julia's stem/declared-module indices: any .jl change invalidates the
+    # whole set.
+    if path.suffix == cs.EXT_JL:
+        import_processor.reset_julia_path_caches()
+    # Lean's module index and name index are the same: which file an import
+    # names, and which declaration a name, both move with any .lean file or
+    # lakefile.
+    if path.suffix == cs.EXT_LEAN or path.name in cs.LEAN_LAKEFILES:
+        import_processor.reset_lean_caches()
+    # A pubspec's `name:` is what Dart `package:` imports resolve by.
+    if path.name == cs.DEP_FILE_PUBSPEC:
+        import_processor.reset_dart_path_caches()
 
 
 def _definition_names(node: Node) -> set[str]:
@@ -6494,25 +6532,7 @@ class GraphUpdater:
         names: set[str] = set()
         for capture in (cs.CAPTURE_FUNCTION, cs.CAPTURE_CLASS):
             for node in captures.get(capture, ()):
-                if language == cs.SupportedLanguage.SQL:
-                    # A SQL caller waits on the normalized name it wrote:
-                    # `fee` (any schema) or `billing.fee` (that schema only).
-                    # The raw identifier (`FEE`, `"Fee"`) would match neither.
-                    # The graph keeps only the last segment, so an edited file
-                    # re-offers its qualified names: a caller waiting on one
-                    # is either linked into the file (re-parsed anyway) or
-                    # really gains the routine.
-                    if routine := sql_object_reference_name(node):
-                        names.update({routine, routine.rsplit(cs.SEPARATOR_DOT, 1)[-1]})
-                    continue
-                if language == cs.SupportedLanguage.LEAN:
-                    # `def Util.helper` offers `helper`, the last part of its
-                    # name, read by Lean's identifier rule: the grammar's
-                    # first `name` child is `Util`.
-                    if simple := lean_utils.lean_simple_name(node):
-                        names.add(simple)
-                    continue
-                names.update(_definition_names(node))
+                names |= _offered_names(node, language)
         return names
 
     def _write_unresolved_references(self) -> None:
@@ -10977,28 +10997,12 @@ class GraphUpdater:
             import_processor.refresh_rust_path_caches_for(
                 path, created=key not in hashes
             )
-            # Julia's stem/declared-module indices are the same kind of
-            # per-layout cache: any .jl change invalidates the whole set.
-            if path.suffix == cs.EXT_JL:
-                import_processor.reset_julia_path_caches()
-            # Lean's module index and name index are the same: which file
-            # an import names, and which declaration a name, both move with
-            # any .lean file or lakefile.
-            if path.suffix == cs.EXT_LEAN or path.name in cs.LEAN_LAKEFILES:
-                import_processor.reset_lean_caches()
-            # A pubspec's `name:` is what Dart `package:` imports resolve by.
-            if path.name == cs.DEP_FILE_PUBSPEC:
-                import_processor.reset_dart_path_caches()
+            _reset_layout_caches(import_processor, path)
         for key, path in gone.items():
             self.remove_file_from_state(path)
             self._delete_module_entities(key)
-            # A deleted .jl file invalidates the same path caches reparse does.
-            if path.suffix == cs.EXT_JL:
-                import_processor.reset_julia_path_caches()
-            if path.suffix == cs.EXT_LEAN or path.name in cs.LEAN_LAKEFILES:
-                import_processor.reset_lean_caches()
-            if path.name == cs.DEP_FILE_PUBSPEC:
-                import_processor.reset_dart_path_caches()
+            # A deleted file invalidates the same layout caches reparse does.
+            _reset_layout_caches(import_processor, path)
             if isinstance(self.ingestor, QueryProtocol):
                 # Keyed on the absolute path: a sibling project's File node
                 # can share the relative path (issue #897). The entry's own

@@ -228,13 +228,23 @@ def _child_mode(parent: Node, field: str | None, child: Node, mode: int) -> int:
     if key in _BINDING_FIELDS:
         # A bracketed binder among them binds through its own `name` field.
         return _BIND if child.type in _NAME_LEAVES else _USE
-    if parent.type in _BARE_NAME_BINDS and child.type in _NAME_LEAVES:
+    if child.type in _NAME_LEAVES:
+        return _bare_name_mode(parent)
+    return _USE
+
+
+def _bare_name_mode(parent: Node) -> int:
+    # How a name that is a child of `parent` itself, in no binding field,
+    # is read.
+    if parent.type in _BARE_NAME_BINDS:
         return _BIND
-    if parent.type == "tactic_apply" and child.type in _NAME_LEAVES:
+    if parent.type == "tactic_apply":
         tactic = parent.child_by_field_name("tactic")
-        if tactic is not None and lean_utils.lean_text(tactic) in _INTRODUCING_TACTICS:
-            return _BIND
-    if parent.type == "tactic_rewrite" and child.type in _NAME_LEAVES:
+        introduces = (
+            tactic is not None and lean_utils.lean_text(tactic) in _INTRODUCING_TACTICS
+        )
+        return _BIND if introduces else _USE
+    if parent.type == "tactic_rewrite":
         # `rw [h] at h₁ h₂`: the hypotheses rewritten, which are local.
         return _SKIP
     return _USE
@@ -313,52 +323,79 @@ def lean_uses(command: Node) -> LeanUses:
     raw = command.text
     if raw is None:
         return LeanUses([], {})
-    base = command.start_byte
-    uses: list[LeanUse] = []
-    bound: dict[str, list[LeanBinding]] = {}
-    covered = base
-    parameters: dict[int, _Parameters] = {}
+    reader = _UseReader(command, raw)
     start_mode = _SKIP if command.type in _SKIPPED_NODES else _USE
     stack: list[tuple[Node, int]] = [(command, start_mode)]
     while stack:
         node, mode = stack.pop()
-        if node.type not in _NAME_LEAVES:
-            skip_until = _attribute_names_end(node) if node.type == "attribute" else -1
-            children = node.children
-            for index in range(len(children) - 1, -1, -1):
-                child = children[index]
-                child_mode = _child_mode(
-                    node, node.field_name_for_child(index), child, mode
-                )
-                if child.end_byte <= skip_until:
-                    child_mode = _SKIP
-                stack.append((child, child_mode))
-            continue
-        start = node.start_byte
-        if start < covered:
+        if node.type in _NAME_LEAVES:
+            reader.read(node, mode)
+        else:
+            _push_children(stack, node, mode)
+    return LeanUses(reader.uses, reader.bound)
+
+
+def _push_children(stack: list[tuple[Node, int]], node: Node, mode: int) -> None:
+    # The children of `node`, each with how its names are read, so that they
+    # come off the stack in source order.
+    skip_until = _attribute_names_end(node) if node.type == "attribute" else -1
+    children = node.children
+    for index in range(len(children) - 1, -1, -1):
+        child = children[index]
+        child_mode = _child_mode(node, node.field_name_for_child(index), child, mode)
+        stack.append((child, _SKIP if child.end_byte <= skip_until else child_mode))
+
+
+class _UseReader:
+    """The names of one command, read leaf by leaf in source order."""
+
+    __slots__ = (
+        "_command",
+        "_raw",
+        "_base",
+        "_covered",
+        "_parameters",
+        "uses",
+        "bound",
+    )
+
+    def __init__(self, command: Node, raw: bytes) -> None:
+        self._command = command
+        self._raw = raw
+        self._base = command.start_byte
+        self._covered = command.start_byte
+        self._parameters: dict[int, _Parameters] = {}
+        self.uses: list[LeanUse] = []
+        self.bound: dict[str, list[LeanBinding]] = {}
+
+    def read(self, leaf: Node, mode: int) -> None:
+        start = leaf.start_byte
+        if start < self._covered:
             # A later part of a dotted name already read.
-            continue
-        name = lean_utils.lean_name_at(command, start - base)
+            return
+        name = lean_utils.lean_name_at(self._command, start - self._base)
         if name is None:
-            continue
+            return
         end = start + len(name.encode(cs.ENCODING_UTF8))
-        covered = end
-        if mode == _SKIP:
-            continue
-        if start > base and raw[start - base - 1] == _DOT:
-            # `(f x).y`, `.inl`: a member of something that is not a name.
-            continue
+        self._covered = end
+        if mode == _SKIP or self._is_member(start):
+            return
         if mode in (_BIND, _PATTERN):
-            head = name.split(cs.SEPARATOR_DOT, 1)[0]
-            binding = LeanBinding(_bound_type(node), *_binding_span(node, command))
-            bound.setdefault(head, []).append(binding)
-            continue
-        if _is_written_parameter(node, raw, start - base, end - base, parameters):
-            binding = LeanBinding(None, *_binding_span(node, command))
-            bound.setdefault(name, []).append(binding)
-            continue
-        uses.append(LeanUse(name, node, _applied_to(node, end)))
-    return LeanUses(uses, bound)
+            self._bind(name.split(cs.SEPARATOR_DOT, 1)[0], _bound_type(leaf), leaf)
+        elif _is_written_parameter(
+            leaf, self._raw, start - self._base, end - self._base, self._parameters
+        ):
+            self._bind(name, None, leaf)
+        else:
+            self.uses.append(LeanUse(name, leaf, _applied_to(leaf, end)))
+
+    def _is_member(self, start: int) -> bool:
+        # `(f x).y`, `.inl`: a member of something that is not a name.
+        return start > self._base and self._raw[start - self._base - 1] == _DOT
+
+    def _bind(self, name: str, type_name: str | None, leaf: Node) -> None:
+        binding = LeanBinding(type_name, *_binding_span(leaf, self._command))
+        self.bound.setdefault(name, []).append(binding)
 
 
 def _holds(node: Node | None, position: int) -> bool:
@@ -377,41 +414,65 @@ def _binding_span(leaf: Node, command: Node) -> tuple[int, int, bool]:
     # `cases s with | cons s => ?_` reads as a match arm, but its `s` lives
     # on in the tactics after it.
     position = leaf.start_byte
-    unplaced = (position, command.end_byte, False)
     node = leaf.parent
     while node is not None:
-        if node.type in _STEPS:
-            block = node.parent
-            if block is None or block.type not in _STEP_BLOCKS or command.has_error:
-                return unplaced
-            return node.end_byte, block.end_byte, True
-        if any(
-            _holds(node.child_by_field_name(field), position)
-            for holder, field in _UNPLACED_FIELDS
-            if node.type == holder
-        ):
-            return unplaced
-        body = node.child_by_field_name(cs.LEAN_FIELD_BODY)
-        if not _holds(body, position):
-            if node.type in _PARAMETER_HOLDERS:
-                return position, node.end_byte, True
-            bound_in = next(
-                (
-                    scope_field
-                    for field, scope_field in _BOUND_IN.get(node.type, ())
-                    if _holds(node.child_by_field_name(field), position)
-                ),
-                None,
-            )
-            if bound_in is not None or body is not None:
-                scope = body if bound_in is None else node.child_by_field_name(bound_in)
-                if scope is None or command.has_error:
-                    return unplaced
-                return scope.start_byte, scope.end_byte, True
+        span = _span_at(node, position, command)
+        if span is not None:
+            return span
         if node == command:
             break
         node = node.parent
-    return unplaced
+    return position, command.end_byte, False
+
+
+def _span_at(node: Node, position: int, command: Node) -> tuple[int, int, bool] | None:
+    # Where `node` binds the name bound at `position` under it, or None when
+    # it binds nothing and its parent decides.
+    unplaced = (position, command.end_byte, False)
+    if node.type in _STEPS:
+        return _step_span(node, command) or unplaced
+    if _in_unplaced_field(node, position):
+        return unplaced
+    body = node.child_by_field_name(cs.LEAN_FIELD_BODY)
+    if _holds(body, position):
+        return None
+    if node.type in _PARAMETER_HOLDERS:
+        return position, node.end_byte, True
+    bound_in = _bound_in_field(node, position)
+    if bound_in is None and body is None:
+        return None
+    scope = body if bound_in is None else node.child_by_field_name(bound_in)
+    if scope is None or command.has_error:
+        return unplaced
+    return scope.start_byte, scope.end_byte, True
+
+
+def _step_span(node: Node, command: Node) -> tuple[int, int, bool] | None:
+    # The steps after a `do` or proof step, in the block it is a step of.
+    block = node.parent
+    if block is None or block.type not in _STEP_BLOCKS or command.has_error:
+        return None
+    return node.end_byte, block.end_byte, True
+
+
+def _in_unplaced_field(node: Node, position: int) -> bool:
+    return any(
+        _holds(node.child_by_field_name(field), position)
+        for holder, field in _UNPLACED_FIELDS
+        if node.type == holder
+    )
+
+
+def _bound_in_field(node: Node, position: int) -> str | None:
+    # The field `node` binds what `position` names in, when not its body.
+    return next(
+        (
+            scope_field
+            for field, scope_field in _BOUND_IN.get(node.type, ())
+            if _holds(node.child_by_field_name(field), position)
+        ),
+        None,
+    )
 
 
 def lean_bound_type(bindings: Sequence[LeanBinding], position: int) -> str | None:
@@ -485,26 +546,46 @@ def _declared_parameters(declaration: Node) -> _Parameters:
     raw = declaration.text or b""
     base = declaration.start_byte
     name = declaration.child_by_field_name(cs.LEAN_FIELD_NAME)
-    position = name.end_byte - base if name is not None else 0
+    begin = name.end_byte - base if name is not None else 0
     mask = code_mask(raw)
-    depth = 0
-    defaults: list[tuple[int, int]] = []
-    default_start: int | None = None
-    while position < len(raw):
-        if mask[position] == CODE:
-            if raw.startswith(_PARAMETER_OPENERS, position):
-                depth += 1
-            elif raw.startswith(_PARAMETER_CLOSERS, position):
-                depth = max(0, depth - 1)
-                if not depth and default_start is not None:
-                    defaults.append((base + default_start, base + position))
-                    default_start = None
-            elif depth == 1 and raw.startswith(_DEFAULT_MARK, position):
-                default_start = position
-            elif not depth and raw[position] == _COLON:
-                return _Parameters(base + position, defaults)
-        position += 1
-    return _Parameters(declaration.end_byte, defaults)
+    scan = _ParameterScan(base)
+    for position in range(begin, len(raw)):
+        if mask[position] == CODE and scan.ends_at(raw, position):
+            return _Parameters(base + position, scan.defaults)
+    return _Parameters(declaration.end_byte, scan.defaults)
+
+
+class _ParameterScan:
+    """The brackets of a declaration's parameters, read one byte of code at
+    a time, and the default values found in them."""
+
+    __slots__ = ("_base", "_depth", "_default_start", "defaults")
+
+    def __init__(self, base: int) -> None:
+        self._base = base
+        self._depth = 0
+        self._default_start: int | None = None
+        self.defaults: list[tuple[int, int]] = []
+
+    def ends_at(self, raw: bytes, position: int) -> bool:
+        """Whether the parameters end at `position`: a `:` outside them."""
+        if raw.startswith(_PARAMETER_OPENERS, position):
+            self._depth += 1
+        elif raw.startswith(_PARAMETER_CLOSERS, position):
+            self._close(position)
+        elif self._depth == 1 and raw.startswith(_DEFAULT_MARK, position):
+            self._default_start = position
+        elif not self._depth and raw[position] == _COLON:
+            return True
+        return False
+
+    def _close(self, position: int) -> None:
+        self._depth = max(0, self._depth - 1)
+        if not self._depth and self._default_start is not None:
+            self.defaults.append(
+                (self._base + self._default_start, self._base + position)
+            )
+            self._default_start = None
 
 
 class LeanCallee(NamedTuple):
@@ -601,16 +682,7 @@ def _member(
     namespaces = _type_namespaces(type_name, scope, module_qn, names, class_inheritance)
     written = member
     while True:
-        for namespace in namespaces:
-            found = names.lookup(f"{namespace}.{written}", module_qn, _FUNCTION_KINDS)
-            if found.declared:
-                break
-        else:
-            # A type the project does not declare can still have functions
-            # the project declares in its namespace (`def List.total`).
-            found = _declared_function(
-                f"{type_name}.{written}", scope, module_qn, names
-            ) or LeanLookup(False, None)
+        found = _member_lookup(namespaces, type_name, written, scope, module_qn, names)
         if found.declared:
             if found.qualified_name is None:
                 return None
@@ -620,6 +692,26 @@ def _member(
         if cs.SEPARATOR_DOT not in written:
             return None
         written = written.rsplit(cs.SEPARATOR_DOT, 1)[0]
+
+
+def _member_lookup(
+    namespaces: list[str],
+    type_name: str,
+    written: str,
+    scope: lean_utils.LeanScope,
+    module_qn: str,
+    names: LeanNames,
+) -> LeanLookup:
+    # The function `written` names in the namespace of a type, nearest first.
+    for namespace in namespaces:
+        found = names.lookup(f"{namespace}.{written}", module_qn, _FUNCTION_KINDS)
+        if found.declared:
+            return found
+    # A type the project does not declare can still have functions the
+    # project declares in its namespace (`def List.total`).
+    return _declared_function(
+        f"{type_name}.{written}", scope, module_qn, names
+    ) or LeanLookup(False, None)
 
 
 def lean_awaited_name(
@@ -691,28 +783,32 @@ def lean_callers(root: Node) -> tuple[list[Node], list[Node]]:
         children = node.children
         for index in range(len(children) - 1, -1, -1):
             child = children[index]
-            if not child.is_named or child.type == cs.TS_LEAN_COMMENT:
-                continue
-            if node.type == cs.TS_LEAN_OPEN and node.field_name_for_child(index):
-                # What `open` names: namespaces and the names it brings in.
+            if _names_no_command(node, index, child):
                 continue
             if child.type in cs.LEAN_FUNCTION_DEFINITION_TYPES:
                 functions.append(child)
-            elif (
-                child.type
-                in (
-                    cs.TS_LEAN_DECLARATION,
-                    cs.TS_LEAN_OPEN,
-                    cs.TS_ERROR,
-                )
-                and _holds_function(child)
-            ) or _opens_for_a_command(child):
+            elif _holds_commands(child):
                 stack.append(child)
             else:
                 others.append(child)
     functions.sort(key=lambda node: node.start_byte)
     others.sort(key=lambda node: node.start_byte)
     return functions, others
+
+
+def _names_no_command(node: Node, index: int, child: Node) -> bool:
+    # A comment, a token, or what `open` names: namespaces and the names it
+    # brings in.
+    if not child.is_named or child.type == cs.TS_LEAN_COMMENT:
+        return True
+    return node.type == cs.TS_LEAN_OPEN and bool(node.field_name_for_child(index))
+
+
+def _holds_commands(node: Node) -> bool:
+    # A node whose own children are the commands to read: one that holds a
+    # function declaration, or an `open ... in`.
+    wraps = node.type in (cs.TS_LEAN_DECLARATION, cs.TS_LEAN_OPEN, cs.TS_ERROR)
+    return (wraps and _holds_function(node)) or _opens_for_a_command(node)
 
 
 def _opens_for_a_command(node: Node) -> bool:

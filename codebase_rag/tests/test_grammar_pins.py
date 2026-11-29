@@ -576,7 +576,8 @@ class TestCrateOnly:
         manifest = _toml(SHIM_DIR / "Cargo.toml")
         package = manifest["package"]
         assert "links" not in package, "the stand-in must not claim the C library"
-        assert "build" not in package and not (SHIM_DIR / "build.rs").exists()
+        assert "build" not in package
+        assert not (SHIM_DIR / "build.rs").exists()
         assert not manifest.get("dependencies")
         assert not manifest.get("build-dependencies")
         assert package["publish"] is False
@@ -584,7 +585,9 @@ class TestCrateOnly:
         assert sources == ["lib.rs"]
         lines = (SHIM_DIR / "src" / "lib.rs").read_text(encoding="utf-8").splitlines()
         code = "\n".join(line for line in lines if not line.lstrip().startswith("//"))
-        assert "extern" not in code and "ts_" not in code and "unsafe" not in code
+        assert "extern" not in code
+        assert "ts_" not in code
+        assert "unsafe" not in code
         assert "#[repr(transparent)]" in code
 
     @pytest.mark.parametrize(

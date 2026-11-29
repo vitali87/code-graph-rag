@@ -280,7 +280,8 @@ class TestRecoveredDeclarations:
         # spaces the clauses were blanked to stand at the end of its last
         # line, where the grammar's layout does not read them.
         assert [line.rstrip() for line in lines[:2]] == TERMINATION.splitlines()[:2]
-        assert lines[2] == "" and lines[3] == ""
+        assert lines[2] == ""
+        assert lines[3] == ""
 
     def test_declarations_inside_a_mutual_block_are_each_kept(
         self, parser: Parser

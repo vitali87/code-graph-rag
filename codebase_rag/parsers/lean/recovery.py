@@ -239,41 +239,39 @@ def code_mask(source: bytes) -> bytearray:
     """One byte per byte of `source`: CODE, COMMENT, or STRING for a string
     or character literal. Block comments nest, as Lean's do."""
     mask = bytearray([CODE]) * len(source)
-    position, size = 0, len(source)
+    position = 0
     while (found := _LEXICAL_START.search(source, position)) is not None:
         start = found.start()
-        opener = found.group()
-        kind = STRING
-        if opener == _GUILLEMET_OPEN:
-            # A quoted name may hold `/-`, `--` and quotes: it is code to
-            # its closing guillemet, or to the end of an unclosed one.
-            closer = source.find(_GUILLEMET_CLOSE, start)
-            position = size if closer < 0 else closer + len(_GUILLEMET_CLOSE)
-            continue
-        if opener == b"--":
-            end = source.find(b"\n", start)
-            end = size if end < 0 else end
-            kind = COMMENT
-        elif opener == b"/-":
-            end = _block_comment_end(source, start)
-            kind = COMMENT
-        elif opener == b'"':
-            end = _string_end(source, start + 1)
-        elif _continues_name(source, start):
-            # A prime (`x'`), or an `r` that ends a name before a string.
-            position = start + 1
-            continue
-        elif opener == b"'":
-            literal = _CHARACTER.match(source, start)
-            if literal is None:
-                position = start + 1
-                continue
-            end = literal.end()
-        else:
-            end = _raw_string_end(source, start, opener)
-        mask[start:end] = bytes([kind]) * (end - start)
+        end, kind = _lexical_span(source, start, found.group())
+        if kind != CODE:
+            mask[start:end] = bytes([kind]) * (end - start)
         position = end
     return mask
+
+
+def _lexical_span(source: bytes, start: int, opener: bytes) -> tuple[int, int]:
+    # Where what `opener` starts at `start` ends, and what it is: CODE for
+    # what only looks like a comment or a literal opening.
+    size = len(source)
+    if opener == _GUILLEMET_OPEN:
+        # A quoted name may hold `/-`, `--` and quotes: it is code to its
+        # closing guillemet, or to the end of an unclosed one.
+        closer = source.find(_GUILLEMET_CLOSE, start)
+        return (size if closer < 0 else closer + len(_GUILLEMET_CLOSE)), CODE
+    if opener == b"--":
+        end = source.find(b"\n", start)
+        return (size if end < 0 else end), COMMENT
+    if opener == b"/-":
+        return _block_comment_end(source, start), COMMENT
+    if opener == b'"':
+        return _string_end(source, start + 1), STRING
+    if _continues_name(source, start):
+        # A prime (`x'`), or an `r` that ends a name before a string.
+        return start + 1, CODE
+    if opener == b"'":
+        literal = _CHARACTER.match(source, start)
+        return (start + 1, CODE) if literal is None else (literal.end(), STRING)
+    return _raw_string_end(source, start, opener), STRING
 
 
 def _continues_name(source: bytes, position: int) -> bool:
@@ -467,20 +465,26 @@ def quotations(source: bytes, mask: bytearray) -> list[tuple[int, int]]:
         if mask[start] != CODE or _continues_name(source, start):
             position = start + 1
             continue
-        depth, index, size = 0, found.end() - 1, len(source)
-        while index < size:
-            if mask[index] == CODE:
-                if source[index] == _OPEN_PAREN:
-                    depth += 1
-                elif source[index] == _CLOSE_PAREN:
-                    depth -= 1
-                    if not depth:
-                        break
-            index += 1
-        end = min(index + 1, size)
+        end = _closing_paren_end(source, mask, found.end() - 1)
         spans.append((start, end))
         position = end
     return spans
+
+
+def _closing_paren_end(source: bytes, mask: bytearray, opening: int) -> int:
+    # Just past the parenthesis of code that closes the one at `opening`, or
+    # the end of the source when none does.
+    depth = 0
+    for index in range(opening, len(source)):
+        if mask[index] != CODE:
+            continue
+        if source[index] == _OPEN_PAREN:
+            depth += 1
+        elif source[index] == _CLOSE_PAREN:
+            depth -= 1
+            if not depth:
+                return index + 1
+    return len(source)
 
 
 def commands(source: bytes, mask: bytearray) -> list[Command]:
@@ -604,7 +608,6 @@ def _name_tails(text: bytes) -> bytearray:
         offset += len(
             decoded[position : found.start()].encode(cs.ENCODING_UTF8, _ENCODING_ERRORS)
         )
-        position = found.start()
         for character in run:
             width = len(character.encode(cs.ENCODING_UTF8, _ENCODING_ERRORS))
             if width > 1 or not character.isascii():
@@ -755,27 +758,31 @@ def _body_start(text: bytes, mask: bytearray, begin: int) -> tuple[int, bool] | 
     `where`, or at the first `|` that opens a line. With whether it is
     `where`, which has the room to be replaced by a body of its own."""
     depth = 0
-    position, size = begin, len(text)
-    while position < size:
+    for position in range(begin, len(text)):
         if mask[position] != CODE:
-            position += 1
             continue
         if text.startswith(_OPENERS, position):
             depth += 1
         elif text.startswith(_CLOSERS, position):
             depth = max(0, depth - 1)
-        elif depth == 0:
-            if text.startswith(_DEFINED_AS, position):
-                return position, False
-            if (
-                text.startswith(_WHERE, position)
-                and not _continues_name(text, position)
-                and not re.match(_IDENT_REST, text[position + 5 : position + 6])
-            ):
-                return position, True
-            if text[position] == _PIPE and _opens_line(text, position):
-                return position, False
-        position += 1
+        elif depth == 0 and (is_where := _body_opens_at(text, position)) is not None:
+            return position, is_where
+    return None
+
+
+def _body_opens_at(text: bytes, position: int) -> bool | None:
+    # Whether a body opens at `position`, outside any bracket: True for
+    # `where`, False for `:=` or a `|` opening a line, None for neither.
+    if text.startswith(_DEFINED_AS, position):
+        return False
+    if (
+        text.startswith(_WHERE, position)
+        and not _continues_name(text, position)
+        and not re.match(_IDENT_REST, text[position + 5 : position + 6])
+    ):
+        return True
+    if text[position] == _PIPE and _opens_line(text, position):
+        return False
     return None
 
 
@@ -1019,72 +1026,120 @@ def recover_lean(parser: Parser, source: bytes) -> LeanParse:
     mask = code_mask(source)
     settled = _settled(_unnested(source, mask), mask)
     tree = parser.parse(settled)
-    best = LeanParse(tree, settled)
     found = commands(settled, mask)
     openings = _openings(found)
     best_lost = _lost(tree.root_node, openings, settled, mask)
     if not best_lost:
-        return best
-    texts = [settled[c.start : c.end] for c in found]
-    masks = [mask[c.start : c.end] for c in found]
-    parts = [
-        _standing_alone(parser, texts[index], masks[index], command, False)
-        for index, command in enumerate(found)
-    ]
+        return LeanParse(tree, settled)
+    copy = _Copy(parser, mask, found, openings, LeanParse(tree, settled), best_lost)
+    lost = copy.make_strict(copy.attempt())
+    if lost:
+        copy.isolate(lost)
+    return copy.best
 
-    codes = [
-        _code_of(text, masks[index], 0, len(text)).strip()
-        for index, text in enumerate(texts)
-    ]
 
-    def attempt() -> list[int]:
-        # Parse the copy as it now stands, keep it if it loses the fewest,
-        # and say what it loses.
-        nonlocal best, best_lost
-        parsed = _settled(
-            b"".join(_without_orphan_ends(parts, texts, masks, codes)), mask
-        )
-        candidate = parser.parse(parsed)
-        lost = _lost(candidate.root_node, openings, parsed, mask)
+class _Copy:
+    """The copy of a file in which each command stands alone, as it is
+    changed, and the parse that loses the fewest declarations so far."""
+
+    __slots__ = (
+        "_parser",
+        "_mask",
+        "_found",
+        "_openings",
+        "_texts",
+        "_masks",
+        "_codes",
+        "_parts",
+        "best",
+        "_best_lost",
+    )
+
+    def __init__(
+        self,
+        parser: Parser,
+        mask: bytearray,
+        found: list[Command],
+        openings: list[_Opening],
+        whole: LeanParse,
+        whole_lost: list[int],
+    ) -> None:
+        # `whole` is the file parsed as it is, and what it loses.
+        settled = whole.parsed
+        self._parser = parser
+        self._mask = mask
+        self._found = found
+        self._openings = openings
+        self._texts = [settled[c.start : c.end] for c in found]
+        self._masks = [mask[c.start : c.end] for c in found]
+        self._codes = [
+            _code_of(text, self._masks[index], 0, len(text)).strip()
+            for index, text in enumerate(self._texts)
+        ]
+        self._parts = [
+            _standing_alone(parser, self._texts[index], self._masks[index], c, False)
+            for index, c in enumerate(found)
+        ]
+        self.best = whole
+        self._best_lost = whole_lost
+
+    def _keep_if_better(self, candidate: LeanParse, lost: list[int]) -> None:
         unreadable = {
             index
-            for index, part in enumerate(parts)
-            if part == _blanked(texts[index], masks[index])
+            for index, part in enumerate(self._parts)
+            if part == _blanked(self._texts[index], self._masks[index])
         }
-        if _loses_less(lost, best_lost, unreadable):
-            best, best_lost = LeanParse(candidate, parsed), lost
+        if _loses_less(lost, self._best_lost, unreadable):
+            self.best, self._best_lost = candidate, lost
+
+    def attempt(self) -> list[int]:
+        """Parse the copy as it now stands, keep it if it loses the fewest,
+        and say what it loses."""
+        parts = _without_orphan_ends(self._parts, self._texts, self._masks, self._codes)
+        parsed = _settled(b"".join(parts), self._mask)
+        candidate = self._parser.parse(parsed)
+        lost = _lost(candidate.root_node, self._openings, parsed, self._mask)
+        self._keep_if_better(LeanParse(candidate, parsed), lost)
         return lost
 
-    lost = attempt()
-    # Commands that stand alone can still fail together: the parser's
-    # recovery from an error is global. Make the ones around each loss parse
-    # without error, then every one.
-    strict: set[int] = set()
-    for every in (False, True):
-        if not lost:
-            return best
-        suspects = (
-            set(range(len(found))) if every else _suspects(found, lost)
-        ) - strict
-        if suspects:
-            for index in suspects:
-                parts[index] = _standing_alone(
-                    parser, texts[index], masks[index], found[index], True
-                )
-            strict |= suspects
-            lost = attempt()
-    # Then what stands between a loss and the declaration found before it,
-    # and declares nothing, has nothing to lose by going.
-    isolating = [
-        index
-        for index in (_suspects(found, lost) if lost else ())
-        if found[index].keyword is None and not _opens_scope(texts[index], masks[index])
-    ]
-    if isolating:
-        for index in isolating:
-            parts[index] = _blanked(texts[index], masks[index])
-        attempt()
-    return best
+    def make_strict(self, lost: list[int]) -> list[int]:
+        """Commands that stand alone can still fail together: the parser's
+        recovery from an error is global. Make the ones around each loss
+        parse without error, then every one."""
+        strict: set[int] = set()
+        for every in (False, True):
+            if not lost:
+                return lost
+            around = (
+                set(range(len(self._found))) if every else _suspects(self._found, lost)
+            )
+            suspects = around - strict
+            if suspects:
+                for index in suspects:
+                    self._parts[index] = _standing_alone(
+                        self._parser,
+                        self._texts[index],
+                        self._masks[index],
+                        self._found[index],
+                        True,
+                    )
+                strict |= suspects
+                lost = self.attempt()
+        return lost
+
+    def isolate(self, lost: list[int]) -> None:
+        """Then what stands between a loss and the declaration found before
+        it, and declares nothing, has nothing to lose by going."""
+        isolating = [
+            index
+            for index in _suspects(self._found, lost)
+            if self._found[index].keyword is None
+            and not _opens_scope(self._texts[index], self._masks[index])
+        ]
+        if isolating:
+            for index in isolating:
+                self._parts[index] = _blanked(self._texts[index], self._masks[index])
+            self.attempt()
 
 
 def parse_lean(parser: Parser, source: bytes) -> Tree:

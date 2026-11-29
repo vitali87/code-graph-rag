@@ -274,7 +274,8 @@ class TestParsing:
 
         grammar = crate_grammar(LEAN)
         language = crate_language(LEAN)
-        assert grammar is not None and language is not None
+        assert grammar is not None
+        assert language is not None
         for source in (
             LIBRARY,
             b"",
