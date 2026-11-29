@@ -3,7 +3,7 @@ import posixpath
 import re
 import threading
 import tomllib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from enum import Enum, auto
 from functools import lru_cache
@@ -52,6 +52,7 @@ from ..utils.path_utils import (
     rglob_files,
     should_skip_rel_file,
     walk_eligible_files,
+    walk_position,
 )
 from ..utils.source_encoding import grammar_bytes
 from .cpp.utils import cpp_include_local_name
@@ -2253,7 +2254,7 @@ class ImportProcessor:
         "_julia_file_stems",
         "_julia_declared",
         "_julia_scope_declared",
-        "_julia_scope_map_keys",
+        "_julia_scope_bindings",
         "_deferred_import_edges",
         "unresolved_specifiers",
         "unresolved_references",
@@ -2396,9 +2397,13 @@ class ImportProcessor:
         # include so non-C++ projects never pay for it.
         self._cpp_module_qn_map: dict[str, str] | None = None
         self._cpp_qn_to_rel: dict[str, str] = {}
-        # File module -> its nested-scope map keys; read unguarded on the
-        # re-ingest path, which never runs the per-run cache resets.
-        self._julia_scope_map_keys: dict[str, set[str]] = {}
+        # File module -> each nested-scope map key it wrote -> the bindings
+        # it wrote there; read unguarded on the re-ingest path, which never
+        # runs the per-run cache resets. A parse record, not a layout cache:
+        # the per-run resets keep it, so a file deleted in a later run still
+        # names what it wrote (#3787). The bindings, not just the keys: two
+        # files can write under one key, and each takes back only its own.
+        self._julia_scope_bindings: dict[str, dict[str, dict[str, str]]] = {}
         # IMPORTS edges held back until every file is parsed, so internal
         # targets verify against the full module registry (issue #652).
         self._deferred_import_edges: list[DeferredImportEdge] = []
@@ -2913,7 +2918,7 @@ class ImportProcessor:
         self.csharp_static_imports.pop(module_qn, None)
         self.csharp_global_static_imports.pop(module_qn, None)
         self.java_static_imports.pop(module_qn, None)
-        self._julia_scope_map_keys.pop(module_qn, None)
+        self._drop_julia_scope_bindings(module_qn)
         # Cleared with the mapping it shadows: these entries ADD edges, so a
         # stale one would resurrect an include the edited file has removed
         # (issue #1758).
@@ -2963,6 +2968,105 @@ class ImportProcessor:
         self.dart_exposed_libraries.pop(module_qn, None)
         self._retract_import_sites(module_qn)
 
+    def _drop_julia_scope_bindings(self, module_qn: str) -> None:
+        """Take back what this module's nested Julia `module`s bound.
+
+        A nested `module` keys its bindings under its own qn, which the parse
+        recorded; they go with the record, or a re-parse that drops the nested
+        module, or the file's deletion, left its map behind. Exactly the
+        recorded keys, never a prefix sweep, and not one that is a file
+        module's own qn (`a/A.jl` beside `a.jl`'s `module A`): that map is
+        the other file's parse output. A key two files' nested modules share
+        (`module B; module C` in `a.jl`, `module C` in `a/B.jl`) is rebuilt
+        from the bindings the other files recorded, which no re-parse of
+        theirs writes again (#3787 review).
+        """
+        self._rebuild_julia_scope_keys(self._julia_scope_bindings.pop(module_qn, {}))
+
+    def _rebuild_julia_scope_keys(self, keys: Iterable[str]) -> None:
+        """Rebuild each nested-scope key no file module owns."""
+        for key in keys:
+            if key not in self.module_qn_to_file_path:
+                self._restore_julia_scope_key(key)
+
+    def _restore_julia_scope_key(self, key: str) -> None:
+        """Rebuild an unowned map key from the nested `module` bindings the
+        files still parsed record under it, or drop it when none do.
+
+        Also the deleted file module's own key: `a.jl`'s `module B` writes
+        under `a/B.jl`'s qn, held back while that file owns the map, and
+        takes it once the file goes. The writers merge in walk order, so a
+        name two of them bind keeps the binding of the one a fresh index
+        parses last, whichever this updater parsed last (#3787 review)."""
+        writers = sorted(
+            (
+                writer
+                for writer, scopes in self._julia_scope_bindings.items()
+                if key in scopes
+            ),
+            key=self._julia_writer_position,
+        )
+        if kept := {
+            local_name: target
+            for writer in writers
+            for local_name, target in self._julia_scope_bindings[writer][key].items()
+        }:
+            self.import_mapping[key] = kept
+        else:
+            self.import_mapping.pop(key, None)
+
+    def _julia_writer_position(
+        self, writer_qn: str
+    ) -> tuple[tuple[str, ...], str, str]:
+        """Where a fresh index parses the file `writer_qn` names, by its path;
+        the qn breaks a tie."""
+        path = self.module_qn_to_file_path.get(writer_qn)
+        rel_path = "" if path is None else path.as_posix()
+        if path is not None and path.is_relative_to(self.repo_path):
+            rel_path = cached_relative_path(path, self.repo_path).as_posix()
+        return (*walk_position(rel_path), writer_qn)
+
+    def _clear_module_side_tables(self, module_qn: str) -> None:
+        """Drop the rest of what a previous parse of this module recorded.
+
+        Kept apart from `_clear_module_import_state`, which `parse_imports`
+        calls first, for the cognitive complexity limit (S3776). Both run
+        before a re-parse writes the module again, and both before a deleted
+        module's keys go (`drop_module_import_state`), so a table added to
+        either is dropped with a deleted module too.
+        """
+        # A watch-mode re-parse must not carry references the edited file no
+        # longer makes (issue #1347).
+        self._inferred_module_imports.pop(module_qn, None)
+        # A re-parsed module that no longer directly exports one function
+        # must not leave the stale whole-module alias mapping behind.
+        self.commonjs_direct_exports.pop(module_qn, None)
+        self.esm_default_exports.pop(module_qn, None)
+        # Reset per-module PHP use-function state too, so a re-index that drops a
+        # `use function` import does not leave a stale exemption behind.
+        self.php_function_imports.pop(module_qn, None)
+        self.php_const_imports.pop(module_qn, None)
+        # A re-index that removes or edits the `namespace` declaration must not
+        # leave the old namespace bound to this module.
+        self.php_module_namespaces.pop(module_qn, None)
+        # The class index is filled as classes are ingested, which is after
+        # this clear. Drop the previous parse of this module first or a
+        # renamed class keeps answering `App\\Old::m`.
+        self.drop_php_classes_for_module(module_qn)
+        self.js_ts_bare_imports.pop(module_qn, None)
+        self.js_ts_package_imports.pop(module_qn, None)
+        # A re-parse that drops a fallback import must not leave the binding
+        # it removed standing beside the one that remains.
+        self.python_import_rebinds.pop(module_qn, None)
+        self.python_module_all.pop(module_qn, None)
+        self.python_binding_order.pop(module_qn, None)
+        # A re-parse re-derives these from the current source, so the previous
+        # run's specifiers must not survive: an import the edit removed, or one
+        # whose target now exists, would otherwise keep nominating this file
+        # for ever (issue #1714).
+        self.unresolved_specifiers.pop(module_qn, None)
+        self.unresolved_references.pop(module_qn, None)
+
     def declares_cpp_module(self, module_qn: str, target: str) -> bool:
         """Whether the file's binding to `target` is its own `module X;`
         declaration alone, which includes nothing: a global module fragment's
@@ -3003,14 +3107,15 @@ class ImportProcessor:
         # (flush_deferred_import_edges).
         sites = self._import_sites.get(module_qn, {})
         # Nested Julia `module` bindings are keyed under `module_qn.scope`,
-        # but the IMPORTS edge stays on the file module (#652). The explicit
-        # registry keeps a sibling FILE module whose qn is a prefix
-        # (`proj.a.b` beside `proj.a`) from leaking in.
-        map_keys = {module_qn, *self._julia_scope_map_keys.get(module_qn, ())}
-        for map_key in map_keys:
-            bindings = self.import_mapping.get(map_key)
-            if not bindings:
-                continue
+        # but the IMPORTS edge stays on the file module (#652). Read from
+        # the bindings this parse recorded, not the shared map: a key can
+        # hold another file's bindings too (`module C` in `a.jl` and in
+        # `a/B.jl`), or be a file module's map that holds none of these
+        # (`a.jl`'s `module B` beside `a/B.jl`), and the explicit record
+        # keeps a sibling FILE module whose qn is a prefix (`proj.a.b`
+        # beside `proj.a`) out.
+        scoped = self._julia_scope_bindings.get(module_qn, {})
+        for bindings in (self.import_mapping.get(module_qn, {}), *scoped.values()):
             for local_name, full_name in bindings.items():
                 if (module_qn, full_name) in self._cpp_declaration_mappings:
                     continue
@@ -3144,9 +3249,7 @@ class ImportProcessor:
         lang_config = queries[language]["config"]
 
         self._clear_module_import_state(module_qn)
-        # A watch-mode re-parse must not carry references the edited file no
-        # longer makes (issue #1347).
-        self._inferred_module_imports.pop(module_qn, None)
+        self._clear_module_side_tables(module_qn)
         if language == cs.SupportedLanguage.CSHARP:
             self._csharp_module_namespaces[module_qn] = self._collect_csharp_namespaces(
                 root_node
@@ -3156,38 +3259,10 @@ class ImportProcessor:
             )
         elif language == cs.SupportedLanguage.SCALA:
             self._scala_scans[module_qn] = scan_scala_packages(root_node)
-        # A re-parsed module that no longer directly exports one function
-        # must not leave the stale whole-module alias mapping behind.
-        self.commonjs_direct_exports.pop(module_qn, None)
-        self.esm_default_exports.pop(module_qn, None)
-        # Reset per-module PHP use-function state too, so a re-index that drops a
-        # `use function` import does not leave a stale exemption behind.
-        self.php_function_imports.pop(module_qn, None)
-        self.php_const_imports.pop(module_qn, None)
-        # A re-index that removes or edits the `namespace` declaration must not
-        # leave the old namespace bound to this module.
-        self.php_module_namespaces.pop(module_qn, None)
-        # The class index is filled as classes are ingested, which is after
-        # this clear. Drop the previous parse of this module first or a
-        # renamed class keeps answering `App\\Old::m`.
-        self.drop_php_classes_for_module(module_qn)
-        self.js_ts_bare_imports.pop(module_qn, None)
-        self.js_ts_package_imports.pop(module_qn, None)
-        # A re-parse that drops a fallback import must not leave the binding
-        # it removed standing beside the one that remains.
-        self.python_import_rebinds.pop(module_qn, None)
-        self.python_module_all.pop(module_qn, None)
-        self.python_binding_order.pop(module_qn, None)
-        if language == cs.SupportedLanguage.PYTHON and (
+        elif language == cs.SupportedLanguage.PYTHON and (
             (exported := _python_dunder_all(root_node)) is not None
         ):
             self.python_module_all[module_qn] = exported
-        # A re-parse re-derives these from the current source, so the previous
-        # run's specifiers must not survive: an import the edit removed, or one
-        # whose target now exists, would otherwise keep nominating this file
-        # for ever (issue #1714).
-        self.unresolved_specifiers.pop(module_qn, None)
-        self.unresolved_references.pop(module_qn, None)
 
         try:
             if pre_captures is not None:
@@ -3420,23 +3495,41 @@ class ImportProcessor:
                 mentions.add(text)
         return frozenset(type_positions | (mentions - declared))
 
-    def drop_cpp_module_import_state(self, module_qn: str) -> None:
-        """Retract a deleted C/C++ module without leaving an empty import mapping."""
-        self._clear_module_import_state(module_qn)
-        self.import_mapping.pop(module_qn, None)
-        self._cpp_module_qn_map = None
-        self._cpp_qn_to_rel.clear()
+    def drop_module_import_state(self, module_qn: str) -> None:
+        """Retract a deleted module's import state, its keys with it.
 
-    def drop_csharp_module_import_state(self, module_qn: str) -> None:
-        # A deleted C# file must stop declaring its namespaces, contributing
-        # identifier evidence, and queueing its using entries, or the requeue
-        # would rebuild edges a clean rebuild of the same tree never emits.
+        A re-parse empties these and writes them again. A deleted module is
+        never parsed again, so whatever its last parse wrote stayed for the
+        rest of a reused updater's life (the watcher's, the MCP server's):
+        its import map, which the project index writes as an `imports` line
+        that a fresh index of the same tree, or the Rust engine reading every
+        file again, does not have, and its import sites, its PHP classes and
+        its Scala package scan with it (issue #3787).
+        """
+        self._clear_module_import_state(module_qn)
+        self._clear_module_side_tables(module_qn)
+        self._restore_julia_scope_key(module_qn)
+        # The file's own scope key keeps what an inline module of another file
+        # wrote under it (`_retract_import_sites`), and goes when nothing does.
+        if not self._import_sites.get(module_qn):
+            self._import_sites.pop(module_qn, None)
+        self.conditional_imports.pop(module_qn, None)
+        self._python_displaced_eager_imports.pop(module_qn, None)
+        # A deleted C# file must stop declaring its namespaces and contributing
+        # identifier evidence, or the requeue would rebuild edges a clean
+        # rebuild of the same tree never emits (issue #1347).
         self._csharp_module_namespaces.pop(module_qn, None)
         self._csharp_module_identifiers.pop(module_qn, None)
-        self._inferred_module_imports.pop(module_qn, None)
-        self.import_mapping.pop(module_qn, None)
-        self.csharp_static_imports.pop(module_qn, None)
-        self.csharp_global_static_imports.pop(module_qn, None)
+        self._scala_scans.pop(module_qn, None)
+        self._scala_resolved_edges = {
+            pair for pair in self._scala_resolved_edges if pair[0] != module_qn
+        }
+
+    def drop_cpp_module_import_state(self, module_qn: str) -> None:
+        """Retract a deleted C/C++ module and the include maps built over it."""
+        self.drop_module_import_state(module_qn)
+        self._cpp_module_qn_map = None
+        self._cpp_qn_to_rel.clear()
 
     def requeue_csharp_import_edges(self) -> None:
         """Re-queue every parsed C# module's using entries for a fresh flush.
@@ -7393,7 +7486,6 @@ class ImportProcessor:
         self._julia_file_stems = None
         self._julia_declared = None
         self._julia_scope_declared = None
-        self._julia_scope_map_keys = {}
 
     def reset_dart_path_caches(self) -> None:
         # Same contract as reset_rust_path_caches: a pubspec added, removed
@@ -8705,14 +8797,24 @@ class ImportProcessor:
         for stmt_node in captures.get(cs.CAPTURE_IMPORT, []):
             scope = self._julia_import_scope_name(stmt_node)
             map_qn = f"{module_qn}{cs.SEPARATOR_DOT}{scope}" if scope else module_qn
-            if scope:
-                self._julia_scope_map_keys.setdefault(module_qn, set()).add(map_qn)
             for local_name, dotted, depth in self._julia_import_pairs(stmt_node):
                 target = self._julia_resolve_module_path(
                     dotted, depth, module_qn, scope
                 )
-                self.import_mapping.setdefault(map_qn, {})[local_name] = target
+                if scope:
+                    self._julia_scope_bindings.setdefault(module_qn, {}).setdefault(
+                        map_qn, {}
+                    )[local_name] = target
+                else:
+                    self.import_mapping.setdefault(map_qn, {})[local_name] = target
                 self._record_import_site(module_qn, local_name, stmt_node, dotted)
+        # Nested bindings reach the map through the rebuild, not a write: a
+        # re-parse of `a.jl` alone must not let its binding of a name `a/B.jl`
+        # binds too win, as a fresh index parses `a/B.jl` later. A key named
+        # like a file module (`a.jl`'s `module B`, the file `a/B.jl`) is that
+        # file's map, which its parse empties in a fresh index; the record
+        # takes the key once the file goes (#3787 review).
+        self._rebuild_julia_scope_keys(self._julia_scope_bindings.get(module_qn, {}))
 
     def _julia_import_pairs(self, stmt_node: Node):
         # Yields (local_name, dotted_target, depth) for every binding a
