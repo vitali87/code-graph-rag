@@ -206,6 +206,10 @@ GO_ENV_PWD = "PWD"
 GO_ENV_GOFLAGS = "GOFLAGS"
 GO_FLAG_MODFILE = frozenset({"-modfile", "--modfile"})
 GO_FLAG_VALUE_SEPARATOR = "="
+# The one GOFLAGS flag the go/types helper's own build keeps (issue #3806):
+# it leaves the module cache the build fills writable, so a shared cache
+# stays deletable. Every other flag is meant for the indexed module.
+GO_FLAG_MODCACHERW = frozenset({"-modcacherw", "--modcacherw"})
 # Go's own settings file, where `go env -w` keeps a setting (PR #3804
 # review). GOENV names it, and `off` turns it off; unset or empty, it is
 # `go/env` in the user's config folder: %AppData% on Windows, $HOME/Library/
