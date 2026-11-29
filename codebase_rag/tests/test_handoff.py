@@ -39,6 +39,7 @@ from codebase_rag.tests.test_graph_updater_index_engine import (
     _calls,
     _write,
 )
+from codebase_rag.tests.test_symlink_policy import _make_undecodable
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PROJECT = "demo"
@@ -96,6 +97,101 @@ _CALLS = (
     "RETURN a.qualified_name AS caller, b.qualified_name AS callee"
 )
 _FUNCTIONS = "MATCH (f:Function) RETURN f.qualified_name AS qn"
+_FILE_PATHS = "MATCH (f:File) RETURN f.path AS path"
+_FOLDER_PATHS = "MATCH (f:Folder) RETURN f.path AS path"
+_PACKAGE_PATHS = "MATCH (p:Package) RETURN p.path AS path"
+_NODE_NAMES = "MATCH (n) RETURN n.qualified_name AS qn, n.name AS name, n.path AS path"
+# How `os.walk` spells the byte 0xff of a name that is not valid UTF-8.
+_UNDECODED_BYTE = "\udcff"
+# Per language: the indexed files at the root, one importing a package that a
+# folder named `bad\xff` holds, and that package's files (issue #3722).
+_IMPORTED_FROM_A_BAD_NAME: dict[str, tuple[dict[str, str], dict[str, str]]] = {
+    "dart": (
+        {
+            "pubspec.yaml": "name: app\n",
+            "test/app_test.dart": "import 'package:bad/x.dart';\n\n"
+            "void main() {\n  f();\n}\n",
+        },
+        {"pubspec.yaml": "name: bad\n", "lib/x.dart": "void f() {}\n"},
+    ),
+    "go": (
+        {
+            "go.mod": "module example.com/m\n",
+            "main.go": 'package main\n\nimport "example.com/bad"\n\n'
+            "func main() {\n\tbad.F()\n}\n",
+        },
+        {
+            "go.mod": "module example.com/bad\n",
+            "lib.go": "package bad\n\nfunc F() {}\n",
+        },
+    ),
+    # Generated sources beside a build file, which the walk then rescues.
+    "java": (
+        {
+            "src/main/java/com/app/App.java": "package com.app;\n\n"
+            "import com.gen.Gen;\n\n"
+            "public class App {\n  void f() {\n    Gen.g();\n  }\n}\n",
+        },
+        {
+            "pom.xml": "<project/>\n",
+            "target/generated-sources/annotations/com/gen/Gen.java": (
+                "package com.gen;\n\n"
+                "public class Gen {\n  public static void g() {}\n}\n"
+            ),
+        },
+    ),
+    "js": (
+        {
+            "app.js": "import { f } from '@acme/bad';\n\n"
+            "export function g() {\n  return f();\n}\n",
+        },
+        {
+            "package.json": '{"name": "@acme/bad", "main": "index.js"}\n',
+            "index.js": "export function f() {\n  return 1;\n}\n",
+        },
+    ),
+    "julia": (
+        {"src/App.jl": "module App\nusing .Foo\nend\n"},
+        {"Foo.jl": "module Foo\nf() = 1\nend\n"},
+    ),
+    "python": (
+        {"app.py": "from pkg.mod import f\n\n\ndef g():\n    return f()\n"},
+        {"pkg/__init__.py": "", "pkg/mod.py": "def f():\n    return 1\n"},
+    ),
+    # A `paths` alias from the tsconfig in that folder.
+    "ts": (
+        {
+            "app.ts": "import { f } from '@/x';\n\n"
+            "export function g() {\n  return f();\n}\n",
+        },
+        {
+            "tsconfig.json": '{"compilerOptions": {"paths": {"@/*": ["src/*"]}}}\n',
+            "src/x.ts": "export function f() {\n  return 1;\n}\n",
+        },
+    ),
+}
+# A README and other Markdown beside a Python and a Go file, and a shell
+# script, which the ast-grep tier takes where its extra is installed. Neither
+# of those two tiers registers a module or a definition in the project index,
+# though the graph holds their Module nodes and the script's Function
+# (issue #3790).
+DOCUMENTS_FIXTURE = {
+    "README.md": "# Demo\n\nSee [the guide](docs/guide.md).\n",
+    "CHANGELOG.md": "# Changes\n",
+    "docs/guide.md": "# Guide\n\n## Usage\n\nRun it.\n",
+    "app.py": (
+        "class Base:\n    pass\n\n\n"
+        "class App(Base):\n    def run(self):\n        return 1\n"
+    ),
+    "go.mod": "module example.com/demo\n\ngo 1.22\n",
+    "main.go": "package main\n\nfunc main() {\n\tgreet()\n}\n\nfunc greet() {}\n",
+    "tool.sh": "greet() {\n  echo hi\n}\n",
+}
+_DOCUMENTS_EDITED = {
+    "app.py": DOCUMENTS_FIXTURE["app.py"] + "\n\ndef helper():\n    return 2\n",
+    "main.go": DOCUMENTS_FIXTURE["main.go"] + "\nfunc wave() {}\n",
+    "docs/guide.md": DOCUMENTS_FIXTURE["docs/guide.md"] + "\n## More\n",
+}
 # Names and paths outside ASCII, which the files keep as UTF-8.
 UNICODE_FIXTURE = {
     "grüße.py": "def grüße():\n    return 'é'\n\n\ndef call():\n    return grüße()\n",
@@ -349,6 +445,69 @@ class TestTheFilePlan:
         assert list(handoffs.iterdir()) == []
 
 
+class TestANameThatIsNotUtf8:
+    """Issue #3722: one such name ended the run where it was written out.
+
+    Into the embedded graph without a hand-off directory, into `files.txt`
+    with one. The walk now leaves the entry out, file or directory.
+    """
+
+    @pytest.mark.parametrize("with_hand_offs", [False, True])
+    def test_the_run_completes_without_it(
+        self, tmp_path: Path, with_hand_offs: bool
+    ) -> None:
+        repo = _write(tmp_path / "repo", CALLER_FIXTURE)
+        _make_undecodable(repo, b"notes\xff.txt", "notes\n")
+        _make_undecodable(repo / "pkg", b"bad\xff.py", "def g():\n    return 2\n")
+        folder = _make_undecodable(repo, b"dir\xff")
+        (folder / "c.py").write_text("def c():\n    return 3\n", encoding="utf-8")
+        handoffs = tmp_path / "handoffs" if with_hand_offs else None
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            _updater(
+                repo, ingestor, state_dir=tmp_path / "state", handoff_dir=handoffs
+            ).run()
+            files = {row["path"] for row in ingestor.fetch_all(_FILE_PATHS)}
+            folders = {row["path"] for row in ingestor.fetch_all(_FOLDER_PATHS)}
+            packages = {row["path"] for row in ingestor.fetch_all(_PACKAGE_PATHS)}
+
+        indexed = ["main.py", "pkg/__init__.py", "pkg/util.py"]
+        assert sorted(files) == indexed
+        assert folders == set()
+        assert packages == {"pkg"}
+        if handoffs is not None:
+            planned = [line.split("\t")[1] for line in _lines(handoffs / _FILES)[1:]]
+            assert sorted(planned) == indexed
+
+    @pytest.mark.parametrize("with_hand_offs", [False, True])
+    @pytest.mark.parametrize("language", sorted(_IMPORTED_FROM_A_BAD_NAME))
+    def test_a_package_under_it_is_never_resolved_into(
+        self, tmp_path: Path, language: str, with_hand_offs: bool
+    ) -> None:
+        # Each language's resolver finds packages, modules or source roots
+        # by a listing of its own, so an import of one under such a folder
+        # still carried its name into the graph or the project index.
+        importer, package = _IMPORTED_FROM_A_BAD_NAME[language]
+        repo = _write(tmp_path / "repo", importer)
+        _write(_make_undecodable(repo, b"bad\xff"), package)
+        handoffs = tmp_path / "handoffs" if with_hand_offs else None
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            _updater(
+                repo, ingestor, state_dir=tmp_path / "state", handoff_dir=handoffs
+            ).run()
+            files = {row["path"] for row in ingestor.fetch_all(_FILE_PATHS)}
+            names = ingestor.fetch_all(_NODE_NAMES)
+
+        assert files == set(importer)
+        assert not [
+            row
+            for row in names
+            if any(_UNDECODED_BYTE in str(value) for value in row.values())
+        ]
+        if handoffs is not None:
+            for written in sorted(handoffs.iterdir()):
+                written.read_bytes().decode("utf-8")
+
+
 class TestTheProjectIndex:
     def test_it_holds_the_modules_definitions_names_imports_and_parents(
         self, tmp_path: Path
@@ -392,6 +551,37 @@ class TestTheProjectIndex:
             'simple_name\tmain\t["demo.main.main"]',
             'simple_name\tzeta\t["demo.zeta.zeta"]',
         ]
+
+    @pytest.mark.parametrize("reused", [False, True], ids=["new", "reused"])
+    @pytest.mark.parametrize("edited", sorted(_DOCUMENTS_EDITED))
+    def test_an_incremental_run_holds_what_a_fresh_index_holds(
+        self, tmp_path: Path, edited: str, reused: bool
+    ) -> None:
+        # Issue #3790: the module map was seeded from every Module the graph
+        # holds, and the registry from every definition, so a sync listed the
+        # Markdown files and the script the run did not re-parse, which a
+        # fresh index of the tree never registers. A sync starts a new
+        # updater, as `cgr` does, or reuses one, as the watcher does.
+        repo = _write(tmp_path / "repo", DOCUMENTS_FIXTURE)
+        synced = tmp_path / "synced"
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            # The checkout's own state directory, which the stamp reads.
+            updater = _updater(repo, ingestor, state_dir=None, handoff_dir=synced)
+            updater.run()
+            (repo / edited).write_text(_DOCUMENTS_EDITED[edited], encoding="utf-8")
+            _stamp_after_cache(repo, edited)
+            if not reused:
+                updater = _updater(repo, ingestor, state_dir=None, handoff_dir=synced)
+            updater.run()
+        fresh = tmp_path / "fresh"
+        with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+            _updater(
+                repo, ingestor, state_dir=tmp_path / "fresh-state", handoff_dir=fresh
+            ).run(force=True)
+
+        # The sync was incremental: a full build names no file it re-parses.
+        assert f'reparse\t{edited}\t{{"reason":"changed"}}' in _lines(synced / _FILES)
+        assert _lines(synced / _INDEX) == _lines(fresh / _INDEX)
 
 
 class TestTheFormat:

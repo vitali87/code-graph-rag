@@ -2,7 +2,9 @@
 
 The `--engine-mode` option (docs/reports/PHASE1_SEAMS.md, section 2):
 
-- `python`, the default: today's suite, unchanged.
+- `python`, the default: today's suite, unchanged, with the engine's frame
+  as users run it: on, beside Python's walk, warning of a difference and
+  going on with Python's answers (engine_frame.py).
 - `rust`: the session runs with `CGR_INDEX_ENGINE=rust`, in its own process
   (the setting) and in any `cgr` a test starts (the variable), so every
   language the build can index on Rust is indexed there and the rest on
@@ -16,6 +18,25 @@ The `--engine-mode` option (docs/reports/PHASE1_SEAMS.md, section 2):
   the pipeline, so the first that differs names the stage at which the
   engines part. When any differs, the test fails at teardown; for a run in a
   shared fixture, every test that uses it does.
+
+The engine's frame (docs/reports/PHASE2_FRAME.md, section 4) is checked in
+both: every index a test makes compares the frame's file plan with Python's
+walk, its change detection (the in-sync check, the files new, changed and
+deleted, the hash cache and folder times it would publish), its structure
+(the Package and Folder rows, the map of each folder's package, and the
+File rows of the files indexed) and, on a run whose module map starts
+empty, its module-name plan (which file claims each module's name) with
+Python's, whatever language is on Rust, at no second index, and a
+difference fails the test as above. `both` turns the frame off
+(`engine_frame.ENABLED`) and keeps Python's answers for the run; `rust`
+leaves it on, so the run goes on with the frame's, but for the module
+names, which stay Python's until phase 3. A test that patches the built-in names or endings the frame holds copies
+of, or what Python's walk decides with or reads files by, is not compared;
+nor is a run's change detection while a test patches what Python's decides
+with, reads the state files by, or its clock, nor its structure while a
+test patches what Python's structure pass decides with, nor its module
+names while a test patches what Python names modules by or parses a file
+into the map through.
 
 While the build can index no language on Rust (`rust_engine_languages()` is
 empty), `rust` runs exactly what `python` runs and `both` indexes nothing
@@ -35,6 +56,7 @@ nothing.
 
 from __future__ import annotations
 
+import builtins
 import functools
 import hashlib
 import json
@@ -43,7 +65,7 @@ import re
 import tempfile
 import traceback
 from collections import defaultdict
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
@@ -77,6 +99,12 @@ MARKER_INVALID = "@pytest.mark.index_engine({spec!r}): {error}"
 # both sides' hand-off files and each one's difference. Read by this plugin
 # only; it is not a cgr setting.
 PARITY_DIFF_DIR_ENV = "CGR_PARITY_DIFF_DIR"
+# Where `change_shadow.py`'s processes each write what they compared, for the
+# test that runs it under xdist to add up. Read by that plugin only.
+CHANGE_SHADOW_DIR_ENV = "CGR_CHANGE_SHADOW_DIR"
+# The same for `structure_shadow.py`, and for `module_shadow.py`.
+STRUCTURE_SHADOW_DIR_ENV = "CGR_STRUCTURE_SHADOW_DIR"
+MODULE_SHADOW_DIR_ENV = "CGR_MODULE_SHADOW_DIR"
 
 # Every per-file pass swallows all exceptions so one bad file cannot abandon a
 # whole index, and only logs. Nothing looked at those logs, so a bug inside a
@@ -123,6 +151,134 @@ REPORT_SWALLOWED = "  {engine} run swallowed {count} pass failure{plural}:"
 REPORT_RAISED = "  {engine} run raised:"
 REPORT_SEPARATOR = "\n\n"
 REPORT_SHARED = "In the {scope}-scoped fixture {argname!r}, which this test uses:\n"
+# The functions in `utils/path_utils.py` and `os` Python's walk decides with.
+WALK_PREDICATES = (
+    "is_symlink_entry",
+    "is_special_file_entry",
+    "is_utf8_name",
+    "should_keep_dir",
+    "should_skip_rel_file",
+)
+WALK_SYSTEM_CALLS = ("walk", "scandir", "lstat", "stat")
+FRAME_REPORT_HEADING = (
+    "The frame's file plan differs from Python's on {repo}: {python} lines only "
+    "in Python's, {rust} only in the frame's"
+)
+FRAME_CHANGES_HEADING = (
+    "The frame's change detection differs from Python's on {repo}: {python} lines "
+    "only in Python's, {rust} only in the frame's"
+)
+FRAME_STRUCTURE_HEADING = (
+    "The frame's structure differs from Python's on {repo}: {python} lines only "
+    "in Python's, {rust} only in the frame's"
+)
+# What Python's change detection decides with and reads the state files by,
+# in `graph_updater.py` and on `GraphUpdater`, and the calls beneath them.
+CHANGE_FUNCTIONS = (
+    "_hash_file",
+    "_hash_file_with_bytes",
+    "_last_changed",
+    "_vanished",
+    "_is_gone_error",
+    "_load_hash_cache",
+    "_load_dir_mtimes",
+    "_trustworthy_cache_mtime",
+    "_cached_file_unchanged",
+    "_cached_files_unchanged",
+    "_scan_dir_children",
+    "_direct_children",
+    "_entry_flag",
+)
+CHANGE_METHODS = (
+    "_files_in_sync",
+    "_cached_dirs_unchanged",
+    "_diff_dir_against_cache",
+    "_first_indexable_addition",
+    "_should_keep_dir",
+    "_load_old_hashes",
+    "_hash_baseline",
+    "_collect_eligible_files",
+    "_scan_eligible_file",
+    "_scan_mtime_fast_path",
+    "_single_target_vanished",
+    "_single_target_gone_before_scan",
+    "_keys_deleted_before_parse",
+    "_deleted_keys_for_run",
+)
+CHANGE_PATH_METHODS = (
+    "stat",
+    "lstat",
+    "is_file",
+    "exists",
+    "is_symlink",
+    "open",
+    "read_bytes",
+    "read_text",
+)
+# What Python's structure pass decides with and resolves paths by, in
+# `parsers/structure_processor.py` and on `StructureProcessor`, and the calls
+# beneath them that its walk does not share with the file walk's.
+STRUCTURE_FUNCTIONS = (
+    "should_skip_path",
+    "is_symlink_entry",
+    "is_utf8_name",
+    "cached_relative_path",
+    "cached_resolve_posix",
+    "cached_file_identity_posix",
+)
+STRUCTURE_METHODS = (
+    "_directories_to_derive",
+    "_derive_one_directory",
+    "_get_parent_identifier",
+    "_package_row",
+    "_folder_row",
+    "file_row",
+)
+STRUCTURE_PATH_METHODS = ("exists", "resolve", "relative_to", "is_file")
+FRAME_MODULES_HEADING = (
+    "The frame's module names differ from Python's on {repo}: {python} lines "
+    "only in Python's, {rust} only in the frame's"
+)
+# What Python's module naming decides with, each where it is looked up: in
+# `parsers/definition_processor.py`, `language_spec.py` and
+# `utils/path_utils.py`; and what a run parses a file into the module map
+# through, on `DefinitionProcessor` and `GraphUpdater` and in
+# `graph_updater.py`.
+MODULE_DEFINITION_FUNCTIONS = (
+    "has_other_language_sibling",
+    "own_extension_module_qn",
+    "base_module_qn",
+    "declaration_extension",
+    "has_implementation_sibling",
+    "is_notebook_path",
+    "parse_with_preproc_recovery",
+    "grammar_bytes",
+)
+MODULE_LANGUAGE_FUNCTIONS = (
+    "module_extension",
+    "module_stem",
+    "should_skip_path",
+    "get_language_for_extension",
+    "_directory_names",
+)
+MODULE_PATH_FUNCTIONS = (
+    "module_stem",
+    "should_skip_path",
+    "is_symlink_entry",
+    "python_stub_has_implementation",
+)
+MODULE_DEFINITION_METHODS = (
+    "process_file",
+    "_disambiguate_module_qn",
+    "_parse_file_root",
+)
+MODULE_UPDATER_FUNCTIONS = (
+    "get_language_spec",
+    "python_stub_has_implementation",
+    "is_notebook_path",
+    "read_notebook",
+)
+MODULE_UPDATER_METHODS = ("_process_single_file", "_process_notebook", "_route")
 REPORT_SECTION = "engine comparison"
 TEARDOWN = "teardown"
 FUNCTION_SCOPE = "function"
@@ -222,6 +378,11 @@ class EngineSession:
         self._compared: defaultdict[str, set[RepoState]] = defaultdict(set)
         self._test_reports: defaultdict[str, list[str]] = defaultdict(list)
         self._fixture_reports: defaultdict[SharedFixture, list[str]] = defaultdict(list)
+        from codebase_rag import engine_frame
+
+        self._patch.setattr(engine_frame, "CHECK", FramePlanCheck(self._file_report))
+        # On in production; `both` keeps Python's answers for the run.
+        self._patch.setattr(engine_frame, "ENABLED", mode is EngineMode.RUST)
         if mode is EngineMode.BOTH:
             self._compare_after_every_run()
 
@@ -246,20 +407,27 @@ class EngineSession:
     def _compare(self, updater: GraphUpdater, run: Run) -> None:
         if not updater.rust_languages:
             return
-        fixture = self._fixtures[-1] if self._fixtures else None
-        if fixture is not None:
-            label = fixture.label
-        elif self._item is not None:
-            label = self._item.nodeid
-        else:
-            label = OUTSIDE_A_TEST
+        label = self._label()
         report = compare_engines(updater, run, self._compared[label], label)
-        if report is None:
-            return
-        if fixture is not None:
-            self._fixture_reports[fixture].append(report)
+        if report is not None:
+            self._file_report(report)
+
+    def _label(self) -> str:
+        """Where a run returning now was made: the innermost shared fixture
+        being set up, else the test running."""
+        if self._fixtures:
+            return self._fixtures[-1].label
+        if self._item is not None:
+            return self._item.nodeid
+        return OUTSIDE_A_TEST
+
+    def _file_report(self, report: str) -> None:
+        """`report` against what made the run: the shared fixture being set
+        up, else the test running, each failing at teardown."""
+        if self._fixtures:
+            self._fixture_reports[self._fixtures[-1]].append(report)
         elif self._item is not None:
-            self._test_reports[label].append(report)
+            self._test_reports[self._item.nodeid].append(report)
         else:
             # No test to fail: collection, or a thread a test left running.
             pytest.fail(report, pytrace=False)
@@ -323,6 +491,186 @@ class EngineSession:
 
     def pytest_unconfigure(self, config: pytest.Config) -> None:
         self._patch.undo()
+
+
+def frame_holds_python_constants() -> bool:
+    """Whether the frame's copies of the walk's built-in names and endings
+    are Python's: a test that patches one, to stand in for an older cgr,
+    walks by rules the frame does not hold."""
+    from codebase_rag import constants as cs
+    from codebase_rag import engine_frame
+
+    made = engine_frame.engine()
+    rules = engine_frame.new_ignore_rules()
+    if made is None or rules is None:
+        return False
+    engine_type, rules_type = type(made), type(rules)
+    unconditional = frozenset(getattr(rules_type, "UNCONDITIONAL_IGNORE_SUFFIXES"))
+    rescuable = frozenset(getattr(rules_type, "RESCUABLE_IGNORE_SUFFIXES"))
+    return (
+        frozenset(cs.IGNORE_PATTERNS)
+        == frozenset(getattr(rules_type, "BUILTIN_IGNORED_DIRS"))
+        and frozenset(cs.VCS_METADATA_DIRS)
+        == frozenset(getattr(rules_type, "VCS_METADATA_DIRS"))
+        and frozenset(cs.UNCONDITIONAL_IGNORE_FILENAME_ENDINGS) == unconditional
+        and frozenset(cs.IGNORE_FILENAME_ENDINGS) == unconditional | rescuable
+        and frozenset(cs.CGR_STATE_FILENAMES)
+        == frozenset(getattr(engine_type, "STATE_FILENAMES"))
+    )
+
+
+def _walk_functions() -> tuple[Callable[..., object], ...]:
+    """What Python's walk decides with and its files are read by: the walk's
+    predicates, the system calls `os.walk` and they make, and the reads the
+    sync and the comparison hash with."""
+    from codebase_rag.utils import path_utils
+
+    return (
+        *(getattr(path_utils, name) for name in WALK_PREDICATES),
+        *(getattr(os, name) for name in WALK_SYSTEM_CALLS),
+        os.path.islink,
+        builtins.open,
+        Path.read_bytes,
+    )
+
+
+def _change_functions() -> tuple[object, ...]:
+    """What Python's change detection decides with and reads the state files
+    by, the system calls beneath them, its clock and the platform it takes
+    itself to run on."""
+    from codebase_rag import graph_updater
+    from codebase_rag.graph_updater import GraphUpdater
+
+    return (
+        *(getattr(graph_updater, name) for name in CHANGE_FUNCTIONS),
+        *(GraphUpdater.__dict__[name] for name in CHANGE_METHODS),
+        *(getattr(Path, name) for name in CHANGE_PATH_METHODS),
+        os.stat,
+        os.lstat,
+        os.scandir,
+        graph_updater.time.time,
+        graph_updater.sys.platform,
+    )
+
+
+def _structure_functions() -> tuple[object, ...]:
+    """What Python's structure pass decides with and resolves paths by, and
+    the system calls beneath them."""
+    from codebase_rag.parsers import structure_processor
+    from codebase_rag.parsers.structure_processor import StructureProcessor
+
+    return (
+        *(getattr(structure_processor, name) for name in STRUCTURE_FUNCTIONS),
+        *(StructureProcessor.__dict__[name] for name in STRUCTURE_METHODS),
+        *(getattr(Path, name) for name in STRUCTURE_PATH_METHODS),
+        os.path.realpath,
+    )
+
+
+def _module_functions() -> tuple[object, ...]:
+    """What Python's module naming decides with, what a run parses a file
+    into the module map through, and the calls beneath them that the walk
+    does not share."""
+    from codebase_rag import graph_updater, language_spec
+    from codebase_rag.graph_updater import GraphUpdater
+    from codebase_rag.parsers import definition_processor
+    from codebase_rag.parsers.definition_processor import DefinitionProcessor
+    from codebase_rag.utils import path_utils
+
+    return (
+        *(getattr(definition_processor, name) for name in MODULE_DEFINITION_FUNCTIONS),
+        *(getattr(language_spec, name) for name in MODULE_LANGUAGE_FUNCTIONS),
+        *(getattr(path_utils, name) for name in MODULE_PATH_FUNCTIONS),
+        *(DefinitionProcessor.__dict__[name] for name in MODULE_DEFINITION_METHODS),
+        *(getattr(graph_updater, name) for name in MODULE_UPDATER_FUNCTIONS),
+        *(GraphUpdater.__dict__[name] for name in MODULE_UPDATER_METHODS),
+        os.listdir,
+        Path.is_file,
+    )
+
+
+def frame_report(
+    repo_path: Path, difference: list[str], heading: str = FRAME_REPORT_HEADING
+) -> str:
+    """The message for an answer the frame and Python differ on: the
+    repository, the count on each side, and the first differing lines, `-`
+    for Python's and `+` for the frame's."""
+    python = sum(1 for line in difference if line.startswith(DIFF_ONLY_PYTHON))
+    lines = [
+        heading.format(repo=repo_path, python=python, rust=len(difference) - python)
+    ]
+    lines.extend(REPORT_LINE.format(line=line) for line in difference[:REPORT_LINES])
+    if len(difference) > REPORT_LINES:
+        lines.append(REPORT_MORE.format(count=len(difference) - REPORT_LINES))
+    return "\n".join(lines)
+
+
+class FramePlanCheck:
+    """`engine_frame.CHECK` in the `rust` and `both` modes: every index is
+    compared, and a difference is filed against the test or the shared
+    fixture that made the run.
+
+    Not compared: a run made while a test has patched the built-in names or
+    endings, or one of the functions or system calls Python's walk decides
+    with or reads files by, to stand in for an older cgr or a failing system
+    (a file that cannot be read). The frame walks and reads by its own
+    copies and the real file system. A run's change detection is left out
+    the same way while a test patches what it decides with, reads the
+    state files by, its clock or the platform it takes itself to run on,
+    its structure while a test patches what the structure pass decides
+    with or resolves paths by, and its module names while a test patches
+    what Python names modules by or parses a file into the map through.
+    """
+
+    def __init__(self, file_report: Callable[[str], None]) -> None:
+        self._file_report = file_report
+        self._walk = _walk_functions()
+        self._changes = _change_functions()
+        self._structure = _structure_functions()
+        self._modules = _module_functions()
+
+    def compares(self) -> bool:
+        current = _walk_functions()
+        return frame_holds_python_constants() and all(
+            now is found for now, found in zip(current, self._walk, strict=True)
+        )
+
+    def differs(self, repo_path: Path, difference: Sequence[str]) -> None:
+        self._file_report(frame_report(repo_path, list(difference)))
+
+    def compares_changes(self) -> bool:
+        current = _change_functions()
+        return self.compares() and all(
+            now is found or now == found
+            for now, found in zip(current, self._changes, strict=True)
+        )
+
+    def changes_differ(self, repo_path: Path, difference: Sequence[str]) -> None:
+        self._file_report(
+            frame_report(repo_path, list(difference), FRAME_CHANGES_HEADING)
+        )
+
+    def compares_structure(self) -> bool:
+        current = _structure_functions()
+        return self.compares() and all(
+            now is found for now, found in zip(current, self._structure, strict=True)
+        )
+
+    def structure_differs(self, repo_path: Path, difference: Sequence[str]) -> None:
+        self._file_report(
+            frame_report(repo_path, list(difference), FRAME_STRUCTURE_HEADING)
+        )
+
+    def compares_modules(self) -> bool:
+        current = _module_functions()
+        return self.compares() and all(
+            now is found for now, found in zip(current, self._modules, strict=True)
+        )
+
+    def modules_differ(self, repo_path: Path, difference: Sequence[str]) -> None:
+        self._file_report(
+            frame_report(repo_path, list(difference), FRAME_MODULES_HEADING)
+        )
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

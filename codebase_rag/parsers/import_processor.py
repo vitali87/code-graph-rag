@@ -4,10 +4,11 @@ import re
 import threading
 import tomllib
 from collections.abc import Iterator, Mapping, Sequence
+from copy import deepcopy
 from enum import Enum, auto
 from functools import lru_cache
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Self
 
 from loguru import logger
 from tree_sitter import Language, Node, Parser
@@ -44,8 +45,10 @@ from ..utils.path_utils import (
     base_module_qn,
     cached_relative_path,
     declaration_extension,
+    is_regular_file,
+    is_special_file_entry,
+    is_utf8_name,
     module_extension,
-    should_keep_dir,
     should_skip_rel_file,
     walk_eligible_files,
 )
@@ -660,7 +663,8 @@ def _warn_unparseable_tsconfig(path: Path, _mtime_ns: int) -> None:
 def _child_dirs(path: Path) -> list[Path]:
     # Immediate subdirectories worth searching, pruning dependency/build/VCS trees
     # at traversal time so we never stat into node_modules (thousands of package
-    # tsconfigs) or hidden dirs.
+    # tsconfigs) or hidden dirs. A folder the walk leaves out for its name goes
+    # too: an alias into it would carry that name into the import map (#3722).
     try:
         return sorted(
             child
@@ -668,6 +672,7 @@ def _child_dirs(path: Path) -> list[Path]:
             if child.is_dir()
             and child.name not in cs.TS_ALIAS_SKIP_DIRS
             and not child.name.startswith(cs.PATH_CURRENT_DIR)
+            and is_utf8_name(child.name)
         )
     except OSError:
         return []
@@ -685,7 +690,10 @@ def _find_tsconfig_files(repo_path: Path) -> list[Path]:
     for directory in search_dirs:
         for name in cs.TSCONFIG_FILENAMES:
             candidate = directory / name
-            if candidate.is_file():
+            # `is_regular_file` never raises: `Path.is_file` did on Python
+            # 3.12 and 3.13 inside a folder cgr may not enter, which ended
+            # the run before the walk began (#3748).
+            if is_regular_file(candidate):
                 found.append(candidate)
     return found
 
@@ -749,9 +757,11 @@ def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
         if not isinstance(entry, str) or not entry.startswith(cs.PATH_CURRENT_DIR):
             continue
         target = Path(os.path.normpath(cfg.parent / entry))
-        if not target.is_file():
+        # `is_regular_file`, as in `_find_tsconfig_files`: a base in a folder
+        # cgr may not enter is not followed, where `Path.is_file` raised (#3748).
+        if not is_regular_file(target):
             target = target.with_name(f"{target.name}{cs.TSCONFIG_EXTENSION}")
-        if target.is_file() and target.is_relative_to(repo_path):
+        if is_regular_file(target) and target.is_relative_to(repo_path):
             found.append(target)
     return found
 
@@ -2828,10 +2838,15 @@ class ImportProcessor:
                 *self.java_generated_roots,
             ):
                 base = repo_path.joinpath(*root)
-                if base.joinpath(*parts).is_dir() or any(
-                    base.joinpath(
-                        *parts[: end - 1], f"{parts[end - 1]}{cs.EXT_JAVA}"
-                    ).is_file()
+                # Never raises: `Path.is_dir` and `is_file` did on Python 3.12
+                # and 3.13 inside a folder cgr may not enter, and the import
+                # parse lost every import of the file (#3750).
+                if os.path.isdir(base.joinpath(*parts)) or any(
+                    is_regular_file(
+                        base.joinpath(
+                            *parts[: end - 1], f"{parts[end - 1]}{cs.EXT_JAVA}"
+                        )
+                    )
                     for end in range(len(parts), 0, -1)
                 ):
                     return (
@@ -2853,6 +2868,20 @@ class ImportProcessor:
             save_persistent_cache()
         except Exception:  # noqa: S110 - a destructor must not raise
             pass
+
+    def detached_copy(self) -> Self:
+        """A copy whose import state can grow without this one's changing.
+
+        It reads the same function registry and standard-library lookups as
+        this processor, and has no ingestor, so nothing it parses reaches the
+        graph.
+        """
+        shared = {
+            id(self.function_registry): self.function_registry,
+            id(self.stdlib_extractor): self.stdlib_extractor,
+            id(self.ingestor): None,
+        }
+        return deepcopy(self, shared)
 
     @staticmethod
     def flush_stdlib_cache() -> None:
@@ -4663,11 +4692,15 @@ class ImportProcessor:
         segments = full_name[len(project_prefix) :].split(cs.SEPARATOR_DOT)
         for end in range(len(segments), 0, -1):
             candidate = segments[:end]
-            if self.repo_path.joinpath(*candidate).is_dir():
+            # Never raises, for the reason `_java_source_root_prefix_cached`
+            # gives (#3750).
+            if os.path.isdir(self.repo_path.joinpath(*candidate)):
                 break
-            if self.repo_path.joinpath(
-                *candidate[:-1], f"{candidate[-1]}{cs.EXT_JAVA}"
-            ).is_file():
+            if is_regular_file(
+                self.repo_path.joinpath(
+                    *candidate[:-1], f"{candidate[-1]}{cs.EXT_JAVA}"
+                )
+            ):
                 return project_prefix + cs.SEPARATOR_DOT.join(candidate)
         return full_name
 
@@ -4743,14 +4776,26 @@ class ImportProcessor:
         return cached
 
     def _rust_file_is_indexed(self, rel_parts: Sequence[str]) -> bool:
-        """Whether the graph holds this file, per `--exclude` and `.cgrignore`.
+        """Whether the graph holds this file, per `--exclude` and `.cgrignore`
+        and the walk's own rules.
 
         The redirect sweep already walks with the indexer's predicate (#1088),
         but the per-file declaration reads behind it did not, so a declaration
         in a file the user excluded still decided where an indexed module sits
-        (issue #1100).
+        (issue #1100). The walk also leaves out anything but a regular file
+        with a UTF-8 name (#3721, #3722): a pipe or a folder at
+        `src/engine.rs` must not claim `engine` from the `src/engine/mod.rs`
+        the graph holds. Only an entry shown to be a folder, pipe, socket or
+        device is ruled out here: a file missing for a moment mid-save still
+        counts, so its read fails uncached and the next import retries it, as
+        before.
         """
         if not rel_parts:
+            return False
+        if not all(is_utf8_name(part) for part in rel_parts):
+            return False
+        path = self.repo_path.joinpath(*rel_parts)
+        if is_special_file_entry(path) or os.path.isdir(path):
             return False
         return not should_skip_rel_file(
             cs.SEPARATOR_SLASH.join(rel_parts),
@@ -4971,11 +5016,15 @@ class ImportProcessor:
         return result
 
     def _rust_read_manifest(self, directory: Path) -> dict:
+        manifest = directory / cs.PKG_CARGO_TOML
+        # Every manifest is looked up by name, not found by the indexer's
+        # walk, so one that is a pipe, or links to one, reaches here; the
+        # read below would block on it for good (#3721). It reads as absent.
+        if not is_regular_file(manifest):
+            return {}
         try:
             return tomllib.loads(
-                (directory / cs.PKG_CARGO_TOML).read_text(
-                    encoding=cs.RS_ENCODING_UTF8, errors="ignore"
-                )
+                manifest.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
             )
         except (OSError, tomllib.TOMLDecodeError):
             return {}
@@ -5053,7 +5102,17 @@ class ImportProcessor:
                     ls.RUST_WORKSPACE_MEMBER_UNEXPANDED, pattern=pattern, error=error
                 )
                 continue
-            dirs.extend(match for match in matches if match.is_dir())
+            # A folder the walk leaves out for its name holds no crate the
+            # graph can name: its path would reach the import map, which
+            # cannot store it (#3722).
+            # `os.path.isdir` never raises: `Path.is_dir` did on Python 3.12
+            # and 3.13 for a match in a folder cgr may list but not enter (#3750).
+            dirs.extend(
+                match
+                for match in matches
+                if os.path.isdir(match)
+                and is_utf8_name(match.relative_to(self.repo_path).as_posix())
+            )
         return dirs
 
     def _rust_member_lib_root(
@@ -5683,10 +5742,14 @@ class ImportProcessor:
             stem = entry.rsplit(cs.SEPARATOR_DOT, 1)[0]
             if stem in decls:
                 continue
+            path = self.repo_path.joinpath(*dir_parts, entry)
+            # The entry is found by this directory's own listing, not the
+            # walk, so it can be a pipe, which the read would block on for
+            # good (#3721); it is left unfilled like an unreadable entry.
+            if not is_regular_file(path):
+                continue
             try:
-                source = self.repo_path.joinpath(*dir_parts, entry).read_text(
-                    encoding=cs.RS_ENCODING_UTF8, errors="ignore"
-                )
+                source = path.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
             except OSError:
                 # The listing says the entry exists but the read failed: a
                 # storm's transient absence. Leave the stem unfilled so the
@@ -5747,6 +5810,10 @@ class ImportProcessor:
         else:
             self._rust_module_mod_decls[key] = None
             return None
+        # Found by a listing of its own, so it can be a pipe, which the read
+        # would block on for good (#3721); it is passed over as unreadable.
+        if not is_regular_file(path):
+            return None
         try:
             source = path.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
         except OSError:
@@ -5801,53 +5868,27 @@ class ImportProcessor:
         if self._rust_redirect_parents is not None:
             return self._rust_redirect_parents
         parents: dict[str, str] = {}
-        for dirpath, dirnames, filenames in os.walk(self.repo_path):
-            try:
-                here = Path(dirpath).relative_to(self.repo_path).parts
-            except ValueError:
-                continue
-            # Sorted so the tie-break below is the same on every filesystem,
-            # and pruned by the very predicate the indexer walks with: a
-            # declaration in a subtree the user excluded must claim nothing,
-            # and one in a subtree `.cgrignore` rescued must be read, or
-            # `super::` in the target counts from the wrong module (issue
-            # #1088). Cargo's src/bin/ carve-out rides along (issue #1085).
-            dir_prefix = f"{'/'.join(here)}/" if here else ""
-            dirnames[:] = sorted(
-                name
-                for name in dirnames
-                if should_keep_dir(
-                    name, dir_prefix, self.exclude_paths, self.unignore_paths
-                )
-            )
-            for path in self._swept_rust_files(dirpath, dir_prefix, here, filenames):
-                for key, declarer in self._rust_redirects_in(path, list(here)):
-                    # Several files may name one target (a helper shared by
-                    # two binaries), and rustc compiles it into each tree.
-                    # The graph keys it once, so the walk order decides.
-                    parents.setdefault(key, declarer)
-        self._rust_redirect_parents = parents
-        return parents
-
-    def _swept_rust_files(
-        self,
-        dirpath: str,
-        dir_prefix: str,
-        here: tuple[str, ...],
-        filenames: list[str],
-    ) -> Iterator[Path]:
-        """One directory's Rust sources the indexer would hold, sorted."""
-        for filename in sorted(filenames):
+        # The indexer's own walk, in its sorted order, so the tie-break below
+        # is the same on every filesystem: a declaration in a subtree the
+        # user excluded must claim nothing, and one in a subtree `.cgrignore`
+        # rescued must be read, or `super::` in the target counts from the
+        # wrong module (issue #1088). Cargo's src/bin/ carve-out rides along
+        # (issue #1085). It yields regular files only, so a pipe named like a
+        # source, which the read below would block on for good, is never
+        # reached (issue #3721).
+        for dirpath, filename, rel_path in walk_eligible_files(
+            self.repo_path, self.exclude_paths, self.unignore_paths
+        ):
             if not filename.endswith(cs.EXT_RS):
                 continue
-            if should_skip_rel_file(
-                f"{dir_prefix}{filename}",
-                here,
-                exclude_paths=self.exclude_paths,
-                unignore_paths=self.unignore_paths,
-            ):
-                continue
-            yield Path(dirpath, filename)
+            here = rel_path.split(cs.SEPARATOR_SLASH)[:-1]
+            for key, declarer in self._rust_redirects_in(Path(dirpath, filename), here):
+                # Several files may name one target (a helper shared by
+                # two binaries), and rustc compiles it into each tree.
+                # The graph keys it once, so the walk order decides.
+                parents.setdefault(key, declarer)
+        self._rust_redirect_parents = parents
+        return parents
 
     def _rust_redirects_in(
         self, path: Path, dir_parts: list[str]
@@ -5981,7 +6022,9 @@ class ImportProcessor:
             return declared
         if rest and (
             f"{rest[0]}{cs.EXT_RS}" in entries
-            or (rest[0] in entries and (directory / rest[0]).is_dir())
+            # `os.path.isdir`: `Path.is_dir` raised in a directory cgr may
+            # list but not enter, on Python 3.12 and 3.13 (#3750).
+            or (rest[0] in entries and os.path.isdir(directory / rest[0]))
         ):
             return self._rust_join_mods([*dir_parts, rest[0]], rest[1:])
         if rest and not definitive and chosen is not None:
@@ -6333,8 +6376,11 @@ class ImportProcessor:
             return False
         rel = module_qn[len(prefix) :].replace(cs.SEPARATOR_DOT, cs.SEPARATOR_SLASH)
         # A stub-only package's `__init__.pyi` names the package too (#2445).
+        # `is_regular_file` never raises: `Path.is_file` did on Python 3.12
+        # and 3.13 inside a folder cgr may not enter (#3750).
         return any(
-            (self.repo_path / rel / init).is_file() for init in cs.PY_PACKAGE_INIT_FILES
+            is_regular_file(self.repo_path / rel / init)
+            for init in cs.PY_PACKAGE_INIT_FILES
         )
 
     def _resolve_relative_import(self, relative_node: Node, module_qn: str) -> str:
@@ -6611,14 +6657,17 @@ class ImportProcessor:
         the tsconfig-alias resolver and the unresolved-specifier probe so the
         two cannot disagree about what "exists" means.
         """
+        # Never raises: `Path.is_file` and `is_dir` did on Python 3.12 and
+        # 3.13 inside a folder cgr may not enter, and the import parse lost
+        # every import of the file (#3750).
         if any(
-            (self.repo_path / f"{normalized}{ext}").is_file()
+            is_regular_file(self.repo_path / f"{normalized}{ext}")
             for ext in cs.JS_TS_MODULE_EXTENSIONS
         ):
             return normalized
         directory = self.repo_path / normalized
-        if directory.is_dir() and any(
-            (directory / f"{cs.JS_INDEX_STEM}{ext}").is_file()
+        if os.path.isdir(directory) and any(
+            is_regular_file(directory / f"{cs.JS_INDEX_STEM}{ext}")
             for ext in cs.JS_TS_MODULE_EXTENSIONS
         ):
             return f"{normalized}{cs.SEPARATOR_SLASH}{cs.JS_INDEX_STEM}"
@@ -8973,7 +9022,9 @@ class ImportProcessor:
         found = sorted(
             c
             for c in candidates
-            if (self.repo_path / c).is_file()
+            # `is_regular_file` never raises: `Path.is_file` did on Python
+            # 3.12 and 3.13 inside a folder cgr may not enter (#3750).
+            if is_regular_file(self.repo_path / c)
             and not self._julia_candidate_excluded(c)
             and (
                 importer_root is None or self._julia_nested_pkg_root(c) == importer_root
@@ -8983,7 +9034,11 @@ class ImportProcessor:
 
     def _julia_candidate_excluded(self, rel_file: str) -> bool:
         # The same exclude/unignore predicate the indexer walks with, so an
-        # excluded generated module cannot win import resolution.
+        # excluded generated module cannot win import resolution. Its name
+        # rule too: these indexes are filled by `rglob`, and a file or folder
+        # whose name is not UTF-8 would carry it into the import map (#3722).
+        if not is_utf8_name(rel_file):
+            return True
         parts = rel_file.split(cs.SEPARATOR_SLASH)
         return should_skip_rel_file(
             rel_file,

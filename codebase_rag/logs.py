@@ -69,6 +69,18 @@ CPP_FRONTEND_HYBRID_PENDING = (
 )
 CPP_FRONTEND_MACRO_CALLS = "Resolved {count} hybrid macro CALLS edge(s)"
 CPP_FRONTEND_EXPANSION_CALLS = "Resolved {count} hybrid expansion CALLS edge(s)"
+# The build lock the Go, C# and Java frontends share (parsers/build_lock.py).
+FRONTEND_BUILD_LOCK_UNUSABLE = (
+    "Frontend tool's build lock cannot be created ({error}); using tree-sitter"
+)
+FRONTEND_BUILD_LOCK_TIMED_OUT = (
+    "Frontend tool's build lock {lock} is still held by another process after "
+    "{seconds:g}s; using tree-sitter"
+)
+FRONTEND_BUILD_ARTIFACT_STALE = (
+    "Frontend tool's build finished but left {artifact} missing or older than "
+    "its sources; using tree-sitter"
+)
 CSHARP_FRONTEND_RUNNING = "--- C# Roslyn frontend: {path} ---"
 CSHARP_FRONTEND_UNAVAILABLE = (
     "C# Roslyn frontend enabled but dotnet is unavailable; using tree-sitter"
@@ -135,6 +147,9 @@ GO_FRONTEND_PARSE_FAILED = (
     "stdout: {stdout}\nstderr: {stderr}"
 )
 GO_FRONTEND_RUN_FAILED = "Go frontend tool did not finish ({error}); using tree-sitter"
+GO_FRONTEND_RUN_NOT_UTF8 = (
+    "Go frontend tool printed output that is not UTF-8; using tree-sitter"
+)
 GO_FRONTEND_ANCHOR_DEGRADED = (
     "Go frontend tool failed for module anchor {anchor}; that module falls back "
     "to tree-sitter while the others keep their compiler facts. Recorded in "
@@ -143,6 +158,15 @@ GO_FRONTEND_ANCHOR_DEGRADED = (
 GO_FRONTEND_NO_FACTS = (
     "Go frontend produced no facts; every join falls back to tree-sitter. "
     "Tool diagnostics:\n{stderr}"
+)
+GO_FRONTEND_QUERY_FAILED = (
+    "Go frontend: `{command}` failed ({error}); pipes in the folders it would "
+    "name are not kept out of the type checker's loads"
+)
+GO_FRONTEND_REPLACE_LISTING_CUT = (
+    "Go frontend stopped listing the replace target {target} after {limit} "
+    "entries; a named pipe past them can still hold the type checker up until "
+    "its timeout"
 )
 # A run rooted at a path that is neither a file nor a directory used to walk
 # nothing and report success (issue #1651): a deleted or mistyped target was
@@ -1574,6 +1598,39 @@ SYMLINKS_SKIPPED = (
     "Skipped {count} symlink(s): links are not followed, so a target outside "
     "the repository is never read and one inside it is indexed only under its "
     "own path (each is logged at DEBUG)"
+)
+# Nor is a pipe, socket or device, which reading could block on for good
+# (issue #3721), or a name that is not valid UTF-8, which the graph cannot
+# store (issue #3722). Each list is one warning per run.
+SPECIAL_FILES_SKIPPED = (
+    "Skipped {count} special file(s) (named pipes, sockets or devices), which "
+    "are never opened: {paths}"
+)
+UNDECODABLE_NAMES_SKIPPED = (
+    "Skipped {count} path(s) whose names are not valid UTF-8, which the graph "
+    "cannot store: {paths}"
+)
+# The Rust engine's frame checked against Python's walk (engine_frame.py):
+# on any difference the run uses Python's plan.
+ENGINE_FRAME_PLAN_DIFFERS = (
+    "The Rust engine's file plan for {repo} differs from Python's, first at "
+    "{first}; this run uses Python's"
+)
+ENGINE_FRAME_CHANGES_DIFFER = (
+    "The Rust engine's change detection for {repo} differs from Python's, "
+    "first at {first}; this run uses Python's"
+)
+ENGINE_FRAME_STRUCTURE_DIFFERS = (
+    "The Rust engine's folder structure for {repo} differs from Python's, "
+    "first at {first}; this run uses Python's"
+)
+ENGINE_FRAME_FILE_ROWS_DIFFER = (
+    "The Rust engine's File rows for {repo} differ from Python's, first at "
+    "{first}; this run uses Python's"
+)
+ENGINE_FRAME_MODULES_DIFFER = (
+    "The Rust engine's module names for {repo} differ from Python's, first at "
+    "{first}; this run uses Python's"
 )
 
 # Exclude prompt logs

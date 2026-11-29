@@ -12,32 +12,64 @@ The policy now: a link is never followed, file or directory, wherever it
 points. A target outside the repository is never read; a target inside it is
 indexed once, under its own path, when the walk reaches it. Each skipped link
 is logged at DEBUG and the run logs one INFO count.
+
+The walk leaves out two more kinds of entry, each named in one WARNING per
+run: a named pipe, socket or device, whose open blocked the run for good
+(issue #3721), and a file or directory whose name is not valid UTF-8, which
+the graph cannot store and whose write ended the run (issue #3722).
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
 from collections.abc import Callable, Generator
 from pathlib import Path
+from subprocess import CompletedProcess
+from typing import NamedTuple
 from unittest.mock import MagicMock, call
 
 import pytest
 from loguru import logger
-from watchdog.events import FileCreatedEvent, FileDeletedEvent
+from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent
 
 from codebase_rag import constants as cs
+from codebase_rag import logs as ls
+from codebase_rag.capture import resolve_capture
 from codebase_rag.checkout_state import state_file
+from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.language_spec import has_other_language_sibling
 from codebase_rag.main import detect_excludable_directories
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import structure_processor
 from codebase_rag.parsers.contracts import discover_contract_operations
+from codebase_rag.parsers.csharp_frontend.frontend import (
+    find_csharp_project,
+    uncovered_csharp_projects,
+)
+from codebase_rag.parsers.go_frontend import (
+    GoCallSite,
+    GoSemanticFacts,
+    run_go_frontend,
+)
+from codebase_rag.parsers.go_frontend import frontend as go_frontend
+from codebase_rag.parsers.java_lombok import _overlay_from_root, overlay_identity
+from codebase_rag.parsers.js_ts.module_paths import (
+    _read_manifest as _read_package_manifest,
+)
 from codebase_rag.tests.conftest import (
+    _MockIngestor,
     create_and_run_updater,
     force_mtime_after_cache,
     get_node_names,
     get_nodes,
+    get_relationships,
 )
 from codebase_rag.tools.ast_grep_service import AstGrepService
 from codebase_rag.utils import path_utils
@@ -366,6 +398,1217 @@ class TestIncrementalSync:
         # The link's Package shared its target's absolute path, so removing
         # it by that path took the real Package with it.
         assert packages == {"repo.pkg"}
+
+
+# A deadline for a run that must not block, not a performance assertion.
+_RUN_DEADLINE_SECONDS = 60
+_PIPE_RELEASES = 20
+
+needs_fifo = pytest.mark.skipif(sys.platform == "win32", reason="named pipes are POSIX")
+
+
+def _run_within_deadline(updater: GraphUpdater, pipe: Path, **kwargs: bool) -> None:
+    """Run `updater` on a thread, failing the test if it is still blocked on `pipe`."""
+    _call_within_deadline(lambda: updater.run(**kwargs), pipe)
+
+
+def _call_within_deadline(work: Callable[[], object], pipe: Path) -> None:
+    """Call `work` on a thread, failing the test if it is still blocked on `pipe`.
+
+    Opening a named pipe for reading waits for a writer, so a run that reads
+    one never returns. Past the deadline the pipe is opened for writing, which
+    releases each blocked open in turn, so the failing run ends with its test.
+    """
+    raised: list[BaseException] = []
+
+    def _run() -> None:
+        try:
+            work()
+        except BaseException as exc:
+            raised.append(exc)
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    worker.join(_RUN_DEADLINE_SECONDS)
+    if worker.is_alive():
+        for _ in range(_PIPE_RELEASES):
+            with contextlib.suppress(OSError):
+                os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
+            worker.join(1)
+            if not worker.is_alive():
+                break
+        pytest.fail(f"the run was still blocked on the named pipe {pipe.name}")
+    if raised:
+        raise raised[0]
+
+
+def _pipe_repo(root: Path) -> Path:
+    """A repository holding one module and two named pipes, one with a suffix."""
+    repo = root / "repo"
+    _write(repo / "a.py", "def a():\n    return 1\n")
+    os.mkfifo(repo / "pipe.py")
+    (repo / "sub").mkdir()
+    os.mkfifo(repo / "sub" / "mypipe")
+    return repo
+
+
+def _manifest_repo(root: Path) -> Path:
+    """A repository with a Python, a JavaScript, a Go, a Rust and a Dart module
+    and no manifest. The Rust and Dart ones import a module of their own, which
+    is what makes the resolver look its manifest up."""
+    repo = root / "repo"
+    _write(repo / "a.py", "def a():\n    return 1\n")
+    _write(repo / "b.js", "export function b() {\n  return 1;\n}\n")
+    _write(repo / "c.go", "package main\n\nfunc c() int {\n\treturn 1\n}\n")
+    _write(
+        repo / "src" / "main.rs",
+        "mod d;\nuse crate::d::d;\n\nfn main() {\n    d();\n}\n",
+    )
+    _write(repo / "src" / "d.rs", "pub fn d() {}\n")
+    _write(
+        repo / "lib" / "e.dart",
+        "import 'package:repo/f.dart';\n\nvoid e() {\n  f();\n}\n",
+    )
+    _write(repo / "lib" / "f.dart", "void f() {}\n")
+    return repo
+
+
+# The manifests a resolver looks up by name rather than finds by the walk.
+_LOOKED_UP_MANIFESTS = [
+    "go.mod",
+    "package.json",
+    "pyproject.toml",
+    cs.PKG_CARGO_TOML,
+    cs.DEP_FILE_PUBSPEC,
+]
+
+
+def _needs_go_type_checker() -> None:
+    """Skip unless the go/types helper builds here, as the gotypes tests do."""
+    go = shutil.which("go")
+    if go is None:
+        pytest.skip("go toolchain not available")
+    if go_frontend._build_tool(go) is None:
+        pytest.skip("gotypes tool could not build in this environment")
+
+
+def _go_module_repo(root: Path) -> Path:
+    """A Go module whose subpackage calls a function of its root package."""
+    repo = root / "repo"
+    _write(repo / "go.mod", "module example.com/m\n\ngo 1.21\n")
+    _write(repo / "m.go", "package m\n\nfunc F() int {\n\treturn 1\n}\n")
+    _write(
+        repo / "sub" / "sub.go",
+        'package sub\n\nimport "example.com/m"\n\nfunc G() int {\n\treturn m.F()\n}\n',
+    )
+    return repo
+
+
+# `sub/sub.go`'s call of `m.F`, keyed as the type checker keys it, and `F`.
+_GO_CALL = ("sub/sub.go", 6, 10, "F")
+_GO_CALLEE = GoCallSite("F", "m.go", 3, 5)
+
+
+def _go_facts_within_deadline(repo: Path, pipe: Path) -> GoSemanticFacts:
+    """The type checker's facts for `repo`, failing the test if it blocks on `pipe`."""
+    facts: list[GoSemanticFacts] = []
+    _call_within_deadline(lambda: facts.append(run_go_frontend(repo)), pipe)
+    return facts[0]
+
+
+def _replacing_module(folder: Path, target: str) -> None:
+    """A Go module at `folder` that calls `example.com/lib`, which its
+    `replace` points at `target`, spelled as a go.mod spells it."""
+    _write(
+        folder / "go.mod",
+        "module example.com/app\n\ngo 1.21\n\n"
+        "require example.com/lib v0.0.0\n\n"
+        f"replace example.com/lib => {target}\n",
+    )
+    _write(
+        folder / "main.go",
+        'package main\n\nimport "example.com/lib"\n\nfunc main() {\n\tlib.F()\n}\n',
+    )
+
+
+def _lib_with_pipe(folder: Path) -> Path:
+    """Module `example.com/lib` at `folder`, holding a named pipe `zz.go`."""
+    _write(folder / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+    _write(folder / "lib.go", "package lib\n\nfunc F() {}\n")
+    pipe = folder / "zz.go"
+    os.mkfifo(pipe)
+    return pipe
+
+
+# Where a `replace` sends Go: a folder outside the repository, named by a
+# relative or an absolute path, or reached through a link outside the
+# repository or inside it (issue #3744).
+_REPLACE_LAYOUTS = ["outside", "absolute", "outside-link", "inside-link"]
+
+
+def _replace_layout(root: Path, layout: str) -> tuple[Path, Path, Path, str]:
+    """The repository, the pipe, the spelling Go opens the pipe by, and the
+    module that holds the `replace`, for one of `_REPLACE_LAYOUTS`."""
+    repo = root / "repo"
+    if layout == "inside-link":
+        pipe = _lib_with_pipe(repo / "lib")
+        _link(repo / "alias", "lib", directory=True)
+        _replacing_module(repo / "app", "../alias")
+        return repo, pipe, repo / "alias" / "zz.go", "app"
+    pipe = _lib_with_pipe(root / "lib")
+    if layout == "outside-link":
+        _link(root / "alias", "lib", directory=True)
+        _replacing_module(repo, "../alias")
+        return repo, pipe, root / "alias" / "zz.go", "."
+    _replacing_module(repo, str(root / "lib") if layout == "absolute" else "../lib")
+    return repo, pipe, pipe, "."
+
+
+# Where a go.work in the folder above the repository sends Go: to `lib`
+# outside it by the workspace's `replace` or `use`, or on to `dep` by the
+# `replace` in the go.mod of `lib`, a module the workspace uses.
+_WORKSPACE_LAYOUTS = ["replace", "use", "use-replace"]
+
+
+def _workspace_layout(root: Path, layout: str) -> tuple[Path, Path]:
+    """The repository and the pipe Go reaches, for one of `_WORKSPACE_LAYOUTS`."""
+    repo = root / "repo"
+    _write(
+        repo / "main.go",
+        'package main\n\nimport "example.com/lib"\n\nfunc main() {\n\tlib.F()\n}\n',
+    )
+    require = ""
+    if layout == "replace":
+        pipe = _lib_with_pipe(root / "lib")
+        uses = "use ./repo\n\nreplace example.com/lib => ./lib\n"
+        require = "require example.com/lib v0.0.0\n"
+    elif layout == "use":
+        pipe = _lib_with_pipe(root / "lib")
+        uses = "use (\n\t./repo\n\t./lib\n)\n"
+    else:
+        _write(
+            root / "lib" / "go.mod",
+            "module example.com/lib\n\ngo 1.21\n\n"
+            "require example.com/dep v0.0.0\n\n"
+            "replace example.com/dep => ../dep\n",
+        )
+        _write(
+            root / "lib" / "lib.go",
+            'package lib\n\nimport "example.com/dep"\n\nfunc F() {\n\tdep.G()\n}\n',
+        )
+        _write(root / "dep" / "go.mod", "module example.com/dep\n\ngo 1.21\n")
+        _write(root / "dep" / "dep.go", "package dep\n\nfunc G() {}\n")
+        pipe = root / "dep" / "zz.go"
+        os.mkfifo(pipe)
+        uses = "use (\n\t./repo\n\t./lib\n)\n"
+    _write(root / "go.work", f"go 1.21\n\n{uses}")
+    _write(repo / "go.mod", f"module example.com/app\n\ngo 1.21\n\n{require}")
+    return repo, pipe
+
+
+def _modfile_layout(root: Path, modfile: str = "alt.mod") -> tuple[Path, Path]:
+    """The repository and the pipe Go reaches through `modfile`, a module
+    file at that path from the repository whose `replace` sends
+    `example.com/lib` to `../lib` outside it. Its go.mod replaces nothing."""
+    repo = root / "repo"
+    pipe = _lib_with_pipe(root / "lib")
+    _replacing_module(repo, "../lib")
+    replacing = (repo / "go.mod").read_text(encoding="utf-8")
+    _write(repo / modfile, replacing)
+    _write(repo / "go.mod", "module example.com/app\n\ngo 1.21\n")
+    return repo, pipe
+
+
+# GOFLAGS naming the module file Go uses in place of go.mod (issue #3797),
+# by its path from the repository: Go reads a relative one from the folder
+# the loads run in, the module's, and a `replace` in it from the module's
+# folder wherever the file is. A field holding a blank is quoted whole, and
+# the last -modfile wins.
+_MODFILE_FLAGS = [
+    ("alt.mod", "-modfile=alt.mod"),
+    ("alt.mod", "-mod=mod --modfile=alt.mod"),
+    ("alt b.mod", "'-modfile=alt b.mod'"),
+    ("alt b.mod", '-mod=mod\t"-modfile=alt b.mod" '),
+    ("alt.mod", "-modfile=other.mod -modfile=alt.mod"),
+    ("../alt.mod", "-modfile=../alt.mod"),
+    ("../elsewhere/deep/alt.mod", "-modfile={root}/elsewhere/deep/alt.mod"),
+]
+
+# Go's own load of a module, as go/packages runs it for the helper, in the
+# helper's place. Under -modfile the helper fails before it loads anything:
+# go/packages first asks `go list` for the Go version in GOPATH mode, which
+# refuses the flag. A Go driver that runs `go list` itself, as the Rust port
+# is to, loads through the file, and so does this (issue #3797).
+_GO_LIST_HELPER = (
+    "#!/bin/sh\n"
+    'cd "$1" && go list -deps -test ${CGR_GO_OVERLAY:+"-overlay=$CGR_GO_OVERLAY"} '
+    './... >/dev/null && echo "{}"\n'
+)
+
+
+def _go_list_helper(folder: Path) -> Path:
+    helper = _write(folder / _FAKE_GO_HELPER, _GO_LIST_HELPER)
+    helper.chmod(0o755)
+    return helper
+
+
+def _go_settings_file(root: Path, monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+    """Go's settings file, named by GOENV, holding `line`, as `go env -w`
+    writes one. `go env -w` refuses GOWORK, but Go reads it there too."""
+    monkeypatch.setenv("GOENV", str(_write(root / "go-settings" / "env", f"{line}\n")))
+
+
+def _kept_by_go_env(
+    root: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> tuple[Path, Path]:
+    """The repository and the pipe Go reaches through `setting`, GOFLAGS
+    naming a module file or GOWORK a go.work no folder above the module
+    holds, kept in Go's settings file and not in the environment."""
+    monkeypatch.delenv("GOFLAGS", raising=False)
+    monkeypatch.delenv("GOWORK", raising=False)
+    if setting == "GOFLAGS":
+        _go_settings_file(root, monkeypatch, "GOFLAGS=-modfile=alt.mod")
+        return _modfile_layout(root)
+    repo, pipe = _workspace_layout(root, "replace")
+    workfile = (root / "go.work").rename(root / "kept.work")
+    _go_settings_file(root, monkeypatch, f"GOWORK={workfile}")
+    return repo, pipe
+
+
+def _graph_lines(store: _StatefulIngestor) -> list[str]:
+    """Each node and edge `store` holds with its properties, one JSON line
+    apiece, leaving out only when the sync ended."""
+    nodes = [
+        [label, uid, {k: v for k, v in props.items() if k != cs.KEY_LAST_SYNCED_AT}]
+        for (label, uid), props in store.nodes.items()
+    ]
+    edges = [[edge, store.props_for(edge)] for edge in store.keyed_edges]
+    return sorted(
+        json.dumps(entry, sort_keys=True, default=str) for entry in nodes + edges
+    )
+
+
+_FAKE_GO_HELPER = "gotypes"
+
+
+class _HandedRun(NamedTuple):
+    facts: GoSemanticFacts
+    # What each helper run's overlay leaves out.
+    overlays: list[dict[str, str]]
+    # The arguments of each `go` command the run started.
+    commands: list[list[str]]
+
+
+def _overlays_handed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> _HandedRun:
+    """A run over `repo` with only the helper faked: `go` itself runs."""
+    real_run = subprocess.run
+    run = _HandedRun(GoSemanticFacts({}, set(), []), [], [])
+
+    def _run(
+        cmd: list[str], env: dict[str, str], **kwargs: bool | int | str
+    ) -> CompletedProcess[str]:
+        if cmd[0] != _FAKE_GO_HELPER:
+            run.commands.append(cmd[1:])
+            return real_run(cmd, env=env, **kwargs)
+        overlay = env.get(go_frontend._OVERLAY_ENV)
+        run.overlays.append(
+            {}
+            if overlay is None
+            else json.loads(Path(overlay).read_text(encoding="utf-8"))["Replace"]
+        )
+        return CompletedProcess(cmd, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: Path(_FAKE_GO_HELPER))
+    monkeypatch.setattr(go_frontend.subprocess, "run", _run)
+    return run._replace(facts=run_go_frontend(repo))
+
+
+def _needs_go() -> None:
+    if shutil.which("go") is None:
+        pytest.skip("go toolchain not available")
+
+
+def _emitted_paths(mock_ingestor: MagicMock) -> set[str]:
+    return {
+        str(node_call.args[1][cs.KEY_PATH])
+        for node_call in mock_ingestor.ensure_node_batch.call_args_list
+        if cs.KEY_PATH in node_call.args[1]
+    }
+
+
+@needs_fifo
+class TestSpecialFiles:
+    def test_a_named_pipe_is_not_walked_and_is_reported(self, tmp_path: Path) -> None:
+        repo = _pipe_repo(tmp_path)
+        special: list[str] = []
+        walked = [
+            rel
+            for _dir, _name, rel in walk_eligible_files(repo, on_special=special.append)
+        ]
+        assert walked == ["a.py"]
+        assert sorted(special) == ["pipe.py", "sub/mypipe"]
+
+    def test_a_run_over_named_pipes_completes_without_them(
+        self,
+        tmp_path: Path,
+        mock_ingestor: MagicMock,
+        records: list[tuple[str, str]],
+    ) -> None:
+        repo = _pipe_repo(tmp_path)
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=mock_ingestor, repo_path=repo, parsers=parsers, queries=queries
+        )
+
+        _run_within_deadline(updater, repo / "pipe.py")
+
+        paths = _emitted_paths(mock_ingestor)
+        assert "a.py" in paths
+        assert not {"pipe.py", "sub/mypipe"} & paths
+        cache = json.loads(
+            state_file(repo, cs.HASH_CACHE_FILENAME).read_text(encoding="utf-8")
+        )
+        assert sorted(cache) == ["a.py"]
+        warnings = [
+            text
+            for level, text in records
+            if level == "WARNING" and "pipe" in text.lower()
+        ]
+        assert len(warnings) == 1
+        assert "pipe.py" in warnings[0]
+        assert "sub/mypipe" in warnings[0]
+
+    @pytest.mark.parametrize("manifest", _LOOKED_UP_MANIFESTS)
+    def test_a_pipe_named_as_a_manifest_is_never_read(
+        self, tmp_path: Path, mock_ingestor: MagicMock, manifest: str
+    ) -> None:
+        # The import resolvers look these up by name, listing directories on
+        # their own rather than through the walk, and read what they find.
+        repo = _manifest_repo(tmp_path)
+        os.mkfifo(repo / manifest)
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=mock_ingestor, repo_path=repo, parsers=parsers, queries=queries
+        )
+
+        _run_within_deadline(updater, repo / manifest)
+
+        paths = _emitted_paths(mock_ingestor)
+        assert "a.py" in paths
+        assert manifest not in paths
+
+    @pytest.mark.parametrize("manifest", _LOOKED_UP_MANIFESTS)
+    def test_a_manifest_linked_to_a_pipe_is_never_read(
+        self, tmp_path: Path, mock_ingestor: MagicMock, manifest: str
+    ) -> None:
+        # Those resolvers follow a linked manifest to what it names, so a
+        # link to a pipe blocked their read as the pipe itself did.
+        repo = _manifest_repo(tmp_path)
+        pipe = tmp_path / "pipe"
+        os.mkfifo(pipe)
+        (repo / manifest).symlink_to(pipe)
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=mock_ingestor, repo_path=repo, parsers=parsers, queries=queries
+        )
+
+        _run_within_deadline(updater, pipe)
+
+        paths = _emitted_paths(mock_ingestor)
+        assert "a.py" in paths
+        assert manifest not in paths
+
+    @pytest.mark.parametrize("contract", ["api.json", "svc.proto"])
+    def test_a_pipe_named_as_a_contract_is_never_read(
+        self, tmp_path: Path, mock_ingestor: MagicMock, contract: str
+    ) -> None:
+        # With the io group on, contract discovery lists the repository on
+        # its own and reads every spec and proto file it finds there.
+        repo = tmp_path / "repo"
+        _write(repo / "a.py", "def a():\n    return 1\n")
+        os.mkfifo(repo / contract)
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=mock_ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([cs.CaptureGroup.IO.value]),
+        )
+
+        _run_within_deadline(updater, repo / contract)
+
+        paths = _emitted_paths(mock_ingestor)
+        assert "a.py" in paths
+        assert contract not in paths
+
+    def test_a_package_manifest_that_became_a_pipe_is_never_read(
+        self, tmp_path: Path
+    ) -> None:
+        # The watcher keeps the packages it found at start-up and reads a
+        # package's manifest again when a later import names it; by then the
+        # manifest can have been replaced by a pipe.
+        package = tmp_path / "pkg"
+        package.mkdir()
+        os.mkfifo(package / cs.DEP_FILE_PACKAGE_JSON)
+        read: list[object] = []
+
+        _call_within_deadline(
+            lambda: read.append(_read_package_manifest(package)),
+            package / cs.DEP_FILE_PACKAGE_JSON,
+        )
+
+        assert read == [{}]
+
+    def test_a_pipe_in_a_go_module_root_is_never_read(
+        self, tmp_path: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # An import of exactly a module path has the resolver read each `.go`
+        # file it lists in that module's root, to tell a library from a
+        # `package main` stub. That is cgr's own reader, so the go toolchain's
+        # type checker, which loads the package on its own, is kept out: the
+        # tests below cover it (issue #3736).
+        monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+        repo = tmp_path / "repo"
+        _write(repo / "go.mod", "module example.com/m\n\ngo 1.21\n")
+        _write(
+            repo / "cmd" / "main.go",
+            'package main\n\nimport "example.com/m"\n\nfunc main() {\n\tm.F()\n}\n',
+        )
+        os.mkfifo(repo / "zz.go")
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=mock_ingestor, repo_path=repo, parsers=parsers, queries=queries
+        )
+
+        _run_within_deadline(updater, repo / "zz.go")
+
+        paths = _emitted_paths(mock_ingestor)
+        assert "cmd/main.go" in paths
+        assert "zz.go" not in paths
+
+    @pytest.mark.usefixtures("one_go_helper_per_session")
+    @pytest.mark.parametrize("pipe", ["zz.go", "sub/zz.go", "build/zz.go"])
+    def test_the_go_type_checker_never_opens_a_pipe(
+        self, tmp_path: Path, pipe: str
+    ) -> None:
+        # The type checker loads each package from its folder and opens every
+        # `.go` entry there itself (issue #3736). `build` is a folder cgr
+        # ignores and Go loads all the same.
+        _needs_go_type_checker()
+        repo = _go_module_repo(tmp_path)
+        (repo / pipe).parent.mkdir(exist_ok=True)
+        os.mkfifo(repo / pipe)
+
+        facts = _go_facts_within_deadline(repo, repo / pipe)
+
+        assert facts.degraded_modules == ()
+        assert facts.call_sites[_GO_CALL] == _GO_CALLEE
+
+    @pytest.mark.usefixtures("one_go_helper_per_session")
+    def test_the_go_type_checker_never_opens_a_link_to_a_pipe(
+        self, tmp_path: Path
+    ) -> None:
+        _needs_go_type_checker()
+        repo = _go_module_repo(tmp_path)
+        pipe = tmp_path / "pipe"
+        os.mkfifo(pipe)
+        _link(repo / "zz.go", str(pipe))
+
+        facts = _go_facts_within_deadline(repo, pipe)
+
+        assert facts.degraded_modules == ()
+        assert facts.call_sites[_GO_CALL] == _GO_CALLEE
+
+    @pytest.mark.usefixtures("one_go_helper_per_session")
+    def test_the_go_type_checker_never_opens_a_pipe_in_a_sibling_module(
+        self, tmp_path: Path
+    ) -> None:
+        # A `replace` has the run for `app` load `lib`'s packages from their
+        # folder in the repository as well.
+        _needs_go_type_checker()
+        repo = tmp_path / "repo"
+        _write(repo / "lib" / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+        _write(repo / "lib" / "lib.go", "package lib\n\nfunc F() {}\n")
+        _write(
+            repo / "app" / "go.mod",
+            "module example.com/app\n\ngo 1.21\n\n"
+            "require example.com/lib v0.0.0\n\n"
+            "replace example.com/lib => ../lib\n",
+        )
+        _write(
+            repo / "app" / "main.go",
+            'package main\n\nimport "example.com/lib"\n\nfunc main() {\n\tlib.F()\n}\n',
+        )
+        os.mkfifo(repo / "lib" / "zz.go")
+
+        facts = _go_facts_within_deadline(repo, repo / "lib" / "zz.go")
+
+        assert facts.degraded_modules == ()
+        assert facts.analysed_modules == ("app", "lib")
+
+    def test_the_go_type_checker_is_told_to_leave_out_each_pipe(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # What the helper is handed, so a host without Go checks it too: each
+        # pipe and link to one in the repository, and no other entry.
+        repo = _go_module_repo(tmp_path)
+        os.mkfifo(repo / "zz.go")
+        (repo / "build").mkdir()
+        os.mkfifo(repo / "build" / "zz.go")
+        pipe = tmp_path / "pipe"
+        os.mkfifo(pipe)
+        _link(repo / "yy.go", str(pipe))
+        _link(repo / "alias.go", "m.go")
+        _link(repo / "linkdir", "sub", directory=True)
+        _link(repo / "dangling.go", "missing.go")
+        handed: list[dict[str, dict[str, str]]] = []
+
+        def _run(
+            cmd: list[str], env: dict[str, str], **_kwargs: bool | int | str
+        ) -> CompletedProcess[str]:
+            overlay = Path(env[go_frontend._OVERLAY_ENV])
+            handed.append(json.loads(overlay.read_text(encoding="utf-8")))
+            return CompletedProcess(cmd, 0, stdout="{}", stderr="")
+
+        monkeypatch.setattr(go_frontend.shutil, "which", lambda _name: "go")
+        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: Path("gotypes"))
+        monkeypatch.setattr(go_frontend.subprocess, "run", _run)
+
+        run_go_frontend(repo)
+
+        assert handed == [
+            {
+                "Replace": {
+                    str(repo / "build" / "zz.go"): "",
+                    str(repo / "yy.go"): "",
+                    str(repo / "zz.go"): "",
+                }
+            }
+        ]
+
+    @pytest.mark.usefixtures("one_go_helper_per_session")
+    @pytest.mark.parametrize("layout", _REPLACE_LAYOUTS)
+    def test_the_go_type_checker_never_opens_a_pipe_a_replace_reaches(
+        self, tmp_path: Path, layout: str
+    ) -> None:
+        # A local `replace` has Go load the target's packages from the folder
+        # it names, by that spelling, which the repository's own listing
+        # never reaches outside it or through a link (issue #3744).
+        _needs_go_type_checker()
+        repo, pipe, _opened, module = _replace_layout(tmp_path, layout)
+
+        facts = _go_facts_within_deadline(repo, pipe)
+
+        assert facts.degraded_modules == ()
+        assert module in facts.analysed_modules
+
+    @pytest.mark.parametrize("layout", _REPLACE_LAYOUTS)
+    def test_the_go_type_checker_is_told_to_leave_out_a_pipe_a_replace_reaches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+    ) -> None:
+        # The overlay matches by spelling, so the pipe is left out as the
+        # `replace` path joined with its place in the target; one inside the
+        # repository keeps its own spelling as well.
+        _needs_go()
+        repo, pipe, opened, _module = _replace_layout(tmp_path, layout)
+        expected = {str(opened)} | ({str(pipe)} if pipe.is_relative_to(repo) else set())
+
+        handed = _overlays_handed(repo, monkeypatch).overlays
+
+        assert handed
+        assert all(overlay == dict.fromkeys(expected, "") for overlay in handed)
+
+    @pytest.mark.parametrize("target", ["example.com/other v1.0.0", "../missing"])
+    def test_a_replace_by_module_path_or_to_no_folder_adds_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+    ) -> None:
+        _needs_go()
+        repo = tmp_path / "repo"
+        _replacing_module(repo, target)
+        os.mkfifo(repo / "zz.go")
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{str(repo / "zz.go"): ""}]
+        assert run.facts.analysed_modules == (".",)
+
+    @pytest.mark.usefixtures("one_go_helper_per_session")
+    @pytest.mark.parametrize("layout", _WORKSPACE_LAYOUTS)
+    def test_the_go_type_checker_never_opens_a_pipe_a_workspace_reaches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+    ) -> None:
+        # Go finds a go.work in any folder above the module, applies its
+        # `replace` and loads its `use` modules, wherever they are.
+        _needs_go_type_checker()
+        monkeypatch.delenv("GOWORK", raising=False)
+        repo, pipe = _workspace_layout(tmp_path, layout)
+
+        facts = _go_facts_within_deadline(repo, pipe)
+
+        assert facts.degraded_modules == ()
+        assert facts.analysed_modules == (".",)
+
+    @pytest.mark.parametrize("layout", _WORKSPACE_LAYOUTS)
+    def test_the_go_type_checker_is_told_to_leave_out_a_pipe_a_workspace_reaches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+    ) -> None:
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        repo, pipe = _workspace_layout(tmp_path, layout)
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{str(pipe): ""}]
+
+    def test_a_workspace_turned_off_adds_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _needs_go()
+        monkeypatch.setenv("GOWORK", "off")
+        repo, _pipe = _workspace_layout(tmp_path, "replace")
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{}]
+        assert run.commands == []
+
+    def test_without_a_workspace_or_a_replace_no_go_command_runs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        repo = _go_module_repo(tmp_path)
+        os.mkfifo(repo / "zz.go")
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{str(repo / "zz.go"): ""}]
+        assert run.commands == []
+
+    def test_the_listing_of_a_replace_target_is_bounded(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        records: list[tuple[str, str]],
+    ) -> None:
+        # A `replace` can name any folder, `/` included.
+        _needs_go()
+        repo, _pipe, _opened, _module = _replace_layout(tmp_path, "outside")
+        monkeypatch.setattr(cs, "GO_REPLACE_TARGET_MAX_ENTRIES", 1)
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.facts.analysed_modules == (".",)
+        assert len(run.overlays) == 1
+        assert len(run.overlays[0]) <= 1
+        warnings = [text for level, text in records if level == "WARNING"]
+        assert any(str(tmp_path / "lib") in text for text in warnings)
+
+    def test_a_go_load_never_opens_a_pipe_the_modfile_reaches(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        records: list[tuple[str, str]],
+    ) -> None:
+        # With -modfile in GOFLAGS a load takes its `replace` from that file
+        # and never reads go.mod's (issue #3797).
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        monkeypatch.setenv("GOFLAGS", "-modfile=alt.mod")
+        monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
+        helper = _go_list_helper(tmp_path / "helper")
+        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        repo, pipe = _modfile_layout(tmp_path)
+        with_pipe = _StatefulIngestor()
+
+        _run_within_deadline(_stateful_updater(repo, with_pipe), pipe, force=True)
+
+        degraded = ls.GO_FRONTEND_ANCHOR_DEGRADED.format(anchor=repo)
+        assert degraded not in {text for _level, text in records}
+        pipe.unlink()
+        without_pipe = _StatefulIngestor()
+        _stateful_updater(repo, without_pipe).run(force=True)
+        assert _graph_lines(with_pipe) == _graph_lines(without_pipe)
+
+    @pytest.mark.parametrize(("modfile", "goflags"), _MODFILE_FLAGS)
+    def test_the_go_type_checker_is_told_to_leave_out_a_pipe_the_modfile_reaches(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        modfile: str,
+        goflags: str,
+    ) -> None:
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        monkeypatch.setenv("GOFLAGS", goflags.format(root=tmp_path))
+        repo, pipe = _modfile_layout(tmp_path, modfile)
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{str(pipe): ""}]
+
+    @pytest.mark.parametrize("goflags", ["", "-mod=mod", "-modfile=alt.mod -modfile="])
+    def test_a_module_file_goflags_does_not_name_is_not_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, goflags: str
+    ) -> None:
+        # Negative: an empty -modfile, the last here, is go.mod.
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        monkeypatch.setenv("GOFLAGS", goflags)
+        repo, _pipe = _modfile_layout(tmp_path)
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{}]
+        assert run.commands == []
+
+    def test_in_a_workspace_go_refuses_the_modfile_before_it_opens_a_pipe(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Go will not load a workspace with -modfile set, so the load fails
+        # without reading a package and the workspace adds nothing.
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        monkeypatch.setenv("GOFLAGS", "-modfile=alt.mod")
+        helper = _go_list_helper(tmp_path / "helper")
+        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        repo, pipe = _workspace_layout(tmp_path, "replace")
+        shutil.copy(repo / "go.mod", repo / "alt.mod")
+
+        facts = _go_facts_within_deadline(repo, pipe)
+
+        assert facts.degraded_modules == (".",)
+        assert _overlays_handed(repo, monkeypatch).overlays == [{}]
+
+    @pytest.mark.parametrize("setting", ["GOFLAGS", "GOWORK"])
+    def test_a_go_load_never_opens_a_pipe_a_kept_go_setting_reaches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+    ) -> None:
+        # A `go` command takes a setting its environment leaves unset from
+        # Go's settings file, where `go env -w` keeps it (PR #3804 review).
+        _needs_go()
+        helper = _go_list_helper(tmp_path / "helper")
+        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        repo, pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
+
+        facts = _go_facts_within_deadline(repo, pipe)
+
+        assert (facts.degraded_modules, facts.analysed_modules) == ((), (".",))
+
+    @pytest.mark.parametrize("environment", [None, ""])
+    @pytest.mark.parametrize("setting", ["GOFLAGS", "GOWORK"])
+    def test_the_go_type_checker_is_told_to_leave_out_a_pipe_a_kept_setting_reaches(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        setting: str,
+        environment: str | None,
+    ) -> None:
+        # Unset or empty in the environment alike, Go reads the file.
+        _needs_go()
+        repo, pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
+        if environment is not None:
+            monkeypatch.setenv(setting, environment)
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{str(pipe): ""}]
+
+    @pytest.mark.parametrize("setting", ["GOFLAGS", "GOWORK"])
+    def test_a_go_setting_the_environment_gives_wins_over_the_kept_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+    ) -> None:
+        # Negative: set in the environment, the file is not read for it.
+        _needs_go()
+        repo, _pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
+        monkeypatch.setenv(setting, "-mod=mod" if setting == "GOFLAGS" else "off")
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{}]
+
+    def test_a_pipe_among_the_rust_sources_is_never_read(
+        self, tmp_path: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # A `super::` import has the resolver sweep every `.rs` file of the
+        # repository for `#[path]` attributes, by a walk of its own.
+        repo = tmp_path / "repo"
+        _write(repo / cs.PKG_CARGO_TOML, '[package]\nname = "c"\n')
+        _write(repo / "src" / "lib.rs", "mod a;\nmod b;\n")
+        _write(repo / "src" / "a.rs", "use super::b::f;\n\npub fn g() {\n    f();\n}\n")
+        _write(repo / "src" / "b.rs", "pub fn f() {}\n")
+        os.mkfifo(repo / "src" / "zz.rs")
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=mock_ingestor, repo_path=repo, parsers=parsers, queries=queries
+        )
+
+        _run_within_deadline(updater, repo / "src" / "zz.rs")
+
+        paths = _emitted_paths(mock_ingestor)
+        assert {"src/a.rs", "src/b.rs"} <= paths
+        assert "src/zz.rs" not in paths
+
+    @pytest.mark.parametrize("squatter", ["pipe", "directory"])
+    def test_a_non_file_named_like_a_module_leaves_its_mod_rs_in_charge(
+        self, tmp_path: Path, squatter: str
+    ) -> None:
+        # `src/engine.rs` and `src/engine/mod.rs` can both back module
+        # `engine`, and the resolver tries the sibling `.rs` first. A pipe or
+        # a folder of that name is not an indexed file, so `mod.rs` and its
+        # `#[path]` redirect must place the module exactly as they do with
+        # nothing there.
+        def imports(with_squatter: bool) -> set[tuple[object, object]]:
+            repo = tmp_path / (squatter if with_squatter else "plain") / "repo"
+            _write(repo / cs.PKG_CARGO_TOML, '[package]\nname = "c"\n')
+            _write(
+                repo / "src" / "lib.rs",
+                "mod engine;\nuse crate::engine::inner::run;\n\npub fn go() {\n    run();\n}\n",
+            )
+            _write(
+                repo / "src" / "engine" / "mod.rs",
+                '#[path = "impl_inner.rs"]\npub mod inner;\n',
+            )
+            _write(repo / "src" / "engine" / "impl_inner.rs", "pub fn run() {}\n")
+            ingestor = _MockIngestor()
+            parsers, queries = load_parsers()
+            updater = GraphUpdater(
+                ingestor=ingestor, repo_path=repo, parsers=parsers, queries=queries
+            )
+            if not with_squatter:
+                updater.run()
+            elif squatter == "pipe":
+                os.mkfifo(repo / "src" / "engine.rs")
+                _run_within_deadline(updater, repo / "src" / "engine.rs")
+            else:
+                (repo / "src" / "engine.rs").mkdir()
+                updater.run()
+            return {
+                (rel.args[0][2], rel.args[2][2])
+                for rel in get_relationships(ingestor, cs.RelationshipType.IMPORTS)
+            }
+
+        plain = imports(with_squatter=False)
+
+        assert plain, "the fixture must resolve the import through mod.rs"
+        assert imports(with_squatter=True) == plain
+
+    def test_a_workspace_members_manifest_that_is_a_pipe_is_never_read(
+        self, tmp_path: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # A `use` of another crate has the resolver read the manifest of every
+        # member the workspace's `members` globs match.
+        repo = tmp_path / "repo"
+        _write(repo / cs.PKG_CARGO_TOML, '[workspace]\nmembers = ["crates/*"]\n')
+        _write(
+            repo / "crates" / "app" / cs.PKG_CARGO_TOML,
+            '[package]\nname = "app"\n\n[dependencies]\nother = { path = "../other" }\n',
+        )
+        _write(
+            repo / "crates" / "app" / "src" / "main.rs",
+            "use other::thing;\n\nfn main() {\n    thing();\n}\n",
+        )
+        _write(repo / "crates" / "other" / "src" / "lib.rs", "pub fn thing() {}\n")
+        pipe = repo / "crates" / "other" / cs.PKG_CARGO_TOML
+        os.mkfifo(pipe)
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=mock_ingestor, repo_path=repo, parsers=parsers, queries=queries
+        )
+
+        _run_within_deadline(updater, pipe)
+
+        paths = _emitted_paths(mock_ingestor)
+        assert "crates/app/src/main.rs" in paths
+        assert "crates/other/Cargo.toml" not in paths
+
+    @pytest.mark.parametrize("pipe", ["src/lib.rs", "src/a.rs"])
+    def test_a_rust_entry_or_module_file_that_is_a_pipe_is_never_read(
+        self, tmp_path: Path, mock_ingestor: MagicMock, pipe: str
+    ) -> None:
+        # A `crate::` path has the resolver read the crate's entry files, and
+        # the file of each module the path walks through, which it finds by
+        # listing their directories.
+        repo = tmp_path / "repo"
+        files = {
+            cs.PKG_CARGO_TOML: '[package]\nname = "c"\n',
+            "src/main.rs": "mod a;\nuse crate::a::inner::x;\n\nfn main() {\n    x();\n}\n",
+            "src/lib.rs": "pub mod a;\n",
+            "src/a.rs": "pub mod inner;\n",
+            "src/a/inner.rs": "pub fn x() {}\n",
+        }
+        for rel, text in files.items():
+            if rel != pipe:
+                _write(repo / rel, text)
+        os.mkfifo(repo / pipe)
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=mock_ingestor, repo_path=repo, parsers=parsers, queries=queries
+        )
+
+        _run_within_deadline(updater, repo / pipe)
+
+        paths = _emitted_paths(mock_ingestor)
+        assert "src/main.rs" in paths
+        assert pipe not in paths
+
+    def test_a_pipe_named_as_a_csharp_project_is_never_a_candidate(
+        self, tmp_path: Path
+    ) -> None:
+        # Where dotnet is installed, the Roslyn pre-pass picks a solution or
+        # project by `rglob` and reads the solution to learn its members.
+        repo = tmp_path / "repo"
+        _write(repo / "src" / "App.csproj", "<Project />\n")
+        os.mkfifo(repo / "App.sln")
+        os.mkfifo(repo / "bench.csproj")
+        found: list[object] = []
+
+        def _discover() -> None:
+            project = find_csharp_project(repo)
+            assert project is not None
+            found.extend([project, uncovered_csharp_projects(repo, project)])
+
+        _call_within_deadline(_discover, repo / "App.sln")
+
+        assert found == [repo / "src" / "App.csproj", []]
+
+    def test_a_cached_file_replaced_by_a_pipe_is_dropped_by_the_next_sync(
+        self, tmp_path: Path
+    ) -> None:
+        # The in-sync check hashes a cached file whose change time moved past
+        # the cache, and a pipe made where the file was has just been made.
+        repo = tmp_path / "repo"
+        _write(repo / "a.py", "def a():\n    return 1\n")
+        _write(repo / "b.py", "def b():\n    return 2\n")
+        store = _StatefulIngestor()
+        _stateful_updater(repo, store).run(force=True)
+        assert _file_paths(store) == {"a.py", "b.py"}
+        (repo / "b.py").unlink()
+        os.mkfifo(repo / "b.py")
+
+        _run_within_deadline(_stateful_updater(repo, store), repo / "b.py")
+
+        assert _file_paths(store) == {"a.py"}
+        assert _function_qns(store) == {"repo.a.a"}
+
+    def test_a_repository_with_a_pipe_stays_in_sync(self, tmp_path: Path) -> None:
+        # The in-sync listing leaves out the pipes the walk leaves out, or a
+        # directory whose mtime moved would hold a "new file" on every sync.
+        repo = _pipe_repo(tmp_path)
+        store = _StatefulIngestor()
+        _run_within_deadline(
+            _stateful_updater(repo, store), repo / "pipe.py", force=True
+        )
+        stamp = repo.stat().st_mtime + 1
+        os.utime(repo, (stamp, stamp))
+        assert _stateful_updater(repo, store)._is_already_in_sync() is True
+
+    @pytest.mark.parametrize("operation", ["search", "replace"])
+    def test_structural_search_never_opens_a_pipe(
+        self, tmp_path: Path, operation: str
+    ) -> None:
+        # It lists the repository on its own and read each source file it
+        # found there (issue #3737).
+        repo = tmp_path / "repo"
+        _write(repo / "core.py", "API_TOKEN = 1\n")
+        os.mkfifo(repo / "zz.py")
+        service = AstGrepService(project_root=str(repo))
+        files: list[list[str]] = []
+
+        def _run() -> None:
+            if operation == "search":
+                found = service.search(pattern="API_TOKEN", language="python")
+                files.append([match["file"] for match in found])
+            else:
+                changed = service.replace(
+                    pattern="API_TOKEN", rewrite="API_KEY", language="python"
+                )
+                files.append([change["file"] for change in changed])
+
+        _call_within_deadline(_run, repo / "zz.py")
+
+        assert files == [["core.py"]]
+
+
+def _make_undecodable(parent: Path, raw_name: bytes, text: str | None = None) -> Path:
+    """Create `parent/raw_name`, a directory when `text` is None, or skip.
+
+    APFS and Windows refuse a name that is not valid UTF-8, so the case exists
+    only where the filesystem stores a name's bytes as they are.
+    """
+    if sys.platform == "win32":
+        # Windows paths are text, so such a name cannot even be spelled.
+        pytest.skip("this filesystem refuses a name that is not valid UTF-8")
+    raw = os.path.join(os.fsencode(parent), raw_name)
+    try:
+        if text is None:
+            os.mkdir(raw)
+        else:
+            with open(raw, "wb") as handle:
+                handle.write(text.encode(cs.ENCODING_UTF8))
+    except (OSError, UnicodeError):
+        pytest.skip("this filesystem refuses a name that is not valid UTF-8")
+    return Path(os.fsdecode(raw))
+
+
+def _undecodable_repo(root: Path) -> Path:
+    """One good module, and undecodable names at the root, in a package and
+    on a directory and a package."""
+    repo = root / "repo"
+    _write(repo / "a.py", "def a():\n    return 1\n")
+    _write(repo / "pkg" / "__init__.py", "")
+    _make_undecodable(repo, b"notes\xff.txt", "notes\n")
+    _make_undecodable(repo / "pkg", b"bad\xff.py", "def g():\n    return 2\n")
+    folder = _make_undecodable(repo, b"dir\xff")
+    _write(folder / "c.py", "def c():\n    return 3\n")
+    package = _make_undecodable(repo, b"pkg\xff")
+    _write(package / "__init__.py", "")
+    _write(package / "d.py", "def d():\n    return 4\n")
+    return repo
+
+
+# As the warning spells them: each byte that is not UTF-8 as `\xff`.
+_UNDECODABLE = ["dir\\xff", "notes\\xff.txt", "pkg/bad\\xff.py", "pkg\\xff"]
+
+
+def _unstorable(mock_ingestor: MagicMock) -> list[str]:
+    """Every node or relationship the run emitted that holds a lone surrogate."""
+    emitted = [
+        *mock_ingestor.ensure_node_batch.call_args_list,
+        *mock_ingestor.ensure_relationship_batch.call_args_list,
+    ]
+    unstorable: list[str] = []
+    for emitted_call in emitted:
+        text = json.dumps(emitted_call.args, default=str, ensure_ascii=False)
+        try:
+            text.encode(cs.ENCODING_UTF8)
+        except UnicodeEncodeError:
+            unstorable.append(text)
+    return unstorable
+
+
+class TestUndecodableNames:
+    def test_a_name_that_is_not_utf8_is_not_walked_and_is_reported(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _undecodable_repo(tmp_path)
+        undecodable: list[str] = []
+        walked = [
+            rel
+            for _dir, _name, rel in walk_eligible_files(
+                repo, on_undecodable=undecodable.append
+            )
+        ]
+        assert walked == ["a.py", "pkg/__init__.py"]
+        readable = sorted(path_utils.readable_name(rel) for rel in undecodable)
+        assert readable == _UNDECODABLE
+
+    def test_a_run_completes_and_no_node_holds_the_name(
+        self,
+        tmp_path: Path,
+        mock_ingestor: MagicMock,
+        records: list[tuple[str, str]],
+    ) -> None:
+        repo = _undecodable_repo(tmp_path)
+        create_and_run_updater(repo, mock_ingestor)
+
+        assert _unstorable(mock_ingestor) == []
+        assert _emitted_paths(mock_ingestor) >= {"a.py", "pkg/__init__.py", "pkg"}
+        assert get_node_names(mock_ingestor, cs.NodeLabel.FUNCTION) == {"repo.a.a"}
+        cache = json.loads(
+            state_file(repo, cs.HASH_CACHE_FILENAME).read_text(encoding="utf-8")
+        )
+        assert sorted(cache) == ["a.py", "pkg/__init__.py"]
+        warnings = [
+            text for level, text in records if level == "WARNING" and "UTF-8" in text
+        ]
+        assert len(warnings) == 1
+        for name in _UNDECODABLE:
+            assert name in warnings[0]
+
+    def test_an_edit_in_a_go_package_reparses_no_sibling_with_such_a_name(
+        self,
+        tmp_path: Path,
+        mock_ingestor: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # The watcher drops an event for such a name, but an edit to a sibling
+        # has the re-ingest list the package's folder for every `.go` file.
+        monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+        repo = tmp_path / "repo"
+        _write(repo / "go.mod", "module example.com/m\n\ngo 1.21\n")
+        _write(repo / "a.go", "package main\n\nfunc a() int {\n\treturn 1\n}\n")
+        _make_undecodable(
+            repo, b"bad\xff.go", "package main\n\nfunc b() int {\n\treturn 2\n}\n"
+        )
+        updater = create_and_run_updater(repo, mock_ingestor)
+        mock_ingestor.reset_mock()
+
+        edited = _write(
+            repo / "a.go", "package main\n\nfunc a() int {\n\treturn 3\n}\n"
+        )
+        CodeChangeEventHandler(updater, debounce_seconds=0).dispatch(
+            FileModifiedEvent(str(edited))
+        )
+
+        assert "a.go" in _emitted_paths(mock_ingestor)
+        assert _unstorable(mock_ingestor) == []
+
+    def test_a_package_flip_reparses_no_file_with_such_a_name(
+        self, tmp_path: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # A folder that becomes a package has every file in it re-parsed onto
+        # the new Package, found by listing the folder.
+        repo = tmp_path / "repo"
+        _write(repo / "pkg" / "core.py", "def helper():\n    return 1\n")
+        _make_undecodable(repo / "pkg", b"bad\xff.py", "def g():\n    return 2\n")
+        updater = create_and_run_updater(repo, mock_ingestor)
+        mock_ingestor.reset_mock()
+
+        updater.reingest((_write(repo / "pkg" / "__init__.py", ""),))
+
+        assert "pkg/core.py" in _emitted_paths(mock_ingestor)
+        assert _unstorable(mock_ingestor) == []
+
+    def test_a_workspace_member_with_such_a_name_maps_no_crate(
+        self, tmp_path: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # The crate map is filled from the members the workspace globs match,
+        # and a `use` of a crate it holds resolves into the member's folder.
+        repo = tmp_path / "repo"
+        _write(repo / cs.PKG_CARGO_TOML, '[workspace]\nmembers = ["crates/*"]\n')
+        _write(repo / "crates" / "app" / cs.PKG_CARGO_TOML, '[package]\nname = "app"\n')
+        _write(repo / "crates" / "app" / "src" / "lib.rs", "pub fn run() {}\n")
+        member = _make_undecodable(repo / "crates", b"other\xff")
+        _write(member / cs.PKG_CARGO_TOML, '[package]\nname = "other"\n')
+        _write(member / "src" / "lib.rs", "pub fn thing() {}\n")
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=mock_ingestor, repo_path=repo, parsers=parsers, queries=queries
+        )
+
+        crates = updater.factory.import_processor._rust_workspace_crate_roots()
+
+        assert crates == {"app": (("crates", "app"), ("crates", "app", "src"), "lib")}
+
+    def test_a_delomboked_file_with_such_a_name_is_left_out(
+        self, tmp_path: Path
+    ) -> None:
+        # The overlay keys each expansion by the file's path, and its identity
+        # hashes every key as UTF-8.
+        repo = tmp_path / "repo"
+        source_root = repo / "src" / "main" / "java"
+        expanded = tmp_path / "expanded"
+        _write(source_root / "Good.java", "class Good {}\n")
+        _write(expanded / "Good.java", "class Good { int x; }\n")
+        _make_undecodable(source_root, b"Bad\xff.java", "class Bad {}\n")
+        _make_undecodable(expanded, b"Bad\xff.java", "class Bad { int y; }\n")
+
+        overlay = _overlay_from_root(repo, source_root, expanded)
+
+        assert sorted(overlay) == ["src/main/java/Good.java"]
+        assert overlay_identity(overlay)
 
 
 @pytest.fixture

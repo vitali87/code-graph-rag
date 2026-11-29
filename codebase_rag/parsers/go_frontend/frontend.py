@@ -13,10 +13,13 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
+import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
@@ -25,9 +28,15 @@ from loguru import logger
 from ... import constants as cs
 from ... import logs as ls
 from ...config import settings
+from ...utils.path_utils import (
+    is_regular_file,
+    is_special_file_entry,
+    is_symlink_entry,
+)
 from ..build_lock import artifact_fresh, build_cached_artifact, newest_source_mtime
 from ..frontend_mode import resolve_frontend_mode
 from ..go.module_paths import discover_go_module_paths
+from .go_env import go_setting
 
 # Call-site join key: (rel_file, name_token_line, name_token_byte_col, simple_name).
 # The NAME token, not the call-expression start: nested calls (`make().Handle(x)`
@@ -127,6 +136,11 @@ _SECONDS_PER_MINUTE = 60
 _GO_MOD = "go.mod"
 _GO_DIRECTIVE = re.compile(r"^go\s+(\d+(?:\.\d+)*)\s*$", re.MULTILINE)
 _GO_VERSION = re.compile(r"^go(\d+(?:\.\d+)*)$")
+# A field of GOFLAGS as Go splits it: one that opens with a quote runs to the
+# next same quote, with nothing unescaped, and any other to the next blank.
+# Go refuses a GOFLAGS it cannot split, and a run under it loads nothing, so
+# only one Go accepts has to be read exactly.
+_GOFLAGS_FIELD = re.compile(r"""[ \t\n\r]*(?:'([^']*)'|"([^"]*)"|([^ \t\n\r]+))""")
 _VERSION_PROBE_TIMEOUT = 30
 # Same mkdir-lock discipline as the C# frontend: build the binary ONCE, then
 # parallel workers run it read-only and never race a shared build output.
@@ -146,6 +160,12 @@ _RUN_TIMEOUT = 900
 _GO_ENV = {"GOTOOLCHAIN": "local", "CGO_ENABLED": "0"}
 # Where a binary runs, which the helper's own build must leave to the host.
 _TARGET_ENV = frozenset({"GOOS", "GOARCH"})
+# The `go build -overlay` file the helper hands its loads, named in this
+# variable, and the overlay's one field: each path it maps to "" is a file
+# the build sees as absent.
+_OVERLAY_ENV = "CGR_GO_OVERLAY"
+_OVERLAY_FILE = "overlay.json"
+_OVERLAY_REPLACE = "Replace"
 
 
 def go_frontend_available() -> bool:
@@ -197,7 +217,10 @@ def _newest_source_mtime() -> float:
 
 def _compile_tool(go: str, src: Path, out: Path) -> bool | None:
     """True when the helper built, False when `go build` failed, and None when
-    it timed out, which says nothing about whether the helper builds."""
+    it timed out, which says nothing about whether the helper builds.
+
+    An OSError, from a cache that cannot be written or a `go` that cannot
+    start, is left to `_build_tool`, which reports it."""
     # Build from a copy in the writable cache, never the bundled source dir,
     # which is read-only under a pip install (the build writes nothing there,
     # but a shared GOCACHE/module fetch wants a writable working tree).
@@ -212,6 +235,10 @@ def _compile_tool(go: str, src: Path, out: Path) -> bool | None:
             capture_output=True,
             text=True,
             encoding=cs.ENCODING_UTF8,
+            # The output is only shown, never parsed, and the exit status
+            # decides, so a byte that is not UTF-8 is shown as `\xff`. A
+            # strict decode raised out of the build and ended the index (#3792).
+            errors=cs.DECODE_ERRORS_BACKSLASHREPLACE,
             check=False,
             timeout=_BUILD_TIMEOUT,
             env=_host_build_env(),
@@ -379,10 +406,6 @@ def _build_tool(go: str) -> Path | None:
     version manager can put an older Go there after a newer one built it, so
     a cached build must not let a Go below the floor run (PR #3410 review).
     """
-    cache = _cache_dir()
-    src = cache / "src"
-    out = cache / "out"
-    binary = out / _BINARY_NAME
     version = _toolchain_version(go)
     if (required := _too_old(version)) is not None:
         logger.warning(
@@ -391,6 +414,25 @@ def _build_tool(go: str) -> Path | None:
             )
         )
         return None
+    try:
+        return _cached_tool(go, version)
+    except OSError as error:
+        # A CGR_HOME that cannot be written, or a `go` that cannot start, is
+        # a failed build, and the error ended the index (#3792). It is not
+        # remembered, as a timeout is not: such a cache cannot hold the
+        # marker, and a `go` that cannot start says nothing about whether
+        # the helper builds, and costs nothing to try again.
+        logger.warning(ls.GO_FRONTEND_BUILD_FAILED.format(stderr=error))
+        return None
+
+
+def _cached_tool(go: str, version: str | None) -> Path | None:
+    """The helper from the cache, built there first when it is stale, or
+    None after one warning."""
+    cache = _cache_dir()
+    src = cache / "src"
+    out = cache / "out"
+    binary = out / _BINARY_NAME
     if artifact_fresh(binary, _newest_source_mtime):
         return binary
     marker = cache / _BUILD_FAILED_MARKER
@@ -454,7 +496,10 @@ def _parse_payload(
         return None
     try:
         payload = json.loads(lines[-1])
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
+        # Besides JSONDecodeError, an integer longer than Python's int-string
+        # limit is a ValueError, and nesting past the recursion limit a
+        # RecursionError; either ended the index (#3792).
         logger.error(ls.GO_FRONTEND_PARSE_FAILED.format(stdout=stdout, stderr=stderr))
         return None
     if not isinstance(payload, dict):
@@ -499,9 +544,11 @@ def _parse_payload(
                 for fact in payload.get("compared", [])
             ),
         )
-    except (KeyError, TypeError, ValueError, AttributeError):
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
         # A malformed fact entry (missing key, non-int position, non-object
         # row) must degrade to tree-sitter, never abort the whole index run.
+        # `json.loads` reads `Infinity` as a float, which int() refuses with
+        # an OverflowError (#3792).
         logger.error(ls.GO_FRONTEND_PARSE_FAILED.format(stdout=stdout, stderr=stderr))
         return None
     if (
@@ -576,11 +623,333 @@ def _prefix_facts(facts: GoSemanticFacts, prefix: str) -> GoSemanticFacts:
     )
 
 
+def _special_files(repo_path: Path) -> list[str]:
+    """Every pipe, socket or device in the repository, or link to one.
+
+    The helper's loads open each source file of every package they reach,
+    and opening a named pipe blocks until something writes to it: one
+    `zz.go` pipe hung the run (issue #3736). Every folder is listed, those
+    cgr ignores too, because Go loads them all the same: `./...` reaches
+    `build/`, and a `replace` reaches a sibling module's folders. Only an
+    entry the directory listing does not already show to be a regular file
+    or a folder costs a `stat`. The paths are absolute, as Go reads an
+    overlay's relative ones from the folder each load runs in.
+    """
+    found, _complete = _special_entries(os.path.abspath(repo_path))
+    return sorted(found)
+
+
+def _special_entries(root: str, limit: int | None = None) -> tuple[list[str], bool]:
+    """The pipes, sockets and devices under `root`, and links to one, each
+    spelled from `root`, and whether the listing ended before `limit`
+    entries. Links are never followed, so no listing loops; a folder that
+    cannot be listed is passed over."""
+    found: list[str] = []
+    seen = 0
+    pending = [root]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    seen += 1
+                    if limit is not None and seen > limit:
+                        return found, False
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    elif _is_special(entry):
+                        found.append(entry.path)
+        except OSError:
+            continue
+    return found, True
+
+
+def _is_special(entry: os.DirEntry[str]) -> bool:
+    """Whether a listed entry that is no folder is a pipe, socket or device,
+    or a link to one. One the listing shows to be a regular file costs no
+    `stat`."""
+    if entry.is_file(follow_symlinks=False):
+        return False
+    path = entry.path
+    return is_special_file_entry(path) or (
+        is_symlink_entry(path) and is_special_file_entry(os.path.realpath(path))
+    )
+
+
+# One entry of what `go mod edit -json` or `go work edit -json` prints: a
+# `Use` entry's fields, or a `Replace` entry's `Old` and `New` modules.
+_EditEntry = dict[str, str | dict[str, str]]
+_EditView = dict[str, list[_EditEntry]]
+
+
+def _go_output(go: str, args: list[str], folder: str | None = None) -> str | None:
+    """What `go` prints for `args`, run in `folder` when one is given, or
+    None after a debug line when it fails."""
+    command = [go, *args]
+    env = {**os.environ, **_GO_ENV}
+    if folder is not None:
+        env[cs.GO_ENV_PWD] = folder
+    try:
+        proc = subprocess.run(
+            command,
+            cwd=folder,
+            capture_output=True,
+            text=True,
+            encoding=cs.ENCODING_UTF8,
+            errors="replace",
+            check=False,
+            timeout=cs.GO_QUERY_TIMEOUT_S,
+            env=env,
+        )
+    except (subprocess.SubprocessError, OSError) as error:
+        logger.debug(
+            ls.GO_FRONTEND_QUERY_FAILED.format(command=shlex.join(command), error=error)
+        )
+        return None
+    if proc.returncode != 0:
+        logger.debug(
+            ls.GO_FRONTEND_QUERY_FAILED.format(
+                command=shlex.join(command), error=proc.stderr.strip()
+            )
+        )
+        return None
+    return proc.stdout
+
+
+def _edit_view(go: str, args: tuple[str, ...], file: Path) -> _EditView:
+    """`file` as `go mod edit -json` or `go work edit -json` prints it, or
+    empty when it cannot be read."""
+    if not is_regular_file(file):
+        return {}
+    output = _go_output(go, [*args, str(file)])
+    try:
+        view = json.loads(output) if output is not None else {}
+    except ValueError:
+        return {}
+    return view if isinstance(view, dict) else {}
+
+
+def _entries(view: _EditView, key: str) -> list[_EditEntry]:
+    found = view.get(key)
+    if not isinstance(found, list):
+        return []
+    return [entry for entry in found if isinstance(entry, dict)]
+
+
+def _local_replace_paths(view: _EditView) -> list[str]:
+    """The folder each `replace` in `view` names. A target that carries a
+    version is a module Go fetches, not a folder."""
+    paths: list[str] = []
+    for entry in _entries(view, cs.GO_MOD_JSON_REPLACE):
+        new = entry.get(cs.GO_MOD_JSON_NEW)
+        if isinstance(new, dict) and not new.get(cs.GO_MOD_JSON_VERSION):
+            paths.append(new.get(cs.GO_MOD_JSON_PATH, ""))
+    return [path for path in paths if isinstance(path, str) and path]
+
+
+def _use_paths(view: _EditView) -> list[str]:
+    paths = [
+        entry.get(cs.GO_WORK_JSON_DISK_PATH)
+        for entry in _entries(view, cs.GO_WORK_JSON_USE)
+    ]
+    return [path for path in paths if isinstance(path, str) and path]
+
+
+def _joined(folder: str, paths: list[str]) -> list[str]:
+    """`paths` resolved against `folder` as Go resolves them: joined and
+    cleaned by their spelling, not through the links on the way."""
+    return [os.path.normpath(os.path.join(folder, path)) for path in paths]
+
+
+def _mentions(path: Path, word: str) -> bool:
+    try:
+        return is_regular_file(path) and word in path.read_text(
+            encoding=cs.ENCODING_UTF8
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def _modfile_flag(module: str) -> str:
+    """The module file the -modfile in the GOFLAGS of the helper's loads in
+    `module` names, as Go reads the flag, or empty for the module's go.mod
+    (issue #3797).
+
+    GOFLAGS is the one Go takes there, from the environment or else from
+    Go's own settings file, where `go env -w` keeps it (PR #3804 review).
+    `go env GOMOD` cannot answer in its place: `go env` takes no -modfile,
+    and names the go.mod all the same.
+    """
+    modfile = ""
+    for field in _GOFLAGS_FIELD.finditer(go_setting(cs.GO_ENV_GOFLAGS, module)):
+        name, given, value = "".join(field.groups("")).partition(
+            cs.GO_FLAG_VALUE_SEPARATOR
+        )
+        if given and name in cs.GO_FLAG_MODFILE:
+            modfile = value
+    return modfile
+
+
+def _local_replace_targets(go: str, module: str, modfile: str = "") -> list[str]:
+    """The folder each local `replace` in the module file of `module` names,
+    joined to `module`.
+
+    That file is `modfile`, a -modfile path, which Go opens from the folder
+    the loads run in, `module`; without one it is the module's go.mod. Go
+    joins a relative `replace` to the module's folder whichever file holds
+    it. Read by `go mod edit -json`, Go's own parser, so a quoted path or a
+    `replace ( ... )` block reads as the loads read it. A file that does
+    not mention `replace` costs no `go` run.
+    """
+    gomod = Path(module) / (modfile or cs.DEP_FILE_GOMOD)
+    if not _mentions(gomod, cs.GO_KEYWORD_REPLACE):
+        return []
+    view = _edit_view(go, cs.GO_MOD_EDIT_JSON_ARGS, gomod)
+    return _joined(module, _local_replace_paths(view))
+
+
+def _workfile_above(folder: str) -> bool:
+    """Whether `folder` or one above it holds an entry named go.work."""
+    while not os.path.lexists(os.path.join(folder, cs.GO_WORK_FILE)):
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return False
+        folder = parent
+    return True
+
+
+def _active_workfile(go: str, module: str) -> str | None:
+    """The go.work the helper's loads in `module` use, or None.
+
+    `go env GOWORK`, run there with the helper's environment, answers as
+    the loads choose. It is not run when GOWORK is `off`, nor when GOWORK
+    is unset and no folder above holds a go.work, the usual case, where Go
+    finds none either. GOWORK is the one Go takes there, from the
+    environment or else from Go's own settings file (PR #3804 review).
+    """
+    chosen = go_setting(cs.GO_ENV_GOWORK, module)
+    if chosen == cs.GO_WORK_OFF:
+        return None
+    if chosen in cs.GO_WORK_SEARCH and not _workfile_above(module):
+        return None
+    output = _go_output(go, list(cs.GO_ENV_GOWORK_ARGS), module) or ""
+    workfile = output.strip()
+    return workfile if workfile and workfile != cs.GO_WORK_OFF else None
+
+
+def _workspace_folders(go: str, workfile: str) -> tuple[list[str], list[str]]:
+    """The modules a go.work uses and the folders its own `replace` names,
+    each joined to the go.work's folder."""
+    view = _edit_view(go, cs.GO_WORK_EDIT_JSON_ARGS, Path(workfile))
+    base = os.path.dirname(workfile)
+    return _joined(base, _use_paths(view)), _joined(base, _local_replace_paths(view))
+
+
+def _loaded_folders(go: str, anchors: list[Path]) -> list[str]:
+    """Each folder a local `replace` or the active workspace has the
+    helper's loads read, spelled as Go spells it.
+
+    Go applies the `replace` of each main module: the anchor's go.mod, or
+    the module file a -modfile in GOFLAGS names in its place, and in a
+    workspace the go.mod of each module it uses and the go.work's own. It
+    loads the workspace's modules too, wherever they are. A go.work can
+    sit above the repository or be named by GOWORK, so each anchor's is
+    asked for (PR #3777 review); each is read once. Go refuses -modfile in
+    a workspace before it loads a package, so a workspace then sends that
+    anchor's loads nowhere (issue #3797).
+    """
+    folders: list[str] = []
+    modules: list[str] = []
+    workfiles: dict[str, None] = {}
+    for module in [os.path.abspath(anchor) for anchor in anchors]:
+        workfile = _active_workfile(go, module)
+        if modfile := _modfile_flag(module):
+            if workfile is None:
+                folders.extend(_local_replace_targets(go, module, modfile))
+            continue
+        modules.append(module)
+        if workfile is not None:
+            workfiles[workfile] = None
+    for workfile in workfiles:
+        used, replaced = _workspace_folders(go, workfile)
+        modules.extend(used)
+        folders.extend(used + replaced)
+    for module in dict.fromkeys(modules):
+        folders.extend(_local_replace_targets(go, module))
+    return folders
+
+
+def _listed_with_repository(repo: str, target: str) -> bool:
+    """Whether the repository's own listing already spells each entry of
+    `target` as Go opens it: true of a folder inside it that no link leads
+    to on the way down."""
+    try:
+        if os.path.commonpath([repo, target]) != repo:
+            return False
+    except ValueError:
+        # Paths on different drives share no folder.
+        return False
+    current = repo
+    for part in Path(os.path.relpath(target, repo)).parts:
+        current = os.path.join(current, part)
+        if is_symlink_entry(current):
+            return False
+    return True
+
+
+def _bounded_special_entries(folder: str) -> list[str]:
+    entries, complete = _special_entries(folder, cs.GO_REPLACE_TARGET_MAX_ENTRIES)
+    if not complete:
+        logger.warning(
+            ls.GO_FRONTEND_REPLACE_LISTING_CUT.format(
+                target=folder, limit=cs.GO_REPLACE_TARGET_MAX_ENTRIES
+            )
+        )
+    return entries
+
+
+def _reached_special_files(go: str, repo_path: Path, anchors: list[Path]) -> list[str]:
+    """The pipes, sockets and devices Go opens under a spelling the
+    repository's own listing never gives (issue #3744).
+
+    A load reads a replaced or used module from the folder named for it,
+    joined as `_loaded_folders` joins it, and an overlay matches paths by
+    spelling. A folder outside the repository is never listed, and one a
+    link leads to is listed by its real path, if at all. Each such folder is
+    listed from the spelling Go joins, so every entry found is spelled as
+    Go opens it. Such a folder can be anywhere, `/` included, so its
+    listing is bounded; links below it are not followed, as in the
+    repository's.
+    """
+    repo = os.path.abspath(repo_path)
+    found: list[str] = []
+    for folder in dict.fromkeys(_loaded_folders(go, anchors)):
+        if not _listed_with_repository(repo, folder):
+            found.extend(_bounded_special_entries(folder))
+    return found
+
+
+@contextmanager
+def _overlay_without(paths: list[str]) -> Generator[Path | None]:
+    """An overlay file that leaves `paths` out of the helper's build, or None
+    when there are none, which leaves the build as it was."""
+    if not paths:
+        yield None
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        overlay = Path(tmp) / _OVERLAY_FILE
+        overlay.write_text(
+            json.dumps({_OVERLAY_REPLACE: dict.fromkeys(paths, "")}),
+            encoding=cs.ENCODING_UTF8,
+        )
+        yield overlay
+
+
 def _run_tool_once(
     binary: Path,
     module_root: Path,
     ignored_dirs: frozenset[str],
     in_repo_modules: Mapping[str, frozenset[Path]] | None = None,
+    overlay: Path | None = None,
 ) -> GoSemanticFacts | None:
     """Facts for one module anchor, or None when the tool run FAILED.
 
@@ -589,19 +958,26 @@ def _run_tool_once(
     in yields empty facts and is fine, while a timed-out or crashed run means
     that module was never analysed at all (issue #1462).
     """
+    env = {
+        **os.environ,
+        **_GO_ENV,
+        "CGR_IGNORE_DIRS": ",".join(sorted(ignored_dirs)),
+    }
+    if overlay is not None:
+        env[_OVERLAY_ENV] = str(overlay)
     try:
         proc = subprocess.run(
             [str(binary), str(module_root)],
             capture_output=True,
             text=True,
             encoding=cs.ENCODING_UTF8,
+            # Read in full whatever the bytes, for `_is_utf8` to judge: a
+            # strict decode raised out of the run and ended the index, and
+            # on Windows its reader thread dropped the stream instead (#3792).
+            errors=cs.DECODE_ERRORS_SURROGATEESCAPE,
             check=False,
             timeout=_RUN_TIMEOUT,
-            env={
-                **os.environ,
-                **_GO_ENV,
-                "CGR_IGNORE_DIRS": ",".join(sorted(ignored_dirs)),
-            },
+            env=env,
         )
     except (subprocess.SubprocessError, OSError) as error:
         logger.warning(ls.GO_FRONTEND_RUN_FAILED.format(error=error))
@@ -614,7 +990,24 @@ def _run_tool_once(
             ls.GO_FRONTEND_RUN_FAILED.format(error=f"exit {proc.returncode}")
         )
         return None
+    if not _is_utf8(proc.stdout, proc.stderr):
+        # Read leniently, a byte in a file name would become U+FFFD and the
+        # facts on it would join nothing, unseen: a failed run instead.
+        logger.warning(ls.GO_FRONTEND_RUN_NOT_UTF8)
+        return None
     return _parse_payload(proc.stdout, proc.stderr, in_repo_modules)
+
+
+def _is_utf8(*outputs: str | None) -> bool:
+    """Whether output read with surrogateescape was all UTF-8. The handler
+    reads every other byte as a lone surrogate, which no UTF-8 decode gives
+    and which encoding to UTF-8 refuses."""
+    try:
+        for output in outputs:
+            (output or "").encode(cs.ENCODING_UTF8)
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def run_go_frontend(
@@ -637,24 +1030,31 @@ def run_go_frontend(
     checked: set[str] = set()
     compared: set[tuple[str, int, int]] = set()
     in_repo_modules = _in_repo_modules(repo_path)
-    for anchor in anchors:
-        prefix = "" if anchor == repo_path else anchor.relative_to(repo_path).as_posix()
-        raw = _run_tool_once(binary, anchor, ignored_dirs, in_repo_modules)
-        if raw is None:
-            # This module drops to the heuristics, and the others keep their
-            # compiler facts -- one wedged build must not blind a ten-module
-            # repo. Recording it is what stops that degradation being
-            # invisible (issue #1462).
-            degraded.append(prefix or ".")
-            logger.warning(ls.GO_FRONTEND_ANCHOR_DEGRADED.format(anchor=anchor))
-            continue
-        analysed.append(prefix or ".")
-        facts = _prefix_facts(raw, prefix)
-        merged.call_sites.update(facts.call_sites)
-        merged.external_sites.update(facts.external_sites)
-        merged.implements.extend(facts.implements)
-        checked.update(facts.checked_files)
-        compared.update(facts.compared_types)
+    special = {
+        *_special_files(repo_path),
+        *_reached_special_files(go, repo_path, anchors),
+    }
+    with _overlay_without(sorted(special)) as overlay:
+        for anchor in anchors:
+            prefix = (
+                "" if anchor == repo_path else anchor.relative_to(repo_path).as_posix()
+            )
+            raw = _run_tool_once(binary, anchor, ignored_dirs, in_repo_modules, overlay)
+            if raw is None:
+                # This module drops to the heuristics, and the others keep
+                # their compiler facts -- one wedged build must not blind a
+                # ten-module repo. Recording it is what stops that
+                # degradation being invisible (issue #1462).
+                degraded.append(prefix or ".")
+                logger.warning(ls.GO_FRONTEND_ANCHOR_DEGRADED.format(anchor=anchor))
+                continue
+            analysed.append(prefix or ".")
+            facts = _prefix_facts(raw, prefix)
+            merged.call_sites.update(facts.call_sites)
+            merged.external_sites.update(facts.external_sites)
+            merged.implements.extend(facts.implements)
+            checked.update(facts.checked_files)
+            compared.update(facts.compared_types)
     return merged._replace(
         degraded_modules=tuple(degraded),
         analysed_modules=tuple(analysed),

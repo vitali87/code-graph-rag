@@ -65,3 +65,24 @@ path = "fuzz_targets/xml_elements.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ignore_patterns"
+path = "fuzz_targets/ignore_patterns.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "state_files"
+path = "fuzz_targets/state_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "go_build_constraint"
+path = "fuzz_targets/go_build_constraint.rs"
+test = false
+doc = false
+bench = false
