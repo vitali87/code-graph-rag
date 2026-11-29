@@ -53,7 +53,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "cgr_graph_rs"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "blake2",
  "libc",
@@ -63,11 +63,12 @@ dependencies = [
  "regex",
  "rusqlite",
  "sha2",
- "tree-sitter",
+ "tree-sitter 0.27.2",
  "tree-sitter-c",
  "tree-sitter-cpp",
  "tree-sitter-go",
  "tree-sitter-language",
+ "tree-sitter-lean4",
  "tree-sitter-python",
 ]
 
@@ -553,6 +554,10 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter"
+version = "0.25.10"
+
+[[package]]
+name = "tree-sitter"
 version = "0.27.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37b2bed8f39a73439f3b0b7ed8f452be5d2911b5e9da69d352ef113bb7448fb8"
@@ -597,6 +602,16 @@ name = "tree-sitter-language"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
+
+[[package]]
+name = "tree-sitter-lean4"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e4754e1403ae141b9e66c49c0374f09f87122f6b03c41c624c84ab890966d8a"
+dependencies = [
+ "cc",
+ "tree-sitter 0.25.10",
+]
 
 [[package]]
 name = "tree-sitter-python"

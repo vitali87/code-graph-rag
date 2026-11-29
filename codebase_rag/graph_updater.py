@@ -117,6 +117,7 @@ from .parsers.go import read_package_clause
 from .parsers.go import utils as go_utils
 from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
 from .parsers.go_frontend import find_go_module
+from .parsers.import_processor import ImportProcessor
 from .parsers.interface_fingerprint import INTERFACE_LANGUAGES, interface_fingerprint
 from .parsers.java_generated import (
     discover_generated_source_roots,
@@ -129,6 +130,7 @@ from .parsers.java_lombok import (
     overlay_identity,
 )
 from .parsers.js_ts.reexports import js_ts_module_qn
+from .parsers.lean import utils as lean_utils
 from .parsers.notebook import NotebookSkipped, is_notebook_path, read_notebook
 from .parsers.parameter_nodes import PendingParameterType
 from .parsers.py.ast_analyzer import clear_scope_facts
@@ -1364,6 +1366,43 @@ def _cache_lists_under(cache: Path, root: Path, checkout: Path) -> bool:
     except (OSError, ValueError):
         return False
     return isinstance(entries, dict) and any(key.startswith(prefix) for key in entries)
+
+
+def _offered_names(node: Node, language: cs.SupportedLanguage) -> set[str]:
+    """The simple names a captured definition offers waiting modules."""
+    if language == cs.SupportedLanguage.SQL:
+        # A SQL caller waits on the normalized name it wrote: `fee` (any
+        # schema) or `billing.fee` (that schema only). The raw identifier
+        # (`FEE`, `"Fee"`) would match neither. The graph keeps only the
+        # last segment, so an edited file re-offers its qualified names: a
+        # caller waiting on one is either linked into the file (re-parsed
+        # anyway) or really gains the routine.
+        routine = sql_object_reference_name(node)
+        return {routine, routine.rsplit(cs.SEPARATOR_DOT, 1)[-1]} if routine else set()
+    if language == cs.SupportedLanguage.LEAN:
+        # `def Util.helper` offers `helper`, the last part of its name, read
+        # by Lean's identifier rule: the grammar's first `name` child is
+        # `Util`.
+        simple = lean_utils.lean_simple_name(node)
+        return {simple} if simple else set()
+    return _definition_names(node)
+
+
+def _reset_layout_caches(import_processor: ImportProcessor, path: Path) -> None:
+    """Drop the per-layout path caches a changed or deleted file
+    invalidates."""
+    # Julia's stem/declared-module indices: any .jl change invalidates the
+    # whole set.
+    if path.suffix == cs.EXT_JL:
+        import_processor.reset_julia_path_caches()
+    # Lean's module index and name index are the same: which file an import
+    # names, and which declaration a name, both move with any .lean file or
+    # lakefile.
+    if path.suffix == cs.EXT_LEAN or path.name in cs.LEAN_LAKEFILES:
+        import_processor.reset_lean_caches()
+    # A pubspec's `name:` is what Dart `package:` imports resolve by.
+    if path.name == cs.DEP_FILE_PUBSPEC:
+        import_processor.reset_dart_path_caches()
 
 
 def _definition_names(node: Node) -> set[str]:
@@ -2971,6 +3010,9 @@ class GraphUpdater:
             targets = [
                 *mapping.get(scope, {}).values(),
                 *import_processor.rust_mod_scope_targets(scope),
+                # A Lean import passes the module's own imports on, and its
+                # map names each module by its path as written.
+                *import_processor.lean_import_targets(scope),
             ]
             targets += _js_entry_modules(targets, module_paths)
             for target in targets:
@@ -5167,6 +5209,26 @@ class GraphUpdater:
             )
         if path.endswith(cs.EXT_GO):
             self._rehydrate_go_package_clause(path)
+        if path.endswith(cs.EXT_LEAN):
+            # Which file declares it, which a qualified name alone cannot
+            # say when two modules' names overlap (LeanNames._owning_module).
+            self.factory.import_processor.lean_declaration_modules[qn] = (
+                self._lean_module_of(path)
+            )
+
+    def _lean_module_of(self, path: str) -> str:
+        # The module qn the definition pass gave the file: the one its path
+        # makes, unless two files made the same one and this file's was
+        # told apart (DefinitionProcessor._disambiguate_module_qn).
+        module_paths = self.factory.definition_processor.module_qn_to_file_path
+        file_path = self.repo_path / path
+        module_qn = base_module_qn(Path(path), self.project_name)
+        if module_paths.get(module_qn) in (None, file_path):
+            return module_qn
+        return next(
+            (qn for qn, known in module_paths.items() if known == file_path),
+            module_qn,
+        )
 
     def _rehydrate_go_package_clause(self, path: str) -> None:
         # Only parsing records a Go file's `package` clause, and Go package
@@ -6064,6 +6126,41 @@ class GraphUpdater:
             != row.get(cs.KEY_TO_QN)
         }
 
+    def _lean_lakefile_waiters(self, keys: Iterable[str]) -> set[str]:
+        """Every Lean file, when a lakefile is added, deleted or edited.
+
+        A lakefile marks a source root an `import` resolves under
+        (parsers.lean.names), so one appearing or going moves an import
+        between a project module and an external one, or settles one that
+        named two files and so had no edge, while the importer is unchanged
+        on disk and no edge leads from it to the lakefile. Lakefiles change
+        rarely, so every Lean file re-parses. A failed read degrades to the
+        previous behaviour, never worse.
+        """
+        if self._is_full_build or not isinstance(self.ingestor, QueryProtocol):
+            return set()
+        if all(PurePosixPath(key).name not in cs.LEAN_LAKEFILES for key in keys):
+            return set()
+        try:
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_LEAN_MODULES,
+                {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT},
+            )
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="Lean modules")
+            return set()
+        # `svc.` also selects `svc.v2`'s modules (issue #1970).
+        waiters = {
+            path
+            for row in self._owned_rows(rows, cs.KEY_QUALIFIED_NAME)
+            if isinstance(path := row.get(cs.KEY_CALLER_PATH), str)
+            and path.endswith(cs.EXT_LEAN)
+        }
+        # With the registry unread, ownership falls back to the prefix rule,
+        # which passes `svc.v2`'s modules as `svc`'s: wait on none, as when
+        # the lookup itself fails.
+        return set() if self._registry_unread else waiters
+
     def _unresolved_reference_waiters(
         self,
         added: list[tuple[str, bytes]],
@@ -6433,18 +6530,7 @@ class GraphUpdater:
         names: set[str] = set()
         for capture in (cs.CAPTURE_FUNCTION, cs.CAPTURE_CLASS):
             for node in captures.get(capture, ()):
-                if language == cs.SupportedLanguage.SQL:
-                    # A SQL caller waits on the normalized name it wrote:
-                    # `fee` (any schema) or `billing.fee` (that schema only).
-                    # The raw identifier (`FEE`, `"Fee"`) would match neither.
-                    # The graph keeps only the last segment, so an edited file
-                    # re-offers its qualified names: a caller waiting on one
-                    # is either linked into the file (re-parsed anyway) or
-                    # really gains the routine.
-                    if routine := sql_object_reference_name(node):
-                        names.update({routine, routine.rsplit(cs.SEPARATOR_DOT, 1)[-1]})
-                    continue
-                names.update(_definition_names(node))
+                names |= _offered_names(node, language)
         return names
 
     def _write_unresolved_references(self) -> None:
@@ -8276,6 +8362,7 @@ class GraphUpdater:
         self.factory.import_processor.reset_rust_path_caches()
         self.factory.import_processor.reset_java_path_caches()
         self.factory.import_processor.reset_julia_path_caches()
+        self.factory.import_processor.reset_lean_caches()
         self.factory.import_processor.reset_dart_path_caches()
         cache_path = self.state_dir / cs.HASH_CACHE_FILENAME
         dir_mtimes_path = self.state_dir / cs.DIR_MTIMES_FILENAME
@@ -8377,6 +8464,7 @@ class GraphUpdater:
             *self._unresolved_importer_keys(added_keys),
             *self._unresolved_reference_waiters(added_entries, modified_entries),
             *self._dart_package_waiters({*present, *deleted_before_parse}),
+            *self._lean_lakefile_waiters({*present, *deleted_before_parse}),
             # Dispatch dependents join the waiters, not the affected
             # callers: a new override or conformer rebinds callers the
             # caller query cannot see, and a waiter re-parses even when
@@ -10814,6 +10902,7 @@ class GraphUpdater:
             *self._unresolved_importer_keys(sorted(present)),
             *self._unresolved_reference_waiters(created_entries, modified_entries),
             *self._dart_package_waiters(keys),
+            *self._lean_lakefile_waiters(keys),
             # Dispatch dependents join the waiters, as on the batch
             # path: a new override or conformer rebinds callers the
             # caller query cannot see, and a waiter re-parses even when
@@ -10936,21 +11025,12 @@ class GraphUpdater:
             import_processor.refresh_rust_path_caches_for(
                 path, created=key not in hashes
             )
-            # Julia's stem/declared-module indices are the same kind of
-            # per-layout cache: any .jl change invalidates the whole set.
-            if path.suffix == cs.EXT_JL:
-                import_processor.reset_julia_path_caches()
-            # A pubspec's `name:` is what Dart `package:` imports resolve by.
-            if path.name == cs.DEP_FILE_PUBSPEC:
-                import_processor.reset_dart_path_caches()
+            _reset_layout_caches(import_processor, path)
         for key, path in gone.items():
             self.remove_file_from_state(path)
             self._delete_module_entities(key)
-            # A deleted .jl file invalidates the same path caches reparse does.
-            if path.suffix == cs.EXT_JL:
-                import_processor.reset_julia_path_caches()
-            if path.name == cs.DEP_FILE_PUBSPEC:
-                import_processor.reset_dart_path_caches()
+            # A deleted file invalidates the same layout caches reparse does.
+            _reset_layout_caches(import_processor, path)
             if isinstance(self.ingestor, QueryProtocol):
                 # Keyed on the absolute path: a sibling project's File node
                 # can share the relative path (issue #897). The entry's own

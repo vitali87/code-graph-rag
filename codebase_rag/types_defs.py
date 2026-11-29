@@ -1535,6 +1535,17 @@ class DeferredCppInherit(NamedTuple):
     base_index: int
 
 
+class DeferredLeanInstance(NamedTuple):
+    """A Lean `instance : C T`, held until every type is registered: `T`
+    implements `C` when both are the project's, which only the full registry
+    can say. Each side travels as the Lean names it can stand for, in the
+    order they are tried."""
+
+    module_qn: str
+    class_candidates: tuple[str, ...]
+    type_candidates: tuple[str, ...]
+
+
 class DeferredInherit(NamedTuple):
     """Non-C++ INHERITS/IMPLEMENTS edge held back until every class is registered.
 

@@ -1,0 +1,5 @@
+$ cgr -q graph callers lean4-cli.Cli.Basic.Cli.no_such_declaration --project lean4-cli
+status: 4
+--- stdout
+--- stderr
+'lean4-cli.Cli.Basic.Cli.no_such_declaration' is not in the graph. 'cgr graph resolve NAME' lists the qualified names a name matches.
