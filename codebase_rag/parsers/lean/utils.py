@@ -79,11 +79,14 @@ class LeanScope(NamedTuple):
 
 
 class LeanVariable(NamedTuple):
-    """A name a `variable` command binds, and the name its type starts
-    with, where it gives one."""
+    """A name a `variable` command binds, the name its type starts with,
+    where it gives one, and the scope the command is written in, where that
+    type is read: inside a namespace with a `Point` of its own, `p` keeps
+    the `Point` it was declared with."""
 
     name: str
     type_name: str | None
+    scope: LeanScope
 
 
 class LeanOpen(NamedTuple):
@@ -597,7 +600,7 @@ def _scope_of(frames: list[_Frame]) -> LeanScope:
     )
 
 
-def _variables_of(command: Node) -> list[LeanVariable]:
+def _variables_of(command: Node, here: LeanScope) -> list[LeanVariable]:
     # `variable (p : Point) {q r : Point} [inst : Add Point]`: each name a
     # binder declares, with the name its type starts with.
     found: list[LeanVariable] = []
@@ -610,7 +613,7 @@ def _variables_of(command: Node) -> list[LeanVariable]:
             else None
         )
         found.extend(
-            LeanVariable(name, type_name)
+            LeanVariable(name, type_name, here)
             for name in _field_names(binder, cs.LEAN_FIELD_NAME)
         )
     return found
@@ -715,7 +718,8 @@ def _apply_scope_command(
             names = _field_names(command, cs.LEAN_FIELD_NAME)
             _close(frames, names[0] if names else None)
         case cs.TS_LEAN_VARIABLE:
-            frames[-1].variables.extend(_variables_of(command))
+            here = _with_local_opens(_scope_of(frames), local_opens, command.start_byte)
+            frames[-1].variables.extend(_variables_of(command, here))
         case _:
             return _apply_open(command, frames, local_opens)
     return True

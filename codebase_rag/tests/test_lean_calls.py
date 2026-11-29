@@ -636,6 +636,42 @@ class TestDotNotation:
         assert (_qn("Main", "use"), _qn("Main", "Point", "norm")) in calls
         assert (_qn("Main", "both"), _qn("Main", "Point", "add")) in calls
 
+    # A root `Point` and an `N.Point`, each with its own `norm`.
+    TWO_POINTS = (
+        "structure Point where\n  x : Nat\n\n"
+        "def Point.norm (p : Point) : Nat := p.x\n\n"
+        "namespace N\nstructure Point where\n  y : Nat\n\n"
+        "def Point.norm (p : Point) : Nat := p.y\nend N\n"
+    )
+
+    def test_a_section_variables_type_is_read_where_the_variable_is_written(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # `variable (p : Point)` at the root is the root `Point`; inside
+        # `namespace N`, which has a `Point` of its own, `p` keeps it.
+        source = (
+            self.TWO_POINTS
+            + "\nvariable (p : Point)\n"
+            + "namespace N\ndef use : Nat := p.norm\nend N\n"
+        )
+        _index(project, mock_ingestor, source)
+        callees = {b for a, b in _calls(mock_ingestor) if a == _qn("Main", "N", "use")}
+        assert callees == {_qn("Main", "Point", "norm")}
+
+    def test_a_section_variable_written_in_a_namespace_reads_its_type_there(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: written inside `namespace N`, `Point` is `N.Point`, not
+        # the root one.
+        source = (
+            self.TWO_POINTS
+            + "\nnamespace N\nvariable (q : Point)\n"
+            + "def use : Nat := q.norm\nend N\n"
+        )
+        _index(project, mock_ingestor, source)
+        callees = {b for a, b in _calls(mock_ingestor) if a == _qn("Main", "N", "use")}
+        assert callees == {_qn("Main", "N", "Point", "norm")}
+
     def test_a_section_variable_ends_with_its_section(
         self, project: Path, mock_ingestor: MagicMock
     ) -> None:

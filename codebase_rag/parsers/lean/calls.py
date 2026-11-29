@@ -207,6 +207,9 @@ class LeanBinding(NamedTuple):
     # the declaration a parameter is of. Otherwise they run from the binder
     # to the command's end, as far as it can reach.
     exact: bool
+    # Where the type is read: None for where the name is used; for a section
+    # variable, where its `variable` is written.
+    scope: lean_utils.LeanScope | None = None
 
 
 class LeanUses(NamedTuple):
@@ -488,7 +491,11 @@ def lean_bindings_in_scope(
     latest = {variable.name: variable for variable in scope.variables}
     for variable in latest.values():
         binding = LeanBinding(
-            variable.type_name, command.start_byte, command.end_byte, True
+            variable.type_name,
+            command.start_byte,
+            command.end_byte,
+            True,
+            variable.scope,
         )
         merged.setdefault(variable.name, []).insert(0, binding)
     return merged
@@ -498,6 +505,15 @@ def lean_bound_type(bindings: Sequence[LeanBinding], position: int) -> str | Non
     """The type the bound name used at `position` is of: the innermost of
     `bindings` around it whose end the tree shows. None when it gave none,
     or when another binding that could be nearer gives another."""
+    binding = lean_typed_binding(bindings, position)
+    return None if binding is None else binding.type_name
+
+
+def lean_typed_binding(
+    bindings: Sequence[LeanBinding], position: int
+) -> LeanBinding | None:
+    """The binding whose type the name used at `position` is of, as
+    `lean_bound_type` finds it, or None when there is no such type."""
     around = [
         binding for binding in bindings if binding.start <= position < binding.end
     ]
@@ -517,9 +533,11 @@ def lean_bound_type(bindings: Sequence[LeanBinding], position: int) -> str | Non
         nearest, rivals = around[0], around
     else:
         return None
-    if any(binding.type_name != nearest.type_name for binding in rivals):
+    if nearest.type_name is None or any(
+        binding.type_name != nearest.type_name for binding in rivals
+    ):
         return None
-    return nearest.type_name
+    return nearest
 
 
 class _Parameters(NamedTuple):
@@ -768,10 +786,13 @@ def resolve_lean_use(
         return _named(use, scope, module_qn, names)
     if not member:
         return None
-    type_name = lean_bound_type(bound[head], use.node.start_byte)
-    if type_name is None:
+    binding = lean_typed_binding(bound[head], use.node.start_byte)
+    if binding is None or binding.type_name is None:
         return None
-    return _member(type_name, member, use, scope, module_qn, names, class_inheritance)
+    type_scope = scope if binding.scope is None else binding.scope
+    return _member(
+        binding.type_name, member, use, type_scope, module_qn, names, class_inheritance
+    )
 
 
 def lean_signature_end(declaration: Node) -> int:
