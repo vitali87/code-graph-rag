@@ -220,3 +220,34 @@ def test_the_path_crate_standing_in_for_a_runtime_is_not_third_party() -> None:
 
 def test_the_committed_licence_file_is_current() -> None:
     assert grl.main(["--check"]) == 0, "run python scripts/generate_rust_licenses.py"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cgr_graph_rs v0.1.20 (/home/user/code-graph-rag/rust/cgr_graph_rs)|MIT",
+        # `cargo tree` on Windows prints a path crate's directory with its drive.
+        r"tree-sitter v0.25.10 (D:\a\code-graph-rag\rust\cgr_graph_rs\shims\tree-sitter-0.25)|MIT",
+        r"cgr_graph_rs v0.1.20 (C:/work/code-graph-rag/rust/cgr_graph_rs)|MIT",
+        r"cgr_graph_rs v0.1.20 (\\?\D:\a\code-graph-rag\rust\cgr_graph_rs)|MIT",
+    ],
+)
+def test_a_crate_built_from_a_path_is_this_projects_own(line: str) -> None:
+    match = grl.TREE_LINE.match(line.partition("|")[0])
+    assert match is not None
+    assert match["local"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "tree-sitter v0.27.2|MIT",
+        # A git dependency is fetched, not this project's: third party.
+        "tree-sitter-c v0.24.1 (https://github.com/vitali87/tree-sitter-c?rev=fa327ad#fa327ad9)|MIT",
+    ],
+)
+def test_a_fetched_crate_is_third_party(line: str) -> None:
+    # Negative.
+    match = grl.TREE_LINE.match(line.partition("|")[0])
+    assert match is not None
+    assert not match["local"]

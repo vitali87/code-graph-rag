@@ -46,7 +46,13 @@ TREE_ARGS = (
     "{p}|{l}",
 )
 METADATA_ARGS = (CARGO, "metadata", "--format-version", "1", *FEATURES)
-TREE_LINE = re.compile(r"^(?P<name>\S+) v(?P<version>\S+)(?P<local> \(/[^)]*\))?")
+# A crate built from a directory, this project's own, is followed by that
+# directory: `/...` on Unix, `D:\...` or `\\?\D:\...` as Windows prints it. A
+# git dependency is followed by its URL, and is third party.
+TREE_LINE = re.compile(
+    r"^(?P<name>\S+) v(?P<version>\S+)"
+    r"(?P<local> \((?:/|[A-Za-z]:[\\/]|\\\\)[^)]*\))?"
+)
 DEDUPED_MARK = " (*)"
 
 # The licence reproduced for a crate offering a choice, in order of
