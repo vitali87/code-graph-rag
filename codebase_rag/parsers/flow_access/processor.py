@@ -2097,7 +2097,7 @@ class FlowProcessor:
                 current = pending.pop()
                 node_type = current.type
                 if node_type == cs.TS_JS_IF_STATEMENT:
-                    paused.append((pending, self._js_if_steps(current, state, jc)))
+                    paused.append((pending, self._js_if_steps(current, state)))
                     pending, state = _resume_if(paused, None)
                 elif (
                     walked := self._walk_js_construct(current, node_type, state, jc)
@@ -2142,9 +2142,7 @@ class FlowProcessor:
             return self._walk_mandatory_loop(node, state, jc, self._walk_js_stmt)
         return None
 
-    def _js_if_steps(
-        self, node: Node, state: _LeanState, jc: _JsCtx
-    ) -> _IfSteps[_LeanState]:
+    def _js_if_steps(self, node: Node, state: _LeanState) -> _IfSteps[_LeanState]:
         # The condition runs on all paths; each of the then / else(-if) / implicit
         # skip paths is walked against a copy and unioned (MAY join). An `else
         # if` continues the chain, as in _flat_if_steps (#3819), and each walk
