@@ -4106,9 +4106,10 @@ class FlowProcessor:
     def _walk_stmt(self, node: Node, state: _TaintMap, ctx: _FlowCtx) -> _TaintMap:
         # Any node but the constructs _walk_py_construct takes descends into
         # its children in source order, off an explicit stack: a generated
-        # `a or b or ...` nests one node per term (issue #3819). An `if`
-        # pauses the walk there, as in _walk_flat_stmt, so nested ifs take no
-        # frame each either.
+        # `a or b or ...` nests one node per term (issue #3819). An `if`, and a
+        # conditional expression, pauses the walk there, as in
+        # _walk_flat_stmt, so nested ifs and a chain of `a if c else b` take
+        # no frame each either (PR #3827 review).
         pending = [node]
         paused: _PausedWalks[_TaintMap] = []
         while True:
@@ -4117,6 +4118,10 @@ class FlowProcessor:
                 node_type = current.type
                 if node_type == cs.TS_PY_IF_STATEMENT:
                     paused.append((pending, self._py_if_steps(current, state)))
+                    pending, state = _resume_if(paused, None)
+                elif node_type == cs.TS_PY_CONDITIONAL_EXPRESSION:
+                    steps = self._py_conditional_steps(current, state)
+                    paused.append((pending, steps))
                     pending, state = _resume_if(paused, None)
                 elif (
                     walked := self._walk_py_construct(current, node_type, state, ctx)
@@ -4147,8 +4152,6 @@ class FlowProcessor:
             return self._walk_py_as_pattern(node, state, ctx)
         if node_type == cs.TS_PY_NAMED_EXPRESSION:
             return self._walk_py_named_expression(node, state, ctx)
-        if node_type == cs.TS_PY_CONDITIONAL_EXPRESSION:
-            return self._walk_py_conditional(node, state, ctx)
         if node_type in _PY_COMPREHENSIONS:
             return self._walk_py_comprehension(node, state, ctx)
         if node_type == cs.TS_PY_IDENTIFIER:
@@ -4232,25 +4235,23 @@ class FlowProcessor:
             self._acc_returns_taint = True
             self._acc_return_taint = _merge_taint(self._acc_return_taint, returned)
 
-    def _walk_py_conditional(
-        self, node: Node, state: _TaintMap, ctx: _FlowCtx
-    ) -> _TaintMap:
+    def _py_conditional_steps(
+        self, node: Node, state: _TaintMap
+    ) -> _IfSteps[_TaintMap]:
         # `a if c else b` runs `c` first and then one arm (bot review on PR
         # #2764): the result of `t if (t := secret()) else ""` reads what the
-        # condition bound.
+        # condition bound. Each arm is walked from a copy and the two are
+        # merged; each walk is a step _walk_stmt takes on its own stack.
         values = [c for c in node.named_children if c.type != cs.TS_COMMENT]
         if len(values) != 3:
             for child in node.children:
-                state = self._walk_stmt(child, state, ctx)
+                state = yield child, state
             return state
         consequence, condition, alternative = values
-        state = self._walk_stmt(condition, state, ctx)
-        return self._merge(
-            [
-                self._walk_stmt(consequence, dict(state), ctx),
-                self._walk_stmt(alternative, dict(state), ctx),
-            ]
-        )
+        state = yield condition, state
+        consequence_exit = yield consequence, dict(state)
+        alternative_exit = yield alternative, dict(state)
+        return self._merge([consequence_exit, alternative_exit])
 
     def _walk_py_comprehension(
         self, node: Node, state: _TaintMap, ctx: _FlowCtx

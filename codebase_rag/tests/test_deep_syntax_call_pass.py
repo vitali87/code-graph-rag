@@ -436,6 +436,18 @@ def _py_io(terms: int) -> dict[str, str]:
     }
 
 
+def _py_conditional_io(levels: int) -> dict[str, str]:
+    # `"safe" if x == 1 else "safe" if x == 2 else ... os.getenv("DEEP")`
+    # nests one conditional expression per level, each the else arm of the
+    # one before (PR #3827 review).
+    arms = "".join(f'"safe" if x == {i} else ' for i in range(1, levels))
+    return {
+        "a.py": "import os\n\n\ndef dispatch(x):\n"
+        + f'    v = {arms}os.getenv("DEEP")\n'
+        + '    with open("out.txt", "w") as out:\n        out.write(v)\n',
+    }
+
+
 _FLOW_SOURCES: dict[tuple[str, str], tuple[Callable[[], dict[str, str]], ...]] = {
     ("go", "else-if"): (
         lambda: _go_io(_SOURCES[("go", "else-if")]()),
@@ -447,6 +459,10 @@ _FLOW_SOURCES: dict[tuple[str, str], tuple[Callable[[], dict[str, str]], ...]] =
     ),
     ("javascript", "or-value"): (lambda: _js_io(TERMS), lambda: _js_io(2)),
     ("python", "or-value"): (lambda: _py_io(TERMS), lambda: _py_io(2)),
+    ("python", "conditional-chain"): (
+        lambda: _py_conditional_io(TERMS),
+        lambda: _py_conditional_io(2),
+    ),
 }
 
 
