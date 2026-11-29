@@ -11,6 +11,7 @@ TS_LEAN_NAMESPACE = "namespace"
 TS_LEAN_SECTION = "section"
 TS_LEAN_END = "end"
 TS_LEAN_OPEN = "open"
+TS_LEAN_VARIABLE = "variable"
 TS_LEAN_EXPORT = "export"
 
 # Declarations. `definition` is `def`, `theorem`, `lemma` and `abbrev` (told

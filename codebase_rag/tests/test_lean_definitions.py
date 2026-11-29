@@ -262,6 +262,29 @@ class TestFunctions:
         hidden = _props(mock_ingestor, NodeType.FUNCTION, f"{MODULE}.hidden")
         assert hidden["docstring"] == "First line.\n\nSecond paragraph."
 
+    def test_a_declaration_written_in_a_doc_comment_is_not_one(
+        self, lean_project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: Lean's comments nest, doc comments too, so `fake` is
+        # documentation, not a declaration; the grammar ends the doc comment
+        # at the inner `-/`.
+        source = "/-- Docs. Example:\n/- nested -/\ndef fake := 1\n-/\ndef real := 2\n"
+        _index(lean_project, mock_ingestor, source)
+        assert get_node_names(mock_ingestor, NodeType.FUNCTION) == {f"{MODULE}.real"}
+        real = _props(mock_ingestor, NodeType.FUNCTION, f"{MODULE}.real")
+        assert real["docstring"].startswith("Docs. Example:")
+        assert "def fake := 1" in real["docstring"]
+
+    def test_a_doc_comment_holding_a_nested_comment_is_the_docstring(
+        self, lean_project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        source = "/-- Doc with /- a remark -/ in it. -/\ndef x := 1\n"
+        _index(lean_project, mock_ingestor, source)
+        x = _props(mock_ingestor, NodeType.FUNCTION, f"{MODULE}.x")
+        assert x["docstring"].startswith("Doc with")
+        assert x["docstring"].endswith("in it.")
+        assert "a remark" in x["docstring"]
+
     @pytest.mark.parametrize(
         "comment",
         [

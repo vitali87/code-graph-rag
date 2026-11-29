@@ -59,22 +59,6 @@ class LeanLookup(NamedTuple):
     imported: bool = False
 
 
-def _open_forms(scope: LeanScope, namespaces: list[str]) -> list[list[str]]:
-    # The full names each namespace opened whole can be, in the order it was
-    # opened. Lean finds an opened namespace as it finds a name: `open B`
-    # under `namespace A` opens `A.B` where there is one, and `open A B C`
-    # opens `A.B.C` through the `A.B` it opened before. A root `B` comes last.
-    forms: list[list[str]] = []
-    for opened in scope.opened:
-        nearer = [f"{namespace}.{opened}" for namespace in namespaces]
-        nearer.extend(f"{form}.{opened}" for earlier in forms for form in earlier)
-        kept = [form for form in dict.fromkeys(nearer) if form != opened][
-            : cs.LEAN_OPEN_FORMS_LIMIT - 1
-        ]
-        forms.append([*kept, opened])
-    return forms
-
-
 def lean_candidates(written: str, scope: LeanScope) -> list[str]:
     """The full Lean names `written` can stand for where `scope` holds, in
     the order they are tried: under each open namespace, innermost first;
@@ -87,7 +71,6 @@ def lean_candidates(written: str, scope: LeanScope) -> list[str]:
         cs.SEPARATOR_DOT.join(scope.namespace[:depth])
         for depth in range(len(scope.namespace), 0, -1)
     ]
-    forms = _open_forms(scope, namespaces)
     found.extend(f"{namespace}.{written}" for namespace in namespaces)
     head, dot, rest = written.partition(cs.SEPARATOR_DOT)
     alias = scope.opened_names.get(head)
@@ -97,10 +80,10 @@ def lean_candidates(written: str, scope: LeanScope) -> list[str]:
         # where `f` is used does not change it.
         found.extend(lean_candidates(f"{alias.target}{dot}{rest}", alias.scope))
     found.append(written)
-    for opened, opened_forms in zip(scope.opened, forms):
-        if head in scope.hidden.get(opened, ()):
+    for opened in scope.opened:
+        if head in scope.hidden.get(opened.name, ()):
             continue
-        found.extend(f"{form}.{written}" for form in opened_forms)
+        found.extend(f"{form}.{written}" for form in opened.forms)
     return list(dict.fromkeys(found))
 
 

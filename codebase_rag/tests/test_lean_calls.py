@@ -427,6 +427,39 @@ class TestScopes:
         }
         assert callees == {_qn("Main", "A", "B", "f")}
 
+    def test_a_whole_open_names_what_it_named_where_it_was_written(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # `open B` at the root opens the root `B`. Inside `namespace A`, with
+        # an `A.B.f` declared too, `f` is still `B.f`: Lean finds `B` when
+        # the open runs, not again at each use.
+        source = (
+            "namespace B\ndef f : Nat := 1\nend B\n"
+            "namespace A\nnamespace B\ndef f : Nat := 2\nend B\nend A\n"
+            "open B\n"
+            "namespace A\ndef g : Nat := f\nend A\n"
+        )
+        _index(project, mock_ingestor, source)
+        callees = {b for a, b in _calls(mock_ingestor) if a == _qn("Main", "A", "g")}
+        assert callees == {_qn("Main", "B", "f")}
+
+    def test_a_whole_open_is_not_read_again_in_a_nested_namespace(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: `open B` under `namespace A` is `A.B`; a use inside
+        # `namespace C`, which has a `B.f` of its own, does not reach it.
+        source = (
+            "namespace A\nnamespace B\ndef f : Nat := 1\nend B\n"
+            "open B\n"
+            "namespace C\nnamespace B\ndef f : Nat := 2\nend B\n"
+            "def g : Nat := f\nend C\nend A\n"
+        )
+        _index(project, mock_ingestor, source)
+        callees = {
+            b for a, b in _calls(mock_ingestor) if a == _qn("Main", "A", "C", "g")
+        }
+        assert callees == {_qn("Main", "A", "B", "f")}
+
     def test_a_restricted_open_inside_another_open_in_is_read_through_it(
         self, project: Path, mock_ingestor: MagicMock
     ) -> None:
@@ -587,6 +620,70 @@ class TestDotNotation:
         assert (_qn("Main", "use"), _qn("Main", "Point", "norm")) in _calls(
             mock_ingestor
         )
+
+    def test_a_section_variables_member_is_the_function_in_its_types_namespace(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # `variable (p : Point)` binds `p` in every declaration after it.
+        source = (
+            self.POINT
+            + "\nsection\nvariable (p : Point) {q : Point}\n"
+            + "def use : Nat := p.norm\n"
+            + "def both : Point := p.add q\nend\n"
+        )
+        _index(project, mock_ingestor, source)
+        calls = _calls(mock_ingestor)
+        assert (_qn("Main", "use"), _qn("Main", "Point", "norm")) in calls
+        assert (_qn("Main", "both"), _qn("Main", "Point", "add")) in calls
+
+    def test_a_section_variable_ends_with_its_section(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: after `end`, `p` is no longer the variable, so `p.norm`
+        # is a name the project does not declare.
+        source = (
+            self.POINT
+            + "\nsection\nvariable (p : Point)\nend\n"
+            + "def after : Nat := p.norm\n"
+        )
+        _index(project, mock_ingestor, source)
+        assert not any(who == _qn("Main", "after") for who, _ in _calls(mock_ingestor))
+
+    def test_a_section_variable_is_not_a_project_name(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: the variable `p`, not the declaration `p.norm` beside it.
+        source = (
+            self.POINT
+            + "\ndef p.norm : Nat := 0\n"
+            + "\nvariable (p : Point)\ndef use : Nat := p.norm\n"
+        )
+        _index(project, mock_ingestor, source)
+        callees = {b for a, b in _calls(mock_ingestor) if a == _qn("Main", "use")}
+        assert callees == {_qn("Main", "Point", "norm")}
+
+    def test_a_parameter_named_as_a_section_variable_is_the_parameter(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: a declaration's own `(p : Other)` is nearer than the
+        # section's `p`.
+        source = (
+            self.POINT
+            + "\nstructure Other where\n  y : Nat\n"
+            + "\ndef Other.norm (o : Other) : Nat := o.y\n"
+            + "\nvariable (p : Point)\ndef use (p : Other) : Nat := p.norm\n"
+        )
+        _index(project, mock_ingestor, source)
+        callees = {b for a, b in _calls(mock_ingestor) if a == _qn("Main", "use")}
+        assert callees == {_qn("Main", "Other", "norm")}
+
+    def test_an_untyped_section_variables_member_is_not_guessed(
+        self, project: Path, mock_ingestor: MagicMock
+    ) -> None:
+        # Negative: `variable (p)` gives `p` no type to find `norm` in.
+        source = self.POINT + "\nvariable (p)\ndef use : Nat := p.norm\n"
+        _index(project, mock_ingestor, source)
+        assert not any(who == _qn("Main", "use") for who, _ in _calls(mock_ingestor))
 
     def test_a_field_is_not_a_function(
         self, project: Path, mock_ingestor: MagicMock

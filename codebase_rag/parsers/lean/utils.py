@@ -66,12 +66,33 @@ class LeanScope(NamedTuple):
     # The open namespaces, outermost first, each as its dotted parts.
     namespace: tuple[str, ...]
     # Namespaces opened whole (`open Foo`), in the order they were opened.
-    opened: tuple[str, ...]
+    opened: tuple[LeanOpen, ...]
     # Names opened one at a time (`open Foo (a b)`): the short name and what
     # it stands for.
     opened_names: dict[str, LeanAlias]
     # What an `open Foo hiding a b` leaves out of `Foo`.
     hidden: dict[str, frozenset[str]]
+    # The section variables (`variable (p : Point)`) declared so far, in the
+    # order they were: Lean binds each in every command after it, until the
+    # section or namespace it is in ends.
+    variables: tuple[LeanVariable, ...] = ()
+
+
+class LeanVariable(NamedTuple):
+    """A name a `variable` command binds, and the name its type starts
+    with, where it gives one."""
+
+    name: str
+    type_name: str | None
+
+
+class LeanOpen(NamedTuple):
+    """A namespace opened whole, `open Foo`: `Foo` as written, and the full
+    names it can be, nearest first. Lean finds the namespace when the open
+    runs, so a namespace the use is nested in does not change it."""
+
+    name: str
+    forms: tuple[str, ...]
 
 
 class LeanAlias(NamedTuple):
@@ -81,6 +102,25 @@ class LeanAlias(NamedTuple):
 
     target: str
     scope: LeanScope
+
+
+def lean_open(name: str, scope: LeanScope) -> LeanOpen:
+    """What `open name` opens, written where `scope` holds. Lean finds an
+    opened namespace as it finds a name: `open B` under `namespace A` opens
+    `A.B` where there is one, and `open A B C` opens `A.B.C` through the
+    `A.B` it opened before. The root `B` comes last."""
+    namespaces = [
+        cs.SEPARATOR_DOT.join(scope.namespace[:depth])
+        for depth in range(len(scope.namespace), 0, -1)
+    ]
+    nearer = [f"{namespace}.{name}" for namespace in namespaces]
+    nearer.extend(
+        f"{form}.{name}" for earlier in scope.opened for form in earlier.forms
+    )
+    kept = [form for form in dict.fromkeys(nearer) if form != name][
+        : cs.LEAN_OPEN_FORMS_LIMIT - 1
+    ]
+    return LeanOpen(name, (*kept, name))
 
 
 _MUTUAL_WORD = cs.LEAN_KEYWORD_MUTUAL.encode()
@@ -94,9 +134,10 @@ _MUTUAL_LINE = re.compile(
 class _Frame(NamedTuple):
     is_namespace: bool
     name: str | None
-    opened: list[str]
+    opened: list[LeanOpen]
     opened_names: dict[str, LeanAlias]
     hidden: dict[str, frozenset[str]]
+    variables: list[LeanVariable]
     # A `mutual` block, which the next bare `end` closes before anything.
     is_mutual: bool = False
 
@@ -110,7 +151,7 @@ class _LocalOpen(NamedTuple):
     # An `open ... in <command>`: what it opens, over that command alone.
     start_byte: int
     end_byte: int
-    opened: tuple[str, ...]
+    opened: tuple[LeanOpen, ...]
     opened_names: dict[str, LeanAlias]
     hidden: dict[str, frozenset[str]]
 
@@ -539,9 +580,10 @@ def _close(frames: list[_Frame], name: str | None) -> None:
 
 def _scope_of(frames: list[_Frame]) -> LeanScope:
     namespace: list[str] = []
-    opened: list[str] = []
+    opened: list[LeanOpen] = []
     opened_names: dict[str, LeanAlias] = {}
     hidden: dict[str, frozenset[str]] = {}
+    variables: list[LeanVariable] = []
     for frame in frames:
         if frame.is_namespace and frame.name:
             namespace.extend(frame.name.split(cs.SEPARATOR_DOT))
@@ -549,7 +591,29 @@ def _scope_of(frames: list[_Frame]) -> LeanScope:
         opened_names.update(frame.opened_names)
         for name, names in frame.hidden.items():
             hidden[name] = hidden.get(name, frozenset()) | names
-    return LeanScope(tuple(namespace), tuple(opened), opened_names, hidden)
+        variables.extend(frame.variables)
+    return LeanScope(
+        tuple(namespace), tuple(opened), opened_names, hidden, tuple(variables)
+    )
+
+
+def _variables_of(command: Node) -> list[LeanVariable]:
+    # `variable (p : Point) {q r : Point} [inst : Add Point]`: each name a
+    # binder declares, with the name its type starts with.
+    found: list[LeanVariable] = []
+    for binder in command.named_children:
+        type_node = binder.child_by_field_name(cs.LEAN_FIELD_TYPE)
+        names = lean_names_in(type_node) if type_node is not None else []
+        type_name = (
+            names[0][1]
+            if type_node is not None and names and names[0][0] == type_node.start_byte
+            else None
+        )
+        found.extend(
+            LeanVariable(name, type_name)
+            for name in _field_names(binder, cs.LEAN_FIELD_NAME)
+        )
+    return found
 
 
 def _scope_commands(root: Node) -> list[Node]:
@@ -567,6 +631,7 @@ def _scope_commands(root: Node) -> list[Node]:
                 cs.TS_LEAN_SECTION,
                 cs.TS_LEAN_END,
                 cs.TS_LEAN_OPEN,
+                cs.TS_LEAN_VARIABLE,
             ):
                 commands.append(child)
             if child.type in _SCOPE_CONTAINERS:
@@ -605,7 +670,7 @@ def _mutual_lines(root: Node) -> list[int]:
 
 
 def _build_index(root: Node) -> _ScopeIndex:
-    frames = [_Frame(False, None, [], {}, {})]
+    frames = [_Frame(False, None, [], {}, {}, [])]
     snapshots = [_Snapshot(0, _EMPTY_SCOPE)]
     local_opens: list[_LocalOpen] = []
     mutual_ends = _mutual_lines(root)
@@ -617,7 +682,7 @@ def _build_index(root: Node) -> _ScopeIndex:
             next_mutual < len(mutual_ends)
             and mutual_ends[next_mutual] <= command.start_byte
         ):
-            frames.append(_Frame(False, None, [], {}, {}, is_mutual=True))
+            frames.append(_Frame(False, None, [], {}, {}, [], is_mutual=True))
             snapshots.append(_Snapshot(mutual_ends[next_mutual], _scope_of(frames)))
             next_mutual += 1
         if _apply_scope_command(command, frames, local_opens):
@@ -642,13 +707,15 @@ def _apply_scope_command(
             # `namespace A.B` opens `A`, then `B` inside it: `end B` closes
             # `B` alone.
             for part in names[0].split(cs.SEPARATOR_DOT):
-                frames.append(_Frame(True, part, [], {}, {}))
+                frames.append(_Frame(True, part, [], {}, {}, []))
         case cs.TS_LEAN_SECTION:
             names = _field_names(command, cs.LEAN_FIELD_NAME)
-            frames.append(_Frame(False, names[0] if names else None, [], {}, {}))
+            frames.append(_Frame(False, names[0] if names else None, [], {}, {}, []))
         case cs.TS_LEAN_END:
             names = _field_names(command, cs.LEAN_FIELD_NAME)
             _close(frames, names[0] if names else None)
+        case cs.TS_LEAN_VARIABLE:
+            frames[-1].variables.extend(_variables_of(command))
         case _:
             return _apply_open(command, frames, local_opens)
     return True
@@ -659,21 +726,26 @@ def _apply_open(
 ) -> bool:
     # An `open`: into the innermost scope, or, for `open ... in`, over the
     # command it wraps alone (and then False).
-    opened, targets, hidden = _open_parts(command)
-    opened = tuple(name for name in opened if name != cs.LEAN_KEYWORD_MUTUAL)
+    names, targets, hidden = _open_parts(command)
     # Read where the open is written, inside any `open ... in` around it:
     # `open A in open B (f) in` finds `B` as `A.B`.
-    here = (
-        _with_local_opens(_scope_of(frames), local_opens, command.start_byte)
-        if targets
-        else _EMPTY_SCOPE
-    )
+    here = _with_local_opens(_scope_of(frames), local_opens, command.start_byte)
+    opened: list[LeanOpen] = []
+    for name in names:
+        if name != cs.LEAN_KEYWORD_MUTUAL:
+            opened.append(
+                lean_open(name, here._replace(opened=(*here.opened, *opened)))
+            )
     opened_names = {name: LeanAlias(target, here) for name, target in targets.items()}
     wrapped = _wrapped_command(command)
     if wrapped is not None:
         local_opens.append(
             _LocalOpen(
-                wrapped.start_byte, wrapped.end_byte, opened, opened_names, hidden
+                wrapped.start_byte,
+                wrapped.end_byte,
+                tuple(opened),
+                opened_names,
+                hidden,
             )
         )
         return False
@@ -738,4 +810,6 @@ def _with_local_opens(
         opened_names.update(local.opened_names)
         for name, names in local.hidden.items():
             hidden[name] = hidden.get(name, frozenset()) | names
-    return LeanScope(scope.namespace, tuple(opened), opened_names, hidden)
+    return LeanScope(
+        scope.namespace, tuple(opened), opened_names, hidden, scope.variables
+    )

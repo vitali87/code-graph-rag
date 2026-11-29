@@ -475,6 +475,25 @@ def _bound_in_field(node: Node, position: int) -> str | None:
     )
 
 
+def lean_bindings_in_scope(
+    bound: Mapping[str, Sequence[LeanBinding]],
+    scope: lean_utils.LeanScope,
+    command: Node,
+) -> dict[str, list[LeanBinding]]:
+    """The names bound in `command`: its own, and the section variables
+    declared before it (`variable (p : Point)`), which Lean binds over the
+    whole command, so that each of its own is nearer."""
+    merged = {name: list(bindings) for name, bindings in bound.items()}
+    # A later `variable` of the same name is the one in scope.
+    latest = {variable.name: variable for variable in scope.variables}
+    for variable in latest.values():
+        binding = LeanBinding(
+            variable.type_name, command.start_byte, command.end_byte, True
+        )
+        merged.setdefault(variable.name, []).insert(0, binding)
+    return merged
+
+
 def lean_bound_type(bindings: Sequence[LeanBinding], position: int) -> str | None:
     """The type the bound name used at `position` is of: the innermost of
     `bindings` around it whose end the tree shows. None when it gave none,

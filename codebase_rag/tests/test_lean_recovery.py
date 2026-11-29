@@ -158,6 +158,11 @@ INDENTED_SCOPES = (
 )
 
 
+def _written(scope: lean_utils.LeanScope) -> tuple[str, ...]:
+    # The namespaces opened whole, as written.
+    return tuple(opened.name for opened in scope.opened)
+
+
 @pytest.fixture(scope="module")
 def parser() -> Parser:
     language = crate_language(cs.SupportedLanguage.LEAN)
@@ -374,8 +379,8 @@ class TestRecoveredDeclarations:
         root = recovered.tree.root_node
         assert _names(root) == ["first", "second"]
         first, second = _declarations(root)
-        assert lean_utils.lean_scope_at(first).opened == ("Foo",)
-        assert lean_utils.lean_scope_at(second).opened == ()
+        assert _written(lean_utils.lean_scope_at(first)) == ("Foo",)
+        assert _written(lean_utils.lean_scope_at(second)) == ()
 
 
 class TestPositions:
@@ -885,14 +890,36 @@ class TestNestedComments:
         assert parsed == b"/- a    b    c -/\ndef x := 1\n"
 
     @pytest.mark.parametrize(
+        ("source", "parsed"),
+        [
+            (
+                b"/-- Doc with /- a remark -/ in it. -/\ndef x := 1\n",
+                b"/-- Doc with    a remark    in it. -/\ndef x := 1\n",
+            ),
+            (
+                b"/-! Notes /- nested -/ here. -/\ndef x := 1\n",
+                b"/-! Notes    nested    here. -/\ndef x := 1\n",
+            ),
+        ],
+    )
+    def test_a_comment_nested_in_a_doc_comment_loses_its_marks(
+        self, parser: Parser, source: bytes, parsed: bytes
+    ) -> None:
+        # Lean's doc comments nest as its other block comments do.
+        recovered = recover_lean(parser, source)
+        assert recovered.parsed == parsed
+        assert not recovered.tree.root_node.has_error
+        assert _top_level_names(recovered.tree.root_node) == ["x"]
+
+    @pytest.mark.parametrize(
         "source",
         [
             # One comment after another is no nesting.
             b"/- a -/ /- b -/\ndef x := 1\n",
             b"/-- Doc. -/\ndef x := 1\n-- /- not a comment opening\n",
-            # A doc comment is kept as written, nested comment and all.
-            b"/-- Doc with /- a remark -/ in it. -/\ndef x := 1\n",
-            b"/-! Notes /- nested -/ here. -/\ndef x := 1\n",
+            # A doc comment with no comment in it.
+            b"/-- Doc with a remark in it. -/\ndef x := 1\n",
+            b"/-! Notes here. -/\ndef x := 1\n",
             # In a string, the marks are text.
             b'def x := "/- not -/ a comment"\n',
         ],
@@ -1135,9 +1162,9 @@ class TestMutualBlocks:
         lines = recovered.parsed.decode().splitlines()
         assert lines.count("end") == 1
         root = recovered.tree.root_node
-        assert self._scope_of(root, "h").opened == ("A",)
-        assert self._scope_of(root, "even").opened == ("A",)
-        assert self._scope_of(root, "outside").opened == ()
+        assert _written(self._scope_of(root, "h")) == ("A",)
+        assert _written(self._scope_of(root, "even")) == ("A",)
+        assert _written(self._scope_of(root, "outside")) == ()
 
     def test_an_end_that_closes_no_mutual_is_kept(self, parser: Parser) -> None:
         # Negative: the section's own `end` still closes it.
@@ -1146,7 +1173,7 @@ class TestMutualBlocks:
         ).encode()
         recovered = recover_lean(parser, source)
         assert "end" in recovered.parsed.decode().splitlines()
-        assert self._scope_of(recovered.tree.root_node, "outside").opened == ()
+        assert _written(self._scope_of(recovered.tree.root_node, "outside")) == ()
 
 
 class TestHollowedBodies:

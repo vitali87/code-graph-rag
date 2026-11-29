@@ -3902,10 +3902,11 @@ class CallProcessor:
         names = resolver.import_processor.lean_names
         registry = resolver.function_registry
         collected = lean_calls.lean_uses(node)
+        bound = lean_calls.lean_bindings_in_scope(collected.bound, scope, node)
         for use in collected.uses:
             callee = lean_calls.resolve_lean_use(
                 use,
-                collected.bound,
+                bound,
                 scope,
                 module_qn,
                 names,
@@ -3915,7 +3916,7 @@ class CallProcessor:
                 # A declaration a file not indexed yet may make: what that
                 # file is matched by when it comes (issue #1568).
                 if waited := lean_calls.lean_awaited_name(
-                    use, collected.bound, scope, module_qn, names
+                    use, bound, scope, module_qn, names
                 ):
                     self._note_unresolved(module_qn, waited)
                 continue

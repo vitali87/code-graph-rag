@@ -108,14 +108,17 @@ function is a `CALLS` edge: an application, a bare name, a proof term, a
 tactic's argument (`simp [f]`, `exact f h`), a pipeline, dot notation on a
 typed parameter (`p.add q` with `p : Point`). A name is resolved the way Lean
 resolves it: the namespaces open where it is written (the declaration's own
-included), then what `open` brings in, then the file's imports. `open B (f)`
-makes `f` whatever `B.f` named where the `open` was written, as Lean fixes it
-then. A name a
+included), then what `open` brings in, then the file's imports. `open B`
+opens what `B` named where the `open` was written (`A.B` under `namespace A`),
+and `open B (f)` makes `f` whatever `B.f` named there, as Lean fixes both
+then: a namespace the use is nested in does not change them. A name a
 binder, `let`, `fun`, pattern or introducing tactic binds is that local
-wherever the declaration uses it. In `p.add q`, `p` is the binding around the
+wherever the declaration uses it, and so is a section variable
+(`variable (p : Point)`) in every command after it, until its section or
+namespace ends: `p.norm` is `Point.norm`. In `p.add q`, `p` is the binding around the
 use: a `fun`'s, a `let`'s or a match arm's in its body, a `do` block's or a
 proof's `let` and `have` in the steps after them, a parameter in the rest of
-its declaration. Where a binding the tree cannot place (`intro p`, or one in a
+its declaration, a section variable in the whole command. Where a binding the tree cannot place (`intro p`, or one in a
 declaration the grammar could not read whole) gives `p` another type, the use
 names no function. A use is `exact` when the declaration is in the same file or one the file reaches
 through its imports, and `heuristic` when the only declaration of the name is
@@ -154,6 +157,9 @@ sources open but one, which the warning names.
 - `structure A.B where` (a dotted structure name) is a declaration the grammar
   cannot read; the warning reports it.
 - `nonrec` is not among a declaration's modifiers.
+- Lean's block comments nest, doc comments' too, and the grammar's do not; the
+  marks of a comment nested in another are blanked before parsing, so the
+  docstring of a doc comment holding one reads it without its `/-` and `-/`.
 - After a declaration that ends in a name the grammar cannot lex (`f v₀`), the
   next declaration's doc comment counts in the first one's line range. It is
   still the second one's docstring.

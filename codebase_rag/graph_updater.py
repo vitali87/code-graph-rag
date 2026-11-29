@@ -3009,6 +3009,9 @@ class GraphUpdater:
             targets = [
                 *mapping.get(scope, {}).values(),
                 *import_processor.rust_mod_scope_targets(scope),
+                # A Lean import passes the module's own imports on, and its
+                # map names each module by its path as written.
+                *import_processor.lean_import_targets(scope),
             ]
             targets += _js_entry_modules(targets, module_paths)
             for target in targets:

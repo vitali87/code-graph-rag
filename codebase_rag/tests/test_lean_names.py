@@ -21,6 +21,11 @@ DECLARATIONS = frozenset(
 )
 
 
+def _written(scope: lean_utils.LeanScope) -> tuple[str, ...]:
+    # The namespaces opened whole, as written.
+    return tuple(opened.name for opened in scope.opened)
+
+
 @pytest.fixture(scope="module")
 def parser() -> Parser:
     language = crate_language(cs.SupportedLanguage.LEAN)
@@ -360,8 +365,8 @@ class TestOpenNamespaces:
         self, parser: Parser
     ) -> None:
         source = "def first := 1\nopen Foo Bar.Baz\ndef second := 2\n"
-        assert self._scope(parser, source, "first").opened == ()
-        assert self._scope(parser, source, "second").opened == ("Foo", "Bar.Baz")
+        assert _written(self._scope(parser, source, "first")) == ()
+        assert _written(self._scope(parser, source, "second")) == ("Foo", "Bar.Baz")
 
     def test_an_open_ends_with_the_scope_it_was_made_in(self, parser: Parser) -> None:
         source = (
@@ -369,10 +374,10 @@ class TestOpenNamespaces:
             "namespace N\nopen Bar\ndef within := 2\nend N\n"
             "def outside := 3\n"
         )
-        assert self._scope(parser, source, "inside").opened == ("Foo",)
-        assert self._scope(parser, source, "within").opened == ("Bar",)
+        assert _written(self._scope(parser, source, "inside")) == ("Foo",)
+        assert _written(self._scope(parser, source, "within")) == ("Bar",)
         assert self._scope(parser, source, "within").namespace == ("N",)
-        assert self._scope(parser, source, "outside").opened == ()
+        assert _written(self._scope(parser, source, "outside")) == ()
         assert self._scope(parser, source, "outside").namespace == ()
 
     MUTUAL_IN_SECTION = (
@@ -392,14 +397,14 @@ class TestOpenNamespaces:
         # The grammar knows no `mutual`: the `end` that closes one must not
         # close the section around it, nor take its `open` away.
         source = self.MUTUAL_IN_SECTION
-        assert self._scope(parser, source, "after_mutual").opened == ("A",)
-        assert self._scope(parser, source, "outside").opened == ()
+        assert _written(self._scope(parser, source, "after_mutual")) == ("A",)
+        assert _written(self._scope(parser, source, "outside")) == ()
 
     def test_mutual_is_no_namespace_an_open_brings_in(self, parser: Parser) -> None:
         # `open A` on the line above `mutual` reads, to the grammar, as
         # `open A mutual`.
         source = self.MUTUAL_IN_SECTION
-        assert self._scope(parser, source, "even").opened == ("A",)
+        assert _written(self._scope(parser, source, "even")) == ("A",)
 
     @pytest.mark.parametrize(
         "source",
@@ -419,13 +424,13 @@ class TestOpenNamespaces:
         self, parser: Parser
     ) -> None:
         source = self.MUTUAL_IN_SECTION.replace("mutual\n", "mutual -- even and odd\n")
-        assert self._scope(parser, source, "after_mutual").opened == ("A",)
-        assert self._scope(parser, source, "outside").opened == ()
+        assert _written(self._scope(parser, source, "after_mutual")) == ("A",)
+        assert _written(self._scope(parser, source, "outside")) == ()
 
     def test_a_mutual_line_a_macro_quotes_opens_no_block(self, parser: Parser) -> None:
         # Negative: what a syntax quotation holds is the macro's text.
         source = "section\nopen A\ndef emit := `(\nmutual\n)\nend\ndef after := 1\n"
-        assert self._scope(parser, source, "def after").opened == ()
+        assert _written(self._scope(parser, source, "def after")) == ()
 
     @pytest.mark.parametrize(
         "source",
@@ -439,19 +444,19 @@ class TestOpenNamespaces:
         self, parser: Parser, source: str
     ) -> None:
         # Negative: the section's own `end` still closes it, open and all.
-        assert self._scope(parser, source, "def g").opened == ()
+        assert _written(self._scope(parser, source, "def g")) == ()
 
     def test_open_in_covers_the_one_command_it_wraps(self, parser: Parser) -> None:
         source = "open Foo in\ndef covered := 1\ndef bare := 2\n"
-        assert self._scope(parser, source, "covered").opened == ("Foo",)
-        assert self._scope(parser, source, "bare").opened == ()
+        assert _written(self._scope(parser, source, "covered")) == ("Foo",)
+        assert _written(self._scope(parser, source, "bare")) == ()
 
     def test_open_only_names_what_it_lists(self, parser: Parser) -> None:
         source = "open Foo (a b)\nopen Bar hiding c\ndef here := 1\n"
         scope = self._scope(parser, source, "here")
         # `open Foo (a b)` brings in `a` and `b` alone; `hiding` everything
         # but what it lists.
-        assert scope.opened == ("Bar",)
+        assert _written(scope) == ("Bar",)
         assert {name: alias.target for name, alias in scope.opened_names.items()} == {
             "a": "Foo.a",
             "b": "Foo.b",
@@ -468,7 +473,13 @@ class TestCandidates:
         namespace: tuple[str, ...] = (),
         opened_names: dict[str, lean_utils.LeanAlias] | None = None,
     ) -> lean_utils.LeanScope:
-        return lean_utils.LeanScope(namespace, opened, opened_names or {}, {})
+        # Each open as if written here, after the ones before it.
+        scope = lean_utils.LeanScope(namespace, (), opened_names or {}, {})
+        for name in opened:
+            scope = scope._replace(
+                opened=(*scope.opened, lean_utils.lean_open(name, scope))
+            )
+        return scope
 
     def test_each_open_reaches_through_the_ones_before_it(self) -> None:
         found = lean_candidates("Point", self._scope(("A", "B", "C")))
@@ -508,7 +519,31 @@ class TestCandidates:
         assert alias.target == "B.f"
         assert alias.scope.namespace == ("A",)
         # Negative: what came after the open is not in its scope.
-        assert alias.scope.opened == ()
+        assert _written(alias.scope) == ()
+
+    def test_the_open_scopes_record_each_whole_open_where_written(
+        self, parser: Parser
+    ) -> None:
+        source = "open B\nnamespace A\nopen C\ndef here := 1\n"
+        root = parser.parse(source.encode()).root_node
+        node = next(n for n in _declarations(root))
+        root_open, inner_open = lean_utils.lean_scope_at(node).opened
+        # `B`, opened at the root, is the root `B` alone.
+        assert root_open.forms == ("B",)
+        # Negative: the namespace written after it does not make it `A.B`.
+        assert "A.B" not in root_open.forms
+        # `C`, opened inside `A`, is `A.C`, or `B.C` through the earlier open.
+        assert inner_open.forms == ("A.C", "B.C", "C")
+
+    def test_what_is_open_at_the_use_does_not_redirect_a_whole_open(self) -> None:
+        # Negative: `open B` written at the root, used inside `namespace N`,
+        # is never `N.B`.
+        written = lean_utils.LeanScope((), (), {}, {})
+        opened = lean_utils.lean_open("B", written)
+        scope = lean_utils.LeanScope(("N",), (opened,), {}, {})
+        found = lean_candidates("f", scope)
+        assert "B.f" in found
+        assert "N.B.f" not in found
 
     def test_a_long_run_of_opens_is_tried_a_bounded_number_of_ways(self) -> None:
         opened = tuple(f"N{index}" for index in range(30))

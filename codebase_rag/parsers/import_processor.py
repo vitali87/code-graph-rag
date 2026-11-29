@@ -7547,6 +7547,20 @@ class ImportProcessor:
             if lean_utils.lean_import_is_private(statement):
                 self._lean_private_imports.setdefault(module_qn, set()).add(dotted)
 
+    def lean_import_targets(self, module_qn: str) -> list[str]:
+        """The project modules a Lean module's imports name. Its map keeps
+        each path as written (`import B`, not `proj.B`), so the incremental
+        import walk, which follows module names, reads them through here."""
+        path = self.module_qn_to_file_path.get(module_qn)
+        if path is None or path.suffix != cs.EXT_LEAN:
+            return []
+        targets: list[str] = []
+        for dotted in self.import_mapping.get(module_qn, {}).values():
+            target = self.lean_names.module_for(dotted, module_qn)
+            if target is not None and target != module_qn:
+                targets.append(target)
+        return targets
+
     def _flush_lean_import(self, entry: DeferredImportEdge) -> int:
         target = self.lean_names.module_for(entry.full_name, entry.module_qn)
         if target == entry.module_qn:

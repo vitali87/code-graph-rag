@@ -340,15 +340,16 @@ def _in_written_string(text: bytes, mask: bytes | bytearray, position: int) -> b
 
 
 def _unnested(text: bytes, mask: bytearray) -> bytes:
-    """`text` with the marks of each comment nested in an ordinary block
-    comment blanked. Lean's block comments nest and the grammar's end at the
-    first `-/`, so code commented out with its doc comments would otherwise
-    be read as code. A doc comment is left as written: it is text someone
-    reads. `text` itself is returned when there is nothing to blank."""
+    """`text` with the marks of each comment nested in a block comment
+    blanked. Lean's block comments nest, doc comments' too, and the
+    grammar's end at the first `-/`: code commented out with its doc
+    comments would be read as code, and so would an example written in a
+    doc comment after a nested one, while the declaration the doc comment
+    documents was lost after it. The docstring then reads the nested
+    comment without its two marks. `text` itself is returned when there is
+    nothing to blank."""
     work: bytearray | None = None
     for start in _block_comment_starts(text, mask):
-        if text[start + 2 : start + 3] in (b"-", b"!"):
-            continue
         end = _block_comment_end(text, start)
         inner = [
             edge.start()
