@@ -10,12 +10,16 @@ issue #3154).
 
 from __future__ import annotations
 
+import os
+from functools import partial
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag import cypher_queries as cq
+from codebase_rag import logs as ls
 from codebase_rag.capture import CaptureSelection, resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -24,6 +28,7 @@ from codebase_rag.tests.conftest import (
     force_mtime_after_cache,
     get_relationships,
 )
+from codebase_rag.types_defs import PropertyDict, ResultRow
 from evals.cgr_graph import _StatefulIngestor
 
 _CSTATIC = {
@@ -609,6 +614,164 @@ def test_a_sync_of_a_header_reads_the_units_that_compile_it_and_no_other(
     synced, _ = _sync_util_h(tmp_path / "repo", files, "new", resolve_capture(tokens))
     held = {_short(qn) for qn in synced.factory.import_processor.import_mapping}
     assert held == read, held
+
+
+def test_default_capture_does_not_read_unrelated_c_sources_on_small_edit(
+    tmp_path: Path,
+) -> None:
+    # With IMPORTS enabled (default), editing an ordinary .c file uses saved
+    # graph IMPORTS edges instead of scanning all C sources on disk.
+    if "c" not in load_parsers()[0]:
+        pytest.skip("c parser not available")
+    root = tmp_path / "repo"
+    _write(root, _TWO_UP)
+    store = _StatefulIngestor()
+    _updater(root, store).run(force=True)
+
+    _write(root, {"lone.c": _TWO_UP["lone.c"] + _ADDED})
+    force_mtime_after_cache(root, root / "lone.c")
+    orig_read_bytes = Path.read_bytes
+    read_paths: list[Path] = []
+
+    def tracking_read_bytes(self: Path) -> bytes:
+        read_paths.append(self)
+        return orig_read_bytes(self)
+
+    synced = _updater(root, store)
+    with (
+        patch.object(
+            GraphUpdater,
+            "_c_include_candidates",
+            side_effect=AssertionError("unexpected whole-repo C source scan"),
+        ),
+        patch.object(Path, "read_bytes", tracking_read_bytes),
+    ):
+        synced.reingest([root / "lone.c"])
+    c_reads = {p.name for p in read_paths if p.suffix in {".c", ".h"}}
+    assert "main.c" not in c_reads, c_reads
+    assert "mid.h" not in c_reads, c_reads
+    assert "util.h" not in c_reads, c_reads
+    held = {_short(qn) for qn in synced.factory.import_processor.import_mapping}
+    assert held == {"lone", "lone.h"}, held
+
+
+class _ImporterOutage(_StatefulIngestor):
+    """Fails the importer query once `down` is set, answers the rest."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.down = False
+
+    def fetch_all(
+        self, query: str, params: PropertyDict | None = None
+    ) -> list[ResultRow]:
+        if self.down and query == cq.CYPHER_GRAPH_IMPORTERS_OF:
+            raise RuntimeError("importer query outage")
+        return super().fetch_all(query, params)
+
+
+@pytest.mark.parametrize("updater", ["new", "reingest"])
+def test_a_sync_that_cannot_read_a_headers_includers_aborts(
+    tmp_path: Path, updater: str
+) -> None:
+    # The captured edges restore top.h, but only the importer query finds
+    # main.c above it. Read as "no importers", the sync dropped
+    # util.wrap -> main.helper and committed its hashes, so the next sync saw
+    # the repository in sync and never put the edge back.
+    if "c" not in load_parsers()[0]:
+        pytest.skip("c parser not available")
+    root = tmp_path / "repo"
+    _write(root, _THREE_UP)
+    store = _ImporterOutage()
+    _updater(root, store).run(force=True)
+    _write(root, {"util.h": _THREE_UP["util.h"] + _ADDED})
+    force_mtime_after_cache(root, root / "util.h")
+    synced = _updater(root, store)
+    cache = synced.state_dir / cs.HASH_CACHE_FILENAME
+    hashes = cache.read_bytes()
+    store.down = True
+    sync = (
+        synced.run if updater == "new" else partial(synced.reingest, [root / "util.h"])
+    )
+    with pytest.raises(RuntimeError, match="importer query outage"):
+        sync()
+    assert cache.read_bytes() == hashes
+    assert not synced.committed
+    assert synced.reingest_mutated is (updater == "reingest")
+
+
+def test_a_full_build_reads_an_unreadable_importer_query_as_none(
+    tmp_path: Path,
+) -> None:
+    store = _ImporterOutage()
+    store.down = True
+    updater = GraphUpdater(ingestor=store, repo_path=tmp_path, parsers={}, queries={})
+    updater._is_full_build = True
+    with patch("codebase_rag.graph_updater.logger") as log:
+        assert updater._graph_importers(["proj.util"]) == set()
+    log.warning.assert_called_once_with(ls.C_INCLUDERS_UNREAD)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO requires POSIX")
+def test_no_imports_source_scan_skips_fifo_without_blocking(tmp_path: Path) -> None:
+    # With IMPORTS disabled, an unrelated indexed C file replaced by a FIFO
+    # must be skipped via lstat before read_bytes so reingest never blocks.
+    if "c" not in load_parsers()[0]:
+        pytest.skip("c parser not available")
+    capture = resolve_capture((_NO_IMPORTS,))
+    root = tmp_path / "repo"
+    _write(root, _TWO_UP)
+    store = _StatefulIngestor()
+    _updater(root, store, capture).run(force=True)
+    lone = root / "lone.c"
+    lone.unlink()
+    os.mkfifo(lone)
+    _write(root, {"util.h": _TWO_UP["util.h"] + _ADDED})
+    force_mtime_after_cache(root, root / "util.h")
+    synced = _updater(root, store, capture)
+    synced.reingest([root / "util.h"])
+    calls = {
+        (_short(src), _short(dst))
+        for _, src, rel, _, dst in store.edges
+        if rel == cs.RelationshipType.CALLS.value
+    }
+    assert ("util.wrap", "main.helper") in calls, calls
+
+
+@pytest.mark.parametrize("updater", ["new", "reingest"])
+def test_no_imports_source_scan_aborts_when_candidate_is_unreadable(
+    tmp_path: Path, updater: str
+) -> None:
+    # With IMPORTS disabled, a candidate source that cannot be read aborts
+    # incremental sync/reingest instead of committing incomplete hashes.
+    if "c" not in load_parsers()[0]:
+        pytest.skip("c parser not available")
+    capture = resolve_capture((_NO_IMPORTS,))
+    root = tmp_path / "repo"
+    _write(root, _THREE_UP)
+    store = _StatefulIngestor()
+    _updater(root, store, capture).run(force=True)
+    _write(root, {"util.h": _THREE_UP["util.h"] + _ADDED})
+    force_mtime_after_cache(root, root / "util.h")
+    synced = _updater(root, store, capture)
+    cache = synced.state_dir / cs.HASH_CACHE_FILENAME
+    hashes = cache.read_bytes()
+    main_c = root / "main.c"
+    orig_read_bytes = Path.read_bytes
+
+    def fail_main(self: Path) -> bytes:
+        if self == main_c:
+            raise OSError("cannot read main.c")
+        return orig_read_bytes(self)
+
+    sync = (
+        synced.run if updater == "new" else partial(synced.reingest, [root / "util.h"])
+    )
+    with patch.object(Path, "read_bytes", fail_main):
+        with pytest.raises(OSError, match="cannot read main.c"):
+            sync()
+    assert cache.read_bytes() == hashes
+    assert not synced.committed
 
 
 # a.cpp declares module `foo`, which binds the name `foo` to foo.cpp's module
