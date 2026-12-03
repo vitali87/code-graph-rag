@@ -809,3 +809,34 @@ def test_an_include_a_module_declaration_shares_its_qn_with_still_reaches(
 ) -> None:
     calls = _calls(tmp_path / "fragment", _FRAGMENT_INCLUDE, "cpp")
     assert ("a.a", "foo.helper") in calls, calls
+
+
+# Global module fragment includes `foo.h` (which shares its qn with
+# `export module foo;`) and `foo.h` includes `util.h`: editing `util.h` on a
+# new updater still finds `a.cpp` through its saved IMPORTS edge.
+_FRAGMENT_TWO_UP = {
+    "a.cpp": (
+        "module;\n"
+        '#include "foo.h"\n'
+        "export module foo;\n"
+        "static int helper() { return 1; }\n"
+        "int a() { return 0; }\n"
+    ),
+    "foo.h": '#include "util.h"\n',
+    "util.h": "static inline int wrap() { return helper(); }\n",
+}
+
+
+@pytest.mark.parametrize("updater", ["new", "reingest"])
+def test_a_global_module_fragment_includer_is_restored_on_header_sync(
+    tmp_path: Path, updater: str
+) -> None:
+    if "cpp" not in load_parsers()[0]:
+        pytest.skip("cpp parser not available")
+    _, store = _sync_util_h(tmp_path / "repo", _FRAGMENT_TWO_UP, updater)
+    calls = {
+        (_short(src), _short(dst))
+        for _, src, rel, _, dst in store.edges
+        if rel == cs.RelationshipType.CALLS.value
+    }
+    assert ("util.wrap", "a.helper") in calls, calls
