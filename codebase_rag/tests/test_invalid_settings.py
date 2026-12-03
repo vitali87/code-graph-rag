@@ -717,7 +717,8 @@ class TestWhatStaysTheSame:
         result = CliRunner().invoke(cli.app, ["start", "--batch-size", "0"])
 
         assert result.exit_code == 2
-        assert "0 is not in the range x>=1." in result.output
+        plain = " ".join(click.unstyle(result.output).split())
+        assert "greater than or equal to 1" in plain, plain
 
     def test_a_valid_configuration_runs_the_command(self) -> None:
         # A blank name is the command's own refusal, reached only once the
