@@ -40,6 +40,14 @@ SEMANTIC_EXTRA = "Semantic search requires 'semantic' extra: uv sync --extra sem
 # Input errors
 JSON_TOO_DEEP = "JSON nesting exceeds the decoder's recursion limit"
 
+# The Rust extension (rust/cgr_graph_rs), which cgr does not run without
+RUST_EXTENSION_MISSING = (
+    "code-graph-rag needs its Rust extension, cgr-graph-rs, and cannot import "
+    "it ({error}). It ships as wheels for CPython 3.12+ on Linux (x86_64, "
+    "aarch64), macOS and Windows x64; reinstall code-graph-rag there, or, in a "
+    "checkout, run `uv sync` with a Rust toolchain on PATH to build it."
+)
+
 # OpenAI-compatible embedding errors
 OPENAI_EMBEDDING_HTTP_ERROR = (
     "OpenAI-compatible embedding request failed with status {status}: {body}"
@@ -84,6 +92,26 @@ SETTING_JSON_LIST_TOO_DEEP = (
 # A `.env` value `os.environ` refused, such as one past the 32,767 characters
 # Windows holds in a variable. The error names the limit, not the value.
 SETTING_NOT_SETTABLE = "the operating system refused it ({error})."
+# CGR_INDEX_ENGINE, refused at start-up like any invalid setting
+# (docs/reports/PHASE1_SEAMS.md, section 1).
+INDEX_ENGINE_UNKNOWN_ENGINE = "{engine!r} is not an engine; use one of {engines}."
+INDEX_ENGINE_UNKNOWN_LANGUAGE = (
+    "{language!r} is not a language; use one of {languages}."
+)
+INDEX_ENGINE_NO_ENGINE = "{token!r} names no engine after '='; use one of {engines}."
+INDEX_ENGINE_LANGUAGE_TWICE = "{language!r} is named twice; name each language once."
+INDEX_ENGINE_TWO_DEFAULTS = (
+    "{first!r} and {second!r} are both engines on their own; give at most one."
+)
+INDEX_ENGINE_FAMILY_SPLIT = (
+    "{family} take one engine together, as they resolve each other's imports "
+    "and includes; this value gives them {asked}."
+)
+# A preview names whole families only (docs/reports/PHASE3_GO.md, section 10).
+INDEX_ENGINE_PREVIEW_SPLIT = (
+    "{family} take one engine together, as they resolve each other's imports "
+    "and includes; this preview names only {asked}."
+)
 CONFIG = "{role} configuration error: {error}"
 EMPTY_PROJECT_SCOPE = (
     "The assistant has no project to work on: an empty project scope would "
@@ -158,6 +186,16 @@ NODES_NOT_LOADED = "Nodes should be loaded"
 RELATIONSHIPS_NOT_LOADED = "Relationships should be loaded"
 DATA_NOT_LOADED = "Data should be loaded"
 
+# A graph export the reference graphs' line format cannot read
+# (codebase_rag/canonical_graph.py, raised as SystemExit)
+CANONICAL_NO_LISTS = "export without node and relationship lists"
+CANONICAL_NO_NODE_ID = "export node without a node_id: {node}"
+CANONICAL_NO_PROPERTIES = "export record without a properties map: {record}"
+CANONICAL_RELATIONSHIP_NOT_A_RECORD = (
+    "export relationship is not a record: {relationship}"
+)
+CANONICAL_UNKNOWN_ENDPOINT = "relationship to a node the export lacks: {relationship}"
+
 # Parser errors
 NO_LANGUAGES = "No Tree-sitter languages available."
 
@@ -213,7 +251,27 @@ INGESTOR_NOT_QUERYABLE = "{kind} has no graph to read."
 ACCESS_DENIED = "Access denied: Cannot access files outside the project root."
 
 
+DEADCODE_ENDPOINT_DATA_MISSING = (
+    "--no-endpoint-roots needs endpoint data: project '{project}' has "
+    "{handlers} route-decorated handler(s) but no recorded endpoint, so it was "
+    "indexed without the io capture group and each handler would stay live by "
+    "its decorator. Re-index it with --capture io (cgr start --repo-path <repo> "
+    "--update-graph --project-name {project} --capture io), or drop "
+    "--no-endpoint-roots."
+)
+
+
+# Tree bridge (used with raise NotBorrowed, which the caller catches and runs
+# the Python twin)
+NO_DESCENDANT = "no node at descendant index {index}"
+
+
 # Exception classes
+class NoTreeBridge(Exception):
+    """Stands in for the Rust extension's `NotBorrowed` when it has no tree
+    bridge, so callers always have a class to catch; nothing raises it."""
+
+
 class UnknownProviderError(ValueError):
     """A model role names a provider nothing serves (issue #2897).
 
@@ -267,6 +325,24 @@ class RepoPathError(ValueError):
     """
 
 
+class EndpointDataMissingError(Exception):
+    """Endpoint roots are off, but the project holds no endpoint to decide by.
+
+    Only the `io` capture group writes `EXPOSES`; without it every
+    route-decorated handler stays live by its decorator, so the scan would
+    read as a clean result on handlers it never judged (issue #2896).
+    """
+
+    def __init__(self, project_name: str, handlers: int) -> None:
+        self.project_name = project_name
+        self.handlers = handlers
+        super().__init__(
+            DEADCODE_ENDPOINT_DATA_MISSING.format(
+                project=project_name, handlers=handlers
+            )
+        )
+
+
 # Sync lock (issue #2441)
 SYNC_IN_PROGRESS = (
     "Another sync of {repo} is running ({holder}). Two syncs of one checkout at "
@@ -308,3 +384,11 @@ class SyncInterrupted(KeyboardInterrupt):  # NOSONAR
     from a plain interrupt so the command can say so: that would be false of
     one that landed before the sync wrote anything.
     """
+
+
+# Public surface snapshot (scripts/public_surface.py, issue #3629)
+SURFACE_UNMAPPED_DELEGATE = (
+    "`{command}` hands its arguments to a click group the public surface "
+    "snapshot does not know; add it to _DELEGATED_GROUPS in "
+    "scripts/public_surface.py"
+)

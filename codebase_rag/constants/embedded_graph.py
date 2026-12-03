@@ -480,6 +480,239 @@ EG_RUST_PARSE_CYPHER = "parse_cypher"
 EG_RUST_READER = "Reader"
 EG_RUST_WRITER = "Writer"
 EG_RUST_DECODE_ROWS = "decode_rows"
+# The tree walks the indexer hands it (parsers/native_trees.py), and what
+# they raise for a node they cannot read exactly.
+EG_RUST_TREE_BRIDGE = "TreeBridge"
+EG_RUST_NOT_BORROWED = "NotBorrowed"
+# The indexing engine's frame (engine_frame.py, docs/reports/PHASE2_FRAME.md),
+# which a build from before phase 2 lacks.
+EG_RUST_ENGINE = "Engine"
+# The frame's ignore rules (engine_frame.py), which a build from before
+# phase 2's step 4 lacks.
+EG_RUST_IGNORE_RULES = "IgnoreRules"
+# The frame's walk and its reading of the ignore files (engine_frame.py),
+# which an `Engine` from before phase 2's step 5 lacks.
+EG_RUST_FILE_PLAN = "file_plan"
+EG_RUST_IGNORE_PATTERNS = "ignore_patterns"
+# A file plan as lines, to compare two (engine_frame.py): each file in walk
+# order, each folder listed in order, then each kind of report, sorted. A
+# file that cannot be read has the hash the sync records for it.
+FRAME_PLAN_FILE_LINE = "file\t{rel_path}\t{md5}\t{dirpath}\t{name}"
+FRAME_PLAN_DIR_LINE = "dir\t{key}\t{dirpath}"
+FRAME_PLAN_REPORT_LINE = "{kind}\t{rel_path}"
+FRAME_PLAN_RAISED_LINE = "raised\t{error}"
+# What the frame raised, when it is not a pattern refused: its kind and its
+# message. A Rust panic is pyo3's `PanicException`, which no module exports,
+# so it is known by its module and name.
+FRAME_FAILURE = "{kind}: {error}"
+PYO3_RUNTIME_MODULE = "pyo3_runtime"
+PYO3_PANIC_EXCEPTION = "PanicException"
+# The context variable that holds the run in progress (engine_frame.py).
+FRAME_RUN_CONTEXT = "cgr_engine_frame_run"
+# How many differing lines the warning names.
+FRAME_PLAN_NAMED_LINES = 2
+FRAME_PLAN_NAMES_SEPARATOR = ", "
+
+
+class FramePlanReport(StrEnum):
+    SYMLINK = "symlink"
+    SPECIAL = "special"
+    UNDECODABLE = "undecodable"
+
+
+# The frame's change detection (engine_frame.py), which an `Engine` from
+# before phase 2's step 6 lacks.
+EG_RUST_STATE_DIR = "state_dir"
+EG_RUST_IN_SYNC = "in_sync"
+EG_RUST_CHANGE_BASELINE = "change_baseline"
+EG_RUST_CHANGES = "changes"
+# A run's change detection as lines, to compare two (engine_frame.py): the
+# state folder, the baseline, the cache the run would publish as the text it
+# would write, then the files unreadable, changed, gone and deleted, and the
+# folder times. A single-file run's cache keeps its previous mtime, so that
+# is compared too; a project run's watermark is each engine's own.
+FRAME_STATE_DIR_LINE = "state\t{path}"
+FRAME_CACHE_MTIME_LINE = "cache mtime\t{mtime}"
+FRAME_FULL_BUILD_LINE = "full build\t{full_build}"
+FRAME_FORCED_LINE = "forced\t{key}"
+FRAME_CACHE_LINE = "cache\t{line}"
+FRAME_NO_CACHE_LINE = "no cache"
+FRAME_UNREADABLE_LINE = "unreadable\t{key}"
+FRAME_CHANGED_LINE = "changed\t{key}\t{kind}"
+FRAME_GONE_LINE = "gone\t{key}"
+FRAME_DELETED_FIRST_LINE = "deleted before the parse\t{key}"
+FRAME_DELETED_LINE = "deleted\t{key}"
+FRAME_MTIME_LINE = "mtime\t{key}\t{mtime}"
+FRAME_MTIMES_LINE = "mtimes\t{text}"
+FRAME_KEPT_MTIME_LINE = "kept mtime\t{mtime}"
+FRAME_IN_SYNC_LINE = "in sync\t{in_sync}"
+# `json.dump`'s indent for the hash cache (graph_updater.py).
+HASH_CACHE_JSON_INDENT = 2
+
+
+class FrameChange(StrEnum):
+    NEW = "new"
+    CHANGED = "changed"
+
+
+# The frame's structure pass and File rows (engine_frame.py), which an
+# `Engine` from before phase 2's step 7 lacks.
+EG_RUST_STRUCTURE = "structure"
+EG_RUST_FILE_ROWS = "file_rows"
+EG_RUST_FOLDER_ORDER = "folder_order"
+# A structure as lines, to compare two (engine_frame.py): each folder's entry
+# in the map, in order, a package's qualified name after its path, then each
+# row the pass writes, its node and then the edge from what contains it. A
+# run's File rows are compared the same way, each path that has none named.
+FRAME_ELEMENT_LINE = "element\t{key}"
+FRAME_PACKAGE_ELEMENT_LINE = "element\t{key}\t{qn}"
+FRAME_NODE_ROW_LINE = "node\t{label}\t{properties}"
+FRAME_EDGE_ROW_LINE = "edge\t{start}\t{rel_type}\t{end}"
+FRAME_ROW_PROPERTY = "{key}={value}"
+FRAME_ROW_IDENTIFIER = "{label}({key}={value})"
+FRAME_ROW_FIELDS_SEPARATOR = "\t"
+FRAME_NO_FILE_ROW_LINE = "no row\t{path}"
+# Whether the running Python gives a name ending in a dot a suffix, as 3.14
+# does (`PurePath("a.").suffix == "."`): the frame's File rows follow it.
+FRAME_TRAILING_DOT_NAME = "a."
+FRAME_TRAILING_DOT_SUFFIX = "."
+# The first Python whose `Path.resolve()` no longer raises `RuntimeError` on
+# a loop of links (pathlib's docs, "Changed in version 3.13").
+FRAME_RESOLVE_LOOP_RAISES_BEFORE = (3, 13)
+
+# The frame's merge (engine_frame.py), which an extension from before phase
+# 2's step 8 lacks: the language tables module names are derived by, and the
+# module-name plan, compared as the `module` lines of `index.txt`.
+EG_RUST_MODULE_NAMING = "ModuleNaming"
+EG_RUST_MODULE_PLAN = "module_plan"
+# The grammars compiled into it (crate_grammars.py), which an extension from
+# before phase 2's step 9 lacks, and the method that hands one to
+# py-tree-sitter, as a grammar package's `language` does.
+EG_RUST_GRAMMAR = "Grammar"
+EG_RUST_GRAMMAR_LANGUAGE = "language"
+# The copy of a grammar package's language whose scanner writes nothing past
+# the runtime's buffer (crate_grammars.py), which an extension from before
+# issue #3831 lacks.
+EG_RUST_BOUNDED_SCANNER = "bounded_scanner"
+# How a grammar fingerprint's digest writes a name (src/grammars/mod.rs): its
+# UTF-8 length in 4 big-endian bytes, then the bytes; a missing name is the
+# length 0xFFFFFFFF alone.
+GRAMMAR_FP_LENGTH_BYTES = 4
+GRAMMAR_FP_BYTE_ORDER = "big"
+GRAMMAR_FP_MISSING_NAME = 0xFFFFFFFF
+
+
+# Bridge methods a build from before the scope walks, or from before the
+# interface fingerprint, lacks.
+EG_RUST_SCOPE_FACTS = "scope_facts"
+EG_RUST_INTERFACE_FINGERPRINT = "interface_fingerprint"
+EG_RUST_CALLABLE_PARAMETER_INDICES = "callable_parameter_indices"
+EG_RUST_LOCAL_ALIASES = "local_aliases"
+# The file formats it reads and writes (utils/safe_xml.py,
+# utils/toml_writer.py), and what reading XML raises.
+EG_RUST_XML_FIND_ALL = "xml_find_all"
+EG_RUST_XML_SYNTAX_ERROR = "XmlSyntaxError"
+EG_RUST_XML_ENTITY_ERROR = "XmlEntityError"
+EG_RUST_TOML_DUMPS = "toml_dumps"
+
+
+class TreeBridgeCheck(StrEnum):
+    """What the probe compares through both runtimes before the bridge runs."""
+
+    LAYOUT = "node layout"
+    ANCHOR_HASH = "anchor hash"
+    FINGERPRINT = "fingerprint"
+    SCOPE_FACTS = "scope facts"
+    INNER_SCOPE_NAMES = "inner scope names"
+    INTERFACE_FINGERPRINT = "interface fingerprint"
+    CALLABLE_PARAMETERS = "callable parameters"
+    LOCAL_ALIASES = "local aliases"
+
+
+# The probe: definitions the two hashes walk, decorators, comments, f-strings,
+# non-ASCII text (byte and column offsets part ways there), every binding
+# form the scope walks read, bodies the interface fingerprint keeps whole and
+# one it summarises by its calls and returns (`relay`), every value an alias
+# reads through and parameters called directly or from a closure
+# (`aliases`), and a syntax error (ERROR and MISSING nodes).
+TREE_BRIDGE_PROBE = """\
+import os  # comment
+@decorator(arg=1)
+class Café(Base, metaclass=Meta):
+    \"\"\"Doc ✓.\"\"\"
+    def method(self, x: int = 2, *args, **kw) -> list[int]:
+        for i in range(x):
+            if i % 2 and not kw:
+                yield lambda y: y + i
+            elif i:
+                return [i, f"{x!r:>4} é"]
+        with open(os.sep) as f, f as g:
+            pass
+        try:
+            raise ValueError
+        except (ValueError, TypeError) as e:
+            del e
+        return [n for n in args if n]
+
+async def top(a, /, b, *, c):
+    await a
+    def inner():
+        nonlocal b
+        b += 1
+    return inner
+
+def scopes(p, *rest, key=None, **kw):
+    global counter
+    import os.path as osp, json
+    from . import helpers
+    try:
+        from .pkg import mod as alias
+    except ImportError:
+        alias = None
+    match p:
+        case [first, *others] if first:
+            pass
+        case Point(x=_, y=yy) | _:
+            pass
+    total = [v for v in rest if (w := v)] + list({k: k for k in kw})
+    fn = lambda a, b=1: a + b
+    with open(p) as (h, i):
+        for j, (k, *l) in enumerate(h):
+            q: int = 1
+            q += j
+    class Inner:
+        nonlocal key
+        z = lambda: key
+    return total, fn, Inner, w
+
+def relay(r, cb):
+    handler = make()
+    r.register(handler, key=cb.run)
+    Spec(handler=helper, retries=3)
+    def later():
+        return 1
+    if r:
+        return r.build()
+    return [r.done]
+
+def aliases(self, a, b, cb, *rest, **kw):
+    x = a or b.c
+    y = a and Make()
+    z = (a if b else cb.d)
+    w = a / b
+    v = (a) @ (b or kw)
+    p = q = a
+    x = b
+    s = a + 1
+    cb(x)
+    def later(a):
+        a()
+        rest()
+    return lambda: kw()
+
+def broken(x:
+    return x +
+""".encode()
 # Property types as the node and relationship schemas declare them.
 EG_SCHEMA_STRING = EgKind.STRING.value
 EG_SCHEMA_INT = EgKind.INT.value

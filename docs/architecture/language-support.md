@@ -21,6 +21,7 @@ Run `cgr language list-languages` to see every language below, its tier, and whe
 | Java | Fully Supported | .java | ✓ | ✓ | ✓ | - | Generics, annotations, modern features (records/sealed classes), concurrency, reflection |
 | JavaScript | Fully Supported | .js, .jsx, .mjs, .cjs | ✓ | ✓ | ✓ | - | ES6 modules, CommonJS, prototype methods, object methods, arrow functions |
 | Julia | Fully Supported | .jl | ✓ | ✓ | ✓ | - | Modules, struct/abstract/primitive types with single-supertype <: inheritance (the grammar error-recovers a comma supertype list), concise methods, inner constructors, macros (separate @ namespace), arrow functions, using/import, broadcast calls |
+| Lean 4 | Fully Supported | .lean | ✓ | ✓ | ✓ | ✓ | def/theorem/lemma/abbrev/instance/opaque/axiom declarations, structures, type classes and inductive types with their fields and constructors, extends inheritance, instances as implementations, namespaces, sections and open, attributes, modifiers and doc comments, imports resolved to modules, Lake packages, every use of a declaration as a call (applications, proof terms, tactic arguments, dot notation on typed locals). The grammar reads a subset of Lean's extensible syntax: a command it cannot parse keeps its declaration and loses only what could not be read |
 | Lua | Fully Supported | .lua | ✓ | - | ✓ | - | Local/global functions, metatables, closures, coroutines |
 | PHP | Fully Supported | .php | ✓ | ✓ | ✓ | - | Classes, interfaces, traits, enums, namespaces, PHP 8 attributes |
 | Python | Fully Supported | .py, .pyi | ✓ | ✓ | ✓ | ✓ | Type inference, decorators, nested functions |
@@ -65,6 +66,108 @@ bytes that do not decode), a warning names the file and the codec, and the
 file is read as UTF-8, as before. Files in other languages are always read as
 UTF-8.
 
+## Lean 4
+
+Lean 4 files (`.lean`) are parsed with
+[tree-sitter-lean4](https://crates.io/crates/tree-sitter-lean4), which has no
+Python package: the grammar is compiled into the `cgr-graph-rs` extension, so
+it comes with every install, like the C and C++ grammars.
+
+**What a file becomes.** Lean has no methods: `def Point.add` is a function in
+the namespace `Point`, so every declaration that is not a type is a
+`Function`.
+
+| Lean | Graph |
+|---|---|
+| `def`, `theorem`, `lemma`, `abbrev`, `instance`, `opaque`, `axiom` | `Function` |
+| `structure` | `Class`, its fields as `Field` |
+| `class`, `class inductive` | `Interface` |
+| `inductive` | `Enum`, its constructors as `EnumVariant` |
+| `import A.B` | `IMPORTS` to the module of `A/B.lean`, or an `ExternalModule` |
+| `structure B extends A` | `INHERITS` |
+| `instance : C T` | `T IMPLEMENTS C` |
+| a use of a declaration | `CALLS` from the declaration it is written in |
+| a directory with `lakefile.lean` or `lakefile.toml` | `Package` |
+
+`import A.B` names `A/B.lean` under a source root: the repository, a directory
+with a lakefile, or a `srcDir` a lakefile declares, the nearest one the
+importing file is under first. A declaration's qualified name is its module,
+the namespaces open where it is written, and its own dotted name; `_root_.A.b` ignores the namespaces. An
+anonymous `instance : Add Point` is named `instAddPoint`, as Lean names it
+(Lean also adds the classes the instance assumes, which the graph leaves
+out).
+Attributes (`@[simp]`) are the declaration's `decorators`; `private`,
+`protected`, `noncomputable` and the like, plus the keyword unless it is
+`def`, are its `modifiers`. A `/-- ... -/` comment is its docstring, and a
+`/-! ... -/` note the module's. A `private` declaration is not exported, and
+no other file can reach it. Fields, constructors and parameters are recorded
+when their capture groups are on (`--capture fields,enum_variants,parameters`).
+
+**Uses.** Lean has no call syntax of its own, so every use of a project
+function is a `CALLS` edge: an application, a bare name, a proof term, a
+tactic's argument (`simp [f]`, `exact f h`), a pipeline, dot notation on a
+typed parameter (`p.add q` with `p : Point`). A name is resolved the way Lean
+resolves it: the namespaces open where it is written (the declaration's own
+included), then what `open` brings in, then the file's imports. `open B`
+opens what `B` named where the `open` was written (`A.B` under `namespace A`),
+and `open B (f)` makes `f` whatever `B.f` named there, as Lean fixes both
+then: a namespace the use is nested in does not change them. A name a
+binder, `let`, `fun`, pattern or introducing tactic binds is that local
+wherever the declaration uses it, and so is a section variable
+(`variable (p : Point)`) in every command after it, until its section or
+namespace ends: `p.norm` is `Point.norm`. In `p.add q`, `p` is the binding around the
+use: a `fun`'s, a `let`'s or a match arm's in its body, a `do` block's or a
+proof's `let` and `have` in the steps after them, a parameter in the rest of
+its declaration, a section variable in the whole command. Where a binding the tree cannot place (`intro p`, or one in a
+declaration the grammar could not read whole) gives `p` another type, the use
+names no function. A use is `exact` when the declaration is in the same file or one the file reaches
+through its imports, and `heuristic` when the only declaration of the name is
+in a file it does not import. A use outside any declaration (`#eval`,
+`example`) is the module's.
+
+`extends` gives `INHERITS`. `instance : C T` gives `T IMPLEMENTS C` when `C` is
+a project class of one argument, `T` a project type, and the instance is in
+the file of either.
+
+**Lean the grammar does not read.** Lean's syntax is extensible and the
+grammar reads a subset of it: no `termination_by`, no `mutual`, no attribute
+arguments such as `grind =`, no subscripts in a name. Worse, after an error
+the grammar keeps reading the next declarations as part of the broken one.
+Such a file is parsed again from a copy in which each top-level command
+stands alone, and the copy is used only when it finds more declarations. For
+each command the copy keeps the nearest form the grammar can read: as
+written; with attribute arguments, the modifier `nonrec` and the termination
+clauses blanked; with what the grammar reports as errors blanked; with its body
+replaced by a hole, which keeps its name, signature and line range but loses
+the uses in its body; its keyword and name alone. The copy keeps every line
+and column, and the characters of a name the grammar cannot lex stay, so
+`h₁` is still `h₁`. A file whose declarations no form can read is named in a
+warning with how many it lost:
+
+```text
+Basic.lean: 1 Lean declaration(s) could not be parsed and are not in the graph (tree-sitter-lean4 reads a subset of Lean's syntax)
+```
+
+Measured on leanprover/lean4-cli, leanprover-community/plausible and
+leanprover-community/batteries, the graph holds every declaration their
+sources open but one, which the warning names.
+
+**Known limits.**
+
+- `structure A.B where` (a dotted structure name) is a declaration the grammar
+  cannot read; the warning reports it.
+- `nonrec` is not among a declaration's modifiers.
+- Lean's block comments nest, doc comments' too, and the grammar's do not; the
+  marks of a comment nested in another are blanked before parsing, so the
+  docstring of a doc comment holding one reads it without its `/-` and `-/`.
+- After a declaration that ends in a name the grammar cannot lex (`f v₀`), the
+  next declaration's doc comment counts in the first one's line range. It is
+  still the second one's docstring.
+- Lake dependencies (`require` in a lakefile) are not read, so an import from
+  another package is an `ExternalModule`.
+- A declaration that a macro writes (`def $name`) is not indexed; neither is
+  one in a commented-out block.
+
 ## Structural Support (ast-grep tier)
 
 These languages have no hand-written tree-sitter parser in cgr. They are
@@ -105,6 +208,11 @@ required: `--clean` on its own deletes the graph and returns without
 rebuilding. Note that it clears **every** project in a shared graph, so
 re-index the others afterwards.
 
+Haskell operator definitions keep their operator text as the stored name (for
+example, `<+>` or `|*|`); backtick definitions use the bare name (`plus`).
+Dots in operator names are stored as U+2024 (`․`) so the name remains one
+leaf in `<module>.<name>`. Type signatures do not emit functions.
+
 Without the `ast-grep` extra these files are still indexed, but only as
 `File` nodes. A sync that meets any of them ends with one warning giving the
 number of files per language and the install command; a repository with none
@@ -118,7 +226,7 @@ without `--clean`.
 | Kotlin | .kt, .kts | functions incl. suspend/private/override, companion members, extension functions | classes, interfaces, data classes, objects, enums | import |
 | Swift | .swift | functions, initializers, protocol requirements, extension members | classes, structs, enums, protocols | import |
 | Elixir | .ex, .exs | def, defp, defmacro incl. zero-arg and guarded | defmodule, defprotocol, defimpl | import, alias, require, use |
-| Haskell | .hs | equations and nullary binds | data, newtype, type, class | import |
+| Haskell | .hs | equations and nullary binds, including operators and backtick names | data, newtype, type, class | import |
 | Solidity | .sol | functions, constructors, modifiers, `receive`/`fallback` | contracts, interfaces, libraries | import |
 | Bash | .sh, .bash | all three `function`/`()` spellings | - | source, . |
 | Nix | .nix | lambda bindings | - | import |

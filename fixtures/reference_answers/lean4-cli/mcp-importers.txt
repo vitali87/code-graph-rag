@@ -1,0 +1,41 @@
+> tools/call importers {"module_qualified_name": "lean4-cli.Cli.Basic"}
+isError: false
+--- text
+[
+  {
+    "module": "lean4-cli.Cli",
+    "path": "Cli.lean",
+    "line": 3,
+    "col": 0,
+    "col_char": 0,
+    "end_line": 3,
+    "end_col": 23,
+    "end_col_char": 23,
+    "alias": "Cli.Basic",
+    "imported_name": "Cli.Basic"
+  },
+  {
+    "module": "lean4-cli.Cli.Extensions",
+    "path": "Cli/Extensions.lean",
+    "line": 3,
+    "col": 0,
+    "col_char": 0,
+    "end_line": 3,
+    "end_col": 23,
+    "end_col_char": 23,
+    "alias": "Cli.Basic",
+    "imported_name": "Cli.Basic"
+  },
+  {
+    "module": "lean4-cli.CliTest.Tests",
+    "path": "CliTest/Tests.lean",
+    "line": 1,
+    "col": 0,
+    "col_char": 0,
+    "end_line": 1,
+    "end_col": 16,
+    "end_col_char": 16,
+    "alias": "Cli.Basic",
+    "imported_name": "Cli.Basic"
+  }
+]

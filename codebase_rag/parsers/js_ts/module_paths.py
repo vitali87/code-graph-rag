@@ -11,6 +11,7 @@ from ... import constants as cs
 from ... import logs as ls
 from ...types_defs import JsonValue
 from ...utils.json_io import loads_json
+from ...utils.path_utils import is_regular_file, is_utf8_name
 
 
 class _ManifestTargets(NamedTuple):
@@ -32,12 +33,21 @@ def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
     for directory, subdirs, filenames in os.walk(repo_path):
         # Prune rather than filter afterwards: node_modules holds more
         # package.json files than the repo does, and every project pays this
-        # walk, including ones with no JavaScript at all.
-        subdirs[:] = [d for d in subdirs if d not in cs.IGNORE_PATTERNS]
+        # walk, including ones with no JavaScript at all. A folder the walk
+        # leaves out for its name goes too: the import map cannot store its
+        # path (#3722).
+        subdirs[:] = [
+            d for d in subdirs if d not in cs.IGNORE_PATTERNS and is_utf8_name(d)
+        ]
         if cs.DEP_FILE_PACKAGE_JSON not in filenames:
             continue
         package_dir = Path(directory)
         manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
+        # This walk is not the indexer's, so it must leave out a pipe of this
+        # name, or a link to one, itself: the read below would block on it for
+        # good (#3721).
+        if not is_regular_file(manifest):
+            continue
         try:
             manifest_data = loads_json(
                 manifest.read_text(encoding=cs.ENCODING_UTF8_SIG)
@@ -64,11 +74,14 @@ def resolve_js_workspace_import(
     import_path: str,
     repo_path: Path,
     require: bool = False,
+    conditions: frozenset[str] = frozenset(),
 ) -> str | None:
     # Longest package name wins; the remainder of the specifier is the subpath
     # the package's own manifest maps to a file. Returns the repo-relative
     # module path without extension, or None when no first-party package owns
-    # the specifier (every third-party import).
+    # the specifier (every third-party import). `conditions` are the
+    # importer's tsconfig `customConditions`, selectable beside the
+    # module-system ones (issue #2935).
     for name, package_dir in packages:
         if import_path == name:
             subpath = cs.PATH_CURRENT_DIR
@@ -79,16 +92,22 @@ def resolve_js_workspace_import(
             )
         else:
             continue
-        resolved = _package_module(package_dir, subpath, repo_path, require)
+        resolved = _package_module(package_dir, subpath, repo_path, require, conditions)
         if resolved is not None:
             return resolved
     return None
 
 
 def _package_module(
-    package_dir: Path, subpath: str, repo_path: Path, require: bool = False
+    package_dir: Path,
+    subpath: str,
+    repo_path: Path,
+    require: bool = False,
+    conditions: frozenset[str] = frozenset(),
 ) -> str | None:
-    targets = _manifest_targets(_read_manifest(package_dir), subpath, require)
+    targets = _manifest_targets(
+        _read_manifest(package_dir), subpath, require, conditions
+    )
     for target in targets.paths:
         if (module := _source_module(package_dir, target, repo_path)) is not None:
             return module
@@ -110,19 +129,24 @@ def _package_module(
 
 
 def _read_manifest(package_dir: Path) -> dict[str, JsonValue]:
+    manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
+    # The watcher keeps the packages it found at start-up and reads one's
+    # manifest again on a later import; by then it can be a pipe, which the
+    # read below would block on for good (#3721).
+    if not is_regular_file(manifest):
+        return {}
     try:
-        data = loads_json(
-            (package_dir / cs.DEP_FILE_PACKAGE_JSON).read_text(
-                encoding=cs.ENCODING_UTF8_SIG
-            )
-        )
+        data = loads_json(manifest.read_text(encoding=cs.ENCODING_UTF8_SIG))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
 
 def _manifest_targets(
-    manifest: dict[str, JsonValue], subpath: str, require: bool = False
+    manifest: dict[str, JsonValue],
+    subpath: str,
+    require: bool = False,
+    conditions: frozenset[str] = frozenset(),
 ) -> _ManifestTargets:
     # Every file the manifest says this subpath names, most specific first.
     # A conditions object (`{"import": .., "require": .., "types": ..}`) points
@@ -132,7 +156,7 @@ def _manifest_targets(
     # through a conventional path, so its mere presence claims every subpath.
     declares_exports = cs.JS_PACKAGE_EXPORTS_KEY in manifest
     matched = _exports_matches(
-        manifest.get(cs.JS_PACKAGE_EXPORTS_KEY), subpath, require
+        manifest.get(cs.JS_PACKAGE_EXPORTS_KEY), subpath, require, conditions
     )
     targets = _ManifestTargets(matched.paths, matched.claimed or declares_exports)
     if not targets.claimed and subpath == cs.PATH_CURRENT_DIR:
@@ -145,14 +169,19 @@ def _manifest_targets(
 
 
 def _exports_matches(
-    exports: JsonValue, subpath: str, require: bool = False
+    exports: JsonValue,
+    subpath: str,
+    require: bool = False,
+    conditions: frozenset[str] = frozenset(),
 ) -> _ManifestTargets:
     # A string, or an object whose keys are all CONDITIONS (`{"import": ..,
     # "require": ..}`) rather than subpaths, declares the package root: it
     # applies whole to `.` and matches no other subpath.
     if isinstance(exports, str) or _is_root_only(exports):
         root = subpath == cs.PATH_CURRENT_DIR
-        return _ManifestTargets(_leaf_targets(exports, require) if root else [], root)
+        return _ManifestTargets(
+            _leaf_targets(exports, require, conditions) if root else [], root
+        )
     if not isinstance(exports, dict):
         return _ManifestTargets([], False)
     matched = [
@@ -175,7 +204,7 @@ def _exports_matches(
         [
             target
             for _exact, _length, value in matched
-            for target in _leaf_targets(value, require)
+            for target in _leaf_targets(value, require, conditions)
         ],
         True,
     )
@@ -217,7 +246,11 @@ def _substitute(value: JsonValue, star: str) -> JsonValue:
     return value
 
 
-def _leaf_targets(value: JsonValue, require: bool = False) -> list[str]:
+def _leaf_targets(
+    value: JsonValue,
+    require: bool = False,
+    conditions: frozenset[str] = frozenset(),
+) -> list[str]:
     if isinstance(value, str):
         return [value]
     if isinstance(value, dict):
@@ -231,13 +264,19 @@ def _leaf_targets(value: JsonValue, require: bool = False) -> list[str]:
         # nest a further conditions map, and when that inner map offers this
         # request nothing, Node abandons the key and carries on to the next
         # rather than failing the whole entry, so an empty branch is skipped.
-        selectable = cs.JS_REQUIRE_CONDITIONS if require else cs.JS_EXPORT_CONDITIONS
+        # A tsconfig's `customConditions` join the selectable set, still in
+        # manifest order, as tsc applies them.
+        selectable = (
+            cs.JS_REQUIRE_CONDITIONS if require else cs.JS_EXPORT_CONDITIONS
+        ) | conditions
         for key, target in value.items():
-            if key in selectable and (leaves := _leaf_targets(target, require)):
+            if key in selectable and (
+                leaves := _leaf_targets(target, require, conditions)
+            ):
                 return leaves
         return []
     if isinstance(value, list):
-        return [t for inner in value for t in _leaf_targets(inner, require)]
+        return [t for inner in value for t in _leaf_targets(inner, require, conditions)]
     return []
 
 
@@ -256,7 +295,9 @@ def _source_module(package_dir: Path, target: str, repo_path: Path) -> str | Non
         if _has_source_file(base):
             return _repo_relative(base, repo_path)
         index = base / cs.JS_INDEX_STEM
-        if base.is_dir() and _has_source_file(index):
+        # `os.path.isdir` never raises: `Path.is_dir` did on Python 3.12 and
+        # 3.13 inside a folder cgr may not enter (#3750).
+        if os.path.isdir(base) and _has_source_file(index):
             return _repo_relative(index, repo_path)
     return None
 

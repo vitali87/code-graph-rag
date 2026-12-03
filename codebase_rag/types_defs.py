@@ -27,6 +27,8 @@ from .constants import (
     DUPLICATES_MAX_CANDIDATE_PAIRS,
     DUPLICATES_MAX_SIMILAR_GROUPS,
     AuditCheck,
+    FileTier,
+    IndexEngine,
     NodeLabel,
     RelationshipType,
     SupportedLanguage,
@@ -38,6 +40,8 @@ if TYPE_CHECKING:
     from tree_sitter import Language, Node, Parser, Query
 
     from .models import LanguageSpec
+    from .parsers.go.builds import Expr, GoBuilds
+    from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec
 
 type LanguageLoader = Callable[[], Language] | None
 
@@ -146,8 +150,260 @@ type SimpleNameLookup = defaultdict[SimpleName, set[QualifiedName]]
 
 NodeIdentifier = tuple[NodeLabel | str, str, str | None]
 
+# A local's type over part of a body: (start byte, end byte, name, type). The
+# call processor lays the innermost one holding a call over the flat
+# per-function map; `UNTYPED_SPAN_BINDING` as the type leaves the name untyped
+# there.
+SpanBinding = tuple[int, int, str, str]
+
 
 type ASTNode = Node
+
+
+class ScopeRules(TypedDict):
+    """The node types and fields the Python scope walks read, under the
+    names `scope_rules_from` in rust/cgr_graph_rs/src/trees/python.rs reads."""
+
+    identifier: str
+    nested_scopes: list[str]
+    left_binders: list[str]
+    name_binders: list[str]
+    imports: list[str]
+    patterns: list[str]
+    declarations: list[str]
+    comprehensions: list[str]
+    nonlocal_statement: str
+    with_statement: str
+    except_clause: str
+    case_pattern: str
+    as_pattern: str
+    aliased_import: str
+    dotted_name: str
+    wildcard: str
+    function_definition: str
+    class_definition: str
+    lambda_expression: str
+    for_in_clause: str
+    attribute: str
+    keyword_argument: str
+    separator: str
+    left_field: str
+    name_field: str
+    value_field: str
+    alias_field: str
+    module_field: str
+    parameters_field: str
+    body_field: str
+    attribute_field: str
+
+
+class InterfaceLanguageRules(TypedDict):
+    """One language's `_Rules` in parsers/interface_fingerprint.py, and
+    which of its language branches the language takes."""
+
+    flavor: str
+    functions: list[str]
+    blocks: list[str]
+    definitions: list[str]
+    blockers: list[str]
+    kept_names: list[str]
+    calls: list[str]
+    returns: list[str]
+
+
+class CallableScanRules(TypedDict):
+    """`_CallableScanConfig` in parsers/utils.py."""
+
+    call: str
+    identifier: str
+    closures: list[str]
+    opaque: list[str]
+
+
+class InterfaceRules(TypedDict):
+    """The constants parsers/interface_fingerprint.py and the callable-
+    parameter scan it asks read, under the names `interface_rules_from` in
+    rust/cgr_graph_rs/src/trees/python.rs reads."""
+
+    languages: dict[str, InterfaceLanguageRules]
+    version: str
+    open: bytes
+    close: bytes
+    leaf: bytes
+    missing: bytes
+    elided_body: bytes
+    returned: bytes
+    call: bytes
+    argument: bytes
+    local: bytes
+    length_bytes: int
+    byte_order: str
+    comment: str
+    dunder: str
+    body_field: str
+    name_field: str
+    left_field: str
+    arguments_field: str
+    value_field: str
+    key_field: str
+    function_field: str
+    property_field: str
+    object_field: str
+    parameters_field: str
+    parameter_field: str
+    pattern_field: str
+    alias_field: str
+    callee_fields: list[str]
+    identifier: str
+    keyword_argument: str
+    name_arguments: list[str]
+    cast_wrappers: list[str]
+    call_expression: str
+    member_expression: str
+    prototype_methods: list[str]
+    js_binder_fields: dict[str, list[str]]
+    js_bound_names: list[str]
+    js_return: str
+    js_pair: str
+    js_computed_property_name: str
+    js_require: str
+    js_typed_parameters: list[str]
+    py_identifier: str
+    py_call: str
+    py_attribute: str
+    py_return: str
+    py_read_returns: list[str]
+    receivers: list[str]
+    py_target_holders: list[str]
+    py_target_wrappers: list[str]
+    py_member_targets: list[str]
+    py_caller_scope: str
+    py_named_parameters: list[str]
+    py_typed_parameter: str
+    py_scope_boundaries: list[str]
+    py_decorated_definition: str
+    py_decorated_definitions: list[str]
+    py_shadow_binders: list[str]
+    py_as_pattern_target: str
+    py_imports: list[str]
+    py_global: str
+    py_case_pattern: str
+    py_dotted_name: str
+    py_aliased_import: str
+    python_scan: CallableScanRules
+    js_scan: CallableScanRules
+
+
+class AliasRules(TypedDict):
+    """The constants `python_local_aliases` in parsers/py/variable_analyzer.py
+    reads, under the names `alias_rules_from` in
+    rust/cgr_graph_rs/src/trees/python.rs reads."""
+
+    boundaries: list[str]
+    assignment: str
+    identifier: str
+    attribute: str
+    call: str
+    binary_operator: str
+    boolean_operator: str
+    conditional_expression: str
+    parenthesized_expression: str
+    left_field: str
+    right_field: str
+    operator_field: str
+    and_operator: str
+    dunders: dict[str, str]
+    max_depth: int
+
+
+class TreeRules(TypedDict):
+    """The classification constants the Rust tree bridge applies, under the
+    names `rules_from` in rust/cgr_graph_rs/src/trees/python.rs reads."""
+
+    anchor_version: str
+    comment: str
+    punct: list[str]
+    id_token: str
+    lit_token: str
+    id_substring: str
+    id_extras: list[str]
+    lit_substrings: list[str]
+    lit_extras: list[str]
+    block_substrings: list[str]
+    block_extras: list[str]
+    min_branch_nodes: int
+    wrapped_def_substring: str
+    expression_body_types: list[str]
+    self_body_types: list[str]
+    hash_open: bytes
+    hash_close: bytes
+    digest_size: int
+    body_field: str
+    dart_signature_types: list[str]
+    dart_signature_wrappers: list[str]
+    dart_function_body: str
+    scopes: ScopeRules
+    interface: InterfaceRules
+    aliases: AliasRules
+
+
+class ScopeFacts(NamedTuple):
+    """What one Python scope's own body binds, read once per scope by the
+    scope walks in parsers/py/ast_analyzer.py (issue #3473)."""
+
+    # Its parameters, in order.
+    params: tuple[str, ...]
+    # Every name its statements bind, whatever binds it.
+    bound: frozenset[str]
+    # The names bound where no import-map entry can make them a re-import.
+    plain: frozenset[str]
+    # Each other binding's name with the import paths that, when the import
+    # map holds one of them for the name, make it a re-import.
+    conditional: tuple[tuple[str, tuple[str, ...]], ...]
+    # Names a `global` or `nonlocal` statement declares.
+    declared: frozenset[str]
+    # Names a `nonlocal` statement declares.
+    nonlocals: frozenset[str]
+
+
+# `TreeBridge.scope_facts` as Rust returns it: parameters, plain names,
+# (name, import paths) pairs, declared names and nonlocal names, each sorted
+# but the parameters.
+type NativeScopeFacts = tuple[
+    list[str], list[str], list[tuple[str, list[str]]], list[str], list[str]
+]
+
+
+# `TreeBridge.local_aliases` as Rust returns one alias: the local, its
+# candidate leaves, its dunder and its reflected leaves, each leaf as its
+# descendant index under the scope (`TreeCursor.goto_descendant`).
+type NativeAlias = tuple[str, list[int], str | None, list[int]]
+
+
+# One node as the tree bridge's probe compares it: symbol, type, named flag,
+# byte range, start and end points, child count and field name.
+type DescribedNode = tuple[
+    int, str, bool, int, int, tuple[int, int], tuple[int, int], int, str | None
+]
+
+
+# A grammar's structure (rust/cgr_graph_rs/src/grammars): its ABI version, its
+# name and semantic version (None before ABI 15), its node-kind, field and
+# parse-state counts, and the sha256 of its kind and field names.
+class GrammarFingerprint(NamedTuple):
+    abi_version: int
+    name: str | None
+    semantic_version: tuple[int, int, int] | None
+    node_kind_count: int
+    field_count: int
+    parse_state_count: int
+    digest: str
+
+
+# `Grammar.fingerprint` as Rust returns it, the fields in that order.
+type NativeGrammarFingerprint = tuple[
+    int, str | None, tuple[int, int, int] | None, int, int, int, str
+]
 
 
 class NodeType(StrEnum):
@@ -189,6 +445,7 @@ class FunctionRegistryTrieProtocol(Protocol):
     def keys(self) -> KeysView[QualifiedName]: ...
     def items(self) -> ItemsView[QualifiedName, NodeType]: ...
     def find_with_prefix(self, prefix: str) -> list[tuple[QualifiedName, NodeType]]: ...
+    def has_prefix(self, prefix: str) -> bool: ...
 
     def find_with_prefix_and_suffix(
         self, prefix: str, suffix: str
@@ -259,6 +516,18 @@ class FunctionRegistryTrieProtocol(Protocol):
 
     def is_object_member(self, qualified_name: QualifiedName) -> bool: ...
 
+    def mark_object_binding(
+        self, qualified_name: QualifiedName, binding_qn: QualifiedName, key: str
+    ) -> None: ...
+
+    def object_binding_member(
+        self, binding_qn: QualifiedName, key: str
+    ) -> QualifiedName | None: ...
+
+    def has_object_bindings(self) -> bool: ...
+
+    def has_object_binding(self, binding_qn: QualifiedName) -> bool: ...
+
     def mark_abstract(self, qualified_name: QualifiedName) -> None: ...
 
     def is_abstract(self, qualified_name: QualifiedName) -> bool: ...
@@ -267,9 +536,27 @@ class FunctionRegistryTrieProtocol(Protocol):
 
     def is_module_private(self, qualified_name: QualifiedName) -> bool: ...
 
+    def mark_rust_visibility(
+        self, qualified_name: QualifiedName, path: str
+    ) -> None: ...
+
+    def rust_visibility(self, qualified_name: QualifiedName) -> str | None: ...
+
     def mark_body_scoped_name(self, qualified_name: QualifiedName) -> None: ...
 
     def is_body_scoped_name(self, qualified_name: QualifiedName) -> bool: ...
+
+    def mark_internal_linkage(
+        self, qualified_name: QualifiedName, module_qn: str
+    ) -> None: ...
+
+    def internal_linkage_module(self, qualified_name: QualifiedName) -> str | None: ...
+
+    def mark_same_definition(
+        self, first: QualifiedName, second: QualifiedName
+    ) -> None: ...
+
+    def same_definition(self, qualified_name: QualifiedName) -> set[QualifiedName]: ...
 
     def mark_callable_params(
         self, qualified_name: QualifiedName, params: dict[str, int]
@@ -545,11 +832,14 @@ class JavaMethodReferenceParts(NamedTuple):
 class CSharpCallShape(NamedTuple):
     """How a C# method may be called: the arguments every call must pass
     (parameters with neither a default nor `params`), whether a `params`
-    tail takes extra arguments, and whether it is static."""
+    tail takes extra arguments, whether it is static, and how many type
+    parameters it declares (`M<T, U>` -> 2), which a call's explicit type
+    arguments must match."""
 
     required: int
     variadic: bool
     is_static: bool
+    type_params: int = 0
 
 
 class JavaStaticImport(NamedTuple):
@@ -577,6 +867,68 @@ class GraphRowsPage[Row](TypedDict):
 class CgrignorePatterns(NamedTuple):
     exclude: frozenset[str]
     unignore: frozenset[str]
+
+
+class IndexEngineSelection(NamedTuple):
+    """What `CGR_INDEX_ENGINE` asks for, before the build has its say: the
+    engine for every language the value does not name, and the engine each
+    named language asked for. Either may be `auto`."""
+
+    default: IndexEngine
+    languages: Mapping[SupportedLanguage, IndexEngine] = MappingProxyType({})
+
+
+class FileRoute(NamedTuple):
+    """How `GraphUpdater._route` indexes one file: the tier that takes it, and
+    the language of the loaded grammar that reads it from disk, which is None
+    unless the tier is tree-sitter or libclang's. A notebook's cells are read
+    as Python by the notebook tier, not by a grammar from its bytes."""
+
+    tier: FileTier
+    language: SupportedLanguage | None = None
+
+
+class PlannedFile(NamedTuple):
+    """One file of the file plan hand-off (docs/reports/PHASE1_SEAMS.md,
+    section 3): its path from the repository root with `/`, how `_route`
+    indexes it, and the hash the run records for it in the hash cache, None
+    when it records none (a file that vanished mid-run)."""
+
+    path: str
+    route: FileRoute
+    md5: str | None
+
+
+class GoProjectIndex(NamedTuple):
+    """Go's own tables, as the definition processor keeps them once the
+    interface link has run (docs/reports/PHASE3_GO.md, section 6): each
+    module's package clause, each method's signature, each interface's
+    embeds, the (interface, implementer) pairs go/types proved and those
+    matched by name, the builds each pair holds in, each free function's
+    first result, and each file's build constraint."""
+
+    packages: Mapping[str, str]
+    methods: Mapping[str, GoMethodSpec]
+    interfaces: Mapping[str, GoInterfaceDecl]
+    proven: Iterable[tuple[str, str]]
+    guessed: Iterable[tuple[str, str]]
+    pair_builds: Mapping[tuple[str, str], Expr]
+    return_types: Mapping[str, str]
+    builds: GoBuilds
+
+
+class ProjectIndex(NamedTuple):
+    """What the project index hand-off reads once the deferred definitions are
+    resolved: the module paths, the definition registry and its simple names,
+    the import maps and each class's parents, as the indexer keeps them, and
+    Go's own tables."""
+
+    modules: Mapping[str, Path]
+    definitions: Iterable[tuple[str, NodeType]]
+    simple_names: Mapping[str, Iterable[str]]
+    imports: Mapping[str, Mapping[str, str]]
+    parents: Mapping[str, Sequence[str]]
+    go: GoProjectIndex
 
 
 class AgentLoopUI(NamedTuple):
@@ -646,6 +998,10 @@ class ShellCommandArgs(TypedDict, total=False):
     command: str
 
 
+class ReadFileArgs(TypedDict, total=False):
+    file_path: str
+
+
 class StructuralReplaceArgs(TypedDict, total=False):
     pattern: str
     rewrite: str
@@ -666,7 +1022,13 @@ class RawToolArgs:
     dry_run: bool = True
 
 
-ToolArgs = ReplaceCodeArgs | CreateFileArgs | ShellCommandArgs | StructuralReplaceArgs
+ToolArgs = (
+    ReplaceCodeArgs
+    | CreateFileArgs
+    | ShellCommandArgs
+    | ReadFileArgs
+    | StructuralReplaceArgs
+)
 
 
 class LanguageQueries(TypedDict):
@@ -772,6 +1134,9 @@ class ProjectSync(NamedTuple):
     # one whose first sync never finished.
     last_synced_at: str | None
     interrupted: bool
+    # The checkout the project was indexed from (#2479); None for a project
+    # that records none, or one known only from its incomplete-run marker.
+    root_path: str | None = None
 
 
 class AstFingerprintResult(NamedTuple):
@@ -849,6 +1214,31 @@ class GraphQueryClient(Protocol):
     ) -> list[ResultRow]: ...
 
 
+# A graph export as `cgr start -o` writes it, read back from its JSON: what
+# the reference graphs' line format reads (codebase_rag/canonical_graph.py).
+type ExportRecord = dict[str, JsonValue]
+
+
+class ReferenceRepo(TypedDict):
+    """One pinned repository of the reference graphs (scripts/reference_graphs.py)."""
+
+    name: str
+    language: str
+    repository: str
+    commit: str
+
+
+class ReferenceCase(TypedDict):
+    """One question asked of `cgr` on a pinned repository
+    (scripts/reference_answers.py): a command line, or an MCP tool call or
+    `tools/list`. `<root>` in an argument is the checkout's directory."""
+
+    name: str
+    cli: NotRequired[list[str]]
+    tool: NotRequired[str]
+    arguments: NotRequired[dict[str, JsonValue]]
+
+
 class ReingestToolResult(TypedDict, total=False):
     """MCP ``reingest`` payload: what was re-parsed and how long it took."""
 
@@ -863,6 +1253,9 @@ class ReingestToolResult(TypedDict, total=False):
 class ListProjectsSuccessResult(TypedDict):
     projects: list[str]
     count: int
+    # A workspace server's projects the graph does not hold, and why (#2867).
+    not_indexed: NotRequired[list[str]]
+    hint: NotRequired[str]
 
 
 class ListProjectsErrorResult(TypedDict):
@@ -941,6 +1334,10 @@ class DeferredParentLink(NamedTuple):
     # the parameterless sibling shadows the guess); the resolver prefers
     # this span's recorded location over the qn match.
     parent_span: tuple[str, int, int] | None = None
+    # Also emit a creation-site REFERENCES from the resolved parent: a C++
+    # lambda is a value used where it is written (issue #2732). Never from a
+    # module fallback, which would keep the child alive unconditionally.
+    reference_child: bool = False
 
 
 # (module_qn, 1-based start line, 0-based start column) of a function
@@ -1043,6 +1440,26 @@ class FunctionLocations(dict[FunctionSpanKey, FunctionLocation]):
             super().pop(key, None)
 
 
+class CppClassLookup(NamedTuple):
+    """The class an out-of-line C++ member definition names, as C++ looks it up.
+
+    `name` is the qualifier as written, dotted and with template arguments
+    dropped (`SkipList.Iterator` for `SkipList<K, C>::Iterator::Valid`), and
+    with a type alias or using-declaration in scope replaced by what it
+    stands for. `scope` is the dotted namespace path the lookup starts from:
+    the definition's own, or the alias's when the name came through one.
+    Each enclosing namespace is tried out to the global one (issue #3137).
+
+    `declared_in` is the namespace where the definition's own file declares
+    the name's first part as a class, namespace or the like, which hides any
+    alias of it in that namespace or further out; None when it declares none.
+    """
+
+    name: str
+    scope: str
+    declared_in: str | None = None
+
+
 class CppDefinitionSpan(NamedTuple):
     """Full line span of a C/C++ function or method the tree-sitter pass ingested.
 
@@ -1056,6 +1473,20 @@ class CppDefinitionSpan(NamedTuple):
     end_line: int
     label: str
     qualified_name: str
+    # 0-based, end exclusive: two definitions can share a line. A span read
+    # back from the graph has no end column, so its last line counts whole.
+    start_col: int = 0
+    end_col: int | None = None
+
+    def contains(self, line: int, col: int) -> bool:
+        """Whether the 1-based `line`, 0-based `col` lies inside the span."""
+        if not self.start_line <= line <= self.end_line:
+            return False
+        if line == self.start_line and col < self.start_col:
+            return False
+        return not (
+            line == self.end_line and self.end_col is not None and col >= self.end_col
+        )
 
 
 class PendingMacroCall(NamedTuple):
@@ -1063,11 +1494,17 @@ class PendingMacroCall(NamedTuple):
 
     The caller is resolvable only after the tree-sitter pass has recorded its
     definition spans; a use outside every span attributes to the fallback
-    Module, mirroring the module-caller rule for ordinary calls.
+    Module, mirroring the module-caller rule for ordinary calls. The site
+    (1-based lines, 0-based columns) is the macro name's span, the same one
+    tree-sitter records for a function-like macro it parses as a call, so the
+    two edges MERGE into one (issue #2944).
     """
 
     rel_path: str
     line: int
+    col: int
+    end_line: int
+    end_col: int
     callee_qn: str
     fallback_module_qn: str
 
@@ -1105,6 +1542,17 @@ class DeferredCppInherit(NamedTuple):
     guess_qn: str
     namespace_path: str
     base_index: int
+
+
+class DeferredLeanInstance(NamedTuple):
+    """A Lean `instance : C T`, held until every type is registered: `T`
+    implements `C` when both are the project's, which only the full registry
+    can say. Each side travels as the Lean names it can stand for, in the
+    order they are tried."""
+
+    module_qn: str
+    class_candidates: tuple[str, ...]
+    type_candidates: tuple[str, ...]
 
 
 class DeferredInherit(NamedTuple):
@@ -1170,6 +1618,15 @@ class PendingTypeFact(NamedTuple):
     # RETURNS/ACCEPTS unbuilt (issue #1892). None only when the definition
     # was ingested without a file, in which case the module qn is the key.
     path: str | None = None
+    # The types the definition's RETURNS, and its ACCEPTS, already reach, set
+    # only on a fact requeued from an unchanged file. Its file's imports are
+    # not loaded on such a run, so re-resolving a name its import bound fell
+    # back to the nearest same-named type and added a wrong edge beside the
+    # right one (issue #3007); only a name none of these reach needs
+    # resolving. Kept apart, so a parameter's edge never stands in for a
+    # return edge that is missing (CodeRabbit, PR #3218).
+    resolved_returns: frozenset[str] = frozenset()
+    resolved_accepts: frozenset[str] = frozenset()
 
 
 class DeferredImportEdge(NamedTuple):
@@ -1382,7 +1839,9 @@ _GLOSS_NODE_PROPS = (
     "target_qn: string, target_hash: string?, anchor_quote: string?, "
     "anchor_prefix: string?, anchor_suffix: string?, anchor_state: string, "
     "moved_from: string?, candidate_qns: list[string]?, project: string?, "
-    "write_id: string?, mention_qns: list[string]?}"
+    "write_id: string?, mention_qns: list[string]?, "
+    "mention_hashes: list[string]?, mention_quotes: list[string]?, "
+    "mentions_lost: list[string]?}"
 )
 
 NODE_SCHEMAS: tuple[NodeSchema, ...] = (
@@ -1404,23 +1863,23 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     ),
     NodeSchema(
         NodeLabel.MODULE,
-        "{qualified_name: string, name: string, path: string, absolute_path: string, docstring: string?, flow_covered: boolean?, generated: boolean?, generator: string?, start_line: int?, end_line: int?, decorators: list[string]?, rust_cfg_test_mods: list[string]?, rust_ungated_mods: list[string]?, front_matter: list[string]?, broken_links: list[string]?, unresolved_specifiers: list[string]?, unresolved_references: list[string]?, interface_fingerprint: string?, php_namespace: string?}",
+        "{qualified_name: string, name: string, path: string, absolute_path: string, docstring: string?, flow_covered: boolean?, generated: boolean?, generator: string?, go_package: string?, start_line: int?, end_line: int?, decorators: list[string]?, rust_cfg_test_mods: list[string]?, rust_ungated_mods: list[string]?, front_matter: list[string]?, broken_links: list[string]?, unresolved_specifiers: list[string]?, unresolved_references: list[string]?, interface_fingerprint: string?, php_namespace: string?}",
     ),
     NodeSchema(
         NodeLabel.CLASS,
-        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, type_checking_only: boolean?}",
+        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, field_types: list[string]?}",
     ),
     NodeSchema(
         NodeLabel.FUNCTION,
-        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, is_macro: boolean?, is_object_member: boolean?, is_body_scoped_name: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}",
+        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, rust_visibility: string?, is_macro: boolean?, is_object_member: boolean?, object_binding: string?, is_body_scoped_name: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, first_return_type: string?, chain_return_type: string?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}",
     ),
     NodeSchema(
         NodeLabel.METHOD,
-        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, is_property: boolean?, member_aliases: list[string]?, overrides_external: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, signature: string?, declared_in_class: boolean?, extension_receiver: string?, extension_namespace: string?, extension_receiver_arity: int?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}",
+        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, is_property: boolean?, member_aliases: list[string]?, overrides_external: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, chain_return_type: string?, signature: string?, declared_in_class: boolean?, extension_receiver: string?, extension_namespace: string?, extension_receiver_arity: int?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}",
     ),
     NodeSchema(
         NodeLabel.INTERFACE,
-        "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, embeds: list[string]?, implementers_unknown: string?}",
+        "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, embeds: list[string]?, implementers_unknown: string?, field_types: list[string]?}",
     ),
     NodeSchema(
         NodeLabel.ENUM,
@@ -1432,7 +1891,7 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     ),
     NodeSchema(
         NodeLabel.UNION,
-        "{qualified_name: string, name: string, path: string?, absolute_path: string?, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?}",
+        "{qualified_name: string, name: string, path: string?, absolute_path: string?, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, callable_fields: list[string]?, field_types: list[string]?}",
     ),
     NodeSchema(
         NodeLabel.MODULE_INTERFACE,
@@ -1497,7 +1956,7 @@ RELATIONSHIP_PROPERTY_SCHEMAS: tuple[RelationshipPropertySchema, ...] = (
     ),
     RelationshipPropertySchema(
         (RelationshipType.FLOWS_TO,),
-        "{kind: string, via: string?}",
+        "{kind: string, via: string?, scope: string?, through: list[string]?}",
     ),
     # Declaration order of the variant within its enum, so a query can restore
     # the source order the graph does not otherwise preserve. Always written
@@ -1673,18 +2132,22 @@ RELATIONSHIP_SCHEMAS: tuple[RelationshipSchema, ...] = (
         RelationshipType.LINKS_TO,
         (NodeLabel.FILE, NodeLabel.SECTION),
     ),
+    # A class with no explicit constructor still runs its instance field
+    # initializers at construction time, so those calls are attributed to
+    # the class node itself (issue #3339); the class is therefore a CALLS
+    # / REFERENCES / INSTANTIATES source alongside the callable callers.
     RelationshipSchema(
-        (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD),
+        (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS),
         RelationshipType.CALLS,
         (NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.ENUM, NodeLabel.TYPE),
     ),
     RelationshipSchema(
-        (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD),
+        (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS),
         RelationshipType.REFERENCES,
         (NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS),
     ),
     RelationshipSchema(
-        (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD),
+        (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS),
         RelationshipType.INSTANTIATES,
         (NodeLabel.CLASS,),
     ),
@@ -1772,3 +2235,130 @@ RELATIONSHIP_SCHEMAS: tuple[RelationshipSchema, ...] = (
         _PARAMETER_TYPE_LABELS,
     ),
 )
+
+
+# The public surface snapshot (scripts/public_surface.py, issue #3629).
+
+
+class SurfaceBounds(TypedDict):
+    min: JsonValue
+    max: JsonValue
+    min_open: bool
+    max_open: bool
+    clamp: bool
+
+
+class SurfacePathRule(TypedDict):
+    exists: bool
+    file_okay: bool
+    dir_okay: bool
+    readable: bool
+    writable: bool
+    resolve_path: bool
+    allow_dash: bool
+
+
+class SurfaceParam(TypedDict):
+    name: str
+    kind: str
+    flags: list[str]
+    type: str
+    nargs: int
+    choices: list[str] | None
+    bounds: SurfaceBounds | None
+    path: SurfacePathRule | None
+    required: bool
+    multiple: bool
+    is_flag: bool
+    hidden: bool
+    default: JsonValue
+    envvar: list[str]
+
+
+class SurfaceCommand(TypedDict):
+    command: str
+    hidden: bool
+    params: list[SurfaceParam]
+
+
+class SurfaceMcpTool(TypedDict):
+    name: str
+    input_schema: JsonValue
+    annotations: dict[str, bool]
+    served_read_only: bool
+    needs_extra: str | None
+
+
+class SurfaceSetting(TypedDict):
+    name: str
+    env: list[str]
+    env_only: bool
+    type: str
+    constraints: dict[str, JsonValue]
+    default: JsonValue
+
+
+class SurfaceNodeSchema(TypedDict):
+    label: str
+    properties: str
+
+
+class SurfaceRelationshipSchema(TypedDict):
+    type: str
+    sources: list[str]
+    targets: list[str]
+
+
+class SurfaceRecordField(TypedDict):
+    name: str
+    type: str
+    required: bool
+
+
+class SurfaceRecord(TypedDict):
+    name: str
+    fields: list[SurfaceRecordField]
+
+
+class SurfaceProtoField(TypedDict):
+    name: str
+    number: int
+    type: str
+    repeated: bool
+
+
+class SurfaceProtoMessage(TypedDict):
+    name: str
+    fields: list[SurfaceProtoField]
+
+
+class SurfaceProtoEnum(TypedDict):
+    name: str
+    values: dict[str, int]
+
+
+class SurfaceSdkMember(TypedDict):
+    name: str
+    signature: str | None
+    is_async: bool
+
+
+class SurfaceSdkName(TypedDict):
+    name: str
+    signature: str | None
+    is_async: bool
+    members: list[SurfaceSdkMember]
+
+
+class PublicSurface(TypedDict):
+    version: int
+    cli: list[SurfaceCommand]
+    exit_codes: dict[str, int]
+    mcp_tools: list[SurfaceMcpTool]
+    settings: list[SurfaceSetting]
+    graph_nodes: list[SurfaceNodeSchema]
+    graph_relationships: list[SurfaceRelationshipSchema]
+    export_json: list[SurfaceRecord]
+    protobuf_index: list[SurfaceProtoMessage]
+    protobuf_enums: list[SurfaceProtoEnum]
+    python_sdk: list[SurfaceSdkName]

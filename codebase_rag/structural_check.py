@@ -38,8 +38,9 @@ from .config import load_ignore_patterns
 from .graph_updater import GraphUpdater, _load_exclusion_state, _load_project_stamps
 from .services import QueryingIngestorProtocol
 from .structural_delta import StructuralDelta, normalise_paths, observe
+from .sync_guard import run_owner
 from .types_defs import LanguageQueries, PropertyDict, ReingestReport
-from .utils.path_utils import derive_project_name, should_skip_path
+from .utils.path_utils import derive_project_name, is_utf8_name, should_skip_path
 
 _GIT_DELETED = "D"
 
@@ -90,6 +91,7 @@ def changed_since(repo_root: Path, base: str) -> tuple[list[str], list[str]]:
             cwd=repo_root,
             capture_output=True,
             encoding=cs.ENCODING_UTF8,
+            errors=cs.DECODE_ERRORS_SURROGATEESCAPE,
             check=True,
         ).stdout
         untracked = subprocess.run(
@@ -97,6 +99,7 @@ def changed_since(repo_root: Path, base: str) -> tuple[list[str], list[str]]:
             cwd=repo_root,
             capture_output=True,
             encoding=cs.ENCODING_UTF8,
+            errors=cs.DECODE_ERRORS_SURROGATEESCAPE,
             check=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError) as error:
@@ -393,7 +396,8 @@ def _measure_then_restore(
         cs.KEY_RUN_ID: uuid.uuid4().hex,
     }
     store.execute_write(
-        cq.CYPHER_MARK_PROJECT_INCOMPLETE, {**marker, cs.KEY_WRITING: True}
+        cq.CYPHER_MARK_RUN_INCOMPLETE,
+        {**marker, **run_owner(), cs.KEY_WRITING: True},
     )
     try:
         return measure(lambda: apply(lambda: guard.capture(updater.reingest_scope)))
@@ -406,6 +410,21 @@ def _measure_then_restore(
         # would make the next update skip the edited files, so a failed cache
         # restore must keep the marker too (CodeRabbit, #1718).
         store.execute_write(cq.CYPHER_CLEAR_PROJECT_INCOMPLETE, marker)
+
+
+def base_content(repo_root: Path, base: str, path: str) -> bytes | None:
+    """`path` as committed at `base`, or None when it did not exist there.
+
+    `./` makes git read the path relative to `repo_root`, which may sit below
+    the git toplevel, as `changed_since` lists it (issue #3232).
+    """
+    shown = subprocess.run(
+        [cs.SHELL_CMD_GIT, "show", f"{base}:./{path}"],
+        cwd=repo_root,
+        capture_output=True,
+        check=False,
+    )
+    return shown.stdout if shown.returncode == 0 else None
 
 
 def run_check(
@@ -436,8 +455,9 @@ def run_check(
         # would skip are not the edit (issue #3264). Skipped before anything
         # resolves them, so an interpreter symlink leaving the repository
         # cannot abort the check, and before the snapshots, whose path
-        # filters scale with the list.
-        return not should_skip_path(
+        # filters scale with the list. A name that is not valid UTF-8 the
+        # sync leaves out as well, since the graph cannot store it (#3722).
+        return is_utf8_name(rel) and not should_skip_path(
             repo_root / rel,
             repo_root,
             exclude_paths=exclude_paths,
@@ -466,7 +486,12 @@ def run_check(
 
     def measure(apply: Callable[[], ReingestReport]) -> StructuralDelta:
         return observe(
-            fetch_all, project_name, [*changed, *deleted], apply, repo_root=repo_root
+            fetch_all,
+            project_name,
+            [*changed, *deleted],
+            apply,
+            repo_root=repo_root,
+            base_source=lambda path: base_content(repo_root, base, path),
         )
 
     if not isolated:

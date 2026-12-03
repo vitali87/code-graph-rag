@@ -13,33 +13,54 @@ from tree_sitter import Language, Parser, Query
 from . import constants as cs
 from . import exceptions as ex
 from . import logs as ls
+from .crate_grammars import (
+    bounded_scanner_loader,
+    highlights_query,
+    language_loader,
+)
 from .language_spec import LANGUAGE_SPECS, LanguageSpec
+from .query_predicates import compile_query
+from .source_checkout import source_checkout_root
 from .types_defs import LanguageImport, LanguageLoader, LanguageQueries
 
 
-def _submodule_path(lang_name: str) -> Path:
-    return Path(cs.GRAMMARS_DIR) / f"{cs.TREE_SITTER_PREFIX}{lang_name}"
+def _package_dir() -> Path:
+    return Path(__file__).resolve().parent
 
 
-def _submodule_bindings_path(lang_name: str) -> Path:
-    return _submodule_path(lang_name) / cs.BINDINGS_DIR / cs.SupportedLanguage.PYTHON
+def _submodule_path(lang_name: str) -> Path | None:
+    # The grammars `cgr language add-grammar` registers, in cgr's own checkout,
+    # and never under the cwd: an MCP client starts cgr inside the repo it
+    # indexes, so a cwd-relative grammars/ there would have its setup.py run
+    # and its binding imported. An installed cgr has no such fallback.
+    root = source_checkout_root(_package_dir())
+    if root is None:
+        return None
+    return root / cs.GRAMMARS_DIR / f"{cs.TREE_SITTER_PREFIX}{lang_name}"
+
+
+def _bindings_path(submodule_path: Path) -> Path:
+    return submodule_path / cs.BINDINGS_DIR / cs.SupportedLanguage.PYTHON
 
 
 def _try_load_from_submodule(lang_name: cs.SupportedLanguage) -> LanguageLoader:
-    if not _submodule_bindings_path(lang_name).exists():
+    submodule_path = _submodule_path(lang_name)
+    if submodule_path is None:
+        return None
+    bindings_path = _bindings_path(submodule_path)
+    if not bindings_path.exists():
         return None
     try:
-        if not _build_submodule(lang_name):
+        if not _build_submodule(lang_name, submodule_path):
             return None
     except Exception as e:
         logger.debug(ls.SUBMODULE_LOAD_FAILED, lang=lang_name, error=e)
         return None
-    return _import_submodule(lang_name)
+    return _import_submodule(lang_name, bindings_path)
 
 
-def _build_submodule(lang_name: str) -> bool:
+def _build_submodule(lang_name: str, submodule_path: Path) -> bool:
     """Build the submodule's binding in place; False when the build fails."""
-    submodule_path = _submodule_path(lang_name)
     if not (submodule_path / cs.SETUP_PY).exists():
         return True
     logger.debug(ls.BUILDING_BINDINGS, lang=lang_name)
@@ -63,9 +84,9 @@ def _build_submodule(lang_name: str) -> bool:
     return True
 
 
-def _import_submodule(lang_name: str) -> LanguageLoader:
+def _import_submodule(lang_name: str, bindings_path: Path) -> LanguageLoader:
     """The language loader the submodule's built binding exports, or None."""
-    python_bindings_str = str(_submodule_bindings_path(lang_name))
+    python_bindings_str = str(bindings_path)
     try:
         if python_bindings_str not in sys.path:
             sys.path.insert(0, python_bindings_str)
@@ -175,18 +196,6 @@ def _language_imports() -> list[LanguageImport]:
             cs.SupportedLanguage.JAVA,
         ),
         LanguageImport(
-            cs.SupportedLanguage.C,
-            cs.TreeSitterModule.C,
-            cs.QUERY_LANGUAGE,
-            cs.SupportedLanguage.C,
-        ),
-        LanguageImport(
-            cs.SupportedLanguage.CPP,
-            cs.TreeSitterModule.CPP,
-            cs.QUERY_LANGUAGE,
-            cs.SupportedLanguage.CPP,
-        ),
-        LanguageImport(
             cs.SupportedLanguage.LUA,
             cs.TreeSitterModule.LUA,
             cs.QUERY_LANGUAGE,
@@ -244,8 +253,11 @@ def grammar_installed(lang_name: str) -> bool:
     is never imported or built here: importing runs the checkout's
     `__init__.py`, and a listing must not execute checkout code or start a
     compile to answer a yes/no (Greptile reviews of PR 2508). So a binding
-    built once that no longer loads still reads as installed.
+    built once that no longer loads still reads as installed. C, C++ and
+    Lean come from the Rust extension alone (`cs.CRATE_GRAMMAR_LANGUAGES`).
     """
+    if lang_name in cs.CRATE_GRAMMAR_LANGUAGES:
+        return language_loader(lang_name) is not None
     lang_import = _IMPORT_SPECS.get(lang_name)
     if lang_import is None:
         return _submodule_binding_built(lang_name)
@@ -259,7 +271,10 @@ def _submodule_binding_built(lang_name: str) -> bool:
     # module the loader imports: inside its package (tree-sitter grammars
     # build `_binding.abi3.so` there) or as the module itself. Only the
     # suffixes this interpreter can load count.
-    bindings = _submodule_bindings_path(lang_name)
+    submodule_path = _submodule_path(lang_name)
+    if submodule_path is None:
+        return False
+    bindings = _bindings_path(submodule_path)
     module_name = f"{cs.TREE_SITTER_MODULE_PREFIX}{lang_name.replace('-', '_')}"
     if any(
         (bindings / f"{module_name}{suffix}").is_file()
@@ -280,7 +295,13 @@ def _get_language_library(lang_name: cs.SupportedLanguage) -> LanguageLoader:
     if lang_name in _loader_cache:
         return _loader_cache[lang_name]
     lang_import = _IMPORT_SPECS.get(lang_name)
-    if lang_import is not None:
+    if lang_name in cs.CRATE_GRAMMAR_LANGUAGES:
+        # The grammars compiled into the extension (the patched C and C++
+        # forks, and Lean, which has no package), never a Python package or
+        # a grammar checkout: one grammar on every install and on both
+        # engines (crate_grammars.py says why).
+        loader = language_loader(lang_name)
+    elif lang_import is not None:
         loader = _try_import_language(
             lang_import.module_path,
             lang_import.attr_name,
@@ -288,6 +309,10 @@ def _get_language_library(lang_name: cs.SupportedLanguage) -> LanguageLoader:
         )
     else:
         loader = _try_load_from_submodule(lang_name)
+    if lang_name in cs.BOUNDED_SCANNER_LANGUAGES:
+        # The package's grammar, with a scanner that cannot overrun the
+        # runtime's buffer and crash the process (issue #3831).
+        loader = bounded_scanner_loader(loader)
     _loader_cache[lang_name] = loader
     return loader
 
@@ -323,7 +348,7 @@ def _build_combined_import_pattern(lang_config: LanguageSpec) -> str:
 
 
 def _create_optional_query(language: Language, pattern: str | None) -> Query | None:
-    return Query(language, pattern) if pattern else None
+    return compile_query(language, pattern) if pattern else None
 
 
 def _create_locals_query(
@@ -333,52 +358,99 @@ def _create_locals_query(
     if not locals_pattern:
         return None
     try:
-        return Query(language, locals_pattern)
+        return compile_query(language, locals_pattern)
     except Exception as e:
         logger.debug(ls.LOCALS_QUERY_FAILED, lang=lang_name, error=e)
         return None
 
 
-def _create_highlights_query(
-    language: Language, lang_name: cs.SupportedLanguage
-) -> Query | None:
-    query_str = ""
-
+def _highlights_language(lang_name: cs.SupportedLanguage) -> cs.SupportedLanguage:
     # TSX shares the TypeScript grammar for highlights
-    query_lang_name = (
+    return (
         cs.SupportedLanguage.TS if lang_name == cs.SupportedLanguage.TSX else lang_name
     )
 
+
+def _highlights_source(lang_name: cs.SupportedLanguage) -> str:
+    query_lang_name = _highlights_language(lang_name)
+    if query_lang_name in cs.CRATE_GRAMMAR_LANGUAGES:
+        # The compiled grammar's own query file, the one its Python package
+        # reads: modifiers come from it, so it must be the same on every
+        # install, with or without that package.
+        query_str = highlights_query(query_lang_name) or ""
+    else:
+        query_str = _package_highlights(query_lang_name)
+
+    fallback_path = (
+        Path(__file__).parent / "queries" / "highlights" / f"{query_lang_name}.scm"
+    )
+    if fallback_path.exists():
+        custom_queries = fallback_path.read_text(encoding="utf-8")
+        query_str = query_str + "\n" + custom_queries if query_str else custom_queries
+    return query_str
+
+
+def _package_highlights(query_lang_name: cs.SupportedLanguage) -> str:
     try:
         module_name = (
             f"{cs.TREE_SITTER_MODULE_PREFIX}{query_lang_name.replace('-', '_')}"
         )
         module = importlib.import_module(module_name)
         if hasattr(module, "HIGHLIGHTS_QUERY"):
-            query_str = module.HIGHLIGHTS_QUERY
+            return module.HIGHLIGHTS_QUERY
     except Exception as e:
         logger.debug(
             f"Failed to load standard highlights query for {query_lang_name}: {e}"
         )
+    return ""
 
+
+def _create_highlights_query(
+    language: Language, lang_name: cs.SupportedLanguage
+) -> Query | None:
+    query_lang_name = _highlights_language(lang_name)
     try:
-        fallback_path = (
-            Path(__file__).parent / "queries" / "highlights" / f"{query_lang_name}.scm"
-        )
-        if fallback_path.exists():
-            custom_queries = fallback_path.read_text(encoding="utf-8")
-            query_str = (
-                query_str + "\n" + custom_queries if query_str else custom_queries
-            )
-
+        query_str = _highlights_source(lang_name)
         if query_str:
-            return Query(language, query_str)
+            return compile_query(language, query_str)
     except Exception as e:
         logger.debug(
             f"Failed to load fallback highlights query for {query_lang_name}: {e}"
         )
 
     return None
+
+
+def missing_grammars() -> list[cs.SupportedLanguage]:
+    """Supported languages a sync could not parse for want of a grammar.
+
+    The base package ships Python's grammar, and C's, C++'s and Lean's
+    inside the Rust extension; the rest come from the `treesitter-full`
+    extra (issue #2905). An installed pip grammar must also load, as a sync loads it: one
+    built for another tree-sitter ABI is dropped there, so it counts as
+    missing here. A grammar checkout is never imported or built, by
+    `grammar_installed`'s rule that a yes/no must not run checkout code: its
+    built binding counts as present.
+    """
+    return sorted(lang for lang in LANGUAGE_SPECS if not _grammar_loads(lang))
+
+
+def _grammar_loads(lang_name: cs.SupportedLanguage) -> bool:
+    lang_import = _IMPORT_SPECS.get(lang_name)
+    if lang_name in cs.CRATE_GRAMMAR_LANGUAGES:
+        loader = language_loader(lang_name)
+    elif lang_import is None:
+        loader = None
+    else:
+        loader = _import_pip_grammar(lang_import.module_path, lang_import.attr_name)
+    if loader is None:
+        return grammar_installed(lang_name)
+    try:
+        Language(loader())
+    except Exception:
+        # `_process_language` drops the language on the same failure.
+        return False
+    return True
 
 
 COMBINED_FUNC_CLASS_QUERIES: dict[cs.SupportedLanguage, Query | None] = {}
@@ -405,7 +477,9 @@ def _create_language_queries(
     combined_fc_pattern = f"{function_patterns} {class_patterns}".strip()
     try:
         COMBINED_FUNC_CLASS_QUERIES[lang_name] = (
-            Query(language, combined_fc_pattern) if combined_fc_pattern else None
+            compile_query(language, combined_fc_pattern)
+            if combined_fc_pattern
+            else None
         )
     except Exception:
         COMBINED_FUNC_CLASS_QUERIES[lang_name] = None
@@ -413,7 +487,9 @@ def _create_language_queries(
     combined_fci_pattern = f"{function_patterns} {class_patterns} {combined_import_patterns} {call_patterns}".strip()
     try:
         COMBINED_FUNC_CLASS_IMPORT_QUERIES[lang_name] = (
-            Query(language, combined_fci_pattern) if combined_fci_pattern else None
+            compile_query(language, combined_fci_pattern)
+            if combined_fci_pattern
+            else None
         )
     except Exception:
         COMBINED_FUNC_CLASS_IMPORT_QUERIES[lang_name] = None
@@ -493,6 +569,47 @@ class _LazyLanguageView[V](Mapping[cs.SupportedLanguage, V]):
         return len(self._data)
 
 
+class _ThreadEntries[V](threading.local):
+    # One thread's own entries, made on first use; a fresh dict per thread.
+    def __init__(self) -> None:
+        self.made: dict[cs.SupportedLanguage, V] = {}
+
+
+class _ThreadLanguageView[V](Mapping[cs.SupportedLanguage, V]):
+    # The store's per-language entries as the calling thread sees them.
+    # py-tree-sitter 0.27 releases the interpreter lock while it parses a
+    # large buffer and refuses a second parse on a parser already in use
+    # ("the parser is already in use"), where 0.26 held the lock and so
+    # serialised every parse. The MCP server runs tool calls on worker
+    # threads, so one process-wide parser shared by two of them failed one.
+    # Each thread gets its own entry, made from the shared one on first use
+    # (a Parser is cheap; the Language and the compiled queries are shared),
+    # and the same object every time after that. Availability, iteration and
+    # length are the shared view's.
+    __slots__ = ("_entries", "_make", "_shared")
+
+    def __init__(
+        self,
+        shared: Mapping[cs.SupportedLanguage, V],
+        make: Callable[[cs.SupportedLanguage, V], V],
+    ) -> None:
+        self._shared = shared
+        self._make = make
+        self._entries: _ThreadEntries[V] = _ThreadEntries()
+
+    def __getitem__(self, lang_name: cs.SupportedLanguage) -> V:
+        made = self._entries.made
+        if (entry := made.get(lang_name)) is None:
+            entry = made[lang_name] = self._make(lang_name, self._shared[lang_name])
+        return entry
+
+    def __iter__(self) -> Iterator[cs.SupportedLanguage]:
+        return iter(self._shared)
+
+    def __len__(self) -> int:
+        return len(self._shared)
+
+
 class _LazyGrammarStore:
     # Process-wide cache: grammars load once per interpreter, not once per
     # load_parsers() call (which previously recompiled EVERY language's
@@ -504,12 +621,32 @@ class _LazyGrammarStore:
         self._query_data: dict[cs.SupportedLanguage, LanguageQueries] = {}
         self._attempted: set[object] = set()
         self._lock = threading.Lock()
-        self.parsers: Mapping[cs.SupportedLanguage, Parser] = _LazyLanguageView(
+        shared_parsers = _LazyLanguageView(
             self._parser_data, self._ensure, self._probe_all
         )
-        self.queries: Mapping[cs.SupportedLanguage, LanguageQueries] = (
+        self._shared_queries: Mapping[cs.SupportedLanguage, LanguageQueries] = (
             _LazyLanguageView(self._query_data, self._ensure, self._probe_all)
         )
+        self.parsers: Mapping[cs.SupportedLanguage, Parser] = _ThreadLanguageView(
+            shared_parsers, self._thread_parser
+        )
+        self.queries: Mapping[cs.SupportedLanguage, LanguageQueries] = (
+            _ThreadLanguageView(self._shared_queries, self._thread_queries)
+        )
+
+    def _thread_parser(
+        self, lang_name: cs.SupportedLanguage, _shared: Parser
+    ) -> Parser:
+        return Parser(self._shared_queries[lang_name]["language"])
+
+    def _thread_queries(
+        self, lang_name: cs.SupportedLanguage, shared: LanguageQueries
+    ) -> LanguageQueries:
+        # The thread's query set names the thread's parser, which the indexer
+        # reads from it (`KEY_PARSER`).
+        own = shared.copy()
+        own["parser"] = self.parsers[lang_name]
+        return own
 
     def _ensure(self, lang_name: object) -> bool:
         # the lock-free fast path must see BOTH twin entries: the loader

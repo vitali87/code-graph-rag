@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +24,7 @@ from .. import tool_errors as te
 from ..config import settings
 from ..decorators import async_timing_decorator
 from ..schemas import ShellCommandResult
+from ..sensitive_paths import is_sensitive_path
 from ..taint import ReadContentRecord
 from . import tool_descriptions as td
 
@@ -204,6 +208,23 @@ def _rm_operands(args: list[str]) -> list[str]:
     return []
 
 
+# Python 3.12's Path.resolve raises RuntimeError on a symlink loop, so a loop
+# inside the project must be caught alongside the OS errors or it escapes the
+# guard as an exception.
+_UNRESOLVABLE_PATH_ERRORS = (OSError, RuntimeError, ValueError)
+
+
+def _resolve(path: Path) -> Path:
+    # From 3.13 Path.resolve no longer raises on a loop: it returns one of the
+    # loop's own links unresolved. A result that is still a symlink is that
+    # loop, so it raises here as 3.12 does, and a loop gets the same verdict
+    # on every supported interpreter.
+    resolved = path.resolve()
+    if resolved.is_symlink():
+        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+    return resolved
+
+
 def _is_dangerous_rm_path(cmd_parts: list[str], project_root: Path) -> tuple[bool, str]:
     if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_RM:
         return False, ""
@@ -222,8 +243,8 @@ def _dangerous_rm_target(path_arg: str, project_root: Path) -> str | None:
     # drive-less target such as `/x` would resolve on the Python process's
     # drive rather than the root's, the drive rm runs on.
     try:
-        resolved = (project_root / path_arg).resolve()
-    except (OSError, ValueError):
+        resolved = _resolve(project_root / path_arg)
+    except _UNRESOLVABLE_PATH_ERRORS:
         return f"rm with invalid path: {path_arg}"
     if resolved == project_root:
         return "rm targeting the project root"
@@ -284,8 +305,8 @@ def _git_target_escape(target: str, project_root: Path) -> str | None:
     # drive rather than the root's, which is the drive git itself runs on
     # (its cwd is the root).
     try:
-        resolved = (project_root / target).resolve()
-    except (OSError, ValueError):
+        resolved = _resolve(project_root / target)
+    except _UNRESOLVABLE_PATH_ERRORS:
         return f"git pointed at an unresolvable path: {target}"
     try:
         resolved.relative_to(project_root)
@@ -1500,6 +1521,13 @@ def _validate_xargs_launch(
                 "the program it would launch cannot be checked"
             ),
         )
+    launched = cmd_parts[launched_index].partition(".")[0]
+    if launched in cs.SHELL_XARGS_DESTRUCTIVE_PROGRAMS:
+        # xargs appends operands read from stdin, so no check of the visible
+        # arguments bounds what the launched program acts on.
+        return te.COMMAND_DANGEROUS_BLOCKED.format(
+            cmd=cmd_parts[0], reason=cs.SHELL_XARGS_DESTRUCTIVE_REASON
+        )
     # Validate the launched command as a segment in its own right, in BOTH
     # modes. Checking only its name lets a launcher through, since every
     # launcher is itself allowlisted -- and nesting hides `git -c`, the
@@ -1761,28 +1789,36 @@ class ShellCommander:
 
         The tool asks this BEFORE any approval prompt: a command the allowlist
         or a danger check rejects is refused whatever the user answers, so
-        prompting for it only interrupts them (issue #2359, comment).
+        prompting for it only interrupts them (issue #2359, comment). It is
+        the whole pre-spawn decision `execute` makes -- subshell syntax,
+        pipeline patterns, an empty command, then per-segment validation --
+        so the fuzz harness checks production rather than a mirror of it.
         """
+        return self._screen(command)[0]
+
+    def _screen(self, command: str) -> tuple[str | None, list[CommandGroup]]:
+        # Returns the parsed groups alongside the verdict so `execute` spawns
+        # exactly the parse that was validated.
         if subshell_pattern := _has_subshell(command):
-            return te.COMMAND_SUBSHELL_NOT_ALLOWED.format(pattern=subshell_pattern)
+            return te.COMMAND_SUBSHELL_NOT_ALLOWED.format(pattern=subshell_pattern), []
         if pattern_reason := _check_pipeline_patterns(command):
-            return te.COMMAND_DANGEROUS_PATTERN.format(reason=pattern_reason)
+            return te.COMMAND_DANGEROUS_PATTERN.format(reason=pattern_reason), []
         groups = _parse_command(command)
         if not groups:
-            return te.COMMAND_EMPTY
-        return self._validation_error(groups)
+            return te.COMMAND_EMPTY, []
+        return self._validation_error(groups), groups
 
     @async_timing_decorator
     async def execute(self, command: str) -> ShellCommandResult:
         """Run a command after the safety checks, capturing both streams."""
         logger.info(ls.TOOL_SHELL_EXEC.format(cmd=command))
         try:
-            if err_msg := self.refusal(command):
+            err_msg, groups = self._screen(command)
+            if err_msg:
                 logger.error(err_msg)
                 return ShellCommandResult(
                     return_code=cs.SHELL_RETURN_CODE_ERROR, stdout="", stderr=err_msg
                 )
-            groups = _parse_command(command)
 
             last_return_code, final_stdout, final_stderr = await self._run_groups(
                 groups
@@ -2010,6 +2046,10 @@ class _ReadOption(NamedTuple):
     # None when SHELL_CONFINED_READ_OPTIONS does not list the option.
     kind: cs.ReadOptionKind | None
     value: str
+    # The arguments as written, so ripgrep can re-read the option its own
+    # way: it drops the `=` in `-g=*.pem`, where `value` keeps it (Greptile
+    # review on PR #3471).
+    spelling: tuple[str, ...] = ()
 
 
 def _confined_option_denial(parts: list[str], root: Path) -> str | None:
@@ -2061,6 +2101,7 @@ def _parse_long_option(
     rest: Iterator[str],
 ) -> _ReadOption:
     name, attached, value = arg.partition("=")
+    spelling = (arg,)
     kind = kinds.get(name)
     if (
         kind is None
@@ -2073,7 +2114,8 @@ def _parse_long_option(
         kind = None
     elif kind in _VALUED_OPTION_KINDS and not attached:
         value = next(rest, "")
-    return _ReadOption(name, kind, value)
+        spelling = (name, value)
+    return _ReadOption(name, kind, value, spelling)
 
 
 def _parse_short_option_cluster(
@@ -2083,9 +2125,13 @@ def _parse_short_option_cluster(
         name = f"-{arg[offset]}"
         kind = kinds.get(name)
         if kind in _VALUED_OPTION_KINDS:
-            yield _ReadOption(name, kind, arg[offset + 1 :] or next(rest, ""))
+            if attached := arg[offset + 1 :]:
+                yield _ReadOption(name, kind, attached, (name + attached,))
+            else:
+                value = next(rest, "")
+                yield _ReadOption(name, kind, value, (name, value))
             return
-        yield _ReadOption(name, kind, "")
+        yield _ReadOption(name, kind, "", (name,))
 
 
 def _parse_find_options(
@@ -2186,7 +2232,120 @@ def _noninteractive_segment_denial(
         )
     if reason := _confined_option_denial(parts, root):
         return te.COMMAND_NONINTERACTIVE_DENIED.format(command=segment, reason=reason)
+    if _reaches_sensitive_file(parts, root):
+        return te.COMMAND_NONINTERACTIVE_DENIED.format(
+            command=segment, reason=te.NONINTERACTIVE_SENSITIVE_FILE
+        )
     return None
+
+
+def _reaches_sensitive_file(parts: list[str], root: Path) -> bool:
+    """Whether this read would print a likely credential file: an operand or
+    path option naming one, or a ripgrep switch that searches the hidden and
+    ignored files such files live in. Confined reads run without approval, so
+    without this `cat .env` would reach the model unasked (issue #3457)."""
+    command = parts[0]
+    if command not in cs.SHELL_CONTENT_READS:
+        return False
+    kinds = _CONFINED_READ_OPTION_KINDS.get(command, {})
+    options = list(_parse_getopt_options(parts, kinds))
+    names = {option.name for option in options}
+    # Switches that widen what ripgrep searches are refused outright rather than
+    # mirrored into the file-list check below; `--no-ignore` reached an ignored
+    # `server.pem` (CodeRabbit review on PR #3471). Matched by prefix, so a
+    # newer `--no-ignore-*` counts too.
+    if command == cs.SHELL_CMD_RG and (
+        names & cs.SHELL_RG_HIDDEN_SWITCHES
+        or any(name.startswith(cs.SHELL_RG_NO_IGNORE_PREFIX) for name in names)
+    ):
+        return True
+    files = [
+        option.value.removeprefix("=")
+        for option in options
+        if option.kind == cs.ReadOptionKind.PATH and option.value
+    ]
+    operands = _read_operands(parts, kinds)
+    if command == cs.SHELL_CMD_RG and not names & cs.SHELL_RG_PATTERN_OPTIONS:
+        operands = operands[1:]
+    if any(is_sensitive_path(root / name) for name in files + operands):
+        return True
+    recurses = not operands or any((root / name).is_dir() for name in operands)
+    return (
+        command == cs.SHELL_CMD_RG
+        and cs.SHELL_RG_LIST_FILES not in names
+        and recurses
+        and _rg_searches_sensitive_file(options, operands, root)
+    )
+
+
+def _rg_searches_sensitive_file(
+    options: list[_ReadOption], roots: list[str], root: Path
+) -> bool:
+    """Whether a ripgrep recursing into `roots` would search a credential file.
+
+    Its file list is asked of ripgrep itself (`rg --files` over the same roots
+    and narrowing filters), so ignore files and globs leave out exactly what
+    the search leaves out: `rg KEY certs/` printed an unignored `server.pem`
+    that `cat certs/server.pem` could not (Codex review on PR #3471).
+    """
+    if (rg := shutil.which(cs.SHELL_CMD_RG)) is None:
+        # Without ripgrep the command cannot run, so it reads nothing.
+        return False
+    filters = [
+        token
+        for option in options
+        # A `--no-*` switch can undo what a ripgrep config set: `--no-config`
+        # searched a `server.pem` the config's `--glob=!*.pem` left out of the
+        # list (CodeRabbit review on PR #3471).
+        if option.name in cs.SHELL_RG_FILE_FILTERS
+        or option.name.startswith(cs.SHELL_NEGATION_PREFIX)
+        for token in option.spelling
+    ]
+    try:
+        listed = subprocess.run(
+            [
+                rg,
+                cs.SHELL_RG_LIST_FILES,
+                *filters,
+                "--",
+                *(roots or [cs.SHELL_RG_DEFAULT_ROOT]),
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding=cs.ENCODING_UTF8,
+            # A file name that is not UTF-8 still maps back to the same path.
+            errors=cs.SHELL_RG_LIST_DECODE_ERRORS,
+            timeout=cs.SHELL_RG_LIST_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    # 1 is ripgrep's "nothing found"; anything else is a list we cannot trust.
+    if listed.returncode not in cs.SHELL_RG_LIST_OK_CODES:
+        return True
+    return any(is_sensitive_path(root / name) for name in listed.stdout.splitlines())
+
+
+def _read_operands(parts: list[str], kinds: dict[str, cs.ReadOptionKind]) -> list[str]:
+    # The arguments `_parse_getopt_options` passes over: it consumes each
+    # option's value from the same iterator, so what is left are operands.
+    operands: list[str] = []
+    rest = iter(parts[1:])
+    for arg in rest:
+        if arg == "--":
+            operands.extend(rest)
+            break
+        if not arg.startswith("-"):
+            operands.append(arg)
+        elif arg == cs.SHELL_STDIN_OPERAND:
+            continue
+        elif arg.startswith("--"):
+            _parse_long_option(parts[0], arg, kinds, rest)
+        elif not (parts[0] in cs.SHELL_NUMERIC_COUNT_READS and arg[1:].isdigit()):
+            # Drained only for the values it takes from `rest`.
+            deque(_parse_short_option_cluster(arg, kinds, rest), maxlen=0)
+    return operands
 
 
 def _noninteractive_path_escapes(parts: list[str], root: Path) -> bool:
@@ -2220,7 +2379,12 @@ def _option_value_escapes(arg: str, root: Path) -> bool:
 
 
 def _escapes_root(candidate: Path, root: Path) -> bool:
-    return os.path.lexists(candidate) and not candidate.resolve().is_relative_to(root)
+    if not os.path.lexists(candidate):
+        return False
+    try:
+        return not _resolve(candidate).is_relative_to(root)
+    except _UNRESOLVABLE_PATH_ERRORS:
+        return True
 
 
 def create_noninteractive_shell_command_tool(
