@@ -20,6 +20,13 @@ ENCODING_UTF16_BE = "utf-16-be"
 ENCODING_UTF32_LE = "utf-32-le"
 ENCODING_UTF32_BE = "utf-32-be"
 ENCODING_ASCII = "ascii"
+# The decode error handler a name that is not valid UTF-8 is logged with: each
+# byte that does not decode reads as `\xff` (issue #3722).
+DECODE_ERRORS_BACKSLASHREPLACE = "backslashreplace"
+# The decode error handler a list of names from git is read with: a name that
+# is not valid UTF-8 keeps its bytes as lone surrogates, as `os.walk` spells
+# it, so it can be left out by name rather than stop the read (issue #3737).
+DECODE_ERRORS_SURROGATEESCAPE = "surrogateescape"
 # Codec names (as `codecs.lookup` normalises them) whose bytes the grammar
 # already reads as they are, so a source declaring one needs no transcoding.
 UTF8_CODEC_NAMES: frozenset[str] = frozenset({ENCODING_UTF8, ENCODING_UTF8_SIG})
@@ -61,6 +68,11 @@ ARG_LANGUAGE = "language"
 ARG_DRY_RUN = "dry_run"
 
 SEPARATOR_DOT = "."
+# The type of a span-scoped local whose type cannot be read (Go's `x := f()`
+# shadowing a range variable, a JS `const op = make()` in one `case` of
+# several): inside its span the name is untyped, and never the type another
+# declaration of it has.
+UNTYPED_SPAN_BINDING = ""
 SEPARATOR_SLASH = "/"
 SEPARATOR_BACKSLASH = "\\"
 # Splits "provider:model" both in user-supplied settings and in the model
@@ -129,6 +141,11 @@ class EventType(StrEnum):
 CONTENT_EVENT_TYPES = frozenset(
     {EventType.MODIFIED, EventType.CREATED, EventType.DELETED}
 )
+
+# The events that can change an ignore rule's input. A read cannot, and
+# re-reading the rules reads those very files: a watcher that followed reads
+# re-read `.gitignore` forever after one `git status` (issue #3583).
+RULE_INPUT_EVENT_TYPES = CONTENT_EVENT_TYPES | {EventType.MOVED, EventType.CLOSED}
 
 
 WATCHER_SLEEP_INTERVAL = 1
@@ -348,7 +365,11 @@ CGR_INSTRUCTIONS_SEPARATOR = "\n\n---\n\n"
 # Read only from the environment cgr starts with, never from `.env` in the
 # working directory, which usually belongs to the repository being analysed.
 ENVIRONMENT_ONLY_SETTINGS = frozenset(
-    {"CGR_TRUST_PROJECT_INSTRUCTIONS", "CGR_ALLOW_SENSITIVE_READS"}
+    {
+        "CGR_TRUST_PROJECT_INSTRUCTIONS",
+        "CGR_ALLOW_SENSITIVE_READS",
+        "CGR_ALLOW_SENSITIVE_WRITES",
+    }
 )
 # Every file cgr keeps about one checkout. They live in that checkout's
 # directory under CGR_HOME / CGR_STATE_DIRNAME rather than in the working
@@ -451,6 +472,11 @@ PARSER_FINGERPRINT_TOOL_SOURCES: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 GRAMMAR_DIST_PREFIX = "tree-sitter"
 GRAMMAR_VERSION_FMT = "{name}=={version}"
+# The Rust extension's distribution, hashed beside the grammars though its
+# name does not start with their prefix: it walks the trees the parsers read
+# (parsers/native_trees.py) and will index whole languages, so a release of it
+# changes what unchanged sources produce as a grammar release does (#3725).
+RUST_EXTENSION_DIST = "cgr-graph-rs"
 GIT_DIR_NAME = ".git"
 ROOT_DIR_KEY = "."
 JSON_EMPTY_OBJECT = "{}"

@@ -2,6 +2,7 @@ import asyncio
 import functools
 import itertools
 import json
+import shlex
 import sys
 import uuid
 from collections.abc import Callable, Collection
@@ -85,7 +86,7 @@ from codebase_rag.utils.dependencies import has_ast_grep, has_semantic_dependenc
 from codebase_rag.utils.path_utils import derive_project_name, nested_project_names
 from codebase_rag.utils.terminal_console import terminal_aware_console
 from codebase_rag.vector_store import clear_all_embeddings, delete_project_embeddings
-from codebase_rag.workspaces import WorkspaceConfig
+from codebase_rag.workspaces import WorkspaceConfig, WorkspaceRepo
 
 if TYPE_CHECKING:
     from codebase_rag.crash_correlation import (
@@ -285,6 +286,120 @@ def _plain_function(tool: Tool) -> ToolFuncPlain[...]:
     # this registry calls directly is built without one, which this states
     # once instead of at each call site.
     return tool.function
+
+
+def _parse_error_lead(
+    delta: sd.StructuralDelta, bases: dict[str, bytes | None] | None
+) -> str:
+    # The lead naming the files a write left unparsable (issue #3232).
+    # Without the bases nothing was parsed, so there is nothing to lead.
+    if bases is None or not delta["parse_errors"]:
+        return ""
+    return cs.MCP_PARSE_ERROR_LEAD.format(
+        errors="; ".join(error["message"] for error in delta["parse_errors"])
+    )
+
+
+def _recording(
+    callback: Callable[[list[str]], ReingestReport], calls: list[list[str]]
+) -> Callable[[list[str]], ReingestReport]:
+    def recorded(paths: list[str]) -> ReingestReport:
+        calls.append(paths)
+        return callback(paths)
+
+    return recorded
+
+
+def _not_indexed_hint(
+    workspace: WorkspaceConfig,
+    missing: list[WorkspaceRepo],
+    roots: dict[str, str | None],
+) -> str:
+    """Which workspace projects the graph lacks, and for each repo whose
+    code the graph holds under another project, which one (issue #2867)."""
+    hint = cs.MCP_WORKSPACE_NOT_INDEXED.format(
+        workspace=workspace.name,
+        names=cs.SEPARATOR_COMMA_SPACE.join(r.project_name for r in missing),
+    )
+    windows = sys.platform == cs.PLATFORM_WINDOWS
+    for repo in missing:
+        # Forward slashes: `C:/...` reads the same in every shell. The project
+        # name is quoted too: a workspace file does not constrain it, and the
+        # command is meant to be pasted into a shell (PR #2964 review).
+        path = _shell_argument(repo.repo_path().as_posix(), windows)
+        project = _shell_argument(repo.project_name, windows)
+        if path is None or project is None:
+            hint += cs.MCP_WORKSPACE_INDEX_UNQUOTABLE.format(
+                path=repo.repo_path().as_posix(), project=repo.project_name
+            )
+            continue
+        hint += cs.MCP_WORKSPACE_INDEX_COMMAND.format(path=path, project=project)
+    for repo in missing:
+        holder = _project_holding(repo.repo_path(), roots)
+        if holder is None:
+            continue
+        project, root = holder
+        template = (
+            cs.MCP_WORKSPACE_REPO_INDEXED_AS
+            if root == repo.repo_path()
+            else cs.MCP_WORKSPACE_REPO_INDEXED_INSIDE
+        )
+        hint += template.format(
+            path=repo.repo_path(),
+            project=project,
+            root=root,
+            expected=repo.project_name,
+        )
+    return hint
+
+
+def _shell_argument(value: str, windows: bool) -> str | None:
+    """`value` as one argument of a command pasted into this host's shell,
+    or None when no quoting keeps it one.
+
+    `shlex.quote` quotes for a POSIX shell only: cmd.exe reads its single
+    quotes as ordinary characters, so a project named `alpha & whoami & rem `
+    ran `whoami` there (Greptile review of PR #2964). Double quotes keep `&`,
+    `|` and spaces literal in cmd.exe, PowerShell and Git Bash alike, but
+    not the characters each still expands inside them.
+    """
+    if not windows:
+        return shlex.quote(value)
+    # Left bare when every shell reads it as one word, as `shlex.quote`
+    # leaves a plain value bare.
+    if cs.MCP_WINDOWS_SHELL_PLAIN.fullmatch(value):
+        return value
+    if any(c in cs.MCP_WINDOWS_SHELL_UNQUOTABLE or not c.isprintable() for c in value):
+        return None
+    return f'"{value}"'
+
+
+def _project_holding(
+    repo_path: Path, roots: dict[str, str | None]
+) -> tuple[str, Path] | None:
+    # The project indexed from the repo itself or from the closest directory
+    # above it: that index is where the repo's code is.
+    holders = [
+        (name, root)
+        for name, raw in roots.items()
+        if raw
+        and (root := _resolved_root(raw)) is not None
+        and repo_path.is_relative_to(root)
+    ]
+    if not holders:
+        return None
+    return max(holders, key=lambda h: len(h[1].parts))
+
+
+def _resolved_root(raw: str) -> Path | None:
+    # Another project's stored root may since have become a link loop
+    # (`resolve` raises RuntimeError for one on Python 3.12) or unreadable:
+    # it holds none of the workspace's repos, and must not cost the listing
+    # the projects already found (CodeRabbit, PR #2964).
+    try:
+        return Path(raw).resolve()
+    except (OSError, RuntimeError):
+        return None
 
 
 def _resolution_section(resolution: "FrameResolutionRate") -> dict:
@@ -928,7 +1043,7 @@ class MCPToolsRegistry:
                 properties={
                     cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
                         type=cs.MCPSchemaType.STRING,
-                        description=td.MCP_PARAM_PROJECT,
+                        description=self._project_default_description(),
                     ),
                     cs.MCPParamName.THRESHOLD: MCPInputSchemaProperty(
                         type=cs.MCPSchemaType.NUMBER,
@@ -1347,13 +1462,28 @@ class MCPToolsRegistry:
             # graph under this lock; an interleaved read mixes generations.
             async with self._ingestor_lock:
                 projects = await _run_in_thread(self.ingestor.list_projects)
+            if self.workspace is None:
+                return ListProjectsSuccessResult(projects=projects, count=len(projects))
             # A workspace server lists the workspace's projects that are
             # indexed: a workspace repo not yet in the graph is not a project
             # a query can reach, and one outside the workspace is not served.
-            if self.workspace is not None:
-                allowed = set(self.workspace.project_names())
-                projects = [p for p in projects if p in allowed]
-            return ListProjectsSuccessResult(projects=projects, count=len(projects))
+            allowed = set(self.workspace.project_names())
+            indexed = set(projects)
+            projects = [p for p in projects if p in allowed]
+            missing = [r for r in self.workspace.repos if r.project_name not in indexed]
+            if not missing:
+                return ListProjectsSuccessResult(projects=projects, count=len(projects))
+            # Named rather than dropped (issue #2867): with the repos' parent
+            # directory indexed as one project, every workspace project was
+            # missing and the answer was an unexplained empty list.
+            async with self._ingestor_lock:
+                roots = await _run_in_thread(self.ingestor.list_project_roots)
+            return ListProjectsSuccessResult(
+                projects=projects,
+                count=len(projects),
+                not_indexed=[r.project_name for r in missing],
+                hint=_not_indexed_hint(self.workspace, missing, roots),
+            )
         except Exception as e:
             logger.error(lg.MCP_ERROR_LIST_PROJECTS.format(error=e))
             return ListProjectsErrorResult(error=str(e), projects=[], count=0)
@@ -2245,13 +2375,16 @@ class MCPToolsRegistry:
             self._flag_from_failed_clear = None
         return persisted_incomplete
 
-    def _hydrate_reingest_updater(self, project_name: str) -> GraphUpdater:
+    def _hydrate_reingest_updater(
+        self, project_name: str, purged: list[int | None] | None = None
+    ) -> GraphUpdater:
         """Build a scoped updater when none is retained.
 
         Split out of `_reingest_sync` to keep it under the
         cognitive-complexity limit; the guards and their reasoning are
         unchanged. Raises rather than returning on a refusal, exactly as
-        it did inline.
+        it did inline. `purged` receives how many legacy structure nodes the
+        constraint migration removed, or None when the ingestor cannot say.
         """
         # A scoped re-ingest completes a graph; it cannot stand in for
         # the first index. After delete_project or wipe_database the
@@ -2306,7 +2439,9 @@ class MCPToolsRegistry:
         # the index and update paths mark before. Invariant (c).
         if (refusal := self._require_marker(project_name)) is not None:
             raise RuntimeError(refusal)
-        self.ingestor.ensure_constraints()
+        removed = self.ingestor.ensure_constraints()
+        if purged is not None:
+            purged.append(removed if isinstance(removed, int) else None)
         # The same exclusion set the index and update paths use, or an
         # agent-named path under a CLI-excluded directory would be
         # indexed here and kept by every later update.
@@ -2538,8 +2673,14 @@ class MCPToolsRegistry:
                 cs.MCPToolName.FIND_DUPLICATE_CODE,
             ):
                 return refusal
+            # The same default the other graph tools take (issue #2757). Left
+            # as None, the tool refused on any multi-project graph with every
+            # project's name.
             result = await _plain_function(self._find_duplicates_tool)(
-                project=project, threshold=threshold, min_size=min_size, limit=limit
+                project=dup_project,
+                threshold=threshold,
+                min_size=min_size,
+                limit=limit,
             )
         if isinstance(result, te.ToolFailure):
             return result
@@ -2561,6 +2702,8 @@ class MCPToolsRegistry:
             ):
                 return refusal
             result = await _plain_function(self._function_source_tool)(node_id=node_id)
+        if isinstance(result, te.ToolFailure):
+            return result
         return str(result)
 
     async def structural_search(self, pattern: str, language: str | None = None) -> str:
@@ -2595,9 +2738,43 @@ class MCPToolsRegistry:
     def _note_structural_changes(self, changes: list[StructuralReplaceChange]) -> None:
         self._structural_written = [c["file"] for c in changes if c["applied"]]
 
-    def _delta_after_write(self, paths: list[str]) -> str:
-        """The structural delta of a write, as text to append to its result.
+    def _base_sources(self, paths: list[str]) -> dict[str, bytes | None]:
+        """Each path's content before a write: what a new parse error is
+        measured against (None for a file the write creates).
 
+        This runs before the write tool checks the path, so it reads only a
+        regular file inside the root, as `read_file` does: a `..` path or a
+        link out of the root is never opened, whether to a secret or to
+        `/dev/zero`, whose read would never end. The write refuses those.
+        """
+        root = Path(self.project_root)
+        real_root = root.resolve()
+        bases: dict[str, bytes | None] = {}
+        for rel in sd.normalise_paths(paths, root):
+            try:
+                target = (real_root / rel).resolve()
+                target.relative_to(real_root)
+            except (ValueError, RuntimeError, OSError):
+                continue
+            try:
+                bases[rel] = target.read_bytes() if target.is_file() else None
+            except OSError:
+                bases[rel] = None
+        return bases
+
+    def _delta_after_write(self, paths: list[str]) -> str:
+        """The structural delta of a write, as text to append to its result."""
+        _lead, text = self._write_delta(paths)
+        return text
+
+    def _write_delta(
+        self, paths: list[str], bases: dict[str, bytes | None] | None = None
+    ) -> tuple[str, str]:
+        """The structural delta of a write: a lead for its result, and the
+        text to append to it.
+
+        The lead names any file the write left unparsable (issue #3232); it
+        needs `bases`, the content before the write, and is empty without.
         Never fails the write: a project that is not indexed yields nothing,
         and any other failure is reported in place of the delta.
         """
@@ -2610,7 +2787,7 @@ class MCPToolsRegistry:
             if self._live_updater is None and (
                 derive_project_name(root) not in self.ingestor.list_projects()
             ):
-                return ""
+                return "", ""
             # The marker-reading hydration, not `_updater_for_reingest`
             # (issue #1783). That helper guards on `_graph_incomplete` alone,
             # which lives on the registry and dies with the process: after a
@@ -2670,6 +2847,7 @@ class MCPToolsRegistry:
                     before_write=lambda: self._begin_writing_or_refuse(project_name),
                 ),
                 repo_root=root,
+                base_source=bases.get if bases is not None else None,
             )
         except (ValueError, ReingestAborted) as e:
             # Raised before any graph change (validation, an abort while the
@@ -2683,7 +2861,7 @@ class MCPToolsRegistry:
             # whichever failure owns it.
             if marked_here is not None:
                 self._abandon_before_writing(marked_here)
-            return "\n\n" + cs.MCP_DELTA_ERROR.format(error=e)
+            return "", "\n\n" + cs.MCP_DELTA_ERROR.format(error=e)
         except Exception as e:
             # The re-ingest may have deleted a subtree it never rebuilt: the
             # same invalidation `_reingest_sync` applies, so no later query
@@ -2705,7 +2883,7 @@ class MCPToolsRegistry:
             # Added on the rebase: this site landed on main (#1525) after the
             # attribution was written, so it had no way to know about it.
             self._flag_from_failed_clear = None
-            return "\n\n" + cs.MCP_DELTA_ERROR.format(error=e)
+            return "", "\n\n" + cs.MCP_DELTA_ERROR.format(error=e)
         if marked_here is not None:
             # Invariant (b): the hydration marked before its constraint
             # migration, so a completed delta must lift it. A failed clear is
@@ -2713,8 +2891,8 @@ class MCPToolsRegistry:
             # this method never raises, so the message is the only channel.
             if (stuck := self._require_marker_cleared(marked_here)) is not None:
                 logger.warning(lg.MCP_DELTA_FAILED.format(error=stuck))
-                return "\n\n" + cs.MCP_DELTA_ERROR.format(error=stuck)
-        return (
+                return "", "\n\n" + cs.MCP_DELTA_ERROR.format(error=stuck)
+        return _parse_error_lead(delta, bases), (
             "\n\n"
             + cs.MCP_DELTA_HEADER
             + "\n"
@@ -2784,7 +2962,8 @@ class MCPToolsRegistry:
             for key, description in params.items()
         }
         properties[cs.MCPParamName.PROJECT] = MCPInputSchemaProperty(
-            type=cs.MCPSchemaType.STRING, description=td.MCP_PARAM_PROJECT
+            type=cs.MCPSchemaType.STRING,
+            description=self._project_default_description(),
         )
         return ToolMetadata(
             name=name,
@@ -3006,6 +3185,17 @@ class MCPToolsRegistry:
             self.ingestor.fetch_all, project_name, target
         )
 
+    def _project_default_description(self) -> str:
+        """The `project` description for a tool that reads one project: it
+        names the project an omitted argument means (issue #2757)."""
+        if self.workspace is None:
+            default = td.MCP_PROJECT_DEFAULT_SERVER.format(
+                project=derive_project_name(Path(self.project_root))
+            )
+        else:
+            default = td.MCP_PROJECT_DEFAULT_WORKSPACE
+        return td.MCP_PARAM_PROJECT_DEFAULT.format(default=default)
+
     def _workspace_scope(self, project: str | None) -> tuple[str | None, str | None]:
         """(the project a request means, why it is refused) under a workspace.
 
@@ -3202,7 +3392,11 @@ class MCPToolsRegistry:
             cs.MCPToolName.CALLERS,
             project,
             lambda name: graph_query.callers(
-                self.ingestor.fetch_all, name, qualified_name, self._depth(depth)
+                self.ingestor.fetch_all,
+                name,
+                qualified_name,
+                self._depth(depth),
+                self._source_root_for(name),
             ),
             target=qualified_name,
         )
@@ -3214,7 +3408,11 @@ class MCPToolsRegistry:
             cs.MCPToolName.CALLEES,
             project,
             lambda name: graph_query.callees(
-                self.ingestor.fetch_all, name, qualified_name, self._depth(depth)
+                self.ingestor.fetch_all,
+                name,
+                qualified_name,
+                self._depth(depth),
+                self._source_root_for(name),
             ),
             target=qualified_name,
         )
@@ -3259,7 +3457,12 @@ class MCPToolsRegistry:
                 graph_query.importers_through_reexports
                 if through_reexports
                 else graph_query.importers
-            )(self.ingestor.fetch_all, name, module_qualified_name),
+            )(
+                self.ingestor.fetch_all,
+                name,
+                module_qualified_name,
+                self._source_root_for(name),
+            ),
             target=module_qualified_name,
         )
 
@@ -3360,7 +3563,8 @@ class MCPToolsRegistry:
                         cs.MCPSchemaType.INTEGER, td.MCP_PARAM_BUDGET_TOKENS
                     ),
                     cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_PROJECT
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
                     ),
                 },
                 required=[cs.MCPParamName.TARGET],
@@ -3431,11 +3635,15 @@ class MCPToolsRegistry:
                     cs.MCPParamName.ALLOW_HEURISTIC: prop(
                         cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_ALLOW_HEURISTIC
                     ),
+                    cs.MCPParamName.ALLOW_EXTERNAL_OVERRIDE: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_ALLOW_EXTERNAL_OVERRIDE
+                    ),
                     cs.MCPParamName.DRY_RUN: prop(
                         cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
                     ),
                     cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_PROJECT
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
                     ),
                 },
                 required=[cs.MCPParamName.QUALIFIED_NAME, cs.MCPParamName.NEW_NAME],
@@ -3467,7 +3675,8 @@ class MCPToolsRegistry:
                         cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_MOVE_DRY_RUN
                     ),
                     cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_PROJECT
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
                     ),
                 },
                 required=[
@@ -3740,6 +3949,7 @@ class MCPToolsRegistry:
         allow_heuristic: bool = False,
         dry_run: bool = False,
         project: str | None = None,
+        allow_external_override: bool = False,
     ) -> object:
         # The graph read and the edit share the ingestor lock (taken by
         # `_graph_query`): a rebuild landing between planning and writing
@@ -3748,11 +3958,29 @@ class MCPToolsRegistry:
             cs.MCPToolName.RENAME,
             project,
             lambda name: self._run_rename(
-                name, qualified_name, new_name, allow_heuristic, dry_run
+                name,
+                qualified_name,
+                new_name,
+                allow_heuristic,
+                dry_run,
+                allow_external_override,
             ),
         )
 
-    def _rename_reingest_updater(self, project_name: str) -> GraphUpdater:
+    def _retained_updater_for(self, project_name: str) -> GraphUpdater | None:
+        """The warm updater a rename re-ingests through, if this project has one.
+
+        Without one the rename hydrates a cold updater, which marks the
+        project before it builds (`_hydrate_reingest_updater`).
+        """
+        retained = self._live_updater
+        if retained is None or retained.project_name != project_name:
+            return None
+        return retained
+
+    def _rename_reingest_updater(
+        self, project_name: str, purged: list[int | None] | None = None
+    ) -> GraphUpdater:
         """The updater the rename re-ingests through, refusing a partial graph.
 
         A retained updater for THIS project is reused as-is: it is warm, and
@@ -3777,9 +4005,9 @@ class MCPToolsRegistry:
         cognitive-complexity limit; choosing the updater and refusing over a
         partial graph is one decision, and wrapping the call is another.
         """
-        retained = self._live_updater
-        if retained is None or retained.project_name != project_name:
-            return self._hydrate_reingest_updater(project_name)
+        retained = self._retained_updater_for(project_name)
+        if retained is None:
+            return self._hydrate_reingest_updater(project_name, purged)
         # Recovery FIRST, then the latch: reading the latch before
         # `_persisted_incomplete` can clear a stranded recoverable marker left
         # this path refusing a rename the cold path allows.
@@ -3795,7 +4023,10 @@ class MCPToolsRegistry:
         return retained
 
     def _guarded_rename_reingest(
-        self, project_name: str
+        self,
+        project_name: str,
+        clear_errors: list[str] | None = None,
+        purged: list[int | None] | None = None,
     ) -> Callable[[list[str]], ReingestReport] | None:
         """The rename's re-ingest callback, behind the incomplete-run marker.
 
@@ -3811,13 +4042,17 @@ class MCPToolsRegistry:
         `writing=False` at the mark, because the updater's prologue is
         read-only; `before_write` advances the phase at the exact point the
         first delete is about to be issued.
+
+        A clear that fails is appended to `clear_errors`, so the rename
+        reports it rather than reading as a clean success (CodeRabbit, PR
+        #2900). A hydration's purge count goes to `purged`.
         """
         if (
             self._live_updater is None
             and project_name not in self.ingestor.list_projects()
         ):
             return None
-        updater = self._rename_reingest_updater(project_name)
+        updater = self._rename_reingest_updater(project_name, purged)
 
         def guarded(paths: list[str]) -> ReingestReport:
             if (
@@ -3858,10 +4093,15 @@ class MCPToolsRegistry:
                     # round of this PR shipped a marker with no expressible
                     # exit and refused every later run for the process
                     # lifetime, which was worse than the leak it replaced.
-                    self._require_marker_cleared(project_name)
+                    record_clear()
                 raise
-            self._require_marker_cleared(project_name)
+            record_clear()
             return report
+
+        def record_clear() -> None:
+            stuck = self._require_marker_cleared(project_name)
+            if stuck is not None and clear_errors is not None:
+                clear_errors.append(stuck)
 
         return guarded
 
@@ -3872,6 +4112,7 @@ class MCPToolsRegistry:
         new_name: str,
         allow_heuristic: bool,
         dry_run: bool,
+        allow_external_override: bool = False,
     ) -> object:
         from codebase_rag.editing.rename import RenameRefused, rename, sites_for
 
@@ -3885,6 +4126,32 @@ class MCPToolsRegistry:
             return {
                 cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
             }
+        # Hydrating a cold updater puts this run's marker down before the
+        # rename knows whether it will re-ingest at all, and only the
+        # re-ingest callback clears it. A preview or a refusal never calls
+        # it, so the marker outlived the call and every graph tool refused
+        # the project as incomplete, for good (issue #2801). Hydration stays
+        # up front: it is what refuses a rename over a partial graph, or one
+        # whose marker cannot be written, before any file changes.
+        hydrates = self._retained_updater_for(project_name) is None
+        guarded: Callable[[list[str]], ReingestReport] | None = None
+        reingested: list[list[str]] = []
+        clear_errors: list[str] = []
+        # What hydration's constraint migration purged. Counted, not probed
+        # beforehand: with a legacy constraint in force it removes every
+        # Folder/File two projects own, which no probe sees for projects over
+        # one root (CodeRabbit, PR #2900).
+        hydration_purged: list[int | None] = []
+        # None until the rename says what it left on disk: an exception out
+        # of a commit can leave a written file behind when its restore fails
+        # too (CodeRabbit, PR #2900), so only a returned report or a refusal,
+        # raised before any edit, settles it. A preview stages in memory and
+        # never commits, so it leaves nothing whatever it raises; a failed
+        # preview keeping the marker would refuse a healthy project (Greptile,
+        # PR #2900).
+        edits_remain: bool | None = False if dry_run else None
+        marker_error: str | None = None
+        refusal: RenameRefused | None = None
         try:
             # The applied rename is held to its postcondition contract through
             # the scoped re-ingest (issue #1531); a project that is not indexed
@@ -3893,7 +4160,10 @@ class MCPToolsRegistry:
             # root above, and the guarded callback rejects a cached updater
             # built for a different project, so the delta is measured under
             # the same name the re-ingest writes.
-            reingest = self._guarded_rename_reingest(project_name)
+            guarded = self._guarded_rename_reingest(
+                project_name, clear_errors, hydration_purged
+            )
+            reingest = None if guarded is None else _recording(guarded, reingested)
             report = rename(
                 root,
                 self.ingestor.fetch_all,
@@ -3904,15 +4174,42 @@ class MCPToolsRegistry:
                 dry_run=dry_run,
                 reingest=reingest,
                 heuristic_opt_in=cs.MCPParamName.ALLOW_HEURISTIC,
+                allow_external_override=allow_external_override,
             )
+            edits_remain = report.applied
         except RenameRefused as refused:
+            refusal = refused
+            edits_remain = False
+        finally:
+            # The callback, once called, settles the marker itself (cleared,
+            # or kept over a graph it may have written). Uncalled, nothing
+            # touched the graph after hydration, so the run is complete -- if
+            # hydration purged nothing and no edit is left on disk. A rename
+            # that committed its edits but never re-ingested (its graph read
+            # failed) leaves a graph behind the tree, and the marker stays
+            # rather than coming off until the re-mark below (CodeRabbit, PR
+            # #2900). A failed clear raises the in-process flag and is
+            # reported in the result, never dropped.
+            if (
+                hydrates
+                and guarded is not None
+                and not reingested
+                and hydration_purged == [0]
+                and edits_remain is False
+            ):
+                marker_error = self._require_marker_cleared(project_name)
+        if marker_error is None and clear_errors:
+            marker_error = clear_errors[-1]
+        if refusal is not None:
             return {
-                cs.DICT_KEY_ERROR: str(refused),
-                cs.KEY_AMBIGUOUS: sites_for(refused.ambiguous),
-                cs.KEY_UNLOCATABLE: list(refused.unlocatable),
-                cs.KEY_UNPLANNED: sites_for(refused.unplanned),
+                cs.DICT_KEY_ERROR: " ".join(
+                    part for part in (str(refusal), marker_error) if part
+                ),
+                cs.KEY_AMBIGUOUS: sites_for(refusal.ambiguous),
+                cs.KEY_UNLOCATABLE: list(refusal.unlocatable),
+                cs.KEY_UNPLANNED: sites_for(refusal.unplanned),
             }
-        payload_marker_error: str | None = None
+        payload_marker_error: str | None = marker_error
         if getattr(report, "graph_incomplete", False):
             # The rollback's re-ingest failed: the same invalidation the
             # scoped re-ingest applies, so no later call reuses a partial graph.
@@ -3967,7 +4264,8 @@ class MCPToolsRegistry:
                         cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
                     ),
                     cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_PROJECT
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
                     ),
                 },
                 required=[
@@ -4239,8 +4537,11 @@ class MCPToolsRegistry:
         self, file_path: str, target_code: str, replacement_code: str
     ) -> str:
         logger.info(lg.MCP_SURGICAL_REPLACE.format(path=file_path))
+        if refused := self._sensitive_write_refused(file_path):
+            return refused
         try:
             async with self._ingestor_lock:
+                bases = self._base_sources([file_path])
                 result = await _plain_function(self._file_editor_tool)(
                     file_path=file_path,
                     target_code=target_code,
@@ -4248,8 +4549,10 @@ class MCPToolsRegistry:
                 )
                 if str(result) != cs.MSG_SURGICAL_SUCCESS.format(path=file_path):
                     return te.ToolFailure(result)
-                delta = await _run_in_thread(self._delta_after_write, [file_path])
-                return str(result) + delta
+                lead, delta = await _run_in_thread(
+                    self._write_delta, [file_path], bases
+                )
+                return lead + str(result) + delta
         except Exception as e:
             logger.error(lg.MCP_ERROR_REPLACE.format(error=e))
             return te.failure(e)
@@ -4288,17 +4591,29 @@ class MCPToolsRegistry:
             logger.error(lg.MCP_ERROR_READ.format(error=e))
             return te.failure(e)
 
+    def _sensitive_write_refused(self, file_path: str) -> te.ToolFailure | None:
+        if settings.ALLOW_SENSITIVE_WRITES or not self.file_reader.is_sensitive(
+            file_path
+        ):
+            return None
+        return te.failure(cs.MCP_WRITE_SENSITIVE_REFUSED.format(path=file_path))
+
     async def write_file(self, file_path: str, content: str) -> str:
         logger.info(lg.MCP_WRITE_FILE.format(path=file_path))
+        if refused := self._sensitive_write_refused(file_path):
+            return refused
         try:
             async with self._ingestor_lock:
+                bases = self._base_sources([file_path])
                 result = await _plain_function(self._file_writer_tool)(
                     file_path=file_path, content=content
                 )
                 if not result.success:
                     return te.failure(result.error_message)
-                delta = await _run_in_thread(self._delta_after_write, [file_path])
-                return cs.MCP_WRITE_SUCCESS.format(path=file_path) + delta
+                lead, delta = await _run_in_thread(
+                    self._write_delta, [file_path], bases
+                )
+                return lead + cs.MCP_WRITE_SUCCESS.format(path=file_path) + delta
         except Exception as e:
             logger.error(lg.MCP_ERROR_WRITE.format(error=e))
             return te.failure(e)

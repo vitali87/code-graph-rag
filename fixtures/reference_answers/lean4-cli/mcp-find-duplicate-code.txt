@@ -1,0 +1,18 @@
+> tools/call find_duplicate_code {}
+isError: false
+--- text
+Found 3 duplicate group(s) in project 'lean4-cli' (largest first; each function is in one group; 'exact' groups are certain copies, 'similar' groups link near-copies and carry a score range):
+1. exact (100% similar):
+   - lean4-cli.Cli.Basic.Cli.Parsed.Cmd.subCmd?  Cli/Basic.lean:520-520
+   - lean4-cli.Cli.Basic.Cli.Parsed.flag?  Cli/Basic.lean:551-551
+   - lean4-cli.Cli.Basic.Cli.Parsed.positionalArg?  Cli/Basic.lean:553-553
+   - lean4-cli.Cli.Basic.Cli.ExtendableCmd.subCmd?  Cli/Basic.lean:791-791
+   - lean4-cli.Cli.Basic.Cli.Cmd.subCmd?  Cli/Basic.lean:929-929
+2. exact (100% similar):
+   - lean4-cli.Cli.Basic.Cli.ParseM.pushParsedFlag  Cli/Basic.lean:1338-1339
+   - lean4-cli.Cli.Basic.Cli.ParseM.pushParsedPositionalArg  Cli/Basic.lean:1340-1341
+   - lean4-cli.Cli.Basic.Cli.ParseM.pushParsedVariableArg  Cli/Basic.lean:1342-1343
+3. exact (100% similar):
+   - lean4-cli.Cli.Basic.Cli.ExtendableCmd.mk  Cli/Basic.lean:693-708
+   - lean4-cli.Cli.Basic.Cli.ExtendableCmd.mkWithHelpAndVersionFlags  Cli/Basic.lean:724-739
+12 symbol(s) had no structural fingerprint and were not analyzed.

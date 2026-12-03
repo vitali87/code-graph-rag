@@ -120,6 +120,11 @@ _PY_SCOPES = (
     ast.DictComp,
     ast.GeneratorExp,
 )
+_PY_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_PY_NESTED_SCOPES = (*_PY_SCOPES, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+# A node to walk, the receiver names an enclosing function, lambda or
+# comprehension hides there, and those the class body it sits in hides.
+_Scoped = tuple[ast.AST, frozenset[str], frozenset[str]]
 _PY_STAR = "*"
 _PY_ALL = "__all__"
 _PY_PRIVATE = "_"
@@ -147,6 +152,13 @@ _TYPE_CHECKING_GUARDS = frozenset({_TYPE_CHECKING, f"typing.{_TYPE_CHECKING}"})
 _TYPE_CHECKING_IMPORT = f"from typing import {_TYPE_CHECKING}"
 _TYPE_CHECKING_HEAD = f"if {_TYPE_CHECKING}:\n"
 _PY_INDENT = "    "
+# Names that answer where the module itself lives. Code reading them (a data
+# file beside it through `Path(__file__).parent`, a sibling resource through
+# `__package__`) resolves against the destination once moved, so it passed
+# its contract and then read other files or none (Greptile).
+_PY_OWN_LOCATION = frozenset({"__file__", "__spec__", "__package__"})
+_JS_OWN_LOCATION = frozenset({"__dirname", "__filename"})
+_JS_IMPORT_META = "import.meta"
 
 
 class MoveRefused(ValueError):
@@ -239,6 +251,382 @@ def _module_bound(text: str, module: str) -> bool:
 
 def _uses(text: str, name: str) -> bool:
     return re.search(_IDENTIFIER % re.escape(name), text) is not None
+
+
+def _refuse_own_location(
+    qn: str,
+    text: str,
+    node: Node,
+    language: cs.SupportedLanguage | None,
+    old_path: str,
+    new_path: str,
+) -> None:
+    """Refuse a definition that reads its own module's location."""
+    if language == cs.SupportedLanguage.PYTHON:
+        tree = _py_tree(text.encode(cs.ENCODING_UTF8))
+        found = (
+            {
+                n.id
+                for n in ast.walk(tree)
+                if isinstance(n, ast.Name) and n.id in _PY_OWN_LOCATION
+            }
+            if tree is not None
+            else set()
+        )
+    else:
+        found = set()
+        stack = [node]
+        while stack:
+            current = stack.pop()
+            spelled = _text(current)
+            if (current.type == cs.TS_IDENTIFIER and spelled in _JS_OWN_LOCATION) or (
+                current.type == cs.TS_META_PROPERTY and spelled == _JS_IMPORT_META
+            ):
+                found.add(spelled)
+            stack.extend(current.children)
+    if found:
+        raise MoveRefused(
+            cs.MOVE_READS_OWN_LOCATION.format(
+                qn=qn,
+                names=cs.SEPARATOR_COMMA_SPACE.join(sorted(found)),
+                path=old_path,
+                new_path=new_path,
+            )
+        )
+
+
+def _py_tree(source: bytes) -> ast.Module | None:
+    # Parsed from text: a coding cookie would otherwise re-decode the UTF-8
+    # view the patcher holds, and the offsets would stop matching it.
+    try:
+        return ast.parse(source.decode(cs.ENCODING_UTF8, errors="replace"))
+    except SyntaxError:
+        return None
+
+
+def _absolute_from(node: ast.ImportFrom, path: str) -> str | None:
+    """The module a `from X import ...` in `path` names, dots resolved."""
+    module = node.module or ""
+    if not node.level:
+        return module
+    package = list(Path(path).parent.parts)
+    ups = node.level - 1
+    if ups > len(package):
+        return None
+    parts = package[: len(package) - ups] + [
+        p for p in module.split(cs.SEPARATOR_DOT) if p
+    ]
+    return cs.SEPARATOR_DOT.join(parts)
+
+
+def _module_locals(
+    tree: ast.Module, path: str, module: str
+) -> dict[str, ast.Import | ast.ImportFrom]:
+    """The single names `tree` binds to `module` itself at module level,
+    with the statement binding each.
+
+    `import pkg.util as u` binds `u`, and `from pkg import util` (or
+    `from . import util`) binds `util`. A bare `import pkg.util` binds
+    `pkg`, reached as `pkg.util.helper`, so it is not one of these.
+    """
+    found: dict[str, ast.Import | ast.ImportFrom] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            for local in _locals_bound_to(node, path, module):
+                found[local] = node
+    return found
+
+
+def _locals_bound_to(
+    node: ast.Import | ast.ImportFrom, path: str, module: str
+) -> list[str]:
+    """The names one import statement binds to `module` itself."""
+    if isinstance(node, ast.Import):
+        return [a.asname for a in node.names if a.asname and a.name == module]
+    base = _absolute_from(node, path)
+    if base is None:
+        return []
+    prefix = f"{base}{cs.SEPARATOR_DOT}" if base else ""
+    return [a.asname or a.name for a in node.names if f"{prefix}{a.name}" == module]
+
+
+def _dotted_name(node: ast.expr) -> str | None:
+    """`pkg.util` for the expression `pkg.util`, None for anything else."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _dotted_name(node.value)
+        return None if base is None else f"{base}{cs.SEPARATOR_DOT}{node.attr}"
+    return None
+
+
+def _parameters(arguments: ast.arguments) -> set[str]:
+    every = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+    every += [a for a in (arguments.vararg, arguments.kwarg) if a is not None]
+    return {a.arg for a in every}
+
+
+def _scope_locals(body: list[ast.stmt]) -> set[str]:
+    """What a function or class body binds in its own scope: everything it
+    assigns or imports, less what it declares `global`."""
+    bound: set[str] = set()
+    declared: set[str] = set()
+    for statement in body:
+        bound |= _py_bound(statement)
+        stack: list[ast.AST] = [statement]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, ast.Global):
+                declared.update(node.names)
+            elif not isinstance(node, _PY_NESTED_SCOPES):
+                stack.extend(ast.iter_child_nodes(node))
+    return bound - declared
+
+
+def _comprehension_targets(
+    node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+) -> set[str]:
+    return {
+        n.id
+        for generator in node.generators
+        for n in ast.walk(generator.target)
+        if isinstance(n, ast.Name)
+    }
+
+
+def _module_attribute_uses(
+    tree: ast.Module, source: bytes, name: str, receivers: set[str]
+) -> dict[str, dict[int, int]]:
+    """Every `<receiver>.<name>` whose receiver resolves to the module's own
+    binding of it, by receiver, as the receiver's span: start to end.
+
+    The graph's call rows were the sites before, and they miss two ways:
+    no row at all for a call at module scope through a dotted path
+    (`TOTAL = pkg.util.helper()`, a `__main__` block; Greptile TREX), and
+    a row for `util.helper()` where a class body or a comprehension binds
+    its own `util` (Greptile). So the file is read with Python's scoping
+    (`_scoped_children`). The span is the receiver's, not a length taken
+    from its spelling: `pkg.util .helper` is valid Python.
+    """
+    roots = {r.partition(cs.SEPARATOR_DOT)[0] for r in receivers}
+    found: dict[str, dict[int, int]] = {}
+    stack: list[_Scoped] = [(n, frozenset(), frozenset()) for n in tree.body]
+    while stack:
+        node, hidden, by_class = stack.pop()
+        nested = _scoped_children(node, roots, hidden, by_class)
+        if nested is not None:
+            stack += nested
+            continue
+        spelled = _receiver_of(node, name)
+        if (
+            isinstance(node, ast.Attribute)
+            and spelled in receivers
+            and spelled.partition(cs.SEPARATOR_DOT)[0] not in hidden | by_class
+        ):
+            start = line_col_to_byte(source, node.value.lineno, node.value.col_offset)
+            found.setdefault(spelled, {})[start] = _ast_span(source, node.value)[1]
+            continue
+        stack += [(n, hidden, by_class) for n in ast.iter_child_nodes(node)]
+    return found
+
+
+def _receiver_of(node: ast.AST, name: str) -> str | None:
+    """`pkg.util` for the expression `pkg.util.<name>`, None otherwise."""
+    if isinstance(node, ast.Attribute) and node.attr == name:
+        return _dotted_name(node.value)
+    return None
+
+
+def _scoped_children(
+    node: ast.AST, roots: set[str], hidden: frozenset[str], by_class: frozenset[str]
+) -> list[_Scoped] | None:
+    """What a node that opens a scope hands on, each part with the receiver
+    names hidden where it runs; None for a node that opens none.
+
+    A function, lambda or comprehension that binds a name hides the
+    module's for everything inside it; a class body only for its own
+    statements, since a method skips the class scope. A comprehension's
+    first iterable, and a definition's decorators, defaults, annotations
+    and bases, run in the scope around it.
+    """
+    outside: list[_Scoped] = [(n, hidden, by_class) for n in _evaluated_outside(node)]
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        bound = _parameters(node.args) | _scope_locals(node.body)
+        inner = hidden | (roots & bound)
+        return outside + [(n, inner, frozenset()) for n in node.body]
+    if isinstance(node, ast.Lambda):
+        inner = hidden | (roots & _parameters(node.args))
+        return [*outside, (node.body, inner, frozenset())]
+    if isinstance(node, ast.ClassDef):
+        own = frozenset(roots & _scope_locals(node.body))
+        return outside + [(n, hidden, own) for n in node.body]
+    if isinstance(node, _PY_COMPREHENSIONS):
+        inner = hidden | (roots & _comprehension_targets(node))
+        first, *rest = node.generators
+        inside: list[ast.AST] = [first.target, *first.ifs, *rest]
+        inside += [n for n in ast.iter_child_nodes(node) if n not in node.generators]
+        return [(first.iter, hidden, by_class)] + [
+            (n, inner, frozenset()) for n in inside
+        ]
+    return None
+
+
+def _evaluated_outside(node: ast.AST) -> list[ast.AST]:
+    """The parts of a definition that run in the scope around it.
+
+    A function's annotations count: evaluated eagerly or postponed, their
+    names resolve in the scope around it, so leaving `x: util.helper()`
+    on the old module rolled a correct move back (Greptile).
+    """
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+        arguments = node.args
+        parts: list[ast.AST] = [*arguments.defaults]
+        parts += [d for d in arguments.kw_defaults if d is not None]
+        if not isinstance(node, ast.Lambda):
+            parts += node.decorator_list
+            every = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+            every += [a for a in (arguments.vararg, arguments.kwarg) if a is not None]
+            parts += [a.annotation for a in every if a.annotation is not None]
+            if node.returns is not None:
+                parts.append(node.returns)
+        return parts
+    if isinstance(node, ast.ClassDef):
+        return [*node.decorator_list, *node.bases, *(k.value for k in node.keywords)]
+    return []
+
+
+def _module_receivers(
+    tree: ast.Module, source: bytes, path: str, old_spelled: str
+) -> tuple[dict[str, ast.Import | ast.ImportFrom], set[str]]:
+    """The names the file binds to the old module, and those of them (plus
+    the dotted path through a plain `import`) that can be rewritten.
+
+    A name the module also binds some other way may not hold the old
+    module where it is used, so it is left alone.
+    """
+    text = source.decode(cs.ENCODING_UTF8, errors="replace")
+    module_locals = _module_locals(tree, path, old_spelled)
+    receivers = {
+        local
+        for local, statement in module_locals.items()
+        if not _rebound_elsewhere(tree, text, local, statement)
+    }
+    root = old_spelled.partition(cs.SEPARATOR_DOT)[0]
+    if _module_bound(text, root) and not _rebound_elsewhere(tree, text, root, None):
+        receivers.add(old_spelled)
+    return module_locals, receivers
+
+
+def _destination_binding(
+    tree: ast.Module,
+    source: bytes,
+    path: str,
+    new_spelled: str,
+    dropped: list[str],
+    name: str,
+) -> tuple[str, str | None]:
+    """The name a file reaches the destination by, and the import that
+    binds it when the file has none yet.
+
+    The file's own binding of the destination is reused; else its last
+    segment is imported by name. A name the file uses for anything else
+    is refused rather than shadowed, unless it is a binding of the old
+    module the move drops.
+    """
+    bound = _module_locals(tree, path, new_spelled)
+    if bound:
+        return next(iter(bound)), None
+    parent, _dot, leaf = new_spelled.rpartition(cs.SEPARATOR_DOT)
+    text = source.decode(cs.ENCODING_UTF8, errors="replace")
+    if leaf not in dropped and _uses(text, leaf):
+        raise MoveRefused(
+            cs.MOVE_MODULE_NAME_TAKEN.format(path=path, name=name, local=leaf)
+        )
+    return leaf, f"from {parent} import {leaf}" if parent else f"import {leaf}"
+
+
+def _drop_bindings(
+    patcher: Patcher,
+    path: str,
+    source: bytes,
+    module_locals: dict[str, ast.Import | ast.ImportFrom],
+    dropped: list[str],
+    statement: str | None,
+) -> str | None:
+    """Remove the `dropped` bindings of the old module, putting `statement`
+    in the place of the first import left empty; returns it when no such
+    place was found."""
+    # One edit per statement: `from pkg import util, util as u` binds two.
+    nodes = {id(module_locals[local]): module_locals[local] for local in dropped}
+    for node in nodes.values():
+        span = _ast_span(source, node)
+        kept = [a for a in node.names if (a.asname or a.name) not in dropped]
+        if kept:
+            patcher.replace_span(path, span, _py_import_text(node, kept))
+        elif statement is not None:
+            patcher.replace_span(path, span, statement)
+            statement = None
+        else:
+            patcher.replace_span(path, *_drop_statement(source, span))
+    return statement
+
+
+def _rebound_elsewhere(
+    tree: ast.Module, text: str, root: str, own: ast.stmt | None
+) -> bool:
+    """Whether the module binds `root` other than by `own` (the import that
+    binds the old module to it) or a plain `import root.sub`, which binds
+    the same package: then a use of it at module scope may not reach the
+    old module, depending on which binding ran last."""
+    for statement in tree.body:
+        if statement is own:
+            continue
+        if isinstance(statement, ast.Import):
+            if any(
+                alias.asname == root
+                for alias in statement.names
+                if alias.asname is not None
+            ):
+                return True
+            continue
+        if root in _py_bound(statement):
+            return True
+    return root in _global_writes(text)
+
+
+def _ast_span(source: bytes, node: ast.stmt | ast.expr) -> tuple[int, int]:
+    end_line = node.end_lineno or node.lineno
+    end_col = node.end_col_offset if node.end_col_offset is not None else 0
+    return (
+        line_col_to_byte(source, node.lineno, node.col_offset),
+        line_col_to_byte(source, end_line, end_col),
+    )
+
+
+def _py_import_text(node: ast.Import | ast.ImportFrom, names: list[ast.alias]) -> str:
+    """`node` rewritten to bind only `names`."""
+    entries = cs.SEPARATOR_COMMA_SPACE.join(
+        f"{a.name} as {a.asname}" if a.asname else a.name for a in names
+    )
+    if isinstance(node, ast.Import):
+        return f"import {entries}"
+    return f"from {cs.SEPARATOR_DOT * node.level}{node.module or ''} import {entries}"
+
+
+def _drop_statement(
+    source: bytes, span: tuple[int, int]
+) -> tuple[tuple[int, int], str]:
+    """The edit removing the statement at `span`: its whole line when it has
+    the line to itself (a trailing comment goes with it), else `pass`, so
+    a `;` it shares a line with still parses."""
+    start, end = span
+    line_start = source.rfind(b"\n", 0, start) + 1
+    line_end = source.find(b"\n", end)
+    line_end = len(source) if line_end < 0 else line_end
+    rest = source[end:line_end].strip()
+    if source[line_start:start].strip() or (rest and not rest.startswith(b"#")):
+        return span, "pass"
+    return (line_start, min(line_end + 1, len(source))), ""
 
 
 def _py_bound(node: ast.AST) -> set[str]:
@@ -912,6 +1300,9 @@ class Mover:
         # which changes its shape: the contract must then take the move's
         # word for the pairing.
         self._reshaped = False
+        # What the moved definition holds, as suffixes of its name, when
+        # `_reshaped`: those pairs are declared reshaped too.
+        self._inner_suffixes: tuple[str, ...] = ()
 
     def _parse(
         self, path: str, source: bytes
@@ -951,12 +1342,21 @@ class Mover:
         if existing is not None:
             _language, target_root = self._parse(new_path, existing)
         cut = _cut_span(source, node)
+        _refuse_own_location(qn, cut.text, node, language, old_path, new_path)
         moved_text = (
             self._rebase_local_imports(source, top, cut, qn, old_path, new_path)
             if language == cs.SupportedLanguage.PYTHON
             else cut.text
         )
         self._reshaped = moved_text != cut.text
+        # A respelled import inside a method reshapes the method as well as
+        # its class, and only the pairs the move names are taken on its
+        # word: naming the class alone left the method unpaired, so the
+        # contract read it as removed and added and undid a correct move
+        # (Greptile).
+        self._inner_suffixes = (
+            self._nested_suffixes(qn, old_path) if self._reshaped else ()
+        )
         # A JS definition exported by its own `export { helper }` lost the
         # export with the cut: the destination did not export it, and every
         # rewritten importer (and the old module's import of it back)
@@ -1065,12 +1465,15 @@ class Mover:
             patcher, new_path, existing, target_root, source, paste, language
         )
         # 3. Importers, and uses through a module import (`pkg.util.helper`).
-        self._retarget_attribute_uses(
-            patcher, qn, old_spelled, new_spelled, name, language
+        through_module = self._retarget_attribute_uses(
+            patcher, qn, old_module, old_spelled, new_spelled, name, language
         )
         importers, unchanged = self._retarget_importers(
             patcher, old_module, old_spelled, new_spelled, new_path, name, language
         )
+        # A file whose calls through the module were rewritten is rewired
+        # as much as one whose import was; the preview counted only these.
+        importers = sorted(set(importers) | through_module)
         files = sorted(set(patcher.pending) | {new_path})
         report = MoveReport(
             qualified_name=qn,
@@ -1670,6 +2073,35 @@ class Mover:
             out.setdefault(narrowed, _NeededImport(narrowed, target, bound))
         return list(out.values())
 
+    def _definitions_in(self, path: str) -> list[ResultRow]:
+        """The graph's definition rows for the file at `path`."""
+        return self.fetch_all(
+            cq.CYPHER_DELTA_DEFINITIONS,
+            {
+                cs.KEY_PROJECT_PREFIX: f"{self.project}{cs.SEPARATOR_DOT}",
+                cs.KEY_LONGER_PROJECT_PREFIXES: list(
+                    _longer_project_prefixes(self.fetch_all, self.project)
+                ),
+                cs.CYPHER_PARAM_PATHS: [path],
+            },
+        )
+
+    def _nested_suffixes(self, qn: str, path: str) -> tuple[str, ...]:
+        """What the graph defines inside `qn` (`run`, `Inner.go`), relative
+        to it."""
+        prefix = f"{qn}{cs.SEPARATOR_DOT}"
+        return tuple(
+            sorted(
+                {
+                    other[len(prefix) :]
+                    for row in self._definitions_in(path)
+                    if (other := str(row.get(cs.KEY_QUALIFIED_NAME) or "")).startswith(
+                        prefix
+                    )
+                }
+            )
+        )
+
     def _needed_from_old(
         self,
         old_path: str,
@@ -1684,18 +2116,8 @@ class Mover:
         instead; without it the move parsed, passed its contract, and died
         with a NameError the first time the moved code ran.
         """
-        rows = self.fetch_all(
-            cq.CYPHER_DELTA_DEFINITIONS,
-            {
-                cs.KEY_PROJECT_PREFIX: f"{self.project}{cs.SEPARATOR_DOT}",
-                cs.KEY_LONGER_PROJECT_PREFIXES: list(
-                    _longer_project_prefixes(self.fetch_all, self.project)
-                ),
-                cs.CYPHER_PARAM_PATHS: [old_path],
-            },
-        )
         names: set[str] = set()
-        for row in rows:
+        for row in self._definitions_in(old_path):
             other = row.get(cs.KEY_NAME)
             qn = str(row.get(cs.KEY_QUALIFIED_NAME) or "")
             if (
@@ -2068,52 +2490,143 @@ class Mover:
         self,
         patcher: Patcher,
         qn: str,
+        old_module: str,
         old_spelled: str,
         new_spelled: str,
         name: str,
         language: cs.SupportedLanguage | None,
-    ) -> None:
-        """`pkg.util.helper(...)` through `import pkg.util` follows the move."""
-        if language != cs.SupportedLanguage.PYTHON:
-            return
-        old_attr = f"{old_spelled}{cs.SEPARATOR_DOT}{name}".encode(cs.ENCODING_UTF8)
-        new_attr = f"{new_spelled}{cs.SEPARATOR_DOT}{name}"
-        touched: set[str] = set()
-        for row in graph_query.callers(self.fetch_all, self.project, qn):
-            path, line, col = row["path"], row["line"], row["col"]
-            if not isinstance(path, str) or line is None or col is None:
-                continue
-            try:
-                source = patcher.source(path)
-            except PatcherError:
-                continue
-            start = line_col_to_byte(source, line, col)
-            end = line_col_to_byte(
-                source, row["end_line"] or line, row["end_col"] or col
-            )
-            at = self._qualified_use_at(source, start, end, old_attr, name)
-            if at is None:
-                continue
-            patcher.replace_span(path, (at, at + len(old_attr)), new_attr)
-            if path not in touched:
-                touched.add(path)
-                self._import_module(patcher, path, source, new_spelled)
+    ) -> set[str]:
+        """Calls reaching the moved name through its module follow the move;
+        returns the files rewritten.
 
-    @staticmethod
-    def _qualified_use_at(
-        source: bytes, start: int, end: int, old_attr: bytes, name: str
-    ) -> int | None:
-        """Where the call site spanning `start`..`end` spells `old_attr`
-        (`pkg.util.helper`), or None when it does not."""
-        at = source.find(old_attr, start, end)
-        if at >= 0:
-            return at
-        # A member call's site starts at its name (#3166), past the
-        # module path it is reached through.
-        at = start + len(name.encode(cs.ENCODING_UTF8)) - len(old_attr)
-        if at < 0 or source[at : at + len(old_attr)] != old_attr:
-            return None
-        return at
+        `pkg.util.helper(...)` through `import pkg.util` becomes
+        `pkg.new.helper(...)`. `util.helper(...)` through `from pkg import
+        util` or `import pkg.util as util` was left alone: the old module no
+        longer had `helper`, so the contract rolled every such move back
+        (Greptile TREX). It now goes through `_retarget_local_uses`.
+
+        The graph names the files (callers and importers of the old
+        module); `_module_attribute_uses` finds the sites in each, by
+        Python's scoping rather than the graph's call rows.
+        """
+        if language != cs.SupportedLanguage.PYTHON:
+            return set()
+        return {
+            path
+            for path in self._module_users(qn, old_module)
+            if self._retarget_file(patcher, path, old_spelled, new_spelled, name)
+        }
+
+    def _module_users(self, qn: str, old_module: str) -> list[str]:
+        """The files that call `qn` or import the old module."""
+        rows = [
+            *graph_query.callers(self.fetch_all, self.project, qn),
+            *graph_query.importers(self.fetch_all, self.project, old_module),
+        ]
+        return sorted({r["path"] for r in rows if isinstance(r["path"], str)})
+
+    def _retarget_file(
+        self,
+        patcher: Patcher,
+        path: str,
+        old_spelled: str,
+        new_spelled: str,
+        name: str,
+    ) -> bool:
+        """Rewrite one file's uses of the moved name through the old module;
+        whether there were any."""
+        try:
+            source = patcher.source(path)
+        except PatcherError:
+            return False
+        tree = _py_tree(source)
+        if tree is None:
+            return False
+        module_locals, receivers = _module_receivers(tree, source, path, old_spelled)
+        found = _module_attribute_uses(tree, source, name, receivers)
+        # Receiver spans, start to end, of `pkg.util` in `pkg.util.helper`.
+        dotted = found.pop(old_spelled, {})
+        for at, end in sorted(dotted.items()):
+            patcher.replace_span(path, (at, end), new_spelled)
+        if dotted:
+            self._import_module(patcher, path, source, new_spelled)
+        if found:
+            self._retarget_local_uses(
+                patcher,
+                path,
+                source,
+                tree,
+                {local: set(spans) for local, spans in found.items()},
+                module_locals,
+                new_spelled,
+                name,
+            )
+        return bool(dotted or found)
+
+    def _retarget_local_uses(
+        self,
+        patcher: Patcher,
+        path: str,
+        source: bytes,
+        tree: ast.Module,
+        local_uses: dict[str, set[int]],
+        module_locals: dict[str, ast.Import | ast.ImportFrom],
+        new_spelled: str,
+        name: str,
+    ) -> None:
+        """Point `util.helper` at the destination, `util` being a name the
+        file binds to the old module.
+
+        The receiver becomes the name the file already binds to the
+        destination, else the destination's last segment imported by name
+        (`from pkg import new`). A name the file uses for anything else is
+        refused rather than shadowed. A binding of the old module whose
+        every use was rewritten is dropped: left in place it is an import of
+        a module the move may have vacated, which the contract counts as
+        stale and rolls back. One the file exports is kept (Greptile):
+        dropping it broke `from caller import util` and the star imports
+        that carried it, and the contract does not see either.
+        """
+        names = [n.id for n in ast.walk(tree) if isinstance(n, ast.Name)]
+        exported = self._exported(path, source)
+        dropped = [
+            local
+            for local, ats in local_uses.items()
+            if names.count(local) == len(ats) and not exported(local)
+        ]
+        receiver, statement = _destination_binding(
+            tree, source, path, new_spelled, dropped, name
+        )
+        for local, ats in local_uses.items():
+            for at in sorted(ats):
+                patcher.replace_span(path, (at, at + len(local)), receiver)
+        statement = _drop_bindings(
+            patcher, path, source, module_locals, dropped, statement
+        )
+        if statement is not None:
+            _language, root = self._parse(path, source)
+            at = _import_block_end(source, root)
+            patcher.replace_span(path, (at, at), f"{statement}\n")
+
+    def _exported(self, path: str, source: bytes) -> Callable[[str], bool]:
+        """Whether a module-level name of `path` is one other modules take:
+        imported from it by name, listed in its `__all__`, or carried by a
+        star import of it."""
+        module = base_module_qn(Path(path), self.project)
+        taken = {
+            row["imported_name"]
+            for row in graph_query.importers(self.fetch_all, self.project, module)
+        }
+        text = source.decode(cs.ENCODING_UTF8, errors="replace")
+        # Without a star importer, only an `__all__` makes a name public.
+        listed = cs.IMPORTED_NAME_WILDCARD in taken or _PY_ALL in _module_scope_names(
+            text
+        )
+
+        def exported(local: str) -> bool:
+            return local in taken or (listed and _star_exports(source, local))
+
+        return exported
 
     def _import_module(
         self, patcher: Patcher, path: str, source: bytes, module: str
@@ -2188,6 +2701,20 @@ class Mover:
     def _enforce_contract(self, report: MoveReport) -> MoveReport:
         assert self.reingest is not None
         renamed = (report.qualified_name, report.new_qualified_name)
+        reshaped = (
+            (
+                renamed,
+                *(
+                    (
+                        f"{renamed[0]}{cs.SEPARATOR_DOT}{suffix}",
+                        f"{renamed[1]}{cs.SEPARATOR_DOT}{suffix}",
+                    )
+                    for suffix in self._inner_suffixes
+                ),
+            )
+            if self._reshaped
+            else ()
+        )
         try:
             delta = measure(
                 self.fetch_all,
@@ -2200,7 +2727,7 @@ class Mover:
                 # without it the move of one reads as a removal plus an
                 # addition.
                 declared_renames=(renamed,),
-                reshaped_renames=(renamed,) if self._reshaped else (),
+                reshaped_renames=reshaped,
             )
         # The move has landed; a graph that cannot be measured is reported,
         # never raised past the committed edit (as for change_signature).

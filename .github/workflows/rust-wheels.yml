@@ -50,7 +50,9 @@ jobs:
             echo "The crate is new on this branch."
             exit 0
           fi
-          if git diff --quiet "$BASE"...HEAD -- "$CRATE/src" "$CRATE/Cargo.toml" "$CRATE/Cargo.lock"; then
+          # `shims` holds the path crates compiled into the library beside
+          # `src` (Cargo.toml, `[patch.crates-io]`).
+          if git diff --quiet "$BASE"...HEAD -- "$CRATE/src" "$CRATE/shims" "$CRATE/Cargo.toml" "$CRATE/Cargo.lock"; then
             echo "The library is unchanged."
             exit 0
           fi
@@ -88,7 +90,7 @@ jobs:
       # build tools come from no cache another run could have written.
       # setup-uv's default would cache a dispatched publish.
       - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
 
@@ -129,7 +131,7 @@ jobs:
 
   macos:
     name: Wheel universal2-apple-darwin
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
     env:
       MACOSX_DEPLOYMENT_TARGET: "10.13"
@@ -144,7 +146,7 @@ jobs:
       # build tools come from no cache another run could have written.
       # setup-uv's default would cache a dispatched publish.
       - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
 
@@ -187,7 +189,7 @@ jobs:
       # build tools come from no cache another run could have written.
       # setup-uv's default would cache a dispatched publish.
       - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
 
@@ -227,7 +229,7 @@ jobs:
             wheel: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             wheel: aarch64-unknown-linux-gnu
-          - os: macos-14
+          - os: macos-15
             wheel: universal2-apple-darwin
           - os: macos-15-intel
             wheel: universal2-apple-darwin
@@ -248,7 +250,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           # Only a pull request's run uses the cache: in publish.yml's run
           # every job can upload an artifact that publish-rust then ships.
@@ -272,6 +274,9 @@ jobs:
           uv sync --frozen --extra test --group dev --no-install-package cgr-graph-rs
           uv pip install wheel/*.whl
 
+      # test_grammar_pins.py: the grammars this wheel compiles in are the
+      # pinned ones, py-tree-sitter reads and parses with them as the crate
+      # does, and the parser loader takes C and C++ from them.
       - name: Compare the Rust paths with Python
         shell: bash
         run: |
@@ -279,7 +284,8 @@ jobs:
           uv run --no-sync pytest --tb=short \
             codebase_rag/tests/test_embedded_graph_rust.py \
             codebase_rag/tests/test_embedded_graph_rust_parser.py \
-            codebase_rag/tests/test_embedded_graph_native.py
+            codebase_rag/tests/test_embedded_graph_native.py \
+            codebase_rag/tests/test_grammar_pins.py
 
   # No runner runs musl, so the musl wheels answer the same questions as the
   # glibc wheel inside Alpine, with nothing installed beside them.
@@ -311,7 +317,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           # Only a pull request's run uses the cache: in publish.yml's run
           # every job can upload an artifact that publish-rust then ships.

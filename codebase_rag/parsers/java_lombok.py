@@ -25,6 +25,7 @@ from loguru import logger
 from .. import constants as cs
 from .. import logs as ls
 from ..config import settings
+from ..utils.path_utils import is_enterable_dir, is_utf8_name
 from .java_generated import _build_dirs
 
 _LOMBOK_MARKER = "lombok"
@@ -106,7 +107,10 @@ def _overlay_from_root(
     for expanded in out_dir.rglob(f"*{cs.EXT_JAVA}"):
         rel_in_root = expanded.relative_to(out_dir)
         original = source_root / rel_in_root
-        if not original.is_file():
+        key = original.relative_to(repo_path).as_posix()
+        # The walk leaves out a name that is not UTF-8, so no parse asks for
+        # its expansion, and `overlay_identity` cannot encode it (#3722).
+        if not original.is_file() or not is_utf8_name(key):
             continue
         try:
             expanded_bytes = expanded.read_bytes()
@@ -116,8 +120,22 @@ def _overlay_from_root(
                 continue
         except OSError:
             continue
-        overlay[original.relative_to(repo_path).as_posix()] = expanded_bytes
+        overlay[key] = expanded_bytes
     return overlay
+
+
+def _delombok_roots(build_dir: Path) -> list[Path]:
+    """The source roots of `build_dir` delombok expands: none unless its
+    build file names Lombok."""
+    if not _lombok_used(build_dir):
+        return []
+    return [
+        root
+        for parts in cs.JAVA_MAVEN_SOURCE_ROOTS
+        # A source root cgr may not enter has nothing the walk indexes, and
+        # `Path.is_dir` raised there on Python 3.12 and 3.13 (#3748).
+        if is_enterable_dir(root := build_dir.joinpath(*parts))
+    ]
 
 
 def build_delombok_overlay(repo_path: Path) -> dict[str, bytes]:
@@ -132,12 +150,7 @@ def build_delombok_overlay(repo_path: Path) -> dict[str, bytes]:
         return {}
     overlay: dict[str, bytes] = {}
     for build_dir in _build_dirs(repo_path):
-        if not _lombok_used(build_dir):
-            continue
-        for root_parts in cs.JAVA_MAVEN_SOURCE_ROOTS:
-            source_root = build_dir.joinpath(*root_parts)
-            if not source_root.is_dir():
-                continue
+        for source_root in _delombok_roots(build_dir):
             with tempfile.TemporaryDirectory(prefix="cgr-delombok-") as scratch:
                 if _run_delombok(java, jar, source_root, Path(scratch)):
                     overlay.update(
@@ -146,6 +159,27 @@ def build_delombok_overlay(repo_path: Path) -> dict[str, bytes]:
     if overlay:
         logger.info(ls.DELOMBOK_OVERLAY_BUILT, count=len(overlay))
     return overlay
+
+
+def may_parse_delomboked(repo_path: Path, rel_path: str) -> bool:
+    """Whether the indexer may have parsed `rel_path` from its delombok
+    expansion rather than from the file: a Java source under a root
+    `build_delombok_overlay` expands.
+
+    Answered from the repository alone. Whether java and a Lombok jar were
+    at hand when the project was indexed is not known to a later reader, and
+    what delombok makes of the file is not known without running it, so a
+    file it would leave unchanged answers True as well (issue #3162).
+    """
+    file = repo_path / rel_path
+    if file.suffix != cs.EXT_JAVA:
+        return False
+    return any(
+        file.is_relative_to(root)
+        for build_dir in file.parents
+        if build_dir.is_relative_to(repo_path)
+        for root in _delombok_roots(build_dir)
+    )
 
 
 def current_lombok_version() -> str:

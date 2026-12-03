@@ -20,6 +20,7 @@ import json
 import re
 import subprocess  # nosec B404 - runs cargo, a fixed argument list
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,7 +46,13 @@ TREE_ARGS = (
     "{p}|{l}",
 )
 METADATA_ARGS = (CARGO, "metadata", "--format-version", "1", *FEATURES)
-TREE_LINE = re.compile(r"^(?P<name>\S+) v(?P<version>\S+)(?P<local> \(/[^)]*\))?")
+# A crate built from a directory, this project's own, is followed by that
+# directory: `/...` on Unix, `D:\...` or `\\?\D:\...` as Windows prints it. A
+# git dependency is followed by its URL, and is third party.
+TREE_LINE = re.compile(
+    r"^(?P<name>\S+) v(?P<version>\S+)"
+    r"(?P<local> \((?:/|[A-Za-z]:[\\/]|\\\\)[^)]*\))?"
+)
 DEDUPED_MARK = " (*)"
 
 # The licence reproduced for a crate offering a choice, in order of
@@ -59,6 +66,23 @@ LICENSE_FILES = {
 LICENSE_SPLIT = re.compile(r"\s+OR\s+|/|[()]")
 # `libsqlite3-sys`'s `bundled` feature compiles SQLite's own source in.
 SQLITE_CRATE = "libsqlite3-sys"
+
+# Crates published with a declared licence and no licence file, whose
+# repository keeps none either, so there is no text to copy: tree-sitter-lean4
+# 0.3.0 says MIT in its Cargo.toml, tree-sitter.json and grammar.js, and
+# nowhere else (issue #3838). For these alone the notice is the SPDX text of
+# the declared licence over the authors the crate names. A crate is listed
+# by hand, after looking; one that ships its file is quoted, listed or not.
+WITHOUT_LICENCE_FILE = frozenset({"tree-sitter-lean4"})
+TEMPLATES_DIR = REPO_ROOT / "scripts" / "license_texts"
+TEMPLATES = {"MIT": TEMPLATES_DIR / "MIT.txt"}
+TEMPLATE_HOLDER = re.compile(r"<year>\s*<copyright holders>")
+TEMPLATE_NOTE = (
+    "(This crate ships no licence file; the canonical {licence} text is "
+    "reproduced from the SPDX License List.)"
+)
+AUTHOR_ADDRESS = re.compile(r"\s*<[^>]*>")
+AUTHOR_SEPARATOR = ", "
 
 HEADER = (
     "# Third-party licences\n\n"
@@ -74,6 +98,7 @@ SQLITE_SECTION = (
 )
 ERR_NO_LICENSE = "{name} {version}: no licence among {wanted} in {expression!r}"
 ERR_NO_TEXT = "{name} {version}: no {licence} file in {path}"
+ERR_NO_AUTHOR = "{name} {version}: no author to name as the copyright holder"
 ERR_STALE = (
     "{path} does not match Cargo.lock; run `python scripts/generate_rust_licenses.py`"
 )
@@ -84,6 +109,14 @@ class Crate:
     name: str
     version: str
     licence: str
+
+
+@dataclass(frozen=True)
+class Source:
+    directory: Path
+    repository: str | None
+    # As the crate's manifest lists them, each a name and often an address.
+    authors: tuple[str, ...] = ()
 
 
 def _cargo(args: tuple[str, ...]) -> str:
@@ -106,16 +139,24 @@ def linked_crates() -> list[Crate]:
     return sorted(crates.values(), key=lambda c: (c.name, c.version))
 
 
-def source_dirs() -> dict[tuple[str, str], Path]:
+def sources() -> dict[tuple[str, str], Source]:
     metadata = json.loads(_cargo(METADATA_ARGS))
     return {
-        (p["name"], p["version"]): Path(p["manifest_path"]).parent
+        (p["name"], p["version"]): Source(
+            Path(p["manifest_path"]).parent,
+            p.get("repository"),
+            tuple(p.get("authors") or ()),
+        )
         for p in metadata["packages"]
     }
 
 
+def offered_licences(crate: Crate) -> set[str]:
+    return {part.strip() for part in LICENSE_SPLIT.split(crate.licence)}
+
+
 def chosen_licence(crate: Crate) -> str:
-    offered = {part.strip() for part in LICENSE_SPLIT.split(crate.licence)}
+    offered = offered_licences(crate)
     for licence in PREFERRED:
         if licence in offered:
             return licence
@@ -129,24 +170,94 @@ def chosen_licence(crate: Crate) -> str:
     )
 
 
-def licence_text(crate: Crate, licence: str, source: Path) -> str:
-    for name in LICENSE_FILES[licence]:
-        path = source / name
-        if path.is_file():
-            return path.read_text(encoding=ENCODING).strip()
-    raise SystemExit(
-        ERR_NO_TEXT.format(
-            name=crate.name, version=crate.version, licence=licence, path=source
+def text_directories(
+    crate: Crate,
+    licence: str,
+    crates: Sequence[Crate],
+    found: dict[tuple[str, str], Source],
+) -> list[Path]:
+    """Where to look for the crate's licence text, its own package first."""
+    own = found[(crate.name, crate.version)]
+    if own.repository is None:
+        return [own.directory]
+    # A crate can be published from a workspace without the licence file the
+    # repository keeps at its root (rsqlite-vfs, from sqlite-wasm-rs). A crate
+    # of the same repository offering the same licence ships that text.
+    siblings = [
+        found[(other.name, other.version)].directory
+        for other in crates
+        if other != crate
+        and found[(other.name, other.version)].repository == own.repository
+        and licence in offered_licences(other)
+    ]
+    return [own.directory, *siblings]
+
+
+def shipped_text(licence: str, directories: Sequence[Path]) -> str | None:
+    for directory in directories:
+        for name in LICENSE_FILES[licence]:
+            path = directory / name
+            if path.is_file():
+                return path.read_text(encoding=ENCODING).strip()
+    return None
+
+
+def licence_text(crate: Crate, licence: str, directories: Sequence[Path]) -> str:
+    text = shipped_text(licence, directories)
+    if text is None:
+        raise SystemExit(
+            ERR_NO_TEXT.format(
+                name=crate.name,
+                version=crate.version,
+                licence=licence,
+                path=directories[0],
+            )
         )
-    )
+    return text
+
+
+def copyright_holders(authors: Sequence[str]) -> str:
+    """The authors' names, without their addresses, as one holder line."""
+    names = [AUTHOR_ADDRESS.sub("", author).strip() for author in authors]
+    return AUTHOR_SEPARATOR.join(name for name in names if name)
+
+
+def template_text(crate: Crate, licence: str, authors: Sequence[str]) -> str:
+    """The SPDX text of `licence` over the crate's authors, for a crate
+    known to ship no licence file."""
+    holders = copyright_holders(authors)
+    if not holders:
+        raise SystemExit(ERR_NO_AUTHOR.format(name=crate.name, version=crate.version))
+    template = TEMPLATES[licence].read_text(encoding=ENCODING).strip()
+    body = TEMPLATE_HOLDER.sub(lambda _: holders, template)
+    return f"{TEMPLATE_NOTE.format(licence=licence)}\n\n{body}"
+
+
+def crate_licence_text(
+    crate: Crate,
+    licence: str,
+    crates: Sequence[Crate],
+    found: dict[tuple[str, str], Source],
+) -> str:
+    """The text the notice reproduces for `crate`: the file it ships, or its
+    repository's, and the SPDX template only for a crate listed as shipping
+    none."""
+    directories = text_directories(crate, licence, crates, found)
+    if crate.name not in WITHOUT_LICENCE_FILE or licence not in TEMPLATES:
+        return licence_text(crate, licence, directories)
+    shipped = shipped_text(licence, directories)
+    if shipped is not None:
+        return shipped
+    return template_text(crate, licence, found[(crate.name, crate.version)].authors)
 
 
 def render() -> str:
-    sources = source_dirs()
+    found = sources()
+    crates = linked_crates()
     parts = [HEADER]
-    for crate in linked_crates():
+    for crate in crates:
         licence = chosen_licence(crate)
-        text = licence_text(crate, licence, sources[(crate.name, crate.version)])
+        text = crate_licence_text(crate, licence, crates, found)
         parts.append(
             SECTION.format(
                 name=crate.name,

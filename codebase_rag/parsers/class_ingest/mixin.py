@@ -20,6 +20,7 @@ from ...types_defs import (
     CSharpCallShape,
     DeferredCppInherit,
     DeferredInherit,
+    DeferredLeanInstance,
     FunctionLocation,
     FunctionLocations,
     FunctionSpanKey,
@@ -39,7 +40,12 @@ from ..csharp.arity import CSharpArityIndex
 from ..dart import utils as dart_utils
 from ..dart.type_inference import DartTypeInferenceEngine
 from ..enum_variants import emit_declared_variants, is_python_enum
-from ..field_nodes import PendingFieldType, emit_declared_fields
+from ..field_nodes import (
+    PendingFieldType,
+    add_callable_fields,
+    cpp_callable_field_names,
+    emit_declared_fields,
+)
 from ..go import GoTypeInferenceEngine
 from ..go import interfaces as go_ifaces
 from ..java import utils as java_utils
@@ -84,6 +90,12 @@ if TYPE_CHECKING:
         SimpleNameLookup,
     )
     from ..import_processor import ImportProcessor
+
+
+# What a Lean `instance : C T` joins: a type class, and a structure or an
+# inductive type.
+_LEAN_CLASS_KINDS = frozenset({NodeType.INTERFACE})
+_LEAN_INSTANCE_TYPE_KINDS = frozenset({NodeType.CLASS, NodeType.ENUM})
 
 
 def _java_anonymous_base_type(method_node: Node, class_node: Node) -> str | None:
@@ -176,6 +188,23 @@ class RustImplScope(NamedTuple):
     module_qn: str
     owner_module_qn: str
     impl_target: str
+
+
+class RustWrittenPath(NamedTuple):
+    # An impl block's self type as written, and the module it is read in.
+    path: str
+    module_qn: str
+
+
+def _rust_impl_owner_module(class_node: Node, module_qn: str) -> str:
+    # An impl block inside `mod inner` targets a type whose node lives
+    # under the module path (proj...inner.Widget). Resolve the impl target
+    # against its enclosing module so the method binds to the real type
+    # node instead of a phantom under the file module.
+    mod_parts = rs_utils.build_module_path(class_node)
+    if not mod_parts:
+        return module_qn
+    return f"{module_qn}{cs.SEPARATOR_DOT}{cs.SEPARATOR_DOT.join(mod_parts)}"
 
 
 def _impl_body_method_nodes(
@@ -346,6 +375,12 @@ class _MethodScope(NamedTuple):
     module_qn: str | None
 
 
+def _field_type_entry(name: str, type_name: str, guard_inner: str | None) -> str:
+    # `name<TAB>type`, plus `<TAB>inner` for a Rust guard field (#3004).
+    parts = (name, type_name, guard_inner) if guard_inner else (name, type_name)
+    return cs.FIELD_TYPE_SEPARATOR.join(parts)
+
+
 class ClassIngestMixin:
     # No __slots__: this mixin lazily creates _deferred_* registries on the
     # host instance, which requires the host to provide a __dict__.
@@ -364,6 +399,7 @@ class ClassIngestMixin:
     dart_constructor_qns: set[str]
     dart_extension_on_types: dict[str, str]
     class_field_types: dict[str, dict[str, str]]
+    cpp_callable_fields: dict[str, set[str]]
     java_anon_overrides: list[tuple[str, str, str, str]]
     csharp_methods: set[str]
     csharp_override_methods: set[str]
@@ -382,6 +418,7 @@ class ClassIngestMixin:
     go_type_locations: dict[tuple[str, int, int], tuple[str, str]]
     class_field_guard_inner: dict[str, dict[str, str]]
     class_field_element_types: dict[str, dict[str, str]]
+    rust_variant_payload_types: dict[str, dict[str, str]]
     method_return_types: dict[str, str]
     interface_implementers: dict[str, set[str]]
     rehydrated_interface_implementers: dict[str, set[str]]
@@ -394,6 +431,7 @@ class ClassIngestMixin:
     _deferred_parent_links: list[DeferredParentLink]
     _deferred_cpp_inherits: list[DeferredCppInherit]
     _deferred_inherits: list[DeferredInherit]
+    _deferred_lean_instances: list[DeferredLeanInstance]
     _rust_trait_impls: list[RustTraitImpl]
     rust_impl_method_traits: dict[str, str]
     rust_inherent_impl_methods: set[str]
@@ -849,9 +887,13 @@ class ClassIngestMixin:
             if resolved is None:
                 continue
             # A C# base no scope or `using` reaches, bound anyway by a
-            # project-wide name match, is a guess; say so on the edge.
+            # project-wide name match, is a guess; say so on the edge. A Lean
+            # base's `written_ref` is the names its own scope gives it.
             heuristic = (
-                scoped is None and entry.written_ref is not None and not resolved[1]
+                entry.language == cs.SupportedLanguage.CSHARP
+                and scoped is None
+                and entry.written_ref is not None
+                and not resolved[1]
             )
             self._emit_resolved_inherit(
                 entry, child_type, resolved, is_dart, dart_implements, heuristic
@@ -859,7 +901,7 @@ class ClassIngestMixin:
             emitted += 1
         self._flag_dart_external_overrides(dart_implements)
         self._flag_rust_external_trait_overrides()
-        return emitted
+        return emitted + self._resolve_lean_instances()
 
     def _deferred_child_label(self, entry: DeferredInherit) -> str | None:
         held = self.function_registry.get(entry.child_qn)
@@ -1105,6 +1147,8 @@ class ClassIngestMixin:
         the indexed tree, and dropping it would lose a syntactic inheritance
         fact the source declares.
         """
+        if entry.language == cs.SupportedLanguage.LEAN:
+            return self._resolve_lean_base(entry)
         if entry.parent_qn == entry.child_qn:
             return self._resolve_self_edge_parent(entry)
         # Only a type declaration is a base: a registered member of the same
@@ -1164,6 +1208,61 @@ class ClassIngestMixin:
         ):
             return resolved, False
         return self._externalize_written_base(raw_name, entry.language)
+
+    def _resolve_lean_base(self, entry: DeferredInherit) -> tuple[str, bool] | None:
+        """A Lean base by scope: the first of the names it can stand for
+        that the project declares as a type, other than the child itself.
+        One the project does not declare is external under the name as
+        written; one it declares twice with nothing to choose between
+        them, or only as the child itself, gets no edge."""
+        if entry.written_ref is None:
+            return None
+        written, *candidates = entry.written_ref.split(cs.LEAN_CANDIDATE_SEPARATOR)
+        names = self.import_processor.lean_names
+        kinds = bt.base_target_kinds(entry.language)
+        found = names.find(candidates, entry.module_qn, kinds, excluding=entry.child_qn)
+        if found.qualified_name is not None:
+            return found.qualified_name, False
+        if found.declared:
+            return None
+        return self._externalize_written_base(written, entry.language)
+
+    def _resolve_lean_instances(self) -> int:
+        """`T IMPLEMENTS C` for each Lean `instance : C T` whose class and
+        type are both the project's.
+
+        Recorded only by an instance written in the file that declares the
+        type or the class: the edge joins those two nodes, so it goes when
+        either file is re-parsed, which a third file's change could not
+        make happen."""
+        deferred = self._deferred_lean_instances
+        self._deferred_lean_instances = []
+        names = self.import_processor.lean_names
+        emitted = 0
+        for entry in deferred:
+            class_qn = names.resolve(
+                entry.class_candidates, entry.module_qn, _LEAN_CLASS_KINDS
+            )
+            type_qn = names.resolve(
+                entry.type_candidates, entry.module_qn, _LEAN_INSTANCE_TYPE_KINDS
+            )
+            if class_qn is None or type_qn is None:
+                continue
+            if entry.module_qn not in (
+                names.declaring_module(class_qn),
+                names.declaring_module(type_qn),
+            ):
+                continue
+            rel.create_implements_relationship(
+                str(self.function_registry[type_qn]),
+                type_qn,
+                class_qn,
+                self.ingestor,
+                interface_label=cs.NodeLabel.INTERFACE.value,
+            )
+            self.interface_implementers.setdefault(class_qn, set()).add(type_qn)
+            emitted += 1
+        return emitted
 
     def _js_ts_namespace_member(
         self, raw_name: str, entry: DeferredInherit
@@ -1496,7 +1595,13 @@ class ClassIngestMixin:
             ).as_posix()
             class_props[cs.KEY_ABSOLUTE_PATH] = cached_resolve_posix(file_path)
         self._record_language_type_props(
-            class_node, class_qn, class_name, node_type, language, class_props
+            class_node,
+            class_qn,
+            class_name,
+            node_type,
+            language,
+            class_props,
+            module_qn,
         )
         # A container's hash covers its whole subtree, the same reading as a
         # function's: a note on a class is about the class as declared, and
@@ -1504,13 +1609,35 @@ class ClassIngestMixin:
         # (STALE/EXACT), movable by hash, and re-validatable by the quote
         # move, which refuses a hash-less candidate (issue #1808).
         class_props.update(anchor_hash_props(class_node, decorators))
-        class_props.update(decorated_start_props(class_node))
+        class_props.update(decorated_start_props(class_node, language))
         # Stored on the node so an incremental run that does not re-parse
         # this file can register them again.
         if non_method_members := _python_non_method_members(class_node, language):
             class_props[cs.KEY_NON_METHOD_MEMBERS] = non_method_members
+        # For a templated class the canonical node is the template_declaration
+        # wrapper, which has no `body` field. Its members (base clause, fields,
+        # methods) live on the inner class_specifier (type_spec). Extract them
+        # from there so they bind to the class's natural qn. For a plain class
+        # type_spec is class_node, so this is a no-op for non-templates and for
+        # Go/Rust (which never take the template_declaration branch).
+        member_node = type_spec if type_spec is not None else class_node
+        # Recorded before the node write so the field map rides on the type's
+        # one row: a second row for the same qn is a second node under an
+        # ingestor that CREATEs (`use_merge=False`).
+        self._record_class_field_types(
+            class_node,
+            member_node,
+            class_qn,
+            module_qn,
+            language,
+            modifiers,
+            file_path,
+        )
+        self._add_class_field_types_prop(class_qn, class_props)
         self.ingestor.ensure_node_batch(node_type, class_props)
         self.function_registry[class_qn] = node_type
+        if language == cs.SupportedLanguage.LEAN:
+            self.import_processor.lean_declaration_modules[class_qn] = module_qn
         mark_js_ts_module_private(
             self.function_registry, class_qn, is_exported, language
         )
@@ -1540,13 +1667,6 @@ class ClassIngestMixin:
             module_qn,
             parent_span=parent_span,
         )
-        # For a templated class the canonical node is the template_declaration
-        # wrapper, which has no `body` field. Its members (base clause, fields,
-        # methods) live on the inner class_specifier (type_spec). Extract them
-        # from there so they bind to the class's natural qn. For a plain class
-        # type_spec is class_node, so this is a no-op for non-templates and for
-        # Go/Rust (which never take the template_declaration branch).
-        member_node = type_spec if type_spec is not None else class_node
         # Declared fields ride with their owner: same gate, same props source
         # for path/absolute_path, queued type for the deferred OF_TYPE pass.
         # Emitted AFTER the owner node so a batch flush never writes the edge
@@ -1602,15 +1722,6 @@ class ClassIngestMixin:
             self._ingest_go_interface_methods(
                 class_node, class_qn, module_qn, file_path
             )
-        self._record_class_field_types(
-            class_node,
-            member_node,
-            class_qn,
-            module_qn,
-            language,
-            modifiers,
-            file_path,
-        )
         self._ingest_class_methods(
             member_node,
             class_qn,
@@ -1701,9 +1812,12 @@ class ClassIngestMixin:
         node_type: NodeType,
         language: cs.SupportedLanguage,
         class_props: PropertyDict,
+        module_qn: str,
     ) -> None:
         if language == cs.SupportedLanguage.PHP:
-            self._record_php_namespace(class_node, class_props)
+            self._record_php_namespace(
+                class_node, class_props, class_name, class_qn, module_qn
+            )
         elif language == cs.SupportedLanguage.CSHARP:
             self._record_csharp_namespace(class_node, class_qn, class_props)
             self._record_csharp_arity(class_node, class_name, class_props)
@@ -1718,6 +1832,21 @@ class ClassIngestMixin:
             # to the real implementation, so no edge ever reaches it; only the
             # parse can tell dead code it is a declaration.
             class_props[cs.KEY_TYPE_CHECKING_ONLY] = True
+        elif language == cs.SupportedLanguage.CPP:
+            self._record_cpp_callable_fields(class_node, class_qn, class_props)
+
+    def _record_cpp_callable_fields(
+        self, class_node: Node, class_qn: str, class_props: PropertyDict
+    ) -> None:
+        # Stored on the node so an incremental run that does not re-parse
+        # this header still lets a re-parsed `o->cb()` reach a free `cb`. A
+        # templated class's members live on its inner class_specifier.
+        member_node = _cpp_type_spec(class_node)
+        if member_node is None:
+            return
+        if names := sorted(cpp_callable_field_names(member_node)):
+            class_props[cs.KEY_CALLABLE_FIELDS] = names
+            add_callable_fields(self.cpp_callable_fields, class_qn, names)
 
     def _record_declared_type_members(
         self,
@@ -1760,14 +1889,24 @@ class ClassIngestMixin:
             self.dart_extension_on_types[class_qn] = on_type
 
     def _record_php_namespace(
-        self, class_node: Node, class_props: PropertyDict
+        self,
+        class_node: Node,
+        class_props: PropertyDict,
+        class_name: str,
+        class_qn: str,
+        module_qn: str,
     ) -> None:
         # A PHP class's qn follows its path, but other files `use` it by the
         # namespace around its declaration; the dead-code walk needs that name
         # to tell an imported project base from a vendor class of the same
-        # name (issue #2472).
-        if namespace := php_namespaces.enclosing_namespace(class_node):
+        # name (issue #2472). The same pair keys the FQCN index that callable
+        # arrays and `Class::method` strings resolve through (issue #3117).
+        namespace = php_namespaces.enclosing_namespace(class_node)
+        if namespace:
             class_props[cs.KEY_NAMESPACE] = namespace
+        self.import_processor.register_php_class(
+            namespace, class_name, class_qn, module_qn
+        )
 
     def _record_csharp_namespace(
         self, class_node: Node, class_qn: str, class_props: PropertyDict
@@ -1877,6 +2016,24 @@ class ClassIngestMixin:
                 member_node, class_qn, module_qn, modifiers, file_path
             )
 
+    def _add_class_field_types_prop(
+        self, class_qn: str, class_props: PropertyDict
+    ) -> None:
+        # Only parsing fills `class_field_types`, so an incremental run that
+        # re-parses `defs.rs` but not `lowargs.rs` lost `LowArgs.mode: Mode`
+        # and `args.mode.update()` fell to a by-name guess (issue #3004).
+        # Store the map on the type's node for the rehydration to read back:
+        # a C# interface's properties and a union's fields type a field hop
+        # as a class's fields do, and a Rust guard field's inner type
+        # (`state: Mutex<State>` -> State) is what a `.lock()` hop reaches.
+        if not (fields := self.class_field_types.get(class_qn)):
+            return
+        guard_inner = self.class_field_guard_inner.get(class_qn, {})
+        class_props[cs.KEY_FIELD_TYPES] = [
+            _field_type_entry(name, type_name, guard_inner.get(name))
+            for name, type_name in sorted(fields.items())
+        ]
+
     def _record_rust_class_field_types(self, class_node: Node, class_qn: str) -> None:
         # Record Rust struct field types so a field-hop receiver
         # (`self.shutdown.is_shutdown()`) resolves through the field's type,
@@ -1889,6 +2046,10 @@ class ClassIngestMixin:
             self.class_field_guard_inner[class_qn] = guard_inner
         if elements := rust_engine.build_field_element_map(class_node):
             self.class_field_element_types[class_qn] = elements
+        if payloads := rust_engine.build_variant_payload_map(class_node):
+            self.rust_variant_payload_types[class_qn] = payloads
+        else:
+            self.rust_variant_payload_types.pop(class_qn, None)
 
     def _record_csharp_class_members(
         self,
@@ -2029,16 +2190,7 @@ class ClassIngestMixin:
         if not (impl_target := rs_utils.extract_impl_target(class_node)):
             return
 
-        # An impl block inside `mod inner` targets a type whose node lives
-        # under the module path (proj...inner.Widget). Resolve the impl target
-        # against its enclosing module so the method binds to the real type
-        # node instead of a phantom under the file module.
-        mod_parts = rs_utils.build_module_path(class_node)
-        owner_module_qn = (
-            f"{module_qn}{cs.SEPARATOR_DOT}{cs.SEPARATOR_DOT.join(mod_parts)}"
-            if mod_parts
-            else module_qn
-        )
+        owner_module_qn = _rust_impl_owner_module(class_node, module_qn)
         class_qn = f"{owner_module_qn}.{impl_target}"
         written_path = rs_utils.extract_impl_target_path(class_node)
         if written_path:
@@ -2129,6 +2281,85 @@ class ClassIngestMixin:
             or trait_unrepresentable
         ):
             self.rust_inherent_impl_methods.update(impl_method_qns)
+
+    def restore_rust_impl_self_paths(
+        self, root_node: Node, module_qn: str, lang_queries: LanguageQueries
+    ) -> list[RustWrittenPath]:
+        """Record each impl block's written self type for an unparsed file.
+
+        What `_ingest_rust_impl_methods` records while it parses. A call
+        written with its type's path binds a block away from that type only
+        when the block's own path names it (#2982), and an incremental run
+        reads an unchanged block's methods back from the graph with no path:
+        the bare name stood in, named nothing in the block's module for
+        `impl crate::model::Foo`, and the edge a clean index emits was lost
+        (PR #2993 review). Returns each path as written where it is read.
+        """
+        if not (query := lang_queries[cs.QUERY_CLASSES]):
+            return []
+        lang_config: LanguageSpec = lang_queries[cs.QUERY_CONFIG]
+        captures = sorted_captures(QueryCursor(query), root_node)
+        record = self.import_processor.record_rust_impl_self_path
+        written: list[RustWrittenPath] = []
+        for class_node in captures.get(cs.CAPTURE_CLASS, []):
+            if not (
+                (impl_target := rs_utils.extract_impl_target(class_node))
+                and (written_path := rs_utils.extract_impl_target_path(class_node))
+            ):
+                continue
+            owner_module_qn = _rust_impl_owner_module(class_node, module_qn)
+            class_qn = f"{owner_module_qn}{cs.SEPARATOR_DOT}{impl_target}"
+            record(module_qn, class_qn, written_path)
+            for method_qn in self._read_back_impl_method_qns(
+                class_node, class_qn, lang_queries, lang_config
+            ):
+                record(module_qn, method_qn, written_path)
+            written.append(
+                RustWrittenPath(path=written_path, module_qn=owner_module_qn)
+            )
+        return written
+
+    def _read_back_impl_method_qns(
+        self,
+        class_node: Node,
+        class_qn: str,
+        lang_queries: LanguageQueries,
+        lang_config: LanguageSpec,
+    ) -> list[str]:
+        body_node = class_node.child_by_field_name(cs.FIELD_BODY)
+        if body_node is None:
+            return []
+        method_qns: list[str] = []
+        for method_node in (
+            _impl_body_method_nodes(body_node, lang_queries, None, None) or []
+        ):
+            name_node = method_node.child_by_field_name(cs.FIELD_NAME)
+            if (
+                not _skip_method(method_node, class_node, body_node, lang_config)
+                and name_node is not None
+                and (name := safe_decode_text(name_node))
+                and (
+                    method_qn := self._read_back_method_qn(
+                        f"{class_qn}{cs.SEPARATOR_DOT}{name}", method_node
+                    )
+                )
+            ):
+                method_qns.append(method_qn)
+        return method_qns
+
+    def _read_back_method_qn(self, natural_qn: str, method_node: Node) -> str | None:
+        # The natural qn, or the `@line` variant the method took beside a
+        # same-named method of another block on the type: the variant is what
+        # tells the two blocks apart.
+        line, col = method_node.start_point[0] + 1, method_node.start_point[1]
+        by_position = {
+            qn_markers.marker_position(qn): qn
+            for qn in self.function_registry.variants(natural_qn)
+        }
+        found = by_position.get((line, col)) or by_position.get((line, -1))
+        if found is None and natural_qn in self.function_registry:
+            return natural_qn
+        return found
 
     def _defer_rust_impl_trait(
         self,

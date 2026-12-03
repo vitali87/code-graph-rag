@@ -18,6 +18,7 @@ from tree_sitter import Node
 from .. import constants as cs
 from ..services import IngestorProtocol
 from ..types_defs import CSharpCallShape
+from .lean import utils as lean_utils
 from .utils import safe_decode_text
 
 
@@ -456,6 +457,7 @@ def csharp_declared_parameters(func_node: Node) -> list[DeclaredParameter]:
 def csharp_call_shape(func_node: Node) -> CSharpCallShape:
     """The arity bounds and staticness C# bare-call binding checks."""
     params = csharp_declared_parameters(func_node)
+    type_params = func_node.child_by_field_name(cs.TS_CSHARP_FIELD_TYPE_PARAMETERS)
     return CSharpCallShape(
         required=sum(not (p.has_default or p.is_variadic) for p in params),
         variadic=any(p.is_variadic for p in params),
@@ -464,6 +466,7 @@ def csharp_call_shape(func_node: Node) -> CSharpCallShape:
             and safe_decode_text(child) == cs.TS_CSHARP_MODIFIER_STATIC
             for child in func_node.children
         ),
+        type_params=len(type_params.named_children) if type_params else 0,
     )
 
 
@@ -684,6 +687,42 @@ def _dart_type_text(param: Node, name_node: Node) -> str | None:
     return " ".join(raw.decode(cs.ENCODING_UTF8, errors="replace").split()) or None
 
 
+# --- Lean --------------------------------------------------------------------
+
+
+def lean_declared_parameters(func_node: Node) -> list[DeclaredParameter]:
+    """Every name a declaration's binders bind, in order: `(a b : Nat)` is
+    two parameters of one type, `{α : Type}` and `[inst : Monad m]` one each,
+    and `[Monad m]`, which binds no name, takes a place and no entry. A name
+    is read by Lean's rule, so `h₁` is `h₁`."""
+    declared: list[DeclaredParameter] = []
+    index = 0
+    for binder in lean_utils.lean_binders(func_node):
+        type_node = binder.child_by_field_name(cs.LEAN_FIELD_TYPE)
+        type_name = lean_utils.lean_text(type_node)
+        has_default = binder.child_by_field_name(cs.LEAN_FIELD_DEFAULT) is not None
+        names = lean_utils.lean_binder_names(binder)
+        if not names:
+            index += 1
+            continue
+        for name_node in names:
+            name = lean_utils.lean_node_name(name_node)
+            if name:
+                declared.append(
+                    DeclaredParameter(
+                        name=name,
+                        index=index,
+                        start_line=name_node.start_point[0] + 1,
+                        start_col=name_node.start_point[1],
+                        type_name=type_name,
+                        is_variadic=False,
+                        has_default=has_default,
+                    )
+                )
+            index += 1
+    return declared
+
+
 _ENUMERATORS: dict[cs.SupportedLanguage, Callable[[Node], list[DeclaredParameter]]] = {
     cs.SupportedLanguage.GO: go_declared_parameters,
     cs.SupportedLanguage.JS: js_ts_declared_parameters,
@@ -698,6 +737,7 @@ _ENUMERATORS: dict[cs.SupportedLanguage, Callable[[Node], list[DeclaredParameter
     cs.SupportedLanguage.RUST: rust_declared_parameters,
     cs.SupportedLanguage.PHP: php_declared_parameters,
     cs.SupportedLanguage.DART: dart_declared_parameters,
+    cs.SupportedLanguage.LEAN: lean_declared_parameters,
 }
 
 

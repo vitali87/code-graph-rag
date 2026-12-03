@@ -43,6 +43,7 @@ def _delta(**overrides: object) -> StructuralDelta:
         "new_duplicates": [],
         "new_import_cycles": [],
         "stale_importers": [],
+        "parse_errors": [],
         "tests_reaching": [
             {
                 "qualified_name": "p.tests.test_util.test_helper",
@@ -347,6 +348,27 @@ def test_rename_fails_on_dangling_callers_and_caller_count() -> None:
     assert verdict.failures == (
         cs.CONTRACT_CALLERS_MOVED.format(before=3, after=2),
         cs.CONTRACT_DANGLING.format(sites="pkg/app.py:5"),
+    )
+
+
+def test_a_dangling_caller_at_its_base_line_says_so() -> None:
+    # CodeRabbit, PR #3245: a line the delta could not move to the working
+    # tree is the base ref's, and the failure must not pass it off as current.
+    expectation = rename_expectation(
+        [("p.pkg.util.helper", "p.pkg.util.assist")], False
+    )
+    verdict = verify(
+        expectation,
+        _delta(
+            symbols={"added": [], "removed": [], "renamed": RENAMED, "changed": []},
+            dangling_callers=[
+                {**_dangling(), cs.KEY_LINE_FROM: cs.DANGLING_LINE_FROM_BASE},
+                _dangling("main.py", 4),
+            ],
+        ),
+    )
+    assert verdict.failures == (
+        cs.CONTRACT_DANGLING.format(sites="pkg/app.py:5 (base), main.py:4"),
     )
 
 
@@ -1387,6 +1409,7 @@ def _snapshot(
         sites=(),
         imports={qn: frozenset(t) for qn, t in imports.items()},
         module_paths={qn: f"{qn.replace('.', '/')}.py" for qn in imports},
+        eager_imports={qn: frozenset(t) for qn, t in imports.items()},
     )
 
 

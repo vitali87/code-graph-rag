@@ -21,7 +21,7 @@
 # So: stay on the 20.04 base (glibc 2.31, matching the runner) and get 3.12
 # from uv's standalone CPython, which is built for an ancient glibc floor --
 # `objdump -T` on its libpython reports a maximum requirement of GLIBC_2.9.
-FROM gcr.io/oss-fuzz-base/base-builder-python@sha256:21f6fab17ace4dc76e1c56de91ee95d3d03da021df94b41056ba036f6c6f55e9
+FROM gcr.io/oss-fuzz-base/base-builder-python@sha256:555fd42d9373f7ca4b3dcc1f2f7c7e38b77c614ebe34a127967e08d83d7f6fae
 
 # pip trusts this store as well as its own certifi, and Ubuntu 20.04's newest
 # ca-certificates (20240203~20.04.1) still carries every distrusted eMudhra
@@ -91,7 +91,8 @@ RUN ln -sf "$(uv python find 3.12)" /usr/local/bin/python3 && \
 # The interpreter's bundled pip may predate the emSign distrust (pip 26.2.2),
 # so the first thing it fetches is pip itself, the release
 # scripts/pip-requirements.txt pins, checked against its SHA-256s. The installs
-# below and build.sh's then run on that pip.
+# below then run on that pip (build.sh installs the project with uv, from the
+# lockfile).
 COPY scripts/pip-requirements.txt /tmp/
 RUN python3 -m pip install --no-cache-dir --break-system-packages \
         --require-hashes -r /tmp/pip-requirements.txt
@@ -100,7 +101,10 @@ RUN python3 -m pip install --no-cache-dir --break-system-packages \
 # 3.12, so install them for the interpreter that will actually freeze the
 # targets, from requirements.txt, which pins them and what they pull in by
 # hash. atheris links the image's libFuzzer rather than building its own,
-# the same way base-builder's install_python.sh does it.
+# the same way base-builder's install_python.sh does it. coverage is there
+# for the coverage build, whose stub runs `import coverage` inside every
+# frozen target; it is a dev dependency, so build.sh's lockfile install
+# does not bring it.
 # uv's standalone interpreters ship an EXTERNALLY-MANAGED marker; this image
 # has no other Python for 3.12, so installing into it directly is intended.
 COPY .clusterfuzzlite/requirements.txt /tmp/fuzz-requirements.txt

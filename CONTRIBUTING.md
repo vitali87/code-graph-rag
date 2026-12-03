@@ -98,6 +98,14 @@ A change that breaks existing setups (a new default, a removed option, a renamed
 
 The **Breaking Change Notes** check fails until the title, the label and the file agree.
 
+### Public surface
+
+`docs/reference/public-surface.json` records everything users and agents reach: commands and options, exit codes, MCP tools and their input schemas, settings, graph labels and relationships, the export's records, the protobuf index and the Python SDK. `test_public_surface.py` fails when the code and the file differ. A change you intend: run `uv run python scripts/public_surface.py` and commit the file, so the change shows in the pull request. A removed or renamed entry is a breaking change (above). The Rust rewrite ([RUST_REWRITE_PLAN.md](docs/reports/RUST_REWRITE_PLAN.md)) is held to this file.
+
+### Removing a test
+
+No test disappears silently. A pull request that removes, renames or moves a test, a Python test function or a Rust `#[test]`, adds an entry to [`codebase_rag/tests/removed_tests.toml`](codebase_rag/tests/removed_tests.toml) naming the tests that now check what it checked: `test` is the removed test's id without parameters (`file::Class::function`, or `rust/<crate>/<path>.rs::<mod>::<function>` with the `mod` blocks around the function outermost first, none at file level), `replaced_by` lists its replacements, `reason` says what it checked and how they check the same, and `pull_request` is the pull request's number. Only when the same pull request deletes the code the test checked does `obsolete = "<the deleted file>"` take the place of `replaced_by`. The lint job runs `python3 scripts/test_removals.py check --base <base commit>`, which lists the tests of both commits without importing anything and fails on a removed test without an entry, a replacement the head does not have, an entry for a test that still exists, an `obsolete` file still there, or an entry for a test removed here that names another pull request; each failure prints the entry to add. Run it on your committed branch with `--base origin/main`. A dropped parametrize case is not checked: say so in the pull request. The Rust rewrite ([PHASE1_SEAMS.md](docs/reports/PHASE1_SEAMS.md), section 4) is held to this map.
+
 ### Continuous Integration
 
 All pull requests are automatically validated by our CI workflow, which runs in parallel for faster feedback:
@@ -106,6 +114,7 @@ All pull requests are automatically validated by our CI workflow, which runs in 
    - `ruff check` with GitHub annotations
    - `ruff format --check`
    - Bandit, through the same pre-commit hook you run locally (high-severity findings fail the job)
+   - On a pull request, `scripts/test_removals.py check`: every test the base has and the head lacks has an entry in `codebase_rag/tests/removed_tests.toml` (see [Removing a test](#removing-a-test))
 
 2. **Type Check** - Static type analysis:
    - `ty check` on production code (excludes tests)
@@ -113,6 +122,7 @@ All pull requests are automatically validated by our CI workflow, which runs in 
 3. **Unit Tests** - Fast tests without Docker:
    - Parallel execution with `pytest-xdist`
    - Code coverage reporting to Codecov
+   - On the engine `--engine-mode` picks ([PHASE1_SEAMS.md](docs/reports/PHASE1_SEAMS.md), section 2): `python` in the Python 3.12 cells; `rust` in the Windows and macOS 3.13 cells, where the whole session, its shared fixtures and any `cgr` a test starts run with `CGR_INDEX_ENGINE=rust`; and `both` in the Ubuntu 3.13 cells, which also index each indexed repository afresh on each engine and fail the tests that indexed it, or that use the fixture that did, when the two runs' file plans, project indexes or graphs differ; the report takes them in that order and marks the first that differs. In the `rust` and `both` cells every index also compares the Rust engine's file plan (its walk of the repository and the files' hashes, [PHASE2_FRAME.md](docs/reports/PHASE2_FRAME.md), section 4) with Python's walk, its change detection (the in-sync check, the files new, changed and deleted, and the hash cache and folder times the run would publish, section 6) with Python's, its structure (the Package, Folder and File rows and the map of each folder's package, section 7) with Python's, and, on a run whose module map starts empty, its module-name plan (which file claims each module's name, section 10) with Python's module map, and fails the test on any difference; the `rust` cells index with the Rust plan, changes and structure, and every cell with Python's module names. The `python` cells run the frame as users do: on, beside Python's walk, and on a difference, or anything the frame raises, the run logs one warning and goes on with Python's answers. While no language runs on Rust, all three run the same suite. A test that must stay on Python sets `@pytest.mark.index_engine("go=python")`. `--engine-preview go` puts a language whose port is under way on Rust for a local session (`index_engine.PREVIEW`, [PHASE3_GO.md](docs/reports/PHASE3_GO.md), section 10); no cell passes it
 
 4. **Integration Tests** - Full stack testing:
    - Tests with real Memgraph database
@@ -120,6 +130,14 @@ All pull requests are automatically validated by our CI workflow, which runs in 
    - Code coverage reporting to Codecov
 
 5. **PR Title Validation** - Conventional Commits format check
+
+6. **Greptile 5/5 Gate** - Greptile reviews every push, and the check fails when it scores the PR's latest commit below 5/5. If Greptile doesn't score that commit (out of credits, paused), the check passes with a warning
+
+7. **Reference Graphs** - The graphs of pinned public repositories, one or more per language, listed in `fixtures/reference_graphs/repos.json`. The job indexes each with `cgr`, exports it, and compares it line by line with the recorded `.graph` file; it indexes each twice more, at another path under another `PYTHONHASHSEED`, and fails if any run differs. A pull request that changes what the indexer records changes these files too: run `uv run --extra treesitter-full --extra ast-grep python scripts/reference_graphs.py record` (or name the repositories it touches) and commit the result, so the difference shows in the review. The graphs are recorded and checked with every language tier installed, as the job installs them; `environment.txt` beside them says what the recording could parse, and the job stops first, naming what is missing, on a machine that parses something else. No cgr setting of your shell reaches the index; `--index-engine SPEC` indexes every run on that `CGR_INDEX_ENGINE` selection, and the graphs must not change. The Rust rewrite ([RUST_REWRITE_PLAN.md](docs/reports/RUST_REWRITE_PLAN.md)) is held to these graphs.
+
+8. **Reference Answers** - In the same job, what commands and MCP tools answer on those repositories. `fixtures/reference_answers/<repo>/cases.json` lists the questions: `cgr graph` queries, `stats`, `dead-code`, `duplicates`, `context` and their refusals on the command line, and the read-only MCP tools, called over stdio as a client calls them. Each answer, the exit status and output or the tool's `isError` and content, is kept beside the list as `<case>.txt`, with the checkout written as `<root>`, the scratch directory as `<tmp>` and a node's row number as `<node_id>`. The job asks each repository twice, the second time at another path under another `PYTHONHASHSEED`, and fails on any difference. A pull request that changes an answer changes the file: run `uv run --extra treesitter-full --extra ast-grep python -m scripts.reference_answers record` (or name the repositories) and commit the result. A wrong answer is recorded as it is, with an issue, and changes when the bug is fixed. The Rust rewrite is held to these answers too.
+
+9. **Hand-off files** - In the same job, `python -m scripts.handoff check --runs 2` indexes each of those repositories twice by calling `GraphUpdater` directly, each run in a Python process of its own and the second at another path under another `PYTHONHASHSEED`, and fails unless both runs wrote the same file plan and project index (`files.txt` and `index.txt`, [PHASE1_SEAMS.md](docs/reports/PHASE1_SEAMS.md), section 3) byte for byte, and unless in each run the Rust engine's file plan, its change detection, its structure, its module-name plan (against the `module` lines of `index.txt`) and its reading of the ignore files equal Python's. These are what the Rust engine is compared on, live, so they are not checked in; `record --out DIR` writes them for reading. `--index-engine SPEC` runs every index on that selection, as it does for the reference graphs. Then `python -m scripts.handoff compare --engines python,go=rust` indexes each pinned repository whose language the two selections put on different engines once under each, with the Go type checker on (the job installs Go for it), and fails unless the type checker analysed every Go module in both runs and the two file plans, project indexes and graphs are the same ([PHASE3_GO.md](docs/reports/PHASE3_GO.md), section 6). `--preview LANGUAGES` runs languages whose port is under way on Rust in every run, wherever the selection asks for Rust.
 
 All checks run in parallel and must pass before a PR can be merged. A summary job verifies all checks succeeded.
 
@@ -159,7 +177,7 @@ This project uses automated code review bots (**Greptile** and **Gemini Code Ass
 2. **Accept or push back**: For each bot suggestion, either:
    - **Accept**: Implement the suggestion and resolve the comment
    - **Push back**: Reply inline with a clear justification for why the suggestion doesn't apply
-3. **Iterate as needed**: Continue addressing new bot comments through multiple review rounds until all are resolved
+3. **Iterate as needed**: Continue addressing new bot comments through multiple review rounds until all are resolved. When Greptile scores the PR's latest commit, the score must be 5/5, or the **Greptile 5/5 Gate** check fails and blocks the merge. It reviews each push on its own; to ask it again without pushing (after answering a finding it got wrong), comment `@greptile review`, then re-run the check once the **Greptile Review** check has started
 4. **Then request human review**: Only after all bot comments are cleared, assign the PR to core maintainers for human review
 
 This process ensures that human reviewers focus on high-level design and logic rather than style and common issues that bots can catch.
@@ -216,34 +234,79 @@ Now, `pre-commit` will run automatically on `git commit`.
 
 ## Fuzzing
 
-The harnesses under `fuzz/` run continuously in CI via
-[ClusterFuzzLite](https://google.github.io/clusterfuzzlite/): `cflite_pr.yml`
-gives each one 600 seconds on every pull request, and `cflite_batch.yml` runs
-them for an hour nightly. A crash fails the job with the reproducing input
-attached.
+The harnesses under `fuzz/` run in CI via
+[ClusterFuzzLite](https://google.github.io/clusterfuzzlite/), in four
+workflows:
 
-There are three targets:
+| Workflow | When | What it does |
+| --- | --- | --- |
+| `cflite_pr.yml` | every pull request | 600 seconds of fuzzing on every core, in a job per language (the harnesses, and the Rust targets below) capped at 30 minutes so it never holds a PR for long. It fuzzes only the targets the change can reach, judged by the latest coverage report, or all of them when there is no report |
+| `cflite_batch.yml` | nightly at 03:17 UTC, or by hand | one job per harness, each fuzzing on every core for 7200 seconds (`fuzz-seconds` on a manual run) and growing the corpus the PR job starts from, and one job giving the Rust targets an hour between them |
+| `cflite_cron.yml` | nightly at 06:17 UTC, or by hand | prunes each corpus to the inputs that still add coverage (a job per harness, one for the Rust targets), then replays the harnesses' pruned corpora under coverage.py and uploads the report as the `cifuzz-coverage-latest` artifact |
+| `cflite_build.yml` | every push to `main` | uploads the harnesses' fuzz build, so a crash a PR meets that already happens on `main` is not blamed on the PR |
+
+A crash fails the job with the reproducing input attached as an artifact.
+The PR jobs and the harnesses' batch jobs also upload a SARIF report to code
+scanning, so crashes appear in the Security tab. The batch report is written
+even when nothing crashed, so an alert closes on the first night its crash
+is gone.
+
+There are five targets:
 
 | Harness | What it drives | What it asserts |
 | --- | --- | --- |
-| `fuzz_parse_source.py` | a tree-sitter parser for a fuzzer-chosen language, then the queries and name extraction over the resulting tree | the pass never raises on any input |
-| `fuzz_incremental_update.py` | `GraphUpdater.reingest` over a fuzzer-chosen edit plan | the resulting graph equals a clean full index of the same tree |
-| `fuzz_shell_command.py` | the `EXECUTE_SHELL` allowlist and dangerous-command classifier | it never raises, never calls a never-allowlisted program safe, and never lets a prefix launder a dangerous trailing segment |
+| `fuzz_parse_source.py` | a tree-sitter parse for a fuzzer-chosen language (through preprocessor recovery for C, C++ and C#, as indexing does), then every query and the name extraction over the tree | no pass raises, and no extracted name is silently truncated by an invalid byte beside it |
+| `fuzz_incremental_update.py` | `GraphUpdater.reingest` over a fuzzer-chosen edit plan: truncate, splice, rewrite, delete, recreate, new file, rename, move | the resulting graph equals a clean full index of the same tree |
+| `fuzz_shell_command.py` | the production `EXECUTE_SHELL` gates: the pre-spawn screen in default and YOLO mode, the approval gate and the non-interactive confinement gate | no gate raises; an allowed command spawns only segments allowed on their own; no prefix launders a structurally refused suffix; `xargs` never makes a refused command allowed; re-quoting never changes a verdict; non-interactive runs stay read-only and inside the project root |
+| `fuzz_cypher_guard.py` | the read-only guard on generated Cypher: masking, validation and both plan parsers | write keywords, disallowed procedures and unbounded paths are refused wherever they hide, and a plan holding a write operator is refused |
+| `fuzz_dependency_manifest.py` | `parse_dependencies` over every manifest format | exactly the declared dependencies are reported, all as strings, and none is invented from a decoy or a wrong-typed section |
 
 To run one locally:
 
 ```bash
-uv run --extra fuzz python fuzz/fuzz_parse_source.py -max_total_time=60
+uv run --extra fuzz python fuzz/fuzz_parse_source.py -max_total_time=60 \
+  -dict=fuzz/fuzz_parse_source.dict
 ```
 
-Seed corpora live in `fuzz/corpus/<harness>/` and are regenerated with
-`uv run python fuzz/build_corpus.py`. Seeds matter: starting from valid
-programs is what gets the fuzzer past the grammar's error recovery and into
-the extraction code.
+Each target ships a libFuzzer dictionary, `fuzz/<harness>.dict`, holding the
+tokens its input language is built from. The build copies it next to the
+target and smoke-runs the target with it, so a malformed dictionary fails the
+build. `codebase_rag/tests/test_fuzz_build.py` checks every dictionary the way
+libFuzzer reads it, and caps each entry at 64 bytes, because libFuzzer skips
+any longer entry without saying so.
 
-**atheris does not build on macOS.** It needs libFuzzer, which Apple Clang does
-not ship, so `uv sync --extra fuzz` fails there with `Failed to find
-libFuzzer`. Fuzz on Linux, or let CI do it; the rest of the suite is unaffected
+Seed corpora live in `fuzz/corpus/<harness>/` and are regenerated with
+`uv run python fuzz/build_corpus.py`. Seeds matter: starting from valid inputs
+is what gets the fuzzer past the grammar's error recovery and into the
+extraction code.
+
+The fuzz image installs the locked dependency set (`uv export --frozen`), and
+takes atheris, PyInstaller and coverage from `.clusterfuzzlite/requirements.txt`,
+pinned by hash, so a fuzzing run never tests a dependency set the project
+does not ship.
+
+Rules for a harness:
+
+* **No `from __future__` imports.** The coverage build prepends a coverage
+  stub to every harness, and a `__future__` import that is not the first
+  statement is a `SyntaxError`, which leaves that target out of the report.
+* **Silence logging** (`logger.disable("codebase_rag")`). One target's debug
+  output once filled a 364 MB nightly log and hid its own statistics.
+* **Assert a property, not just "does not raise"**, where the code under test
+  has one. A crash-only harness misses every bug that returns a wrong answer.
+
+**atheris on macOS.** Apple Clang ships no libFuzzer, so `uv sync --extra
+fuzz` fails with `Failed to find libFuzzer`. Homebrew's `llvm@21` has it,
+and atheris 3.0.0 is the last release with a source distribution:
+
+```bash
+L=/opt/homebrew/opt/llvm@21/bin; S=$(xcrun --show-sdk-path)
+SDKROOT=$S CFLAGS="-isysroot $S" CXXFLAGS="-isysroot $S" \
+  LDFLAGS="-isysroot $S -L$S/usr/lib" CC=$L/clang CXX=$L/clang++ \
+  CLANG_BIN=$L/clang uv pip install "atheris==3.0.0"
+```
+
+Otherwise fuzz on Linux, or let CI do it; the rest of the suite is unaffected
 either way.
 
 When fuzzing finds a crash: add a regression test under `codebase_rag/tests/`
@@ -251,8 +314,11 @@ that fails without the fix, commit the reproducer into the harness' corpus
 directory, and only then fix the bug.
 
 The Rust extension has cargo-fuzz targets of its own, in
-`rust/cgr_graph_rs/fuzz/fuzz_targets/`, and both workflows run them in a
-separate `rust` job with the same budgets. Each target's header says what it
+`rust/cgr_graph_rs/fuzz/fuzz_targets/`, and the PR, batch and cron workflows
+run them in a separate `rust` job (a build holds one language's targets).
+Coverage and the `main` build upload are the harnesses' alone:
+ClusterFuzzLite names those artifacts by sanitizer, not language, so a Rust
+one would take the Python one's place. Each target's header says what it
 drives and checks:
 
 | Target | What it drives |
@@ -261,6 +327,9 @@ drives and checks:
 | `json_string` | `json_text::push_string`, against Python's `json.dumps` |
 | `graph_algorithms` | the graph procedures and `run` on a graph and arguments the input chooses |
 | `sqlite_graph` | the bulk writer, the variable-length walk and `Graph::load`, against a model of the graph |
+| `xml_elements` | the XML project-file reader (`formats::xml`) on any bytes |
+| `ignore_patterns` | the walk's ignore rules (`engine::ignore`) on any patterns and paths |
+| `go_build_constraint` | the Go build-constraint reader, `decide` and the package clause (`engine::go`) on any file name and head |
 
 To run one locally, with a nightly toolchain and `cargo install cargo-fuzz`:
 

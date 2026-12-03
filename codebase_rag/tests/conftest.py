@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, Self
@@ -18,15 +19,22 @@ from unittest.mock import MagicMock, call
 import pytest
 from loguru import logger
 
+from codebase_rag import config as cgr_config
 from codebase_rag import constants as rag_cs
-from codebase_rag import graph_audit
+from codebase_rag import engine_frame, graph_audit
 from codebase_rag.capture import CaptureSelection
 from codebase_rag.checkout_state import state_file
+from codebase_rag.config import ModelConfig, settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.language_spec import LANGUAGE_SPECS, get_language_for_extension
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import native_trees
 from codebase_rag.parsers.py.ast_analyzer import clear_scope_facts
+from codebase_rag.tests.engine_modes import (
+    PASS_FAILURE_LEVEL,
+    PASS_FAILURE_PREFIXES,
+    SCRATCH_RUN_KEY,
+)
 from codebase_rag.types_defs import GraphNodeRecord, GraphRelRecord
 
 if TYPE_CHECKING:
@@ -34,8 +42,10 @@ if TYPE_CHECKING:
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
-# pytester drives the cgr-trace pytest plugin end-to-end in its own sessions.
-pytest_plugins = ["pytester"]
+# pytester drives the cgr-trace pytest plugin end-to-end in its own sessions;
+# check_isolation_helpers holds the `indexed` fixture the `cgr check --isolated`
+# test modules share (a module's own `indexed` fixture still takes precedence).
+pytest_plugins = ["pytester", "check_isolation_helpers"]
 
 # The milvus-lite tests start gRPC in the worker. Where a child is a real fork
 # (macOS), gRPC's fork handlers then log "FD from fork parent still in poll
@@ -101,6 +111,18 @@ class MockNode:
         return self.node_fields.get(name)
 
 
+def patch_active_model(
+    monkeypatch: pytest.MonkeyPatch, name: str, config: ModelConfig | None
+) -> None:
+    # pydantic keeps private attributes out of the instance __dict__, and
+    # pytest 9.2's monkeypatch.setattr restores from that __dict__, so its undo
+    # deletes the attribute and every later test reading it fails. Patching
+    # the dict pydantic keeps them in restores the value it found.
+    private = settings.__pydantic_private__
+    assert private is not None
+    monkeypatch.setitem(private, name, config)
+
+
 def create_mock_node(
     node_type: str,
     text: str = "",
@@ -122,20 +144,6 @@ def create_mock_node(
 
 logger.remove()
 
-# Every per-file pass swallows all exceptions so one bad file cannot abandon a
-# whole index, and only logs. Nothing looked at those logs, so a bug inside a
-# pass dropped the file's edges while the run reported success, and the suite
-# saw it at best as unrelated assertion failures elsewhere (issue #1070). One
-# entry per pass, and the import pass logs at WARNING rather than ERROR.
-_PASS_FAILURE_PREFIXES = (
-    "Failed to process calls in ",
-    # A caller's local types, contained to that caller (issue #3173).
-    "Failed to infer local types in ",
-    "Failed to parse or ingest ",
-    "Failed to parse imports in ",
-    "Error parsing ",
-)
-
 
 @pytest.fixture(autouse=True)
 def _fail_on_swallowed_pass_errors(
@@ -150,7 +158,9 @@ def _fail_on_swallowed_pass_errors(
     unit tests that call a parser directly to exercise its own error path.
 
     A test that means to index a broken file requests this fixture, asserts on
-    the list and clears it.
+    the list and clears it. The `both` engine mode's scratch runs happen inside
+    the test's `run` and report their own failures with the comparison, so
+    what they log is left out (`engine_modes.swallowed_failures`).
     """
     failures: list[str] = []
     original_run = GraphUpdater.run
@@ -158,8 +168,11 @@ def _fail_on_swallowed_pass_errors(
     def run_watching_for_pass_failures(self: GraphUpdater, force: bool = False) -> None:
         sink_id = logger.add(
             lambda message: failures.append(message.record["message"]),
-            level="WARNING",
-            filter=lambda record: record["message"].startswith(_PASS_FAILURE_PREFIXES),
+            level=PASS_FAILURE_LEVEL,
+            filter=lambda record: (
+                record["message"].startswith(PASS_FAILURE_PREFIXES)
+                and SCRATCH_RUN_KEY not in record["extra"]
+            ),
         )
         try:
             original_run(self, force)
@@ -205,6 +218,36 @@ def both_interface_walks(
     clear_scope_facts()
 
 
+@pytest.fixture(params=[True, False], ids=["rust_aliases", "python_aliases"])
+def both_alias_walks(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Generator[None, None, None]:
+    """Runs a test once on the Rust alias walk and once on its Python twin,
+    so each alias form type inference reads holds on both. A build without
+    the walk skips the Rust run."""
+    if request.param and native_trees.alias_bridge() is None:
+        pytest.skip("cgr_graph_rs without the alias walk is installed")
+    monkeypatch.setattr(native_trees, "ENABLED", request.param)
+    clear_scope_facts()
+    yield
+    clear_scope_facts()
+
+
+@pytest.fixture(params=[True, False], ids=["rust_callables", "python_callables"])
+def both_callable_scans(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Generator[None, None, None]:
+    """Runs a test once on the Rust callable-parameter scan and once on its
+    Python twin, so each way a parameter is called holds on both. A build
+    without the scan skips the Rust run."""
+    if request.param and native_trees.callable_bridge() is None:
+        pytest.skip("cgr_graph_rs without the callable-parameter scan is installed")
+    monkeypatch.setattr(native_trees, "ENABLED", request.param)
+    clear_scope_facts()
+    yield
+    clear_scope_facts()
+
+
 @pytest.fixture(autouse=True)
 def _disable_stack_autostart() -> Generator[None, None, None]:
     from unittest.mock import patch
@@ -233,15 +276,24 @@ def _grammars_missing_for(updater: GraphUpdater) -> frozenset[rag_cs.SupportedLa
     # would ignore anyway (node_modules, exclusions, hidden dirs) must not
     # gate the test on its language's grammar.
     # The probe is the harness's, not the run's: what the walk logs (each
-    # skipped symlink and their summary, issue #2451) belongs to the run.
+    # skipped symlink and their summary, issue #2451) belongs to the run, and
+    # so does the frame's plan check, which counts and compares each run's
+    # walk. A project run's files are therefore Python's walk taken directly,
+    # the plan `_collect_eligible_files` hands the check, not the check itself.
     logger.disable(GraphUpdater.__module__)
     try:
-        files = updater._collect_eligible_files()
+        if updater._single_file is not None:
+            files = [path for path, _rel_path in updater._collect_eligible_files()]
+        else:
+            plan = engine_frame.python_file_plan(
+                updater.repo_path, updater.exclude_paths, updater.unignore_paths
+            )
+            files = [engine_frame.file_path(file) for file in plan.files]
     finally:
         logger.enable(GraphUpdater.__module__)
     return frozenset(
         language
-        for path, _rel_path in files
+        for path in files
         if (language := get_language_for_extension(path.suffix)) is not None
         and language in unavailable
     )
@@ -326,35 +378,90 @@ def _forget_toolchain_probe_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(parser_fingerprint, "_PROBE_ANSWERS", {})
 
 
-@pytest.fixture(autouse=True)
-def _isolate_vector_store(
-    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+def _isolate_setting(
+    patch: pytest.MonkeyPatch,
+    name: str,
+    value: str | Path | bool | None,
+    *,
+    exported: bool = True,
+) -> None:
+    """`value` for setting `name`, in `settings` and in the environment.
+
+    Exported as well: a `cgr`, script or pytest a test starts reads its
+    settings from the environment, not from this process's `settings`, and
+    the environment holds the developer's own, `.env` merged in at import
+    (PR #3809 review). Settings match a name in any case, so every spelling
+    goes; None, or `exported=False`, leaves the name unset, for its default.
+    """
+    patch.setattr(cgr_config.settings, name, value)
+    for spelling in [key for key in os.environ if key.upper() == name]:
+        patch.delenv(spelling)
+    if exported and value is not None:
+        patch.setenv(name, str(value))
+
+
+def _isolate_vector_stores(
+    patch: pytest.MonkeyPatch, factory: pytest.TempPathFactory
 ) -> None:
     # Tests must never touch the developer's real vector store: a clean-path
     # test would purge it for real, and parallel xdist workers would collide
     # on its file lock. A developer .env sets QDRANT_URL to the live daemon
     # stack, and URL mode never reads QDRANT_DB_PATH, so the URL must be
     # cleared too or the purge lands on the live server.
-    from codebase_rag.config import settings
-
-    monkeypatch.setattr(settings, "QDRANT_URL", None)
-    monkeypatch.setattr(settings, "QDRANT_API_KEY", None)
-    monkeypatch.setattr(settings, "QDRANT_ALLOW_INSECURE_API_KEY", False)
-    monkeypatch.setattr(
-        settings, "QDRANT_DB_PATH", str(tmp_path_factory.mktemp("qdrant-iso"))
-    )
-    monkeypatch.setattr(
-        settings,
+    _isolate_setting(patch, "QDRANT_URL", None)
+    _isolate_setting(patch, "QDRANT_API_KEY", None)
+    _isolate_setting(patch, "QDRANT_ALLOW_INSECURE_API_KEY", False)
+    _isolate_setting(patch, "QDRANT_DB_PATH", str(factory.mktemp("qdrant-iso")))
+    # Unset in the environment, not exported: pymilvus reads MILVUS_URI when
+    # imported and refuses a file path there. A child gets the default, a
+    # file in its own working directory.
+    _isolate_setting(
+        patch,
         "MILVUS_URI",
-        str(tmp_path_factory.mktemp("milvus-iso") / "milvus.db"),
+        str(factory.mktemp("milvus-iso") / "milvus.db"),
+        exported=False,
     )
     # Unset it already lands under the isolated CGR_HOME; a developer .env
     # that sets it would not.
-    monkeypatch.setattr(
-        settings,
+    _isolate_setting(
+        patch,
         "SQLITE_VECTOR_PATH",
-        tmp_path_factory.mktemp("sqlite-vec-iso") / "vectors.sqlite",
+        factory.mktemp("sqlite-vec-iso") / "vectors.sqlite",
     )
+
+
+def _isolate_home(patch: pytest.MonkeyPatch, factory: pytest.TempPathFactory) -> Path:
+    home = factory.mktemp("cgr-home-iso")
+    _isolate_setting(patch, rag_cs.ENV_CGR_HOME, home)
+    # The trust store's home when the working directory's `.env` sets
+    # CGR_HOME (`_trust_store`): the user's own, read at import.
+    patch.setattr(cgr_config, "_DEFAULT_CGR_HOME", home)
+    return home
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_configure(config: pytest.Config) -> None:
+    """CGR_HOME and the vector stores isolated for the whole session (#3808).
+
+    The fixtures below give each test its own, but they are function-scoped,
+    so collection and every module- and session-scoped fixture ran on the
+    real ones: an index made there left its checkout state in the user's
+    `~/.cgr/state`. Set here, the session's are in place before collection,
+    in every process of the run, xdist workers included. Last, so pytest's
+    temporary root, which they are made under, is configured.
+    """
+    patch = pytest.MonkeyPatch()
+    config.add_cleanup(patch.undo)
+    factory: pytest.TempPathFactory = config._tmp_path_factory
+    _isolate_vector_stores(patch, factory)
+    _isolate_home(patch, factory)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_vector_store(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_vector_stores(monkeypatch, tmp_path_factory)
 
 
 @pytest.fixture(autouse=True)
@@ -383,11 +490,28 @@ def _pin_vector_backend(monkeypatch: pytest.MonkeyPatch) -> None:
 def _isolate_cgr_home(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> Path:
-    from codebase_rag.config import settings
+    return _isolate_home(monkeypatch, tmp_path_factory)
 
-    home = tmp_path_factory.mktemp("cgr-home-iso")
-    monkeypatch.setattr(settings, "CGR_HOME", home)
-    return home
+
+@pytest.fixture
+def cgr_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A code-graph-rag checkout the grammar loader runs from, under tmp_path.
+
+    The loader reads submodule grammars from cgr's own checkout only, so a
+    test that plants one does it here, not in the working directory.
+    """
+    root = tmp_path / "cgr-checkout"
+    package = root / "codebase_rag"
+    package.mkdir(parents=True)
+    (package / "language_spec.py").write_text("LANGUAGE_SPECS = {}\n", encoding="utf-8")
+    (root / ".git").mkdir()
+    (root / "pyproject.toml").write_text(
+        f'[project]\nname = "{rag_cs.PACKAGE_NAME}"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "codebase_rag.parser_loader._package_dir", lambda: package, raising=False
+    )
+    return root
 
 
 def shared_session_dir(tmp_path_factory: pytest.TempPathFactory, name: str) -> Path:
@@ -423,6 +547,16 @@ def one_go_helper_per_session(
 # tool's version by (executable, argument), and the grammar packages.
 _TOOL_VERSIONS: dict[tuple[str, str], str] = {}
 _GRAMMAR_VERSIONS: list[list[str]] = []
+
+
+@pytest.fixture
+def no_engine_preview(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No language previewed on Rust (`index_engine.PREVIEW` empty), for a
+    test of what this build runs without one: a session run with the plugin's
+    `--engine-preview` sets one before any test. Its own comes back after."""
+    from codebase_rag import index_engine
+
+    monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
 
 
 @pytest.fixture
@@ -910,6 +1044,28 @@ class _MockIngestor:
 @pytest.fixture
 def mock_ingestor() -> _MockIngestor:
     return _MockIngestor()
+
+
+# Mode bits bind only a non-root user on POSIX: root enters a mode-000
+# folder anyway, and Windows ignores the bits.
+needs_binding_permissions = pytest.mark.skipif(
+    sys.platform == rag_cs.PLATFORM_WINDOWS or os.geteuid() == 0,
+    reason="needs POSIX permissions that bind the user running the tests",
+)
+
+
+@contextmanager
+def entry_denied(directory: Path) -> Iterator[None]:
+    """Hold `directory` at mode 000: its parent lists it, nothing in it is reached.
+
+    A folder cgr may not enter (issue #3748). The mode is restored on the
+    way out, so the fixture that made the folder can remove it.
+    """
+    directory.chmod(0o000)
+    try:
+        yield
+    finally:
+        directory.chmod(0o755)
 
 
 def run_updater(

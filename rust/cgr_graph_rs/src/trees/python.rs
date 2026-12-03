@@ -5,7 +5,7 @@
 //!
 //! ```c
 //! typedef struct { PyObject_HEAD TSNode node; PyObject *children; PyObject *tree; } Node;
-//! typedef struct { PyObject_HEAD TSTree *tree; PyObject *source; PyObject *language; } Tree;
+//! typedef struct { PyObject_HEAD TSTree *tree; PyObject *source; PyObject *language; uint32_t busy; } Tree;
 //! ```
 //!
 //! So a `Node`'s `TSNode` is copied out of the object and walked with this
@@ -32,18 +32,21 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyString, PyType};
 use tree_sitter::{ffi, Node};
 
-use super::interface::{interface_fingerprint, Flavor, InterfaceRules, LanguageRules, ScanRules};
+use super::aliases::{local_aliases, AliasRules};
+use super::interface::{
+    callable_parameter_indices, interface_fingerprint, Flavor, InterfaceRules, LanguageRules, ScanRules,
+};
 use super::scopes::{inner_scope_only_names, scope_facts, ScopeRules};
-use super::{anchor_hash, ast_fingerprint, kind, NodeMap, NodeTypes, Rules, Source, DIGEST_SIZE};
+use super::{anchor_hash, ast_fingerprint, describe, Described, NodeMap, NodeTypes, Rules, Source, DIGEST_SIZE};
 
 /// The py-tree-sitter release whose object layout and C runtime this was
 /// checked against; any other turns the bridge off.
-const PY_TREE_SITTER: &str = "0.26.0";
+const PY_TREE_SITTER: &str = "0.27.0";
 /// The `tree-sitter` crate release whose tree-walking C sources were found
 /// identical to that py-tree-sitter's. Cargo.toml pins exactly this one, and
 /// test_native_trees.py holds both pins to this pair (AGENTS.md says how to
 /// move it).
-const TREE_SITTER_CRATE: &str = "0.26.8";
+const TREE_SITTER_CRATE: &str = "0.27.2";
 const POINTER: usize = size_of::<usize>();
 
 pyo3::create_exception!(
@@ -53,13 +56,13 @@ pyo3::create_exception!(
     "The bridge cannot read this node exactly; run the Python twin."
 );
 
-/// One node as `describe` reports it: its symbol, type, named flag, byte
-/// range, start and end points, child count and field name.
-type Described = (u16, String, bool, usize, usize, (usize, usize), (usize, usize), usize, Option<String>);
-
 /// `scope_facts` as Python receives it: parameters, plain names,
 /// (name, import paths) pairs, declared names and `nonlocal` names.
 type NativeScopeFacts = (Vec<String>, Vec<String>, Vec<(String, Vec<String>)>, Vec<String>, Vec<String>);
+
+/// One alias as Python receives it: the local, its candidate leaves and
+/// reflected leaves as descendant indices under the scope, and the dunder.
+type NativeAlias = (String, Vec<usize>, Option<String>, Vec<usize>);
 
 #[pyclass(frozen, module = "cgr_graph_rs")]
 pub struct TreeBridge {
@@ -70,6 +73,9 @@ pub struct TreeBridge {
     rules: Rules,
     scope_rules: ScopeRules,
     interface_rules: InterfaceRules,
+    /// None for rules from a code-graph-rag that predates the alias walk:
+    /// it never asks for the walk, and the rest of the bridge still runs.
+    alias_rules: Option<AliasRules>,
 }
 
 /// Reads a `T` at `offset` bytes into a Python object.
@@ -179,7 +185,9 @@ impl TreeBridge {
         let basicsize = |t: &Bound<'_, PyAny>| -> PyResult<usize> { t.getattr("__basicsize__")?.extract() };
         let header = basicsize(py.get_type::<pyo3::types::PyAny>().as_any())?;
         let node_size = header + size_of::<ffi::TSNode>() + 2 * POINTER;
-        let tree_size = header + 3 * POINTER;
+        // `busy`, a uint32_t after the three pointers (0.27.0), pads the
+        // struct to the pointer size.
+        let tree_size = (header + 3 * POINTER + size_of::<u32>()).next_multiple_of(POINTER);
         if basicsize(node_type.as_any())? != node_size || basicsize(tree_type.as_any())? != tree_size {
             return Err(PyRuntimeError::new_err("py-tree-sitter objects are not laid out as expected"));
         }
@@ -190,6 +198,10 @@ impl TreeBridge {
             rules: rules_from(rules)?,
             scope_rules: scope_rules_from(&item(rules, "scopes")?.cast_into::<PyDict>()?)?,
             interface_rules: interface_rules_from(&item(rules, "interface")?.cast_into::<PyDict>()?)?,
+            alias_rules: match rules.get_item("aliases")? {
+                Some(aliases) => Some(alias_rules_from(&aliases.cast_into::<PyDict>()?)?),
+                None => None,
+            },
         })
     }
 
@@ -235,36 +247,42 @@ impl TreeBridge {
         })
     }
 
+    /// `callable_parameter_indices(func_node, language)` as (name, index)
+    /// pairs in parameter order, or None for a language the twin scans.
+    fn callable_parameter_indices(
+        &self,
+        func_node: &Bound<'_, PyAny>,
+        language: &str,
+    ) -> PyResult<Option<Vec<(String, usize)>>> {
+        let Some(language) = self.interface_rules.languages.get(language) else {
+            return Ok(None);
+        };
+        if language.flavor == Flavor::Other {
+            return Ok(None);
+        }
+        self.with_source(func_node, |node, source| {
+            callable_parameter_indices(node, source, language, &self.interface_rules, &self.scope_rules)
+        })
+    }
+
+    /// `python_local_aliases(caller)`, in its order, each leaf as its
+    /// descendant index under `caller`.
+    fn local_aliases(&self, caller: &Bound<'_, PyAny>) -> PyResult<Vec<NativeAlias>> {
+        let Some(alias_rules) = &self.alias_rules else {
+            return Err(NotBorrowed::new_err("rules without the alias walk's"));
+        };
+        self.with_source(caller, |node, source| {
+            local_aliases(node, source, alias_rules)
+                .into_iter()
+                .map(|alias| (alias.local, alias.candidates, alias.dunder, alias.reflected))
+                .collect()
+        })
+    }
+
     /// Every node under `node` in a cursor's pre-order, as this runtime reads
     /// it, for comparing with what py-tree-sitter reports.
     fn describe(&self, node: &Bound<'_, PyAny>) -> PyResult<Vec<Described>> {
-        self.with_node(node, |root, _| {
-            let mut out = Vec::new();
-            let mut cursor = root.walk();
-            loop {
-                let n = cursor.node();
-                let (start, end) = (n.start_position(), n.end_position());
-                out.push((
-                    n.kind_id(),
-                    String::from_utf8_lossy(kind(n)).into_owned(),
-                    n.is_named(),
-                    n.start_byte(),
-                    n.end_byte(),
-                    (start.row, start.column),
-                    (end.row, end.column),
-                    n.child_count(),
-                    cursor.field_name().map(str::to_owned),
-                ));
-                if cursor.goto_first_child() {
-                    continue;
-                }
-                while !cursor.goto_next_sibling() {
-                    if !cursor.goto_parent() {
-                        return out;
-                    }
-                }
-            }
-        })
+        self.with_node(node, |root, _| describe(root))
     }
 }
 
@@ -366,6 +384,26 @@ fn scope_rules_from(rules: &Bound<'_, PyDict>) -> PyResult<ScopeRules> {
 
 fn dict<'py>(rules: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, PyDict>> {
     Ok(item(rules, key)?.cast_into::<PyDict>()?)
+}
+
+fn alias_rules_from(rules: &Bound<'_, PyDict>) -> PyResult<AliasRules> {
+    Ok(AliasRules {
+        boundaries: set(rules, "boundaries")?,
+        assignment: text(rules, "assignment")?,
+        identifier: text(rules, "identifier")?,
+        attribute: text(rules, "attribute")?,
+        call: text(rules, "call")?,
+        binary_operator: text(rules, "binary_operator")?,
+        boolean_operator: text(rules, "boolean_operator")?,
+        conditional_expression: text(rules, "conditional_expression")?,
+        parenthesized_expression: text(rules, "parenthesized_expression")?,
+        left_field: text(rules, "left_field")?,
+        right_field: text(rules, "right_field")?,
+        operator_field: text(rules, "operator_field")?,
+        and_operator: str_rule(rules, "and_operator")?,
+        dunders: item(rules, "dunders")?.extract()?,
+        max_depth: item(rules, "max_depth")?.extract()?,
+    })
 }
 
 fn strings(rules: &Bound<'_, PyDict>, key: &str) -> PyResult<HashSet<String>> {

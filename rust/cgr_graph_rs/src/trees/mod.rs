@@ -5,7 +5,8 @@
 //! `node.type` and `node.text` crosses into C and allocates a Python object.
 //! The functions here walk the same tree in Rust instead. They are given the
 //! very `TSNode` the Python `Node` holds (`python` says how it is borrowed),
-//! so nothing is parsed twice and no grammar is compiled into this crate.
+//! so nothing is parsed twice, and they need no grammar of their own: the
+//! tree comes with the one it was parsed with.
 //!
 //! Each function is a port of the Python function of the same name and
 //! returns the same value, byte for byte:
@@ -16,12 +17,17 @@
 //! - `scopes`: the Python scope walks in
 //!   `codebase_rag/parsers/py/ast_analyzer.py`;
 //! - `interface`: `codebase_rag/parsers/interface_fingerprint.py`, for every
-//!   language it has rules for.
+//!   language it has rules for, and the callable-parameter scan
+//!   (`callable_parameter_indices` in `codebase_rag/parsers/utils.py`) for
+//!   Python and JS/TS;
+//! - `aliases`: `python_local_aliases` in
+//!   `codebase_rag/parsers/py/variable_analyzer.py`.
 //!
 //! What they classify (which node types are punctuation, identifiers,
 //! literals, blocks, bindings, ...) is not spelled here: Python hands over
-//! its own constants as `Rules`, `scopes::ScopeRules` and
-//! `interface::InterfaceRules`, so the two twins cannot disagree on them.
+//! its own constants as `Rules`, `scopes::ScopeRules`,
+//! `interface::InterfaceRules` and `aliases::AliasRules`, so the two twins
+//! cannot disagree on them.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
@@ -32,6 +38,7 @@ use blake2::Blake2b;
 use sha2::{Digest, Sha256};
 use tree_sitter::{ffi, Node};
 
+pub mod aliases;
 pub mod interface;
 #[cfg(feature = "python")]
 pub mod python;
@@ -128,6 +135,41 @@ pub fn kind(node: Node) -> &'static [u8] {
         return &[];
     }
     unsafe { CStr::from_ptr(name) }.to_bytes()
+}
+
+/// One node as `describe` reports it: its symbol, type, named flag, byte
+/// range, start and end points (row, column), child count and field name.
+pub type Described = (u16, String, bool, usize, usize, (usize, usize), (usize, usize), usize, Option<String>);
+
+/// Every node under `root`, `root` first, in a cursor's pre-order, as this
+/// runtime reads it: what `codebase_rag/parsers/native_trees.py`'s
+/// `describe` reports for the same tree through py-tree-sitter.
+pub fn describe(root: Node) -> Vec<Described> {
+    let mut out = Vec::new();
+    let mut cursor = root.walk();
+    loop {
+        let n = cursor.node();
+        let (start, end) = (n.start_position(), n.end_position());
+        out.push((
+            n.kind_id(),
+            String::from_utf8_lossy(kind(n)).into_owned(),
+            n.is_named(),
+            n.start_byte(),
+            n.end_byte(),
+            (start.row, start.column),
+            (end.row, end.column),
+            n.child_count() as usize,
+            cursor.field_name().map(str::to_owned),
+        ));
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return out;
+            }
+        }
+    }
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {

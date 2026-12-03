@@ -56,6 +56,7 @@ EXT_CS = ".cs"
 EXT_DART = ".dart"
 EXT_SQL = ".sql"
 EXT_JL = ".jl"
+EXT_LEAN = ".lean"
 # Data file extensions
 EXT_JSON = ".json"
 
@@ -108,6 +109,7 @@ CS_EXTENSIONS = (EXT_CS,)
 DART_EXTENSIONS = (EXT_DART,)
 SQL_EXTENSIONS = (EXT_SQL,)
 JULIA_EXTENSIONS = (EXT_JL,)
+LEAN_EXTENSIONS = (EXT_LEAN,)
 
 # Package indicator files
 PKG_INIT_PY = "__init__.py"
@@ -172,6 +174,62 @@ class GoFrontend(StrEnum):
 # after such a failure clears, while a lasting failure costs one build attempt
 # an hour (PR #2417 review).
 GO_FRONTEND_BUILD_FAILURE_TTL_S = 60 * 60
+
+# The go/types helper's loads read a replaced module's source from the folder
+# a local `replace` names (issue #3744), and in a workspace also every module
+# the go.work uses and the folders its own `replace` names. `go mod edit
+# -json` and `go work edit -json` print a file as Go's own parser reads it,
+# quoted paths and `replace ( ... )` blocks included, and a target that
+# carries a version is a module path, not a folder. `go env GOWORK`, run in
+# a module's folder, names the go.work its loads use: the one GOWORK names,
+# none when GOWORK is `off`, else the first one in a folder above. Each of
+# these reads a file or two and fetches nothing, so each is bounded tightly.
+GO_MOD_EDIT_JSON_ARGS = ("mod", "edit", "-json")
+GO_WORK_EDIT_JSON_ARGS = ("work", "edit", "-json")
+GO_ENV_GOWORK_ARGS = ("env", "GOWORK")
+GO_QUERY_TIMEOUT_S = 30
+GO_MOD_JSON_REPLACE = "Replace"
+GO_MOD_JSON_NEW = "New"
+GO_MOD_JSON_PATH = "Path"
+GO_MOD_JSON_VERSION = "Version"
+GO_WORK_JSON_USE = "Use"
+GO_WORK_JSON_DISK_PATH = "DiskPath"
+GO_WORK_FILE = "go.work"
+GO_ENV_GOWORK = "GOWORK"
+GO_WORK_OFF = "off"
+# The GOWORK values that have Go look for a go.work in the folders above.
+GO_WORK_SEARCH = frozenset({"", "auto"})
+# Go spells its working folder as PWD does when PWD names that folder, and
+# the helper's loads set PWD, so a query run for them sets it too.
+GO_ENV_PWD = "PWD"
+# A -modfile in GOFLAGS has the loads read that module file in place of the
+# module's go.mod (issue #3797). Go takes a flag there only as `-name=value`
+# or `--name=value`, and the last one given wins.
+GO_ENV_GOFLAGS = "GOFLAGS"
+GO_FLAG_MODFILE = frozenset({"-modfile", "--modfile"})
+GO_FLAG_VALUE_SEPARATOR = "="
+# The one GOFLAGS flag the go/types helper's own build keeps (issue #3806):
+# it leaves the module cache the build fills writable, so a shared cache
+# stays deletable. Every other flag is meant for the indexed module.
+GO_FLAG_MODCACHERW = frozenset({"-modcacherw", "--modcacherw"})
+# Go's own settings file, where `go env -w` keeps a setting (PR #3804
+# review). GOENV names it, and `off` turns it off; unset or empty, it is
+# `go/env` in the user's config folder: %AppData% on Windows, $HOME/Library/
+# Application Support on macOS and iOS, and elsewhere $XDG_CONFIG_HOME when
+# that is an absolute path, else $HOME/.config.
+GO_ENV_GOENV = "GOENV"
+GO_ENV_FILE_OFF = "off"
+GO_ENV_FILE_PARTS = ("go", "env")
+GO_ENV_WINDOWS_CONFIG = "APPDATA"
+GO_ENV_HOME = "HOME"
+GO_ENV_XDG_CONFIG_HOME = "XDG_CONFIG_HOME"
+GO_ENV_APPLE_PLATFORMS = frozenset({"darwin", "ios"})
+GO_ENV_APPLE_CONFIG_PARTS = ("Library", "Application Support")
+GO_ENV_UNIX_CONFIG = ".config"
+# A `replace` can name any folder, `/` or a home directory included, so the
+# listing of one for the pipes, sockets and devices Go would open there stops
+# after this many entries.
+GO_REPLACE_TARGET_MAX_ENTRIES = 100_000
 
 
 # JS/TS import specifier schemes naming genuinely external code (node
@@ -266,6 +324,9 @@ TS_COMPILER_OPTIONS_KEY = "compilerOptions"
 TS_PATHS_KEY = "paths"
 TS_BASE_URL_KEY = "baseUrl"
 TS_EXTENDS_KEY = "extends"
+# TypeScript 5 conditions a tsconfig adds to the `exports` keys it selects
+# (issue #2935).
+TS_CUSTOM_CONDITIONS_KEY = "customConditions"
 TSCONFIG_EXTENSION = EXT_JSON
 PATH_RELATIVE_PREFIX = "./"
 PATH_PARENT_PREFIX = "../"
@@ -290,10 +351,27 @@ class SupportedLanguage(StrEnum):
     DART = "dart"
     SQL = "sql"
     JULIA = "julia"
+    LEAN = "lean"
 
 
 # The languages the C/C++ frontends cover (issue #1524 re-runs them per file).
 C_FAMILY_LANGUAGES = frozenset({SupportedLanguage.C, SupportedLanguage.CPP})
+
+# The languages py-tree-sitter parses with the grammar compiled into
+# cgr-graph-rs (crate_grammars.py), never with a Python package's: the
+# patched C and C++ forks (issues #555 and #2424), which a PyPI install cannot
+# fetch from git, so both engines parse them alike on every install
+# (docs/reports/PHASE2_FRAME.md, section 11); and Lean 4, whose grammar is
+# published as a crate alone (issue #3838).
+CRATE_GRAMMAR_LANGUAGES = frozenset(
+    {SupportedLanguage.C, SupportedLanguage.CPP, SupportedLanguage.LEAN}
+)
+
+# The languages py-tree-sitter parses with the extension's copy of the Python
+# package's grammar whose external scanner cannot write past the runtime's
+# buffer (crate_grammars.py): tree-sitter-python's overruns it 511
+# indentation levels deep and crashes the process (issue #3831).
+BOUNDED_SCANNER_LANGUAGES = frozenset({SupportedLanguage.PYTHON})
 
 # Languages whose definitions store `positional_params` with the optionality
 # the signature declares (issue #2517); Python stores CPython's positional
@@ -453,6 +531,11 @@ LANGUAGE_METADATA: dict[SupportedLanguage, LanguageMetadata] = {
         "Modules, struct/abstract/primitive types with single-supertype <: inheritance (the grammar error-recovers a comma supertype list), concise methods, inner constructors, macros (separate @ namespace), arrow functions, using/import, broadcast calls",
         "Julia",
     ),
+    SupportedLanguage.LEAN: LanguageMetadata(
+        LanguageStatus.FULL,
+        "def/theorem/lemma/abbrev/instance/opaque/axiom declarations, structures, type classes and inductive types with their fields and constructors, extends inheritance, instances as implementations, namespaces, sections and open, attributes, modifiers and doc comments, imports resolved to modules, Lake packages, every use of a declaration as a call (applications, proof terms, tactic arguments, dot notation on typed locals). The grammar reads a subset of Lean's extensible syntax: a command it cannot parse keeps its declaration and loses only what could not be read",
+        "Lean 4",
+    ),
 }
 
 # Index file names
@@ -466,6 +549,10 @@ INDEX_LUA_INIT = "init"
 MODULE_INDEX_FILE_STEMS = frozenset(
     {INDEX_INIT, INDEX_INDEX, INDEX_MOD, INDEX_LUA_INIT}
 )
+# What an import is pointed at when only modules of another language family
+# hold its name (`require("./util")` beside a lone `util.py`): nothing the
+# importer can load, so no module or definition answers to it (issue #2756).
+IMPORT_TARGET_UNREACHABLE = "unresolved"
 # A Rust library crate's root, where its `pub use` facade lives.
 INDEX_RS_LIB = "lib"
 # Stems of the files a package exposes its internals through (issue #2573):
@@ -580,6 +667,13 @@ IGNORE_PATTERNS = frozenset(
         "venv",
     }
 )
+# Version-control metadata. Unlike the rest of IGNORE_PATTERNS, only a `!`
+# line that names a path through it rescues anything here: a negation that
+# can match at any depth (`!*.[Cc]ache/`) walked into it and recorded Git's
+# own folders as Folder nodes (issue #3642).
+VCS_METADATA_DIRS = frozenset({".git", ".hg", ".svn"})
+# The gitignore segment that matches any number of directories.
+GLOB_DOUBLE_STAR = "**"
 # Machine-generated artefacts: never hand-edited, never first-party. Matched
 # against the whole FILENAME with `str.endswith`, not against `Path.suffix`,
 # because two entries here are not suffixes in pathlib's sense:
@@ -625,6 +719,18 @@ UNCONDITIONAL_IGNORE_FILENAME_ENDINGS = tuple(sorted(UNCONDITIONAL_IGNORE_SUFFIX
 
 # pathspec style for .cgrignore / --exclude patterns (#495).
 GITWILDMATCH_STYLE = "gitignore"
+# Joins the lines of a .gitignore that has `!` lines into one exclude-set
+# entry evaluated in order (issue #2835); no pattern line can contain it.
+IGNORE_BLOCK_SEPARATOR = "\n"
+# How pathspec's gitignore regexes mark a match of a directory ABOVE the path
+# rather than of the path itself, and the regex it gives `*/` and `**/`
+# (every directory). An ordered block reads them to judge each level of a
+# path on its own, as git does (issue #2835).
+PATHSPEC_DIR_MARK_GROUP = "ps_d"
+PATHSPEC_ANY_DIR_REGEX = "(?P<ps_d>/)"
+GITIGNORE_NEGATION = "!"
+# `x/**/`: the directories inside x, which pathspec reads as `x/`.
+GITIGNORE_DIRS_INSIDE_SUFFIX = "/**/"
 
 # JDK binaries the Java frontend probes and runs (issue #1181).
 JAVAC_BIN = "javac"

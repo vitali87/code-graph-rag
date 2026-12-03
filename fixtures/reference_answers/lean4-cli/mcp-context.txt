@@ -1,0 +1,124 @@
+> tools/call context {"budget_tokens": 1500, "target": "lean4-cli.Cli.Basic.Cli.Cmd.help"}
+isError: false
+--- text
+{
+  "target": "lean4-cli.Cli.Basic.Cli.Cmd.help",
+  "resolved": "lean4-cli.Cli.Basic.Cli.Cmd.help",
+  "budget_tokens": 1500,
+  "used_tokens": 1055,
+  "pieces": [
+    {
+      "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.help",
+      "file": "Cli/Basic.lean",
+      "span": [
+        1176,
+        1184
+      ],
+      "why_included": "target",
+      "source": "def help (c : Cmd) : String :=\n      lines #[\n        c.metaDataInfo,\n        \"\\n\" ++ c.usageInfo,\n        \"\\n\" ++ c.flagInfo,\n        (if \u00acc.meta.positionalArgs.isEmpty \u2228 c.meta.hasVariableArg then \"\\n\" else \"\") ++ c.positionalArgInfo,\n        (if \u00acc.subCmds.isEmpty then \"\\n\" else \"\") ++ c.subCommandInfo,\n        (if c.meta.hasFurtherInformation then \"\\n\" else \"\") ++ optStr c.meta.furtherInformation?\n      ]",
+      "tokens": 208
+    },
+    {
+      "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.flagInfo",
+      "file": "Cli/Basic.lean",
+      "span": [
+        1154,
+        1154
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "private def flagInfo (c : Cmd) : String :=",
+      "tokens": 89
+    },
+    {
+      "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.metaDataInfo",
+      "file": "Cli/Basic.lean",
+      "span": [
+        1140,
+        1140
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "private def metaDataInfo (c : Cmd) : String :=",
+      "tokens": 90
+    },
+    {
+      "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.positionalArgInfo",
+      "file": "Cli/Basic.lean",
+      "span": [
+        1162,
+        1162
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "private def positionalArgInfo (c : Cmd) : String :=",
+      "tokens": 92
+    },
+    {
+      "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.printHelp",
+      "file": "Cli/Basic.lean",
+      "span": [
+        1194,
+        1194
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "def printHelp     (c : Cmd)                : IO Unit := IO.println c.help",
+      "tokens": 95
+    },
+    {
+      "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.subCmds",
+      "file": "Cli/Basic.lean",
+      "span": [
+        858,
+        858
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "def subCmds    : Cmd \u2192 Array Cmd            | init _ _ v _ => v",
+      "tokens": 97
+    },
+    {
+      "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.subCommandInfo",
+      "file": "Cli/Basic.lean",
+      "span": [
+        1171,
+        1171
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "private def subCommandInfo (c : Cmd) : String :=",
+      "tokens": 91
+    },
+    {
+      "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.usageInfo",
+      "file": "Cli/Basic.lean",
+      "span": [
+        1147,
+        1147
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "private def usageInfo (c : Cmd) : String :=",
+      "tokens": 89
+    },
+    {
+      "qualified_name": "lean4-cli.Cli.Basic.Cli.Option.optStr",
+      "file": "Cli/Basic.lean",
+      "span": [
+        180,
+        180
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "def optStr [ToString \u03b1] : Option \u03b1 \u2192 String\n      | none   => \"\"\n      | some v => toString v",
+      "tokens": 113
+    },
+    {
+      "qualified_name": "lean4-cli.Cli.Basic.Cli.lines",
+      "file": "Cli/Basic.lean",
+      "span": [
+        1104,
+        1104
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "def lines (xs : Array String) : String := optJoin xs \"\\n\"",
+      "tokens": 91
+    }
+  ],
+  "omitted": [],
+  "omitted_count": 0,
+  "truncated": false
+}
