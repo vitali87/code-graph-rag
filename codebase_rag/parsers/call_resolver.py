@@ -601,6 +601,13 @@ class CallResolver:
 
     def record_ctor_params(self, class_qn: str, params: tuple[str, ...]) -> None:
         self._ctor_params[class_qn] = params
+        # Clear any stale param -> attr renames from an earlier walk of this
+        # class before recording the current walk's renames (PR #3812 review).
+        self._ctor_param_attrs = {
+            key: attr
+            for key, attr in self._ctor_param_attrs.items()
+            if key[0] != class_qn
+        }
 
     def record_ctor_param_attr(self, class_qn: str, param: str, attr: str) -> None:
         self._ctor_param_attrs[(class_qn, param)] = attr

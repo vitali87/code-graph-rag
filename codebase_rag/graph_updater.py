@@ -66,6 +66,7 @@ from .parsers.ast_grep_tier import AstGrepTier
 from .parsers.callable_flow_scope import (
     FileFlowFunctions,
     FlowCallees,
+    FlowNames,
     defined_names,
     flow_caller_paths,
     handed_names,
@@ -1660,6 +1661,23 @@ class _FlowMoves(NamedTuple):
     changed: Collection[str]
     gone: Collection[str]
     read: Callable[[str], tuple[Path, bytes] | None] | None
+
+
+def _gained_flow_holders(
+    files: Mapping[str, FileFlowFunctions],
+    edited: Collection[str],
+    flow_names: FlowNames,
+    queried: dict[str, frozenset[str]],
+) -> dict[str, Collection[str]]:
+    """Files that gained flow names since `queried` was last updated."""
+    joined: dict[str, Collection[str]] = {}
+    for key, flow in sorted(files.items()):
+        names = flow.relays(flow_names) if key in edited else flow.names(flow_names)
+        asked = queried.get(key, frozenset())
+        if gained := names - asked:
+            joined[key] = gained
+            queried[key] = asked | gained
+    return joined
 
 
 @dataclass
@@ -9615,16 +9633,10 @@ class GraphUpdater:
         name to, now or before, join too (`FlowCallees`).
         """
         known = {} if flow_functions is None else flow_functions
-
-        def scanned(path: Path, key: str, data: bytes) -> FileFlowFunctions | None:
-            if key not in known:
-                known[key] = self._file_flow_functions(path, data)
-            return known[key]
-
         files = {
             key: flow
             for path, key, data in reparsed
-            if (flow := scanned(path, key, data)) is not None
+            if (flow := self._scan_flow_file(path, key, data, known)) is not None
         }
         # The names each file's callers were asked for. A file asked once can
         # gain a forwarder later, when the file it forwards into joins
@@ -9639,22 +9651,36 @@ class GraphUpdater:
             callees.lost(self._flow_callee_names([*moves.changed, *moves.gone]))
         while True:
             flow_names = settled_flow_names(files.values())
-            joined: dict[str, Collection[str]] = {}
-            for key, flow in sorted(files.items()):
-                names = (
-                    flow.relays(flow_names) if key in edited else flow.names(flow_names)
-                )
-                asked = queried.get(key, frozenset())
-                if gained := names - asked:
-                    joined[key] = gained
-                    queried[key] = asked | gained
+            joined = _gained_flow_holders(files, edited, flow_names, queried)
             reached = self._flow_callee_keys(callees, files, candidates, known, moves)
             if not joined and not reached:
                 return
             callers = self._flow_caller_keys(joined) if joined else []
-            for path, key, data in queue_callers(sorted({*callers, *reached})):
-                if (flow := scanned(path, key, data)) is not None:
-                    files[key] = flow
+            self._queue_and_scan_flow(
+                sorted({*callers, *reached}), queue_callers, files, known
+            )
+
+    def _scan_flow_file(
+        self,
+        path: Path,
+        key: str,
+        data: bytes,
+        known: dict[str, FileFlowFunctions | None],
+    ) -> FileFlowFunctions | None:
+        if key not in known:
+            known[key] = self._file_flow_functions(path, data)
+        return known[key]
+
+    def _queue_and_scan_flow(
+        self,
+        keys: list[str],
+        queue_callers: Callable[[list[str]], list[tuple[Path, str, bytes]]],
+        files: dict[str, FileFlowFunctions],
+        known: dict[str, FileFlowFunctions | None],
+    ) -> None:
+        for path, key, data in queue_callers(keys):
+            if (flow := self._scan_flow_file(path, key, data, known)) is not None:
+                files[key] = flow
 
     def _flow_changed_keys(
         self,
@@ -9696,17 +9722,17 @@ class GraphUpdater:
         on is looked up before any candidate is judged."""
         changed = moves.changed if moves is not None else ()
         edited = moves.edited if moves is not None else ()
-        # A name a changed file hands on is a function when the project
-        # defines one by it, in the graph or in a file this run reads.
+        # A name a changed file hands on is a callable when the project
+        # defines a function, method or class by it, in the graph or in a file
+        # this run reads.
         handing = [
             flow
             for key, flow in files.items()
             if key in changed and not callees.noted(key)
         ]
-        functions = {
-            name
-            for _path, name in self._flow_definition_rows(sorted(handed_names(handing)))
-        } | defined_names([*files.values(), *(c for c in candidates.values() if c)])
+        functions = self._flow_callable_names(
+            sorted(handed_names(handing))
+        ) | defined_names([*files.values(), *(c for c in candidates.values() if c)])
         for key, flow in files.items():
             callees.reparsed(key, flow, key in edited, key in changed, functions)
         while names := callees.ask():
@@ -9748,6 +9774,8 @@ class GraphUpdater:
                 },
             )
         except Exception:
+            if not self._is_full_build:
+                raise
             logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow callees")
             return []
         return sorted(
@@ -9757,6 +9785,30 @@ class GraphUpdater:
                 if isinstance(name := row.get(cs.KEY_TARGET_NAME), str) and name
             }
         )
+
+    def _flow_callable_names(self, names: list[str]) -> set[str]:
+        """Each name in `names` defined as a function, method or class in the
+        project."""
+        if not names or not isinstance(self.ingestor, QueryProtocol):
+            return set()
+        try:
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_FLOW_CALLABLE_NAMES,
+                {
+                    cs.CYPHER_PARAM_NAMES: names,
+                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
+                },
+            )
+        except Exception:
+            if not self._is_full_build:
+                raise
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow callables")
+            return set()
+        return {
+            name
+            for row in rows
+            if isinstance(name := row.get(cs.KEY_NAME), str) and name
+        }
 
     def _flow_definition_rows(self, names: list[str]) -> list[tuple[str, str]]:
         """(path, name) of each function or method named one of `names`."""
@@ -9771,6 +9823,8 @@ class GraphUpdater:
                 },
             )
         except Exception:
+            if not self._is_full_build:
+                raise
             logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow definitions")
             return []
         return sorted(
@@ -9797,6 +9851,8 @@ class GraphUpdater:
                 },
             )
         except Exception:
+            if not self._is_full_build:
+                raise
             logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow callers")
             return []
         return flow_caller_paths(rows, holders)
@@ -9818,7 +9874,18 @@ class GraphUpdater:
             parser, grammar_bytes(file_bytes, language, filepath), language
         ).root_node
         captures = sorted_captures(QueryCursor(functions_query), root)
-        return FileFlowFunctions(captures.get(cs.CAPTURE_FUNCTION, ()), language, root)
+        classes_query = language_queries.get(cs.QUERY_CLASSES)
+        class_nodes = (
+            sorted_captures(QueryCursor(classes_query), root).get(cs.CAPTURE_CLASS, ())
+            if classes_query is not None
+            else ()
+        )
+        return FileFlowFunctions(
+            captures.get(cs.CAPTURE_FUNCTION, ()),
+            language,
+            root,
+            class_nodes=class_nodes,
+        )
 
     def _captured_inbound_edges(
         self, reindexed_keys: list[str], deleted_set: set[str]
@@ -11208,9 +11275,24 @@ class GraphUpdater:
         out of a re-parsed file, beside `present` and the files it `joined`."""
         passers: dict[str, Path] = {}
         taken = {*present, *gone, *joined}
+        # Raw bytes read while planning the flow closure: every file included in
+        # the re-parse is pinned in `_reingest_pinned_sources` so interface
+        # judgment, flow planning, parsing and hashing observe the same bytes.
+        planned_bytes: dict[str, bytes] = dict(self._reingest_pinned_sources)
+
+        def read_raw(key: str, path: Path) -> bytes | None:
+            if (raw := planned_bytes.get(key)) is not None:
+                return raw
+            if (raw := _read_source(path)) is not None:
+                planned_bytes[key] = raw
+            return raw
 
         def overlay(key: str, path: Path) -> bytes:
-            return self._delombok_overlay.get(key, _read_bytes(path))
+            raw = read_raw(key, path)
+            if raw is None:
+                return b""
+            self._reingest_pinned_sources[key] = raw
+            return self._delombok_overlay.get(key, raw)
 
         def queue_callers(caller_keys: list[str]) -> list[tuple[Path, str, bytes]]:
             queued: list[tuple[Path, str, bytes]] = []
@@ -11228,7 +11310,8 @@ class GraphUpdater:
         def read(key: str) -> tuple[Path, bytes] | None:
             if (path := self._member_file_on_disk(key)) is None:
                 return None
-            return path, overlay(key, path)
+            raw = read_raw(key, path)
+            return path, self._delombok_overlay.get(key, b"" if raw is None else raw)
 
         self._expand_callable_flow(
             [
@@ -11240,6 +11323,11 @@ class GraphUpdater:
             moves=_FlowMoves(present.keys(), changed, gone.keys(), read),
         )
         return passers
+
+    def _reingest_overlay_bytes(self, key: str, path: Path) -> bytes:
+        pinned = self._reingest_pinned_sources.get(key)
+        raw = _read_bytes(path) if pinned is None else pinned
+        return self._delombok_overlay.get(key, raw)
 
     def _reingest_dependents(
         self,
@@ -11258,12 +11346,12 @@ class GraphUpdater:
         # Created files offer everything; modified files offer only the
         # definitions they gained (bot review on PR #1979).
         created_entries = [
-            (key, self._delombok_overlay.get(key, _read_bytes(path)))
+            (key, self._reingest_overlay_bytes(key, path))
             for key, path in sorted(present.items())
             if created is not None and key in created
         ]
         modified_entries = [
-            (key, self._delombok_overlay.get(key, _read_bytes(path)))
+            (key, self._reingest_overlay_bytes(key, path))
             for key, path in sorted(present.items())
             if created is None or key not in created
         ]
@@ -11331,7 +11419,7 @@ class GraphUpdater:
             for key, data in judged.items()
         )
         stable = self._without_flow_sources(held)
-        self._reingest_pinned_sources = {key: judged[key] for key in stable}
+        self._reingest_pinned_sources = {key: judged[key] for key in held}
         return stable, held.keys()
 
     def _reingest_source(self, key: str, path: Path) -> bytes:

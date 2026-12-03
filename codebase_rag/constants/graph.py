@@ -1528,6 +1528,15 @@ CYPHER_FLOW_DEFINITION_PATHS = (
     "AND d.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT d.path AS path, d.name AS name"
 )
+# Functions, methods or classes named one of $names: used when deciding whether
+# an edited call site hands a callable (including a class whose invocation
+# emits INSTANTIATES) to a receiver (PR #3812 review).
+CYPHER_FLOW_CALLABLE_NAMES = (
+    "MATCH (d) WHERE (d:Function OR d:Method OR d:Class) AND d.name IN $names "
+    "AND d.path IS NOT NULL "
+    "AND d.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT d.name AS name"
+)
 # Documents whose links point into $paths (issue #2458). A link that names a
 # heading ends at that heading's Section, which a re-parse of the linked
 # document deletes and recreates, taking the edge with it; a link whose file

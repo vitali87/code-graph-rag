@@ -241,6 +241,8 @@ _AFFECTED_CALLER_RELS = frozenset(
 _FLOW_DEFINITION_LABELS = frozenset(
     {cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value}
 )
+# Labels CYPHER_FLOW_CALLABLE_NAMES selects on (functions, methods, classes).
+_FLOW_CALLABLE_LABELS = _FLOW_DEFINITION_LABELS | frozenset({cs.NodeLabel.CLASS.value})
 # Labels CYPHER_PROJECT_ROUTE_HANDLERS selects on.
 _ROUTE_HANDLER_LABELS = frozenset(
     {cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value}
@@ -1725,6 +1727,12 @@ class _StatefulIngestor:
                     set(raw_names) if isinstance(raw_names, list) else set(),
                     _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
                 )
+            case cs.CYPHER_FLOW_CALLABLE_NAMES:
+                raw_names = params.get(cs.CYPHER_PARAM_NAMES) if params else None
+                return self._flow_callable_name_rows(
+                    set(raw_names) if isinstance(raw_names, list) else set(),
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                )
             case cs.CYPHER_MEMBER_OWNER_PATHS:
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
                 return self._member_owner_rows(
@@ -3131,6 +3139,23 @@ class _StatefulIngestor:
             ):
                 rows.add((path, name))
         return [{cs.KEY_PATH: path, cs.KEY_NAME: name} for path, name in sorted(rows)]
+
+    def _flow_callable_name_rows(self, names: set[str], prefix: str) -> list[ResultRow]:
+        """CYPHER_FLOW_CALLABLE_NAMES: each function, method or class name in
+        `names` defined in the project."""
+        found: set[str] = set()
+        for (label, uid), props in self.nodes.items():
+            path = props.get(cs.KEY_PATH)
+            name = props.get(cs.KEY_NAME)
+            if (
+                label in _FLOW_CALLABLE_LABELS
+                and isinstance(path, str)
+                and isinstance(name, str)
+                and name in names
+                and str(_text(uid)).startswith(prefix)
+            ):
+                found.add(name)
+        return [{cs.KEY_NAME: name} for name in sorted(found)]
 
     def _edges_into(self, paths: set[str]) -> list[_EdgeKey]:
         # Every edge whose TARGET node lives at one of `paths`, through the
