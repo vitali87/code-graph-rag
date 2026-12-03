@@ -21,6 +21,7 @@ from tree_sitter import Node
 from .. import constants as cs
 from ..services import IngestorProtocol
 from .definition_docstring import extract_definition_docstring
+from .lean import utils as lean_utils
 from .utils import safe_decode_text
 
 # Keyword children that are modifiers in the C-family grammars. Annotations
@@ -66,7 +67,27 @@ def declared_fields(
         return scala_declared_fields(class_node)
     if language == cs.SupportedLanguage.PHP:
         return php_declared_fields(class_node)
+    if language == cs.SupportedLanguage.LEAN:
+        return lean_declared_fields(class_node)
     return []
+
+
+# --- Lean ---------------------------------------------------------------------
+
+
+def lean_declared_fields(class_node: Node) -> list[DeclaredField]:
+    """The fields of a `structure` or a `class`: `x : Nat`, `y : Nat := 0`,
+    and each name of a binder-style field `(a b : Nat)`. An inductive type
+    has constructors, not fields."""
+    out: list[DeclaredField] = []
+    if class_node.type != cs.TS_LEAN_STRUCTURE:
+        return out
+    for member in class_node.children_by_field_name(cs.LEAN_FIELD_FIELDS):
+        type_name = lean_utils.lean_text(member.child_by_field_name(cs.LEAN_FIELD_TYPE))
+        for name_node in lean_utils.lean_binder_names(member):
+            name = lean_utils.lean_node_name(name_node)
+            _add(out, _named_field(name, name_node, type_name, (), False, member))
+    return out
 
 
 # --- Shared helpers -----------------------------------------------------------

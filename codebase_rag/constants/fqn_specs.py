@@ -103,6 +103,13 @@ from .ast_julia import (
     TS_JULIA_STRUCT_DEFINITION,
     TS_JULIA_USING_STATEMENT,
 )
+from .ast_lean import (
+    LEAN_FUNCTION_DEFINITION_TYPES,
+    LEAN_TYPE_DEFINITION_TYPES,
+    TS_LEAN_APPLICATION,
+    TS_LEAN_IMPORT,
+    TS_LEAN_MODULE,
+)
 from .ast_lua import (
     TS_LUA_CHUNK,
     TS_LUA_FUNCTION_CALL,
@@ -371,6 +378,12 @@ FQN_JULIA_FUNCTION_TYPES = (
     TS_JULIA_ARROW_FUNCTION_EXPRESSION,
     TS_JULIA_ASSIGNMENT,
 )
+
+# The file root is Lean's only scope node: `namespace` and `end` are sibling
+# commands, so a declaration's namespace comes from its name (lean_get_name),
+# not from its ancestors.
+FQN_LEAN_SCOPE_TYPES = (TS_LEAN_MODULE,)
+FQN_LEAN_FUNCTION_TYPES = LEAN_FUNCTION_DEFINITION_TYPES
 
 # Scopes are the class-like declarations plus the file root; a nested
 # function/method's qn is built through these.
@@ -710,3 +723,11 @@ SPEC_JULIA_CALL_TYPES = (
     TS_JULIA_BROADCAST_CALL_EXPRESSION,
 )
 SPEC_JULIA_IMPORT_TYPES = (TS_JULIA_USING_STATEMENT, TS_JULIA_IMPORT_STATEMENT)
+
+SPEC_LEAN_FUNCTION_TYPES = FQN_LEAN_FUNCTION_TYPES
+SPEC_LEAN_CLASS_TYPES = LEAN_TYPE_DEFINITION_TYPES
+SPEC_LEAN_MODULE_TYPES = (TS_LEAN_MODULE,)
+SPEC_LEAN_CALL_TYPES = (TS_LEAN_APPLICATION,)
+# `open` brings a namespace's names into scope, not a module's: it is read
+# where a name is resolved (parsers.lean.utils.lean_scope_at), not here.
+SPEC_LEAN_IMPORT_TYPES = (TS_LEAN_IMPORT,)
