@@ -1062,3 +1062,87 @@ def test_extract_ts_destructured_input_does_not_copy_object_annotation(
     )
     message = _refused(temp_repo, "src/pick.ts", source, "src.pick.pick", (3, 3))
     assert "a" in message
+
+
+def test_extract_js_shorthand_property_tracks_inputs_and_outputs(
+    temp_repo: Path,
+) -> None:
+    # `{ x }` parses as `shorthand_property_identifier`; extracting a span
+    # that reads `{ x }` or precedes `return { x }` must pass `x` in and out
+    # (Greptile, PR #2932).
+    source_in = (
+        "function build(x) {\n"
+        "  const out = { x };\n"
+        "  return out;\n"
+        "}\n"
+        "console.log(build(7).x);\n"
+    )
+    source_out = (
+        "function make(n) {\n"
+        "  const x = n + 1;\n"
+        "  return { x };\n"
+        "}\n"
+        "console.log(make(4).x);\n"
+    )
+    root = _repo(temp_repo, {"src/in.js": source_in, "src/out.js": source_out})
+    store, updater = _index(root)
+    report_in = extract(
+        root,
+        store.fetch_all,
+        PROJECT,
+        _project_qn("src.in.build"),
+        (2, 2),
+        "wrap",
+        reingest=updater.reingest,
+    )
+    assert report_in.applied, report_in.message
+    assert report_in.inputs == ("x",)
+    assert report_in.outputs == ("out",)
+
+    report_out = extract(
+        root,
+        store.fetch_all,
+        PROJECT,
+        _project_qn("src.out.make"),
+        (2, 2),
+        "compute",
+        reingest=updater.reingest,
+    )
+    assert report_out.applied, report_out.message
+    assert report_out.inputs == ("n",)
+    assert report_out.outputs == ("x",)
+    assert _run_node(root / "src/in.js") == "7"
+    assert _run_node(root / "src/out.js") == "5"
+
+
+def test_extract_refuses_existing_binding_in_destination_scope(
+    temp_repo: Path,
+) -> None:
+    # Extracting as `part` when `part` already exists in the destination
+    # module or class would overwrite it even when `reingest=None` (Greptile,
+    # PR #2932).
+    py_source = (
+        "def part(x):\n"
+        "    return x * 10\n\n\n"
+        "def build(n):\n"
+        "    y = n + 1\n"
+        "    return y + part(n)\n"
+    )
+    py_dir = temp_repo / "py"
+    py_dir.mkdir()
+    message = _refused(py_dir, "pkg/collide.py", py_source, "pkg.collide.build", (6, 6))
+    assert "part" in message
+
+    js_source = (
+        "class Box {\n"
+        "  part(x) { return x * 10; }\n"
+        "  build(n) {\n"
+        "    const y = n + 1;\n"
+        "    return y + this.part(n);\n"
+        "  }\n"
+        "}\n"
+    )
+    js_dir = temp_repo / "js"
+    js_dir.mkdir()
+    js_msg = _refused(js_dir, "src/box.js", js_source, "src.box.Box.build", (4, 4))
+    assert "part" in js_msg

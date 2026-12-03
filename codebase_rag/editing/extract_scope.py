@@ -52,6 +52,7 @@ _NAME_BINDING_SCOPES = frozenset(
         cs.TS_FUNCTION_DECLARATION,
         cs.TS_GENERATOR_FUNCTION_DECLARATION,
         cs.TS_CLASS_DECLARATION,
+        cs.TS_ENUM_DECLARATION,
     }
 )
 # Identifier positions that are names of things, not reads of variables.
@@ -105,7 +106,10 @@ def _reads(node: Node, out: list[str]) -> None:
             stack.extend(reversed([c for c in current.children if c.id != target.id]))
             _target_reads(target, stack)
             continue
-        if current.type in _IDENTIFIERS:
+        if (
+            current.type in _IDENTIFIERS
+            or current.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER
+        ):
             name = _text(current)
             if name and name not in out and _is_variable_read(current):
                 out.append(name)

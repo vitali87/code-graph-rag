@@ -134,6 +134,8 @@ class Extractor:
         py_method, js_method = _method_forms(qn, node, language, parts, is_method)
         if py_method is not None:
             inputs = [i for i in inputs if i != py_method.receiver]
+        holder = _definition_holder(node)
+        _refuse_destination_collision(holder, new_name)
         if py_method is None and js_method is None:
             _refuse_shadowed_helper(node, new_name)
         # Generated text follows the file's newline style, so a CRLF file does
@@ -155,7 +157,6 @@ class Extractor:
         )
         # The new function goes right after the enclosing definition (or
         # its decorator/export wrapper), at the same indentation.
-        holder = _definition_holder(node)
         def_indent = _indent_of(source, holder)
         if language in _JS_LANGUAGES:
             function_text, call_text = _js_helper_and_call(
@@ -341,6 +342,78 @@ def _python_helper_and_call(
     if outputs:
         call = f"{', '.join(outputs)} = {call}"
     return function_text, f"{body_indent}{call}\n"
+
+
+_JS_CLASS_MEMBERS = frozenset(
+    {
+        cs.TS_METHOD_DEFINITION,
+        cs.TS_PUBLIC_FIELD_DEFINITION,
+        cs.TS_JS_FIELD_DEFINITION,
+    }
+)
+
+
+def _js_import_binds(node: Node, out: list[str]) -> None:
+    """Local names bound by a JS/TS `import` statement."""
+    for child in node.named_children:
+        if child.type != cs.TS_IMPORT_CLAUSE:
+            continue
+        _js_import_clause_binds(child, out)
+
+
+def _js_import_clause_binds(clause: Node, out: list[str]) -> None:
+    stack = [clause]
+    while stack:
+        current = stack.pop()
+        if current.type == cs.TS_IMPORT_SPECIFIER:
+            target = current.child_by_field_name(
+                cs.FIELD_ALIAS
+            ) or current.child_by_field_name(cs.FIELD_NAME)
+            if target is not None:
+                _targets(target, out)
+            continue
+        if current.type == cs.TS_NAMESPACE_IMPORT:
+            for part in current.named_children:
+                _targets(part, out)
+            continue
+        if current.type == cs.TS_IDENTIFIER:
+            _targets(current, out)
+            continue
+        stack.extend(reversed(current.named_children))
+
+
+def _js_class_member_names(class_body: Node, out: list[str]) -> None:
+    for member in class_body.named_children:
+        if member.type not in _JS_CLASS_MEMBERS:
+            continue
+        name_node = member.child_by_field_name(cs.FIELD_NAME)
+        if name_node is not None and (name := _text(name_node)) and name not in out:
+            out.append(name)
+
+
+def _refuse_destination_collision(holder: Node, new_name: str) -> None:
+    """Refuse when the scope where the extracted helper will be inserted
+    already defines `new_name` (Greptile, PR #2932)."""
+    dest = holder.parent
+    if dest is None:
+        return
+    bound: list[str] = []
+    if dest.type == cs.TS_CLASS_BODY:
+        _js_class_member_names(dest, bound)
+    else:
+        owner = dest.parent
+        if owner is not None:
+            bound.extend(_parameter_names(owner))
+            single = owner.child_by_field_name(cs.TS_FIELD_PARAMETER)
+            if single is not None:
+                _targets(single, bound)
+        for child in dest.named_children:
+            if child.type == cs.TS_IMPORT_STATEMENT:
+                _js_import_binds(child, bound)
+            else:
+                _binds(child, bound)
+    if new_name in bound:
+        raise ExtractRefused(cs.EXTRACT_EXISTING_NAME.format(name=new_name))
 
 
 def _refuse_shadowed_helper(definition: Node, new_name: str) -> None:

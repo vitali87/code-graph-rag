@@ -1478,6 +1478,10 @@ EXTRACT_SHADOWED_NAME = (
     "The function already binds `{name}`; a call to the extracted function by "
     "that name would reach that binding instead"
 )
+EXTRACT_EXISTING_NAME = (
+    "The enclosing scope already defines `{name}`; extracting a helper with "
+    "that name would overwrite or collide with it"
+)
 EXTRACT_SHARED_LINE = (
     "The span shares line {line} with code outside it; only statements on "
     "lines of their own can be extracted"

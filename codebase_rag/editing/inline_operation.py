@@ -114,6 +114,7 @@ _STRINGS = frozenset({cs.TS_PY_STRING, cs.TS_TEMPLATE_STRING})
 _INTERPOLATIONS = frozenset({cs.TS_PY_INTERPOLATION, cs.TS_TEMPLATE_SUBSTITUTION})
 _ACCESSES = frozenset({cs.TS_PY_ATTRIBUTE, cs.TS_MEMBER_EXPRESSION})
 _NEGATIONS = frozenset({cs.TS_PY_UNARY_OPERATOR, cs.TS_JS_UNARY_EXPRESSION})
+_SIGN_OPERATORS = frozenset({"+", "-"})
 # Postfix forms bind tighter than any operator at the call site, so a result
 # of one of these shapes needs no parentheses of its own.
 _POSTFIX = frozenset(
@@ -720,8 +721,14 @@ def _parameter(node: Node) -> tuple[str | None, Node | None]:
 
 def _is_literal(node: Node) -> bool:
     if node.type in _NEGATIONS:
+        operator = node.child_by_field_name(cs.FIELD_OPERATOR)
         operand = node.named_children[-1] if node.named_children else None
-        return operand is not None and operand.type in _LITERALS
+        return (
+            operator is not None
+            and _text(operator) in _SIGN_OPERATORS
+            and operand is not None
+            and operand.type in _LITERALS
+        )
     if node.type in _STRINGS:
         return not any(n.type in _INTERPOLATIONS for n in _walk(node))
     return node.type in _LITERALS
@@ -836,6 +843,7 @@ def _bind(
     receiver: str | None,
     call: Node,
     args_node: Node,
+    language: cs.SupportedLanguage | None,
 ) -> tuple[dict[str, Node], list[tuple[str | None, Node]]] | None:
     """Each name's argument node, and every evaluated argument in call order.
 
@@ -861,7 +869,7 @@ def _bind(
     for key, value in arguments:
         bound[key] = value
         evaluated.append((key, value))
-    if not _bind_defaults(params, bound):
+    if not _bind_defaults(params, bound, language):
         return None
     return bound, evaluated
 
@@ -896,11 +904,27 @@ def _arguments(params: list[_Param], args_node: Node) -> list[tuple[str, Node]] 
     return arguments
 
 
-def _bind_defaults(params: list[_Param], bound: dict[str, Node]) -> bool:
+def _bind_defaults(
+    params: list[_Param],
+    bound: dict[str, Node],
+    language: cs.SupportedLanguage | None,
+) -> bool:
     """Bind each parameter the call leaves out to its default; False when
-    one has no default, or one that is not a literal."""
+    one has no default, or one that is not a literal, or when a JS/TS call
+    passes an argument that could evaluate to `undefined` for a defaulted
+    parameter."""
     for param in params:
         if param.name in bound:
+            # In JS/TS, passing `undefined` (including `void 0` or any
+            # expression that may evaluate to `undefined`) triggers the
+            # parameter's default, so only a provably defined literal keeps
+            # behavior when substituted directly (Greptile, PR #2932).
+            if (
+                language in (cs.SupportedLanguage.JS, cs.SupportedLanguage.TS)
+                and param.default is not None
+                and not _is_literal(bound[param.name])
+            ):
+                return False
             continue
         # Python evaluates a default once, at definition time: copying a
         # non-literal default re-evaluates it at every site (Greptile,
@@ -1075,7 +1099,7 @@ def _substitute(
     language: cs.SupportedLanguage | None,
     root: Node,
 ) -> str | None:
-    binding = _bind(params, receiver, call, args_node)
+    binding = _bind(params, receiver, call, args_node, language)
     if binding is None:
         return None
     bound, evaluated = binding

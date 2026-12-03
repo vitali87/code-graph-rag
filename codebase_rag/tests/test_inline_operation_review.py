@@ -864,3 +864,27 @@ def test_inline_nested_calls_leave_overlapping_site_without_error(
     assert len(report.sites) == 1
     assert not report.definition_removed
     assert _python(root, "from pkg.nest import run; print(run())") == before
+
+
+def test_inline_js_default_preserves_undefined_and_void_arguments(
+    temp_repo: Path,
+) -> None:
+    # In JS, `helper(void 0)` and `helper(undefined)` use the default `x = 5`,
+    # so substituting `(void 0) + 1` would return NaN instead of 6 (Greptile,
+    # PR #2932).
+    source = (
+        "function helper(x = 5) {\n"
+        "  return x + 1;\n"
+        "}\n"
+        "const maybe = undefined;\n"
+        "console.log(helper(void 0), helper(undefined), helper(maybe), helper(), helper(10));\n"
+    )
+    root, store = _build(temp_repo, {"web/defaults.js": source})
+    before = _node(root, "web/defaults.js")
+    assert before == "6 6 6 6 11"
+    report = _inline(root, store, "web.defaults.helper")
+    assert report is not None
+    assert report.applied
+    assert len(report.sites) == 2
+    assert not report.definition_removed
+    assert _node(root, "web/defaults.js") == before
