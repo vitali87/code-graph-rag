@@ -15,6 +15,7 @@ other passes'.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
@@ -24,6 +25,7 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag.capture import CaptureSelection, resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parsers.io_access import IOAccessProcessor
 from codebase_rag.tests.conftest import _MockIngestor, create_and_run_updater
 
 # Past Python's default recursion limit of 1,000 frames: a chain of this many
@@ -337,3 +339,49 @@ def test_a_deep_function_keeps_its_calls_and_io_with_the_io_group_on(
     io = _edges(shallow, shallow_mock, _IO_RELS)
     assert {rel for _, rel, _ in io} == {r.value for r in _IO_RELS}, io
     assert _edges(deep, deep_mock, _IO_RELS) == io
+
+
+def test_declare_at_point_scope_visits_are_lazy_and_preserve_shadowing(
+    tmp_path: Path,
+) -> None:
+    # A wide declare-at-point function yields one statement's shadow set at a
+    # time instead of materialising quadratic snapshots ahead of the walk, and
+    # keeps exact declare-at-point shadowing in Go blocks and Java multi-declarators.
+    assert inspect.isgeneratorfunction(IOAccessProcessor._declare_at_point_visits)
+    assert inspect.isgeneratorfunction(IOAccessProcessor._declaration_ordered_visits)
+
+    decls = "".join(f"\tv{i} := {i}\n\t_ = v{i}\n" for i in range(600))
+    go_body = (
+        decls
+        + '\t_ = os.Getenv("BEFORE")\n'
+        + "\tos := struct{ Getenv func(string) string }{}\n"
+        + '\t_ = os.Getenv("AFTER")\n'
+    )
+    go_repo = tmp_path / "wide_go"
+    go_mock, go_updater = _index(go_repo, _LANGS["go"].files(go_body), _IO_ACCESS)
+    assert go_updater.call_pass_failures == []
+    go_reads = {
+        to for _, rel, to in _edges(go_repo, go_mock, (cs.RelationshipType.READS_FROM,))
+    }
+    assert any("BEFORE" in target for target in go_reads), go_reads
+    assert not any("AFTER" in target for target in go_reads), go_reads
+
+    java_decls = ", ".join(f'v{i} = ""' for i in range(300))
+    java_body = (
+        f'String {java_decls}, before = System.getenv("BEFORE"), '
+        f'System = System.getenv("OWN"), after = System.getenv("AFTER");\n'
+    )
+    java_repo = tmp_path / "wide_java"
+    java_mock, java_updater = _index(
+        java_repo, _LANGS["java"].files(java_body), _IO_ACCESS
+    )
+    assert java_updater.call_pass_failures == []
+    java_reads = {
+        to
+        for _, rel, to in _edges(
+            java_repo, java_mock, (cs.RelationshipType.READS_FROM,)
+        )
+    }
+    assert any("BEFORE" in target for target in java_reads), java_reads
+    assert not any("OWN" in target for target in java_reads), java_reads
+    assert not any("AFTER" in target for target in java_reads), java_reads

@@ -221,6 +221,28 @@ class _ScopeEnd(NamedTuple):
     bindings: dict[str, HandleBinding]
 
 
+type _PendingItem = Iterator[_Visit] | _Visit | _ScopeEnd
+
+
+def _pop_next_visit(
+    pending: list[_PendingItem], lean_handles: _LeanHandles | None
+) -> _Visit | None:
+    # Pull the next visit off the walk stack, restoring saved handle bindings
+    # on scope exit and advancing lazy scope iterators one statement at a time.
+    item = pending.pop()
+    if isinstance(item, _ScopeEnd):
+        if lean_handles is not None:
+            lean_handles.bindings.clear()
+            lean_handles.bindings.update(item.bindings)
+        return None
+    if isinstance(item, _Visit):
+        return item
+    visit = next(item, None)
+    if visit is not None:
+        pending.append(item)
+    return visit
+
+
 def _open_handle_scope(
     lean_handles: _LeanHandles | None, unbound: Iterable[str] = ()
 ) -> _ScopeEnd | None:
@@ -571,19 +593,16 @@ class IOAccessProcessor:
         # `function fetch`, a parameter) shadows the builtin ONLY where it is in
         # scope: block-scoped const/let shadow inside their own block and nested
         # blocks, never a sibling/outer use.
-        pending: list[_Visit | _ScopeEnd] = []
-        pending.extend(
-            reversed(
-                self._callable_visits(
-                    caller_node,
-                    frozenset(),
-                    caller_spec,
-                    import_map,
-                    member_reads,
-                    descriptor,
-                )
+        pending: list[_PendingItem] = [
+            self._callable_visits(
+                caller_node,
+                frozenset(),
+                caller_spec,
+                import_map,
+                member_reads,
+                descriptor,
             )
-        )
+        ]
         self._walk_stmt_sinks(
             pending,
             caller_spec,
@@ -604,13 +623,13 @@ class IOAccessProcessor:
         import_map: dict[str, str],
         member_reads: tuple[tuple[str, ResourceKind], ...],
         descriptor: LanguageDescriptor,
-    ) -> list[_Visit]:
+    ) -> Iterator[_Visit]:
         # The statements of a caller, or of an inline callback walked within
-        # it, each with the names in scope for it; their walk starts here, so
-        # the callable's env aliases are set and its parameters' env reads
-        # emitted. A function/method caller exposes its statements under the
-        # `body` field; the module root (top-level calls) has no body field, so
-        # seed from its own children.
+        # it, each yielded with the names in scope for it; their walk starts
+        # here, so the callable's env aliases are set and its parameters' env
+        # reads emitted. A function/method caller exposes its statements under
+        # the `body` field; the module root (top-level calls) has no body
+        # field, so seed from its own children.
         body = caller_node.child_by_field_name(cs.FIELD_BODY) or dart_body_node(
             caller_node
         )
@@ -654,10 +673,11 @@ class IOAccessProcessor:
         statements: list[Node],
         inherited: frozenset[str],
         descriptor: LanguageDescriptor,
-    ) -> list[_Visit]:
-        # The statements of one scope in source order, each with the names in
-        # scope for it. Only the syntax decides them, so they are worked out
-        # before any statement is walked.
+    ) -> Iterator[_Visit]:
+        # Yield the statements of one scope in source order, computing each
+        # statement's shadow set only when the walk reaches it so large
+        # declare-at-point functions keep one active scope instead of retaining
+        # quadratic snapshots.
         # Go wraps a block's statements in a single `statement_list`; unwrap it so the
         # source-order walk iterates the real statements, not one container.
         if descriptor.statement_container_type is not None:
@@ -681,7 +701,15 @@ class IOAccessProcessor:
             # before a const/let is a TDZ error, not the outer name), so every
             # declaration shadows the whole block at once.
             in_scope = inherited | self._block_declarations(statements, descriptor)
-            return [_Visit([stmt], in_scope, frozenset()) for stmt in statements]
+            return (_Visit([stmt], in_scope, frozenset()) for stmt in statements)
+        return self._declare_at_point_visits(statements, inherited, descriptor)
+
+    def _declare_at_point_visits(
+        self,
+        statements: list[Node],
+        inherited: frozenset[str],
+        descriptor: LanguageDescriptor,
+    ) -> Iterator[_Visit]:
         # Declare-at-point languages (Go, Java): a local is in scope only from its
         # own declaration onward, so grow the shadow set in SOURCE ORDER. A call
         # BEFORE a later same-named local is the real global and still emits; the
@@ -694,44 +722,41 @@ class IOAccessProcessor:
         # exception: in scope in the BODY only (not the iterable header, evaluated
         # before the var binds, nor sibling statements), so they are seeded via
         # body_extra and never added to `live` here.
-        visits: list[_Visit] = []
-        live = set(inherited)
+        live = inherited
         for stmt in statements:
             loop_vars = self._loop_declarations(stmt, descriptor)
             plain = self._block_declarations([stmt], descriptor) - loop_vars
+            after = live | plain if plain else live
             if (
                 descriptor.declaration_statement_type is not None
                 and stmt.type == descriptor.declaration_statement_type
             ):
                 # Java multi-declarator: each declarator's initialiser sees only the
                 # declarators up to and including itself, so walk them in source order.
-                visits.extend(
-                    self._declaration_ordered_visits(stmt, frozenset(live), descriptor)
-                )
+                yield from self._declaration_ordered_visits(stmt, live, descriptor)
             else:
                 # decl_in_own_initializer (Java): the name is in scope in its own
                 # initialiser, so seed BEFORE walking; Go (=False): the initialiser
                 # still reads the global, so the name is added only AFTER (below).
-                pre = live | plain if descriptor.decl_in_own_initializer else live
-                visits.append(_Visit([stmt], frozenset(pre), loop_vars))
-            live |= plain
-        return visits
+                pre = after if descriptor.decl_in_own_initializer else live
+                yield _Visit([stmt], pre, loop_vars)
+            live = after
 
     def _declaration_ordered_visits(
         self, stmt: Node, base_scope: frozenset[str], descriptor: LanguageDescriptor
-    ) -> list[_Visit]:
+    ) -> Iterator[_Visit]:
         # Walk a declaration statement's declarators in SOURCE ORDER (Java
         # `local_variable_declaration`): a declarator's name enters scope for its own
         # initialiser (JLS 6.3) and the following declarators, so an EARLIER
         # initialiser's sink is not shadowed by a LATER declarator's name.
-        visits: list[_Visit] = []
-        cur = set(base_scope)
+        cur = base_scope
         for child in stmt.named_children:
             if child.type != descriptor.declarator_type:
                 continue
-            cur |= self._declarator_names(child, descriptor)
-            visits.append(_Visit([child], frozenset(cur), frozenset()))
-        return visits
+            names = self._declarator_names(child, descriptor)
+            if names:
+                cur = cur | names
+            yield _Visit([child], cur, frozenset())
 
     def _loop_declarations(
         self, stmt: Node, descriptor: LanguageDescriptor
@@ -755,7 +780,7 @@ class IOAccessProcessor:
 
     def _walk_stmt_sinks(
         self,
-        pending: list[_Visit | _ScopeEnd],
+        pending: list[_PendingItem],
         caller_spec: tuple[str, str, str],
         import_map: dict[str, str],
         sink_by_name: dict[str, IOSink],
@@ -777,68 +802,91 @@ class IOAccessProcessor:
         # Lua's `else if` opens a block per link, so a generated chain nests a
         # block per branch (issue #3825).
         while pending:
-            visit = pending.pop()
-            if isinstance(visit, _ScopeEnd):
-                # Only pushed with handles to restore (_open_handle_scope).
-                if lean_handles is not None:
-                    lean_handles.bindings.clear()
-                    lean_handles.bindings.update(visit.bindings)
+            visit = _pop_next_visit(pending, lean_handles)
+            if visit is None:
                 continue
-            nodes, in_scope, body_extra = visit
-            while nodes:
-                node = nodes.pop()
-                if node.type in descriptor.nested_scope_types:
-                    # Nested function/method: its own caller, walked separately.
-                    # An inline callback the call pass never walks alone runs
-                    # here, as a Python lambda does, so its I/O lands on this
-                    # caller (#2772).
-                    if not is_inline_callback(node, descriptor, self._has_own_pass):
-                        continue
-                    end = _open_handle_scope(
-                        lean_handles, self._param_names(node, descriptor)
-                    )
-                    child = self._callable_visits(
-                        node,
-                        in_scope | body_extra,
-                        caller_spec,
-                        import_map,
-                        member_reads,
-                        descriptor,
-                    )
-                elif node.type == descriptor.block_scope_type:
-                    # A nested block is a child lexical scope for handles too: a
-                    # handle declared inside it is out of scope after the block.
-                    end = _open_handle_scope(lean_handles)
-                    child = self._scope_visits(
-                        list(node.named_children), in_scope | body_extra, descriptor
-                    )
-                else:
-                    if lean_handles is not None:
-                        self._maybe_bind_lean_handle(
-                            node, in_scope, import_map, descriptor, lean_handles
-                        )
-                    if self._emit_node_sinks(
-                        node,
-                        in_scope,
-                        caller_spec,
-                        import_map,
-                        sink_by_name,
-                        macro_sinks,
-                        stream_sinks,
-                        member_reads,
-                        descriptor,
-                        lean_handles,
-                    ):
-                        nodes.extend(reversed(node.named_children))
+            entered = self._walk_visit(
+                visit,
+                caller_spec,
+                import_map,
+                sink_by_name,
+                macro_sinks,
+                stream_sinks,
+                member_reads,
+                descriptor,
+                lean_handles,
+            )
+            if entered is None:
+                continue
+            child, end = entered
+            # The child scope walks next, then its end puts the enclosing
+            # handles back, then the rest of this visit's nodes resume.
+            if visit.nodes:
+                pending.append(visit)
+            if end is not None:
+                pending.append(end)
+            pending.append(child)
+
+    def _walk_visit(
+        self,
+        visit: _Visit,
+        caller_spec: tuple[str, str, str],
+        import_map: dict[str, str],
+        sink_by_name: dict[str, IOSink],
+        macro_sinks: dict[str, IOSink],
+        stream_sinks: dict[str, IOSink],
+        member_reads: tuple[tuple[str, ResourceKind], ...],
+        descriptor: LanguageDescriptor,
+        lean_handles: _LeanHandles | None,
+    ) -> tuple[Iterator[_Visit], _ScopeEnd | None] | None:
+        nodes, in_scope, body_extra = visit
+        while nodes:
+            node = nodes.pop()
+            if node.type in descriptor.nested_scope_types:
+                # Nested function/method: its own caller, walked separately.
+                # An inline callback the call pass never walks alone runs
+                # here, as a Python lambda does, so its I/O lands on this
+                # caller (#2772).
+                if not is_inline_callback(node, descriptor, self._has_own_pass):
                     continue
-                # The child scope walks next, then its end puts the enclosing
-                # handles back, then the rest of this visit's nodes resume.
-                if nodes:
-                    pending.append(visit)
-                if end is not None:
-                    pending.append(end)
-                pending.extend(reversed(child))
-                break
+                end = _open_handle_scope(
+                    lean_handles, self._param_names(node, descriptor)
+                )
+                child = self._callable_visits(
+                    node,
+                    in_scope | body_extra,
+                    caller_spec,
+                    import_map,
+                    member_reads,
+                    descriptor,
+                )
+                return child, end
+            if node.type == descriptor.block_scope_type:
+                # A nested block is a child lexical scope for handles too: a
+                # handle declared inside it is out of scope after the block.
+                end = _open_handle_scope(lean_handles)
+                child = self._scope_visits(
+                    list(node.named_children), in_scope | body_extra, descriptor
+                )
+                return child, end
+            if lean_handles is not None:
+                self._maybe_bind_lean_handle(
+                    node, in_scope, import_map, descriptor, lean_handles
+                )
+            if self._emit_node_sinks(
+                node,
+                in_scope,
+                caller_spec,
+                import_map,
+                sink_by_name,
+                macro_sinks,
+                stream_sinks,
+                member_reads,
+                descriptor,
+                lean_handles,
+            ):
+                nodes.extend(reversed(node.named_children))
+        return None
 
     def _emit_node_sinks(
         self,
