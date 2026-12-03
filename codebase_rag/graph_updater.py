@@ -5306,6 +5306,30 @@ class GraphUpdater:
             processor.csharp_class_namespaced[qn] = namespaced
             processor.csharp_namespaced_qns.setdefault(namespaced, set()).add(qn)
 
+    def _seedable_graph_modules(self, eligible_paths: set[str]) -> dict[str, str]:
+        """Graph modules owned by this project whose files survive this run."""
+        if not isinstance(self.ingestor, QueryProtocol):
+            return {}
+        # Only incremental runs seed (full builds process every file), so a
+        # failed read here always aborts: a missing seed can silently let an
+        # added file overwrite a sibling module's qn.
+        seedable: dict[str, str] = {}
+        for row in self.ingestor.fetch_all(cs.CYPHER_ALL_MODULE_PATHS_INTERNAL):
+            qn = row.get(cs.KEY_QUALIFIED_NAME)
+            path = row.get(cs.KEY_PATH)
+            if (
+                not isinstance(qn, str)
+                or not isinstance(path, str)
+                or not path
+                or not self._owns(qn)
+                or _is_inline_module_path(path)
+                or path not in eligible_paths
+                or not self._parsing_registers(path)
+            ):
+                continue
+            seedable[qn] = path
+        return seedable
+
     def _seed_module_qns_from_graph(
         self,
         eligible_paths: set[str],
@@ -5322,38 +5346,9 @@ class GraphUpdater:
         if not isinstance(self.ingestor, QueryProtocol):
             return
         module_map = self.factory.definition_processor.module_qn_to_file_path
-        # Only incremental runs seed (full builds process every file), so a
-        # failed read here always aborts: a missing seed can silently let an
-        # added file overwrite a sibling module's qn.
-        seedable: dict[str, str] = {}
-        for row in self.ingestor.fetch_all(cs.CYPHER_ALL_MODULE_PATHS_INTERNAL):
-            qn = row.get(cs.KEY_QUALIFIED_NAME)
-            path = row.get(cs.KEY_PATH)
-            if not isinstance(qn, str) or not isinstance(path, str) or not path:
-                continue
-            # The read is unscoped, so a nested project's row reaches here.
-            # Paths are RELATIVE, so `svc.v2`'s `api.py` passes the
-            # eligible_paths guard below and would seed `svc.v2.api` onto
-            # THIS project's api.py -- the cross-project ownership bug this
-            # change exists to close (issue #1970).
-            if not self._owns(qn):
-                continue
-            if _is_inline_module_path(path):
-                continue
-            # Only seed modules whose file survives this run (still eligible).
-            # A file deleted OR newly excluded this cycle is gone from
-            # eligible_paths, so a same-basename ADD (delete shapes.rs + add
-            # shapes.cpp) takes the bare qn a clean index would give it.
-            if path not in eligible_paths:
-                continue
-            # Only a module parsing would put here: a Markdown file's or an
-            # ast-grep script's never enters this map, and seeded it reached
-            # the project index of every sync (issue #3790). Before the flux
-            # stems, so no claim of one is recorded for a restore either.
-            if not self._parsing_registers(path):
-                continue
-            seedable[qn] = path
+        seedable = self._seedable_graph_modules(eligible_paths)
         on_disk = {qn: self.repo_path / path for qn, path in seedable.items()}
+        inline_by_file: dict[Path, set[str]] = {}
         for qn, path in seedable.items():
             # A bodied inline `mod` is written with its file's path, under a
             # qn nested in the file's own (`lib.inner`, `lib.inner.deeper`).
@@ -5362,7 +5357,7 @@ class GraphUpdater:
             # listed (issue #3810). Kept under its file, whose state drop
             # forgets it with the file's own qn.
             if _file_module_holding(qn, on_disk) != qn:
-                self._graph_inline_mods.setdefault(on_disk[qn], set()).add(qn)
+                inline_by_file.setdefault(on_disk[qn], set()).add(qn)
                 continue
             # A survivor of a stem in flux re-parses unseeded (issue #1569),
             # on the same terms `_forget_flux_stem_qns` applies to an
@@ -5376,6 +5371,15 @@ class GraphUpdater:
                 self._seed_flux_survivor(qn, path)
                 continue
             module_map.setdefault(qn, on_disk[qn])
+        # Reconcile each seeded file's inline-mod set with what the graph holds
+        # now, so a retained updater drops a name that moved out to its own
+        # file module before a sweep of the old host file can erase it.
+        for rel_path in eligible_paths:
+            disk_path = self.repo_path / rel_path
+            if mods := inline_by_file.get(disk_path):
+                self._graph_inline_mods[disk_path] = mods
+            else:
+                self._graph_inline_mods.pop(disk_path, None)
 
     def _seed_flux_survivor(self, qn: str, path: str) -> None:
         # An unopenable survivor is not re-parsed and keeps its graph claim;

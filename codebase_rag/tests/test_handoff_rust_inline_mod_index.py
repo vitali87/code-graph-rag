@@ -166,3 +166,46 @@ def test_a_fresh_reingest_sweeps_the_functions_of_a_file_s_inline_mods(
     written = [str(row.get(cs.KEY_QUALIFIED_NAME)) for row in rows]
     assert _under_lib(updater.function_registry.keys()) == LIB_FUNCTIONS[change]
     assert _under_lib(written) == LIB_FUNCTIONS[change]
+
+
+def test_a_retained_updater_drops_an_inline_mod_that_moved_to_its_own_file(
+    tmp_path: Path,
+) -> None:
+    # A retained updater seeds `_graph_inline_mods[lib.rs]` on an incremental
+    # run. If another writer later extracts `mod inner` into `lib/inner.rs`,
+    # reconciling the seed before sweeping `lib.rs` keeps the retained updater
+    # from erasing `inner.rs`'s functions as if they were still inline in `lib.rs`.
+    repo = _write(
+        tmp_path / "repo",
+        {
+            "crab/Cargo.toml": '[package]\nname = "crab"\nversion = "0.1.0"\n',
+            "crab/src/a.rs": (
+                "pub mod inner {\n    pub fn run() -> i32 {\n        1\n    }\n}\n"
+            ),
+            "other.py": "def lonely():\n    return 1\n",
+        },
+    )
+    a_rs = repo / "crab/src/a.rs"
+    inner_rs = repo / "crab/src/a/inner.rs"
+    other = repo / "other.py"
+    state = tmp_path / "state"
+    with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+        retained = _updater(repo, ingestor, state_dir=state, handoff_dir=None)
+        retained.run()
+        # Trigger an incremental seed on `retained` while `inner` is inline in `a.rs`.
+        other.write_text("def lonely():\n    return 2\n", encoding="utf-8")
+        retained.run()
+        assert "demo.crab.src.a.inner" in retained._graph_inline_mods.get(a_rs, set())
+
+        # Another writer moves `inner` into its own file `a/inner.rs`.
+        a_rs.write_text("pub mod inner;\n", encoding="utf-8")
+        inner_rs.parent.mkdir(parents=True, exist_ok=True)
+        inner_rs.write_text("pub fn run() -> i32 {\n    1\n}\n", encoding="utf-8")
+        _updater(repo, ingestor, state_dir=state, handoff_dir=None).run()
+
+        # Re-ingesting `a.rs` on the retained updater must not sweep `a/inner.rs`.
+        a_rs.write_text("pub mod inner;\npub fn top() -> i32 { 0 }\n", encoding="utf-8")
+        retained.reingest([a_rs])
+
+        assert "demo.crab.src.a.inner.run" in retained.function_registry
+        assert "demo.crab.src.a.top" in retained.function_registry
