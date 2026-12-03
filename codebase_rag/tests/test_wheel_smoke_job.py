@@ -275,3 +275,76 @@ class TestCrateGrammarSmokeCheck:
             pytest.raises(smoke_module.SmokeFailure, match="did not take c"),
         ):
             smoke_module.check_c_and_cpp_parse_with_the_crates_grammars()
+
+
+class TestLeanGrammarSmokeCheck:
+    """Lean 4 has no grammar package (issue #3838): the built wheel must
+    carry the grammar itself, with its layout scanner, and the loader must
+    take it from there."""
+
+    @pytest.fixture
+    def fresh_store(self) -> Iterator[None]:
+        parser_loader._reset_parser_cache()
+        with patch.dict(parser_loader._loader_cache, clear=True):
+            yield
+        parser_loader._reset_parser_cache()
+
+    def test_the_check_runs_in_the_wheel_job(self, smoke_module: ModuleType) -> None:
+        assert smoke_module.check_lean_parses_with_the_crates_grammar in (
+            smoke_module.CHECKS
+        )
+
+    def test_the_check_passes_on_this_install(
+        self, smoke_module: ModuleType, fresh_store: None
+    ) -> None:
+        smoke_module.check_lean_parses_with_the_crates_grammar()
+
+    def test_the_c_check_is_not_asked_about_lean(
+        self, smoke_module: ModuleType, fresh_store: None
+    ) -> None:
+        # The commented macro is C's and C++'s test, not every crate grammar's.
+        assert cs.SupportedLanguage.LEAN in cs.CRATE_GRAMMAR_LANGUAGES
+        smoke_module.check_c_and_cpp_parse_with_the_crates_grammars()
+
+    def test_a_wheel_that_compiles_no_lean_fails_the_smoke(
+        self, smoke_module: ModuleType, fresh_store: None
+    ) -> None:
+        from codebase_rag import crate_grammars
+
+        real = crate_grammars.crate_grammar
+
+        def without_lean(name: str) -> crate_grammars.CrateGrammar | None:
+            return None if name == cs.SupportedLanguage.LEAN else real(name)
+
+        with (
+            patch.object(crate_grammars, "crate_grammar", without_lean),
+            pytest.raises(smoke_module.SmokeFailure, match="compiles no lean"),
+        ):
+            smoke_module.check_lean_parses_with_the_crates_grammar()
+
+    def test_lean_loaded_from_elsewhere_fails_the_smoke(
+        self, smoke_module: ModuleType, fresh_store: None
+    ) -> None:
+        import tree_sitter_python
+
+        elsewhere = {cs.SupportedLanguage.LEAN: tree_sitter_python.language}
+        real = parser_loader.language_loader
+        with (
+            patch.object(
+                parser_loader,
+                "language_loader",
+                lambda lang: elsewhere.get(lang) or real(lang),
+            ),
+            pytest.raises(smoke_module.SmokeFailure, match="did not take lean"),
+        ):
+            smoke_module.check_lean_parses_with_the_crates_grammar()
+
+    def test_a_grammar_without_its_scanner_fails_the_smoke(
+        self, smoke_module: ModuleType, fresh_store: None
+    ) -> None:
+        # What a `do` block looks like when nothing splits its lines.
+        with (
+            patch.object(smoke_module, "LEAN_DO_KINDS", ["application"]),
+            pytest.raises(smoke_module.SmokeFailure, match="layout scanner"),
+        ):
+            smoke_module.check_lean_parses_with_the_crates_grammar()

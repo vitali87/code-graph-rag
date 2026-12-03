@@ -109,3 +109,19 @@ and that pull request fails the test until steps 1 to 4 are done. A grammar
 whose crate is named differently from its Python package (SQL's is
 `tree-sitter-sequel`, Markdown's `tree-sitter-md`) gets both names in that
 test's `COMPILED`.
+
+Lean's grammar is compiled in and has no Python package at all, so it has
+one side: `tree-sitter-lean4` in `Cargo.toml` and its `pin` in `GRAMMARS`,
+listed in `CRATE_ONLY` in `test_grammar_pins.py`. Release 0.3.0 depends on
+`tree-sitter = "0.25"`, and Cargo allows one crate that links the C runtime,
+which is the pinned `tree-sitter`. A shim at
+`rust/cgr_graph_rs/shims/tree-sitter-0.25` stands in for it through
+`[patch.crates-io]` (in both `Cargo.toml` and `fuzz/Cargo.toml`): the grammar
+uses only `Language::into_raw`, which the shim provides. When a release of the
+grammar depends on `tree-sitter-language` instead, drop the shim and both
+patches. The crate ships no licence file, so its licence text comes from
+`WITHOUT_LICENCE_FILE` in `scripts/generate_rust_licenses.py`; check that it
+still declares MIT. Its parser names `→`, `×` and the like with universal
+character names, which MSVC writes in the system code page: the repository's
+`.cargo/config.toml` gives every MSVC build `/utf-8`, and
+`test_lean_grammar.py::TestNonAsciiTokens` fails on Windows without it.

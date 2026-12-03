@@ -1,0 +1,8 @@
+> tools/call read_file {"file_path": "Cli.lean", "limit": 20, "offset": 0}
+isError: false
+--- text
+# Lines 1-4 of 4
+module
+
+public import Cli.Basic
+public import Cli.Extensions
