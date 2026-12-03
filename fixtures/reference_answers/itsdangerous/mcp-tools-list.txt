@@ -409,6 +409,58 @@
   {
     "inputSchema": {
       "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "end_line": {
+          "type": "integer"
+        },
+        "new_name": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        },
+        "start_line": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "qualified_name",
+        "start_line",
+        "end_line",
+        "new_name"
+      ],
+      "type": "object"
+    },
+    "name": "extract"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "inline"
+  },
+  {
+    "inputSchema": {
+      "properties": {
         "budget_tokens": {
           "type": "integer"
         },
