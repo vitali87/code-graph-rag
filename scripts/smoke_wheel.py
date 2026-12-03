@@ -171,7 +171,9 @@ def check_c_and_cpp_parse_with_the_crates_grammars() -> None:
 
     parsers, queries = load_parsers()
     crate_version = version("cgr-graph-rs")
-    for lang in sorted(cs.CRATE_GRAMMAR_LANGUAGES):
+    # The macro is C's and C++'s; Lean, the other grammar taken from the
+    # crate, has a check of its own below.
+    for lang in sorted(cs.C_FAMILY_LANGUAGES):
         grammar, compiled = crate_grammar(lang), crate_language(lang)
         if grammar is None or compiled is None:
             raise SmokeFailure(
@@ -195,6 +197,55 @@ def check_c_and_cpp_parse_with_the_crates_grammars() -> None:
         )
 
 
+# A `do` block's two statements are told apart by the grammar's external
+# scanner, on indentation alone: a wheel that linked the parser without it
+# reads them as one application, when it loads at all.
+LEAN_PROGRAM = b'def main : IO Unit := do\n  IO.println "a"\n  IO.println "b"\n'
+LEAN_DO_KINDS = ["application", "application"]
+
+
+def check_lean_parses_with_the_crates_grammar() -> None:
+    """Lean 4 must load from cgr-graph-rs, with its layout scanner.
+
+    No grammar package for Lean exists on PyPI, so the copy compiled into
+    cgr-graph-rs is the only one an install can have (issue #3838). A wheel
+    built without it leaves every `.lean` file a bare File node, and nothing
+    else would say so.
+    """
+    from codebase_rag import constants as cs
+    from codebase_rag import crate_grammars
+    from codebase_rag.parser_loader import load_parsers
+
+    lang = cs.SupportedLanguage.LEAN
+    crate_version = version("cgr-graph-rs")
+    grammar = crate_grammars.crate_grammar(lang)
+    compiled = crate_grammars.crate_language(lang) if grammar is not None else None
+    if grammar is None or compiled is None:
+        raise SmokeFailure(f"cgr-graph-rs {crate_version} compiles no {lang} grammar")
+    parsers, queries = load_parsers()
+    if lang not in queries or queries[lang][cs.QUERY_LANGUAGE] != compiled:
+        raise SmokeFailure(
+            f"the parser loader did not take {lang} from cgr-graph-rs "
+            f"{crate_version}; it would parse with another grammar"
+        )
+    root = parsers[lang].parse(LEAN_PROGRAM).root_node
+    body = (
+        root.named_children[0].child_by_field_name("body")
+        if root.named_children
+        else None
+    )
+    kinds = [child.type for child in body.named_children] if body else []
+    if root.has_error or kinds != LEAN_DO_KINDS:
+        raise SmokeFailure(
+            f"{lang} parsed a two-line do block as {kinds}, not "
+            f"{LEAN_DO_KINDS}: the grammar's layout scanner is not linked in"
+        )
+    print(
+        f"      {lang}: from cgr-graph-rs {crate_version} "
+        f"(tree-sitter-lean4 {grammar.pin}), the do block's lines told apart"
+    )
+
+
 CHECKS = (
     check_package_imports,
     check_cli_entry_point,
@@ -202,6 +253,7 @@ CHECKS = (
     check_agent_loop_reports_usage,
     check_mcp_server_lists_tools,
     check_c_and_cpp_parse_with_the_crates_grammars,
+    check_lean_parses_with_the_crates_grammar,
 )
 
 

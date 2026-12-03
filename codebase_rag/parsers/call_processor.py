@@ -67,6 +67,8 @@ from .java import utils as java_utils
 from .java.method_resolver import java_signature_accepts
 from .js_ts import utils as js_ts_utils
 from .julia import utils as julia_utils
+from .lean import calls as lean_calls
+from .lean import utils as lean_utils
 from .lua import utils as lua_utils
 from .php import class_names as php_class_names
 from .php import references as php_references
@@ -155,6 +157,7 @@ class _FileCallableFlow:
         "factory_calls",
         "invocations",
         "passed",
+        "param_callers",
     )
 
     def __init__(self) -> None:
@@ -168,6 +171,9 @@ class _FileCallableFlow:
         # function invokes that parameter: where a callback it receives runs.
         self.invocations: dict[tuple[str, str], tuple[PropertyDict, ...]] = {}
         self.passed: list[_PassedCallback] = []
+        # The callers whose parameter list this file's walk recorded in the
+        # processor's shared table, which a deleted file must leave.
+        self.param_callers: set[str] = set()
 
 
 class _RefEmitScope(NamedTuple):
@@ -2994,20 +3000,31 @@ class CallProcessor:
         # Dispatchers that name their callee in a string argument, declared in
         # the repository's .cgr.toml. Empty unless the project opts in.
         self._string_call_specs = load_string_call_specs(repo_path)
-        self.module_qn_to_file_path = module_qn_to_file_path or {}
+        # The run's maps are held as given, never replaced by an empty copy:
+        # the passes fill them after this processor may exist (a sync with
+        # FLOWS_TO captured builds it during the deletes, before the
+        # definition pass), and a private copy would miss those writes
+        # (issue #3818).
+        self.module_qn_to_file_path = (
+            module_qn_to_file_path if module_qn_to_file_path is not None else {}
+        )
         self._path_to_module_qn: dict[Path, str] | None = None
         # Package-prefix index over module_qn_to_file_path (issue #930),
         # rebuilt lazily whenever the underlying map grows.
         self._package_index: dict[Path, list[str]] = {}
         self._package_index_size = -1
-        self._go_package_names: Mapping[str, str] = go_package_names or {}
-        # The definition pass fills this map after the processor exists, so
-        # it is held as given, never replaced by an empty copy.
+        self._go_package_names: Mapping[str, str] = (
+            go_package_names if go_package_names is not None else {}
+        )
         self._sql_sources: Mapping[Path, bytes] = (
             sql_sources if sql_sources is not None else {}
         )
-        self.cpp_out_of_class_methods = cpp_out_of_class_methods or {}
-        self.function_locations = function_locations or {}
+        self.cpp_out_of_class_methods = (
+            cpp_out_of_class_methods if cpp_out_of_class_methods is not None else {}
+        )
+        self.function_locations = (
+            function_locations if function_locations is not None else {}
+        )
         self.macro_qns = macro_qns if macro_qns is not None else set()
         # Per-module map of identifier -> introductions as (function node,
         # container) for the #988 lexical receiver resolution; built once per
@@ -3730,6 +3747,13 @@ class CallProcessor:
 
             self._dispatch_registry.process_file(root_node, module_qn, language)
 
+            if language == cs.SupportedLanguage.LEAN:
+                # Lean has no call syntax to capture: a use is a name
+                # written where an expression can be, found by Lean's rule
+                # for names (parsers.lean.calls).
+                self._process_lean_calls(root_node, module_qn)
+                return
+
             call_name_cache: dict[int, str | None] = {}
 
             combined_captures = self._file_combined_captures(
@@ -3841,6 +3865,91 @@ class CallProcessor:
             # JS/TS module for the rest of the pass.
             if module_qn is not None:
                 self._js_file_receiver_bindings.pop(module_qn, None)
+
+    def _process_lean_calls(self, root_node: Node, module_qn: str) -> None:
+        """CALLS from each Lean declaration, or from the file for what is
+        outside one, to every project function it uses."""
+        module_spec = (cs.NodeLabel.MODULE.value, cs.KEY_QUALIFIED_NAME, module_qn)
+        functions, others = lean_calls.lean_callers(root_node)
+        for node in functions:
+            recorded = self._recorded_caller(node, module_qn)
+            caller_spec = (
+                module_spec
+                if recorded is None
+                else (recorded.label, cs.KEY_QUALIFIED_NAME, recorded.qualified_name)
+            )
+            self._emit_lean_uses(
+                node,
+                caller_spec,
+                module_qn,
+                lean_calls.lean_caller_scope(node),
+                lean_calls.lean_signature_end(node),
+            )
+        for node in others:
+            self._emit_lean_uses(
+                node, module_spec, module_qn, lean_utils.lean_scope_at(node), 0
+            )
+
+    def _emit_lean_uses(
+        self,
+        node: Node,
+        caller_spec: tuple[str, str, str],
+        module_qn: str,
+        scope: lean_utils.LeanScope,
+        signature_end: int,
+    ) -> None:
+        resolver = self._resolver
+        names = resolver.import_processor.lean_names
+        registry = resolver.function_registry
+        collected = lean_calls.lean_uses(node)
+        bound = lean_calls.lean_bindings_in_scope(collected.bound, scope, node)
+        for use in collected.uses:
+            callee = lean_calls.resolve_lean_use(
+                use,
+                bound,
+                scope,
+                module_qn,
+                names,
+                resolver.class_inheritance,
+            )
+            if callee is None:
+                # A declaration a file not indexed yet may make: what that
+                # file is matched by when it comes (issue #1568).
+                if waited := lean_calls.lean_awaited_name(
+                    use, bound, scope, module_qn, names
+                ):
+                    self._note_unresolved(module_qn, waited)
+                continue
+            if (
+                callee.qualified_name == caller_spec[2]
+                and use.node.start_byte < signature_end
+            ):
+                # In its own signature a declaration's name is not yet one.
+                continue
+            kind = registry.get(callee.qualified_name)
+            if kind is None:
+                continue
+            row, col = use.node.start_point
+            properties: PropertyDict = {
+                cs.KEY_LINE: row + 1,
+                cs.KEY_COL: col,
+                cs.KEY_END_LINE: row + 1,
+                cs.KEY_END_COL: col + len(use.name.encode(cs.ENCODING_UTF8)),
+                cs.KEY_RESOLUTION: (
+                    cs.EdgeResolution.EXACT
+                    if callee.exact
+                    else cs.EdgeResolution.HEURISTIC
+                ),
+            }
+            if callee.arg_count is not None:
+                properties[cs.KEY_ARG_COUNT] = callee.arg_count
+                properties[cs.KEY_KWARG_NAMES] = []
+            self.ingestor.ensure_relationship_batch(
+                caller_spec,
+                cs.RelationshipType.CALLS,
+                (kind.value, cs.KEY_QUALIFIED_NAME, callee.qualified_name),
+                properties=properties,
+            )
 
     @staticmethod
     def _file_combined_captures(
@@ -6741,6 +6850,7 @@ class CallProcessor:
             # closures it returns, so a later `x = factory(); x(cb)` alias call can
             # flow cb into the returned closure regardless of source language.
             self._flow_param_names[caller_qn] = ordered_params
+            self._flow_bucket.param_callers.add(caller_qn)
             caller_params = frozenset(ordered_params)
             self._record_param_invocations(caller_node, caller_qn, language)
             self._collect_returned_callables(
@@ -14726,7 +14836,13 @@ class CallProcessor:
     def forget_callable_flow(self, file_path: Path) -> None:
         # A deleted file is never re-walked, so nothing else replaces its
         # records; left in place they keep emitting its call sites' edges.
-        self._callable_flow.pop(file_path, None)
+        # Its callers' parameter lists go with them: a re-walk overwrites
+        # each, but nothing removes one, so a deleted file's stayed for the
+        # updater's life, read for any record still naming its callers
+        # (issue #3787).
+        flow = self._callable_flow.pop(file_path, None)
+        for qn in flow.param_callers if flow is not None else ():
+            self._flow_param_names.pop(qn, None)
 
     def reset_callable_flow(self) -> None:
         # For a pass that re-walks every file: records of a file deleted

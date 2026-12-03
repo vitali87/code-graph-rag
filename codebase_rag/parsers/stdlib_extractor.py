@@ -195,10 +195,11 @@ class StdlibExtractor:
                 return self._extract_csharp_stdlib_path(full_qualified_name)
             case cs.SupportedLanguage.LUA:
                 return self._extract_lua_stdlib_path(full_qualified_name)
-            case cs.SupportedLanguage.JULIA:
+            case cs.SupportedLanguage.JULIA | cs.SupportedLanguage.LEAN:
                 # The path is the module path AS WRITTEN: no trailing class
                 # segment to strip (the generic heuristic would collapse
-                # `Pkg.SomeModule` onto `Pkg`).
+                # `Pkg.SomeModule` onto `Pkg`, and Lean's
+                # `Mathlib.Data.Nat.Basic` onto `Mathlib.Data.Nat`).
                 return full_qualified_name
             case _:
                 return self._extract_generic_stdlib_path(full_qualified_name)

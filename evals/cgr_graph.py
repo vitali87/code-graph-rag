@@ -2227,6 +2227,8 @@ class _StatefulIngestor:
                 return self._linking_document_rows(params or {})
             case cs.CYPHER_PACKAGE_URI_IMPORTS:
                 return self._package_uri_import_rows(params or {})
+            case cs.CYPHER_LEAN_MODULES:
+                return self._lean_module_rows(params or {})
             case (
                 cs.CYPHER_INTERFACE_FINGERPRINTS
                 | cs.CYPHER_INTERFACE_BOUNDARY_EDGES
@@ -2971,6 +2973,24 @@ class _StatefulIngestor:
                 cs.KEY_TO_QN: to_qn,
             }
             for path, from_qn, uri, to_qn in sorted(found)
+        ]
+
+    def _lean_module_rows(self, params: PropertyDict) -> list[ResultRow]:
+        # CYPHER_LEAN_MODULES: every Lean module, by path, whose imports a
+        # lakefile added or removed can change.
+        prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
+        if not prefix:
+            return []
+        found: set[tuple[str, str]] = set()
+        for (label, uid), props in self.nodes.items():
+            if label != _MODULE_LABEL or not _str(uid).startswith(prefix):
+                continue
+            path = _str(props.get(cs.KEY_PATH))
+            if path.endswith(cs.EXT_LEAN):
+                found.add((path, _str(uid)))
+        return [
+            {cs.KEY_CALLER_PATH: path, cs.KEY_QUALIFIED_NAME: qn}
+            for path, qn in sorted(found)
         ]
 
     def _broken_link_rows(self, params: PropertyDict) -> list[ResultRow]:
