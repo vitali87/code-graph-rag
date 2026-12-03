@@ -62,6 +62,10 @@ def create_class_relationships(
         if language == cs.SupportedLanguage.CSHARP
         else ([], [])
     )
+    if language == cs.SupportedLanguage.LEAN:
+        # The names each base can stand for where it is written, for the
+        # deferred pass to look up once every type is registered.
+        inherited_refs = pe.lean_base_refs(class_node)
 
     # The DEFINES containment edge is emitted by the caller via
     # _emit_or_defer_defines, so a non-module parent is verified against

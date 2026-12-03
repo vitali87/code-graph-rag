@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "cgr-graph-rs"
-version = "0.1.17"
+version = "0.1.27"
 description = "Native acceleration for code-graph-rag's embedded graph"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -37,4 +37,8 @@ cache-keys = [
     { file = "Cargo.toml" },
     { file = "Cargo.lock" },
     { file = "src/**/*.rs" },
+    # The stand-in for the 0.25 runtime tree-sitter-lean4 names (Cargo.toml,
+    # `[patch.crates-io]`): a path crate, so its sources are the crate's too.
+    { file = "shims/**/Cargo.toml" },
+    { file = "shims/**/*.rs" },
 ]

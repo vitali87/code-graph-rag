@@ -420,3 +420,73 @@ def test_the_production_image_rust_is_no_older_than_the_fuzz_toolchain() -> None
     assert floor is not None
     production = PRODUCTION_IMAGE.read_text(encoding="utf-8")
     assert _image_toolchain_problems(production, floor["version"]) == []
+
+
+def _version_check_script() -> str:
+    jobs = yaml.safe_load(WHEELS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    (step,) = [
+        step
+        for step in jobs["version"]["steps"]
+        if step.get("name") == "Require a new version for a changed library"
+    ]
+    return step["run"]
+
+
+def _path_crates() -> list[Path]:
+    """The crates the library is built from that live in this repository,
+    beside its own `src`: the targets of its `[patch]` entries."""
+    patches = _toml(CRATE_DIR / "Cargo.toml").get("patch", {})
+    return [
+        (CRATE_DIR / entry["path"]).resolve()
+        for table in patches.values()
+        for entry in table.values()
+        if "path" in entry
+    ]
+
+
+def test_the_library_has_a_path_crate_to_cover() -> None:
+    # tree-sitter-lean4's stand-in runtime (Cargo.toml says why): code that
+    # is compiled into the wheel from outside `src`.
+    crates = _path_crates()
+    assert crates, "no path crate is patched in"
+    for crate in crates:
+        assert crate.is_relative_to(CRATE_DIR.resolve()), (
+            f"{crate} is outside the crate, so the wheel build, the image and "
+            "the fuzz build would not carry it"
+        )
+        assert (crate / "Cargo.toml").is_file()
+
+
+def test_a_changed_path_crate_needs_a_new_crate_version() -> None:
+    """publish.yml uploads the crate only for a version PyPI lacks, so every
+    directory the library is compiled from is in the version check."""
+    script = _version_check_script()
+    watched = {"src", "Cargo.toml", "Cargo.lock"} | {
+        crate.relative_to(CRATE_DIR.resolve()).parts[0] for crate in _path_crates()
+    }
+    for path in sorted(watched):
+        assert f'"$CRATE/{path}"' in script, (
+            f"a change under {path} would ship without a version bump"
+        )
+
+
+def test_a_directory_the_library_is_not_built_from_is_not_watched() -> None:
+    # The fuzz targets and the tests are not in the wheel: a change to them
+    # must not demand a release.
+    script = _version_check_script()
+    for path in ("fuzz", "tests", "target"):
+        assert f'"$CRATE/{path}"' not in script
+
+
+def test_uv_rebuilds_the_crate_when_a_path_crate_changes() -> None:
+    keys = [
+        key["file"]
+        for key in _toml(CRATE_DIR / "pyproject.toml")["tool"]["uv"]["cache-keys"]
+    ]
+    assert "src/**/*.rs" in keys
+    for crate in _path_crates():
+        top = crate.relative_to(CRATE_DIR.resolve()).parts[0]
+        assert f"{top}/**/*.rs" in keys, (
+            f"uv would reuse a wheel built before {top} changed"
+        )
+        assert f"{top}/**/Cargo.toml" in keys

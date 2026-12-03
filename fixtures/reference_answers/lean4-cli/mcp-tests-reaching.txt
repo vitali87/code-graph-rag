@@ -1,0 +1,12 @@
+> tools/call tests_reaching {"qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.extension!"}
+isError: false
+--- text
+[
+  {
+    "label": "Function",
+    "qualified_name": "lean4-cli.CliTest.Tests.Cli.Cmd.extendedHelp",
+    "path": "CliTest/Tests.lean",
+    "depth": 1,
+    "through": "lean4-cli.Cli.Basic.Cli.Cmd.extension!"
+  }
+]
