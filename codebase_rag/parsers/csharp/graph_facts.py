@@ -28,7 +28,6 @@ from .utils import (
     generic_arity_of_type_text,
     generic_shape,
     implicit_conversion,
-    member_type_map,
     normalize_csharp_type_text,
     strip_generic_arguments,
     written_parameter_type,
@@ -38,13 +37,8 @@ from .utils import (
 def type_props(type_node: Node) -> PropertyDict:
     # A generic type's parameters, their variances, the bases it passes
     # type arguments to, whether it is a value type, every base it writes,
-    # its indexers, and its fields' and properties' types.
+    # and its indexers (field_types is stored by `_add_class_field_types_prop`).
     props: PropertyDict = {}
-    if fields := member_type_map(type_node):
-        props[cs.KEY_FIELD_TYPES] = [
-            f"{name}{cs.CSHARP_STORED_PAIR_SEPARATOR}{written}"
-            for name, written in fields.items()
-        ]
     shape = generic_shape(type_node)
     if shape is None:
         return props
@@ -120,18 +114,6 @@ def method_return_type(row: ResultRow) -> tuple[str, int] | None:
     if not isinstance(returned, str) or not returned:
         return None
     return normalize_csharp_type_text(returned), generic_arity_of_type_text(returned)
-
-
-def type_field_types(row: ResultRow) -> dict[str, str]:
-    """The field and property types `type_props` stored, by member name."""
-    return {
-        name: written
-        for entry in _strings(row.get(cs.KEY_FIELD_TYPES))
-        for name, separator, written in (
-            entry.partition(cs.CSHARP_STORED_PAIR_SEPARATOR),
-        )
-        if separator and name and written
-    }
 
 
 def type_shape(row: ResultRow) -> CSharpGenericShape | None:

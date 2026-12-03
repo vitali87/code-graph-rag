@@ -5,6 +5,7 @@
 # indexer records into the mock ingestor, replayed through the fixed queries.
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,8 +15,9 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
-from codebase_rag.editing.rename import RenameRefused, rename
+from codebase_rag.editing.rename import RenameRefused, RenameReport, rename
 from codebase_rag.tests.conftest import create_and_run_updater
+from codebase_rag.tests.test_symlink_policy import _call_within_deadline, needs_fifo
 from codebase_rag.types_defs import PropertyDict, ResultRow
 
 # Every index here reads the fingerprint's tool and grammar versions once
@@ -59,6 +61,7 @@ class RecordedGraph:
             cs.KEY_PATH: n.get(cs.KEY_PATH),
             cs.KEY_START_LINE: n.get(cs.KEY_START_LINE),
             cs.KEY_END_LINE: n.get(cs.KEY_END_LINE),
+            cs.KEY_START_COL: n.get(cs.KEY_START_COL),
             cs.KEY_DOCSTRING: n.get(cs.KEY_DOCSTRING),
             cs.KEY_NAME_START_LINE: n.get(cs.KEY_NAME_START_LINE),
             cs.KEY_NAME_START_COL: n.get(cs.KEY_NAME_START_COL),
@@ -81,6 +84,79 @@ class RecordedGraph:
             return []
         if query == cq.CYPHER_GRAPH_DEFINITION:
             return [self._node_row(qn)] if qn in self.nodes else []
+        if query == cq.CYPHER_RENAME_OVERRIDE_FACTS:
+            if qn not in self.nodes:
+                return []
+            node = self.nodes[qn]
+            owners = {
+                src
+                for src, rel, dst, _props in self.edges
+                if rel == "DEFINES_METHOD" and dst == qn
+            }
+            prefix = str(p.get(cs.KEY_PROJECT_PREFIX, ""))
+            return [
+                {
+                    cs.KEY_LABEL: node[cs.KEY_LABEL],
+                    cs.KEY_QUALIFIED_NAME: qn,
+                    cs.KEY_NAME: node.get(cs.KEY_NAME),
+                    cs.KEY_PATH: node.get(cs.KEY_PATH),
+                    cs.KEY_OVERRIDES_EXTERNAL: node.get(cs.KEY_OVERRIDES_EXTERNAL),
+                    cs.KEY_DECORATORS: node.get(cs.KEY_DECORATORS),
+                    cs.KEY_MODIFIERS: node.get(cs.KEY_MODIFIERS),
+                    cs.RENAME_FACT_BASES: sum(
+                        rel == "OVERRIDES" and src == qn
+                        for src, rel, _dst, _props in self.edges
+                    ),
+                    cs.RENAME_FACT_OUTSIDE_SUPERTYPES: sorted(
+                        {
+                            dst
+                            for src, rel, dst, _props in self.edges
+                            if src in owners
+                            and rel in ("INHERITS", "IMPLEMENTS")
+                            and (
+                                not dst.startswith(prefix)
+                                or cs.NodeLabel.EXTERNAL_MODULE.value
+                                in self.labels.get(dst, set())
+                            )
+                        }
+                    ),
+                    cs.RENAME_FACT_OWNER: min(owners) if owners else None,
+                }
+            ]
+        if query == cq.CYPHER_RENAME_SUPERTYPES:
+            prefix = str(p.get(cs.KEY_PROJECT_PREFIX, ""))
+            wanted = {str(q) for q in p.get(cs.KEY_QNS) or []}
+            return [
+                {
+                    cs.KEY_QUALIFIED_NAME: src,
+                    cs.RENAME_FACT_SUPERTYPE: dst,
+                    cs.KEY_LABELS: sorted(self.labels.get(dst, set())),
+                }
+                for src, dst in sorted(
+                    {
+                        (src, dst)
+                        for src, rel, dst, _props in self.edges
+                        if src in wanted
+                        and src.startswith(prefix)
+                        and rel in ("INHERITS", "IMPLEMENTS")
+                    }
+                )
+            ]
+        if query == cq.CYPHER_RENAME_SUBTYPES:
+            prefix = str(p.get(cs.KEY_PROJECT_PREFIX, ""))
+            wanted = {str(q) for q in p.get(cs.KEY_QNS) or []}
+            return [
+                {cs.KEY_QUALIFIED_NAME: src}
+                for src in sorted(
+                    {
+                        src
+                        for src, rel, dst, _props in self.edges
+                        if dst in wanted
+                        and src.startswith(prefix)
+                        and rel in ("INHERITS", "IMPLEMENTS")
+                    }
+                )
+            ]
         if query == cq.CYPHER_GRAPH_RESOLVE_NAME:
             # The rename's cross-check asks for the symbol's namesakes, whose
             # sites are theirs and not unplanned occurrences (issue #2564).
@@ -338,6 +414,34 @@ def test_markdown_mentions_of_the_old_name_are_reported(
     assert report.doc_mentions == ("docs/guide.md:3",)
 
 
+@needs_fifo
+def test_a_pipe_named_as_markdown_is_never_read(
+    py_repo: tuple[Path, RecordedGraph],
+) -> None:
+    # The scan for mentions lists the repository on its own and read each
+    # `.md` it found there (issue #3737).
+    root, graph = py_repo
+    _write(root, "docs/guide.md", "Call helper to do the thing.\n")
+    os.mkfifo(root / "docs" / "zz.md")
+    reports: list[RenameReport] = []
+
+    _call_within_deadline(
+        lambda: reports.append(
+            rename(
+                root,
+                graph.fetch_all,
+                graph.project,
+                f"{graph.project}.pkg.util.helper",
+                "assist",
+            )
+        ),
+        root / "docs" / "zz.md",
+    )
+
+    assert reports[0].applied, reports[0].message
+    assert reports[0].doc_mentions == ("docs/guide.md:1",)
+
+
 def test_python_function_rename_rewrites_every_site_and_import(
     py_repo: tuple[Path, RecordedGraph],
 ) -> None:
@@ -436,8 +540,10 @@ def test_heuristic_site_refuses_and_changes_nothing(
     _write(temp_repo, "pkg/__init__.py", "")
     _write(temp_repo, "pkg/util.py", "def lonely():\n    return 1\n")
     _write(
-        temp_repo, "pkg/app.py", "def run():\n    return lonely()\n"
-    )  # not imported: name-only match
+        temp_repo,
+        "pkg/app.py",
+        "from .util import *\n\n\ndef run():\n    return lonely()\n",
+    )  # a star import: name-only match
     graph = _index(temp_repo, mock_ingestor)
     before = (temp_repo / "pkg" / "app.py").read_bytes()
     with pytest.raises(RenameRefused) as excinfo:

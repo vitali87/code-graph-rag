@@ -131,10 +131,26 @@ DELTA_ARITY_UNKNOWN = "unknown"
 # #2845): a keyword the new signature does not accept, with no `**kwargs`,
 # and a required parameter no argument fills, with no splat to supply it.
 DELTA_ARITY_UNEXPECTED_KEYWORD = "unexpected_keyword"
-# The verdicts that fail `--fail-on-found`: each is a certain `TypeError`.
+# A Python callee turned `async def` or back (issue #2860): a call written
+# for the old kind gets a coroutine that never runs, or awaits a value.
+DELTA_ARITY_ASYNC_CHANGED = "async_changed"
+# The verdicts that fail `--fail-on-found`: each is a certain failure.
 DELTA_ARITY_DEFINITE = frozenset(
-    {DELTA_ARITY_TOO_MANY, DELTA_ARITY_UNEXPECTED_KEYWORD, DELTA_ARITY_TOO_FEW}
+    {
+        DELTA_ARITY_TOO_MANY,
+        DELTA_ARITY_UNEXPECTED_KEYWORD,
+        DELTA_ARITY_TOO_FEW,
+        DELTA_ARITY_ASYNC_CHANGED,
+    }
 )
+# Edges whose callee is a guess, by name or by fan-out: an arity verdict
+# against one judges a function the site may not call, so it reads
+# `unknown` and never fails `--fail-on-found` (issue #2639).
+DELTA_GUESSED_RESOLUTIONS = frozenset({"heuristic", "overload"})
+# A signature change's `async_change`: the definition became async, or
+# stopped being so (issue #2860).
+DELTA_ASYNC_ADDED = "added"
+DELTA_ASYNC_REMOVED = "removed"
 # Decorators that hand the call to the def as written; any other may change
 # what a caller must pass, so the header alone settles nothing.
 PY_STATICMETHOD = "staticmethod"
@@ -149,6 +165,37 @@ PY_SIGNATURE_PRESERVING_DECORATORS = frozenset(
         "typing_extensions.override",
     }
 )
+
+# How a definition's decorators or modifiers changed the way it is called
+# (issue #3259): one entry per change in `convention_changes[].changes`.
+DELTA_CONVENTION_BECAME_ACCESSOR = "became_accessor"
+DELTA_CONVENTION_NO_LONGER_ACCESSOR = "no_longer_accessor"
+DELTA_CONVENTION_BECAME_STATIC = "became_static"
+DELTA_CONVENTION_NO_LONGER_STATIC = "no_longer_static"
+DELTA_CONVENTION_BECAME_CLASSMETHOD = "became_classmethod"
+DELTA_CONVENTION_NO_LONGER_CLASSMETHOD = "no_longer_classmethod"
+DELTA_CONVENTION_VISIBILITY_NARROWED = "visibility_narrowed"
+# Per-site verdicts of such a change; `ok` and `unknown` are the arity ones.
+# A call of what is now a property or getter.
+DELTA_CONVENTION_CALLS_ACCESSOR = "calls_accessor"
+# A read of what was a property and is now a method.
+DELTA_CONVENTION_READS_METHOD = "reads_method"
+# A call through the class of what is now an instance method.
+DELTA_CONVENTION_NEEDS_INSTANCE = "needs_instance"
+# A call through an instance of what is now static, where the language
+# rejects it.
+DELTA_CONVENTION_NEEDS_CLASS = "needs_class"
+# A Python call whose receiver is bound where it was not, or no longer bound
+# where it was, so every argument lands one parameter over.
+DELTA_CONVENTION_REBOUND = "rebound"
+# A caller outside what the narrower visibility admits.
+DELTA_CONVENTION_INACCESSIBLE = "inaccessible"
+# What a method binds as its receiver, and the receiver a call is written
+# with: an instance (`Cart().total()`, `this.total()`) or the class
+# (`Cart.tax(3)`).
+DELTA_RECEIVER_INSTANCE = "instance"
+DELTA_RECEIVER_CLASS = "class"
+DELTA_RECEIVER_NONE = "none"
 
 
 # What still names a removed or renamed symbol in a structural delta's
