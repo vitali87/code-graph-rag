@@ -1309,12 +1309,21 @@ class _ExtendedReceiver(NamedTuple):
 type _ReceiverView = tuple[Mapping[str, str], frozenset[str], tuple[str, ...]]
 
 
+class _Signature(NamedTuple):
+    """A C# method's hiding/overriding signature: its type-parameter count,
+    parameter passing modes, and parameter types as the receiver reads them."""
+
+    type_arity: int
+    modes: tuple[str, ...]
+    types: tuple[str, ...]
+
+
 class _Standing(NamedTuple):
     """An override waiting for the virtual method it stands for: its
-    parameter types as the receiver reads them, its qn, that reading and
-    the type declaring it."""
+    signature as the receiver reads it, its qn, that reading and the type
+    declaring it."""
 
-    signature: Sequence[str]
+    signature: _Signature
     qn: str
     receiver: _ReceiverView
     declaring: str
@@ -1344,7 +1353,7 @@ class _Gathering:
 
     def __init__(self) -> None:
         self.picks: list[Scored] = []
-        self.declared: list[tuple[str, Sequence[str]]] = []
+        self.declared: list[tuple[str, _Signature]] = []
         self.standing: list[_Standing] = []
         self.placed: set[str] = set()
         self.settled: set[str] = set()
@@ -1429,10 +1438,17 @@ def _ancestors_within(
     return found
 
 
-def _same_signature(first: Sequence[str], second: Sequence[str]) -> bool:
-    # Whether two methods take one parameter type list.
-    return len(first) == len(second) and all(
-        a == b or same_type(a, b) for a, b in zip(first, second, strict=True)
+def _same_signature(first: _Signature, second: _Signature) -> bool:
+    # Whether two methods share one C# signature (type-parameter count,
+    # parameter passing modes and parameter types; ECMA-334 §7.6).
+    return (
+        first.type_arity == second.type_arity
+        and first.modes == second.modes
+        and len(first.types) == len(second.types)
+        and all(
+            a == b or same_type(a, b)
+            for a, b in zip(first.types, second.types, strict=True)
+        )
     )
 
 
@@ -5017,11 +5033,13 @@ class CSharpTypeInferenceEngine:
         shape = self.csharp_call_shapes.get(method_qn)
         return shape is not None and shape.overrides
 
-    def _signature(self, method_qn: str, receiver: _ReceiverView) -> list[str]:
-        # A method's declared parameter types, as a use through the receiver
-        # reads them, its own type parameters named by position: an override
-        # or a hiding member may rename them (`M<T>(T)`, `M<U>(U)`; Greptile
-        # review of PR 2814).
+    def _signature(self, method_qn: str, receiver: _ReceiverView) -> _Signature:
+        # A method's declared signature as a use through the receiver reads
+        # it: type-parameter count, passing modes (`ref`/`out`/`in`, with
+        # `ref readonly` matching `in`), and parameter types with its own type
+        # parameters named by position: an override or hiding member may rename
+        # them (`M<T>(T)`, `M<U>(U)`), while `Derived.M(ref int)` does not hide
+        # `Base.M(int)` (Greptile review of PR 2814).
         # A nullable reference annotation is no part of a signature (`V(string?)`
         # overrides `V(string)`).
         # A type parameter of its type the receiver leaves unbound is no
@@ -5035,10 +5053,17 @@ class CSharpTypeInferenceEngine:
             unannotated(declared_type(p, reading.scope, reading.visible), read)[0]
             for p in self._ranked_types(method_qn)
         ]
-        return by_position(
-            [marked_parameters(p, unbound) for p in plain],
-            self._declared_type_parameters(method_qn),
+        own_params = self._declared_type_parameters(method_qn)
+        types = tuple(
+            by_position([marked_parameters(p, unbound) for p in plain], own_params)
         )
+        shape = self.csharp_call_shapes.get(method_qn)
+        raw_modes = shape.modes if shape is not None else ()
+        padded = raw_modes if len(raw_modes) == len(types) else ("",) * len(types)
+        modes = tuple(
+            cs.CSHARP_MODE_IN if m == cs.CSHARP_MODE_REF_READONLY else m for m in padded
+        )
+        return _Signature(len(own_params), modes, types)
 
     def _best_overloads(
         self,

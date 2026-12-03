@@ -6297,3 +6297,51 @@ def test_each_override_path_keeps_each_invariant(
         for c in get_relationships(mock_ingestor, cs.RelationshipType.OVERRIDES)
     }
     assert (pair in overrides) is linked, (case, overrides)
+
+
+def test_passing_modes_separate_hiding_and_override_signatures(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # `Derived.M(ref int)` does not hide `Base.M(int)`, so `new Derived().M(1)`
+    # must bind `Base.M(int)` rather than falling through to an extension; an
+    # `override V(ref int)` stands only for `Mid.V(ref int)`, leaving
+    # `Base.V(int)` reachable for a by-value call; and a generic `G<T>(int)`
+    # does not hide non-generic `Base.G(int)` (Greptile, PR #2814).
+    source = """\
+namespace Pm;
+public class Base {
+    public void M(int x) { }
+    public virtual void V(int x) { }
+    public void H(int x) { }
+    public void G(int x) { }
+}
+public class Mid : Base {
+    public virtual void V(ref int x) { }
+}
+public class Derived : Mid {
+    public void M(ref int x) { }
+    public override void V(ref int x) { }
+    public new void H(int x) { }
+    public void G<T>(int x) { }
+}
+public static class Exts {
+    public static void M(this Derived d, int x) { }
+}
+public class Use {
+    public void ByVal() { new Derived().M(1); }
+    public void ByRef() { int n = 0; new Derived().M(ref n); }
+    public void VirtVal() { new Derived().V(1); }
+    public void VirtRef() { int n = 0; new Derived().V(ref n); }
+    public void Hidden() { new Derived().H(1); }
+    public void NonGeneric() { new Derived().G(1); }
+    public void Generic() { new Derived().G<string>(1); }
+}
+"""
+    calls = _resolved_calls(source, temp_repo, mock_ingestor)
+    assert calls["ByVal"] == {("Pm.Base.M(int)", _EXACT)}, calls
+    assert calls["ByRef"] == {("Pm.Derived.M(int)", _EXACT)}, calls
+    assert calls["VirtVal"] == {("Pm.Base.V(int)", _EXACT)}, calls
+    assert calls["VirtRef"] == {("Pm.Derived.V(int)", _EXACT)}, calls
+    assert calls["Hidden"] == {("Pm.Derived.H(int)", _EXACT)}, calls
+    assert calls["NonGeneric"] == {("Pm.Base.G(int)", _EXACT)}, calls
+    assert calls["Generic"] == {("Pm.Derived.G(int)", _EXACT)}, calls
