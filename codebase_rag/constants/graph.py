@@ -1384,7 +1384,8 @@ CYPHER_ALL_MODULE_QNS = (
     "MATCH (n) WHERE (n:Module OR n:ModuleInterface) "
     "AND n.qualified_name STARTS WITH $project_prefix "
     "RETURN n.qualified_name AS qualified_name, head(labels(n)) AS label, "
-    "n.go_package AS go_package, n.php_namespace AS php_namespace"
+    "n.go_package AS go_package, n.php_namespace AS php_namespace, "
+    "n.path AS path"
 )
 
 # Inbound reference edges (from unchanged files) into symbols defined in one
@@ -1591,6 +1592,17 @@ CYPHER_PACKAGE_URI_IMPORTS = (
     "target.qualified_name AS to_qn"
 )
 CYPHER_PARAM_URI_PREFIX = "uri_prefix"
+# Every Lean module, which a lakefile added or removed can change the
+# imports of: one between a project module and an external one, or one that
+# named two files, and so had no edge, naming one.
+CYPHER_LEAN_MODULES = (
+    "MATCH (module:Module) "
+    "WHERE module.path IS NOT NULL "
+    "AND module.qualified_name STARTS WITH $project_prefix "
+    "AND module.path ENDS WITH '.lean' "
+    "RETURN DISTINCT module.path AS caller_path, "
+    "module.qualified_name AS qualified_name"
+)
 # Modules carrying at least one unresolved relative specifier, with the
 # specifiers themselves. The specifier is relative to the IMPORTING module's
 # directory, so the match against a created file is resolved in Python rather

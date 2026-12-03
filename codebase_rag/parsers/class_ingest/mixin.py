@@ -20,6 +20,7 @@ from ...types_defs import (
     CSharpCallShape,
     DeferredCppInherit,
     DeferredInherit,
+    DeferredLeanInstance,
     FunctionLocation,
     FunctionLocations,
     FunctionSpanKey,
@@ -89,6 +90,12 @@ if TYPE_CHECKING:
         SimpleNameLookup,
     )
     from ..import_processor import ImportProcessor
+
+
+# What a Lean `instance : C T` joins: a type class, and a structure or an
+# inductive type.
+_LEAN_CLASS_KINDS = frozenset({NodeType.INTERFACE})
+_LEAN_INSTANCE_TYPE_KINDS = frozenset({NodeType.CLASS, NodeType.ENUM})
 
 
 def _java_anonymous_base_type(method_node: Node, class_node: Node) -> str | None:
@@ -424,6 +431,7 @@ class ClassIngestMixin:
     _deferred_parent_links: list[DeferredParentLink]
     _deferred_cpp_inherits: list[DeferredCppInherit]
     _deferred_inherits: list[DeferredInherit]
+    _deferred_lean_instances: list[DeferredLeanInstance]
     _rust_trait_impls: list[RustTraitImpl]
     rust_impl_method_traits: dict[str, str]
     rust_inherent_impl_methods: set[str]
@@ -879,9 +887,13 @@ class ClassIngestMixin:
             if resolved is None:
                 continue
             # A C# base no scope or `using` reaches, bound anyway by a
-            # project-wide name match, is a guess; say so on the edge.
+            # project-wide name match, is a guess; say so on the edge. A Lean
+            # base's `written_ref` is the names its own scope gives it.
             heuristic = (
-                scoped is None and entry.written_ref is not None and not resolved[1]
+                entry.language == cs.SupportedLanguage.CSHARP
+                and scoped is None
+                and entry.written_ref is not None
+                and not resolved[1]
             )
             self._emit_resolved_inherit(
                 entry, child_type, resolved, is_dart, dart_implements, heuristic
@@ -889,7 +901,7 @@ class ClassIngestMixin:
             emitted += 1
         self._flag_dart_external_overrides(dart_implements)
         self._flag_rust_external_trait_overrides()
-        return emitted
+        return emitted + self._resolve_lean_instances()
 
     def _deferred_child_label(self, entry: DeferredInherit) -> str | None:
         held = self.function_registry.get(entry.child_qn)
@@ -1135,6 +1147,8 @@ class ClassIngestMixin:
         the indexed tree, and dropping it would lose a syntactic inheritance
         fact the source declares.
         """
+        if entry.language == cs.SupportedLanguage.LEAN:
+            return self._resolve_lean_base(entry)
         if entry.parent_qn == entry.child_qn:
             return self._resolve_self_edge_parent(entry)
         # Only a type declaration is a base: a registered member of the same
@@ -1194,6 +1208,61 @@ class ClassIngestMixin:
         ):
             return resolved, False
         return self._externalize_written_base(raw_name, entry.language)
+
+    def _resolve_lean_base(self, entry: DeferredInherit) -> tuple[str, bool] | None:
+        """A Lean base by scope: the first of the names it can stand for
+        that the project declares as a type, other than the child itself.
+        One the project does not declare is external under the name as
+        written; one it declares twice with nothing to choose between
+        them, or only as the child itself, gets no edge."""
+        if entry.written_ref is None:
+            return None
+        written, *candidates = entry.written_ref.split(cs.LEAN_CANDIDATE_SEPARATOR)
+        names = self.import_processor.lean_names
+        kinds = bt.base_target_kinds(entry.language)
+        found = names.find(candidates, entry.module_qn, kinds, excluding=entry.child_qn)
+        if found.qualified_name is not None:
+            return found.qualified_name, False
+        if found.declared:
+            return None
+        return self._externalize_written_base(written, entry.language)
+
+    def _resolve_lean_instances(self) -> int:
+        """`T IMPLEMENTS C` for each Lean `instance : C T` whose class and
+        type are both the project's.
+
+        Recorded only by an instance written in the file that declares the
+        type or the class: the edge joins those two nodes, so it goes when
+        either file is re-parsed, which a third file's change could not
+        make happen."""
+        deferred = self._deferred_lean_instances
+        self._deferred_lean_instances = []
+        names = self.import_processor.lean_names
+        emitted = 0
+        for entry in deferred:
+            class_qn = names.resolve(
+                entry.class_candidates, entry.module_qn, _LEAN_CLASS_KINDS
+            )
+            type_qn = names.resolve(
+                entry.type_candidates, entry.module_qn, _LEAN_INSTANCE_TYPE_KINDS
+            )
+            if class_qn is None or type_qn is None:
+                continue
+            if entry.module_qn not in (
+                names.declaring_module(class_qn),
+                names.declaring_module(type_qn),
+            ):
+                continue
+            rel.create_implements_relationship(
+                str(self.function_registry[type_qn]),
+                type_qn,
+                class_qn,
+                self.ingestor,
+                interface_label=cs.NodeLabel.INTERFACE.value,
+            )
+            self.interface_implementers.setdefault(class_qn, set()).add(type_qn)
+            emitted += 1
+        return emitted
 
     def _js_ts_namespace_member(
         self, raw_name: str, entry: DeferredInherit
@@ -1540,7 +1609,7 @@ class ClassIngestMixin:
         # (STALE/EXACT), movable by hash, and re-validatable by the quote
         # move, which refuses a hash-less candidate (issue #1808).
         class_props.update(anchor_hash_props(class_node, decorators))
-        class_props.update(decorated_start_props(class_node))
+        class_props.update(decorated_start_props(class_node, language))
         # Stored on the node so an incremental run that does not re-parse
         # this file can register them again.
         if non_method_members := _python_non_method_members(class_node, language):
@@ -1567,6 +1636,8 @@ class ClassIngestMixin:
         self._add_class_field_types_prop(class_qn, class_props)
         self.ingestor.ensure_node_batch(node_type, class_props)
         self.function_registry[class_qn] = node_type
+        if language == cs.SupportedLanguage.LEAN:
+            self.import_processor.lean_declaration_modules[class_qn] = module_qn
         mark_js_ts_module_private(
             self.function_registry, class_qn, is_exported, language
         )

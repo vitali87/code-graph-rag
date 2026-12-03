@@ -92,7 +92,7 @@ pip install code-graph-rag
 
 *PyPI served 0.1.38 when this was recorded; it trails `main` (see [Install from git](#install-from-git)).*
 
-Python, C and C++ parse on the plain install: C and C++ with the patched grammars compiled into `cgr-graph-rs`, which keep the declarations the upstream grammars drop after a `#define` whose value contains a block comment. With all Tree-sitter grammars (Python, JS, TS, Rust, Go, Java, Scala, C, C++, Lua, PHP, C#, Dart):
+Python, C, C++ and Lean 4 parse on the plain install: C and C++ with the patched grammars compiled into `cgr-graph-rs`, which keep the declarations the upstream grammars drop after a `#define` whose value contains a block comment, and Lean 4 with the grammar compiled in beside them, as it has no grammar package. With all Tree-sitter grammars (Python, JS, TS, Rust, Go, Java, Scala, C, C++, Lua, PHP, C#, Dart):
 
 ```bash
 pip install 'code-graph-rag[treesitter-full]'

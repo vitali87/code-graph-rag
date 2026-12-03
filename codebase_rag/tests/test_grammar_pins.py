@@ -15,6 +15,12 @@ C's and C++'s Python packages are the forks in a checkout ([tool.uv.sources])
 and are no longer loaded anywhere; they stay the independent copy the
 compiled grammars are compared with. A base install has no grammar package,
 so the comparisons that need one skip there, as other grammar tests do.
+
+Lean 4 has no Python package at all (issue #3838): its crate is its only
+grammar, so there is no second copy to compare it with. It is held to one
+release across `Cargo.toml`, both lock files and the built extension, to
+parsing alike on both runtimes, and to building beside one tree-sitter
+runtime, not two (`TestCrateOnly`).
 """
 
 from __future__ import annotations
@@ -53,8 +59,9 @@ RUNTIME_CRATES = frozenset({"tree-sitter", "tree-sitter-language"})
 
 class Compiled(NamedTuple):
     # The grammar's Python distribution and its crate. They share a name for
-    # these three; SQL's and Markdown's will not (PHASE2_FRAME.md, section 11).
-    dist: str
+    # the first three; SQL's and Markdown's will not (PHASE2_FRAME.md, section
+    # 11). Lean has a crate and no distribution.
+    dist: str | None
     crate: str
 
 
@@ -62,7 +69,13 @@ COMPILED: dict[str, Compiled] = {
     cs.SupportedLanguage.C: Compiled("tree-sitter-c", "tree-sitter-c"),
     cs.SupportedLanguage.CPP: Compiled("tree-sitter-cpp", "tree-sitter-cpp"),
     cs.SupportedLanguage.GO: Compiled("tree-sitter-go", "tree-sitter-go"),
+    cs.SupportedLanguage.LEAN: Compiled(None, "tree-sitter-lean4"),
 }
+# The grammars with a Python package to be held to, and those without.
+PACKAGED = sorted(name for name, compiled in COMPILED.items() if compiled.dist)
+CRATE_ONLY = sorted(name for name, compiled in COMPILED.items() if not compiled.dist)
+SHIM_DIR = CRATE_DIR / "shims" / "tree-sitter-0.25"
+FUZZ_DIR = CRATE_DIR / "fuzz"
 
 # The shape of issue #555: a block comment between two tokens of a macro's
 # value. Upstream tree-sitter-c has one `preproc_arg` for the value, so the
@@ -71,6 +84,86 @@ COMMENTED_MACRO = (
     b"#define TEN(x)   \\\n  do {           \\\n    f(x);        \\\n"
     b"    /*comment*/; \\\n  } while (0)\n\nvoid after(void) {}\n"
 )
+
+# A Lean module of the usual shape: a structure, its operations in its
+# namespace, an instance, and the lemmas about them proved by tactics.
+LEAN_QUEUE = """import Std.Data.List.Basic
+
+namespace Batch
+
+/-- A queue as two lists: the front, and the back reversed. -/
+structure Queue (a : Type) where
+  front : List a
+  back : List a
+  deriving Repr
+
+namespace Queue
+
+def empty : Queue a := { front := [], back := [] }
+
+def isEmpty (q : Queue a) : Bool :=
+  q.front.isEmpty && q.back.isEmpty
+
+def push (x : a) (q : Queue a) : Queue a :=
+  { q with back := x :: q.back }
+
+def toList (q : Queue a) : List a :=
+  q.front ++ q.back.reverse
+
+def pop? (q : Queue a) : Option (a × Queue a) :=
+  match q.front with
+  | x :: rest => some (x, { q with front := rest })
+  | [] =>
+    match q.back.reverse with
+    | [] => none
+    | x :: rest => some (x, { front := rest, back := [] })
+
+def size (q : Queue a) : Nat :=
+  q.front.length + q.back.length
+
+def ofList (xs : List a) : Queue a :=
+  xs.foldl (fun q x => push x q) empty
+
+instance : Inhabited (Queue a) where
+  default := empty
+
+instance [ToString a] : ToString (Queue a) where
+  toString q := toString (toList q)
+
+theorem toList_empty : toList (empty : Queue a) = [] := by
+  simp [toList, empty]
+
+theorem size_push (x : a) (q : Queue a) : size (push x q) = size q + 1 := by
+  simp [size, push]
+  omega
+
+theorem toList_push (x : a) (q : Queue a) : toList (push x q) = toList q ++ [x] := by
+  simp [toList, push, List.append_assoc]
+
+theorem isEmpty_iff (q : Queue a) : isEmpty q = true -> size q = 0 := by
+  intro h
+  simp [isEmpty] at h
+  simp [size, h]
+
+def drain (q : Queue a) (fuel : Nat) : List a :=
+  match fuel with
+  | 0 => []
+  | n + 1 =>
+    match pop? q with
+    | none => []
+    | some (x, rest) => x :: drain rest n
+
+def main : IO Unit := do
+  let q := ofList [1, 2, 3]
+  let q := push 4 q
+  IO.println (toString q)
+  for x in drain q (size q) do
+    IO.println x
+
+end Queue
+
+end Batch
+""".encode()
 
 # Sources for each compiled grammar that reach what tends to break when one
 # grammar is read by two runtimes: external scanners (C++ raw strings, Go's
@@ -118,6 +211,39 @@ SOURCES: dict[str, list[bytes]] = {
         b"package p\n\nfunc broken( {\n\tx :=\n}\n",
         b"",
     ],
+    # Lean's layout comes from an external scanner, and its names from far
+    # outside ASCII: a `do` block, a `where` body, match arms below their
+    # binding, a tactic proof, guillemets, subscripts the grammar cannot lex.
+    cs.SupportedLanguage.LEAN: [
+        b"import Init.Data.Nat.Basic\nimport Std.Data.HashMap\n\n"
+        b"namespace Geometry.Plane\n\n/-- A point. -/\n"
+        b"structure Point where\n  x : Nat\n  y : Nat := 0\n  deriving Repr\n\n"
+        b"structure Point3 (a : Type) extends Point, Foo a where\n  z : Nat\n\n"
+        b"inductive Shape where\n  | circle (r : Nat)\n  | square (side : Nat)\n"
+        b"  deriving Repr\n\nclass Area (a : Type) where\n  area : a -> Nat\n\n"
+        b"@[simp] private def Point.add (p q : Point) : Point :=\n"
+        b"  { x := p.x + q.x, y := p.y + q.y }\n\n"
+        b"protected theorem add_comm' (p q : Point) : Point.add p q = Point.add q p"
+        b" := by\n  simp [Point.add, Nat.add_comm]\n\n"
+        b"instance : Add Point where\n  add := Point.add\n\nend Geometry.Plane\n",
+        b"def main (args : List String) : IO Unit := do\n  let n := args.length\n"
+        b"  let mut total := 0\n  for a in args do\n    total := total + a.length\n"
+        b'  if n == 0 then\n    IO.println "none"\n  else\n'
+        b'    IO.println s!"{n} args, {total} chars"\n  return ()\n',
+        b"def fib : Nat -> Nat\n  | 0 => 0\n  | 1 => 1\n  | n + 2 => fib n + fib (n + 1)\n\n"
+        b"def depth (s : Shape) : Nat :=\n  match s with\n  | .circle r => r\n"
+        b"  | .square side => side * side\n\n"
+        b"theorem fib_pos (n : Nat) (h : 0 < n) : 0 < fib n := by\n  induction n with\n"
+        b"  | zero => contradiction\n  | succ k ih =>\n    cases k\n"
+        b"    \xc2\xb7 simp [fib]\n    \xc2\xb7 have := ih (by omega)\n      omega\n",
+        "open Geometry in\ndef «my def» (h₁ : α → β) (xs : List α) : List β :=\n"
+        "  xs.map fun x => h₁ x |>.id\n\nsection\nvariable {α : Type} [Inhabited α]\n"
+        "universe u\ndef π' : Nat := 3\nexample : π' = 3 := rfl\n#eval π'\nend\n".encode(),
+        b"namespace A\r\ndef one := 1\r\nend A\r\n",
+        LEAN_QUEUE,
+        b"def broken (x : Nat :=\nstructure where where where\ntheorem t : := by\n",
+        b"",
+    ],
 }
 # The repository's own sources in each language, files no snippet imitates.
 # It has no C++, and C++ parses most C.
@@ -132,6 +258,17 @@ REPO_FILES: dict[str, list[str]] = {
 }
 
 
+class Packaged(NamedTuple):
+    dist: str
+    crate: str
+
+
+def _packaged(name: str) -> Packaged:
+    dist, crate = COMPILED[name]
+    assert dist is not None, f"{name} has no Python package"
+    return Packaged(dist, crate)
+
+
 def _toml(path: Path) -> dict:
     with path.open("rb") as handle:
         return tomllib.load(handle)
@@ -143,11 +280,9 @@ def _uv_package(dist: str) -> dict:
     return found[0]
 
 
-def _cargo_package(crate: str) -> dict:
-    found = [
-        p for p in _toml(CRATE_DIR / "Cargo.lock")["package"] if p["name"] == crate
-    ]
-    assert len(found) == 1, f"Cargo.lock holds {len(found)} {crate}"
+def _cargo_package(crate: str, lock_dir: Path = CRATE_DIR) -> dict:
+    found = [p for p in _toml(lock_dir / "Cargo.lock")["package"] if p["name"] == crate]
+    assert len(found) == 1, f"{lock_dir.name}/Cargo.lock holds {len(found)} {crate}"
     return found[0]
 
 
@@ -215,6 +350,19 @@ def _parse(language: Language, source: bytes) -> Node:
     return Parser(language).parse(source).root_node
 
 
+def _crate_highlights(name: str) -> str:
+    """The query the loader builds from the crate alone: the grammar's own,
+    then cgr's additions where it has a file for the language. Lean's crate
+    packages no queries and cgr adds none, so Lean has no highlights query:
+    its modifiers and attributes are read from the tree."""
+    own = Path(parser_loader.__file__).parent / "queries" / "highlights" / f"{name}.scm"
+    query = crate_grammar(name).highlights
+    if not own.exists():
+        return query
+    additions = own.read_text(encoding="utf-8")
+    return f"{query}\n{additions}" if query else additions
+
+
 def test_the_extension_compiles_the_grammars() -> None:
     # cgr requires a cgr-graph-rs with them; a checkout builds its own.
     assert hasattr(rust_extension(), cs.EG_RUST_GRAMMAR), (
@@ -236,9 +384,9 @@ class TestPins:
         names = getattr(rust_extension(), cs.EG_RUST_GRAMMAR).NAMES
         assert sorted(names) == sorted(COMPILED)
 
-    @pytest.mark.parametrize("name", sorted(COMPILED))
+    @pytest.mark.parametrize("name", PACKAGED)
     def test_uv_lock_cargo_and_the_built_crate_agree(self, name: str) -> None:
-        dist, crate = COMPILED[name]
+        dist, crate = _packaged(name)
         uv, toml, lock = _uv_pin(dist), _cargo_toml_pin(crate), _cargo_lock_pin(crate)
         assert uv == toml == lock, (
             f"{name}: uv.lock has {uv}, Cargo.toml {toml}, Cargo.lock {lock}; "
@@ -249,16 +397,16 @@ class TestPins:
             f"not {uv}; rebuild the crate, or {BUMP_GUIDE}"
         )
 
-    @pytest.mark.parametrize("name", sorted(COMPILED))
+    @pytest.mark.parametrize("name", PACKAGED)
     def test_a_fork_and_its_python_package_have_one_version(self, name: str) -> None:
         # A fork's release number is what treesitter-full pins, so a PyPI
         # resolution finds the release the fork branched from.
-        dist, crate = COMPILED[name]
+        dist, crate = _packaged(name)
         assert _uv_package(dist)["version"] == _cargo_package(crate)["version"]
 
-    @pytest.mark.parametrize("name", sorted(COMPILED))
+    @pytest.mark.parametrize("name", PACKAGED)
     def test_treesitter_full_pins_it_exactly(self, name: str) -> None:
-        dist = COMPILED[name].dist
+        dist = _packaged(name).dist
         extra = _toml(REPO_ROOT / "pyproject.toml")["project"]["optional-dependencies"]
         found = [
             Requirement(r)
@@ -272,9 +420,9 @@ class TestPins:
             f"float away from the grammar compiled into cgr-graph-rs; {BUMP_GUIDE}"
         )
 
-    @pytest.mark.parametrize("name", sorted(COMPILED))
+    @pytest.mark.parametrize("name", PACKAGED)
     def test_the_installed_python_package_is_the_locked_one(self, name: str) -> None:
-        dist = COMPILED[name].dist
+        dist = _packaged(name).dist
         try:
             installed = importlib.metadata.distribution(dist)
         except importlib.metadata.PackageNotFoundError:
@@ -293,7 +441,7 @@ class TestPins:
 class TestFingerprints:
     """The same grammar, not only the same version (an ABI can differ)."""
 
-    @pytest.mark.parametrize("name", sorted(COMPILED))
+    @pytest.mark.parametrize("name", PACKAGED)
     def test_the_python_package_is_the_grammar_the_crate_compiles(
         self, name: str
     ) -> None:
@@ -313,7 +461,7 @@ class TestFingerprints:
         assert native.node_kind_count > 0
         assert native.field_count > 0
 
-    @pytest.mark.parametrize("name", sorted(COMPILED))
+    @pytest.mark.parametrize("name", PACKAGED)
     def test_the_highlights_query_is_the_python_packages(self, name: str) -> None:
         assert crate_grammar(name).highlights == _package_module(name).HIGHLIGHTS_QUERY
 
@@ -346,7 +494,7 @@ class TestBothRuntimes:
             compared += len(python)
         assert compared > 1_000
 
-    @pytest.mark.parametrize("name", sorted(COMPILED))
+    @pytest.mark.parametrize("name", PACKAGED)
     def test_the_python_package_parses_as_the_compiled_grammar(self, name: str) -> None:
         package = Language(_package_module(name).language())
         for label, source in _sources(name):
@@ -359,6 +507,116 @@ class TestBothRuntimes:
         for name in COMPILED:
             roots = [_parse(_crate(name), source) for _, source in _sources(name)]
             assert any(root.has_error for root in roots), name
+
+
+class TestCrateOnly:
+    """A grammar with no Python package: one release, and one runtime."""
+
+    @pytest.mark.parametrize("name", CRATE_ONLY)
+    def test_cargo_both_locks_and_the_built_crate_agree(self, name: str) -> None:
+        crate = COMPILED[name].crate
+        toml, lock = _cargo_toml_pin(crate), _cargo_lock_pin(crate)
+        assert toml == lock, f"{name}: Cargo.toml has {toml}, Cargo.lock {lock}"
+        assert toml.version is not None, f"{crate} must be a crates.io release"
+        assert _built_pin(name) == toml.version, (
+            f"the installed cgr_graph_rs compiled {name} from {_built_pin(name)}, "
+            f"not {toml.version}; rebuild the crate"
+        )
+        fuzz = _cargo_package(crate, FUZZ_DIR)
+        main = _cargo_package(crate)
+        assert (fuzz["version"], fuzz["checksum"]) == (
+            main["version"],
+            main["checksum"],
+        ), "the fuzz workspace locks another release; cargo update it too"
+
+    @pytest.mark.parametrize("name", CRATE_ONLY)
+    def test_no_python_package_is_pinned_for_it(self, name: str) -> None:
+        # Nothing on PyPI holds this grammar, so nothing may be named as if
+        # it did: a package that later takes the name would be a stranger's.
+        packages = {
+            package["name"] for package in _toml(REPO_ROOT / "uv.lock")["package"]
+        }
+        project = _toml(REPO_ROOT / "pyproject.toml")["project"]
+        declared = {
+            Requirement(requirement).name
+            for requirements in (
+                project["dependencies"],
+                *project["optional-dependencies"].values(),
+            )
+            for requirement in requirements
+        }
+        for candidate in (f"tree-sitter-{name}", COMPILED[name].crate):
+            assert candidate not in packages, f"uv.lock holds {candidate}"
+            assert candidate not in declared, f"pyproject.toml names {candidate}"
+
+    def test_one_tree_sitter_runtime_is_compiled(self) -> None:
+        # Cargo allows one crate per `links` value, and every tree-sitter
+        # runtime declares `links = "tree-sitter"`. tree-sitter-lean4 0.3.0
+        # names the 0.25 runtime; a path crate with that name and version
+        # stands in for it, so the lock holds one runtime Cargo fetched and
+        # one stand-in it did not.
+        for lock_dir in (CRATE_DIR, FUZZ_DIR):
+            runtimes = [
+                package
+                for package in _toml(lock_dir / "Cargo.lock")["package"]
+                if package["name"] == "tree-sitter"
+            ]
+            fetched = [package for package in runtimes if "source" in package]
+            local = [package for package in runtimes if "source" not in package]
+            assert len(fetched) == 1, f"{lock_dir.name}: {fetched}"
+            assert len(local) == 1, f"{lock_dir.name}: {local}"
+            assert "dependencies" not in local[0], local[0]
+            shim = _toml(SHIM_DIR / "Cargo.toml")["package"]
+            assert (local[0]["name"], local[0]["version"]) == (
+                shim["name"],
+                shim["version"],
+            )
+
+    def test_the_stand_in_is_no_runtime(self) -> None:
+        manifest = _toml(SHIM_DIR / "Cargo.toml")
+        package = manifest["package"]
+        assert "links" not in package, "the stand-in must not claim the C library"
+        assert "build" not in package
+        assert not (SHIM_DIR / "build.rs").exists()
+        assert not manifest.get("dependencies")
+        assert not manifest.get("build-dependencies")
+        assert package["publish"] is False
+        sources = sorted(path.name for path in (SHIM_DIR / "src").iterdir())
+        assert sources == ["lib.rs"]
+        lines = (SHIM_DIR / "src" / "lib.rs").read_text(encoding="utf-8").splitlines()
+        code = "\n".join(line for line in lines if not line.lstrip().startswith("//"))
+        assert "extern" not in code
+        assert "ts_" not in code
+        assert "unsafe" not in code
+        assert "#[repr(transparent)]" in code
+
+    @pytest.mark.parametrize(
+        ("manifest", "path"),
+        [
+            (CRATE_DIR / "Cargo.toml", "shims/tree-sitter-0.25"),
+            (FUZZ_DIR / "Cargo.toml", "../shims/tree-sitter-0.25"),
+        ],
+    )
+    def test_each_workspace_root_patches_the_runtime_in(
+        self, manifest: Path, path: str
+    ) -> None:
+        # Cargo reads `[patch]` from a workspace's root alone, and the fuzz
+        # targets are a workspace of their own.
+        patch_table = _toml(manifest).get("patch", {}).get("crates-io", {})
+        assert patch_table == {"tree-sitter": {"path": path}}
+        assert (manifest.parent / path).resolve() == SHIM_DIR.resolve()
+
+    @pytest.mark.parametrize("name", CRATE_ONLY)
+    def test_the_grammar_asks_for_nothing_but_the_stand_in(self, name: str) -> None:
+        package = _cargo_package(COMPILED[name].crate)
+        shim = _toml(SHIM_DIR / "Cargo.toml")["package"]["version"]
+        assert sorted(package["dependencies"]) == ["cc", f"tree-sitter {shim}"]
+
+    @pytest.mark.parametrize("name", CRATE_ONLY)
+    def test_it_is_loaded_from_the_crate(self, name: str) -> None:
+        assert name in cs.CRATE_GRAMMAR_LANGUAGES, (
+            f"{name} has no Python package, so the crate is its only grammar"
+        )
 
 
 class TestLoader:
@@ -404,11 +662,11 @@ class TestLoader:
             return real(module, *args)
 
         with patch.object(parser_loader.importlib, "import_module", no_grammar_package):
-            assert parser_loader._highlights_source(name) == (
-                crate_grammar(name).highlights
-            )
+            expected = _crate_highlights(name)
+            assert parser_loader._highlights_source(name) == expected
             _, queries = parser_loader.load_parsers()
-            assert queries[name][cs.QUERY_HIGHLIGHTS] is not None
+            assert (queries[name][cs.QUERY_HIGHLIGHTS] is not None) == bool(expected)
+            assert bool(expected) == (name in cs.C_FAMILY_LANGUAGES)
 
     def test_an_extension_without_grammars_gives_no_c_rather_than_upstreams(
         self,
@@ -426,7 +684,7 @@ class TestLoader:
         assert language == package
         assert language != _crate(cs.SupportedLanguage.GO)
 
-    @pytest.mark.parametrize("name", sorted(cs.CRATE_GRAMMAR_LANGUAGES))
+    @pytest.mark.parametrize("name", sorted(cs.C_FAMILY_LANGUAGES))
     def test_a_commented_macro_keeps_the_function_after_it(self, name: str) -> None:
         parsers, _ = parser_loader.load_parsers()
         root = parsers[name].parse(COMMENTED_MACRO).root_node

@@ -1,0 +1,4 @@
+@[simp, grind =] theorem first : True := trivial
+
+theorem second : True := trivial
+
