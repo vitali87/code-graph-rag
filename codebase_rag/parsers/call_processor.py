@@ -12293,6 +12293,7 @@ class CallProcessor:
                         class_context,
                         resolve_func,
                         ensure_rel,
+                        caller_qn=caller_spec[2],
                         language=language,
                     )
             stack.extend(node.children)

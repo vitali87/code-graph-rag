@@ -80,6 +80,16 @@ SORTED = (
     "func Direct() bool {\n"
     "\treturn handler(1, 2)\n"
     "}\n"
+    "\n"
+    "func TableParam(handler func(int, int) bool) {\n"
+    "\txs := []func(int, int) bool{handler}\n"
+    "\t_ = xs\n"
+    "}\n"
+    "\n"
+    "func TablePkg() {\n"
+    "\txs := []func(int, int) bool{handler}\n"
+    "\t_ = xs\n"
+    "}\n"
 )
 PRINTER = (
     "package printer\n"
@@ -341,3 +351,15 @@ def test_a_factory_bound_after_the_block_of_its_local_keeps_its_call(
     flows = updater.factory.call_processor._callable_flow.values()
     recorded = {(c.scope_qn, c.factory_qn) for f in flows for c in f.factory_calls}
     assert (alias, factory) in recorded, recorded
+
+
+def test_a_go_table_entry_shadowed_by_a_local_is_a_guess(edges: Edges) -> None:
+    # `[]func(int, int) bool{handler}` inside `TableParam` stores its parameter,
+    # so the sibling-file package function is only a heuristic guess; in
+    # `TablePkg`, with no shadowing local, it stays exact.
+    table_param = "proj.sorted.sorted.TableParam"
+    table_pkg = "proj.sorted.sorted.TablePkg"
+    assert edges[(CALLS, table_param, HANDLER_QN)] == {cs.EdgeResolution.HEURISTIC}, (
+        edges
+    )
+    assert edges[(CALLS, table_pkg, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
