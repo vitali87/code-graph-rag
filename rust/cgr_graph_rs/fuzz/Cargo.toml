@@ -28,6 +28,11 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 [workspace]
 members = ["."]
 
+# The crate's own patch, which Cargo reads from a workspace's root alone
+# (../Cargo.toml says why tree-sitter-lean4 needs it).
+[patch.crates-io]
+tree-sitter = { path = "../shims/tree-sitter-0.25" }
+
 [profile.release]
 debug = 1
 

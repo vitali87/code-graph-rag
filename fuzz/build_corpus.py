@@ -95,6 +95,13 @@ SOURCES: dict[str, str] = {
         "using LinearAlgebra\n\nfunction greet(name)\n    return name\nend\n\n"
         'greet("x")\n'
     ),
+    "lean": (
+        "import Init.Data.String.Basic\n\nnamespace Greeting\n\n"
+        "structure Greeter where\n  name : String\n\n"
+        "def Greeter.greet (g : Greeter) : String :=\n  g.name\n\n"
+        'def main : IO Unit := do\n  IO.println (Greeter.greet { name := "x" })\n\n'
+        "end Greeting\n"
+    ),
 }
 
 # Degenerate inputs worth keeping as seeds in their own right: each has
@@ -142,6 +149,25 @@ RECOVERY_EDGE_CASES: dict[str, tuple[str, bytes]] = {
     "c_macro_marker": ("c", b"API_EXPORT\nint f(void) { return 0; }\n"),
     "cpp_unbalanced_branch": ("cpp", _UNBALANCED_BRANCH),
     "c_unbalanced_branch": ("c", _UNBALANCED_BRANCH),
+    # Lean's retry is by command: an `instance ... where` with nothing under
+    # it takes the next command for its field, and an attribute argument the
+    # grammar lacks (`grind =`) and a `mutual` block lose what follows them.
+    "lean_empty_where": (
+        "lean",
+        b"instance : Foo Bar where\n\n\ninstance : Baz Qux where\n  x := 1\n\n"
+        b"def after := 1\n",
+    ),
+    "lean_attribute_argument": (
+        "lean",
+        b"@[simp, grind =] theorem first : True := trivial\n\n"
+        b"theorem second : True := trivial\n",
+    ),
+    "lean_mutual": (
+        "lean",
+        b"mutual\n  def even : Nat -> Bool\n    | 0 => true\n"
+        b"    | n + 1 => odd n\n  def odd : Nat -> Bool\n    | 0 => false\n"
+        b"    | n + 1 => even n\nend\n\ndef after := 1\n",
+    ),
 }
 
 # Sources whose undecodable bytes land in a node a highlights `#match?`

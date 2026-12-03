@@ -69,6 +69,18 @@ CPP_FRONTEND_HYBRID_PENDING = (
 )
 CPP_FRONTEND_MACRO_CALLS = "Resolved {count} hybrid macro CALLS edge(s)"
 CPP_FRONTEND_EXPANSION_CALLS = "Resolved {count} hybrid expansion CALLS edge(s)"
+# The build lock the Go, C# and Java frontends share (parsers/build_lock.py).
+FRONTEND_BUILD_LOCK_UNUSABLE = (
+    "Frontend tool's build lock cannot be created ({error}); using tree-sitter"
+)
+FRONTEND_BUILD_LOCK_TIMED_OUT = (
+    "Frontend tool's build lock {lock} is still held by another process after "
+    "{seconds:g}s; using tree-sitter"
+)
+FRONTEND_BUILD_ARTIFACT_STALE = (
+    "Frontend tool's build finished but left {artifact} missing or older than "
+    "its sources; using tree-sitter"
+)
 CSHARP_FRONTEND_RUNNING = "--- C# Roslyn frontend: {path} ---"
 CSHARP_FRONTEND_UNAVAILABLE = (
     "C# Roslyn frontend enabled but dotnet is unavailable; using tree-sitter"
@@ -127,8 +139,9 @@ GO_FRONTEND_TOOLCHAIN_TOO_OLD = (
 )
 GO_FRONTEND_BUILD_FAILED_EARLIER = (
     "Go frontend tool failed to build with {version} on an earlier sync; using "
-    "tree-sitter. It is retried in {minutes} min, or sooner when Go or the "
-    "helper changes or {marker} is deleted"
+    "tree-sitter. It is retried in {minutes} min, or sooner when Go, a GO* "
+    "environment variable the build reads or the helper changes or {marker} "
+    "is deleted"
 )
 GO_FRONTEND_PARSE_FAILED = (
     "Go frontend produced no parseable JSON; using tree-sitter.\n"
@@ -216,6 +229,10 @@ SQL_FUNCTIONS_UNPARSED = (
     "{path}: {count} CREATE FUNCTION statement(s) could not be parsed and are "
     "not in the graph (tree-sitter-sql cannot read their header, e.g. OUT/INOUT "
     "parameters)"
+)
+LEAN_DECLARATIONS_UNPARSED = (
+    "{path}: {count} Lean declaration(s) could not be parsed and are not in "
+    "the graph (tree-sitter-lean4 reads a subset of Lean's syntax)"
 )
 DEF_PARSE_FAILED = "Failed to parse or ingest {path}: {error}"
 DEF_PARSING_DEPENDENCY = "  Parsing dependency file: {path}"

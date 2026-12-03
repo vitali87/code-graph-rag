@@ -1,0 +1,15 @@
+import Init.Data.String.Basic
+
+namespace Greeting
+
+structure Greeter where
+  name : String
+
+def Greeter.greet (g : Greeter) : String :=
+  g.name
+
+def main : IO Unit := do
+  IO.println (Greeter.greet { name := "x" })
+
+end Greeting
+

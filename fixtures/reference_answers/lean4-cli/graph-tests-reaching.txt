@@ -1,0 +1,13 @@
+$ cgr -q graph tests-reaching 'lean4-cli.Cli.Basic.Cli.Cmd.extension!' --project lean4-cli
+status: 0
+--- stdout
+[
+  {
+    "depth": 1,
+    "label": "Function",
+    "path": "CliTest/Tests.lean",
+    "qualified_name": "lean4-cli.CliTest.Tests.Cli.Cmd.extendedHelp",
+    "through": "lean4-cli.Cli.Basic.Cli.Cmd.extension!"
+  }
+]
+--- stderr
