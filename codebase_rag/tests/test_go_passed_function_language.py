@@ -296,12 +296,14 @@ def test_the_cache_keeps_answers_with_and_without_a_language_apart(
     resolver.reset_resolution_caches()
     module = "proj.sorted.sorted"
     bare = resolver.resolve_function_call("handler", module)
-    assert bare is not None and bare[1] == HANDLER_QN
+    assert bare is not None
+    assert bare[1] == HANDLER_QN
     assert resolver.last_resolution == cs.EdgeResolution.HEURISTIC
     go = resolver.resolve_function_call(
         "handler", module, language=cs.SupportedLanguage.GO
     )
-    assert go is not None and go[1] == HANDLER_QN
+    assert go is not None
+    assert go[1] == HANDLER_QN
     assert resolver.last_resolution == cs.EdgeResolution.EXACT
 
 
