@@ -28,10 +28,16 @@ from .js_ts import JsTypeInferenceEngine
 from .js_ts import utils as js_ts_utils
 from .lua import LuaTypeInferenceEngine
 from .py import PythonTypeInferenceEngine, resolve_class_name
+from .py.ast_analyzer import names_bound_more_than_once, own_scope_names
 from .rs import RustTypeInferenceEngine
 from .rs import utils as rs_utils
 from .rs.type_inference import is_constructor_guess
-from .utils import follow_reexports, function_span_key
+from .utils import (
+    follow_reexports,
+    function_span_key,
+    module_qn_for_entity,
+    safe_decode_text,
+)
 
 if TYPE_CHECKING:
     from .factory import ASTCacheProtocol
@@ -59,6 +65,160 @@ class _RustCallScope(NamedTuple):
     span: tuple[int, int]
 
 
+class _RustPathScope(NamedTuple):
+    """Where a Rust caller's paths are read: its file module, the `mod` its
+    `self::`/`super::` count from, its impl target, its own qn, and the
+    `use`s of the bodies, blocks and `mod`s around it."""
+
+    module_qn: str
+    effective_module: str
+    class_context: str | None
+    caller_qn: str
+    calls: _RustCallScope
+
+
+_RUST_RELATIVE_PATH_HEADS = frozenset(
+    {cs.RUST_CRATE_KEYWORD, cs.KEYWORD_SELF, cs.KEYWORD_SUPER}
+)
+
+
+def _rust_named_item(
+    scope: ASTNode | None, item_type: str, name: str
+) -> ASTNode | None:
+    if scope is None:
+        return None
+    return next(
+        (
+            child
+            for child in scope.named_children
+            if child.type == item_type
+            and safe_decode_text(child.child_by_field_name(cs.FIELD_NAME)) == name
+        ),
+        None,
+    )
+
+
+# Languages whose nested functions and named arrows read the enclosing
+# function's locals and whose maps type them by name (issue #3200).
+_CLOSURE_LANGUAGES = frozenset(
+    {
+        cs.SupportedLanguage.PYTHON,
+        cs.SupportedLanguage.JS,
+        cs.SupportedLanguage.TS,
+        cs.SupportedLanguage.TSX,
+    }
+)
+
+
+# One function's own variables by the byte span each holds in, innermost
+# spans nested in outer ones; a name mapped to None is declared there
+# without a type (issue #3200).
+type _ScopeBindings = Mapping[tuple[int, int], Mapping[str, str | None]]
+
+
+def _enclosing_function(
+    node: ASTNode, language: cs.SupportedLanguage
+) -> ASTNode | None:
+    # The function whose locals `node` closes over. A Python class body is
+    # not a scope its methods see, so it is passed through like any block.
+    function_types = (
+        (cs.TS_PY_FUNCTION_DEFINITION,)
+        if language == cs.SupportedLanguage.PYTHON
+        else cs.JS_TS_FUNCTION_NODES
+    )
+    current = node.parent
+    while current is not None:
+        if current.type in function_types:
+            return current
+        current = current.parent
+    return None
+
+
+# JS/TS classes, whose own name holds inside their body.
+_JS_TS_NAMED_CLASS_TYPES = frozenset(
+    {*cs.JS_TS_CLASS_NODES, cs.TS_ABSTRACT_CLASS_DECLARATION}
+)
+
+
+def _js_ts_class_names_between(node: ASTNode, stop: ASTNode | None) -> set[str]:
+    # The names the classes around `node` below `stop` bind there: inside
+    # `return class r { static cb() { return r.reset(); } }` the `r` is the
+    # class, not a captured `r` of the function around it, and a class's
+    # `static { var r; ... }` block is a scope of its own whose `r` is not
+    # the function's (Greptile on #3331). Every other name a static block
+    # reads is still the function's around it.
+    names: set[str] = set()
+    current = node.parent
+    while current is not None and (stop is None or current.id != stop.id):
+        if current.type == cs.TS_CLASS_STATIC_BLOCK:
+            names |= js_ts_utils.js_ts_own_scope_names(current)
+        elif current.type in _JS_TS_NAMED_CLASS_TYPES and (
+            name := safe_decode_text(current.child_by_field_name(cs.FIELD_NAME))
+        ):
+            names.add(name)
+        current = current.parent
+    return names
+
+
+def _nearest_python_class(node: ASTNode) -> ASTNode | None:
+    current = node.parent
+    while current is not None and current.type != cs.TS_PY_CLASS_DEFINITION:
+        current = current.parent
+    return current
+
+
+def _python_class_context(
+    scope: ASTNode, caller_node: ASTNode, class_context: str | None
+) -> str | None:
+    # The class whose `self` `scope` sees: the nearest class around it, as
+    # the call processor names it for a caller there. `class_context` is the
+    # one around the caller, which differs when the caller is a method of a
+    # class defined inside `scope` (Greptile on #3331). A qualified name is
+    # structural, so each def and class on the way out drops its own
+    # segment; one that does not match leaves the class unknown, not guessed.
+    target = _nearest_python_class(scope)
+    node = _nearest_python_class(caller_node)
+    qn = class_context
+    while node is not None and qn:
+        if target is not None and node.id == target.id:
+            return qn
+        if node.type in (cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_CLASS_DEFINITION):
+            head, _, leaf = qn.rpartition(cs.SEPARATOR_DOT)
+            if leaf != safe_decode_text(node.child_by_field_name(cs.FIELD_NAME)):
+                return None
+            qn = head
+        node = node.parent
+    return None
+
+
+def _spans_around(bindings: _ScopeBindings, pos: int) -> list[tuple[int, int]]:
+    # Only the spans around the caller, innermost first: a block's `let r`
+    # hides the `r` of the block around it, and one in a sibling block is
+    # another variable the caller never reads.
+    return sorted(
+        (span for span in bindings if span[0] <= pos < span[1]),
+        key=lambda span: (-span[0], span[1]),
+    )
+
+
+def _take_captured(
+    bindings: _ScopeBindings,
+    around: list[tuple[int, int]],
+    hidden: set[str],
+    captured: dict[str, str],
+) -> None:
+    # Types each name the spans around the caller hold, unless a nearer
+    # scope already bound it; each span then hides its names further out.
+    for span in around:
+        for name, type_name in bindings[span].items():
+            if (
+                type_name is not None
+                and name.split(cs.SEPARATOR_DOT, 1)[0] not in hidden
+            ):
+                captured.setdefault(name, type_name)
+        hidden.update(bindings[span])
+
+
 def _shared[T](value: T | None, empty: Callable[[], T]) -> T:
     # Keep the caller's container (a shared reference populated after
     # construction); only a missing one gets a fresh empty container. `or`
@@ -80,6 +240,7 @@ class TypeInferenceEngine:
         "class_field_types",
         "class_field_guard_inner",
         "class_field_element_types",
+        "rust_variant_payload_types",
         "method_return_types",
         "go_function_return_types",
         "go_package_names",
@@ -122,6 +283,8 @@ class TypeInferenceEngine:
         "dart_extends_type_args",
         "dart_constructor_qns",
         "dart_extension_on_types",
+        "_scope_types_memo",
+        "_scope_types_module",
     )
 
     def __init__(
@@ -138,6 +301,7 @@ class TypeInferenceEngine:
         class_field_types: dict[str, dict[str, str]] | None = None,
         class_field_guard_inner: dict[str, dict[str, str]] | None = None,
         class_field_element_types: dict[str, dict[str, str]] | None = None,
+        rust_variant_payload_types: dict[str, dict[str, str]] | None = None,
         method_return_types: dict[str, str] | None = None,
         go_function_return_types: dict[str, str] | None = None,
         go_package_names: dict[str, str] | None = None,
@@ -194,6 +358,9 @@ class TypeInferenceEngine:
         # applied only when an iterator adaptor's closure parameter binds the
         # element (issue #1045).
         self.class_field_element_types = _shared(class_field_element_types, dict)
+        # Shared reference: Rust tuple-variant payload types per enum, which
+        # type a match-arm binding (issue #2923).
+        self.rust_variant_payload_types = _shared(rust_variant_payload_types, dict)
         # Shared reference (as with class_field_types): DefinitionProcessor's
         # func_qn -> return-type map, populated during ingestion and read by the
         # resolver's chained-call path.
@@ -227,6 +394,13 @@ class TypeInferenceEngine:
             tuple[str, str], dict[tuple[str | None, bool], set[str]]
         ] = {}
         self._go_free_fn_index_size = -1
+        # The own-scope types of each enclosing function, for the module
+        # whose callers are being walked: every nested caller of a function
+        # reads the same map, which would otherwise be rebuilt per caller.
+        self._scope_types_memo: dict[
+            tuple[int, int, int, str | None], _ScopeBindings
+        ] = {}
+        self._scope_types_module: str | None = None
         # Shared reference (as with class_field_types): C# partial-class part
         # groups, populated during ingestion and read by the C# resolver to
         # span all parts of a split type.
@@ -401,6 +575,9 @@ class TypeInferenceEngine:
         ):
             if engine is not None:
                 engine._rel_to_module.clear()
+        # A re-walked module's trees are new; a node id could come round again.
+        self._scope_types_memo.clear()
+        self._scope_types_module = None
 
     @property
     def lua_type_inference(self) -> LuaTypeInferenceEngine:
@@ -451,6 +628,13 @@ class TypeInferenceEngine:
         local = self._build_local_variable_type_map(
             caller_node, module_qn, language, class_context
         )
+        if language in _CLOSURE_LANGUAGES:
+            # Below the caller's own bindings, above the field overlay: a
+            # bare name is the closure's variable, never a field.
+            if captured := self._captured_variable_types(
+                caller_node, module_qn, language, class_context
+            ):
+                local = {**captured, **local}
         if language == cs.SupportedLanguage.GO:
             self._resolve_go_qualified_locals(module_qn, local)
         # When the caller is a method, overlay its class's member-field types as a
@@ -484,6 +668,118 @@ class TypeInferenceEngine:
         elif language == cs.SupportedLanguage.DART:
             self._enrich_dart_call_locals(caller_node, local)
         return local
+
+    def _captured_variable_types(
+        self,
+        caller_node: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        class_context: str | None,
+    ) -> dict[str, str]:
+        """Types of the variables a nested function reads from the functions
+        around it (issue #3200). `r = Range()` in `outer` types `r.reset()`
+        in `outer.inner` too, unless `inner` or a function between them binds
+        `r` itself. Innermost scope first, so the nearest binding decides."""
+        scope = _enclosing_function(caller_node, language)
+        if scope is None:
+            # A top-level function or a method: nothing to capture, and its
+            # own names need not be listed.
+            return {}
+        hidden = set(self._own_scope_names(caller_node, language))
+        captured: dict[str, str] = {}
+        pos = caller_node.start_byte
+        python = language == cs.SupportedLanguage.PYTHON
+        if not python:
+            hidden |= _js_ts_class_names_between(caller_node, scope)
+        while scope is not None:
+            # Both builders type only what `scope` itself binds, so every
+            # entry is the enclosing scope's own variable (or `self.<attr>`).
+            bindings = self._scope_variable_types(
+                scope,
+                module_qn,
+                language,
+                _python_class_context(scope, caller_node, class_context)
+                if python
+                else None,
+            )
+            around = _spans_around(bindings, pos)
+            _take_captured(bindings, around, hidden, captured)
+            hidden |= self._names_scope_hides(scope, bindings, around, pos, language)
+            outer = _enclosing_function(scope, language)
+            if not python:
+                hidden |= _js_ts_class_names_between(scope, outer)
+            scope = outer
+        return captured
+
+    @staticmethod
+    def _own_scope_names(
+        func_node: ASTNode, language: cs.SupportedLanguage
+    ) -> frozenset[str]:
+        if language == cs.SupportedLanguage.PYTHON:
+            return own_scope_names(func_node)
+        return js_ts_utils.js_ts_own_scope_names(func_node)
+
+    @classmethod
+    def _names_scope_hides(
+        cls,
+        scope: ASTNode,
+        bindings: _ScopeBindings,
+        around: list[tuple[int, int]],
+        pos: int,
+        language: cs.SupportedLanguage,
+    ) -> frozenset[str]:
+        # The names `scope` binds itself, which no function further out may
+        # type for the caller.
+        own = cls._own_scope_names(scope, language)
+        if language == cs.SupportedLanguage.PYTHON:
+            return own
+        # A `let r` in a block of `scope` the caller is not in is another
+        # variable: it hides nothing from the caller, unless `scope` also
+        # assigns `r` (Greptile on #3331).
+        held = {name for span in around for name in bindings[span]}
+        elsewhere = {
+            name
+            for span, names in bindings.items()
+            if not span[0] <= pos < span[1]
+            for name in names
+        }
+        return own - ((elsewhere - held) - js_ts_utils.js_ts_assigned_names(scope))
+
+    def _scope_variable_types(
+        self,
+        scope: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        class_context: str | None,
+    ) -> _ScopeBindings:
+        if module_qn != self._scope_types_module:
+            self._scope_types_memo.clear()
+            self._scope_types_module = module_qn
+        key = (scope.id, scope.start_byte, scope.end_byte, class_context)
+        if (cached := self._scope_types_memo.get(key)) is not None:
+            return cached
+        bindings: _ScopeBindings
+        if language == cs.SupportedLanguage.PYTHON:
+            # The Python map is already this body's own: names a nested def
+            # binds are left out of it (#1922). A Python local holds in the
+            # whole def, blocks or not. A name bound at more than one place
+            # (`r = Range()`, then `if flag: r = Other()`) may hold either
+            # class when the nested def runs, so it lends no type, though it
+            # still hides an outer `r` (Greptile on #3331).
+            types: dict[str, str | None] = dict(
+                self.python_type_inference.build_local_variable_type_map(
+                    scope, module_qn, class_context
+                )
+            )
+            for name in names_bound_more_than_once(scope) & types.keys():
+                types[name] = None
+            bindings = {(scope.start_byte, scope.end_byte): types}
+        else:
+            bindings = self.js_type_inference.own_scope_variable_types(
+                scope, module_qn, language
+            )
+        self._scope_types_memo[key] = bindings
+        return bindings
 
     def collect_go_span_bindings(
         self,
@@ -561,7 +857,11 @@ class TypeInferenceEngine:
         return self._go_type_in_package(package_qn, name) if package_qn else None
 
     def collect_rust_span_bindings(
-        self, caller_node: ASTNode, module_qn: str, class_context: str | None
+        self,
+        caller_node: ASTNode,
+        module_qn: str,
+        class_context: str | None,
+        caller_qn: str,
     ) -> list[tuple[int, int, str, str]]:
         """Span-scoped Rust bindings overlaid at each call's position.
 
@@ -577,7 +877,28 @@ class TypeInferenceEngine:
         finds, so an unresolvable binding is strictly worse than none.
         """
         engine = self.rust_type_inference
-        bindings = engine.collect_match_arm_bindings(caller_node)
+        # `self::`/`super::` count from the caller's innermost `mod`, which
+        # the caller's own tree names (PR #3014 review).
+        scope = _RustPathScope(
+            module_qn,
+            cs.SEPARATOR_DOT.join(
+                [module_qn, *rs_utils.build_module_path(caller_node)]
+            ),
+            class_context,
+            caller_qn,
+            self._rust_call_scope(caller_node, module_qn),
+        )
+        bindings = [
+            (
+                start,
+                end,
+                name,
+                self._rust_variant_payload_type(variant, scope, start),
+            )
+            for start, end, name, variant in engine.collect_match_arm_bindings(
+                caller_node
+            )
+        ]
         element_entries = engine.collect_element_entries(caller_node)
         if class_context:
             span = (caller_node.start_byte, caller_node.end_byte)
@@ -595,6 +916,169 @@ class TypeInferenceEngine:
             if self._rust_binding_type_resolves(binding[3], module_qn)
         )
         return bindings
+
+    def _rust_variant_payload_type(
+        self, variant_path: str, scope: _RustPathScope, arm_start: int
+    ) -> str:
+        # `Strategy::Literal(s)` binds `s` to the payload type the enum
+        # declares for `Literal` (issue #2923), as the enum's own module
+        # reads it: the caller may have another type of that name (PR #3014
+        # review). The enum comes from the path (`Self::` is the impl
+        # target), or for a bare variant from the `use` that brings it into
+        # scope. Otherwise, or for a variant without a single payload, the
+        # variant name stands, which is the payload type under the newtype
+        # idiom (`Command::Get(Get)`).
+        module_qn = scope.module_qn
+        enum_path, separator, written = variant_path.rpartition(
+            cs.SEPARATOR_DOUBLE_COLON
+        )
+        head = enum_path.partition(cs.SEPARATOR_DOUBLE_COLON)[0]
+        if not separator:
+            target = self._rust_imported_variant(written, module_qn, scope.caller_qn)
+        elif enum_path == cs.RS_SELF_TYPE and scope.class_context:
+            target = f"{scope.class_context}{cs.SEPARATOR_DOT}{written}"
+        elif head in _RUST_RELATIVE_PATH_HEADS:
+            # `self::Strategy` is this module's Strategy, `super::Strategy`
+            # its parent's: matched by name alone, a same-named enum of
+            # another module could win (PR #3014 review).
+            enum_qn = self.import_processor._rewrite_rust_local_use_path(
+                enum_path, scope.effective_module
+            )
+            target = f"{enum_qn}{cs.SEPARATOR_DOT}{written}"
+        else:
+            enum_qn = self._rust_scoped_type_path(enum_path, scope, arm_start)
+            target = f"{enum_qn}{cs.SEPARATOR_DOT}{written}" if enum_qn else None
+        # A raw `::` target (an external crate's variant) has no dotted
+        # enum qn, so it finds no payloads either.
+        enum_qn, _, variant = (target or "").rpartition(cs.SEPARATOR_DOT)
+        payload = self._rust_variant_payloads(enum_qn).get(variant)
+        if payload is None:
+            return written
+        enum_module = enum_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        payload_qn = self._rust_payload_type_qn(payload, enum_module)
+        if self.function_registry.get(payload_qn) is None:
+            return written
+        return payload_qn
+
+    def _rust_scoped_type_path(
+        self, path: str, scope: _RustPathScope, arm_start: int
+    ) -> str | None:
+        # The qn `Strategy` or `a::Strategy` names where the match is
+        # written: a `use` in a body or block around it, then each enclosing
+        # `mod`'s own item or `use` of the name, innermost first, shadow the
+        # file's own (PR #3014 review). An external binding (`use
+        # other_crate::Strategy`) names no enum here; a `use` of a re-export
+        # (`crate::facade::Strategy`) is followed to the enum it names.
+        head, _, rest = path.partition(cs.SEPARATOR_DOUBLE_COLON)
+        tail = rest.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+        bound = self._rust_local_use(head, scope.module_qn, arm_start, scope.calls)
+        mapping = self.import_processor.import_mapping
+        for owner in scope.calls.scopes:
+            if bound is not None:
+                break
+            if (item := f"{owner}{cs.SEPARATOR_DOT}{head}") in self.function_registry:
+                bound = item
+            else:
+                bound = mapping.get(owner, {}).get(head)
+        if bound is None:
+            return self._resolve_rust_type_qn(path, scope.module_qn, exact=True)
+        if cs.SEPARATOR_DOUBLE_COLON in bound:
+            return None
+        qn = f"{bound}{cs.SEPARATOR_DOT}{tail}" if tail else bound
+        return follow_reexports(qn, mapping, self.function_registry)
+
+    def _rust_payload_type_qn(self, payload: str, enum_module: str) -> str:
+        # A payload path as the enum's module reads it: `a::Handler` is that
+        # module's child `a`, or whatever its `use` binds `a` to, before any
+        # same-suffixed type elsewhere (PR #3014 review). A head the module
+        # imports decides alone: an external `use external_crate::a` names
+        # no first-party `a::Handler`.
+        if cs.SEPARATOR_DOUBLE_COLON not in payload:
+            return self._resolve_rust_type_qn(payload, enum_module, exact=True)
+        head, _, rest = payload.partition(cs.SEPARATOR_DOUBLE_COLON)
+        tail = rest.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+        mapping = self.import_processor.import_mapping
+        mapped = mapping.get(enum_module, {}).get(head)
+        if mapped is not None:
+            if cs.SEPARATOR_DOUBLE_COLON in mapped:
+                return f"{mapped}{cs.SEPARATOR_DOUBLE_COLON}{rest}"
+            return follow_reexports(
+                f"{mapped}{cs.SEPARATOR_DOT}{tail}", mapping, self.function_registry
+            )
+        if head in _RUST_RELATIVE_PATH_HEADS:
+            candidate = self.import_processor._rewrite_rust_local_use_path(
+                payload, enum_module
+            )
+        else:
+            candidate = f"{enum_module}{cs.SEPARATOR_DOT}{head}{cs.SEPARATOR_DOT}{tail}"
+        if candidate in self.function_registry:
+            return candidate
+        return self._resolve_rust_type_qn(payload, enum_module, exact=True)
+
+    def _rust_imported_variant(
+        self, name: str, module_qn: str, caller_qn: str
+    ) -> str | None:
+        # The `<enum qn>.<variant>` a bare variant names. Only a `use` puts
+        # a variant in scope, so a same-named variant of an enum nothing
+        # imports is not it (PR #3014 review). The function's own uses
+        # shadow its module's; in each, a use of the name itself outranks a
+        # glob of an enum's variants (`use Strategy::*;`), and two globs
+        # supplying it leave it ambiguous.
+        imports = self.import_processor
+        for scope in (
+            imports.rust_fn_scope_imports.get(caller_qn, {}),
+            imports.import_mapping.get(module_qn, {}),
+        ):
+            if (target := scope.get(name)) is not None:
+                return target
+            globbed = [
+                f"{base}{cs.SEPARATOR_DOT}{name}"
+                for key, base in scope.items()
+                if key.startswith(cs.RS_WILDCARD_PREFIX)
+                and name in self._rust_variant_payloads(base)
+            ]
+            if globbed:
+                return globbed[0] if len(globbed) == 1 else None
+        return None
+
+    def _rust_variant_payloads(self, enum_qn: str) -> dict[str, str]:
+        """{variant: payload type} the enum `enum_qn` declares.
+
+        Parsing fills the map, so an enum this run does not re-parse (its
+        file unchanged on an incremental sync) has no entry; its tree is
+        read here on first use instead, or a re-parsed caller would type
+        its arms by the variant name where a full build used the payload
+        (PR #3014 review). An enum with no single-field variant caches its
+        empty map the same way.
+        """
+        if (payloads := self.rust_variant_payload_types.get(enum_qn)) is not None:
+            return payloads
+        if self.function_registry.get(enum_qn) != NodeType.ENUM:
+            return {}
+        enum_node = self._rust_enum_node(enum_qn)
+        payloads = (
+            self.rust_type_inference.build_variant_payload_map(enum_node)
+            if enum_node is not None
+            else {}
+        )
+        self.rust_variant_payload_types[enum_qn] = payloads
+        return payloads
+
+    def _rust_enum_node(self, enum_qn: str) -> ASTNode | None:
+        # The `enum` item `enum_qn` names: in its file module, through the
+        # inline `mod` blocks the qn's middle segments name.
+        module_qn = module_qn_for_entity(enum_qn, self.module_qn_to_file_path)
+        if module_qn is None:
+            return None
+        entry = self.ast_cache.load(self.module_qn_to_file_path[module_qn])
+        if entry is None or entry[1] != cs.SupportedLanguage.RUST:
+            return None
+        *mods, name = enum_qn[len(module_qn) + 1 :].split(cs.SEPARATOR_DOT)
+        scope: ASTNode | None = entry[0]
+        for mod in mods:
+            item = _rust_named_item(scope, cs.TS_RS_MOD_ITEM, mod)
+            scope = item.child_by_field_name(cs.FIELD_BODY) if item else None
+        return _rust_named_item(scope, cs.TS_RS_ENUM_ITEM, name)
 
     def _substitute_rust_generic_bounds(
         self, caller_node: ASTNode, module_qn: str, var_types: dict[str, str]
@@ -1265,22 +1749,25 @@ class TypeInferenceEngine:
             return current_type, None
         return None
 
-    def _resolve_rust_type_qn(self, type_name: str, module_qn: str) -> str:
+    def _resolve_rust_type_qn(
+        self, type_name: str, module_qn: str, exact: bool = False
+    ) -> str:
         # Resolve a Rust type name to its class-node qn, honoring imports: an
         # external `use` target is a raw `::`-path (`std::io::Read`) matched by
         # simple name, a local one an already-resolved project qn. Falls back to
         # same-module resolution for a locally-defined type. A fully-qualified
         # inline base (`crate::cmd::Command`) carries its own path, and a
         # helper's return type read in the helper's own module arrives as
-        # the qn it resolved to there.
+        # the qn it resolved to there. `exact` makes a `::`-path match by its
+        # path alone.
         if cs.SEPARATOR_DOT in type_name and type_name in self.function_registry:
             return type_name
         if cs.SEPARATOR_DOUBLE_COLON in type_name:
-            return self._resolve_rust_import_path(type_name)
+            return self._resolve_rust_import_path(type_name, exact=exact)
         import_map = self.import_processor.import_mapping.get(module_qn, {})
         if target := import_map.get(type_name):
             if cs.SEPARATOR_DOUBLE_COLON in target:
-                return self._resolve_rust_import_path(target)
+                return self._resolve_rust_import_path(target, exact=exact)
             # A crate::/super::/self:: use target arrives as an already
             # resolved project qn; use it when it names a registered type,
             # after following any `pub use` re-export that qn names (issue
@@ -1499,12 +1986,16 @@ class TypeInferenceEngine:
             NodeType.ENUM,
             NodeType.TYPE,
         ),
+        exact: bool = False,
     ) -> str:
         # Map a `use` target (`crate::cmd::Command`) to its registry qn. Prefer the
         # candidate whose qn ends with the import's module path (`.cmd.Command`), so
         # two same-named types in different modules disambiguate by path; fall back
         # to the deterministic-min simple-name match when the path (a crate-root
-        # re-export `crate::Command`) can't pinpoint one.
+        # re-export `crate::Command`) can't pinpoint one. `exact` drops that
+        # fallback, keeping the raw target: a path no first-party type ends
+        # with (`external_crate::Strategy`) names another crate's type, which
+        # a same-named one here is not (PR #3014 review).
         parts = [
             p
             for p in target.split(cs.SEPARATOR_DOUBLE_COLON)
@@ -1522,7 +2013,9 @@ class TypeInferenceEngine:
             return target
         path_suffix = cs.SEPARATOR_DOT + cs.SEPARATOR_DOT.join(parts)
         matching = [qn for qn in candidates if qn.endswith(path_suffix)]
-        return min(matching) if matching else min(candidates)
+        if matching:
+            return min(matching)
+        return target if exact else min(candidates)
 
     def _collect_field_types(self, class_qn: str) -> dict[str, str]:
         # Collect member-field types along the inheritance chain so a derived class

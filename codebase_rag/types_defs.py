@@ -27,6 +27,8 @@ from .constants import (
     DUPLICATES_MAX_CANDIDATE_PAIRS,
     DUPLICATES_MAX_SIMILAR_GROUPS,
     AuditCheck,
+    FileTier,
+    IndexEngine,
     NodeLabel,
     RelationshipType,
     SupportedLanguage,
@@ -38,6 +40,8 @@ if TYPE_CHECKING:
     from tree_sitter import Language, Node, Parser, Query
 
     from .models import LanguageSpec
+    from .parsers.go.builds import Expr, GoBuilds
+    from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec
 
 type LanguageLoader = Callable[[], Language] | None
 
@@ -383,6 +387,25 @@ type DescribedNode = tuple[
 ]
 
 
+# A grammar's structure (rust/cgr_graph_rs/src/grammars): its ABI version, its
+# name and semantic version (None before ABI 15), its node-kind, field and
+# parse-state counts, and the sha256 of its kind and field names.
+class GrammarFingerprint(NamedTuple):
+    abi_version: int
+    name: str | None
+    semantic_version: tuple[int, int, int] | None
+    node_kind_count: int
+    field_count: int
+    parse_state_count: int
+    digest: str
+
+
+# `Grammar.fingerprint` as Rust returns it, the fields in that order.
+type NativeGrammarFingerprint = tuple[
+    int, str | None, tuple[int, int, int] | None, int, int, int, str
+]
+
+
 class NodeType(StrEnum):
     FUNCTION = "Function"
     METHOD = "Method"
@@ -492,6 +515,18 @@ class FunctionRegistryTrieProtocol(Protocol):
     def mark_object_member(self, qualified_name: QualifiedName) -> None: ...
 
     def is_object_member(self, qualified_name: QualifiedName) -> bool: ...
+
+    def mark_object_binding(
+        self, qualified_name: QualifiedName, binding_qn: QualifiedName, key: str
+    ) -> None: ...
+
+    def object_binding_member(
+        self, binding_qn: QualifiedName, key: str
+    ) -> QualifiedName | None: ...
+
+    def has_object_bindings(self) -> bool: ...
+
+    def has_object_binding(self, binding_qn: QualifiedName) -> bool: ...
 
     def mark_abstract(self, qualified_name: QualifiedName) -> None: ...
 
@@ -825,6 +860,68 @@ class CgrignorePatterns(NamedTuple):
     unignore: frozenset[str]
 
 
+class IndexEngineSelection(NamedTuple):
+    """What `CGR_INDEX_ENGINE` asks for, before the build has its say: the
+    engine for every language the value does not name, and the engine each
+    named language asked for. Either may be `auto`."""
+
+    default: IndexEngine
+    languages: Mapping[SupportedLanguage, IndexEngine] = MappingProxyType({})
+
+
+class FileRoute(NamedTuple):
+    """How `GraphUpdater._route` indexes one file: the tier that takes it, and
+    the language of the loaded grammar that reads it from disk, which is None
+    unless the tier is tree-sitter or libclang's. A notebook's cells are read
+    as Python by the notebook tier, not by a grammar from its bytes."""
+
+    tier: FileTier
+    language: SupportedLanguage | None = None
+
+
+class PlannedFile(NamedTuple):
+    """One file of the file plan hand-off (docs/reports/PHASE1_SEAMS.md,
+    section 3): its path from the repository root with `/`, how `_route`
+    indexes it, and the hash the run records for it in the hash cache, None
+    when it records none (a file that vanished mid-run)."""
+
+    path: str
+    route: FileRoute
+    md5: str | None
+
+
+class GoProjectIndex(NamedTuple):
+    """Go's own tables, as the definition processor keeps them once the
+    interface link has run (docs/reports/PHASE3_GO.md, section 6): each
+    module's package clause, each method's signature, each interface's
+    embeds, the (interface, implementer) pairs go/types proved and those
+    matched by name, the builds each pair holds in, each free function's
+    first result, and each file's build constraint."""
+
+    packages: Mapping[str, str]
+    methods: Mapping[str, GoMethodSpec]
+    interfaces: Mapping[str, GoInterfaceDecl]
+    proven: Iterable[tuple[str, str]]
+    guessed: Iterable[tuple[str, str]]
+    pair_builds: Mapping[tuple[str, str], Expr]
+    return_types: Mapping[str, str]
+    builds: GoBuilds
+
+
+class ProjectIndex(NamedTuple):
+    """What the project index hand-off reads once the deferred definitions are
+    resolved: the module paths, the definition registry and its simple names,
+    the import maps and each class's parents, as the indexer keeps them, and
+    Go's own tables."""
+
+    modules: Mapping[str, Path]
+    definitions: Iterable[tuple[str, NodeType]]
+    simple_names: Mapping[str, Iterable[str]]
+    imports: Mapping[str, Mapping[str, str]]
+    parents: Mapping[str, Sequence[str]]
+    go: GoProjectIndex
+
+
 class AgentLoopUI(NamedTuple):
     status_message: str
     cancelled_log: str
@@ -1108,6 +1205,11 @@ class GraphQueryClient(Protocol):
     ) -> list[ResultRow]: ...
 
 
+# A graph export as `cgr start -o` writes it, read back from its JSON: what
+# the reference graphs' line format reads (codebase_rag/canonical_graph.py).
+type ExportRecord = dict[str, JsonValue]
+
+
 class ReferenceRepo(TypedDict):
     """One pinned repository of the reference graphs (scripts/reference_graphs.py)."""
 
@@ -1115,6 +1217,17 @@ class ReferenceRepo(TypedDict):
     language: str
     repository: str
     commit: str
+
+
+class ReferenceCase(TypedDict):
+    """One question asked of `cgr` on a pinned repository
+    (scripts/reference_answers.py): a command line, or an MCP tool call or
+    `tools/list`. `<root>` in an argument is the checkout's directory."""
+
+    name: str
+    cli: NotRequired[list[str]]
+    tool: NotRequired[str]
+    arguments: NotRequired[dict[str, JsonValue]]
 
 
 class ReingestToolResult(TypedDict, total=False):
@@ -1212,6 +1325,10 @@ class DeferredParentLink(NamedTuple):
     # the parameterless sibling shadows the guess); the resolver prefers
     # this span's recorded location over the qn match.
     parent_span: tuple[str, int, int] | None = None
+    # Also emit a creation-site REFERENCES from the resolved parent: a C++
+    # lambda is a value used where it is written (issue #2732). Never from a
+    # module fallback, which would keep the child alive unconditionally.
+    reference_child: bool = False
 
 
 # (module_qn, 1-based start line, 0-based start column) of a function
@@ -1416,6 +1533,17 @@ class DeferredCppInherit(NamedTuple):
     guess_qn: str
     namespace_path: str
     base_index: int
+
+
+class DeferredLeanInstance(NamedTuple):
+    """A Lean `instance : C T`, held until every type is registered: `T`
+    implements `C` when both are the project's, which only the full registry
+    can say. Each side travels as the Lean names it can stand for, in the
+    order they are tried."""
+
+    module_qn: str
+    class_candidates: tuple[str, ...]
+    type_candidates: tuple[str, ...]
 
 
 class DeferredInherit(NamedTuple):
@@ -1734,7 +1862,7 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     ),
     NodeSchema(
         NodeLabel.FUNCTION,
-        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, rust_visibility: string?, is_macro: boolean?, is_object_member: boolean?, is_body_scoped_name: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, first_return_type: string?, chain_return_type: string?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}",
+        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, rust_visibility: string?, is_macro: boolean?, is_object_member: boolean?, object_binding: string?, is_body_scoped_name: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, first_return_type: string?, chain_return_type: string?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}",
     ),
     NodeSchema(
         NodeLabel.METHOD,

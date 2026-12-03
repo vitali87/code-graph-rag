@@ -7,6 +7,7 @@ from .ast_go import *  # noqa: F403
 from .ast_java import *  # noqa: F403
 from .ast_js import *  # noqa: F403
 from .ast_julia import *  # noqa: F403
+from .ast_lean import *  # noqa: F403
 from .ast_lua import *  # noqa: F403
 from .ast_nodes import *  # noqa: F403
 from .ast_php import *  # noqa: F403
@@ -24,8 +25,10 @@ from .embedded_graph import *  # noqa: F403
 from .fqn_specs import *  # noqa: F403
 from .graph import *  # noqa: F403
 from .graph import _NODE_LABEL_UNIQUE_KEYS as _NODE_LABEL_UNIQUE_KEYS
+from .handoff import *  # noqa: F403
 from .health import *  # noqa: F403
 from .identifiers import *  # noqa: F403
+from .index_engine import *  # noqa: F403
 from .interface import *  # noqa: F403
 from .lang_tooling import *  # noqa: F403
 from .languages import *  # noqa: F403
@@ -33,6 +36,7 @@ from .mcp import *  # noqa: F403
 from .notebook import *  # noqa: F403
 from .port import *  # noqa: F403
 from .providers import *  # noqa: F403
+from .reference_answers import *  # noqa: F403
 from .reference_graphs import *  # noqa: F403
 from .security import *  # noqa: F403
 from .sqlite_vectors import *  # noqa: F403

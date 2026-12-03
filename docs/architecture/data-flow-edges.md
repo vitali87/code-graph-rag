@@ -79,6 +79,17 @@ register `STDIN` sources, but other languages emit them (for example C
 - any other stream, such as a parameter, records no edge rather than claiming
   stdout.
 
+In JavaScript and TypeScript, `process.env.K` and `process.env["K"]` read
+`ENV::K`, and so do the binding forms of the same read:
+
+- `const { K } = process.env`, including a renamed or defaulted property
+  (`{ K: k }`, `{ K = "dev" }`);
+- a parameter that defaults to `process.env` (`function f({ K } = process.env)`);
+- an alias (`const env = process.env; env.K`).
+
+The bound local carries the value into `FLOWS_TO`. A `...rest` element reads
+`ENV::<dynamic>`.
+
 ## READS_FROM and WRITES_TO
 
 These connect a **callable to a resource** it touches. The direction is decided
@@ -560,6 +571,16 @@ module is re-exported under its own name. A project that does
   registry tables the `READS_FROM`/`WRITES_TO` walk uses. Every catalogued
   handle-write shape across the lean languages now emits a flow edge rather than a
   false `NO_FLOW`.
+- **Python** handles start and end flows too (issue #2751). The flow walk binds
+  the same handles the `READS_FROM`/`WRITES_TO` walk does: `f = open(p)`,
+  `with open(p) as f`, `conn = sqlite3.connect(p)`, a derived `cur =
+  conn.cursor()`, a `socket.socket()`, and `self.<attr>` handles set in another
+  method. A read through a handle is a source (`f.read()`, `s.recv(n)`,
+  `cur.fetchall()`, `conn.execute("SELECT ..").fetchall()`, `open(p).read()`).
+  A write through one is a sink, so `f.write(token)` gives `ENV::K -> FILE::p`.
+  An `execute` call's direction follows its SQL verb. Handles are tracked in
+  source order, not per branch, and rebinding a name to anything else drops
+  its handle.
 - Nested factory **identity resolution** (`Files.newBufferedWriter(Path.of("cfg"))`
   and the static-imported `of("cfg")` spelling) is a lightweight registry-membership
   check, not shadow-aware (issue #1216): a same-class or inherited method named

@@ -50,6 +50,10 @@ KEY_IMPLEMENTERS_UNKNOWN = "implementers_unknown"
 # A JS/TS function that is an object literal's property value, reached only
 # through its object (issue #2435).
 KEY_IS_OBJECT_MEMBER = "is_object_member"
+# The qualified name of the binding an object member's literal is assigned to
+# (`const api = { fetchUser() {} }` -> `<module>.api`), so `api.fetchUser()`
+# resolves to it (issue #2763).
+KEY_OBJECT_BINDING = "object_binding"
 KEY_IS_MACRO = "is_macro"
 # The path a Rust function's visibility is restricted to, as declared:
 # `self` for a private one, `crate`, `super` or the `in` path of a
@@ -101,7 +105,8 @@ KEY_END_LINE = "end_line"
 # MERGE_KEY_PROPS_BY_REL), so a caller invoking one callee twice carries two
 # parallel edges. Edges emitted without a site (pure-libclang macro uses,
 # Roslyn facts, dynamic-trace write-back, inferred C# namespace imports) carry
-# none of these keys and keep collapsing on their endpoints.
+# none of these keys: a pair's site-less rows share one site-less edge beside
+# its located ones, and never write onto those (issue #2879).
 KEY_LINE = "line"
 # Fixed-Cypher parameter names for the deterministic graph queries (#1523).
 KEY_QN = "qn"
@@ -135,6 +140,15 @@ KEY_VERDICT = "verdict"
 KEY_STRUCTURAL_DELTA = "structural_delta"
 KEY_CYCLE = "cycle"
 KEY_DISPATCH_LITERAL = "dispatch_literal"
+
+
+class ImportScope(StrEnum):
+    """Why an import does not run at module import time: it is inside a
+    function body, which runs when called, or under `if TYPE_CHECKING:`,
+    which never runs. Only module-time imports can make an import cycle."""
+
+    FUNCTION = "function"
+    TYPE_CHECKING_BLOCK = "type_checking"
 
 
 class EdgeResolution(StrEnum):
@@ -211,6 +225,9 @@ KEY_VIA_PARAM = "via_param"
 # the symbol's own name. A whole-module import has no `imported_name`.
 KEY_ALIAS = "alias"
 KEY_IMPORTED_NAME = "imported_name"
+# On an IMPORTS edge whose statement does not run when its module is imported
+# (issue #2685); absent on one that does. Values are `ImportScope`.
+KEY_IMPORT_SCOPE = "import_scope"
 # `imported_name` of a wildcard import (`from x import *`, `export * from`).
 IMPORTED_NAME_WILDCARD = "*"
 KEY_PATH = "path"
@@ -1349,6 +1366,7 @@ CYPHER_ALL_DEFINITION_QNS = (
     "n.first_return_type AS first_return_type, "
     "n.chain_return_type AS chain_return_type, "
     "n.namespace AS namespace, n.is_object_member AS is_object_member, "
+    "n.object_binding AS object_binding, "
     "n.signature AS signature, n.declared_in_class AS declared_in_class, "
     "n.generic_arity AS generic_arity, "
     "n.is_exported AS is_exported, n.rust_visibility AS rust_visibility, "
@@ -1366,7 +1384,8 @@ CYPHER_ALL_MODULE_QNS = (
     "MATCH (n) WHERE (n:Module OR n:ModuleInterface) "
     "AND n.qualified_name STARTS WITH $project_prefix "
     "RETURN n.qualified_name AS qualified_name, head(labels(n)) AS label, "
-    "n.go_package AS go_package, n.php_namespace AS php_namespace"
+    "n.go_package AS go_package, n.php_namespace AS php_namespace, "
+    "n.path AS path"
 )
 
 # Inbound reference edges (from unchanged files) into symbols defined in one
@@ -1573,6 +1592,17 @@ CYPHER_PACKAGE_URI_IMPORTS = (
     "target.qualified_name AS to_qn"
 )
 CYPHER_PARAM_URI_PREFIX = "uri_prefix"
+# Every Lean module, which a lakefile added or removed can change the
+# imports of: one between a project module and an external one, or one that
+# named two files, and so had no edge, naming one.
+CYPHER_LEAN_MODULES = (
+    "MATCH (module:Module) "
+    "WHERE module.path IS NOT NULL "
+    "AND module.qualified_name STARTS WITH $project_prefix "
+    "AND module.path ENDS WITH '.lean' "
+    "RETURN DISTINCT module.path AS caller_path, "
+    "module.qualified_name AS qualified_name"
+)
 # Modules carrying at least one unresolved relative specifier, with the
 # specifiers themselves. The specifier is relative to the IMPORTING module's
 # directory, so the match against a created file is resolved in Python rather
@@ -1966,7 +1996,7 @@ REL_ENDPOINT_JOINER = " and "
 MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
     RelationshipType.FLOWS_TO.value: ("via", "kind", "scope"),
     # One edge per call/reference/instantiation site (issue #1522); a row
-    # without a site still merges on its endpoints alone.
+    # without a site lands on the pair's site-less edge (issue #2879).
     RelationshipType.CALLS.value: (KEY_LINE, KEY_COL),
     RelationshipType.REFERENCES.value: (KEY_LINE, KEY_COL),
     RelationshipType.INSTANTIATES.value: (KEY_LINE, KEY_COL),

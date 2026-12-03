@@ -131,6 +131,14 @@ _PROJECT_CONTAINMENT_RELS = frozenset(
         cs.RelationshipType.CONTAINS_SECTION.value,
     }
 )
+# The only edges into a Folder or File, which the shared-node claim check of
+# CYPHER_DELETE_UNCLAIMED_FOLDER climbs before it looks for a Project.
+_SHARED_ENTRY_RELS = frozenset(
+    {
+        cs.RelationshipType.CONTAINS_FOLDER.value,
+        cs.RelationshipType.CONTAINS_FILE.value,
+    }
+)
 _PROJECT_DEFINED_RELS = _DEFINES_RELS | {
     cs.RelationshipType.HAS_PARAMETER.value,
     cs.RelationshipType.HAS_FIELD.value,
@@ -684,6 +692,9 @@ class _StatefulIngestor:
                             cs.KEY_IMPORTED_NAME: _result(
                                 self.props_for(edge).get(cs.KEY_IMPORTED_NAME)
                             ),
+                            cs.KEY_IMPORT_SCOPE: _result(
+                                self.props_for(edge).get(cs.KEY_IMPORT_SCOPE)
+                            ),
                         }
                     )
         return rows
@@ -779,6 +790,7 @@ class _StatefulIngestor:
         cs.KEY_PATH,
         cs.KEY_START_LINE,
         cs.KEY_END_LINE,
+        cs.KEY_START_COL,
         cs.KEY_DOCSTRING,
         cs.KEY_NAME_START_LINE,
         cs.KEY_NAME_START_COL,
@@ -1771,6 +1783,9 @@ class _StatefulIngestor:
                         cs.KEY_IS_OBJECT_MEMBER: bool(
                             props.get(cs.KEY_IS_OBJECT_MEMBER)
                         ),
+                        cs.KEY_OBJECT_BINDING: _text(props[cs.KEY_OBJECT_BINDING])
+                        if cs.KEY_OBJECT_BINDING in props
+                        else None,
                         cs.KEY_SIGNATURE: _text(props[cs.KEY_SIGNATURE])
                         if cs.KEY_SIGNATURE in props
                         else None,
@@ -2038,6 +2053,9 @@ class _StatefulIngestor:
                         cs.KEY_LABEL: label,
                         cs.KEY_GO_PACKAGE: _text(props.get(cs.KEY_GO_PACKAGE)),
                         cs.KEY_PHP_NAMESPACE: _text(props.get(cs.KEY_PHP_NAMESPACE)),
+                        # The read-back leaves out the modules of files
+                        # parsing registers none of, told by this (#3790).
+                        cs.KEY_PATH: _text(props.get(cs.KEY_PATH)),
                     }
                     module_rows.append(module_row)
                 return module_rows
@@ -2209,6 +2227,8 @@ class _StatefulIngestor:
                 return self._linking_document_rows(params or {})
             case cs.CYPHER_PACKAGE_URI_IMPORTS:
                 return self._package_uri_import_rows(params or {})
+            case cs.CYPHER_LEAN_MODULES:
+                return self._lean_module_rows(params or {})
             case (
                 cs.CYPHER_INTERFACE_FINGERPRINTS
                 | cs.CYPHER_INTERFACE_BOUNDARY_EDGES
@@ -2431,6 +2451,20 @@ class _StatefulIngestor:
             case cs.CYPHER_DELETE_FOLDER:
                 self._detach_delete(
                     self._nodes_at_path(_FOLDER_LABEL, path, key=cs.KEY_ABSOLUTE_PATH)
+                )
+            case cq.CYPHER_RELEASE_FOLDER:
+                self._release_folder(params or {})
+            case cq.CYPHER_DELETE_UNCLAIMED_FOLDER:
+                folders = self._nodes_at_path(
+                    _FOLDER_LABEL, path, key=cs.KEY_ABSOLUTE_PATH
+                )
+                project_name = params.get(cs.KEY_PROJECT_NAME) if params else None
+                self._detach_delete(
+                    {
+                        folder
+                        for folder in folders
+                        if not self._claimed_elsewhere(folder, project_name)
+                    }
                 )
             case cs.CYPHER_DELETE_PACKAGE_BY_QN:
                 self._detach_delete(self._scoped_packages(params or {}))
@@ -2941,6 +2975,24 @@ class _StatefulIngestor:
             for path, from_qn, uri, to_qn in sorted(found)
         ]
 
+    def _lean_module_rows(self, params: PropertyDict) -> list[ResultRow]:
+        # CYPHER_LEAN_MODULES: every Lean module, by path, whose imports a
+        # lakefile added or removed can change.
+        prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
+        if not prefix:
+            return []
+        found: set[tuple[str, str]] = set()
+        for (label, uid), props in self.nodes.items():
+            if label != _MODULE_LABEL or not _str(uid).startswith(prefix):
+                continue
+            path = _str(props.get(cs.KEY_PATH))
+            if path.endswith(cs.EXT_LEAN):
+                found.add((path, _str(uid)))
+        return [
+            {cs.KEY_CALLER_PATH: path, cs.KEY_QUALIFIED_NAME: qn}
+            for path, qn in sorted(found)
+        ]
+
     def _broken_link_rows(self, params: PropertyDict) -> list[ResultRow]:
         # CYPHER_BROKEN_LINK_DOCUMENTS (issue #2458): emulated rather than left
         # to fall through, since an unanswered query returns [] here, which
@@ -3263,6 +3315,80 @@ class _StatefulIngestor:
             self.edge_props.pop(edge, None)
             self._out[project].discard(edge)
             self._in.get((edge[3], edge[4]), set()).discard(edge)
+
+    def _release_folder(self, params: PropertyDict) -> None:
+        # Mirrors CYPHER_RELEASE_FOLDER: only the project's own containment
+        # edges into the Folder go, from its Project or one of its Packages,
+        # and not from a Package of a longer registered project name.
+        name = _str(params.get(cs.KEY_PROJECT_NAME))
+        prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
+        nested = {
+            _str(uid)
+            for label, uid in self.nodes
+            if label == _PROJECT_LABEL and _str(uid).startswith(prefix)
+        }
+
+        def own(edge: _EdgeKey) -> bool:
+            holder_label, holder_key = edge[0], _str(edge[1])
+            if holder_label == _PROJECT_LABEL:
+                return holder_key == name
+            return (
+                holder_label == _PACKAGE_LABEL
+                and (holder_key == name or holder_key.startswith(prefix))
+                and not _shadowed_by_longer_owner(holder_key, nested)
+            )
+
+        folders = self._nodes_at_path(
+            _FOLDER_LABEL, params.get(cs.KEY_PATH), key=cs.KEY_ABSOLUTE_PATH
+        )
+        for folder in folders:
+            for edge in [
+                edge
+                for edge in self._in.get(folder, set())
+                if edge[2] == cs.RelationshipType.CONTAINS_FOLDER.value and own(edge)
+            ]:
+                self.edge_props.pop(edge, None)
+                self._out.get((edge[0], edge[1]), set()).discard(edge)
+                self._in[folder].discard(edge)
+
+    def _reaching(self, start: _NodeId, rels: frozenset[str]) -> set[_NodeId]:
+        # `_reachable` walked against the edges: every node with a path of
+        # `rels` edges INTO `start`.
+        found: set[_NodeId] = set()
+        frontier = [start]
+        while frontier:
+            node = frontier.pop()
+            for from_label, from_val, rel_type, *_rest in self._in.get(node, ()):
+                parent = (from_label, from_val)
+                if rel_type in rels and parent not in found:
+                    found.add(parent)
+                    frontier.append(parent)
+        return found
+
+    def _claimed_elsewhere(self, node: _NodeId, project_name: PropertyValue) -> bool:
+        # Mirrors the claim check of CYPHER_DELETE_UNCLAIMED_FOLDER: another
+        # Project reaches the node through Folders and Files from itself or
+        # from one of its own Packages.
+        holders = {
+            holder
+            for holder in self._reaching(node, _SHARED_ENTRY_RELS)
+            if holder[0] not in (_FOLDER_LABEL, _FILE_LABEL)
+        }
+        for holder in holders:
+            holder_qn = _str(self.nodes.get(holder, {}).get(cs.KEY_QUALIFIED_NAME))
+            for label, owner in {holder} | self._reaching(
+                holder, _PROJECT_CONTAINMENT_RELS
+            ):
+                if label != _PROJECT_LABEL or owner == project_name:
+                    continue
+                owner_name = _str(owner)
+                if (
+                    holder[0] == _PROJECT_LABEL
+                    or holder_qn == owner_name
+                    or holder_qn.startswith(f"{owner_name}.")
+                ):
+                    return True
+        return False
 
     def _delete_orphan_external_modules(self) -> None:
         doomed = {

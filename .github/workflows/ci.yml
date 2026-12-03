@@ -39,7 +39,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -96,6 +96,20 @@ jobs:
         run: |
           uv run python scripts/validate_coderabbit_config.py
 
+      # No test disappears silently (docs/reports/PHASE1_SEAMS.md, section
+      # 4): every test the base has and the head lacks needs an entry in
+      # codebase_rag/tests/removed_tests.toml. The checkout is the pull
+      # request merged into its base, so the difference is exactly what the
+      # pull request removes, however far main has moved. The script fetches
+      # the base commit itself and needs only the standard library.
+      - name: Check removed tests name their replacement
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python3 scripts/test_removals.py check --base "$BASE_SHA" --pull-request "$PR"
+
   typecheck:
     name: Type Check
     runs-on: ubuntu-latest
@@ -115,7 +129,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -149,16 +163,49 @@ jobs:
     # The whole -n auto suite outgrew one job: it reached 38-43 min on Windows
     # and 39 min on macOS with coverage, so the 45 min cap cancelled
     # healthy runs at 99% and turned main red with no test failing. Raising
-    # the cap only moves the cliff as the suite grows, so each cell runs half
+    # the cap only moves the cliff as the suite grows, so each cell runs part
     # of it (`--shard`, split by file in codebase_rag/tests/suite_shards.py);
-    # the cap stays to bound a hang.
+    # the cap stays to bound a hang. Windows and macOS run it in thirds: their
+    # halves reached 40-44 min against the cap once every index ran both
+    # engines (step 10 of docs/reports/PHASE2_FRAME.md), and a cancelled half
+    # turned healthy pull requests red. Ubuntu's halves take about 20 min.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.12", "3.13"]
-        shard: ["1/2", "2/2"]
+        shard: ["1/2", "2/2", "1/3", "2/3", "3/3"]
+        exclude:
+          - os: ubuntu-latest
+            shard: "1/3"
+          - os: ubuntu-latest
+            shard: "2/3"
+          - os: ubuntu-latest
+            shard: "3/3"
+          - os: windows-latest
+            shard: "1/2"
+          - os: windows-latest
+            shard: "2/2"
+          - os: macos-latest
+            shard: "1/2"
+          - os: macos-latest
+            shard: "2/2"
+        # The engine each cell indexes on (`--engine-mode`,
+        # docs/reports/PHASE1_SEAMS.md, section 2). Each entry only adds the
+        # key to the cells it matches, so the matrix keeps its 16 cells: the
+        # 3.12 cells test the Python engine on every system, Windows and
+        # macOS 3.13 the Rust engine, and Ubuntu 3.13, where the extra indexes
+        # cost least, compares the two. While no language runs on Rust, `rust`
+        # and `both` run what `python` runs.
+        include:
+          - python-version: "3.12"
+            engine-mode: python
+          - python-version: "3.13"
+            engine-mode: rust
+          - os: ubuntu-latest
+            python-version: "3.13"
+            engine-mode: both
 
     steps:
       - name: Checkout code
@@ -171,7 +218,7 @@ jobs:
       - name: Set up Go
         # The go/types helper's tests build it with the Go on PATH, and the
         # runner image's Go is older than the floor in gotypes/go.mod.
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ">=1.27.2"
           cache-dependency-path: codebase_rag/parsers/go_frontend/gotypes/go.sum
@@ -184,7 +231,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -237,12 +284,12 @@ jobs:
       - name: Run unit tests (parallel, with coverage)
         if: matrix.os == 'macos-latest' && matrix.python-version == '3.12'
         run: |
-          uv run --no-sync pytest -n auto -m "not integration" --tb=short --shard ${{ matrix.shard }} --cov=codebase_rag --cov-report=xml --cov-report=term
+          uv run --no-sync pytest -n auto -m "not integration" --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
       - name: Run unit tests (parallel, no coverage)
         if: matrix.os != 'macos-latest' || matrix.python-version != '3.12'
         run: |
-          uv run --no-sync pytest -n auto -m "not integration" --tb=short --shard ${{ matrix.shard }}
+          uv run --no-sync pytest -n auto -m "not integration" --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }}
 
       - name: Upload coverage to Codecov
         if: always() && matrix.os == 'macos-latest' && matrix.python-version == '3.12'
@@ -275,7 +322,7 @@ jobs:
       - name: Set up Go
         # The go/types helper's tests build it with the Go on PATH, and the
         # runner image's Go is older than the floor in gotypes/go.mod.
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ">=1.27.2"
           cache-dependency-path: codebase_rag/parsers/go_frontend/gotypes/go.sum
@@ -288,7 +335,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -340,7 +387,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -398,7 +445,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -439,7 +486,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -474,6 +521,10 @@ jobs:
           # even when PyPI carries a newer one in range; everything else
           # resolves unlocked.
           ./.fresh-venv/bin/python -m pip install dist/*.whl dist-rust/*.whl
+          # The treesitter-full extra, as a PyPI install resolves it: it brings
+          # PyPI's upstream C and C++ grammars, which the smoke checks the
+          # parser loader leaves aside for the patched ones in cgr-graph-rs.
+          ./.fresh-venv/bin/python -m pip install "$(echo dist/*.whl)[treesitter-full]"
 
       - name: Record resolved dependency versions
         run: ./.fresh-venv/bin/python -m pip list
@@ -495,7 +546,7 @@ jobs:
 
     steps:
       - name: Check PR title format
-        uses: amannn/action-semantic-pull-request@2252a14e810aa9b85c2d560bd7070c802206ecf6 # v6.1.2
+        uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -536,7 +587,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ">=1.27.2"
           cache-dependency-path: codebase_rag/parsers/go_frontend/gotypes/go.sum
@@ -549,7 +600,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -594,14 +645,14 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ">=1.27.2"
           cache-dependency-path: codebase_rag/parsers/go_frontend/gotypes/go.sum
 
       # The C# oracle targets net10.0 (evals/oracles/csharp_oracle/Oracle.csproj).
       - name: Set up .NET
-        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.x"
 
@@ -632,7 +683,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -660,7 +711,10 @@ jobs:
   # (fixtures/reference_graphs, issue #3629). A change to what the indexer
   # records must come with the regenerated graph, so it shows in the pull
   # request; the second and third runs index a copy at another path under
-  # another hash seed and must give the same graph.
+  # another hash seed and must give the same graph. The same job then asks
+  # the installed cgr what its commands and MCP tools answer on those
+  # repositories (fixtures/reference_answers), with the same install, and
+  # checks the files the indexer hands from one stage to the next on them.
   reference-graphs:
     name: Reference Graphs
     runs-on: ubuntu-latest
@@ -674,6 +728,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # For the engine comparison below, which runs the Go type checker; the
+      # runner image's Go is older than the floor in gotypes/go.mod. Every
+      # other check indexes Go with tree-sitter alone, whatever is on PATH.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ">=1.27.2"
+          cache-dependency-path: codebase_rag/parsers/go_frontend/gotypes/go.sum
+
       - name: Key the uv cache on dependencies, not the project version
         shell: bash
         run: |
@@ -682,7 +745,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -711,6 +774,45 @@ jobs:
       - name: Check the reference graphs
         run: uv run --no-sync python scripts/reference_graphs.py check --runs 3
 
+      # Each case's answer (the status and output of a command line, or what
+      # an MCP tool returns over stdio) must match the recorded one, and the
+      # second run, on a copy at another path under another hash seed, must
+      # answer the same. Run after a graph difference too, so one push shows
+      # both.
+      - name: Check the reference answers
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync python -m scripts.reference_answers check --runs 2
+
+      # The file plan and the project index each repository's index hands on
+      # (docs/reports/PHASE1_SEAMS.md, section 3), which the Rust engine is
+      # compared on: each of two runs indexes in a Python process of its own,
+      # the second at another path under another hash seed, and both must
+      # write the same files byte for byte. They are not checked in.
+      - name: Check the hand-off files
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync python -m scripts.handoff check --runs 2
+
+      # The two engine selections each index every pinned repository whose
+      # language they part on, with the Go type checker on, and the file
+      # plans, project indexes and graphs must be the same
+      # (docs/reports/PHASE3_GO.md, section 6). Both sides run live, so
+      # nothing of the type checker's path is recorded.
+      - name: Compare the Python and Rust engines
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync python -m scripts.handoff compare --engines python,go=rust
+
+      # Every CGR_INDEX_ENGINE value must index the pinned repositories to
+      # the same graphs (docs/reports/PHASE1_SEAMS.md, exit criteria). The
+      # default, auto, is checked above; these are the other engines. A
+      # language that moves to Rust is compared here on every pull request.
+      - name: Check the reference graphs on the Python engine
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync python scripts/reference_graphs.py check --index-engine python
+
+      - name: Check the reference graphs on the Rust engine
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync python scripts/reference_graphs.py check --index-engine rust
+
   rust-graph-core:
     name: Rust Graph Core
     runs-on: ubuntu-latest
@@ -738,7 +840,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -813,8 +915,8 @@ jobs:
       && github.event.pull_request.head.repo.full_name == github.repository
     # The polling loop below does the waiting (it holds out for as long as
     # SonarCloud Analysis is queued or running); this cap only bounds a hang,
-    # and covers that job's 70 min cap, a late start and the publish window.
-    timeout-minutes: 110
+    # and covers that job's 90 min cap, a late start and the publish window.
+    timeout-minutes: 130
     permissions:
       # checks: read backs the check-runs API call that detects a failed
       # SonarCloud Analysis job, so the gate fails fast instead of waiting
@@ -983,7 +1085,7 @@ jobs:
             exit 1
           fi
           if [[ "${{ needs.reference-graphs.result }}" != "success" ]]; then
-            echo "❌ Reference graphs differ: see the job's log"
+            echo "❌ Reference graphs or answers differ: see the job's log"
             exit 1
           fi
           if [[ "${{ needs.rust-graph-core.result }}" != "success" ]]; then

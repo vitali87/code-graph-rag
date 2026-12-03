@@ -57,6 +57,7 @@ from ..io_access import (
     mode_direction,
     normalise,
     positional_arg_node,
+    python_locally_assigned_names,
     python_name_binding_sites,
     python_name_shadowed_at,
     python_stream_target,
@@ -65,6 +66,18 @@ from ..io_access import (
     scope_seed_nodes,
     string_literal,
     unwrap_argument,
+)
+from ..io_access.env_bindings import (
+    EnvAliases,
+    destructured_pattern,
+    env_mapping_kind,
+    object_pattern_reads,
+)
+from ..io_access.py_handles import (
+    inherited_python_handles,
+    python_binding_from_node,
+    python_bound_target,
+    python_handle_access,
 )
 from ..io_access.registry import (
     IO_ARG_HANDLE_SINKS,
@@ -332,12 +345,55 @@ def _merge_taint(a: Taint, b: Taint) -> Taint:
 
 # Live taint state threaded through the walk: variable -> its Taint.
 type _TaintMap = dict[str, Taint]
+# The Python walk keeps the resource handles a name may hold in its taint map,
+# under a key no identifier can spell, with the handles as the origins: every
+# branch copy and MAY join the walk makes then carries them too, so a name
+# bound to `/tmp/a` on one path and `/tmp/b` on another writes to either at a
+# later `f.write(x)` (bot review on PR #2770).
+_PY_HANDLE_KEY = "<handle>"
+
+
+def _py_handle_key(name: str) -> str:
+    return f"{_PY_HANDLE_KEY}{name}"
+
+
+def _py_hide_handles(clause: Node, state: _TaintMap, hidden: _TaintMap) -> None:
+    # Move the handle each loop variable of a comprehension's `for` clause
+    # would read from an outer name out of `state`, into `hidden`.
+    for name in _py_target_names(clause.child_by_field_name(cs.TS_FIELD_LEFT)):
+        key = _py_handle_key(name)
+        if (held := state.pop(key, None)) is not None:
+            hidden.setdefault(key, held)
+
+
+def _py_pattern_names(target: Node) -> list[str]:
+    # The names and `self.<attr>` targets an unpacking target binds
+    # (`f, (g, *rest) = ...`); a subscript target binds no name.
+    names: list[str] = []
+    pending = [target]
+    while pending:
+        node = pending.pop()
+        if node.type in (cs.TS_PY_IDENTIFIER, cs.TS_PY_ATTRIBUTE):
+            if node.text is not None:
+                names.append(node.text.decode(cs.ENCODING_UTF8))
+        elif node.type != cs.TS_PY_SUBSCRIPT:
+            pending.extend(node.named_children)
+    return names
+
+
 # Live handle bindings threaded through the lean walk: variable -> the resource
 # handles it may hold. Set-valued so a name bound to different handles on
 # different branches writes to ALL of them at a later method call (issue #1204).
 type _HandleMap = dict[str, frozenset[HandleBinding]]
 # (function, parameter) -> every (callee, via) the parameter is handed to.
 type _HandoffIndex = dict[tuple[str, str], list[tuple[str, str]]]
+# An `if` walked a step at a time: each yield asks for one sub-walk (a node and
+# the state it starts from) and is sent the state that walk ends in; it returns
+# the state after the whole `if`.
+type _IfSteps[S] = Generator[tuple[Node, S], S, S]
+# The walks an `if` paused, innermost last: what each still had to walk, and
+# the `if` that paused it.
+type _PausedWalks[S] = list[tuple[list[Node], _IfSteps[S]]]
 
 
 class _UndecidedCall(NamedTuple):
@@ -496,6 +552,16 @@ def _py_assignment_chain(node: Node) -> _PyAssignmentChain:
             annotations.append(annotation)
         value = value.child_by_field_name(cs.TS_FIELD_RIGHT)
     return _PyAssignmentChain(targets, annotations, value)
+
+
+def _py_chain_assignments(node: Node) -> list[Node]:
+    # `a = b = value`: the outer assignment and each one nested as a value.
+    assignments: list[Node] = []
+    current: Node | None = node
+    while current is not None and current.type == cs.TS_PY_ASSIGNMENT:
+        assignments.append(current)
+        current = current.child_by_field_name(cs.TS_FIELD_RIGHT)
+    return assignments
 
 
 def _py_bind_names(state: _TaintMap, bindings: list[tuple[str, Taint | None]]) -> None:
@@ -820,6 +886,11 @@ _HOISTED_DECL_LANGS = frozenset(
 # names, and the sets are unions across Go/Java/Rust/C++ (a type absent from
 # one grammar simply never appears in its trees).
 _FLAT_IF_TYPES = frozenset({cs.TS_JS_IF_STATEMENT, cs.TS_RS_IF_EXPRESSION})
+# What an `else if` sits in with nothing beside it; each walks as a plain
+# node, with no leaf effect of its own.
+_ELSE_WRAPPERS = frozenset(
+    {cs.TS_JS_ELSE_CLAUSE, cs.TS_LUA_ELSE_STATEMENT, cs.TS_LUA_BLOCK}
+)
 _FLAT_LOOP_TYPES = frozenset(
     {
         cs.TS_JS_FOR_STATEMENT,
@@ -1005,6 +1076,31 @@ def _is_short_circuit(node: Node) -> bool:
     )
 
 
+def _else_if(alternative: Node) -> Node | None:
+    # The `if` an else branch is and nothing more (`else if`): the
+    # alternative itself (Go, Java, C#, Scala), the one statement of its
+    # `else` clause (C, C++, Rust, JS, TS, PHP), or of the block of Lua's
+    # `else`. None for any other else.
+    node = alternative
+    while node.type in _ELSE_WRAPPERS and node.named_child_count == 1:
+        node = node.named_children[0]
+    return node if node.type in _FLAT_IF_TYPES else None
+
+
+def _resume_if[S](paused: _PausedWalks[S], sent: S | None) -> tuple[list[Node], S]:
+    # Run the innermost paused `if` on, sent the state its last sub-walk ended
+    # in (None to start it). Returns what the walk takes off its stack next:
+    # the `if`'s next sub-walk, or once it is done the rest of the walk it
+    # paused, with the state each starts from.
+    pending, steps = paused[-1]
+    try:
+        node, state = next(steps) if sent is None else steps.send(sent)
+    except StopIteration as done:
+        paused.pop()
+        return pending, done.value
+    return [node], state
+
+
 def _switch_arm_is_default(arm: Node) -> bool:
     # C++ default is a case_statement without a `value` field; a Java
     # default arm's switch_label has no named children (a case label
@@ -1060,6 +1156,9 @@ class _JsCtx(NamedTuple):
     # declarator, so a later `out << x` / `out.write(..)` routes to that file
     # (issue #1220). Empty for languages without type-declaration stream handles.
     type_ctors: dict[str, ResourceKind]
+    # Resolves a name standing for an env mapping (`const env = process.env`),
+    # so `env.KEY` is a source like `process.env.KEY` (issue #2753).
+    env_aliases: EnvAliases | None
 
 
 @dataclass
@@ -1137,7 +1236,11 @@ class FlowProcessor:
         # uses the SAME (suffix-aware) qn the definition pass assigned, matching the
         # qn its own walk is keyed under; without it a duplicate-named nested def
         # would record under a reconstructed unsuffixed qn that never composes.
-        self._function_locations = function_locations or {}
+        # Held as given: an empty map is still filled after this processor is
+        # built (issue #3818).
+        self._function_locations = (
+            function_locations if function_locations is not None else {}
+        )
         self._enabled = selection.rel_enabled(cs.RelationshipType.FLOWS_TO)
         # Per-function return-taint SUMMARY collected during the walk: caller QN
         # -> the Taint it returns (resolved origins + pending callee QNs whose
@@ -1146,6 +1249,14 @@ class FlowProcessor:
         # accounted for (issue #712). Only plain data crosses the walk boundary,
         # never a tree-sitter Node (the AST cache evicts trees).
         self._summaries: dict[str, Taint] = {}
+        # Python resource handles (`f = open(p)`, `with open(p) as f`,
+        # `self.conn`) ride the walk's taint map, in source order like the I/O
+        # walk, so `f.read()` starts a flow and `f.write(x)` ends one (issue
+        # #2751).
+        self._py_handle_ctors: dict[str, HandleConstructor] = {
+            c.callee: c
+            for c in IO_HANDLE_CONSTRUCTORS.get(cs.SupportedLanguage.PYTHON, ())
+        }
         # Deferred emission facts, drained once in finalize() when every summary
         # is in and the fixpoint is known. Each carries only serialized data:
         # return-edge candidates (callee_type, callee_qn, caller_spec) emit a
@@ -1241,6 +1352,10 @@ class FlowProcessor:
         # The comprehension loop variables in scope where a value is read,
         # whose reads come from the comprehension's scope, not that record.
         self._py_shadowed: frozenset[str] = frozenset()
+        # The handles each comprehension being walked hides from its clauses
+        # and body behind its loop variables, outermost first: its first
+        # iterable, which a walrus inside re-reads, still sees them.
+        self._py_hidden_handles: list[_TaintMap] = []
 
     def process_flow_for_caller(
         self,
@@ -1314,7 +1429,7 @@ class FlowProcessor:
         # Seed from the caller's own scope; on a nested def descend into its
         # header only (default args/decorators/bases run in THIS scope, its
         # body is a separate caller). Same scoping as io_access.
-        tainted: _TaintMap = {}
+        tainted: _TaintMap = self._py_inherited_handles(caller_node, ctx)
         # Seed each parameter as a pseudo-origin so a sink or callee hand-off it
         # reaches becomes a parameter-taint summary composed at finalize (#1142).
         # Every parameter (including keyword-only) is seeded so it can be matched
@@ -1367,10 +1482,20 @@ class FlowProcessor:
             identity_new_types=IO_IDENTITY_UNWRAP_NEW_TYPES.get(ctx.language, {}),
             arg_handle_sinks=IO_ARG_HANDLE_SINKS.get(ctx.language, {}),
             type_ctors=IO_TYPE_HANDLE_CONSTRUCTORS.get(ctx.language, {}),
+            env_aliases=None,
+        )
+        jc = jc._replace(
+            env_aliases=EnvAliases(
+                caller_node,
+                descriptor,
+                member_reads,
+                lambda head: not self._js_import_shadowed(head, jc),
+            )
         )
         statements = self._lean_body_statements(caller_node, ctx, descriptor)
         state = _LeanState(taint={}, handles={})
         self._seed_lean_parameters(caller_node, ctx, state)
+        self._seed_env_destructured_parameters(caller_node, state, jc)
         if ctx.language in _HOISTED_DECL_LANGS:
             # Path-sensitive MAY walk (issue #714 follow-up): each JS/TS if/else,
             # loop, and try branch is evaluated against a COPY of the incoming
@@ -1428,6 +1553,41 @@ class FlowProcessor:
         if lean_variadic is not None:
             self._variadic_params[ctx.caller_qn] = lean_variadic
 
+    def _seed_env_destructured_parameters(
+        self, caller_node: Node, state: _LeanState, jc: _JsCtx
+    ) -> None:
+        # `function f({ PORT } = process.env)`: each destructured local holds
+        # the env value it names when the default applies (issue #2753).
+        params = caller_node.child_by_field_name(jc.descriptor.params_field)
+        if params is None or not jc.member_reads:
+            return
+        for param in params.named_children:
+            for slot in param.named_children:
+                for local, binding in self._js_env_destructure(slot, jc):
+                    state.taint[local] = Taint(frozenset({binding}), frozenset())
+
+    def _js_env_destructure(
+        self, value: Node, jc: _JsCtx
+    ) -> list[tuple[str, HandleBinding]]:
+        # The (local, env read) pairs of `const { PORT, DB: url } = process.env`
+        # when `value` is the destructured env mapping; empty otherwise.
+        pattern = destructured_pattern(value)
+        if pattern is None:
+            return []
+        kind = env_mapping_kind(
+            value, jc.member_reads, lambda head: self._js_head_is_live(head, jc)
+        )
+        if kind is None:
+            return []
+        return [
+            (local, HandleBinding(kind=kind, identity=key))
+            for local, key in object_pattern_reads(pattern)
+            if local is not None
+        ]
+
+    def _js_head_is_live(self, head: str, jc: _JsCtx) -> bool:
+        return head not in jc.local_names and not self._js_import_shadowed(head, jc)
+
     def _accumulate_lean_tail_return(
         self, caller_node: Node, ctx: _FlowCtx, state: _LeanState, jc: _JsCtx
     ) -> None:
@@ -1474,6 +1634,10 @@ class FlowProcessor:
         jc.local_names.update(
             self._js_local_names(node, jc.descriptor, jc.flow.language)
         )
+        # Its own env aliases (`const env = process.env` in the callback)
+        # are candidates only from where it starts (bot review on PR #2767).
+        if jc.env_aliases is not None:
+            jc = jc._replace(env_aliases=jc.env_aliases.for_scope(node))
         self._inline_callback_depth += 1
         try:
             for stmt in self._lean_body_statements(node, jc.flow, jc.descriptor):
@@ -1518,7 +1682,36 @@ class FlowProcessor:
         # C++): if/loop/try/match nodes branch-and-merge (issue #714 follow-up);
         # every other node applies its leaf effect and threads state through its
         # children in source order (so a nested call in an argument is seen).
-        node_type = node.type
+        # Those children go on an explicit stack, not one frame each: a
+        # generated `||` condition nests one node per term (issue #3819). An
+        # `if` pauses the walk there too, and its branches are walked on the
+        # same stack, so ifs nested in ifs take no frame each either.
+        pending = [node]
+        paused: _PausedWalks[_LeanState] = []
+        while True:
+            while pending:
+                current = pending.pop()
+                node_type = current.type
+                if node_type in _FLAT_IF_TYPES:
+                    paused.append((pending, self._flat_if_steps(current, state, jc)))
+                    pending, state = _resume_if(paused, None)
+                elif (
+                    walked := self._walk_flat_construct(current, node_type, state, jc)
+                ) is not None:
+                    state = walked
+                else:
+                    self._apply_js_leaf(current, state.taint, state.handles, jc)
+                    pending.extend(reversed(current.named_children))
+            if not paused:
+                return state
+            pending, state = _resume_if(paused, state)
+
+    def _walk_flat_construct(
+        self, node: Node, node_type: str, state: _LeanState, jc: _JsCtx
+    ) -> _LeanState | None:
+        # The state after a node other than an `if` the flat walk scopes,
+        # breaks or branches on; None for any other node, which the caller
+        # walks as a plain one.
         if node_type in jc.descriptor.nested_scope_types:
             # Definition-time header expressions (TS parameter decorators) run in
             # THIS scope; walk them, then leave the body to its own caller pass.
@@ -1530,8 +1723,6 @@ class FlowProcessor:
         if node_type == cs.TS_BREAK_STATEMENT:
             self._record_break_exit(state)
             return state
-        if node_type in _FLAT_IF_TYPES:
-            return self._walk_flat_if(node, state, jc)
         if node_type in _FLAT_LOOP_TYPES:
             return self._walk_flat_loop(node, state, jc)
         if node_type in _FLAT_MANDATORY_LOOP_TYPES:
@@ -1542,10 +1733,7 @@ class FlowProcessor:
             return self._walk_switch(node, state, jc, self._walk_flat_stmt)
         if node_type == cs.TS_RS_MATCH_EXPRESSION:
             return self._walk_flat_match(node, state, jc)
-        self._apply_js_leaf(node, state.taint, state.handles, jc)
-        for child in node.named_children:
-            state = self._walk_flat_stmt(child, state, jc)
-        return state
+        return None
 
     def _walk_flat_loop(self, node: Node, state: _LeanState, jc: _JsCtx) -> _LeanState:
         # Loop shield: a break inside the body targets THIS loop, never an
@@ -1814,15 +2002,41 @@ class FlowProcessor:
             self._restore_shadows(pre_shadows, jc)
         return self._merge_lean(arm_exits) if arm_exits else state
 
-    def _walk_flat_if(self, node: Node, state: _LeanState, jc: _JsCtx) -> _LeanState:
+    def _flat_if_steps(
+        self, node: Node, state: _LeanState, jc: _JsCtx
+    ) -> _IfSteps[_LeanState]:
         # The header (any initializer + condition) runs on all paths; each of the
         # then / else(-if) / implicit skip paths is walked against a copy and
         # unioned (MAY join). Two shadow scopes are restored: a branch grows the
         # live shadow set with its own block-scoped declarations (restored between
         # branches), and a Go `if` initializer (`if x := f(); cond {}`) is scoped
         # to the whole if statement (restored on exit), so neither shadows a
-        # source/sink past its scope.
+        # source/sink past its scope. An `else if` is the next link of the same
+        # chain, walked in this frame, not a nested one: its header runs on the
+        # paths that reach it and its branches join this if's, as a nested
+        # walk's merge gave, and a generated chain is as deep as it is long
+        # (issue #3819). Each walk of a header part or branch is a step
+        # _walk_flat_stmt takes on its own stack.
         pre_if_shadows = set(jc.local_names)
+        branch_exits: list[_LeanState] = []
+        link: Node | None = node
+        while link is not None:
+            state, link = yield from self._flat_if_link_steps(
+                link, state, jc, branch_exits
+            )
+        self._restore_shadows(pre_if_shadows, jc)
+        return self._merge_lean(branch_exits)
+
+    def _flat_if_link_steps(
+        self,
+        node: Node,
+        state: _LeanState,
+        jc: _JsCtx,
+        branch_exits: list[_LeanState],
+    ) -> Generator[tuple[Node, _LeanState], _LeanState, tuple[_LeanState, Node | None]]:
+        # One `if` of a chain: its header advances the state, its branches add
+        # their exits. Returns the state and the `else if` to walk next, or
+        # None once the chain ends.
         consequence = node.child_by_field_name(jc.descriptor.if_consequence_field)
         # Most grammars carry a single `alternative` (else block or nested else-if);
         # PHP emits the whole chain as several sibling `alternative` children
@@ -1832,25 +2046,26 @@ class FlowProcessor:
         skip = {n.id for n in (consequence, *alternatives) if n is not None}
         for child in node.named_children:
             if child.id not in skip:
-                state = self._walk_flat_stmt(child, state, jc)
+                state = yield child, state
         pre_shadows = set(jc.local_names)
-        branch_exits: list[_LeanState] = []
         if consequence is not None:
-            branch_exits.append(self._walk_flat_stmt(consequence, state.copy(), jc))
+            branch_exits.append((yield consequence, state.copy()))
             self._restore_shadows(pre_shadows, jc)
-        for alternative in alternatives:
-            # A block/nested-if (Go/Java/…) or a PHP else-if/else clause; the
-            # recursion walks each in its own branch copy and merges (a MAY
-            # over-approximation for the mutually-exclusive elseif arms).
-            branch_exits.append(self._walk_flat_stmt(alternative, state.copy(), jc))
+        following = _else_if(alternatives[-1]) if alternatives else None
+        for alternative in alternatives if following is None else alternatives[:-1]:
+            # Any other else (Go/Java/…) or a PHP else-if/else clause; each is walked
+            # in its own branch copy and merged (a MAY over-approximation for
+            # the mutually-exclusive elseif arms).
+            branch_exits.append((yield alternative, state.copy()))
             self._restore_shadows(pre_shadows, jc)
+        if following is not None:
+            return state.copy(), following
         # An implicit skip path (condition false, nothing runs) survives unless the
         # chain ends in a TERMINAL else: one plain alternative (else block / nested
         # if) is terminal; a PHP chain ending in `else_if_clause` is not.
         if not alternatives or alternatives[-1].type == cs.TS_PHP_ELSE_IF_CLAUSE:
             branch_exits.append(state.copy())
-        self._restore_shadows(pre_if_shadows, jc)
-        return self._merge_lean(branch_exits)
+        return state, None
 
     def _record_break_exit(self, state: _LeanState) -> None:
         # Snapshot the live state at a `break` for the enclosing switch
@@ -1877,8 +2092,32 @@ class FlowProcessor:
     def _walk_js_stmt(self, node: Node, state: _LeanState, jc: _JsCtx) -> _LeanState:
         # Path-sensitive walk for JS/TS: control-flow nodes branch-and-merge, every
         # other node applies its leaf effect and threads state through its children
-        # in source order (so a nested call in an argument is still seen).
-        node_type = node.type
+        # in source order (so a nested call in an argument is still seen), off an
+        # explicit stack that an `if` pauses, as the flat walk's (issue #3819).
+        pending = [node]
+        paused: _PausedWalks[_LeanState] = []
+        while True:
+            while pending:
+                current = pending.pop()
+                node_type = current.type
+                if node_type == cs.TS_JS_IF_STATEMENT:
+                    paused.append((pending, self._js_if_steps(current, state)))
+                    pending, state = _resume_if(paused, None)
+                elif (
+                    walked := self._walk_js_construct(current, node_type, state, jc)
+                ) is not None:
+                    state = walked
+                else:
+                    self._apply_js_leaf(current, state.taint, state.handles, jc)
+                    pending.extend(reversed(current.named_children))
+            if not paused:
+                return state
+            pending, state = _resume_if(paused, state)
+
+    def _walk_js_construct(
+        self, node: Node, node_type: str, state: _LeanState, jc: _JsCtx
+    ) -> _LeanState | None:
+        # As _walk_flat_construct, for the JS/TS walk's own constructs.
         if node_type in jc.descriptor.nested_scope_types:
             # Definition-time header expressions (TS parameter decorators) run in
             # THIS scope; walk them, then leave the body to its own caller pass.
@@ -1890,8 +2129,6 @@ class FlowProcessor:
         if node_type == cs.TS_BREAK_STATEMENT:
             self._record_break_exit(state)
             return state
-        if node_type == cs.TS_JS_IF_STATEMENT:
-            return self._walk_js_if(node, state, jc)
         if node_type in (
             cs.TS_JS_WHILE_STATEMENT,
             cs.TS_JS_FOR_STATEMENT,
@@ -1907,29 +2144,32 @@ class FlowProcessor:
             # AFTER it, so this is the mandatory-loop shape, not the
             # zero-or-more loop walk.
             return self._walk_mandatory_loop(node, state, jc, self._walk_js_stmt)
-        self._apply_js_leaf(node, state.taint, state.handles, jc)
-        for child in node.named_children:
-            state = self._walk_js_stmt(child, state, jc)
-        return state
+        return None
 
-    def _walk_js_if(self, node: Node, state: _LeanState, jc: _JsCtx) -> _LeanState:
+    def _js_if_steps(self, node: Node, state: _LeanState) -> _IfSteps[_LeanState]:
         # The condition runs on all paths; each of the then / else(-if) / implicit
-        # skip paths is walked against a copy and unioned (MAY join).
-        cond = node.child_by_field_name(cs.TS_FIELD_CONDITION)
-        if cond is not None:
-            state = self._walk_js_stmt(cond, state, jc)
+        # skip paths is walked against a copy and unioned (MAY join). An `else
+        # if` continues the chain, as in _flat_if_steps (#3819), and each walk
+        # is a step _walk_js_stmt takes on its own stack.
         branch_exits: list[_LeanState] = []
-        consequence = node.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)
-        if consequence is not None:
-            branch_exits.append(self._walk_js_stmt(consequence, state.copy(), jc))
-        alternative = node.child_by_field_name(cs.FIELD_ALTERNATIVE)
-        if alternative is not None:
-            # else_clause holds either a block or a nested if (else-if chain); the
-            # recursion handles both and merges within.
-            branch_exits.append(self._walk_js_stmt(alternative, state.copy(), jc))
-        else:
-            # No else: the skip path preserves the incoming state.
-            branch_exits.append(state.copy())
+        link: Node | None = node
+        while link is not None:
+            cond = link.child_by_field_name(cs.TS_FIELD_CONDITION)
+            if cond is not None:
+                state = yield cond, state
+            consequence = link.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)
+            if consequence is not None:
+                branch_exits.append((yield consequence, state.copy()))
+            alternative = link.child_by_field_name(cs.FIELD_ALTERNATIVE)
+            link = _else_if(alternative) if alternative is not None else None
+            if link is not None:
+                state = state.copy()
+            elif alternative is not None:
+                # Any other else is one more branch.
+                branch_exits.append((yield alternative, state.copy()))
+            else:
+                # No else: the skip path preserves the incoming state.
+                branch_exits.append(state.copy())
         return self._merge_lean(branch_exits)
 
     def _walk_js_loop(self, node: Node, state: _LeanState, jc: _JsCtx) -> _LeanState:
@@ -2102,6 +2342,16 @@ class FlowProcessor:
         # `name`/`value` (declarator) or `left`/`right` (assignment); Go uses `left`/
         # `right` expression_lists (`:=`, `=`) or `name`/`value` (`var`/`const`).
         # Shared (LHS names, RHS values) extraction with the I/O handle walk.
+        value = node.child_by_field_name(cs.FIELD_VALUE) or node.child_by_field_name(
+            cs.FIELD_RIGHT
+        )
+        if value is not None and (env_reads := self._js_env_destructure(value, jc)):
+            # `const { PORT } = process.env` binds each local to its env key,
+            # and no longer to a handle it held (bot review on PR #2767).
+            for local, binding in env_reads:
+                tainted[local] = Taint(frozenset({binding}), frozenset())
+                handles.pop(local, None)
+            return
         targets, values = binding_targets_values(node, jc.descriptor)
         # `resp, err := http.Get(u)`: one RHS call feeding several LHS taints them
         # all (a tuple return can't be split statically, over-approximating err).
@@ -2198,36 +2448,44 @@ class FlowProcessor:
     ) -> Taint | None:
         # The Taint an expression carries: an identifier propagates the map; a
         # member/subscript may be an env source; a call may be a read source or a
-        # function whose return is deferred (pending) to the fixpoint.
-        if node is None:
-            return None
-        d = jc.descriptor
+        # function whose return is deferred (pending) to the fixpoint. A wrapper
+        # carries its operand's taint and a value-selection form the union of
+        # its operands', expanded on an explicit stack: a generated `a || b ||
+        # ...` nests one node per term (issue #3819).
+        result: Taint | None = None
+        pending = [node]
+        while pending:
+            current = pending.pop()
+            if current is None:
+                continue
+            if (operands := self._js_value_operands(current, jc)) is not None:
+                pending.extend(reversed(operands))
+                continue
+            result = _merge_optional_taints(
+                result, self._js_leaf_taint(current, tainted, jc)
+            )
+        return result
+
+    def _js_value_operands(self, node: Node, jc: _JsCtx) -> list[Node | None] | None:
+        # The operands whose taint `node` carries, or None for a leaf.
         node_type = node.type
         if node_type in (cs.TS_AWAIT_EXPRESSION, cs.TS_PARENTHESIZED_EXPRESSION):
             # Unwrap `await expr` and `(expr)` to the inner source expression.
-            return self._js_expr_taint(self._js_first_expr(node), tainted, jc)
+            return [self._js_first_expr(node)]
         if node_type == cs.TS_GO_TYPE_CONVERSION_EXPRESSION:
             # Go `[]byte(s)` / `string(b)`: value-preserving, taint carries.
-            return self._js_expr_taint(
-                node.child_by_field_name(cs.TS_GO_FIELD_OPERAND), tainted, jc
-            )
+            return [node.child_by_field_name(cs.TS_GO_FIELD_OPERAND)]
         if node_type == cs.TS_RS_REFERENCE_EXPRESSION:
             # Rust `&s` / `&mut s`: a borrow of a tainted value is tainted.
-            return self._js_expr_taint(
-                node.child_by_field_name(cs.FIELD_VALUE), tainted, jc
-            )
+            return [node.child_by_field_name(cs.FIELD_VALUE)]
         if node_type in (cs.TS_JS_TERNARY_EXPRESSION, cs.TS_PY_CONDITIONAL_EXPRESSION):
             # `c ? a : b` (Java shares ternary_expression, C++ spells it
             # conditional_expression): the value MAY be either branch, so
             # their taints union; the condition never becomes the value.
-            return _merge_optional_taints(
-                self._js_expr_taint(
-                    node.child_by_field_name(cs.TS_FIELD_CONSEQUENCE), tainted, jc
-                ),
-                self._js_expr_taint(
-                    node.child_by_field_name(cs.FIELD_ALTERNATIVE), tainted, jc
-                ),
-            )
+            return [
+                node.child_by_field_name(cs.TS_FIELD_CONSEQUENCE),
+                node.child_by_field_name(cs.FIELD_ALTERNATIVE),
+            ]
         if (
             node_type == cs.TS_BINARY_EXPRESSION
             and jc.flow.language in _HOISTED_DECL_LANGS
@@ -2237,14 +2495,18 @@ class FlowProcessor:
             # as the result, so the taints of both union (MAY). In
             # Go/Java/C++/Rust these operators produce a boolean, never an
             # operand, so the value stays clean there.
-            return _merge_optional_taints(
-                self._js_expr_taint(
-                    node.child_by_field_name(cs.TS_FIELD_LEFT), tainted, jc
-                ),
-                self._js_expr_taint(
-                    node.child_by_field_name(cs.TS_FIELD_RIGHT), tainted, jc
-                ),
-            )
+            return [
+                node.child_by_field_name(cs.TS_FIELD_LEFT),
+                node.child_by_field_name(cs.TS_FIELD_RIGHT),
+            ]
+        return None
+
+    def _js_leaf_taint(
+        self, node: Node, tainted: _TaintMap, jc: _JsCtx
+    ) -> Taint | None:
+        # The taint one node of _js_expr_taint's walk carries itself.
+        d = jc.descriptor
+        node_type = node.type
         if node_type == d.identifier_type:
             return (
                 tainted.get(node.text.decode(cs.ENCODING_UTF8)) if node.text else None
@@ -3647,6 +3909,14 @@ class FlowProcessor:
         if obj is None or obj.text is None:
             return None
         obj_text = obj.text.decode(cs.ENCODING_UTF8)
+        if (
+            jc.env_aliases is not None
+            and (alias_kind := jc.env_aliases.kind_of(obj)) is not None
+        ):
+            # `env.KEY` where `const env = process.env` (issue #2753).
+            return HandleBinding(
+                kind=alias_kind, identity=self._js_member_identity(node, jc)
+            )
         for prefix, kind in jc.member_reads:
             if obj_text != prefix:
                 continue
@@ -3838,11 +4108,42 @@ class FlowProcessor:
         return _LeanState(FlowProcessor._merge([s.taint for s in states]), handles)
 
     def _walk_stmt(self, node: Node, state: _TaintMap, ctx: _FlowCtx) -> _TaintMap:
-        node_type = node.type
+        # Any node but the constructs _walk_py_construct takes descends into
+        # its children in source order, off an explicit stack: a generated
+        # `a or b or ...` nests one node per term (issue #3819). An `if`, and a
+        # conditional expression, pauses the walk there, as in
+        # _walk_flat_stmt, so nested ifs and a chain of `a if c else b` take
+        # no frame each either (PR #3827 review).
+        pending = [node]
+        paused: _PausedWalks[_TaintMap] = []
+        while True:
+            while pending:
+                current = pending.pop()
+                node_type = current.type
+                if node_type == cs.TS_PY_IF_STATEMENT:
+                    paused.append((pending, self._py_if_steps(current, state)))
+                    pending, state = _resume_if(paused, None)
+                elif node_type == cs.TS_PY_CONDITIONAL_EXPRESSION:
+                    steps = self._py_conditional_steps(current, state)
+                    paused.append((pending, steps))
+                    pending, state = _resume_if(paused, None)
+                elif (
+                    walked := self._walk_py_construct(current, node_type, state, ctx)
+                ) is not None:
+                    state = walked
+                else:
+                    pending.extend(reversed(current.children))
+            if not paused:
+                return state
+            pending, state = _resume_if(paused, state)
+
+    def _walk_py_construct(
+        self, node: Node, node_type: str, state: _TaintMap, ctx: _FlowCtx
+    ) -> _TaintMap | None:
+        # The state after a node other than an `if` the Python walk handles
+        # itself; None for any other node, whose children the caller walks.
         if node_type in PY_SCOPE_BOUNDARIES:
             return self._walk_py_definition_header(node, state, ctx)
-        if node_type == cs.TS_PY_IF_STATEMENT:
-            return self._walk_if(node, state, ctx)
         if node_type in (cs.TS_PY_FOR_STATEMENT, cs.TS_PY_WHILE_STATEMENT):
             return self._walk_loop(node, state, ctx)
         if node_type == cs.TS_PY_TRY_STATEMENT:
@@ -3851,10 +4152,10 @@ class FlowProcessor:
             return self._walk_py_match(node, state, ctx)
         if node_type == cs.TS_PY_ASSIGNMENT:
             return self._walk_py_assignment(node, state, ctx)
+        if node_type == cs.TS_PY_AS_PATTERN:
+            return self._walk_py_as_pattern(node, state, ctx)
         if node_type == cs.TS_PY_NAMED_EXPRESSION:
             return self._walk_py_named_expression(node, state, ctx)
-        if node_type == cs.TS_PY_CONDITIONAL_EXPRESSION:
-            return self._walk_py_conditional(node, state, ctx)
         if node_type in _PY_COMPREHENSIONS:
             return self._walk_py_comprehension(node, state, ctx)
         if node_type == cs.TS_PY_IDENTIFIER:
@@ -3863,10 +4164,16 @@ class FlowProcessor:
             return self._walk_py_annotation(node, state, ctx)
         if node_type in _PY_USES_AFTER_OPERANDS:
             return self._walk_py_use(node, state, ctx)
-        # Descend into children in source order, in this frame: a generated
-        # `a + b + ...` is as deep as it is long.
+        return None
+
+    def _walk_py_as_pattern(
+        self, node: Node, state: _TaintMap, ctx: _FlowCtx
+    ) -> _TaintMap:
+        # `with open(p) as f:` binds `f` to the handle once the call ran
+        # (issue #2751).
         for child in node.children:
             state = self._walk_stmt(child, state, ctx)
+        self._bind_py_handle(node, state, ctx)
         return state
 
     def _walk_py_definition_header(
@@ -3932,25 +4239,23 @@ class FlowProcessor:
             self._acc_returns_taint = True
             self._acc_return_taint = _merge_taint(self._acc_return_taint, returned)
 
-    def _walk_py_conditional(
-        self, node: Node, state: _TaintMap, ctx: _FlowCtx
-    ) -> _TaintMap:
+    def _py_conditional_steps(
+        self, node: Node, state: _TaintMap
+    ) -> _IfSteps[_TaintMap]:
         # `a if c else b` runs `c` first and then one arm (bot review on PR
         # #2764): the result of `t if (t := secret()) else ""` reads what the
-        # condition bound.
+        # condition bound. Each arm is walked from a copy and the two are
+        # merged; each walk is a step _walk_stmt takes on its own stack.
         values = [c for c in node.named_children if c.type != cs.TS_COMMENT]
         if len(values) != 3:
             for child in node.children:
-                state = self._walk_stmt(child, state, ctx)
+                state = yield child, state
             return state
         consequence, condition, alternative = values
-        state = self._walk_stmt(condition, state, ctx)
-        return self._merge(
-            [
-                self._walk_stmt(consequence, dict(state), ctx),
-                self._walk_stmt(alternative, dict(state), ctx),
-            ]
-        )
+        state = yield condition, state
+        consequence_exit = yield consequence, dict(state)
+        alternative_exit = yield alternative, dict(state)
+        return self._merge([consequence_exit, alternative_exit])
 
     def _walk_py_comprehension(
         self, node: Node, state: _TaintMap, ctx: _FlowCtx
@@ -3958,10 +4263,22 @@ class FlowProcessor:
         # A comprehension runs its clauses before its body, which reads what
         # they bound (`[t for c in s if (t := c)]`).
         body = node.child_by_field_name(cs.FIELD_BODY)
-        for child in node.children:
-            if body is None or child.id != body.id:
-                state = self._walk_stmt(child, state, ctx)
-        return self._walk_stmt(body, state, ctx) if body is not None else state
+        # Its `for f in buffers` hides the handle an outer `f` holds from
+        # what runs after that clause (Greptile, PR #2770).
+        hidden: _TaintMap = {}
+        self._py_hidden_handles.append(hidden)
+        try:
+            for child in node.children:
+                if body is None or child.id != body.id:
+                    state = self._walk_stmt(child, state, ctx)
+                if child.type == cs.TS_PY_FOR_IN_CLAUSE:
+                    _py_hide_handles(child, state, hidden)
+            if body is not None:
+                state = self._walk_stmt(body, state, ctx)
+        finally:
+            self._py_hidden_handles.pop()
+        state.update(hidden)
+        return state
 
     def _py_read(self, node: Node, name: str, tainted: _TaintMap) -> Taint | None:
         # What the identifier `node` holds where Python reads it: what the
@@ -4015,48 +4332,37 @@ class FlowProcessor:
             arm_exits.append(dict(state))
         return self._merge(arm_exits)
 
-    def _walk_if(self, node: Node, state: _TaintMap, ctx: _FlowCtx) -> _TaintMap:
+    def _py_if_steps(self, node: Node, state: _TaintMap) -> _IfSteps[_TaintMap]:
         # The if-condition runs on all paths; process it in the incoming state.
+        # Each walk is a step _walk_stmt takes on its own stack.
         cond = node.child_by_field_name(cs.TS_FIELD_CONDITION)
         if cond is not None:
-            state = self._walk_stmt(cond, state, ctx)
+            state = yield cond, state
         branch_exits: list[_TaintMap] = []
         consequence = node.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)
         if consequence is not None:
-            branch_exits.append(self._walk_stmt(consequence, dict(state), ctx))
+            branch_exits.append((yield consequence, dict(state)))
         has_else = False
         for clause in node.children:
             if clause.type == cs.TS_PY_ELIF_CLAUSE:
-                state = self._walk_elif(clause, state, ctx, branch_exits)
+                # An elif condition runs on every path that reaches it, so it
+                # advances the shared state; its body is one more exclusive
+                # branch.
+                elif_cond = clause.child_by_field_name(cs.TS_FIELD_CONDITION)
+                if elif_cond is not None:
+                    state = yield elif_cond, state
+                body = clause.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)
             elif clause.type == cs.TS_PY_ELSE_CLAUSE:
                 has_else = True
-                self._walk_branch(
-                    clause.child_by_field_name(cs.FIELD_BODY), state, ctx, branch_exits
-                )
+                body = clause.child_by_field_name(cs.FIELD_BODY)
+            else:
+                continue
+            if body is not None:
+                branch_exits.append((yield body, dict(state)))
         # No else means the skip path preserves the incoming state.
         if not has_else:
             branch_exits.append(dict(state))
         return self._merge(branch_exits) if branch_exits else state
-
-    def _walk_elif(
-        self,
-        clause: Node,
-        state: _TaintMap,
-        ctx: _FlowCtx,
-        branch_exits: list[_TaintMap],
-    ) -> _TaintMap:
-        # An elif condition runs on every path that reaches it, so it
-        # advances the shared state; its body is one more exclusive branch.
-        elif_cond = clause.child_by_field_name(cs.TS_FIELD_CONDITION)
-        if elif_cond is not None:
-            state = self._walk_stmt(elif_cond, state, ctx)
-        self._walk_branch(
-            clause.child_by_field_name(cs.TS_FIELD_CONSEQUENCE),
-            state,
-            ctx,
-            branch_exits,
-        )
-        return state
 
     def _walk_branch(
         self,
@@ -4162,6 +4468,14 @@ class FlowProcessor:
                 # value.
                 state = self._walk_stmt(target, state, ctx)
                 _py_bind_names(state, _py_target_bindings(target, value, taints))
+            # The handle a name holds changes only once the right side ran:
+            # `rows = rows.execute(..)` reads through the handle `rows` held,
+            # and every target of a chain takes what its final value is (bot
+            # review on PR #2770). A bare annotation (`f: TextIO`) binds
+            # nothing, so the handle stays.
+            assignments = _py_chain_assignments(node)
+            for assignment in assignments:
+                self._bind_py_handle(assignment, state, ctx, assignments[-1])
         # The annotation comes last, after the target is bound (bot review on
         # PR #2764): `x: print(x) = secret()` prints the secret where the
         # annotation runs at all, which the walk of a `type` node decides.
@@ -4314,7 +4628,7 @@ class FlowProcessor:
             # shaped as an indexed object (issue #1324).
             return [], Taint(frozenset({seed}), frozenset())
         if node.type == cs.TS_PY_CALL and (raw := call_name(node)) is not None:
-            return self._py_call_step(node, raw, ctx)
+            return self._py_call_step(node, raw, tainted, ctx)
         if node.type in _PY_COMPREHENSIONS:
             return [], self._py_comprehension_taint(node, tainted, ctx)
         return _py_value_operands(node) or [], None
@@ -4368,6 +4682,9 @@ class FlowProcessor:
                     scope.pop(name, None)
                 else:
                     scope[name] = taint
+                # The loop variable is not the handle an outer `f` holds
+                # (Greptile, PR #2770).
+                scope.pop(_py_handle_key(name), None)
             local |= frozenset(names)
         return local
 
@@ -4385,7 +4702,13 @@ class FlowProcessor:
             parent = parent.parent
         if not comprehensions:
             return None
+        # The first iterable runs where the outermost comprehension stands,
+        # so it reads the handles its loop variables hide (Greptile, PR
+        # #2770): `[(last := cur) for cur in cur.fetchall()]`.
         scope = dict(state)
+        for hidden in self._py_hidden_handles:
+            for key, held in hidden.items():
+                scope.setdefault(key, held)
         local: frozenset[str] = frozenset()
         for comprehension in reversed(comprehensions):
             # The body runs after every clause, but a filter or a later
@@ -4403,10 +4726,19 @@ class FlowProcessor:
         return scope, local
 
     def _py_call_step(
-        self, node: Node, raw: str, ctx: _FlowCtx
+        self, node: Node, raw: str, tainted: _TaintMap, ctx: _FlowCtx
     ) -> tuple[list[Node], Taint | None]:
         # A call seeds a source, defers on the resolved callee's return, or,
         # for code the walk cannot see into, expands to its operands.
+        if accesses := self._py_handle_accesses(node, tainted, ctx):
+            # `f.read()`, `conn.execute("SELECT ..").fetchall()`: a read
+            # through a handle yields the handle's resource (issue #2751).
+            reads = frozenset(
+                binding
+                for binding, direction in accesses
+                if direction in (IODirection.READ, IODirection.READ_WRITE)
+            )
+            return [], Taint(reads, frozenset()) if reads else None
         if seed := self._source_binding(node, raw, ctx.import_map, ctx.read_sinks):
             return [], Taint(frozenset({seed}), frozenset())
         callee = self._resolve(
@@ -4678,6 +5010,8 @@ class FlowProcessor:
                 if via != stream_via:
                     self._flow_taint_into_sink(taint, kind, dst_identity, ctx)
             return
+        if self._flow_into_py_handles(node, tainted, arg_taints, ctx):
+            return
         callee = self._resolve(
             raw,
             ctx.module_qn,
@@ -4690,6 +5024,106 @@ class FlowProcessor:
             return
         for taint, via in arg_taints:
             self._flow_arg_into_callee(taint, via, callee, node, ctx)
+
+    def _flow_into_py_handles(
+        self,
+        node: Node,
+        tainted: _TaintMap,
+        arg_taints: list[tuple[Taint, str]],
+        ctx: _FlowCtx,
+    ) -> bool:
+        # `f.write(token)`, `sock.send(data)`: what the handle method is given
+        # is written to each resource the handle may be (#2751). Whether the
+        # call writes through a handle at all.
+        writes = [
+            binding
+            for binding, direction in self._py_handle_accesses(node, tainted, ctx)
+            if direction in (IODirection.WRITE, IODirection.READ_WRITE)
+        ]
+        for binding in writes:
+            for taint, _via in arg_taints:
+                self._flow_taint_into_sink(taint, binding.kind, binding.identity, ctx)
+        return bool(writes)
+
+    def _py_inherited_handles(self, caller_node: Node, ctx: _FlowCtx) -> _TaintMap:
+        # Handles bound in enclosing scopes (`self.conn` set in __init__, a
+        # module-level `f`) are visible here unless this body rebinds the
+        # plain name, which makes it local for the whole body (as io_access).
+        local_names = python_locally_assigned_names(caller_node)
+        return {
+            _py_handle_key(name): Taint(frozenset({binding}), frozenset())
+            for name, binding in inherited_python_handles(
+                caller_node, ctx.import_map, self._py_handle_ctors
+            ).items()
+            if name not in local_names
+        }
+
+    def _bind_py_handle(
+        self,
+        node: Node,
+        tainted: _TaintMap,
+        ctx: _FlowCtx,
+        value_node: Node | None = None,
+    ) -> None:
+        # Track the handles a name may hold, in source order. A name assigned
+        # anything else (an `as` alias included) no longer holds the handle it
+        # held before. `value_node` is the assignment whose right side gives
+        # the value, for each target of a chain `a = b = open(p)`.
+        target = python_bound_target(node)
+        if target is None or target.text is None:
+            return
+        if target.type not in (cs.TS_PY_IDENTIFIER, cs.TS_PY_ATTRIBUTE):
+            # `f, other = io.StringIO(), None` binds each name to an element,
+            # which no handle constructor returned here, so every name it
+            # binds drops the handle it held (bot review on PR #2770).
+            for name in _py_pattern_names(target):
+                tainted.pop(_py_handle_key(name), None)
+            return
+        key = _py_handle_key(target.text.decode(cs.ENCODING_UTF8))
+        bound = frozenset(
+            found[1]
+            for handles in self._py_handle_views(tainted)
+            if (
+                found := python_binding_from_node(
+                    value_node or node, ctx.import_map, self._py_handle_ctors, handles
+                )
+            )
+            is not None
+        )
+        if bound:
+            tainted[key] = Taint(bound, frozenset())
+        else:
+            tainted.pop(key, None)
+
+    def _py_handle_accesses(
+        self, node: Node, tainted: _TaintMap, ctx: _FlowCtx
+    ) -> set[tuple[HandleBinding, IODirection]]:
+        return {
+            access
+            for handles in self._py_handle_views(tainted)
+            if (
+                access := python_handle_access(
+                    node, ctx.import_map, self._py_handle_ctors, handles
+                )
+            )
+            is not None
+        }
+
+    @staticmethod
+    def _py_handle_views(tainted: _TaintMap) -> list[dict[str, HandleBinding]]:
+        # One single-handle map per alternative: a name that may hold either
+        # of two handles has each in turn, and a call consults one name's
+        # handle, so every handle a call may act on is seen.
+        held = {
+            key.removeprefix(_PY_HANDLE_KEY): tuple(taint.origins)
+            for key, taint in tainted.items()
+            if key.startswith(_PY_HANDLE_KEY)
+        }
+        width = max((len(bindings) for bindings in held.values()), default=1)
+        return [
+            {name: b[min(i, len(b) - 1)] for name, b in held.items()}
+            for i in range(width)
+        ]
 
     @staticmethod
     def _write_sink_target(
@@ -5403,26 +5837,25 @@ class FlowProcessor:
         # closure: wrappers, conditionals, containers, and call ARGUMENTS all
         # hand the function object onward. The one exception is a call's
         # callee position -- `send()` is the direct invocation the
-        # call-relative path handles -- so calls recurse into arguments only.
+        # call-relative path handles -- so calls expand into arguments only.
         # Over-marking is conservative-safe (escape means the def-site MAY
-        # snapshot), never a lost flow.
-        if expr is None:
-            return
-        if expr.type == cs.TS_PY_CALL:
-            self._note_capture_escapes_in(
-                expr.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
-            )
-            return
-        if expr.type == cs.TS_PY_IDENTIFIER and expr.text is not None:
-            self._note_capture_escape(expr.text.decode(cs.ENCODING_UTF8))
-            return
-        if expr.type == cs.TS_PY_KEYWORD_ARGUMENT:
-            # `other(send=None)`: the label names a PARAMETER, not the
-            # closure; only the value can carry it onward.
-            self._note_capture_escapes_in(expr.child_by_field_name(cs.FIELD_VALUE))
-            return
-        for child in expr.named_children:
-            self._note_capture_escapes_in(child)
+        # snapshot), never a lost flow. Expanded on an explicit stack: a
+        # generated `a or b or ...` nests one node per term (issue #3819).
+        pending = [expr]
+        while pending:
+            current = pending.pop()
+            if current is None:
+                continue
+            if current.type == cs.TS_PY_CALL:
+                pending.append(current.child_by_field_name(cs.TS_FIELD_ARGUMENTS))
+            elif current.type == cs.TS_PY_IDENTIFIER and current.text is not None:
+                self._note_capture_escape(current.text.decode(cs.ENCODING_UTF8))
+            elif current.type == cs.TS_PY_KEYWORD_ARGUMENT:
+                # `other(send=None)`: the label names a PARAMETER, not the
+                # closure; only the value can carry it onward.
+                pending.append(current.child_by_field_name(cs.FIELD_VALUE))
+            else:
+                pending.extend(current.named_children)
 
     def _flush_pending_captures(self) -> None:
         # Scope end: an escaped closure may run at ANY time with any cell

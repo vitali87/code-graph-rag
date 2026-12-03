@@ -39,6 +39,7 @@ from .constants import (
     KEY_TO_VAL,
     NODE_UNIQUE_CONSTRAINTS,
     SNIPPET_NODE_LABELS,
+    TRACE_CONFIRMED_PROPS,
     GlossAnchorState,
     NodeLabel,
     RelationshipType,
@@ -434,16 +435,30 @@ WITH collect(DISTINCT p) + collect(DISTINCT container) + collect(DISTINCT define
 )
 
 
+# Deletes the Folder/File bound to `c` unless a project other than
+# `$project_name` claims it. Another project `q` claims a Folder/File it
+# reaches through Folders and Files from itself or from one of its own
+# Packages, the same two walks as _CYPHER_PROJECT_CLAIMS taken upward.
+_DELETE_UNLESS_CLAIMED_ELSEWHERE = f"""OPTIONAL MATCH (c)<-[:{_SHARED_ENTRY_RELS}*]-(holder)
+WHERE NOT (holder:Folder OR holder:File)
+OPTIONAL MATCH (holder)<-[:{_CONTAINMENT_RELS}*0..]-(q:Project)
+WHERE q.name <> $project_name
+AND (holder:Project OR holder.qualified_name = q.name
+OR holder.qualified_name STARTS WITH (q.name + '.'))
+WITH c, count(q) AS other_claims
+WHERE other_claims = 0
+DETACH DELETE c
+"""
+
+
 # Deletes what `p` claims, except a Folder or File another project claims
 # too: that one only loses `p`'s edges. The named nodes go first, so the
 # check that follows walks up from each Folder/File over what is left; no
 # large list is ever a grouping key, which cost seconds per thousand nodes.
-# Another project `q` claims a Folder/File it reaches through Folders and
-# Files from itself or from one of its own Packages, the same two walks as
-# _CYPHER_PROJECT_CLAIMS taken upward. The resource-to-resource flows go
-# before any of that: both ends of one are shared Resource nodes, so no
-# detach of what `p` claims reaches it, and its `scope` names the function
-# or module that produced it, one of `p`'s qualified names (issue #2746).
+# The resource-to-resource flows go before any of that: both ends of one are
+# shared Resource nodes, so no detach of what `p` claims reaches it, and its
+# `scope` names the function or module that produced it, one of `p`'s
+# qualified names (issue #2746).
 # Matching the scope by name rather than against `owned` takes a flow of a
 # unit cut off from `p` too, and keeps `owned` out of a grouping key. The
 # step follows `match_filter`, so prune's guarded variant removes no flow of
@@ -464,16 +479,7 @@ WITH [c IN owned WHERE c:Folder OR c:File] AS shareable,
 FOREACH (n IN named | DETACH DELETE n)
 WITH shareable
 UNWIND shareable AS c
-OPTIONAL MATCH (c)<-[:{_SHARED_ENTRY_RELS}*]-(holder)
-WHERE NOT (holder:Folder OR holder:File)
-OPTIONAL MATCH (holder)<-[:{_CONTAINMENT_RELS}*0..]-(q:Project)
-WHERE q.name <> $project_name
-AND (holder:Project OR holder.qualified_name = q.name
-OR holder.qualified_name STARTS WITH (q.name + '.'))
-WITH c, count(q) AS other_claims
-WHERE other_claims = 0
-DETACH DELETE c
-"""
+{_DELETE_UNLESS_CLAIMED_ELSEWHERE}"""
 
 
 CYPHER_DELETE_PROJECT = _delete_project()
@@ -552,6 +558,28 @@ def _sweep_detached() -> str:
         "WITH nested\n"
         for label in _DETACHABLE_LABELS
     )
+
+
+# The orphan prune's delete for a Folder whose directory is still on disk but
+# outside this project's walk (`.cgrignore`, `--exclude`; issue #2884). Folder
+# identity is the absolute path, so one checkout indexed under two names, or a
+# project nested in another, shares the node, and DETACH DELETE took it out of
+# the other project's tree too. This project's own containment edges go first
+# (from its Project or one of its Packages), then the Folder, only when no
+# other project still claims it. A Package under a longer registered name
+# (`demo.copy.pkg` beside `demo`) is that project's, so its edge stays: taken,
+# the claim check would find no other holder and delete the Folder from it.
+CYPHER_RELEASE_FOLDER = f"""
+OPTIONAL MATCH (longer:Project) WHERE longer.name STARTS WITH $project_prefix
+WITH collect(longer.name) AS nested
+MATCH (holder)-[r:CONTAINS_FOLDER]->(:Folder {{absolute_path: $path}})
+WHERE (holder:Project AND holder.name = $project_name)
+OR (holder:Package AND ({_belongs_to_named("holder")}))
+DELETE r
+"""
+CYPHER_DELETE_UNCLAIMED_FOLDER = (
+    "MATCH (c:Folder {absolute_path: $path})\n" + _DELETE_UNLESS_CLAIMED_ELSEWHERE
+)
 
 
 # Run after CYPHER_DELETE_PROJECT: the project's Packages and Modules that no
@@ -846,13 +874,6 @@ CYPHER_RETURN_COUNT = (
 )
 CYPHER_SET_PROPS_RETURN_COUNT = f"SET r += row.props\n{CYPHER_RETURN_COUNT}"
 
-CYPHER_GET_FUNCTION_SOURCE_LOCATION = """
-MATCH (m:Module)-[:DEFINES]->(n)
-WHERE id(n) = $node_id
-RETURN n.qualified_name AS qualified_name, n.start_line AS start_line,
-       n.end_line AS end_line, m.path AS path, n.absolute_path AS absolute_path
-"""
-
 # One source for every definition lookup (issue #1925): see
 # DEFINITION_NODE_LABELS. Sorted so the generated Cypher is stable across runs
 # rather than varying with frozenset iteration order.
@@ -925,6 +946,22 @@ OPTIONAL MATCH (m:Module)-[:{_SNIPPET_CONTAINMENT}*1..{SNIPPET_MODULE_FALLBACK_M
 RETURN n.name AS name, n.start_line AS start, n.end_line AS end, coalesce(n.path, m.path) AS path,
        n.absolute_path AS absolute_path, n.docstring AS docstring
 ORDER BY labels(n)[0], coalesce(n.path, m.path), n.start_line
+LIMIT 1
+"""
+
+# Any definition by node id, read as the lookup above reads it (issue #3677).
+# Matching only what a Module DEFINES directly missed every method (its class
+# DEFINES_METHOD it) and every nested or local function (its parent DEFINES
+# it), so in a method-only language almost no id had source. The node's own
+# path comes first; the module reached through the containment edges serves a
+# node without one.
+CYPHER_GET_FUNCTION_SOURCE_LOCATION = f"""
+MATCH (n) WHERE id(n) = $node_id AND {_any_label("n", _GRAPH_DEFINITION_LABELS)}
+OPTIONAL MATCH (m:Module)-[:{_SNIPPET_CONTAINMENT}*1..{SNIPPET_MODULE_FALLBACK_MAX_DEPTH}]->(n)
+RETURN n.qualified_name AS qualified_name, n.start_line AS start_line,
+       n.end_line AS end_line, coalesce(n.path, m.path) AS path,
+       n.absolute_path AS absolute_path
+ORDER BY coalesce(n.path, m.path)
 LIMIT 1
 """
 
@@ -1219,6 +1256,45 @@ def build_merge_relationship_query(
     return query
 
 
+def build_update_site_less_relationship_query(
+    from_label: str,
+    from_key: str,
+    rel_type: str,
+    to_label: str,
+    to_key: str,
+    site_keys: tuple[str, ...],
+) -> str:
+    # A row without its relationship's site keys belongs on the pair's
+    # site-less edge. A MERGE cannot name "the edge with none of these", and
+    # on the endpoints alone it matches every located edge too (issue #2879).
+    site_less = " AND ".join(f"r.{key} IS NULL" for key in site_keys)
+    return (
+        f"MATCH (a:{from_label} {{{from_key}: row.from_val}})"
+        f"-[r:{rel_type}]->(b:{to_label} {{{to_key}: row.to_val}})\n"
+        f"WHERE {site_less}\n"
+        "SET r += row.props\n"
+        f"RETURN DISTINCT row.{KEY_ROW_INDEX} AS {KEY_ROW_INDEX}"
+    )
+
+
+def build_create_site_less_relationship_query(
+    from_label: str,
+    from_key: str,
+    rel_type: str,
+    to_label: str,
+    to_key: str,
+) -> str:
+    # Returns each written row's ordinal, so a caller that folded several
+    # rows into one edge can count every row it stands for.
+    return (
+        f"MATCH (a:{from_label} {{{from_key}: row.from_val}}), "
+        f"(b:{to_label} {{{to_key}: row.to_val}})\n"
+        f"CREATE (a)-[r:{rel_type}]->(b)\n"
+        "SET r += row.props\n"
+        f"RETURN row.{KEY_ROW_INDEX} AS {KEY_ROW_INDEX}"
+    )
+
+
 def build_create_node_query(label: str, id_key: str) -> str:
     return f"CREATE (n:{label} {{{id_key}: row.id}})\nSET n += row.props"
 
@@ -1302,6 +1378,7 @@ CYPHER_GRAPH_DEFINITION = f"""MATCH (n)
 WHERE {_any_label("n", _GRAPH_DEFINITION_LABELS)} AND n.qualified_name = $qn AND n.qualified_name STARTS WITH $project_prefix
 RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.name AS name,
        n.path AS path, n.start_line AS start_line, n.end_line AS end_line,
+       n.start_col AS start_col,
        n.decorated_start_line AS decorated_start_line, n.decorators AS decorators,
        n.name_start_line AS name_start_line, n.docstring AS docstring
 {_DEFINITION_TIEBREAK}
@@ -1934,7 +2011,8 @@ WHERE m.qualified_name STARTS WITH $project_prefix
           WHERE t.qualified_name <> longer_project
             AND NOT t.qualified_name STARTS WITH (longer_project + '.'))
 RETURN DISTINCT m.qualified_name AS from_qn, m.path AS from_path,
-       t.qualified_name AS to_qn, r.imported_name AS imported_name"""
+       t.qualified_name AS to_qn, r.imported_name AS imported_name,
+       r.import_scope AS import_scope"""
 # The import statements that bind a symbol BY NAME into or out of the
 # touched files (issue #2516), one row per bound name: an importer of a
 # touched module still naming a symbol the edit removed, and a touched
@@ -2138,7 +2216,11 @@ DETACH DELETE n"""
 
 # Trace write-back (issue #1526): a static edge the runtime observed is
 # upgraded in place, on every site it has, so the upgrade never creates a
-# site-less duplicate beside the located ones.
+# site-less duplicate beside the located ones. It carries the whole
+# observation, `resolution` and the `dynamic_*` properties alike: a
+# site-less row would land on a site-less edge of its own (issue #2879).
+# Each property is named, with `coalesce` so one the observation lacks
+# keeps the edge's value, as `SET r += map` would.
 # Only the static edge(s) of the pair are confirmed: a trace-only edge from
 # an earlier run can sit beside a static one on the same pair and must keep
 # its `dynamic` label.
@@ -2151,6 +2233,11 @@ _TRACE_CALLABLE_LABELS = frozenset(
 )
 
 
+_TRACE_CONFIRM_ASSIGNMENTS = ", ".join(
+    f"r.{key} = coalesce(${key}, r.{key})" for key in TRACE_CONFIRMED_PROPS
+)
+
+
 def build_trace_confirm_calls_query(from_label: str, to_label: str) -> str:
     for label in (from_label, to_label):
         if label not in _TRACE_CALLABLE_LABELS:
@@ -2159,7 +2246,7 @@ def build_trace_confirm_calls_query(from_label: str, to_label: str) -> str:
         f"MATCH (a:{from_label} {{qualified_name: $from_qn}})"
         f"-[r:CALLS]->(b:{to_label} {{qualified_name: $to_qn}})\n"
         "WHERE coalesce(r.static_missed, false) = false\n"
-        "SET r.resolution = $resolution"
+        f"SET {_TRACE_CONFIRM_ASSIGNMENTS}"
     )
 
 

@@ -31,13 +31,17 @@ from .constants import (
     HTTP_WRITE_VERBS,
     KEY_KIND,
     PY_SCOPE_BOUNDARIES,
-    SQL_READ_KEYWORDS,
-    SQL_WRITE_KEYWORDS,
     WRITABLE_MEMBER_KINDS,
     IODirection,
     ResourceKind,
 )
 from .descriptor import LANGUAGE_DESCRIPTORS, LanguageDescriptor
+from .env_bindings import (
+    EnvAliases,
+    destructured_pattern,
+    env_mapping_kind,
+    object_pattern_reads,
+)
 from .extract import (
     binding_targets_values,
     call_name,
@@ -74,6 +78,7 @@ from .py_handles import (
     inline_python_handle,
     python_binding_from_node,
     python_stream_target,
+    sql_direction,
 )
 from .registry import (
     IO_ARG_HANDLE_SINKS,
@@ -414,19 +419,27 @@ class IOAccessProcessor:
         self._selection = selection
         self._enabled = selection.io_enabled
         # Sibling-file lookups for the package-level field map: Go splits a
-        # struct declaration and its method files across one directory.
-        self._module_paths = module_paths or {}
+        # struct declaration and its method files across one directory. This
+        # map and the next are the run's, held as given: an empty one is
+        # still filled after this processor is built (issue #3818).
+        self._module_paths = module_paths if module_paths is not None else {}
         self._ast_cache = ast_cache
         # Go module qn -> `package` clause; membership is (directory, clause),
         # so an external `package svc_test` file shares a directory with
         # `package svc` production files without sharing their fields.
-        self._go_package_names: Mapping[str, str] = go_package_names or {}
+        self._go_package_names: Mapping[str, str] = (
+            go_package_names if go_package_names is not None else {}
+        )
         # (package_qn, sorted root ids of every participating file) ->
         # {field name: service stem} for connect-client-typed struct fields
         # (issue #912). Fingerprinting EVERY root id keys out stale entries
         # when a long-lived processor (realtime updater) re-parses ANY file
         # of the package: a re-parsed file gets a new root id.
         self._rpc_field_cache: dict[tuple[str, tuple[int, ...]], dict[str, str]] = {}
+        # Per-caller: resolves a name standing for an env mapping (`const env =
+        # process.env`), so `env.KEY` reads KEY (issue #2753). Reset for each
+        # caller by _emit_direct_sinks; the processor walks one caller at a time.
+        self._env_aliases: EnvAliases | None = None
         # Whether a nested inline callable gets a caller pass of its own; set
         # per caller by process_io_for_caller (issue #2772).
         self._has_own_pass: Callable[[Node], bool] = _always_own_pass
@@ -571,6 +584,23 @@ class IOAccessProcessor:
         params = inherited | self._param_names(caller_node, descriptor)
         if descriptor.enclosing_scope_shadows:
             params |= self._enclosing_scope_names(caller_node, descriptor)
+
+        def head_is_live(head: str) -> bool:
+            return head not in params and head_is_genuine_module(
+                import_map.get(head), head
+            )
+
+        # An alias's `process` is resolved where the alias is bound, so only
+        # the imports are judged here (bot review on PR #2767).
+        self._env_aliases = EnvAliases(
+            caller_node,
+            descriptor,
+            member_reads,
+            lambda head: head_is_genuine_module(import_map.get(head), head),
+        )
+        self._emit_param_env_reads(
+            caller_node, caller_spec, member_reads, descriptor, head_is_live
+        )
         self._walk_scope(
             statements,
             frozenset(params),
@@ -1069,6 +1099,44 @@ class IOAccessProcessor:
             )
         self._emit(caller_spec, sink.direction, sink.kind, identity)
 
+    def _emit_param_env_reads(
+        self,
+        caller_node: Node,
+        caller_spec: tuple[str, str, str],
+        member_reads: tuple[tuple[str, ResourceKind], ...],
+        descriptor: LanguageDescriptor,
+        head_is_live: Callable[[str], bool],
+    ) -> None:
+        # `function f({ PORT } = process.env)`: the default sits in the
+        # parameter list, which the body walk never visits (issue #2753).
+        params = caller_node.child_by_field_name(descriptor.params_field)
+        if params is None or not member_reads:
+            return
+        for param in params.named_children:
+            for slot in param.named_children:
+                self._emit_env_destructure(
+                    slot, caller_spec, member_reads, head_is_live
+                )
+
+    def _emit_env_destructure(
+        self,
+        node: Node,
+        caller_spec: tuple[str, str, str],
+        member_reads: tuple[tuple[str, ResourceKind], ...],
+        head_is_live: Callable[[str], bool],
+    ) -> bool:
+        # `const { PORT, DB: url } = process.env` reads each property it names
+        # (issue #2753). True when `node` is such a destructured env mapping.
+        pattern = destructured_pattern(node)
+        if pattern is None:
+            return False
+        kind = env_mapping_kind(node, member_reads, head_is_live)
+        if kind is None:
+            return False
+        for _local, key in object_pattern_reads(pattern):
+            self._emit(caller_spec, IODirection.READ, kind, key)
+        return True
+
     def _emit_member_read(
         self,
         node: Node,
@@ -1082,26 +1150,49 @@ class IOAccessProcessor:
         # (subscript) read env var X. Match on the object prefix; skip when the prefix
         # head (`process`) is shadowed by a local binding or a non-global import,
         # mirroring the call-sink shadow rules.
+
+        def head_is_live(head: str) -> bool:
+            return head not in in_scope and head_is_genuine_module(
+                import_map.get(head), head
+            )
+
+        if self._emit_env_destructure(node, caller_spec, member_reads, head_is_live):
+            return
+        if (
+            self._env_aliases is not None
+            and (obj := node.child_by_field_name(descriptor.object_field)) is not None
+            and (alias_kind := self._env_aliases.kind_of(obj)) is not None
+        ):
+            # `env.KEY` where `const env = process.env` (issue #2753).
+            self._emit_member_access(node, caller_spec, alias_kind, descriptor)
+            return
         obj_text = self._member_object_text(node, descriptor)
         if obj_text is None:
             return
         for prefix, kind in member_reads:
             if obj_text != prefix:
                 continue
-            head = prefix.partition(cs.SEPARATOR_DOT)[0]
-            if head in in_scope or not head_is_genuine_module(
-                import_map.get(head), head
-            ):
-                return
-            identity = self._member_identity(node, descriptor)
-            for direction in self._member_directions(node, descriptor):
-                # Assigning `$_GET["q"]` rewrites a local copy of the request;
-                # only an environment entry outlives the assignment (children
-                # inherit it), so only that is a write of the resource.
-                if direction == IODirection.WRITE and kind not in WRITABLE_MEMBER_KINDS:
-                    continue
-                self._emit(caller_spec, direction, kind, identity)
+            if head_is_live(prefix.partition(cs.SEPARATOR_DOT)[0]):
+                self._emit_member_access(node, caller_spec, kind, descriptor)
             return
+
+    def _emit_member_access(
+        self,
+        node: Node,
+        caller_spec: tuple[str, str, str],
+        kind: ResourceKind,
+        descriptor: LanguageDescriptor,
+    ) -> None:
+        # One access of the member's key, in each direction its position
+        # gives (_member_directions): a read, a write, or both for `+=`.
+        identity = self._member_identity(node, descriptor)
+        for direction in self._member_directions(node, descriptor):
+            # Assigning `$_GET["q"]` rewrites a local copy of the request;
+            # only an environment entry outlives the assignment (children
+            # inherit it), so only that is a write of the resource.
+            if direction == IODirection.WRITE and kind not in WRITABLE_MEMBER_KINDS:
+                continue
+            self._emit(caller_spec, direction, kind, identity)
 
     @staticmethod
     def _member_object_text(node: Node, descriptor: LanguageDescriptor) -> str | None:
@@ -1837,7 +1928,7 @@ class IOAccessProcessor:
             and binding.kind == ResourceKind.DATABASE
         ):
             # java.sql `execute(sql)`: refine by the SQL first keyword.
-            direction = self._sql_direction(call_node, direction, descriptor)
+            direction = sql_direction(call_node, direction, descriptor)
         self._emit(caller_spec, direction, binding.kind, binding.identity)
         return True
 
@@ -2482,36 +2573,9 @@ class IOAccessProcessor:
         if direction is None:
             return False
         if binding.kind == ResourceKind.DATABASE and method.startswith("execute"):
-            direction = self._sql_direction(call_node, direction)
+            direction = sql_direction(call_node, direction)
         self._emit(caller_spec, direction, binding.kind, binding.identity)
         return True
-
-    def _sql_direction(
-        self,
-        call_node: Node,
-        fallback: IODirection,
-        descriptor: LanguageDescriptor | None = None,
-    ) -> IODirection:
-        # ponytail: first-keyword heuristic only; a full SQL parse is the
-        # upgrade path if execute() direction precision ever matters.
-        if descriptor is not None:
-            sql = literal_target(
-                call_node,
-                0,
-                string_type=descriptor.string_type,
-                content_type=descriptor.string_content_type,
-                keyword_arg_type=descriptor.keyword_arg_type,
-            )
-        else:
-            sql = literal_target(call_node, 0)
-        if sql == DYNAMIC_TARGET:
-            return fallback
-        head = sql.strip().split(maxsplit=1)[0].upper() if sql.strip() else ""
-        if head in SQL_READ_KEYWORDS:
-            return IODirection.READ
-        if head in SQL_WRITE_KEYWORDS:
-            return IODirection.WRITE
-        return fallback
 
     def _emit(
         self,

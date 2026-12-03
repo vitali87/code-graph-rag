@@ -10,6 +10,8 @@ from ... import constants as cs
 from ... import logs
 from ..cpp import utils as cpp_utils
 from ..csharp import utils as csharp_utils
+from ..lean import utils as lean_utils
+from ..lean.names import lean_candidates
 from ..utils import safe_decode_text
 from .utils import find_child_by_type
 
@@ -245,6 +247,18 @@ def extract_parent_classes(
             if (parent_name := php_base_simple_name(child))
         )
 
+    # A PHP `use Describes;` in a class body copies the trait's methods into
+    # the class, so `$this->describe()` reaches them as a mixin's would
+    # (issue #3169).
+    if body := find_child_by_type(class_node, cs.TS_PHP_DECLARATION_LIST):
+        parent_classes.extend(
+            resolve_to_qn(trait_name, module_qn)
+            for use in body.children
+            if use.type == cs.TS_PHP_USE_DECLARATION
+            for child in use.children
+            if (trait_name := php_base_simple_name(child))
+        )
+
     if class_node.type == cs.TS_RS_TRAIT_ITEM:
         parent_classes.extend(
             _rust_supertrait_parents(class_node, module_qn, resolve_to_qn)
@@ -292,7 +306,38 @@ def extract_parent_classes(
             extract_scala_parent_classes(class_node, module_qn, resolve_to_qn)
         )
 
+    if class_node.type == cs.TS_LEAN_STRUCTURE:
+        # A Lean base is found by scope, across files, once every type is
+        # registered (lean_base_refs carries the names to try). Until then
+        # the base is placed in this module under its most local name.
+        parent_classes.extend(
+            f"{module_qn}{cs.SEPARATOR_DOT}{candidates[0]}"
+            for candidates in _lean_base_candidates(class_node)
+        )
+
     return parent_classes
+
+
+def _lean_base_candidates(class_node: Node) -> list[list[str]]:
+    scope = lean_utils.lean_scope_at(class_node)
+    return [
+        lean_candidates(written, scope)
+        for written in lean_utils.lean_base_names(class_node)
+    ]
+
+
+def lean_base_refs(class_node: Node) -> list[str]:
+    """Each base of a Lean `structure` as one string: the name as written,
+    then the full names it can stand for in the order they are tried."""
+    if class_node.type != cs.TS_LEAN_STRUCTURE:
+        return []
+    return [
+        cs.LEAN_CANDIDATE_SEPARATOR.join((written, *candidates))
+        for written, candidates in zip(
+            lean_utils.lean_base_names(class_node),
+            _lean_base_candidates(class_node),
+        )
+    ]
 
 
 def _rust_supertrait_parents(
