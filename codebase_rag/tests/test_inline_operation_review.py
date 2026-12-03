@@ -814,3 +814,53 @@ def test_inline_leaves_a_call_whose_return_names_a_type_from_another_module(
     root, store = _build(temp_repo, _TYPE_NAME_FILES)
     _inline(root, store, "web.models.asUser")
     assert (root / "web/app.ts").read_text() == _TYPE_NAME_FILES["web/app.ts"]
+
+
+def test_inline_leaves_call_when_property_read_would_reorder(temp_repo: Path) -> None:
+    # `helper(m, m.value)` returning `m.value - x` reads the argument before
+    # the body's `m.value`; substituting would flip the order and change 1 to
+    # -1 when `value` has a getter with a side effect (Greptile, PR #2932).
+    source = (
+        "class Meter:\n"
+        "    def __init__(self):\n"
+        "        self.n = 0\n\n"
+        "    @property\n"
+        "    def value(self):\n"
+        "        self.n += 1\n"
+        "        return self.n\n\n\n"
+        "def helper(m, x):\n"
+        "    return m.value - x\n\n\n"
+        "def run():\n"
+        "    m = Meter()\n"
+        "    return helper(m, m.value)\n"
+    )
+    root, store = _build(temp_repo, {"pkg/__init__.py": "", "pkg/meter.py": source})
+    before = _python(root, "from pkg.meter import run; print(run())")
+    assert before == "1"
+    report = _inline(root, store, "pkg.meter.helper")
+    assert report is not None
+    assert not report.definition_removed
+    assert _python(root, "from pkg.meter import run; print(run())") == before
+
+
+def test_inline_nested_calls_leave_overlapping_site_without_error(
+    temp_repo: Path,
+) -> None:
+    # `helper(helper(1))` produces nested spans in one file; leaving the
+    # overlapping site unchanged avoids PatcherError and preserves behavior
+    # (Greptile, PR #2932).
+    source = (
+        "def helper(x):\n"
+        "    return x + 1\n\n\n"
+        "def run():\n"
+        "    return helper(helper(1))\n"
+    )
+    root, store = _build(temp_repo, {"pkg/__init__.py": "", "pkg/nest.py": source})
+    before = _python(root, "from pkg.nest import run; print(run())")
+    assert before == "3"
+    report = _inline(root, store, "pkg.nest.helper")
+    assert report is not None
+    assert report.applied
+    assert len(report.sites) == 1
+    assert not report.definition_removed
+    assert _python(root, "from pkg.nest import run; print(run())") == before

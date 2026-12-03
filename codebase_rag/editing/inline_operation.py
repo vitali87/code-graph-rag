@@ -49,8 +49,9 @@ from .patcher import Patcher, SpanEdit, apply_span_edits, line_col_to_byte
 from .sites import call_node_at
 from .transaction import StagedTree, VerificationResult
 
-# Evaluating any of these runs code, so an argument moved past one of them
-# no longer runs first (Greptile, PR #2058).
+# Evaluating any of these can run user code (calls, getters, subscripts,
+# operators), so an argument moved past one of them no longer runs first
+# (Greptile, PR #2058/#2932).
 _EVALUATING = frozenset(
     {
         cs.TS_PY_CALL,
@@ -59,6 +60,18 @@ _EVALUATING = frozenset(
         cs.TS_PY_YIELD,
         cs.TS_JS_YIELD_EXPRESSION,
         cs.TS_AWAIT_EXPRESSION,
+        cs.TS_PY_ATTRIBUTE,
+        cs.TS_MEMBER_EXPRESSION,
+        cs.TS_PY_SUBSCRIPT,
+        cs.TS_SUBSCRIPT_EXPRESSION,
+        cs.TS_PY_BINARY_OPERATOR,
+        cs.TS_BINARY_EXPRESSION,
+        cs.TS_PY_COMPARISON_OPERATOR,
+        cs.TS_PY_UNARY_OPERATOR,
+        cs.TS_JS_UNARY_EXPRESSION,
+        cs.TS_JS_UPDATE_EXPRESSION,
+        cs.TS_PY_NOT_OPERATOR,
+        cs.TS_TEMPLATE_STRING,
     }
 )
 # A read under one of these may run zero times or many times.
@@ -343,6 +356,14 @@ class Inliner:
         call = call_node_at(root, line, col, _site_end(row))
         args_node = _find_call_arguments_node(call) if call is not None else None
         if call is None or args_node is None:
+            return None
+        # Nested calls (`helper(helper(1))`) produce overlapping spans in one
+        # file: leave overlapping sites unchanged so `apply_span_edits` never
+        # raises `PatcherError` and the definition stays intact (PR #2932).
+        if any(
+            call.start_byte < existing.end and existing.start < call.end_byte
+            for existing in edits.get(c_path, ())
+        ):
             return None
         if not _scope_safe(callee.free, c_path == callee.path, c_language, root, call):
             return None

@@ -14,6 +14,8 @@ from unittest.mock import MagicMock, patch
 
 from typer.testing import CliRunner
 
+from codebase_rag import constants as cs
+from codebase_rag import cypher_queries as cq
 from codebase_rag.cli import app
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.tests.extract_inline_helpers import (
@@ -22,14 +24,20 @@ from codebase_rag.tests.extract_inline_helpers import (
     _extract_inline_repo,  # noqa: F401 - pytest fixture
     _project_qn,
 )
+from codebase_rag.tests.test_cli_edit_partial_graph import PARTIAL, MarkerConnection
 from evals.cgr_graph import _StatefulIngestor
 
 Repo = tuple[Path, _StatefulIngestor, GraphUpdater]
 
 
-def _invoke(repo: Repo, args: list[str]):
+def _invoke(repo: Repo, args: list[str], connection: object | None = None):
     root, store, updater = repo
-    project_and_fetch = MagicMock(return_value=(PROJECT, store.fetch_all, MagicMock()))
+    ingestor = (
+        connection
+        if connection is not None
+        else MagicMock(**{"fetch_all.return_value": []})
+    )
+    project_and_fetch = MagicMock(return_value=(PROJECT, store.fetch_all, ingestor))
     with (
         patch("codebase_rag.graph_cli._project_and_fetch", project_and_fetch),
         patch("codebase_rag.graph_updater.GraphUpdater", return_value=updater),
@@ -138,3 +146,54 @@ def test_inline_dry_run_writes_nothing(extract_inline_repo: Repo) -> None:
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["applied"] is False
     assert (root / "pkg/app.py").read_text() == before
+
+
+def test_extract_and_inline_refuse_partial_graph(extract_inline_repo: Repo) -> None:
+    # Both commands use `_guarded_edit_reingest`, so an already-partial graph is
+    # refused before planning and neither file changes on disk (Greptile, PR #2932).
+    root = extract_inline_repo[0]
+    before_report = (root / "pkg/report.py").read_text()
+    before_app = (root / "pkg/app.py").read_text()
+
+    extract_res = _invoke(
+        extract_inline_repo,
+        ["extract", _project_qn("pkg.report.build"), "3", "11", "accumulate"],
+        connection=MarkerConnection([PARTIAL]),
+    )
+    assert extract_res.exit_code == 1
+    assert (root / "pkg/report.py").read_text() == before_report
+
+    inline_res = _invoke(
+        extract_inline_repo,
+        ["inline", _project_qn("pkg.util.wrapper")],
+        connection=MarkerConnection([PARTIAL]),
+    )
+    assert inline_res.exit_code == 1
+    assert (root / "pkg/app.py").read_text() == before_app
+
+
+def test_extract_marks_graph_partial_when_reingest_fails_mid_write(
+    extract_inline_repo: Repo,
+) -> None:
+    root, _store, updater = extract_inline_repo
+    connection = MarkerConnection()
+
+    def failing_reingest(paths: list[str], before_write=None):
+        if before_write is not None:
+            before_write()
+        updater.reingest_mutated = True
+        raise RuntimeError("store went away mid-write")
+
+    with patch.object(updater, "reingest", side_effect=failing_reingest):
+        result = _invoke(
+            extract_inline_repo,
+            ["extract", _project_qn("pkg.report.build"), "3", "11", "accumulate"],
+            connection=connection,
+        )
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["applied"] is True
+    assert payload["graph_incomplete"] is True
+    assert cq.CYPHER_MARK_CLI_SYNC_INCOMPLETE in connection.writes
+    assert cs.KEY_VERDICT in payload

@@ -722,7 +722,7 @@ def _assigned_names(statements: list[Node]) -> list[str]:
 
 
 def _declared_here(statements: list[Node], name: str) -> bool:
-    return _declarator(statements, name) is not None
+    return _declarator(statements, name, _FUNCTION_SCOPES) is not None
 
 
 def _declarator(
@@ -736,10 +736,16 @@ def _declarator(
                 continue
             if current.type in _JS_DECLARATORS:
                 named = current.child_by_field_name(cs.FIELD_NAME)
-                if named is not None and _text(named) == name:
+                if named is not None and _pattern_declares(named, name):
                     return current
             stack.extend(current.children)
     return None
+
+
+def _pattern_declares(target: Node, name: str) -> bool:
+    bound: list[str] = []
+    _targets(target, bound)
+    return name in bound
 
 
 def _declaration_keyword(parts: _Span, fresh: list[str]) -> str:
@@ -748,7 +754,7 @@ def _declaration_keyword(parts: _Span, fresh: list[str]) -> str:
     PR #2932); a `var` stays a `var`, so a later redeclaration still parses."""
     kinds: set[str | None] = set()
     for name in fresh:
-        declarator = _declarator(parts.statements, name)
+        declarator = _declarator(parts.statements, name, _FUNCTION_SCOPES)
         holder = declarator.parent if declarator is not None else None
         kinds.add(holder.type if holder is not None else None)
     if kinds == {cs.TS_VARIABLE_DECLARATION}:
@@ -790,9 +796,20 @@ def _ts_input_types(
         if name in typed or name in implicit:
             continue
         declarator = _declarator(parts.before, name, _FUNCTION_SCOPES)
+        named = (
+            declarator.child_by_field_name(cs.FIELD_NAME)
+            if declarator is not None
+            else None
+        )
+        # Only a plain identifier declarator (`const x: T = ...`) annotates
+        # `name` directly; a destructuring declarator (`const { x }: Obj = ...`)
+        # annotates the whole pattern, not `x`.
         annotation = (
             declarator.child_by_field_name(cs.FIELD_TYPE)
             if declarator is not None
+            and named is not None
+            and named.type == cs.TS_IDENTIFIER
+            and _text(named) == name
             else None
         )
         if annotation is None:

@@ -2535,10 +2535,17 @@ def move_command(
         raise typer.Exit(code=1)
 
 
-def _emit_edit_report(report: ExtractReport | InlineReport, dry_run: bool) -> None:
+def _emit_edit_report(
+    report: ExtractReport | InlineReport,
+    dry_run: bool,
+    marker_error: str | None = None,
+) -> None:
     payload = dict(report._asdict())
     payload[cs.KEY_VERDICT] = report.verdict._asdict() if report.verdict else None
     typer.echo(json.dumps(payload, indent=cs.MCP_JSON_INDENT, sort_keys=True))
+    if marker_error is not None:
+        typer.echo(marker_error, err=True)
+        raise typer.Exit(code=1)
     if not report.applied and not dry_run:
         raise typer.Exit(code=1)
 
@@ -2589,21 +2596,28 @@ def extract_command(
             queries=queries,
             project_name=name,
         )
-        try:
-            report = extract(
-                repo_path.resolve(),
-                fetch_all,
-                name,
-                qualified_name,
-                (start_line, end_line),
-                new_name,
-                dry_run=dry_run,
-                reingest=updater.reingest,
+        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
+            reingest,
+            marker,
+        ):
+            try:
+                report = extract(
+                    repo_path.resolve(),
+                    fetch_all,
+                    name,
+                    qualified_name,
+                    (start_line, end_line),
+                    new_name,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                )
+            except ExtractRefused as refused:
+                typer.echo(str(refused), err=True)
+                raise typer.Exit(code=1) from refused
+            marker_error = (
+                _mark_edit_partial(marker, name) if report.graph_incomplete else None
             )
-        except ExtractRefused as refused:
-            typer.echo(str(refused), err=True)
-            raise typer.Exit(code=1) from refused
-    _emit_edit_report(report, dry_run)
+    _emit_edit_report(report, dry_run, marker_error)
 
 
 @app.command(
@@ -2649,19 +2663,26 @@ def inline_command(
             queries=queries,
             project_name=name,
         )
-        try:
-            report = inline(
-                repo_path.resolve(),
-                fetch_all,
-                name,
-                qualified_name,
-                dry_run=dry_run,
-                reingest=updater.reingest,
+        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
+            reingest,
+            marker,
+        ):
+            try:
+                report = inline(
+                    repo_path.resolve(),
+                    fetch_all,
+                    name,
+                    qualified_name,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                )
+            except InlineRefused as refused:
+                typer.echo(str(refused), err=True)
+                raise typer.Exit(code=1) from refused
+            marker_error = (
+                _mark_edit_partial(marker, name) if report.graph_incomplete else None
             )
-        except InlineRefused as refused:
-            typer.echo(str(refused), err=True)
-            raise typer.Exit(code=1) from refused
-    _emit_edit_report(report, dry_run)
+    _emit_edit_report(report, dry_run, marker_error)
 
 
 @app.command(

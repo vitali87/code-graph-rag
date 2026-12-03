@@ -1016,3 +1016,49 @@ def test_extract_refuses_a_body_sharing_a_line_with_its_header(
     qn = rel.rsplit(".", 1)[0].replace("/", ".") + ".emit"
     message = _refused(temp_repo, rel, source, qn, (1, 1))
     assert "shares line 1" in message
+
+
+def test_extract_js_destructured_output_keeps_its_declaration(temp_repo: Path) -> None:
+    # Extracting `const { a } = obj;` before `return a;` must emit
+    # `const a = part(obj);`, not an undeclared `a = part(obj);` that throws
+    # ReferenceError under strict mode (Greptile, PR #2932).
+    source = (
+        '"use strict";\n'
+        "function pick(obj) {\n"
+        "  const { a } = obj;\n"
+        "  return a;\n"
+        "}\n"
+        "console.log(pick({ a: 42 }));\n"
+    )
+    root = _repo(temp_repo, {"src/pick.js": source})
+    store, updater = _index(root)
+    report = extract(
+        root,
+        store.fetch_all,
+        PROJECT,
+        _project_qn("src.pick.pick"),
+        (3, 3),
+        "part",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    text = (root / "src/pick.js").read_text()
+    assert "  const a = part(obj);\n" in text, text
+    assert _run_node(root / "src/pick.js") == "42"
+
+
+def test_extract_ts_destructured_input_does_not_copy_object_annotation(
+    temp_repo: Path,
+) -> None:
+    # `const { a }: { a: number } = obj;` annotates the whole pattern, not `a`;
+    # extracting a span that reads `a` must refuse rather than typing `a` as
+    # `{ a: number }`.
+    source = (
+        "function pick(obj: { a: number }): number {\n"
+        "  const { a }: { a: number } = obj;\n"
+        "  const out = a + 1;\n"
+        "  return out;\n"
+        "}\n"
+    )
+    message = _refused(temp_repo, "src/pick.ts", source, "src.pick.pick", (3, 3))
+    assert "a" in message
