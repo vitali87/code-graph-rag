@@ -135,7 +135,9 @@ class Extractor:
         if py_method is not None:
             inputs = [i for i in inputs if i != py_method.receiver]
         holder = _definition_holder(node)
-        _refuse_destination_collision(holder, new_name)
+        _refuse_destination_collision(
+            holder, new_name, is_method=py_method is not None or js_method is not None
+        )
         if py_method is None and js_method is None:
             _refuse_shadowed_helper(node, new_name)
         # Generated text follows the file's newline style, so a CRLF file does
@@ -349,6 +351,7 @@ _JS_CLASS_MEMBERS = frozenset(
         cs.TS_METHOD_DEFINITION,
         cs.TS_PUBLIC_FIELD_DEFINITION,
         cs.TS_JS_FIELD_DEFINITION,
+        cs.TS_METHOD_SIGNATURE,
     }
 )
 
@@ -391,27 +394,85 @@ def _js_class_member_names(class_body: Node, out: list[str]) -> None:
             out.append(name)
 
 
-def _refuse_destination_collision(holder: Node, new_name: str) -> None:
-    """Refuse when the scope where the extracted helper will be inserted
-    already defines `new_name` (Greptile, PR #2932)."""
+_EXTRA_NAMED_DECLS = frozenset(
+    {
+        cs.TS_FUNCTION_SIGNATURE,
+        cs.TS_TYPE_ALIAS_DECLARATION,
+        cs.TS_INTERFACE_DECLARATION,
+    }
+)
+
+
+def _extra_decl_binds(node: Node, out: list[str]) -> None:
+    """Bindings from TS ambient/type/interface declarations and Python `type`
+    aliases that `_binds` does not walk."""
+    if node.type == cs.TS_AMBIENT_DECLARATION:
+        for child in node.named_children:
+            _extra_decl_binds(child, out)
+        return
+    if node.type in _EXTRA_NAMED_DECLS:
+        name_node = node.child_by_field_name(cs.FIELD_NAME)
+        if name_node is not None and (name := _text(name_node)) and name not in out:
+            out.append(name)
+        return
+    if node.type == cs.TS_PY_TYPE_ALIAS_STATEMENT:
+        left = node.child_by_field_name(cs.TS_FIELD_LEFT)
+        if left is not None:
+            _targets(left, out)
+
+
+def _scope_child_binds(child: Node, out: list[str]) -> None:
+    # Python and JS/TS both name their import node `import_statement`: run the
+    # JS clause walker (a no-op on Python) AND `_binds` (which handles Python
+    # `import`/`from` statements as well as declarations and assignments).
+    if child.type == cs.TS_IMPORT_STATEMENT:
+        _js_import_binds(child, out)
+    if child.type == cs.TS_EXPORT_STATEMENT:
+        for part in child.named_children:
+            _extra_decl_binds(part, out)
+    else:
+        _extra_decl_binds(child, out)
+    _binds(child, out)
+
+
+def _enclosing_scope_bindings(holder: Node, out: list[str]) -> None:
+    """Every binding visible in the destination scope and its enclosing
+    non-class scopes (covering arrow declarations, blocks, and nested
+    functions without descending into sibling function/class bodies)."""
+    current = holder.parent
+    while current is not None:
+        if current.type == cs.TS_CLASS_BODY:
+            break
+        owner = current.parent
+        if owner is not None:
+            if owner.type == cs.TS_PY_CLASS_DEFINITION:
+                break
+            out.extend(_parameter_names(owner))
+            single = owner.child_by_field_name(cs.TS_FIELD_PARAMETER)
+            if single is not None:
+                _targets(single, out)
+        for child in current.named_children:
+            _scope_child_binds(child, out)
+        current = current.parent
+
+
+def _refuse_destination_collision(
+    holder: Node, new_name: str, *, is_method: bool = False
+) -> None:
+    """Refuse when the destination scope (or an enclosing scope for a helper
+    function) already defines `new_name` (Greptile, PR #2932)."""
     dest = holder.parent
     if dest is None:
         return
     bound: list[str] = []
-    if dest.type == cs.TS_CLASS_BODY:
-        _js_class_member_names(dest, bound)
+    if is_method:
+        if dest.type == cs.TS_CLASS_BODY:
+            _js_class_member_names(dest, bound)
+        else:
+            for child in dest.named_children:
+                _scope_child_binds(child, bound)
     else:
-        owner = dest.parent
-        if owner is not None:
-            bound.extend(_parameter_names(owner))
-            single = owner.child_by_field_name(cs.TS_FIELD_PARAMETER)
-            if single is not None:
-                _targets(single, bound)
-        for child in dest.named_children:
-            if child.type == cs.TS_IMPORT_STATEMENT:
-                _js_import_binds(child, bound)
-            else:
-                _binds(child, bound)
+        _enclosing_scope_bindings(holder, bound)
     if new_name in bound:
         raise ExtractRefused(cs.EXTRACT_EXISTING_NAME.format(name=new_name))
 

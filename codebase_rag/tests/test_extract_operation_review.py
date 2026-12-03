@@ -1146,3 +1146,64 @@ def test_extract_refuses_existing_binding_in_destination_scope(
     js_dir.mkdir()
     js_msg = _refused(js_dir, "src/box.js", js_source, "src.box.Box.build", (4, 4))
     assert "part" in js_msg
+
+    nested_source = (
+        "def part(x):\n"
+        "    return x * 10\n\n\n"
+        "def outer():\n"
+        "    def inner(n):\n"
+        "        y = n + 1\n"
+        "        return y + part(n)\n"
+        "    return inner\n"
+    )
+    nested_dir = temp_repo / "nested"
+    nested_dir.mkdir()
+    nested_msg = _refused(
+        nested_dir,
+        "pkg/nested.py",
+        nested_source,
+        "pkg.nested.outer.inner",
+        (7, 7),
+    )
+    assert "part" in nested_msg
+
+    py_import_source = (
+        "import part\n\n\ndef build(n):\n    y = n + 1\n    return y + part.run(n)\n"
+    )
+    py_import_dir = temp_repo / "pyimp"
+    py_import_dir.mkdir()
+    py_import_msg = _refused(
+        py_import_dir,
+        "pkg/pyimp.py",
+        py_import_source,
+        "pkg.pyimp.build",
+        (5, 5),
+    )
+    assert "part" in py_import_msg
+
+    block_source = (
+        "def part(x):\n"
+        "    return x * 10\n\n\n"
+        "if True:\n"
+        "    def build(n):\n"
+        "        y = n + 1\n"
+        "        return y + part(n)\n"
+    )
+    block_dir = temp_repo / "blk"
+    block_dir.mkdir()
+    block_msg = _refused(block_dir, "pkg/blk.py", block_source, "pkg.blk.build", (7, 7))
+    assert "part" in block_msg
+
+    import_source = (
+        "import { part } from './other';\n"
+        "function build(n) {\n"
+        "  const y = n + 1;\n"
+        "  return y + part(n);\n"
+        "}\n"
+    )
+    import_dir = temp_repo / "imp"
+    import_dir.mkdir()
+    import_msg = _refused(
+        import_dir, "src/imp.js", import_source, "src.imp.build", (3, 3)
+    )
+    assert "part" in import_msg
