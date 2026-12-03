@@ -1,0 +1,20 @@
+$ cgr -q graph resolve testCmd --project lean4-cli
+status: 0
+--- stdout
+[
+  {
+    "end_line": 38,
+    "label": "Function",
+    "path": "CliTest/Example.lean",
+    "qualified_name": "lean4-cli.CliTest.Example.testCmd",
+    "start_line": 35
+  },
+  {
+    "end_line": 95,
+    "label": "Function",
+    "path": "CliTest/Tests.lean",
+    "qualified_name": "lean4-cli.CliTest.Tests.Cli.testCmd",
+    "start_line": 70
+  }
+]
+--- stderr

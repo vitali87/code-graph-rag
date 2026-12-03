@@ -96,6 +96,18 @@ PY_STEM_SIBLING_CONSUMER = "app.py"
 
 # `db.rs` is the decoy: it defines `into_frame` and `is_shutdown` too, so a
 # receiver that loses its type lands there by name.
+# `Main` reaches `N.f` only through the unchanged `B`, which imports `A`:
+# Lean's `import` passes a module's own imports on. `C`'s root `f` is the
+# decoy a use of `f` lands on when `A` looks unimported.
+LEAN_FIXTURE: dict[str, str] = {
+    "A.lean": "namespace N\ndef f : Nat := 1\nend N\n",
+    "B.lean": "import A\n",
+    "C.lean": "def f : Nat := 2\n",
+    "Main.lean": "import B\nimport C\n\nnamespace N\ndef g : Nat := f\nend N\n",
+}
+LEAN_CONSUMER = "Main.lean"
+_UNRELATED_LEAN_DEF = "\ndef unrelated : Nat := 0\n"
+
 RS_FIXTURE: dict[str, str] = {
     "Cargo.toml": '[package]\nname = "rsreexp"\nversion = "0.1.0"\nedition = "2021"\n',
     "src/lib.rs": ("pub mod client_b;\npub mod cmd;\npub mod db;\npub mod shutdown;\n"),
@@ -454,6 +466,51 @@ class TestStemSiblingReexport:
         assert _snapshot(synced.store, synced.root) == _snapshot(
             synced.clean, synced.root
         )
+
+
+class TestLeanImportChain:
+    def test_a_name_imported_through_an_unchanged_module_stays_its_own(
+        self, tmp_path: Path
+    ) -> None:
+        synced = _sync_after_edit(
+            tmp_path, LEAN_FIXTURE, LEAN_CONSUMER, _UNRELATED_LEAN_DEF, "lean"
+        )
+        calls = _calls_from(synced.store, "proj.Main.N.g")
+        assert "proj.A.N.f" in calls
+        # Negative: the root `f` the chain does not reach first is not it.
+        assert "proj.C.f" not in calls
+
+    def test_incremental_graph_equals_a_clean_index(self, tmp_path: Path) -> None:
+        synced = _sync_after_edit(
+            tmp_path, LEAN_FIXTURE, LEAN_CONSUMER, _UNRELATED_LEAN_DEF, "lean"
+        )
+        assert _snapshot(synced.store, synced.root) == _snapshot(
+            synced.clean, synced.root
+        )
+
+    def test_restored_modules_write_no_import_edges(self, tmp_path: Path) -> None:
+        # Negative: `B`'s IMPORTS edge to `A` never left the graph, so reading
+        # `B`'s imports back does not write it again; `Main`'s are written.
+        root = tmp_path / "proj"
+        store = _RelationshipRecorder()
+        _index_then_edit(
+            store, root, LEAN_FIXTURE, LEAN_CONSUMER, _UNRELATED_LEAN_DEF, "lean"
+        )
+        store.written.clear()
+        _updater(store, root, "lean").run()
+        importers = {source for rel, source in store.written if rel == _IMPORTS}
+        assert "proj.Main" in importers
+        assert "proj.B" not in importers
+
+    def test_a_module_no_import_reaches_is_not_restored(self, tmp_path: Path) -> None:
+        # Negative: the walk follows `Main`'s imports and nothing else.
+        files = {**LEAN_FIXTURE, "Unused.lean": "import A\ndef u : Nat := 3\n"}
+        synced = _sync_after_edit(
+            tmp_path, files, LEAN_CONSUMER, _UNRELATED_LEAN_DEF, "lean"
+        )
+        mapping = synced.updater.factory.import_processor.import_mapping
+        assert "proj.B" in mapping
+        assert "proj.Unused" not in mapping
 
 
 class TestRustReexport:

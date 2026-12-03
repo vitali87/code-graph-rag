@@ -24,6 +24,7 @@ from ... import constants as cs
 from ... import logs as ls
 from ...config import settings
 from ...utils import safe_xml
+from ...utils.path_utils import is_regular_file
 from ..build_lock import artifact_fresh, build_cached_artifact, newest_source_mtime
 from ..frontend_mode import resolve_frontend_mode
 
@@ -132,9 +133,16 @@ def _project_candidates(repo_path: Path) -> list[Path]:
     def not_ignored(p: Path) -> bool:
         return not any(part in _IGNORE_DIRS for part in p.relative_to(repo_path).parts)
 
+    # Found by `rglob`, not the indexer's walk, so a pipe of one of these
+    # names reaches here, and reading the solution would block on it for
+    # good (#3721): only a regular file is a candidate.
     def shortest_first(pattern: str) -> list[Path]:
         return sorted(
-            (p for p in repo_path.rglob(pattern) if not_ignored(p)),
+            (
+                p
+                for p in repo_path.rglob(pattern)
+                if not_ignored(p) and is_regular_file(p)
+            ),
             key=lambda p: len(str(p)),
         )
 
@@ -197,7 +205,7 @@ def uncovered_csharp_projects(repo_path: Path, project: Path) -> list[Path]:
     return sorted(
         p
         for p in repo_path.rglob("*.csproj")
-        if not_ignored(p) and p.resolve() not in members
+        if not_ignored(p) and is_regular_file(p) and p.resolve() not in members
     )
 
 
@@ -239,6 +247,8 @@ def _compile_tool(dotnet: str, src: Path, out: Path) -> bool:
         # toolchain into a failed index.
         logger.warning(ls.CSHARP_FRONTEND_BUILD_FAILED)
         return False
+    if proc.returncode != 0:
+        logger.warning(ls.CSHARP_FRONTEND_BUILD_FAILED)
     return proc.returncode == 0
 
 
@@ -442,7 +452,9 @@ def run_csharp_frontend(
         return _empty_facts()
     dll = _build_tool(dotnet)
     if dll is None:
-        logger.warning(ls.CSHARP_FRONTEND_BUILD_FAILED)
+        # The build, the lock it waits on, or the tool it left has already
+        # said why; a second warning here repeated it, or named a build that
+        # never ran (#3794).
         return _empty_facts()
     _restore(dotnet, project)
     uncovered = uncovered_csharp_projects(repo_path, project)

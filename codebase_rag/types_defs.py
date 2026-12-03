@@ -40,6 +40,8 @@ if TYPE_CHECKING:
     from tree_sitter import Language, Node, Parser, Query
 
     from .models import LanguageSpec
+    from .parsers.go.builds import Expr, GoBuilds
+    from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec
 
 type LanguageLoader = Callable[[], Language] | None
 
@@ -382,6 +384,25 @@ type NativeAlias = tuple[str, list[int], str | None, list[int]]
 # byte range, start and end points, child count and field name.
 type DescribedNode = tuple[
     int, str, bool, int, int, tuple[int, int], tuple[int, int], int, str | None
+]
+
+
+# A grammar's structure (rust/cgr_graph_rs/src/grammars): its ABI version, its
+# name and semantic version (None before ABI 15), its node-kind, field and
+# parse-state counts, and the sha256 of its kind and field names.
+class GrammarFingerprint(NamedTuple):
+    abi_version: int
+    name: str | None
+    semantic_version: tuple[int, int, int] | None
+    node_kind_count: int
+    field_count: int
+    parse_state_count: int
+    digest: str
+
+
+# `Grammar.fingerprint` as Rust returns it, the fields in that order.
+type NativeGrammarFingerprint = tuple[
+    int, str | None, tuple[int, int, int] | None, int, int, int, str
 ]
 
 
@@ -869,16 +890,36 @@ class PlannedFile(NamedTuple):
     md5: str | None
 
 
+class GoProjectIndex(NamedTuple):
+    """Go's own tables, as the definition processor keeps them once the
+    interface link has run (docs/reports/PHASE3_GO.md, section 6): each
+    module's package clause, each method's signature, each interface's
+    embeds, the (interface, implementer) pairs go/types proved and those
+    matched by name, the builds each pair holds in, each free function's
+    first result, and each file's build constraint."""
+
+    packages: Mapping[str, str]
+    methods: Mapping[str, GoMethodSpec]
+    interfaces: Mapping[str, GoInterfaceDecl]
+    proven: Iterable[tuple[str, str]]
+    guessed: Iterable[tuple[str, str]]
+    pair_builds: Mapping[tuple[str, str], Expr]
+    return_types: Mapping[str, str]
+    builds: GoBuilds
+
+
 class ProjectIndex(NamedTuple):
     """What the project index hand-off reads once the deferred definitions are
     resolved: the module paths, the definition registry and its simple names,
-    the import maps and each class's parents, as the indexer keeps them."""
+    the import maps and each class's parents, as the indexer keeps them, and
+    Go's own tables."""
 
     modules: Mapping[str, Path]
     definitions: Iterable[tuple[str, NodeType]]
     simple_names: Mapping[str, Iterable[str]]
     imports: Mapping[str, Mapping[str, str]]
     parents: Mapping[str, Sequence[str]]
+    go: GoProjectIndex
 
 
 class AgentLoopUI(NamedTuple):
@@ -1492,6 +1533,17 @@ class DeferredCppInherit(NamedTuple):
     guess_qn: str
     namespace_path: str
     base_index: int
+
+
+class DeferredLeanInstance(NamedTuple):
+    """A Lean `instance : C T`, held until every type is registered: `T`
+    implements `C` when both are the project's, which only the full registry
+    can say. Each side travels as the Lean names it can stand for, in the
+    order they are tried."""
+
+    module_qn: str
+    class_candidates: tuple[str, ...]
+    type_candidates: tuple[str, ...]
 
 
 class DeferredInherit(NamedTuple):

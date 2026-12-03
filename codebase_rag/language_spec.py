@@ -456,6 +456,29 @@ def _julia_get_name(node: Node) -> str | None:
     return _generic_get_name(node)
 
 
+def _lean_get_name(node: Node) -> str | None:
+    # A Lean declaration's qn segment is its whole dotted name under the
+    # namespaces open where it stands (`namespace` is a sibling command, not
+    # an ancestor), so the name carries what other languages get from scope
+    # nodes. The one implementation lives in parsers.lean.utils; the import
+    # is deferred because language_spec is imported from inside parsers.
+    from .parsers.lean import utils as lean_utils
+
+    if node.type in cs.LEAN_TYPE_DEFINITION_TYPES:
+        # A type's `name` is its last part; `_lean_get_scope_name` gives the
+        # whole dotted name its qn is built from.
+        return lean_utils.lean_simple_name(node)
+    return lean_utils.lean_declaration_name(node)
+
+
+def _lean_get_scope_name(node: Node) -> str | None:
+    from .parsers.lean import utils as lean_utils
+
+    if node.type in cs.LEAN_TYPE_DEFINITION_TYPES:
+        return lean_utils.lean_declaration_name(node)
+    return None
+
+
 PYTHON_FQN_SPEC = FQNSpec(
     scope_node_types=frozenset(cs.FQN_PY_SCOPE_TYPES),
     function_node_types=frozenset(cs.FQN_PY_FUNCTION_TYPES),
@@ -563,6 +586,14 @@ JULIA_FQN_SPEC = FQNSpec(
     file_to_module_parts=_generic_file_to_module,
 )
 
+LEAN_FQN_SPEC = FQNSpec(
+    scope_node_types=frozenset(cs.FQN_LEAN_SCOPE_TYPES),
+    function_node_types=frozenset(cs.FQN_LEAN_FUNCTION_TYPES),
+    get_name=_lean_get_name,
+    file_to_module_parts=_generic_file_to_module,
+    get_scope_name=_lean_get_scope_name,
+)
+
 LANGUAGE_FQN_SPECS: dict[cs.SupportedLanguage, FQNSpec] = {
     cs.SupportedLanguage.PYTHON: PYTHON_FQN_SPEC,
     cs.SupportedLanguage.JS: JS_FQN_SPEC,
@@ -580,6 +611,7 @@ LANGUAGE_FQN_SPECS: dict[cs.SupportedLanguage, FQNSpec] = {
     cs.SupportedLanguage.DART: DART_FQN_SPEC,
     cs.SupportedLanguage.SQL: SQL_FQN_SPEC,
     cs.SupportedLanguage.JULIA: JULIA_FQN_SPEC,
+    cs.SupportedLanguage.LEAN: LEAN_FQN_SPEC,
 }
 
 
@@ -982,6 +1014,36 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
         (broadcast_call_expression) @call
         """,
     ),
+    cs.SupportedLanguage.LEAN: LanguageSpec(
+        language=cs.SupportedLanguage.LEAN,
+        file_extensions=cs.LEAN_EXTENSIONS,
+        function_node_types=cs.SPEC_LEAN_FUNCTION_TYPES,
+        class_node_types=cs.SPEC_LEAN_CLASS_TYPES,
+        module_node_types=cs.SPEC_LEAN_MODULE_TYPES,
+        call_node_types=cs.SPEC_LEAN_CALL_TYPES,
+        import_node_types=cs.SPEC_LEAN_IMPORT_TYPES,
+        import_from_node_types=(),
+        package_indicators=(cs.PKG_LAKEFILE_LEAN, cs.PKG_LAKEFILE_TOML),
+        # Bare captures: a declaration's name is several `name` children
+        # (`Point`, `.`, `add`) or none (an anonymous `instance`), read by
+        # lean_declaration_name. Application nests to the left (`f x y` is
+        # `(f x) y`), so every argument adds an `application` around the
+        # same call; the call pass keeps the innermost (lean_call_name).
+        function_query="""
+        (definition) @function
+        (opaque) @function
+        (axiom) @function
+        (constant) @function
+        """,
+        class_query="""
+        (structure) @class
+        (inductive) @class
+        (class_inductive) @class
+        """,
+        call_query="""
+        (application) @call
+        """,
+    ),
 }
 
 _EXTENSION_TO_SPEC: dict[str, LanguageSpec] = {}
@@ -1009,7 +1071,9 @@ def language_family(language: cs.SupportedLanguage) -> LanguageFamily:
     return frozenset({language})
 
 
-_PACKAGE_NAMED_FILES = frozenset({cs.INIT_PY, cs.MOD_RS})
+# Named after their folder, not their stem (`base_module_qn`): a package's
+# `__init__.py`, its stub `__init__.pyi`, and a Rust `mod.rs`.
+_PACKAGE_NAMED_FILES = frozenset({*cs.PY_PACKAGE_INIT_FILES, cs.MOD_RS})
 
 
 def _other_family_extensions(
@@ -1050,8 +1114,9 @@ def has_other_language_sibling(
     with, so an excluded or ignored file counts for nothing.
     """
     language = get_language_for_extension(path.suffix)
-    # `__init__.py` and `mod.rs` are named after their directory, not their
-    # stem, so they share no name with a file of the same stem.
+    # `__init__.py`, `__init__.pyi` and `mod.rs` are named after their
+    # directory, not their stem, so they share no name with a file of the
+    # same stem.
     if language is None or path.name in _PACKAGE_NAMED_FILES:
         return False
     parent = os.fspath(path.parent)

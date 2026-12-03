@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
+from .. import constants as cs
 from ..constants import SupportedLanguage
 from ..types_defs import ASTNode
 from .utils import safe_decode_with_fallback
@@ -75,6 +76,10 @@ class ModuleDocSpec(NamedTuple):
     # through them too or the adjacent doc is claimed here as the file's and
     # the function is left undocumented (Greptile and CodeRabbit on #1889).
     transparent_types: frozenset[str] = frozenset()
+    # Lean only: the file's doc carries its own marker (`/-!`) and stands
+    # below a copyright comment and the imports, so the comments above it
+    # that carry no marker are passed over, not taken for the answer "none".
+    skips_unmarked_comments: bool = False
 
 
 _C_STYLE_BLOCK = frozenset({"comment", "block_comment"})
@@ -323,6 +328,16 @@ MODULE_DOC_SPECS: dict[SupportedLanguage, ModuleDocSpec] = {
         skip_types=_SHEBANGS,
         declaration_types=_JULIA_DECLS,
     ),
+    # Lean marks a file's documentation itself: `/-! ... -/`, where `/--`
+    # documents the declaration under it and a plain `/-` or `--` is a
+    # remark. It stands after the copyright comment and the imports, and
+    # belongs to the file however close the first declaration is.
+    SupportedLanguage.LEAN: ModuleDocSpec(
+        block_types=frozenset({cs.TS_LEAN_COMMENT}),
+        block_markers=(cs.LEAN_MODULE_DOC_MARKER,),
+        skip_types=frozenset({"module_header", "prelude", cs.TS_LEAN_IMPORT}),
+        skips_unmarked_comments=True,
+    ),
     # SQL has no module-documentation convention -- a leading `--` is as
     # likely to be a commented-out statement -- so nothing is extracted.
 }
@@ -365,7 +380,27 @@ def _strip_line(text: str, markers: tuple[str, ...]) -> str:
     return text.strip()
 
 
+_LEAN_DOC_OPENERS = (cs.LEAN_DOC_COMMENT_MARKER, cs.LEAN_MODULE_DOC_MARKER)
+
+
+def _clean_lean_block(text: str) -> str:
+    # `/-- body -/` and `/-! body -/`. The body is Markdown, so a line's
+    # leading `*` is a list bullet and stays, where a C-style block's is
+    # decoration.
+    body = text[len(cs.LEAN_DOC_COMMENT_MARKER) : -len(cs.LEAN_BLOCK_COMMENT_CLOSE)]
+    lines = [line.rstrip() for line in body.splitlines()]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
 def _clean_block(text: str) -> str:
+    if text.startswith(_LEAN_DOC_OPENERS) and text.endswith(
+        cs.LEAN_BLOCK_COMMENT_CLOSE
+    ):
+        return _clean_lean_block(text)
     if text.startswith("#=") and text.endswith("=#"):
         # Julia's block comment is `#= body =#`: the C-style open/close
         # stripping would leave its delimiters in the documentation.
@@ -451,9 +486,19 @@ def _first_meaningful_child(children: list[ASTNode], spec: ModuleDocSpec) -> int
     comment and the file's documentation is silently dropped.
     """
     for index, child in enumerate(children):
-        if child.type not in spec.skip_types:
-            return index
+        if child.type in spec.skip_types:
+            continue
+        if spec.skips_unmarked_comments and _is_unmarked_comment(child, spec):
+            continue
+        return index
     return None
+
+
+def _is_unmarked_comment(node: ASTNode, spec: ModuleDocSpec) -> bool:
+    if node.type not in spec.block_types:
+        return False
+    text = safe_decode_with_fallback(node).strip()
+    return not _is_marked(text, spec.block_markers)
 
 
 def _describes_the_file(
