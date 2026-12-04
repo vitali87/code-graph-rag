@@ -45,6 +45,12 @@ SURFACE_ATTR_READABLE = "readable"
 SURFACE_ATTR_WRITABLE = "writable"
 SURFACE_ATTR_RESOLVE_PATH = "resolve_path"
 SURFACE_ATTR_ALLOW_DASH = "allow_dash"
+# Parameter type names recorded in the CLI surface snapshot.
+SURFACE_TYPE_CHOICE = "choice"
+SURFACE_TYPE_RANGE_SUFFIX = "range"
+SURFACE_TYPE_BOOLEAN = "boolean"
+SURFACE_TYPE_DIR = "dir"
+SURFACE_TYPE_DIRECTORY = "directory"
 # An SDK class's members are recorded when a first-party class defines them;
 # what pydantic or object supply is theirs, not cgr's.
 SURFACE_FIRST_PARTY_MODULES = ("codebase_rag", "cgr")

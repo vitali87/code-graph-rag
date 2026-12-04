@@ -1,6 +1,6 @@
 [package]
 name = "cgr_graph_rs"
-version = "0.1.28"
+version = "0.1.30"
 edition = "2021"
 description = "Native acceleration for code-graph-rag: its embedded graph, and its indexer's tree walks"
 license = "MIT"
@@ -27,7 +27,7 @@ rayon = "1.12"
 # gitignore regexes. Already in the build through tree-sitter, with the
 # same features, so this adds no crate.
 regex = "1.12"
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 sha2 = "0.11"
 # The tree walks (src/trees) read the trees py-tree-sitter built, so this
 # runtime must lay out and walk a tree exactly as the one compiled into the
@@ -62,6 +62,15 @@ tree-sitter-language = "0.1"
 # through pyo3, so this adds no crate to the wheel.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The reparse tag of an entry Rust calls a link (src/engine/lstat.rs), which
+# std does not expose: Python counts only a symbolic link's tag as a link, so
+# its walk enters a junction (#3740). Only what that one call needs.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
+] }
 
 [dev-dependencies]
 tree-sitter-python = "=0.25.0"

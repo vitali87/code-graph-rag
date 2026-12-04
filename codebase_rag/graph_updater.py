@@ -54,6 +54,7 @@ from .interface_skip import (
 )
 from .language_spec import (
     LANGUAGE_FQN_SPECS,
+    csharp_module_qn_from_graph,
     csharp_namespaced_from_graph,
     csharp_partial_key_from_graph,
     decode_node_text,
@@ -73,7 +74,9 @@ from .parsers.cpp_frontend import (
     cpp_frontend_available,
     find_compile_commands,
 )
+from .parsers.csharp import graph_facts as csharp_graph_facts
 from .parsers.csharp import utils as csharp_utils
+from .parsers.csharp.overloads import Scope
 from .parsers.csharp_frontend import find_csharp_project
 from .parsers.definition_processor import DefinitionProcessor
 from .parsers.document_tier import DocumentTier, broken_link_keys
@@ -191,6 +194,7 @@ from .utils.path_utils import (
     cached_file_identity_posix,
     cached_relative_path,
     cached_resolve_posix,
+    is_junction_left_out,
     is_special_file_entry,
     is_utf8_name,
     normalize_project_name,
@@ -1243,10 +1247,11 @@ def _module_holding(name: str, module_paths: Mapping[str, Path]) -> str | None:
 def _file_module_holding(name: str, module_paths: Mapping[str, Path]) -> str | None:
     """`_module_holding`, widened from an inline `mod` to its file's module.
 
-    An incremental run seeds an inline `mod`'s node, which carries its file's
-    path, as a module of its own. Its imports are its file's to restore, and
-    restored under the `mod`'s qn they keyed one scope too deep (#2805
-    review). The file's module is the shortest dotted prefix on that path.
+    The graph writes a bodied inline `mod`'s node with its file's path, so
+    the Module rows read back from it hold the `mod` beside its file's
+    module, under a qn nested in the file's. The file's module is the
+    shortest dotted prefix on that path, and the only one the module seed
+    registers, as a fresh run does (issue #3810).
     """
     holder = _module_holding(name, module_paths)
     if holder is None:
@@ -1515,7 +1520,7 @@ def _entry_flag(probe: Callable[[], bool]) -> bool:
         return False
 
 
-def _scan_dir_children(dir_path_str: str) -> tuple[set[str], set[str]]:
+def _scan_dir_children(dir_path_str: str, repo_path: Path) -> tuple[set[str], set[str]]:
     files: set[str] = set()
     dirs: set[str] = set()
     with os.scandir(dir_path_str) as it:
@@ -1524,11 +1529,16 @@ def _scan_dir_children(dir_path_str: str) -> tuple[set[str], set[str]]:
             # The walk follows no link, file or directory (issue #2451), so
             # neither may the listing compared against its cache: a file link
             # here would read as a new file and refuse the fast path forever.
-            # The same goes for a name the walk cannot store (issue #3722)
-            # and for a pipe, socket or device (issue #3721).
+            # The same goes for a junction the walk leaves out as one (issue
+            # #3740), for a name the walk cannot store (issue #3722) and for
+            # a pipe, socket or device (issue #3721).
             if (
                 name in cs.CGR_STATE_FILENAMES
                 or _entry_flag(entry.is_symlink)
+                or (
+                    _entry_flag(entry.is_junction)
+                    and is_junction_left_out(entry.path, repo_path)
+                )
                 or not is_utf8_name(name)
             ):
                 continue
@@ -1730,12 +1740,38 @@ def _added_and_modified_entries(
     return added_entries, modified_entries
 
 
+def _restore_csharp_method_facts(
+    processor: DefinitionProcessor, qn: str, row: ResultRow
+) -> None:
+    # An unchanged C# method's call shape, generic-ness and implicit
+    # conversion, as `_record_ingested_method` records them at a parse.
+    if (shape := csharp_graph_facts.method_call_shape(row)) is not None:
+        processor.csharp_call_shapes[qn] = shape
+        if shape.type_parameters:
+            processor.csharp_generic_methods.add(qn)
+    if (conversion := csharp_graph_facts.method_conversion(row)) is not None:
+        class_qn = qn.split(cs.CHAR_PAREN_OPEN, 1)[0].rpartition(cs.SEPARATOR_DOT)[0]
+        processor.csharp_implicit_conversions.setdefault(class_qn, []).append(
+            conversion
+        )
+    # What a chained call off it is typed by (`Holder.Get().M()`).
+    if (returned := csharp_graph_facts.method_return_type(row)) is not None:
+        processor.csharp_method_return_types.setdefault(qn, returned)
+
+
 def _drop_class_keyed_entry(
     processor: DefinitionProcessor, owner_module: dict[str, str], qn: str
 ) -> None:
     """Drop one removed class's rows from the class-keyed maps."""
     processor.class_inheritance.pop(qn, None)
     processor.class_field_types.pop(qn, None)
+    processor.csharp_generic_shapes.pop(qn, None)
+    processor.csharp_implicit_conversions.pop(qn, None)
+    # Parsed classes leave the arity map through #1769's sweep; a class an
+    # incremental run rehydrated has no owner record there.
+    processor.csharp_class_generic_arity.pop(qn, None)
+    # Popped only now: #1769's sweep, which runs first, reads it.
+    processor.csharp_class_owner_module.pop(qn, None)
     processor.rust_variant_payload_types.pop(qn, None)
     drop_callable_fields(processor.cpp_callable_fields, qn)
     # A Rust struct's guard-inner and element maps go with its field types:
@@ -2129,6 +2165,12 @@ class GraphUpdater:
         # Module qns read back from the graph on incremental runs; deferred
         # import verification counts them as real internal targets.
         self._rehydrated_module_qns: set[str] = set()
+        # The bodied inline `mod`s the graph records in each file the module
+        # seed read, which it leaves out of the module map (issue #3810): the
+        # rehydrated set above names them, and a file's state drop must take
+        # them out of it as it takes the file's own qn, and sweep the
+        # functions in them as its own.
+        self._graph_inline_mods: dict[Path, set[str]] = {}
         # Go files whose `package` clause a rehydration already read back.
         self._go_clauses_read: set[str] = set()
         # Registered project names, read once per run (issue #1970).
@@ -3299,7 +3341,7 @@ class GraphUpdater:
             ]
             targets += _js_entry_modules(targets, module_paths)
             for target in targets:
-                holder = _file_module_holding(target, module_paths)
+                holder = _module_holding(target, module_paths)
                 if holder is None or holder in walked:
                     continue
                 walked.add(holder)
@@ -3364,7 +3406,7 @@ class GraphUpdater:
         target = self._rust_written_path_qn(path, module_qn, module_paths)
         if target is None:
             return
-        holder = _file_module_holding(target, module_paths)
+        holder = _module_holding(target, module_paths)
         if holder is not None:
             self._restore_unheld_imports(holder)
 
@@ -3780,7 +3822,7 @@ class GraphUpdater:
         self._write_unresolved_references()
 
         self.factory.definition_processor.process_all_method_overrides(
-            self.known_module_paths()
+            self._csharp_type_scopes, self.known_module_paths()
         )
 
         # Deferred endpoint emission: every module is parsed now, so router
@@ -5153,12 +5195,43 @@ class GraphUpdater:
         # back as a plain entry left the incremental graph with a single edge
         # where a clean index has one per definition (issue #2403).
         self.function_registry.restore_variant(qn)
+        self._rehydrate_name_index(qn, row)
+        self._rehydrate_registry_marks(qn, row)
+        self._rehydrate_internal_linkage(node_type, qn, row)
+        self._rehydrate_extension_method(qn, row)
+        # Restore an unchanged class's field types: only parsing records them,
+        # and a re-parsed file's field-hop receiver (`args.mode.update()`)
+        # types through them (issue #3004).
+        if isinstance(fields := row.get(cs.KEY_FIELD_TYPES), list):
+            self._rehydrate_class_field_types(qn, fields)
+        # Record the defining file so _is_cpp_defined can language-check
+        # rehydrated candidates (deferred C++ INHERITS resolution runs
+        # after this and must reach bases in UNCHANGED headers).
+        if isinstance(path := row.get(cs.KEY_PATH), str):
+            self._rehydrate_definition_path(node_type, qn, path, row)
+        return True
+
+    def _rehydrate_name_index(self, qn: str, row: ResultRow) -> None:
         # Parsing indexes a definition under its name as well as its qn's
         # last segment, which for `ILog.Info(string)` is not `Info` and for
         # the variant `Limb@6` is not `Limb`; without it a re-parsed caller's
-        # name lookup misses the definition (#3261, #2403).
-        if isinstance(name := row.get(cs.KEY_NAME), str) and name:
-            self.function_registry.index_name(qn, name)
+        # name lookup misses the definition (#3261, #2403). A C#
+        # explicit interface implementation is left out, as a parse leaves it
+        # out (issue #2619): only its interface's receiver reaches it, and its
+        # qn (`Runner.IRun#Go(int)`) says it is one (CodeRabbit, PR 2814).
+        name = row.get(cs.KEY_NAME)
+        if not isinstance(name, str) or not name:
+            return
+        path = row.get(cs.KEY_PATH)
+        if (
+            isinstance(path, str)
+            and path.endswith(cs.EXT_CS)
+            and csharp_utils.is_explicit_member_qn(qn)
+        ):
+            return
+        self.function_registry.index_name(qn, name)
+
+    def _rehydrate_registry_marks(self, qn: str, row: ResultRow) -> None:
         # Restore the property-name set for unchanged files: property-dispatch
         # resolution (`obj.prop`) consults it, so a re-parsed file's call to a
         # @property defined elsewhere would otherwise drop.
@@ -5224,6 +5297,10 @@ class GraphUpdater:
         # only its own body can call by that name (issue #2402).
         if row.get(cs.KEY_IS_BODY_SCOPED_NAME):
             self.function_registry.mark_body_scoped_name(qn)
+
+    def _rehydrate_internal_linkage(
+        self, node_type: NodeType, qn: str, row: ResultRow
+    ) -> None:
         # Restore C/C++ internal linkage for unchanged files: a re-parsed
         # file's bare call must not bind another file's `static` (#3154).
         path = row.get(cs.KEY_PATH)
@@ -5237,6 +5314,8 @@ class GraphUpdater:
             self.function_registry.mark_internal_linkage(
                 qn, self._recorded_module_qn(path)
             )
+
+    def _rehydrate_extension_method(self, qn: str, row: ResultRow) -> None:
         # Restore a C# extension method's index entry for unchanged files, or
         # a re-parsed `b.Describe()` finds no extension and gets no edge
         # (issue #3275).
@@ -5250,17 +5329,6 @@ class GraphUpdater:
                 namespace if isinstance(namespace, str) else "",
                 arity if isinstance(arity, int) else 0,
             )
-        # Restore an unchanged class's field types: only parsing records them,
-        # and a re-parsed file's field-hop receiver (`args.mode.update()`)
-        # types through them (issue #3004).
-        if isinstance(fields := row.get(cs.KEY_FIELD_TYPES), list):
-            self._rehydrate_class_field_types(qn, fields)
-        # Record the defining file so _is_cpp_defined can language-check
-        # rehydrated candidates (deferred C++ INHERITS resolution runs
-        # after this and must reach bases in UNCHANGED headers).
-        if isinstance(path := row.get(cs.KEY_PATH), str):
-            self._rehydrate_definition_path(node_type, qn, path, row)
-        return True
 
     def _rehydrate_class_field_types(self, qn: str, fields: Sequence[object]) -> None:
         field_types: dict[str, str] = {}
@@ -5468,6 +5536,8 @@ class GraphUpdater:
             NodeType.METHOD,
         ) and path.endswith(cs.EXT_CS):
             self._rehydrate_csharp_declared_form(qn, path, row)
+        if path.endswith(cs.EXT_CS):
+            self._rehydrate_csharp_ranking_facts(node_type, qn, path, row)
         # Persisted annotations of UNCHANGED definitions rejoin the
         # type-edge queue (issue #1527): a changed file can add the
         # first resolvable type an old annotation names, and MERGE
@@ -5526,6 +5596,37 @@ class GraphUpdater:
         ):
             clauses[module_qn] = clause
 
+    def _csharp_type_scopes(
+        self, type_qn: str, member_parameters: Collection[str]
+    ) -> Scope | None:
+        # Where a C# declaration in `type_qn` resolves the type names it
+        # writes (PR 2814 review); the engine is built only when a C#
+        # override asks.
+        return self.factory.type_inference.csharp_type_inference.scope_of(
+            type_qn, member_parameters
+        )
+
+    def _rehydrate_csharp_ranking_facts(
+        self, node_type: NodeType, qn: str, path: str, row: ResultRow
+    ) -> None:
+        """Restore what C# overload ranking reads of an unchanged definition.
+
+        Only a parse fills these tables, so an edited caller ranked the
+        overloads of an unchanged file without them and bound other
+        overloads than a fresh index did (PR 2814 review).
+        """
+        processor = self.factory.definition_processor
+        if node_type == NodeType.METHOD:
+            _restore_csharp_method_facts(processor, qn, row)
+            return
+        # The file a type's member and operator types resolve in.
+        if module := csharp_module_qn_from_graph(qn, path, self.project_name):
+            processor.csharp_class_owner_module[qn] = module
+        if (shape := csharp_graph_facts.type_shape(row)) is not None:
+            processor.csharp_generic_shapes[qn] = shape
+            if shape.parameters:
+                processor.csharp_class_generic_arity[qn] = len(shape.parameters)
+
     def _rehydrate_php_class(
         self, node_type: NodeType, qn: str, row: ResultRow
     ) -> None:
@@ -5578,6 +5679,30 @@ class GraphUpdater:
             processor.csharp_class_namespaced[qn] = namespaced
             processor.csharp_namespaced_qns.setdefault(namespaced, set()).add(qn)
 
+    def _seedable_graph_modules(self, eligible_paths: set[str]) -> dict[str, str]:
+        """Graph modules owned by this project whose files survive this run."""
+        if not isinstance(self.ingestor, QueryProtocol):
+            return {}
+        # Only incremental runs seed (full builds process every file), so a
+        # failed read here always aborts: a missing seed can silently let an
+        # added file overwrite a sibling module's qn.
+        seedable: dict[str, str] = {}
+        for row in self.ingestor.fetch_all(cs.CYPHER_ALL_MODULE_PATHS_INTERNAL):
+            qn = row.get(cs.KEY_QUALIFIED_NAME)
+            path = row.get(cs.KEY_PATH)
+            if (
+                not isinstance(qn, str)
+                or not isinstance(path, str)
+                or not path
+                or not self._owns(qn)
+                or _is_inline_module_path(path)
+                or path not in eligible_paths
+                or not self._parsing_registers(path)
+            ):
+                continue
+            seedable[qn] = path
+        return seedable
+
     def _seed_module_qns_from_graph(
         self,
         eligible_paths: set[str],
@@ -5594,34 +5719,18 @@ class GraphUpdater:
         if not isinstance(self.ingestor, QueryProtocol):
             return
         module_map = self.factory.definition_processor.module_qn_to_file_path
-        # Only incremental runs seed (full builds process every file), so a
-        # failed read here always aborts: a missing seed can silently let an
-        # added file overwrite a sibling module's qn.
-        for row in self.ingestor.fetch_all(cs.CYPHER_ALL_MODULE_PATHS_INTERNAL):
-            qn = row.get(cs.KEY_QUALIFIED_NAME)
-            path = row.get(cs.KEY_PATH)
-            if not isinstance(qn, str) or not isinstance(path, str) or not path:
-                continue
-            # The read is unscoped, so a nested project's row reaches here.
-            # Paths are RELATIVE, so `svc.v2`'s `api.py` passes the
-            # eligible_paths guard below and would seed `svc.v2.api` onto
-            # THIS project's api.py -- the cross-project ownership bug this
-            # change exists to close (issue #1970).
-            if not self._owns(qn):
-                continue
-            if _is_inline_module_path(path):
-                continue
-            # Only seed modules whose file survives this run (still eligible).
-            # A file deleted OR newly excluded this cycle is gone from
-            # eligible_paths, so a same-basename ADD (delete shapes.rs + add
-            # shapes.cpp) takes the bare qn a clean index would give it.
-            if path not in eligible_paths:
-                continue
-            # Only a module parsing would put here: a Markdown file's or an
-            # ast-grep script's never enters this map, and seeded it reached
-            # the project index of every sync (issue #3790). Before the flux
-            # stems, so no claim of one is recorded for a restore either.
-            if not self._parsing_registers(path):
+        seedable = self._seedable_graph_modules(eligible_paths)
+        on_disk = {qn: self.repo_path / path for qn, path in seedable.items()}
+        inline_by_file: dict[Path, set[str]] = {}
+        for qn, path in seedable.items():
+            # A bodied inline `mod` is written with its file's path, under a
+            # qn nested in the file's own (`lib.inner`, `lib.inner.deeper`).
+            # A fresh run knows it only as a scope declared in that module;
+            # seeded, it was a module of its own, which the project index
+            # listed (issue #3810). Kept under its file, whose state drop
+            # forgets it with the file's own qn.
+            if _file_module_holding(qn, on_disk) != qn:
+                inline_by_file.setdefault(on_disk[qn], set()).add(qn)
                 continue
             # A survivor of a stem in flux re-parses unseeded (issue #1569),
             # on the same terms `_forget_flux_stem_qns` applies to an
@@ -5634,7 +5743,16 @@ class GraphUpdater:
             if _stem_key(path) in flux_stems:
                 self._seed_flux_survivor(qn, path)
                 continue
-            module_map.setdefault(qn, self.repo_path / path)
+            module_map.setdefault(qn, on_disk[qn])
+        # Reconcile each seeded file's inline-mod set with what the graph holds
+        # now, so a retained updater drops a name that moved out to its own
+        # file module before a sweep of the old host file can erase it.
+        for rel_path in eligible_paths:
+            disk_path = self.repo_path / rel_path
+            if mods := inline_by_file.get(disk_path):
+                self._graph_inline_mods[disk_path] = mods
+            else:
+                self._graph_inline_mods.pop(disk_path, None)
 
     def _seed_flux_survivor(self, qn: str, path: str) -> None:
         # An unopenable survivor is not re-parsed and keeps its graph claim;
@@ -7405,7 +7523,15 @@ class GraphUpdater:
         module_map = self.factory.definition_processor.module_qn_to_file_path
         recorded_qns = {qn for qn, path in module_map.items() if path == file_path}
         if recorded_qns:
-            module_qn_prefixes = recorded_qns
+            # With the bodied inline `mod`s the seed read back for the file and
+            # kept out of the map (issue #3810): the function spans read back
+            # from the graph key a function in one by the `mod`'s Module, so
+            # without them the sweep took the spans for another file's and
+            # kept those functions registered, a deleted one still resolvable
+            # and a kept one registered again as a `@line` duplicate.
+            module_qn_prefixes = recorded_qns | self._graph_inline_mods.get(
+                file_path, set()
+            )
         elif (
             get_language_for_extension(file_path.suffix) is not None
             and module_map.get(path_derived_qn) is None
@@ -7786,6 +7912,11 @@ class GraphUpdater:
         for qn in [qn for qn, path in qn_to_path.items() if path == file_path]:
             del qn_to_path[qn]
             self._rehydrated_module_qns.discard(qn)
+        # Its inline `mod`s too, which the seed kept out of the map: a re-parse
+        # declares again those it still holds.
+        self._rehydrated_module_qns.difference_update(
+            self._graph_inline_mods.pop(file_path, ())
+        )
         # The ast-grep tier's modules go too: the findings pass reads its map
         # as well, so a file excluded on a reused updater would keep writing
         # findings for the Module the delete just removed (issue #2781).
@@ -8059,7 +8190,7 @@ class GraphUpdater:
             (dk for dk in old_dir_mtimes if dk != cs.ROOT_DIR_KEY), prefix
         )
         try:
-            actual_files, actual_dirs = _scan_dir_children(dir_path_str)
+            actual_files, actual_dirs = _scan_dir_children(dir_path_str, self.repo_path)
         except OSError:
             return None, dir_key
 
@@ -9968,17 +10099,7 @@ class GraphUpdater:
         import_processor = self.factory.import_processor
         mapping = import_processor.import_mapping
         module_paths = self.factory.definition_processor.module_qn_to_file_path
-        # Each file once, under its own module, as the run's walk restores
-        # it: a bodied inline `mod` read back from the graph carries its
-        # file's path, and the file restored under the `mod`'s qn keyed its
-        # top-level `use`s one scope too deep (#2805 review).
-        unheld = [
-            holder
-            for holder in dict.fromkeys(
-                _file_module_holding(qn, module_paths) for qn in module_paths
-            )
-            if holder is not None and holder not in mapping
-        ]
+        unheld = [qn for qn in module_paths if qn not in mapping]
         if self._is_full_build or not unheld:
             return mapping
         detached = import_processor.detached_copy()
@@ -11401,7 +11522,7 @@ class GraphUpdater:
         self._emit_csharp_query_calls()
         self._write_unresolved_references()
         self.factory.definition_processor.process_all_method_overrides(
-            self.known_module_paths()
+            self._csharp_type_scopes, self.known_module_paths()
         )
         # Endpoints and route registrations, scoped to the re-parsed modules:
         # the project-wide passes would load every route-capable module's

@@ -35,7 +35,7 @@ pub use changes::{
 };
 
 use std::collections::hash_map::RandomState;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File, FileTimes, Metadata, OpenOptions};
 use std::hash::BuildHasher;
@@ -46,6 +46,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use super::discover::STATE_FILENAMES;
+use super::lstat::{lstat_kind, Kind};
 use json::{Text, Value};
 
 /// The folder under CGR_HOME holding each checkout's state
@@ -284,11 +285,21 @@ pub fn trustworthy_cache_mtime(cache_path: &Path, now: f64) -> f64 {
 
 // --- the state folder -------------------------------------------------------
 
+/// Hard bound on dangling link hops `resolve` follows, beside `seen`.
+const MAX_RESOLVE_LINKS: usize = 64;
+
 /// `Path.resolve()`: absolute, links followed, `.` and `..` gone, and for a
 /// path that does not exist, the part that does resolved and the rest
-/// joined to it. On Windows the `\\?\` prefix `canonicalize` adds is
+/// joined to it (following dangling symlinks and Windows junctions via
+/// `read_link`, as CPython's `realpath` does, issue #3740). On Windows the
+/// `\\?\` prefix `canonicalize` or `read_link` adds for a drive or share is
 /// dropped, as Python's `realpath` drops it.
 pub fn resolve(path: &Path) -> PathBuf {
+    let mut seen = HashSet::new();
+    resolve_inner(path, &mut seen)
+}
+
+fn resolve_inner(path: &Path, seen: &mut HashSet<OsString>) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -299,21 +310,67 @@ pub fn resolve(path: &Path) -> PathBuf {
     let components: Vec<Component<'_>> = absolute.components().collect();
     for split in (0..=components.len()).rev() {
         let head: PathBuf = components[..split].iter().collect();
-        let Ok(mut resolved) = fs::canonicalize(&head) else {
-            continue;
-        };
-        for component in &components[split..] {
-            match component {
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    resolved.pop();
-                }
-                other => resolved.push(other),
+        if let Ok(resolved) = fs::canonicalize(&head) {
+            return apply_tail(without_verbatim_prefix(resolved), &components[split..]);
+        }
+        if split > 0 && seen.len() < MAX_RESOLVE_LINKS {
+            if let Some(next) = follow_dangling_link(&head, &components[split..], seen) {
+                return resolve_inner(&next, seen);
             }
         }
-        return without_verbatim_prefix(resolved);
     }
     absolute
+}
+
+fn follow_dangling_link(
+    head: &Path,
+    tail: &[Component<'_>],
+    seen: &mut HashSet<OsString>,
+) -> Option<PathBuf> {
+    let target = fs::read_link(head).ok()?;
+    let parent = head.parent().unwrap_or(Path::new(""));
+    let base = fs::canonicalize(parent)
+        .map(without_verbatim_prefix)
+        .unwrap_or_else(|_| parent.to_path_buf());
+    let canonical_head = match head.file_name() {
+        Some(name) => base.join(name),
+        None => head.to_path_buf(),
+    };
+    let key = resolve_seen_key(&canonical_head);
+    if !seen.insert(key) {
+        return None;
+    }
+    let target = without_verbatim_prefix(target);
+    let target_components: Vec<Component<'_>> = target.components().collect();
+    let expanded = if target.is_absolute() {
+        apply_tail(PathBuf::new(), &target_components)
+    } else {
+        apply_tail(base, &target_components)
+    };
+    Some(apply_tail(expanded, tail))
+}
+
+fn apply_tail(mut resolved: PathBuf, tail: &[Component<'_>]) -> PathBuf {
+    for component in tail {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            other => resolved.push(other),
+        }
+    }
+    resolved
+}
+
+#[cfg(windows)]
+fn resolve_seen_key(path: &Path) -> OsString {
+    OsString::from(path.to_string_lossy().to_lowercase())
+}
+
+#[cfg(not(windows))]
+fn resolve_seen_key(path: &Path) -> OsString {
+    path.as_os_str().to_os_string()
 }
 
 #[cfg(windows)]
@@ -325,7 +382,14 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
         Some(text) if text.starts_with(VERBATIM_UNC) => {
             PathBuf::from(format!("{UNC}{}", &text[VERBATIM_UNC.len()..]))
         }
-        Some(text) if text.starts_with(VERBATIM) => PathBuf::from(&text[VERBATIM.len()..]),
+        Some(text) if text.starts_with(VERBATIM) => {
+            let rest = &text[VERBATIM.len()..];
+            if rest.chars().nth(1) == Some(':') {
+                PathBuf::from(rest)
+            } else {
+                path
+            }
+        }
         _ => path,
     }
 }
@@ -421,7 +485,7 @@ pub fn prepare_state_dir(cgr_home: &Path, repo: &Path) -> Option<Prepared> {
 
 /// `_is_regular`: only a regular file under a state file's name is cgr's.
 fn is_regular(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+    lstat_kind(path) == Some(Kind::File)
 }
 
 /// `_adopt`: whether `legacy` became `target`. A target that exists, or
@@ -708,6 +772,8 @@ pub fn publish_hash_cache(path: &Path, hashes: &Entries<String>, stamp: f64) -> 
         file.sync_all()?;
         drop(file);
         let current = fs::symlink_metadata(&temp)?;
+        // Rust's `is_symlink`, not Python's (`lstat`): cgr made this file,
+        // so a junction found in its place is a swap as much as a link is.
         if current.file_type().is_symlink() || !same_file(&created, &current) {
             return Err(io::Error::other(format!(
                 "temporary cache path {} was replaced after creation",

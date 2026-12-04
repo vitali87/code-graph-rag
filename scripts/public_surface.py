@@ -144,42 +144,95 @@ def _envvars(envvar: str | Sequence[str] | None) -> list[str]:
     return [envvar] if isinstance(envvar, str) else list(envvar)
 
 
+def _param_type_name(param: CliParam) -> str:
+    if isinstance(param, click.Parameter):
+        return param.type.name
+    desc = param.type_descriptor
+    if desc.is_choice:
+        return cs.SURFACE_TYPE_CHOICE
+    if desc.is_ranged:
+        return f"{desc.ranged_type_name} {cs.SURFACE_TYPE_RANGE_SUFFIX}"
+    if desc.is_path:
+        return (
+            cs.SURFACE_TYPE_DIRECTORY
+            if desc.path_type == cs.SURFACE_TYPE_DIR
+            else desc.path_type
+        )
+    annotation = desc.annotation
+    if desc.is_list:
+        args = typing.get_args(annotation)
+        if args:
+            annotation = args[0]
+    if annotation is bool:
+        return cs.SURFACE_TYPE_BOOLEAN
+    if isinstance(annotation, type):
+        return annotation.__name__
+    return str(annotation).lower()
+
+
 def _choices(param: CliParam) -> list[str] | None:
-    # Read by attribute: typer bundles its own click, so its Choice is not
-    # click.Choice.
-    choices = getattr(param.type, cs.SURFACE_ATTR_CHOICES, None)
+    if isinstance(param, click.Parameter):
+        choices = getattr(param.type, cs.SURFACE_ATTR_CHOICES, None)
+    else:
+        choices = param.type_descriptor.choices
     if choices is None:
         return None
     return [str(_json_value(choice)) for choice in choices]
 
 
 def _bounds(param: CliParam) -> td.SurfaceBounds | None:
-    kind = param.type
-    if not hasattr(kind, cs.SURFACE_ATTR_MIN_OPEN):
+    if isinstance(param, click.Parameter):
+        kind = param.type
+        if not hasattr(kind, cs.SURFACE_ATTR_MIN_OPEN):
+            return None
+        return td.SurfaceBounds(
+            min=_json_value(getattr(kind, cs.SURFACE_ATTR_MIN)),
+            max=_json_value(getattr(kind, cs.SURFACE_ATTR_MAX)),
+            min_open=bool(getattr(kind, cs.SURFACE_ATTR_MIN_OPEN)),
+            max_open=bool(getattr(kind, cs.SURFACE_ATTR_MAX_OPEN)),
+            clamp=bool(getattr(kind, cs.SURFACE_ATTR_CLAMP, False)),
+        )
+    desc = param.type_descriptor
+    if not desc.is_ranged:
         return None
+    info = desc.parameter_info
     return td.SurfaceBounds(
-        min=_json_value(getattr(kind, cs.SURFACE_ATTR_MIN)),
-        max=_json_value(getattr(kind, cs.SURFACE_ATTR_MAX)),
-        min_open=bool(getattr(kind, cs.SURFACE_ATTR_MIN_OPEN)),
-        max_open=bool(getattr(kind, cs.SURFACE_ATTR_MAX_OPEN)),
-        clamp=bool(getattr(kind, cs.SURFACE_ATTR_CLAMP, False)),
+        min=_json_value(info.min),
+        max=_json_value(info.max),
+        min_open=False,
+        max_open=False,
+        clamp=bool(info.clamp),
     )
 
 
 def _path_rule(param: CliParam) -> td.SurfacePathRule | None:
     """What a path option checks before the command runs (`exists`, file
     or directory): the type's name alone says only that it is a path."""
-    kind = param.type
-    if not hasattr(kind, cs.SURFACE_ATTR_DIR_OKAY):
+    if isinstance(param, click.Parameter):
+        kind = param.type
+        if not hasattr(kind, cs.SURFACE_ATTR_DIR_OKAY):
+            return None
+        return td.SurfacePathRule(
+            exists=bool(getattr(kind, cs.SURFACE_ATTR_EXISTS, False)),
+            file_okay=bool(getattr(kind, cs.SURFACE_ATTR_FILE_OKAY, True)),
+            dir_okay=bool(getattr(kind, cs.SURFACE_ATTR_DIR_OKAY, True)),
+            readable=bool(getattr(kind, cs.SURFACE_ATTR_READABLE, True)),
+            writable=bool(getattr(kind, cs.SURFACE_ATTR_WRITABLE, False)),
+            resolve_path=bool(getattr(kind, cs.SURFACE_ATTR_RESOLVE_PATH, False)),
+            allow_dash=bool(getattr(kind, cs.SURFACE_ATTR_ALLOW_DASH, False)),
+        )
+    desc = param.type_descriptor
+    if not desc.is_path:
         return None
+    info = desc.parameter_info
     return td.SurfacePathRule(
-        exists=bool(getattr(kind, cs.SURFACE_ATTR_EXISTS, False)),
-        file_okay=bool(getattr(kind, cs.SURFACE_ATTR_FILE_OKAY, True)),
-        dir_okay=bool(getattr(kind, cs.SURFACE_ATTR_DIR_OKAY, True)),
-        readable=bool(getattr(kind, cs.SURFACE_ATTR_READABLE, True)),
-        writable=bool(getattr(kind, cs.SURFACE_ATTR_WRITABLE, False)),
-        resolve_path=bool(getattr(kind, cs.SURFACE_ATTR_RESOLVE_PATH, False)),
-        allow_dash=bool(getattr(kind, cs.SURFACE_ATTR_ALLOW_DASH, False)),
+        exists=bool(info.exists),
+        file_okay=bool(info.file_okay),
+        dir_okay=bool(info.dir_okay),
+        readable=bool(info.readable),
+        writable=bool(info.writable),
+        resolve_path=bool(info.resolve_path),
+        allow_dash=bool(info.allow_dash),
     )
 
 
@@ -193,7 +246,7 @@ def _param(param: CliParam) -> td.SurfaceParam:
         name=param.name or "",
         kind=kind,
         flags=[*param.opts, *param.secondary_opts],
-        type=param.type.name,
+        type=_param_type_name(param),
         nargs=param.nargs,
         choices=_choices(param),
         bounds=_bounds(param),
