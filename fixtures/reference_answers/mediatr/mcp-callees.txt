@@ -1,10 +1,10 @@
-> tools/call callees {"qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable, bool, MediatRServiceConfiguration, CancellationToken)"}
+> tools/call callees {"qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"}
 isError: false
 --- text
 [
   {
     "label": "Method",
-    "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.AddAllConcretionsThatClose(Type, List, IServiceCollection, IEnumerable, CancellationToken)",
+    "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.AddAllConcretionsThatClose(Type, List<Type>, IServiceCollection, IEnumerable<Assembly>, CancellationToken)",
     "path": "src/MediatR/Registration/ServiceRegistrar.cs",
     "callee_path": "src/MediatR/Registration/ServiceRegistrar.cs",
     "line": 166,
@@ -17,11 +17,11 @@ isError: false
     "kwarg_names": [],
     "resolution": "exact",
     "depth": 1,
-    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable, bool, MediatRServiceConfiguration, CancellationToken)"
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
   },
   {
     "label": "Method",
-    "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.AddConcretionsThatCouldBeClosed(Type, List, IServiceCollection)",
+    "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.AddConcretionsThatCouldBeClosed(Type, List<Type>, IServiceCollection)",
     "path": "src/MediatR/Registration/ServiceRegistrar.cs",
     "callee_path": "src/MediatR/Registration/ServiceRegistrar.cs",
     "line": 159,
@@ -34,7 +34,7 @@ isError: false
     "kwarg_names": [],
     "resolution": "exact",
     "depth": 1,
-    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable, bool, MediatRServiceConfiguration, CancellationToken)"
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
   },
   {
     "label": "Method",
@@ -51,7 +51,7 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable, bool, MediatRServiceConfiguration, CancellationToken)"
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
   },
   {
     "label": "Method",
@@ -68,7 +68,41 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable, bool, MediatRServiceConfiguration, CancellationToken)"
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
+  },
+  {
+    "label": "Method",
+    "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.Fill(IList<T>, T)",
+    "path": "src/MediatR/Registration/ServiceRegistrar.cs",
+    "callee_path": "src/MediatR/Registration/ServiceRegistrar.cs",
+    "line": 121,
+    "col": 31,
+    "col_char": 31,
+    "end_line": 121,
+    "end_col": 50,
+    "end_col_char": 50,
+    "arg_count": 1,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
+  },
+  {
+    "label": "Method",
+    "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.Fill(IList<T>, T)",
+    "path": "src/MediatR/Registration/ServiceRegistrar.cs",
+    "callee_path": "src/MediatR/Registration/ServiceRegistrar.cs",
+    "line": 129,
+    "col": 38,
+    "col_char": 38,
+    "end_line": 129,
+    "end_col": 57,
+    "end_col_char": 57,
+    "arg_count": 1,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
   },
   {
     "label": "Method",
@@ -85,7 +119,7 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable, bool, MediatRServiceConfiguration, CancellationToken)"
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
   },
   {
     "label": "Method",
@@ -102,7 +136,7 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable, bool, MediatRServiceConfiguration, CancellationToken)"
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
   },
   {
     "label": "Method",
@@ -119,7 +153,7 @@ isError: false
     "kwarg_names": [],
     "resolution": "exact",
     "depth": 1,
-    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable, bool, MediatRServiceConfiguration, CancellationToken)"
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
   },
   {
     "label": "Method",
@@ -136,6 +170,6 @@ isError: false
     "kwarg_names": [],
     "resolution": "exact",
     "depth": 1,
-    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable, bool, MediatRServiceConfiguration, CancellationToken)"
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
   }
 ]
