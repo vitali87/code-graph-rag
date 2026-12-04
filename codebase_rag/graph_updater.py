@@ -1512,6 +1512,21 @@ def _read_bytes(path: Path) -> bytes:
         return b""
 
 
+def _scanned_flow_definitions(
+    files: Mapping[str, FileFlowFunctions], names: Collection[str]
+) -> list[tuple[str, str]]:
+    """Definitions of `names` in files already scanned for this sync, so a
+    wrapper or factory added or edited in the same sync is followed before it
+    reaches the graph (Greptile, PR #3812)."""
+    wanted = set(names)
+    return [
+        (path, fn.name)
+        for path, flow in files.items()
+        for fn in flow.functions
+        if fn.name in wanted
+    ]
+
+
 def _read_planned_bytes(
     planned_bytes: dict[str, bytes], key: str, path: Path
 ) -> bytes | None:
@@ -10112,11 +10127,9 @@ class GraphUpdater:
         for key, flow in files.items():
             callees.reparsed(key, flow, key in edited, key in changed, functions)
         while names := callees.ask():
-            definitions: list[tuple[str, str]] = []
-            for path, name in self._flow_definition_rows(names):
-                if path not in files and path not in candidates:
-                    candidates[path] = self._flow_candidate(path, known, moves)
-                definitions.append((path, name))
+            definitions = self._resolve_flow_definitions(
+                names, files, candidates, known, moves
+            )
             callees.answer(definitions, {**candidates, **files})
         everything = [*files.values(), *(flow for flow in candidates.values() if flow)]
         flow_names = settled_flow_names(everything)
@@ -10125,6 +10138,23 @@ class GraphUpdater:
             for key in callees.joined({**candidates, **files}, flow_names)
             if key not in files
         )
+
+    def _resolve_flow_definitions(
+        self,
+        names: list[str],
+        files: Mapping[str, FileFlowFunctions],
+        candidates: dict[str, FileFlowFunctions | None],
+        known: dict[str, tuple[bytes, FileFlowFunctions | None]],
+        moves: _FlowMoves | None,
+    ) -> list[tuple[str, str]]:
+        definitions = _scanned_flow_definitions(files, names)
+        for path, name in self._flow_definition_rows(names):
+            if path in files:
+                continue
+            if path not in candidates:
+                candidates[path] = self._flow_candidate(path, known, moves)
+            definitions.append((path, name))
+        return definitions
 
     def _flow_candidate(
         self,

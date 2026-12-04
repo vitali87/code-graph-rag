@@ -991,3 +991,36 @@ def test_batch_flow_closure_uses_same_bytes_for_analysis_and_parse(
 
     _updater(store, root).run()
     assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_wrapper_added_in_same_sync_brings_in_existing_receiver(
+    temp_repo: Path, mode: str
+) -> None:
+    # Greptile, PR #3812: adding both a forwarding wrapper (`wrap.py`) and its
+    # caller (`entry.py`) in the same sync must still follow `wrap` to the
+    # already-indexed receiver (`registry.py`) so `run_callback -> h1` is emitted.
+    wrap_src = (
+        "from registry import run_callback\n\n\n"
+        "def wrap(cb):\n    return run_callback(cb)\n"
+    )
+    entry_src = (
+        "from cbs import h1\n"
+        "from wrap import wrap\n\n\n"
+        "def main():\n    return wrap(h1)\n"
+    )
+    root = temp_repo / PROJECT
+    before = {"registry.py": _RUN, "cbs.py": _CALLBACKS}
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    after = {**before, "wrap.py": wrap_src, "entry.py": entry_src}
+    _apply_files(root, before, after)
+    synced = _updater(store, root)
+    if mode == "new":
+        synced.run()
+    else:
+        synced.reingest([root / "wrap.py", root / "entry.py"])
+
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
