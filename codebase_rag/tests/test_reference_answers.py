@@ -561,6 +561,8 @@ def test_the_cases_cover_every_read_only_surface_the_rewrite_must_answer() -> No
         cs.MCPToolName.RENAME,
         cs.MCPToolName.CHANGE_SIGNATURE,
         cs.MCPToolName.MOVE,
+        cs.MCPToolName.EXTRACT,
+        cs.MCPToolName.INLINE,
         cs.MCPToolName.SURGICAL_REPLACE_CODE,
         cs.MCPToolName.WRITE_FILE,
         cs.MCPToolName.STRUCTURAL_REPLACE,
