@@ -994,7 +994,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## regex 1.13.1
+## regex 1.13.2
 
 Licence: MIT OR Apache-2.0 (used under MIT)
 
@@ -1026,7 +1026,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## regex-automata 0.4.18
+## regex-automata 0.4.19
 
 Licence: MIT OR Apache-2.0 (used under MIT)
 
@@ -1058,7 +1058,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## regex-syntax 0.8.11
+## regex-syntax 0.8.12
 
 Licence: MIT OR Apache-2.0 (used under MIT)
 

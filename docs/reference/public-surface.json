@@ -4673,6 +4673,9 @@
           "depth": {
             "type": "integer"
           },
+          "limit": {
+            "type": "integer"
+          },
           "project": {
             "type": "string"
           },
@@ -4699,6 +4702,9 @@
       "input_schema": {
         "properties": {
           "depth": {
+            "type": "integer"
+          },
+          "limit": {
             "type": "integer"
           },
           "project": {
@@ -5045,6 +5051,9 @@
           "depth": {
             "type": "integer"
           },
+          "limit": {
+            "type": "integer"
+          },
           "project": {
             "type": "string"
           },
@@ -5070,6 +5079,9 @@
       "name": "importers",
       "input_schema": {
         "properties": {
+          "limit": {
+            "type": "integer"
+          },
           "module_qualified_name": {
             "type": "string"
           },
@@ -5528,6 +5540,12 @@
       "name": "tests_reaching",
       "input_schema": {
         "properties": {
+          "limit": {
+            "type": "integer"
+          },
+          "max_depth": {
+            "type": "integer"
+          },
           "project": {
             "type": "string"
           },
