@@ -698,7 +698,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## libsqlite3-sys 0.39.1
+## libsqlite3-sys 0.40.0
 
 Licence: MIT (used under MIT)
 
@@ -1118,7 +1118,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## rusqlite 0.41.1
+## rusqlite 0.43.0
 
 Licence: MIT (used under MIT)
 
@@ -1211,7 +1211,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## sqlite-wasm-rs 0.6.2
+## sqlite-wasm-rs 0.6.3
 
 Licence: MIT (used under MIT)
 
