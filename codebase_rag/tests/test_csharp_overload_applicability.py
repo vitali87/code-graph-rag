@@ -6345,3 +6345,34 @@ public class Use {
     assert calls["Hidden"] == {("Pm.Derived.H(int)", _EXACT)}, calls
     assert calls["NonGeneric"] == {("Pm.Base.G(int)", _EXACT)}, calls
     assert calls["Generic"] == {("Pm.Derived.G(int)", _EXACT)}, calls
+
+
+def test_zero_arg_rejected_generic_methods_do_not_block_or_receive_calls(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # A generic method rejected with zero arguments (uninferable type parameter
+    # when optional parameters are omitted, or a violated `where` constraint on
+    # a spelled type argument) must not survive with an empty fit list and
+    # block extension lookup or claim the call (Greptile, PR #2814).
+    source = """\
+namespace Zj;
+public class C {
+    public void M<T>(int x = 0) { }
+    public void N<T>() where T : struct { }
+}
+public static class Exts {
+    public static void M(this C c) { }
+    public static void N<T>(this C c) where T : class { }
+}
+public class Use {
+    public void UninferableFallsToExt() { new C().M(); }
+    public void SpelledHitsInstance() { new C().M<string>(); }
+    public void ConstraintBrokenFallsToExt() { new C().N<string>(); }
+    public void ConstraintMetHitsInstance() { new C().N<int>(); }
+}
+"""
+    calls = _resolved_calls(source, temp_repo, mock_ingestor)
+    assert calls["UninferableFallsToExt"] == {("Zj.Exts.M(C)", _EXACT)}, calls
+    assert calls["SpelledHitsInstance"] == {("Zj.C.M(int)", _EXACT)}, calls
+    assert calls["ConstraintBrokenFallsToExt"] == {("Zj.Exts.N(C)", _EXACT)}, calls
+    assert calls["ConstraintMetHitsInstance"] == {("Zj.C.N", _EXACT)}, calls

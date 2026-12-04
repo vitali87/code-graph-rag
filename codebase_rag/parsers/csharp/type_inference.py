@@ -1225,12 +1225,15 @@ def _distinct(types: Sequence[str]) -> list[str]:
 
 class _Judged(NamedTuple):
     """What inference made of one candidate: each argument's fit, the type
-    fixed for each type parameter, and whether every type parameter of its
-    own that the arguments bound was fixed."""
+    fixed for each type parameter, whether every type parameter of its own
+    that the arguments bound was fixed, and whether the candidate remains
+    applicable (separate from per-argument fits so zero-argument rejections
+    are not lost)."""
 
     fits: list[Fit | None]
     fixed: dict[str, str]
     settled: bool = True
+    applicable: bool = True
 
 
 class _Reading(NamedTuple):
@@ -1372,8 +1375,8 @@ def _outer_scope(owner: str, other: str) -> bool:
 
 def _received(scored: Scored, receiving: Fit) -> Scored:
     # An extension candidate with its receiver's fit as `_receiving` judged
-    # it, unless its passing mode already ruled the receiver out.
-    if not scored.fits or scored.fits[0] is None:
+    # it, unless its passing mode or inference already ruled it out.
+    if not scored.applicable or not scored.fits or scored.fits[0] is None:
         return scored
     return scored._replace(fits=[receiving, *scored.fits[1:]])
 
@@ -3273,7 +3276,7 @@ class CSharpTypeInferenceEngine:
                 scored._replace(owner=declaring)
                 for qn in self.declared_methods(declaring).get(name, ())
                 for scored in self._scores(qn, arguments, receiver, _CallSite())
-                if None not in scored.fits
+                if scored.applicable and None not in scored.fits
             ]
             found.extend(viable)
             if any(certainly_applies(scored) for scored in viable):
@@ -3698,7 +3701,7 @@ class CSharpTypeInferenceEngine:
                 for scored in self._indexer_scores(
                     key, taken, index, (scope, bindings, open_names)
                 )
-                if None not in scored.fits
+                if scored.applicable and None not in scored.fits
             )
         return level
 
@@ -5109,7 +5112,14 @@ class CSharpTypeInferenceEngine:
                 )
             ]
         if not forms:
-            return [Scored(method_qn, [None] * len(arguments), [""] * len(arguments))]
+            return [
+                Scored(
+                    method_qn,
+                    [None] * len(arguments),
+                    [""] * len(arguments),
+                    applicable=False,
+                )
+            ]
         return [
             self._score_overload(method_qn, form, arguments, receiver, site)
             for form in forms
@@ -5193,9 +5203,10 @@ class CSharpTypeInferenceEngine:
         declared = [
             canonical_type(p, reading.scope) for p in self._ranked_types(method_qn)
         ]
+        passed = self._passed_fits(method_qn, form, inferred.fits, site.modes)
         return Scored(
             method_qn,
-            self._passed_fits(method_qn, form, inferred.fits, site.modes),
+            passed,
             [substitute(parameter, inferred.fixed) for parameter in seen],
             bool(reading.own),
             form.expanded,
@@ -5207,6 +5218,7 @@ class CSharpTypeInferenceEngine:
             len(declared),
             reading.unbound - inferred.fixed.keys(),
             tuple({**reading.visible, **inferred.fixed}.items()),
+            applicable=inferred.applicable and None not in passed,
         )
 
     def _passed_fits(
@@ -5259,7 +5271,7 @@ class CSharpTypeInferenceEngine:
         # review); a type parameter left unfixed stays open in them, and one
         # of its own the arguments bound leaves it unsettled.
         if self._uninferable(parameters, reading):
-            return _Judged([None] * len(arguments), {})
+            return _Judged([None] * len(arguments), {}, applicable=False)
         found: list[Inferred] = []
         lifts = self._reading_lifts(method_qn)
         fits = [
@@ -5272,7 +5284,7 @@ class CSharpTypeInferenceEngine:
             for parameter, argument in zip(parameters, arguments, strict=True)
         ]
         if None in fits:
-            return _Judged(fits, {})
+            return _Judged(fits, {}, applicable=False)
         merged = merged_inferences(
             [*found, _lower_bounds(parameters, arguments, reading.unbound)]
         )
@@ -5281,7 +5293,7 @@ class CSharpTypeInferenceEngine:
         )
         fixed = {**reading.spelled, **inferred} if inferred is not None else None
         if merged is None or fixed is None:
-            return _Judged([None] * len(fits), {})
+            return _Judged([None] * len(fits), {}, applicable=False)
         # A `where` clause the fixed types break drops the candidate; one not
         # known to hold leaves it unsettled, as a type parameter of its own
         # the arguments bound but did not fix does.
@@ -5289,13 +5301,15 @@ class CSharpTypeInferenceEngine:
             fixed, merged, self._where_bounds(method_qn, reading), reading.unbound
         )
         if breaks:
-            return _Judged([None] * len(fits), {})
+            return _Judged([None] * len(fits), {}, applicable=False)
         if fixed:
             fits = self._fits_once_fixed(
                 parameters, arguments, fixed, (reading.unbound, lifts)
             )
         unfixed = (merged.keys() & reading.own) - fixed.keys()
-        return _Judged(fits, fixed, breaks is False and not unfixed)
+        return _Judged(
+            fits, fixed, breaks is False and not unfixed, applicable=None not in fits
+        )
 
     @staticmethod
     def _uninferable(parameters: Sequence[str], reading: _Reading) -> bool:

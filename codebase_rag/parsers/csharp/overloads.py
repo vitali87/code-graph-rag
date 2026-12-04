@@ -1384,6 +1384,7 @@ class Scored(NamedTuple):
     open: frozenset[str] = frozenset()
     binds: tuple[tuple[str, str], ...] = ()
     owner: str = ""
+    applicable: bool = True
 
 
 # The fits a candidate certainly takes an argument by.
@@ -1393,9 +1394,13 @@ _CERTAIN_FITS = frozenset({Fit.EXACT, Fit.CONVERTIBLE})
 def certainly_applies(candidate: Scored) -> bool:
     """Whether a candidate is known to take its arguments: each binds by an
     identity or a known conversion to a parameter of a known type."""
-    return candidate.settled and all(
-        f in _CERTAIN_FITS and not _names_open(p, candidate.open)
-        for f, p in zip(candidate.fits, candidate.parameters, strict=True)
+    return (
+        candidate.applicable
+        and candidate.settled
+        and all(
+            f in _CERTAIN_FITS and not _names_open(p, candidate.open)
+            for f, p in zip(candidate.fits, candidate.parameters, strict=True)
+        )
     )
 
 
@@ -1426,7 +1431,7 @@ def best_candidates(
     reach; without it, such conversions tie. A base's method never beats
     one of a type deriving from it (`outranked`): C# compares them only
     once that one does not apply, which drops it anyway (PR 2814 review)."""
-    viable = [c for c in scored if None not in c.fits]
+    viable = [c for c in scored if c.applicable and None not in c.fits]
     return [
         c
         for c in viable
