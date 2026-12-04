@@ -316,6 +316,47 @@ def _reached(fn: _Function, flow: FlowNames) -> set[int]:
     }
 
 
+def _record_flow_slots(
+    positions: dict[str, set[int]],
+    keywords: dict[str, set[str]],
+    fn: _Function,
+    slots: Iterable[int],
+) -> bool:
+    slot_set = set(slots)
+    held = positions.setdefault(fn.name, set())
+    fresh = slot_set - held
+    held |= fresh
+    held_kw = keywords.setdefault(fn.name, set())
+    fresh_kw = {fn.parameters[i] for i in slot_set if i < len(fn.parameters)} - held_kw
+    held_kw |= fresh_kw
+    return bool(fresh or fresh_kw)
+
+
+def _produces_flow_name(fn: _Function, names: set[str]) -> bool:
+    return not fn.returned.isdisjoint(names) or not fn.called.isdisjoint(names)
+
+
+def _settle_flow_step(
+    functions: Iterable[_Function],
+    positions: dict[str, set[int]],
+    keywords: dict[str, set[str]],
+    producers: set[str],
+    flow: FlowNames,
+) -> bool:
+    grown = False
+    for fn in functions:
+        if (reached := _reached(fn, flow)) and _record_flow_slots(
+            positions, keywords, fn, reached
+        ):
+            grown = True
+        if fn.name not in producers and _produces_flow_name(
+            fn, {*positions, *producers}
+        ):
+            producers.add(fn.name)
+            grown = True
+    return grown
+
+
 def settled_flow_names(files: Iterable[FileFlowFunctions]) -> FlowNames:
     """The flow functions of `files`, grown until none adds a slot: a
     wrapper read before the function it forwards into is read again once
@@ -325,34 +366,11 @@ def settled_flow_names(files: Iterable[FileFlowFunctions]) -> FlowNames:
     keywords: dict[str, set[str]] = {}
     producers: set[str] = set()
 
-    def add(fn: _Function, slots: Iterable[int]) -> bool:
-        slot_set = set(slots)
-        held = positions.setdefault(fn.name, set())
-        fresh = slot_set - held
-        held |= fresh
-        held_kw = keywords.setdefault(fn.name, set())
-        fresh_kw = {
-            fn.parameters[i] for i in slot_set if i < len(fn.parameters)
-        } - held_kw
-        held_kw |= fresh_kw
-        return bool(fresh or fresh_kw)
-
     for fn in functions:
         if fn.invoked:
-            add(fn, fn.invoked)
+            _record_flow_slots(positions, keywords, fn, fn.invoked)
     flow = FlowNames(positions, keywords, frozenset())
-    grown = True
-    while grown:
-        grown = False
-        for fn in functions:
-            if (reached := _reached(fn, flow)) and add(fn, reached):
-                grown = True
-            names = {*positions, *producers}
-            if fn.name not in producers and not (
-                fn.returned.isdisjoint(names) and fn.called.isdisjoint(names)
-            ):
-                producers.add(fn.name)
-                grown = True
+    while _settle_flow_step(functions, positions, keywords, producers, flow):
         flow = FlowNames(positions, keywords, frozenset(producers))
     return FlowNames(
         {name: frozenset(slots) for name, slots in positions.items()},

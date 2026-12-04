@@ -11264,6 +11264,24 @@ class GraphUpdater:
             if len(reached) == flowed:
                 return {key: path for key, path in reached.items() if key not in joined}
 
+    def _read_reingest_raw(
+        self, planned_bytes: dict[str, bytes], key: str, path: Path
+    ) -> bytes | None:
+        if (raw := planned_bytes.get(key)) is not None:
+            return raw
+        if (raw := _read_source(path)) is not None:
+            planned_bytes[key] = raw
+        return raw
+
+    def _pin_reingest_overlay(
+        self, planned_bytes: dict[str, bytes], key: str, path: Path
+    ) -> bytes:
+        raw = self._read_reingest_raw(planned_bytes, key, path)
+        if raw is None:
+            return b""
+        self._reingest_pinned_sources[key] = raw
+        return self._delombok_overlay.get(key, raw)
+
     def _reingest_callable_flow_passers(
         self,
         present: dict[str, Path],
@@ -11280,20 +11298,6 @@ class GraphUpdater:
         # judgment, flow planning, parsing and hashing observe the same bytes.
         planned_bytes: dict[str, bytes] = dict(self._reingest_pinned_sources)
 
-        def read_raw(key: str, path: Path) -> bytes | None:
-            if (raw := planned_bytes.get(key)) is not None:
-                return raw
-            if (raw := _read_source(path)) is not None:
-                planned_bytes[key] = raw
-            return raw
-
-        def overlay(key: str, path: Path) -> bytes:
-            raw = read_raw(key, path)
-            if raw is None:
-                return b""
-            self._reingest_pinned_sources[key] = raw
-            return self._delombok_overlay.get(key, raw)
-
         def queue_callers(caller_keys: list[str]) -> list[tuple[Path, str, bytes]]:
             queued: list[tuple[Path, str, bytes]] = []
             for key in caller_keys:
@@ -11304,18 +11308,20 @@ class GraphUpdater:
                     continue
                 taken.add(key)
                 passers[key] = path
-                queued.append((path, key, overlay(key, path)))
+                queued.append(
+                    (path, key, self._pin_reingest_overlay(planned_bytes, key, path))
+                )
             return queued
 
         def read(key: str) -> tuple[Path, bytes] | None:
             if (path := self._member_file_on_disk(key)) is None:
                 return None
-            raw = read_raw(key, path)
-            return path, self._delombok_overlay.get(key, b"" if raw is None else raw)
+            raw = self._read_reingest_raw(planned_bytes, key, path)
+            return path, self._delombok_overlay.get(key, raw or b"")
 
         self._expand_callable_flow(
             [
-                (path, key, overlay(key, path))
+                (path, key, self._pin_reingest_overlay(planned_bytes, key, path))
                 for key, path in {**present, **joined}.items()
             ],
             present.keys(),
