@@ -525,18 +525,30 @@ class TestRules:
     ) -> None:
         repo = _tree(tmp_path / "repo", ["real/inner/__init__.py"])
         outside = _tree(tmp_path / "outside", ["pkg/__init__.py"])
-        gone = _tree(tmp_path / "gone", [])
+        gone_inside = _tree(repo / "gone", [])
+        gone_outside = _tree(tmp_path / "gone", [])
         # Entered when it names a folder inside the root, and left out as a
-        # link otherwise, judged by where it points (issue #3740).
+        # link otherwise, judged by where it points (issue #3740). A dangling
+        # junction whose target was inside the root stays a folder, with its
+        # resolved target as `absolute_path`.
         _junction(repo / "alias", repo / "real")
         # Not "out": that name is skipped as build output wherever it is.
         _junction(repo / "elsewhere", outside)
-        _junction(repo / "dangling", gone)
-        gone.rmdir()
+        _junction(repo / "vanished", gone_inside)
+        _junction(repo / "dangling", gone_outside)
+        gone_inside.rmdir()
+        gone_outside.rmdir()
 
         found = _same_structure(pairs, checked, repo)
 
-        assert _keys(found) == [".", "alias", "alias/inner", "real", "real/inner"]
+        assert _keys(found) == [
+            ".",
+            "alias",
+            "alias/inner",
+            "real",
+            "real/inner",
+            "vanished",
+        ]
 
     @needs_junctions
     def test_a_junction_naming_a_folder_on_its_way_down_is_left_out(
