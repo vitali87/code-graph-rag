@@ -1517,16 +1517,17 @@ def _read_planned_bytes(
 ) -> bytes | None:
     """Read raw bytes once per incremental plan, preserving read errors.
 
-    Returns None only when the file vanished on disk; a temporarily unreadable
-    file raises OSError so planning aborts before any deletion rather than
-    substituting b"" and caching an empty flow scan (CodeRabbit, PR #3812).
+    Returns None only when the file vanished on disk or was replaced by a
+    directory; a temporarily unreadable file raises OSError so planning aborts
+    before any deletion rather than substituting b"" and caching an empty flow
+    scan (CodeRabbit, PR #3812).
     """
     if (raw := planned_bytes.get(key)) is not None:
         return raw
     try:
         raw = path.read_bytes()
     except OSError:
-        if _vanished(path):
+        if _vanished(path) or path.is_dir():
             return None
         raise
     planned_bytes[key] = raw
