@@ -289,5 +289,5 @@ def test_csharp_method_group_prefers_the_imported_type(temp_repo: Path) -> None:
         },
         cs.SupportedLanguage.CSHARP,
     )
-    callees = _callees(edges, "proj.C.Use.Use.Run(List)")
+    callees = _callees(edges, "proj.C.Use.Use.Run(List<int>)")
     assert callees == {"proj.B.Handlers.Handlers.Handle(int)"}, edges
