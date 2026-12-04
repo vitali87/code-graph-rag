@@ -86,6 +86,8 @@ from .js_ts.reexports import (
     js_ts_module_qn,
 )
 from .js_ts.utils import get_js_ts_language_obj
+from .lean import utils as lean_utils
+from .lean.names import LeanNames
 from .lua import utils as lua_utils
 from .php.namespaces import declared_namespace
 from .python_source_roots import discover_python_source_roots, resolve_via_source_roots
@@ -2255,6 +2257,9 @@ class ImportProcessor:
         "_julia_declared",
         "_julia_scope_declared",
         "_julia_scope_bindings",
+        "_lean_names",
+        "_lean_private_imports",
+        "lean_declaration_modules",
         "_deferred_import_edges",
         "unresolved_specifiers",
         "unresolved_references",
@@ -2404,6 +2409,15 @@ class ImportProcessor:
         # names what it wrote (#3787). The bindings, not just the keys: two
         # files can write under one key, and each takes back only its own.
         self._julia_scope_bindings: dict[str, dict[str, dict[str, str]]] = {}
+        # Lean's project-wide names and module paths, built on first use
+        # from the maps above (parsers.lean.names).
+        self._lean_names: LeanNames | None = None
+        # Per Lean module qn: the imports it keeps to itself, which do not
+        # reach what imports it (Lean's module system, `public import`).
+        self._lean_private_imports: dict[str, set[str]] = {}
+        # Per Lean declaration qn: the module that declares it, as the
+        # definition pass registered it (LeanNames._owning_module).
+        self.lean_declaration_modules: dict[str, str] = {}
         # IMPORTS edges held back until every file is parsed, so internal
         # targets verify against the full module registry (issue #652).
         self._deferred_import_edges: list[DeferredImportEdge] = []
@@ -2911,6 +2925,7 @@ class ImportProcessor:
         """
         self.import_mapping[module_qn] = {}
         self._js_side_effect_imports.pop(module_qn, None)
+        self._lean_private_imports.pop(module_qn, None)
         # Re-recorded once the Scala parse completes; a parse that fails
         # midway must not leave the previous imports to be restored.
         self._scala_imports.pop(module_qn, None)
@@ -3299,6 +3314,8 @@ class ImportProcessor:
                     self._parse_lua_imports(captures, module_qn)
                 case cs.SupportedLanguage.JULIA:
                     self._parse_julia_imports(captures, module_qn)
+                case cs.SupportedLanguage.LEAN:
+                    self._parse_lean_imports(captures, module_qn)
                 case cs.SupportedLanguage.PHP:
                     self._parse_php_imports(captures, module_qn, root_node)
                 case cs.SupportedLanguage.CSHARP:
@@ -3824,6 +3841,9 @@ class ImportProcessor:
                     continue
                 self._emit_import_edge(entry, cs.NodeLabel.MODULE, target)
                 emitted += 1
+                continue
+            if entry.language == cs.SupportedLanguage.LEAN:
+                emitted += self._flush_lean_import(entry)
                 continue
             if entry.language == cs.SupportedLanguage.CSHARP and (
                 declaring := csharp_namespace_modules.get(entry.full_name)
@@ -7486,6 +7506,78 @@ class ImportProcessor:
         self._julia_file_stems = None
         self._julia_declared = None
         self._julia_scope_declared = None
+
+    def reset_lean_caches(self) -> None:
+        # Same contract as reset_rust_path_caches: the module index and the
+        # lakefile checks are read from the files on disk, and the name
+        # index from the registry, both as they were when first asked.
+        if self._lean_names is not None:
+            self._lean_names.reset()
+
+    @property
+    def lean_names(self) -> LeanNames:
+        """What a Lean name or import refers to, across the project."""
+        if self._lean_names is None:
+            self._lean_names = LeanNames(
+                self.repo_path,
+                self.module_qn_to_file_path,
+                self.function_registry,
+                self.import_mapping,
+                self._lean_private_imports,
+                self.lean_declaration_modules,
+            )
+        return self._lean_names
+
+    def _parse_lean_imports(self, captures: dict, module_qn: str) -> None:
+        # `import A.B.C` (with `public`, `meta` or `all`) names a module by
+        # its dotted path and binds no local name: everything the module
+        # declares is visible under its own full name. The path is kept as
+        # written; which file it is, if any, is settled once every file is
+        # known (_flush_lean_import).
+        for statement in captures.get(cs.CAPTURE_IMPORT, []):
+            if statement.type != cs.TS_LEAN_IMPORT:
+                continue
+            path = next(
+                iter(statement.children_by_field_name(cs.LEAN_FIELD_MODULE)), None
+            )
+            dotted = lean_utils.lean_node_name(path) if path is not None else None
+            if not dotted:
+                continue
+            self.import_mapping.setdefault(module_qn, {})[dotted] = dotted
+            self._record_import_site(module_qn, dotted, statement, dotted)
+            if lean_utils.lean_import_is_private(statement):
+                self._lean_private_imports.setdefault(module_qn, set()).add(dotted)
+
+    def lean_import_targets(self, module_qn: str) -> list[str]:
+        """The project modules a Lean module's imports name. Its map keeps
+        each path as written (`import B`, not `proj.B`), so the incremental
+        import walk, which follows module names, reads them through here."""
+        path = self.module_qn_to_file_path.get(module_qn)
+        if path is None or path.suffix != cs.EXT_LEAN:
+            return []
+        targets: list[str] = []
+        for dotted in self.import_mapping.get(module_qn, {}).values():
+            target = self.lean_names.module_for(dotted, module_qn)
+            if target is not None and target != module_qn:
+                targets.append(target)
+        return targets
+
+    def _flush_lean_import(self, entry: DeferredImportEdge) -> int:
+        target = self.lean_names.module_for(entry.full_name, entry.module_qn)
+        if target == entry.module_qn:
+            return 0
+        if target is not None:
+            self._emit_import_edge(entry, cs.NodeLabel.MODULE, target)
+            return 1
+        if self.lean_names.is_ambiguous_import(entry.full_name):
+            # The project holds the path under more than one root and
+            # nothing says which this file means; neither is guessed, and
+            # the import is not a library's either.
+            self.note_unresolved(entry.module_qn, entry.full_name)
+            return 0
+        self._ensure_external_module_node(entry.full_name, entry.full_name)
+        self._emit_import_edge(entry, cs.NodeLabel.EXTERNAL_MODULE, entry.full_name)
+        return 1
 
     def reset_dart_path_caches(self) -> None:
         # Same contract as reset_rust_path_caches: a pubspec added, removed

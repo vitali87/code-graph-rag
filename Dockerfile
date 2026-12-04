@@ -1,11 +1,11 @@
-FROM ghcr.io/astral-sh/uv:0.13.8@sha256:5cc1805e2426484abca4ad46ea783bab281fdb225fd82d8ce6d66a81254bac85 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
 
 # The crate the project depends on, cgr-graph-rs, is built from rust/ during
 # uv sync. Debian's cargo trails its locked dependencies (trixie ships rustc
 # 1.85; tree-sitter-language needs 1.90), so the toolchain comes from here,
 # no older than RUST_TOOLCHAIN in .clusterfuzzlite/Dockerfile, which the fuzz
 # build proves the crate with on every pull request.
-FROM rust:1.100.0-slim-trixie@sha256:e9d95b74296f7126a83ae3d041aeaba1ff4c478f13abc5cc034fcf7c131c3d4a AS rust
+FROM rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS rust
 
 FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 AS builder
 

@@ -23,6 +23,7 @@ from tree_sitter import Node
 from .. import constants as cs
 from ..services import IngestorProtocol
 from .definition_docstring import extract_definition_docstring
+from .lean import utils as lean_utils
 from .utils import safe_decode_text
 
 # The right-hand sides a positional unpack pairs with its targets.
@@ -74,7 +75,23 @@ def declared_variants(
         return _variants_of(enum_node, cs.TS_DART_ENUM_BODY, cs.TS_DART_ENUM_CONSTANT)
     if language == cs.SupportedLanguage.PYTHON:
         return _python_members(enum_node, import_map or {})
+    if language == cs.SupportedLanguage.LEAN:
+        return _lean_constructors(enum_node)
     return []
+
+
+def _lean_constructors(enum_node: Node) -> list[DeclaredVariant]:
+    # An inductive type's constructors, `| circle (r : Nat)`: each is a
+    # case of the type, named by Lean's rule so `mk₁` is `mk₁`.
+    out: list[DeclaredVariant] = []
+    for constructor in enum_node.children_by_field_name(cs.LEAN_FIELD_CONSTRUCTORS):
+        name_node = constructor.child_by_field_name(cs.LEAN_FIELD_NAME)
+        name = lean_utils.lean_node_name(name_node) if name_node is not None else None
+        if not name or name_node is None:
+            continue
+        row, col = name_node.start_point
+        out.append(DeclaredVariant(name, row + 1, col, None, constructor))
+    return out
 
 
 def is_python_enum(bases: Iterable[str]) -> bool:

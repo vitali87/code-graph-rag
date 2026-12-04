@@ -43,7 +43,8 @@ pub struct Grammar {
     /// uv.lock.
     pub pin: &'static str,
     /// Its `queries/highlights.scm`: the file its Python package's
-    /// `HIGHLIGHTS_QUERY` reads, at the same release or commit.
+    /// `HIGHLIGHTS_QUERY` reads, at the same release or commit. Empty for a
+    /// grammar whose crate packages no queries (Lean).
     pub highlights: &'static str,
     language: LanguageFn,
 }
@@ -62,8 +63,17 @@ impl Grammar {
     }
 }
 
+/// Lean 4's entry point. `tree-sitter-lean4` 0.3.0 predates
+/// `tree-sitter-language`: it exports `language()`, returning the 0.25
+/// runtime's `Language`, which `shims/tree-sitter-0.25` stands in for
+/// (Cargo.toml, `[patch.crates-io]`). This gives it the shape every other
+/// grammar's `LANGUAGE` has.
+unsafe extern "C" fn lean_language() -> *const () {
+    tree_sitter_lean4::language().into_raw()
+}
+
 /// Every grammar compiled in, by name.
-pub static GRAMMARS: [Grammar; 3] = [
+pub static GRAMMARS: [Grammar; 4] = [
     Grammar {
         name: "c",
         pin: "fa327ad98f847f8173fc46926be4165c7971f960",
@@ -81,6 +91,17 @@ pub static GRAMMARS: [Grammar; 3] = [
         pin: "0.25.0",
         highlights: tree_sitter_go::HIGHLIGHTS_QUERY,
         language: tree_sitter_go::LANGUAGE,
+    },
+    Grammar {
+        name: "lean",
+        pin: "0.3.0",
+        // The crate packages no queries, and cgr needs none for Lean: a
+        // declaration's modifiers and attributes are read from the tree
+        // (codebase_rag/parsers/lean/utils.py).
+        highlights: "",
+        // SAFETY: `lean_language` takes nothing and returns the grammar's
+        // static `TSLanguage`, as `LanguageFn` requires.
+        language: unsafe { LanguageFn::from_raw(lean_language) },
     },
 ];
 

@@ -1,0 +1,43 @@
+$ cgr -q dead-code --project lean4-cli
+status: 0
+--- stdout
+                                 Dead Code Candidates (lean4-cli)                                 
+┏━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┓
+┃ Kind     ┃ Qualified Name                                         ┃ Path           ┃     Lines ┃
+┡━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━┩
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM                         │ Cli/Basic.lean │ 1312-1312 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.args                    │ Cli/Basic.lean │ 1317-1317 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.cmd                     │ Cli/Basic.lean │ 1319-1319 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.ensureFlagUnique        │ Cli/Basic.lean │ 1382-1384 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.ensureFlagWellTyped     │ Cli/Basic.lean │ 1386-1388 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.flag?                   │ Cli/Basic.lean │ 1326-1330 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.idx                     │ Cli/Basic.lean │ 1318-1318 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.parent?                 │ Cli/Basic.lean │ 1320-1320 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.parseArgs               │ Cli/Basic.lean │ 1522-1530 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.parseEndOfFlags         │ Cli/Basic.lean │ 1363-1369 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.parseError              │ Cli/Basic.lean │ 1347-1347 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.parseFlag               │ Cli/Basic.lean │ 1485-1498 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.parsePositionalArg      │ Cli/Basic.lean │ 1500-1509 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.parseSubCmds            │ Cli/Basic.lean │ 1349-1361 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.parseVariableArg        │ Cli/Basic.lean │ 1511-1520 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.parsedFlags             │ Cli/Basic.lean │ 1321-1321 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.parsedPositionalArgs    │ Cli/Basic.lean │ 1322-1322 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.parsedVariableArgs      │ Cli/Basic.lean │ 1323-1323 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.peek?                   │ Cli/Basic.lean │ 1324-1324 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.peekNext?               │ Cli/Basic.lean │ 1325-1325 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.pushParsedFlag          │ Cli/Basic.lean │ 1338-1339 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.pushParsedPositionalArg │ Cli/Basic.lean │ 1340-1341 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.pushParsedVariableArg   │ Cli/Basic.lean │ 1342-1343 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.readEqFlag?             │ Cli/Basic.lean │ 1422-1438 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.readFlagContent?        │ Cli/Basic.lean │ 1371-1380 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.readMultiFlag?          │ Cli/Basic.lean │ 1390-1420 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.readParamlessFlag?      │ Cli/Basic.lean │ 1473-1483 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.readPrefixFlag?         │ Cli/Basic.lean │ 1455-1471 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.readWsFlag?             │ Cli/Basic.lean │ 1440-1453 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.setCmd                  │ Cli/Basic.lean │ 1334-1335 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.setIdx                  │ Cli/Basic.lean │ 1332-1333 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.setParent               │ Cli/Basic.lean │ 1336-1337 │
+│ Function │ lean4-cli.Cli.Basic.Cli.ParseM.skip                    │ Cli/Basic.lean │ 1344-1345 │
+└──────────┴────────────────────────────────────────────────────────┴────────────────┴───────────┘
+33 candidate(s) for review.
+--- stderr
