@@ -11,7 +11,6 @@ status: 0
 │          │ ction(IKernel, Type, Type, object, Type[])                                        │                                                     │         │
 │ Method   │ mediatr.samples.MediatR.Examples.Windsor.Program.Program.ResolveRequestExceptionH │ samples/MediatR.Examples.Windsor/Program.cs         │  89-123 │
 │          │ andler(IKernel, Type, Type, object, Type[])                                       │                                                     │         │
-│ Method   │ mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.Fill(IList, T) │ src/MediatR/Registration/ServiceRegistrar.cs        │ 381-385 │
 │ Function │ mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerWrapperImpl`1.Ha │ src/MediatR/Wrappers/RequestHandlerWrapper.cs       │   58-64 │
 │          │ ndle.Handler                                                                      │                                                     │         │
 │ Function │ mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerWrapperImpl`2.Ha │ src/MediatR/Wrappers/RequestHandlerWrapper.cs       │   37-38 │
@@ -19,5 +18,5 @@ status: 0
 │ Function │ mediatr.src.MediatR.Wrappers.StreamRequestHandlerWrapper.StreamRequestHandlerWrap │ src/MediatR/Wrappers/StreamRequestHandlerWrapper.cs │   41-43 │
 │          │ perImpl.Handle.Handler                                                            │                                                     │         │
 └──────────┴───────────────────────────────────────────────────────────────────────────────────┴─────────────────────────────────────────────────────┴─────────┘
-7 candidate(s) for review.
+6 candidate(s) for review.
 --- stderr

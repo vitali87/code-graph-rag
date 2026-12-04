@@ -29,7 +29,7 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.AccessDeniedExceptionHandler.Handle(PingResource, ForbiddenException, RequestExceptionHandlerState, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.AccessDeniedExceptionHandler.Handle(PingResource, ForbiddenException, RequestExceptionHandlerState<Pong>, CancellationToken)",
     "path": "samples/MediatR.Examples/ExceptionHandler/ExceptionsHandlers.cs",
     "start_line": 53,
     "end_line": 63
@@ -45,7 +45,7 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.CommonExceptionHandler.Handle(PingResource, Exception, RequestExceptionHandlerState, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.CommonExceptionHandler.Handle(PingResource, Exception, RequestExceptionHandlerState<Pong>, CancellationToken)",
     "path": "samples/MediatR.Examples/ExceptionHandler/ExceptionsHandlers.cs",
     "start_line": 15,
     "end_line": 25
@@ -61,7 +61,7 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.ConnectionExceptionHandler.Handle(PingResource, ConnectionException, RequestExceptionHandlerState, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.ConnectionExceptionHandler.Handle(PingResource, ConnectionException, RequestExceptionHandlerState<Pong>, CancellationToken)",
     "path": "samples/MediatR.Examples/ExceptionHandler/ExceptionsHandlers.cs",
     "start_line": 34,
     "end_line": 44
@@ -69,7 +69,7 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.ServerExceptionHandler.Handle(PingNewResource, ServerException, RequestExceptionHandlerState, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.ServerExceptionHandler.Handle(PingNewResource, ServerException, RequestExceptionHandlerState<Pong>, CancellationToken)",
     "path": "samples/MediatR.Examples/ExceptionHandler/ExceptionsHandlers.cs",
     "start_line": 72,
     "end_line": 82
@@ -93,7 +93,7 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlersOverrides.MediatR.Examples.ExceptionHandler.Overrides.CommonExceptionHandler.Handle(PingResourceTimeout, Exception, RequestExceptionHandlerState, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlersOverrides.MediatR.Examples.ExceptionHandler.Overrides.CommonExceptionHandler.Handle(PingResourceTimeout, Exception, RequestExceptionHandlerState<Pong>, CancellationToken)",
     "path": "samples/MediatR.Examples/ExceptionHandler/ExceptionsHandlersOverrides.cs",
     "start_line": 15,
     "end_line": 25
@@ -101,7 +101,7 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlersOverrides.MediatR.Examples.ExceptionHandler.Overrides.ServerExceptionHandler.Handle(PingNewResource, ServerException, RequestExceptionHandlerState, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlersOverrides.MediatR.Examples.ExceptionHandler.Overrides.ServerExceptionHandler.Handle(PingNewResource, ServerException, RequestExceptionHandlerState<Pong>, CancellationToken)",
     "path": "samples/MediatR.Examples/ExceptionHandler/ExceptionsHandlersOverrides.cs",
     "start_line": 34,
     "end_line": 44
@@ -229,7 +229,7 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.samples.MediatR.Examples.GenericPipelineBehavior.GenericPipelineBehavior.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.GenericPipelineBehavior.GenericPipelineBehavior.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
     "path": "samples/MediatR.Examples/GenericPipelineBehavior.cs",
     "start_line": 16,
     "end_line": 22
@@ -357,23 +357,15 @@ status: 0
   {
     "label": "Method",
     "name": "CustomMediator",
-    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.CustomMediator.CustomMediator.CustomMediator(IServiceProvider, Func)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.CustomMediator.CustomMediator.CustomMediator(IServiceProvider, Func<IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken, Task>)",
     "path": "samples/MediatR.Examples.PublishStrategies/CustomMediator.cs",
     "start_line": 12,
     "end_line": 13
   },
   {
     "label": "Method",
-    "name": "PublishCore",
-    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.CustomMediator.CustomMediator.PublishCore(IEnumerable, INotification, CancellationToken)",
-    "path": "samples/MediatR.Examples.PublishStrategies/CustomMediator.cs",
-    "start_line": 15,
-    "end_line": 16
-  },
-  {
-    "label": "Method",
     "name": "AsyncContinueOnException",
-    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.AsyncContinueOnException(IEnumerable, INotification, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.AsyncContinueOnException(IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken)",
     "path": "samples/MediatR.Examples.PublishStrategies/Publisher.cs",
     "start_line": 87,
     "end_line": 121
@@ -389,7 +381,7 @@ status: 0
   {
     "label": "Method",
     "name": "ParallelNoWait",
-    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.ParallelNoWait(IEnumerable, INotification, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.ParallelNoWait(IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken)",
     "path": "samples/MediatR.Examples.PublishStrategies/Publisher.cs",
     "start_line": 77,
     "end_line": 85
@@ -397,7 +389,7 @@ status: 0
   {
     "label": "Method",
     "name": "ParallelWhenAll",
-    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.ParallelWhenAll(IEnumerable, INotification, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.ParallelWhenAll(IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken)",
     "path": "samples/MediatR.Examples.PublishStrategies/Publisher.cs",
     "start_line": 53,
     "end_line": 63
@@ -405,7 +397,7 @@ status: 0
   {
     "label": "Method",
     "name": "ParallelWhenAny",
-    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.ParallelWhenAny(IEnumerable, INotification, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.ParallelWhenAny(IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken)",
     "path": "samples/MediatR.Examples.PublishStrategies/Publisher.cs",
     "start_line": 65,
     "end_line": 75
@@ -453,7 +445,7 @@ status: 0
   {
     "label": "Method",
     "name": "SyncContinueOnException",
-    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.SyncContinueOnException(IEnumerable, INotification, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.SyncContinueOnException(IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken)",
     "path": "samples/MediatR.Examples.PublishStrategies/Publisher.cs",
     "start_line": 131,
     "end_line": 155
@@ -461,7 +453,7 @@ status: 0
   {
     "label": "Method",
     "name": "SyncStopOnException",
-    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.SyncStopOnException(IEnumerable, INotification, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.SyncStopOnException(IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken)",
     "path": "samples/MediatR.Examples.PublishStrategies/Publisher.cs",
     "start_line": 123,
     "end_line": 129
@@ -493,7 +485,7 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.samples.MediatR.Examples.Streams.GenericStreamPipelineBehavior.MediatR.Examples.GenericStreamPipelineBehavior.Handle(TRequest, StreamHandlerDelegate, CancellationToken)",
+    "qualified_name": "mediatr.samples.MediatR.Examples.Streams.GenericStreamPipelineBehavior.MediatR.Examples.GenericStreamPipelineBehavior.Handle(TRequest, StreamHandlerDelegate<TResponse>, CancellationToken)",
     "path": "samples/MediatR.Examples/Streams/GenericStreamPipelineBehavior.cs",
     "start_line": 18,
     "end_line": 26
@@ -572,14 +564,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "CompareTo",
-    "qualified_name": "mediatr.src.MediatR.Contracts.Unit.MediatR.Unit.CompareTo(object)",
-    "path": "src/MediatR.Contracts/Unit.cs",
-    "start_line": 47,
-    "end_line": 47
-  },
-  {
-    "label": "Method",
     "name": "Equals",
     "qualified_name": "mediatr.src.MediatR.Contracts.Unit.MediatR.Unit.Equals(Unit)",
     "path": "src/MediatR.Contracts/Unit.cs",
@@ -604,6 +588,14 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "CompareTo",
+    "qualified_name": "mediatr.src.MediatR.Contracts.Unit.MediatR.Unit.IComparable#CompareTo(object)",
+    "path": "src/MediatR.Contracts/Unit.cs",
+    "start_line": 47,
+    "end_line": 47
+  },
+  {
+    "label": "Method",
     "name": "ToString",
     "qualified_name": "mediatr.src.MediatR.Contracts.Unit.MediatR.Unit.ToString",
     "path": "src/MediatR.Contracts/Unit.cs",
@@ -613,26 +605,10 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.IPipelineBehavior.IPipelineBehavior.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+    "qualified_name": "mediatr.src.MediatR.IPipelineBehavior.IPipelineBehavior.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
     "path": "src/MediatR/IPipelineBehavior.cs",
     "start_line": 29,
     "end_line": 29
-  },
-  {
-    "label": "Method",
-    "name": "Publish",
-    "qualified_name": "mediatr.src.MediatR.IPublisher.IPublisher.Publish(TNotification, CancellationToken)",
-    "path": "src/MediatR/IPublisher.cs",
-    "start_line": 25,
-    "end_line": 26
-  },
-  {
-    "label": "Method",
-    "name": "Publish",
-    "qualified_name": "mediatr.src.MediatR.IPublisher.IPublisher.Publish(object, CancellationToken)",
-    "path": "src/MediatR/IPublisher.cs",
-    "start_line": 17,
-    "end_line": 17
   },
   {
     "label": "Method",
@@ -652,32 +628,8 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "CreateStream",
-    "qualified_name": "mediatr.src.MediatR.ISender.ISender.CreateStream(object, CancellationToken)",
-    "path": "src/MediatR/ISender.cs",
-    "start_line": 53,
-    "end_line": 53
-  },
-  {
-    "label": "Method",
-    "name": "Send",
-    "qualified_name": "mediatr.src.MediatR.ISender.ISender.Send(TRequest, CancellationToken)",
-    "path": "src/MediatR/ISender.cs",
-    "start_line": 27,
-    "end_line": 28
-  },
-  {
-    "label": "Method",
-    "name": "Send",
-    "qualified_name": "mediatr.src.MediatR.ISender.ISender.Send(object, CancellationToken)",
-    "path": "src/MediatR/ISender.cs",
-    "start_line": 36,
-    "end_line": 36
-  },
-  {
-    "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.IStreamPipelineBehavior.IStreamPipelineBehavior.Handle(TRequest, StreamHandlerDelegate, CancellationToken)",
+    "qualified_name": "mediatr.src.MediatR.IStreamPipelineBehavior.IStreamPipelineBehavior.Handle(TRequest, StreamHandlerDelegate<TResponse>, CancellationToken)",
     "path": "src/MediatR/IStreamPipelineBehavior.cs",
     "start_line": 29,
     "end_line": 29
@@ -693,7 +645,7 @@ status: 0
   {
     "label": "Method",
     "name": "Prioritize",
-    "qualified_name": "mediatr.src.MediatR.Internal.HandlersOrderer.HandlersOrderer.Prioritize(IList, TRequest)",
+    "qualified_name": "mediatr.src.MediatR.Internal.HandlersOrderer.HandlersOrderer.Prioritize(IList<object>, TRequest)",
     "path": "src/MediatR/Internal/HandlersOrderer.cs",
     "start_line": 9,
     "end_line": 24
@@ -701,7 +653,7 @@ status: 0
   {
     "label": "Method",
     "name": "RemoveOverridden",
-    "qualified_name": "mediatr.src.MediatR.Internal.HandlersOrderer.HandlersOrderer.RemoveOverridden(IList)",
+    "qualified_name": "mediatr.src.MediatR.Internal.HandlersOrderer.HandlersOrderer.RemoveOverridden(IList<ObjectDetails>)",
     "path": "src/MediatR/Internal/HandlersOrderer.cs",
     "start_line": 26,
     "end_line": 49
@@ -796,62 +748,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "CreateStream",
-    "qualified_name": "mediatr.src.MediatR.Mediator.Mediator.CreateStream(object, CancellationToken)",
-    "path": "src/MediatR/Mediator.cs",
-    "start_line": 175,
-    "end_line": 199
-  },
-  {
-    "label": "Method",
-    "name": "Publish",
-    "qualified_name": "mediatr.src.MediatR.Mediator.Mediator.Publish(TNotification, CancellationToken)",
-    "path": "src/MediatR/Mediator.cs",
-    "start_line": 113,
-    "end_line": 122
-  },
-  {
-    "label": "Method",
-    "name": "Publish",
-    "qualified_name": "mediatr.src.MediatR.Mediator.Mediator.Publish(object, CancellationToken)",
-    "path": "src/MediatR/Mediator.cs",
-    "start_line": 124,
-    "end_line": 130
-  },
-  {
-    "label": "Method",
-    "name": "PublishCore",
-    "qualified_name": "mediatr.src.MediatR.Mediator.Mediator.PublishCore(IEnumerable, INotification, CancellationToken)",
-    "path": "src/MediatR/Mediator.cs",
-    "start_line": 139,
-    "end_line": 140
-  },
-  {
-    "label": "Method",
-    "name": "PublishNotification",
-    "qualified_name": "mediatr.src.MediatR.Mediator.Mediator.PublishNotification(INotification, CancellationToken)",
-    "path": "src/MediatR/Mediator.cs",
-    "start_line": 142,
-    "end_line": 152
-  },
-  {
-    "label": "Method",
-    "name": "Send",
-    "qualified_name": "mediatr.src.MediatR.Mediator.Mediator.Send(TRequest, CancellationToken)",
-    "path": "src/MediatR/Mediator.cs",
-    "start_line": 59,
-    "end_line": 75
-  },
-  {
-    "label": "Method",
-    "name": "Send",
-    "qualified_name": "mediatr.src.MediatR.Mediator.Mediator.Send(object, CancellationToken)",
-    "path": "src/MediatR/Mediator.cs",
-    "start_line": 77,
-    "end_line": 111
-  },
-  {
-    "label": "Method",
     "name": "Execute",
     "qualified_name": "mediatr.src.MediatR.Pipeline.IRequestExceptionAction.IRequestExceptionAction.Execute(TRequest, TException, CancellationToken)",
     "path": "src/MediatR/Pipeline/IRequestExceptionAction.cs",
@@ -861,7 +757,7 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Pipeline.IRequestExceptionHandler.IRequestExceptionHandler.Handle(TRequest, TException, RequestExceptionHandlerState, CancellationToken)",
+    "qualified_name": "mediatr.src.MediatR.Pipeline.IRequestExceptionHandler.IRequestExceptionHandler.Handle(TRequest, TException, RequestExceptionHandlerState<TResponse>, CancellationToken)",
     "path": "src/MediatR/Pipeline/IRequestExceptionHandler.cs",
     "start_line": 25,
     "end_line": 25
@@ -909,7 +805,7 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Pipeline.RequestExceptionActionProcessorBehavior.RequestExceptionActionProcessorBehavior.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+    "qualified_name": "mediatr.src.MediatR.Pipeline.RequestExceptionActionProcessorBehavior.RequestExceptionActionProcessorBehavior.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
     "path": "src/MediatR/Pipeline/RequestExceptionActionProcessorBehavior.cs",
     "start_line": 26,
     "end_line": 59
@@ -949,7 +845,7 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Pipeline.RequestExceptionProcessorBehavior.RequestExceptionProcessorBehavior.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+    "qualified_name": "mediatr.src.MediatR.Pipeline.RequestExceptionProcessorBehavior.RequestExceptionProcessorBehavior.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
     "path": "src/MediatR/Pipeline/RequestExceptionProcessorBehavior.cs",
     "start_line": 26,
     "end_line": 76
@@ -965,7 +861,7 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Pipeline.RequestPostProcessorBehavior.RequestPostProcessorBehavior.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+    "qualified_name": "mediatr.src.MediatR.Pipeline.RequestPostProcessorBehavior.RequestPostProcessorBehavior.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
     "path": "src/MediatR/Pipeline/RequestPostProcessorBehavior.cs",
     "start_line": 20,
     "end_line": 30
@@ -973,7 +869,7 @@ status: 0
   {
     "label": "Method",
     "name": "RequestPostProcessorBehavior",
-    "qualified_name": "mediatr.src.MediatR.Pipeline.RequestPostProcessorBehavior.RequestPostProcessorBehavior.RequestPostProcessorBehavior(IEnumerable)",
+    "qualified_name": "mediatr.src.MediatR.Pipeline.RequestPostProcessorBehavior.RequestPostProcessorBehavior.RequestPostProcessorBehavior(IEnumerable<IRequestPostProcessor<TRequest, TResponse>>)",
     "path": "src/MediatR/Pipeline/RequestPostProcessorBehavior.cs",
     "start_line": 17,
     "end_line": 18
@@ -981,7 +877,7 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Pipeline.RequestPreProcessorBehavior.RequestPreProcessorBehavior.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+    "qualified_name": "mediatr.src.MediatR.Pipeline.RequestPreProcessorBehavior.RequestPreProcessorBehavior.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
     "path": "src/MediatR/Pipeline/RequestPreProcessorBehavior.cs",
     "start_line": 20,
     "end_line": 28
@@ -989,23 +885,15 @@ status: 0
   {
     "label": "Method",
     "name": "RequestPreProcessorBehavior",
-    "qualified_name": "mediatr.src.MediatR.Pipeline.RequestPreProcessorBehavior.RequestPreProcessorBehavior.RequestPreProcessorBehavior(IEnumerable)",
+    "qualified_name": "mediatr.src.MediatR.Pipeline.RequestPreProcessorBehavior.RequestPreProcessorBehavior.RequestPreProcessorBehavior(IEnumerable<IRequestPreProcessor<TRequest>>)",
     "path": "src/MediatR/Pipeline/RequestPreProcessorBehavior.cs",
     "start_line": 17,
     "end_line": 18
   },
   {
     "label": "Method",
-    "name": "Fill",
-    "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.Fill(IList, T)",
-    "path": "src/MediatR/Registration/ServiceRegistrar.cs",
-    "start_line": 381,
-    "end_line": 385
-  },
-  {
-    "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.NotificationHandlerWrapper.NotificationHandlerWrapper.Handle(INotification, IServiceProvider, Func, CancellationToken)",
+    "qualified_name": "mediatr.src.MediatR.Wrappers.NotificationHandlerWrapper.NotificationHandlerWrapper.Handle(INotification, IServiceProvider, Func<IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken, Task>, CancellationToken)",
     "path": "src/MediatR/Wrappers/NotificationHandlerWrapper.cs",
     "start_line": 12,
     "end_line": 14
@@ -1013,42 +901,10 @@ status: 0
   {
     "label": "Method",
     "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.NotificationHandlerWrapper.NotificationHandlerWrapperImpl.Handle(INotification, IServiceProvider, Func, CancellationToken)",
+    "qualified_name": "mediatr.src.MediatR.Wrappers.NotificationHandlerWrapper.NotificationHandlerWrapperImpl.Handle(INotification, IServiceProvider, Func<IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken, Task>, CancellationToken)",
     "path": "src/MediatR/Wrappers/NotificationHandlerWrapper.cs",
     "start_line": 20,
     "end_line": 29
-  },
-  {
-    "label": "Method",
-    "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerBase.Handle(object, IServiceProvider, CancellationToken)",
-    "path": "src/MediatR/Wrappers/RequestHandlerWrapper.cs",
-    "start_line": 11,
-    "end_line": 12
-  },
-  {
-    "label": "Method",
-    "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerWrapper.Handle(IRequest, IServiceProvider, CancellationToken)",
-    "path": "src/MediatR/Wrappers/RequestHandlerWrapper.cs",
-    "start_line": 23,
-    "end_line": 24
-  },
-  {
-    "label": "Method",
-    "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerWrapperImpl`1.Handle(IRequest, IServiceProvider, CancellationToken)",
-    "path": "src/MediatR/Wrappers/RequestHandlerWrapper.cs",
-    "start_line": 55,
-    "end_line": 71
-  },
-  {
-    "label": "Method",
-    "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerWrapperImpl`1.Handle(object, IServiceProvider, CancellationToken)",
-    "path": "src/MediatR/Wrappers/RequestHandlerWrapper.cs",
-    "start_line": 51,
-    "end_line": 53
   },
   {
     "label": "Function",
@@ -1059,22 +915,6 @@ status: 0
     "end_line": 64
   },
   {
-    "label": "Method",
-    "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerWrapperImpl`2.Handle(IRequest, IServiceProvider, CancellationToken)",
-    "path": "src/MediatR/Wrappers/RequestHandlerWrapper.cs",
-    "start_line": 34,
-    "end_line": 45
-  },
-  {
-    "label": "Method",
-    "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerWrapperImpl`2.Handle(object, IServiceProvider, CancellationToken)",
-    "path": "src/MediatR/Wrappers/RequestHandlerWrapper.cs",
-    "start_line": 30,
-    "end_line": 32
-  },
-  {
     "label": "Function",
     "name": "Handler",
     "qualified_name": "mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerWrapperImpl`2.Handle.Handler",
@@ -1083,60 +923,12 @@ status: 0
     "end_line": 38
   },
   {
-    "label": "Method",
-    "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerWrapper`1.Handle(IRequest, IServiceProvider, CancellationToken)",
-    "path": "src/MediatR/Wrappers/RequestHandlerWrapper.cs",
-    "start_line": 17,
-    "end_line": 18
-  },
-  {
-    "label": "Method",
-    "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.StreamRequestHandlerWrapper.StreamRequestHandlerBase.Handle(object, IServiceProvider, CancellationToken)",
-    "path": "src/MediatR/Wrappers/StreamRequestHandlerWrapper.cs",
-    "start_line": 14,
-    "end_line": 14
-  },
-  {
-    "label": "Method",
-    "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.StreamRequestHandlerWrapper.StreamRequestHandlerWrapper.Handle(IStreamRequest, IServiceProvider, CancellationToken)",
-    "path": "src/MediatR/Wrappers/StreamRequestHandlerWrapper.cs",
-    "start_line": 19,
-    "end_line": 22
-  },
-  {
-    "label": "Method",
-    "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.StreamRequestHandlerWrapper.StreamRequestHandlerWrapperImpl.Handle(IStreamRequest, IServiceProvider, CancellationToken)",
-    "path": "src/MediatR/Wrappers/StreamRequestHandlerWrapper.cs",
-    "start_line": 37,
-    "end_line": 61
-  },
-  {
-    "label": "Method",
-    "name": "Handle",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.StreamRequestHandlerWrapper.StreamRequestHandlerWrapperImpl.Handle(object, IServiceProvider, CancellationToken)",
-    "path": "src/MediatR/Wrappers/StreamRequestHandlerWrapper.cs",
-    "start_line": 29,
-    "end_line": 35
-  },
-  {
     "label": "Function",
     "name": "Handler",
     "qualified_name": "mediatr.src.MediatR.Wrappers.StreamRequestHandlerWrapper.StreamRequestHandlerWrapperImpl.Handle.Handler",
     "path": "src/MediatR/Wrappers/StreamRequestHandlerWrapper.cs",
     "start_line": 41,
     "end_line": 43
-  },
-  {
-    "label": "Method",
-    "name": "NextWrapper",
-    "qualified_name": "mediatr.src.MediatR.Wrappers.StreamRequestHandlerWrapper.StreamRequestHandlerWrapperImpl.NextWrapper(IAsyncEnumerable, CancellationToken)",
-    "path": "src/MediatR/Wrappers/StreamRequestHandlerWrapper.cs",
-    "start_line": 64,
-    "end_line": 75
   }
 ]
 --- stderr
