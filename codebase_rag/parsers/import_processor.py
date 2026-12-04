@@ -3101,7 +3101,7 @@ class ImportProcessor:
         """
         displaced: dict[str, set[str]] = {}
         for module_qn, target in self._cpp_shadowed_include_targets:
-            if (module_qn, target) not in self._cpp_declaration_mappings:
+            if not self.declares_cpp_module(module_qn, target):
                 displaced.setdefault(module_qn, set()).add(target)
         return {module: frozenset(targets) for module, targets in displaced.items()}
 
@@ -3132,7 +3132,7 @@ class ImportProcessor:
         scoped = self._julia_scope_bindings.get(module_qn, {})
         for bindings in (self.import_mapping.get(module_qn, {}), *scoped.values()):
             for local_name, full_name in bindings.items():
-                if (module_qn, full_name) in self._cpp_declaration_mappings:
+                if self.declares_cpp_module(module_qn, full_name):
                     continue
                 if full_name == cs.RUST_UNRESOLVABLE_QN:
                     # The unrepresentable-#[path] sentinel names no module;
@@ -3172,7 +3172,7 @@ class ImportProcessor:
         for module_key, shadowed in self._cpp_shadowed_include_targets:
             if module_key != module_qn:
                 continue
-            if (module_qn, shadowed) in self._cpp_declaration_mappings:
+            if self.declares_cpp_module(module_qn, shadowed):
                 # The displaced binding can be one `export module X;`
                 # wrote, not an include: re-emitting it here would
                 # rebuild the self-import the main loop above filters
