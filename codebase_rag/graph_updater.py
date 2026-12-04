@@ -11710,13 +11710,14 @@ class GraphUpdater:
                 return None
             return path, self._delombok_overlay.get(key, raw)
 
+        initial = [
+            (path, key, data)
+            for key, path in {**present, **joined}.items()
+            if (data := self._pin_reingest_overlay(planned_bytes, key, path))
+            is not None
+        ]
         self._expand_callable_flow(
-            [
-                (path, key, data)
-                for key, path in {**present, **joined}.items()
-                if (data := self._pin_reingest_overlay(planned_bytes, key, path))
-                is not None
-            ],
+            initial,
             present.keys(),
             queue_callers,
             moves=_FlowMoves(present.keys(), changed, gone.keys(), read),
