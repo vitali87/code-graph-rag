@@ -714,10 +714,12 @@ class TestWhatStaysTheSame:
         assert loaded.MEMGRAPH_BATCH_SIZE == 1
 
     def test_the_batch_size_flag_keeps_its_own_check(self) -> None:
-        result = CliRunner().invoke(cli.app, ["start", "--batch-size", "0"])
+        result = CliRunner().invoke(
+            cli.app, ["start", "--batch-size", "0"], env={"COLUMNS": "200"}
+        )
 
         assert result.exit_code == 2
-        plain = " ".join(click.unstyle(result.output).split())
+        plain = " ".join(click.unstyle(result.output).replace("\u2502", " ").split())
         assert "greater than or equal to 1" in plain, plain
 
     def test_a_valid_configuration_runs_the_command(self) -> None:
