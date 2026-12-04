@@ -39,7 +39,14 @@ from codebase_rag.parsers.structure_processor import StructureProcessor
 from codebase_rag.tests.conftest import _MockIngestor, create_and_run_updater
 from codebase_rag.tests.engine_modes import STRUCTURE_SHADOW_DIR_ENV
 from codebase_rag.tests.shadows import child_env
-from codebase_rag.tests.test_symlink_policy import _link, _make_undecodable, _write
+from codebase_rag.tests.test_symlink_policy import (
+    _junction,
+    _link,
+    _loops_repo,
+    _make_undecodable,
+    _write,
+    needs_junctions,
+)
 from codebase_rag.utils.path_utils import cached_resolve_posix
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -512,6 +519,59 @@ class TestRules:
 
         assert _keys(found) == [".", "real", "real/inner"]
 
+    @needs_junctions
+    def test_a_junction_is_a_folder_only_when_it_names_one_inside_the_root(
+        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
+    ) -> None:
+        repo = _tree(tmp_path / "repo", ["real/inner/__init__.py"])
+        outside = _tree(tmp_path / "outside", ["pkg/__init__.py"])
+        gone_inside = _tree(repo / "gone", [])
+        gone_outside = _tree(tmp_path / "gone", [])
+        # Entered when it names a folder inside the root, and left out as a
+        # link otherwise, judged by where it points (issue #3740). A dangling
+        # junction whose target was inside the root stays a folder, with its
+        # resolved target as `absolute_path`.
+        _junction(repo / "alias", repo / "real")
+        # Not "out": that name is skipped as build output wherever it is.
+        _junction(repo / "elsewhere", outside)
+        _junction(repo / "vanished", gone_inside)
+        _junction(repo / "dangling", gone_outside)
+        gone_inside.rmdir()
+        gone_outside.rmdir()
+
+        found = _same_structure(pairs, checked, repo)
+
+        assert _keys(found) == [
+            ".",
+            "alias",
+            "alias/inner",
+            "real",
+            "real/inner",
+            "vanished",
+        ]
+
+    @needs_junctions
+    def test_a_junction_naming_a_folder_on_its_way_down_is_left_out(
+        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
+    ) -> None:
+        repo = _loops_repo(tmp_path / "repo")
+
+        found = _same_structure(pairs, checked, repo)
+
+        assert _keys(found) == [".", "A", "A/J", "B", "B/K", "F"]
+
+    @needs_junctions
+    def test_a_directory_symlink_beside_a_junction_is_still_left_out(
+        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
+    ) -> None:
+        repo = _tree(tmp_path / "repo", ["real/inner/__init__.py"])
+        _junction(repo / "alias", repo / "real")
+        _link(repo / "dir_link", "real", directory=True)
+
+        found = _same_structure(pairs, checked, repo)
+
+        assert _keys(found) == [".", "alias", "alias/inner", "real", "real/inner"]
+
     def test_a_folder_whose_name_is_not_utf8_is_left_out(
         self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
     ) -> None:
@@ -938,6 +998,75 @@ def _labelled(ingestor: _MockIngestor, label: str) -> list[dict[str, str]]:
         for call in ingestor.ensure_node_batch.call_args_list
         if call.args[0] == label
     ]
+
+
+def _folder_row(name: str) -> engine_frame.ContainedRow:
+    return engine_frame.ContainedRow(
+        node=engine_frame.NodeRow(
+            label=cs.NodeLabel.FOLDER,
+            properties=((cs.KEY_PATH, name), (cs.KEY_NAME, name)),
+        ),
+        relationship=engine_frame.RelationshipRow(
+            start=(cs.NodeLabel.PROJECT, cs.KEY_NAME, PROJECT),
+            rel_type=cs.RelationshipType.CONTAINS_FOLDER,
+            end=(cs.NodeLabel.FOLDER, cs.KEY_PATH, name),
+        ),
+    )
+
+
+def _structure(*names: str) -> engine_frame.Structure:
+    return engine_frame.Structure(
+        elements=((".", None), *((name, None) for name in names)),
+        rows=tuple(_folder_row(name) for name in names),
+    )
+
+
+class TestComparison:
+    # Equal answers are told without spelling their lines; one that differs
+    # anywhere is still named line by line.
+    def test_equal_structures_have_no_difference(self) -> None:
+        assert engine_frame.structure_difference(_structure("a"), _structure("a")) == []
+
+    def test_a_property_alone_is_compared(self) -> None:
+        renamed = _structure("a")._replace(rows=(_folder_row("b"),))
+
+        assert engine_frame.structure_difference(_structure("a"), renamed) == [
+            "- node\tFolder\tpath=a\tname=a",
+            "- edge\tProject(name=proj)\tCONTAINS_FOLDER\tFolder(path=a)",
+            "+ node\tFolder\tpath=b\tname=b",
+            "+ edge\tProject(name=proj)\tCONTAINS_FOLDER\tFolder(path=b)",
+        ]
+
+    def test_an_element_alone_is_compared(self) -> None:
+        packaged = _structure("a")._replace(elements=((".", None), ("a", "proj.a")))
+
+        assert engine_frame.structure_difference(_structure("a"), packaged) == [
+            "- element\ta",
+            "+ element\ta\tproj.a",
+        ]
+
+    def test_equal_file_rows_have_no_difference(self) -> None:
+        rows = (_folder_row("a"), None)
+        paths = [Path("/r/a"), Path("/r/b")]
+
+        assert engine_frame.file_rows_difference(paths, rows, rows) == []
+
+    def test_a_row_only_one_side_has_is_named(self) -> None:
+        paths = [Path("/r/a")]
+
+        assert engine_frame.file_rows_difference(
+            paths, (_folder_row("a"),), (None,)
+        ) == [
+            "- node\tFolder\tpath=a\tname=a",
+            "- edge\tProject(name=proj)\tCONTAINS_FOLDER\tFolder(path=a)",
+            f"+ no row\t{Path('/r/a')}",
+        ]
+
+    def test_rows_not_one_to_each_path_are_refused_as_before(self) -> None:
+        rows = (_folder_row("a"),)
+
+        with pytest.raises(ValueError):
+            engine_frame.file_rows_difference([Path("/r/a"), Path("/r/b")], rows, rows)
 
 
 class TestChoosing:

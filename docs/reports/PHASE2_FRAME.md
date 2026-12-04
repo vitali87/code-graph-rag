@@ -198,7 +198,14 @@ copies it rule for rule.
    `.svn` are kept only when an unignore spells a path through them;
    built-in directory names (`constants/languages.py`) are kept only for
    `src/bin` or when an unignore could match inside. Links are never
-   followed; the root is followed when it is itself a link.
+   followed; the root is followed when it is itself a link. A link is what
+   Python calls one: on Windows only a reparse point tagged as a symbolic
+   link. A junction naming a folder inside the root is a folder, entered;
+   one naming a folder outside it, or one the walk entered on its way down
+   to it (by real path, so a cycle through other junctions too), is left out
+   and reported as a link, judged by its target as `os.readlink` reads it (a
+   dangling one too): nothing beyond `--repo-path` is indexed through one,
+   and none is entered again at every level (#3740).
 6. **Files**, in order: compiled and temporary suffixes are skipped; a
    matching exclude skips; files inside version-control directories not
    kept are skipped; `.min.js` and `.min.css` are skipped unless an unignore
@@ -236,9 +243,10 @@ Kept as they are, because users see them and changing them is a behaviour
 change for after the rewrite: only the root `.gitignore` is read (#2454),
 `.gitignore` excludes beat the generated-source rescue (#3129), no shebang
 detection (#3210), `.h` files are C++ (#2696), no detection of generated
-files (#3213). Two more are copied and recorded for the same decision later:
-a `.env` file and a submodule's `.git` file get File nodes, and a bare `!`
-line walks every built-in directory.
+files (#3213). Three more are copied and recorded for the same decision
+later: a `.env` file and a submodule's `.git` file get File nodes, a bare `!`
+line walks every built-in directory, and a Windows junction naming a folder
+inside the root, and on no walk's way down to it, is walked (#3740).
 
 ## 6. Change detection: the file half
 
@@ -321,6 +329,9 @@ change. What a port must keep:
 - **Threads:** `rayon` on a pool of the engine's own, sized by an internal
   parameter that defaults to the available cores. Tests run with 1, 2 and
   every core and require identical output.
+- **Small batches** (fewer than 16 folders or files) run on the calling
+  thread: waking the pool costs more than they do, and its threads spin
+  on cores other work needs. Tests hold their output to the pool's.
 - **Parsers:** one per language per worker (`map_init`), from phase 3 on.
 - **The interpreter lock** is released for the whole engine call.
 - **Order:** results are collected by position and replayed in walk order,

@@ -89,7 +89,7 @@ isError: false
   },
   {
     "label": "Method",
-    "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable, bool, MediatRServiceConfiguration, CancellationToken)",
+    "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)",
     "path": "src/MediatR/Registration/ServiceRegistrar.cs",
     "callee_path": "src/MediatR/Registration/ServiceRegistrar.cs",
     "line": 107,

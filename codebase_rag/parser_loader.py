@@ -13,7 +13,11 @@ from tree_sitter import Language, Parser, Query
 from . import constants as cs
 from . import exceptions as ex
 from . import logs as ls
-from .crate_grammars import highlights_query, language_loader
+from .crate_grammars import (
+    bounded_scanner_loader,
+    highlights_query,
+    language_loader,
+)
 from .language_spec import LANGUAGE_SPECS, LanguageSpec
 from .query_predicates import compile_query
 from .source_checkout import source_checkout_root
@@ -249,8 +253,8 @@ def grammar_installed(lang_name: str) -> bool:
     is never imported or built here: importing runs the checkout's
     `__init__.py`, and a listing must not execute checkout code or start a
     compile to answer a yes/no (Greptile reviews of PR 2508). So a binding
-    built once that no longer loads still reads as installed. C and C++
-    come from the Rust extension alone (`cs.CRATE_GRAMMAR_LANGUAGES`).
+    built once that no longer loads still reads as installed. C, C++ and
+    Lean come from the Rust extension alone (`cs.CRATE_GRAMMAR_LANGUAGES`).
     """
     if lang_name in cs.CRATE_GRAMMAR_LANGUAGES:
         return language_loader(lang_name) is not None
@@ -292,9 +296,10 @@ def _get_language_library(lang_name: cs.SupportedLanguage) -> LanguageLoader:
         return _loader_cache[lang_name]
     lang_import = _IMPORT_SPECS.get(lang_name)
     if lang_name in cs.CRATE_GRAMMAR_LANGUAGES:
-        # The patched forks compiled into the extension, never a Python
-        # package or a grammar checkout: one grammar on every install and on
-        # both engines (crate_grammars.py says why).
+        # The grammars compiled into the extension (the patched C and C++
+        # forks, and Lean, which has no package), never a Python package or
+        # a grammar checkout: one grammar on every install and on both
+        # engines (crate_grammars.py says why).
         loader = language_loader(lang_name)
     elif lang_import is not None:
         loader = _try_import_language(
@@ -304,6 +309,10 @@ def _get_language_library(lang_name: cs.SupportedLanguage) -> LanguageLoader:
         )
     else:
         loader = _try_load_from_submodule(lang_name)
+    if lang_name in cs.BOUNDED_SCANNER_LANGUAGES:
+        # The package's grammar, with a scanner that cannot overrun the
+        # runtime's buffer and crash the process (issue #3831).
+        loader = bounded_scanner_loader(loader)
     _loader_cache[lang_name] = loader
     return loader
 
@@ -415,9 +424,9 @@ def _create_highlights_query(
 def missing_grammars() -> list[cs.SupportedLanguage]:
     """Supported languages a sync could not parse for want of a grammar.
 
-    The base package ships Python's grammar, and C's and C++'s inside the
-    Rust extension; the rest come from the `treesitter-full` extra (issue
-    #2905). An installed pip grammar must also load, as a sync loads it: one
+    The base package ships Python's grammar, and C's, C++'s and Lean's
+    inside the Rust extension; the rest come from the `treesitter-full`
+    extra (issue #2905). An installed pip grammar must also load, as a sync loads it: one
     built for another tree-sitter ABI is dropped there, so it counts as
     missing here. A grammar checkout is never imported or built, by
     `grammar_installed`'s rule that a yes/no must not run checkout code: its

@@ -116,6 +116,9 @@
         "depth": {
           "type": "integer"
         },
+        "limit": {
+          "type": "integer"
+        },
         "project": {
           "type": "string"
         },
@@ -136,6 +139,9 @@
         "depth": {
           "type": "integer"
         },
+        "limit": {
+          "type": "integer"
+        },
         "project": {
           "type": "string"
         },
@@ -154,6 +160,9 @@
     "inputSchema": {
       "properties": {
         "depth": {
+          "type": "integer"
+        },
+        "limit": {
           "type": "integer"
         },
         "project": {
@@ -241,6 +250,9 @@
   {
     "inputSchema": {
       "properties": {
+        "limit": {
+          "type": "integer"
+        },
         "module_qualified_name": {
           "type": "string"
         },
@@ -261,6 +273,12 @@
   {
     "inputSchema": {
       "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "max_depth": {
+          "type": "integer"
+        },
         "project": {
           "type": "string"
         },
@@ -405,6 +423,58 @@
       "type": "object"
     },
     "name": "move"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "end_line": {
+          "type": "integer"
+        },
+        "new_name": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        },
+        "start_line": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "qualified_name",
+        "start_line",
+        "end_line",
+        "new_name"
+      ],
+      "type": "object"
+    },
+    "name": "extract"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "inline"
   },
   {
     "inputSchema": {
