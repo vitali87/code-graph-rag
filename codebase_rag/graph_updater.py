@@ -1511,6 +1511,27 @@ def _read_bytes(path: Path) -> bytes:
         return b""
 
 
+def _read_planned_bytes(
+    planned_bytes: dict[str, bytes], key: str, path: Path
+) -> bytes | None:
+    """Read raw bytes once per incremental plan, preserving read errors.
+
+    Returns None only when the file vanished on disk; a temporarily unreadable
+    file raises OSError so planning aborts before any deletion rather than
+    substituting b"" and caching an empty flow scan (CodeRabbit, PR #3812).
+    """
+    if (raw := planned_bytes.get(key)) is not None:
+        return raw
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        if _vanished(path):
+            return None
+        raise
+    planned_bytes[key] = raw
+    return raw
+
+
 def _read_source(path: Path) -> bytes | None:
     try:
         return path.read_bytes()
@@ -6992,6 +7013,7 @@ class GraphUpdater:
         present: set[str],
         eligible_by_key: dict[str, Path],
         scan: _FileScan,
+        prefetched: Mapping[str, bytes] | None = None,
     ) -> list[str]:
         """Queue the files that attach members to a module about to go.
 
@@ -7017,6 +7039,7 @@ class GraphUpdater:
                 self._member_files(member_keys, eligible_by_key),
                 scan,
                 reindexed_keys,
+                prefetched=prefetched,
             )
             if len(present) == joined:
                 return reindexed_keys
@@ -9716,6 +9739,34 @@ class GraphUpdater:
         }
         return siblings
 
+    def _read_caller_bytes(
+        self,
+        caller_key: str,
+        caller_path: Path,
+        scan: _FileScan,
+        prefetched: Mapping[str, bytes] | None,
+    ) -> bytes | None:
+        if prefetched is not None and caller_key in prefetched:
+            return prefetched[caller_key]
+        try:
+            return caller_path.read_bytes()
+        except OSError:
+            # An unchanged flux-stem survivor is first read here, after
+            # the hash pass restored the unreadable ones' claims. Left
+            # unparsed its subtree stays, so it keeps its claim as they do
+            # and is marked for retry (CodeRabbit, PR #2248).
+            #
+            # The retry mark is owed whether or not a claim was forgotten:
+            # an unopenable survivor keeps its seeded claim, and without
+            # the mark its unchanged hash lets the next run skip it for
+            # good (CodeRabbit, PR #2248).
+            if caller_key in self._forgotten_flux_claims:
+                self._restore_unreadable_flux_claims({caller_key})
+            scan.unreadable_keys.add(caller_key)
+            if not _vanished(caller_path):
+                scan.new_hashes[caller_key] = cs.HASH_CACHE_UNREADABLE
+            return None
+
     def _queue_affected_callers(
         self,
         caller_keys: list[str],
@@ -9723,6 +9774,7 @@ class GraphUpdater:
         eligible_by_key: dict[str, Path],
         scan: _FileScan,
         reindexed_keys: list[str],
+        prefetched: Mapping[str, bytes] | None = None,
     ) -> list[str]:
         """Queue each readable dependent for the re-parse; the re-indexed keys
         with the joined dependents counted in."""
@@ -9733,23 +9785,10 @@ class GraphUpdater:
             caller_path = eligible_by_key.get(caller_key)
             if caller_path is None or not caller_path.is_file():
                 continue
-            try:
-                caller_bytes = caller_path.read_bytes()
-            except OSError:
-                # An unchanged flux-stem survivor is first read here, after
-                # the hash pass restored the unreadable ones' claims. Left
-                # unparsed its subtree stays, so it keeps its claim as they do
-                # and is marked for retry (CodeRabbit, PR #2248).
-                #
-                # The retry mark is owed whether or not a claim was forgotten:
-                # an unopenable survivor keeps its seeded claim, and without
-                # the mark its unchanged hash lets the next run skip it for
-                # good (CodeRabbit, PR #2248).
-                if caller_key in self._forgotten_flux_claims:
-                    self._restore_unreadable_flux_claims({caller_key})
-                scan.unreadable_keys.add(caller_key)
-                if not _vanished(caller_path):
-                    scan.new_hashes[caller_key] = cs.HASH_CACHE_UNREADABLE
+            caller_bytes = self._read_caller_bytes(
+                caller_key, caller_path, scan, prefetched
+            )
+            if caller_bytes is None:
                 continue
             caller_bytes = self._delombok_overlay.get(caller_key, caller_bytes)
             scan.changed_entries.append((caller_path, caller_key, False, caller_bytes))
@@ -9782,16 +9821,20 @@ class GraphUpdater:
         plugins.cpp, re-parses too. So the callable flow is walked again over
         every file they add.
         """
-        # Each round scans every re-parsed file again; a file's functions are
-        # what its bytes say, so each is read once for the whole closure.
-        flow_functions: dict[str, FileFlowFunctions | None] = {}
+        # Each round scans every re-parsed file again; pin each candidate's raw
+        # bytes once so candidate analysis and queuing parse the same snapshot
+        # (CodeRabbit, PR #3812).
+        flow_functions: dict[str, tuple[bytes, FileFlowFunctions | None]] = {}
+        planned_bytes: dict[str, bytes] = {}
         edited = {key for _p, key, _n, _b in scan.changed_entries[:edited_count]}
 
         def read(key: str) -> tuple[Path, bytes] | None:
             path = eligible_by_key.get(key)
             if path is None or not path.is_file():
                 return None
-            return path, self._delombok_overlay.get(key, _read_bytes(path))
+            if (raw := _read_planned_bytes(planned_bytes, key, path)) is None:
+                return None
+            return path, self._delombok_overlay.get(key, raw)
 
         moves = _FlowMoves(
             edited,
@@ -9819,6 +9862,7 @@ class GraphUpdater:
                 reindexed_keys,
                 flow_functions,
                 moves,
+                planned_bytes,
             )
             flowed = len(present)
             # A Go file re-parsed unchanged brings in the files whose types
@@ -9832,11 +9876,17 @@ class GraphUpdater:
                 self._member_files(owners, eligible_by_key),
                 scan,
                 reindexed_keys,
+                prefetched=planned_bytes,
             )
             # After the callable flow, so a passer it brought in keeps the
             # members other files attach to its types as well (issue #3271).
             reindexed_keys = self._queue_foreign_members(
-                reindexed_keys, deleted_keys, present, eligible_by_key, scan
+                reindexed_keys,
+                deleted_keys,
+                present,
+                eligible_by_key,
+                scan,
+                prefetched=planned_bytes,
             )
             if len(present) == flowed:
                 return reindexed_keys
@@ -9848,8 +9898,9 @@ class GraphUpdater:
         eligible_by_key: dict[str, Path],
         scan: _FileScan,
         reindexed_keys: list[str],
-        flow_functions: dict[str, FileFlowFunctions | None] | None = None,
+        flow_functions: dict[str, tuple[bytes, FileFlowFunctions | None]] | None = None,
         moves: _FlowMoves | None = None,
+        planned_bytes: Mapping[str, bytes] | None = None,
     ) -> list[str]:
         """Queue the files that pass callables into a re-parsed function, and
         those the re-parsed call sites need (`moves`)."""
@@ -9858,7 +9909,12 @@ class GraphUpdater:
         def queue_callers(caller_keys: list[str]) -> list[tuple[Path, str, bytes]]:
             start = len(scan.changed_entries)
             self._queue_affected_callers(
-                caller_keys, present, eligible_by_key, scan, reindexed_keys
+                caller_keys,
+                present,
+                eligible_by_key,
+                scan,
+                reindexed_keys,
+                prefetched=planned_bytes,
             )
             return [
                 (path, key, data)
@@ -9881,7 +9937,7 @@ class GraphUpdater:
         reparsed: list[tuple[Path, str, bytes]],
         edited: Collection[str],
         queue_callers: Callable[[list[str]], list[tuple[Path, str, bytes]]],
-        flow_functions: dict[str, FileFlowFunctions | None] | None = None,
+        flow_functions: dict[str, tuple[bytes, FileFlowFunctions | None]] | None = None,
         moves: _FlowMoves | None = None,
     ) -> None:
         """Bring the callers of the re-parsed callable-flow functions into the
@@ -9944,18 +10000,21 @@ class GraphUpdater:
         path: Path,
         key: str,
         data: bytes,
-        known: dict[str, FileFlowFunctions | None],
+        known: dict[str, tuple[bytes, FileFlowFunctions | None]],
     ) -> FileFlowFunctions | None:
-        if key not in known:
-            known[key] = self._file_flow_functions(path, data)
-        return known[key]
+        cached = known.get(key)
+        if cached is not None and cached[0] == data:
+            return cached[1]
+        flow = self._file_flow_functions(path, data)
+        known[key] = (data, flow)
+        return flow
 
     def _queue_and_scan_flow(
         self,
         keys: list[str],
         queue_callers: Callable[[list[str]], list[tuple[Path, str, bytes]]],
         files: dict[str, FileFlowFunctions],
-        known: dict[str, FileFlowFunctions | None],
+        known: dict[str, tuple[bytes, FileFlowFunctions | None]],
     ) -> None:
         for path, key, data in queue_callers(keys):
             if (flow := self._scan_flow_file(path, key, data, known)) is not None:
@@ -9988,7 +10047,7 @@ class GraphUpdater:
         callees: FlowCallees,
         files: Mapping[str, FileFlowFunctions],
         candidates: dict[str, FileFlowFunctions | None],
-        known: dict[str, FileFlowFunctions | None],
+        known: dict[str, tuple[bytes, FileFlowFunctions | None]],
         moves: _FlowMoves | None,
     ) -> list[str]:
         """The files not yet re-parsed that the re-parsed call sites need
@@ -10032,13 +10091,14 @@ class GraphUpdater:
     def _flow_candidate(
         self,
         key: str,
-        known: dict[str, FileFlowFunctions | None],
+        known: dict[str, tuple[bytes, FileFlowFunctions | None]],
         moves: _FlowMoves | None,
     ) -> FileFlowFunctions | None:
-        if key not in known:
-            source = moves.read(key) if moves is not None and moves.read else None
-            known[key] = None if source is None else self._file_flow_functions(*source)
-        return known[key]
+        source = moves.read(key) if moves is not None and moves.read else None
+        if source is None:
+            return None
+        path, data = source
+        return self._scan_flow_file(path, key, data, known)
 
     def _flow_callee_names(self, keys: list[str]) -> list[str]:
         """The names of what the files at `keys` reach, from their edges."""
@@ -11543,21 +11603,12 @@ class GraphUpdater:
             if len(reached) == flowed:
                 return {key: path for key, path in reached.items() if key not in joined}
 
-    def _read_reingest_raw(
-        self, planned_bytes: dict[str, bytes], key: str, path: Path
-    ) -> bytes | None:
-        if (raw := planned_bytes.get(key)) is not None:
-            return raw
-        if (raw := _read_source(path)) is not None:
-            planned_bytes[key] = raw
-        return raw
-
     def _pin_reingest_overlay(
         self, planned_bytes: dict[str, bytes], key: str, path: Path
-    ) -> bytes:
-        raw = self._read_reingest_raw(planned_bytes, key, path)
+    ) -> bytes | None:
+        raw = _read_planned_bytes(planned_bytes, key, path)
         if raw is None:
-            return b""
+            return None
         self._reingest_pinned_sources[key] = raw
         return self._delombok_overlay.get(key, raw)
 
@@ -11585,23 +11636,28 @@ class GraphUpdater:
                 # ignored one is not parsed, as for every other re-parsed file.
                 if key in taken or (path := self._member_file_on_disk(key)) is None:
                     continue
+                if (
+                    data := self._pin_reingest_overlay(planned_bytes, key, path)
+                ) is None:
+                    continue
                 taken.add(key)
                 passers[key] = path
-                queued.append(
-                    (path, key, self._pin_reingest_overlay(planned_bytes, key, path))
-                )
+                queued.append((path, key, data))
             return queued
 
         def read(key: str) -> tuple[Path, bytes] | None:
             if (path := self._member_file_on_disk(key)) is None:
                 return None
-            raw = self._read_reingest_raw(planned_bytes, key, path)
-            return path, self._delombok_overlay.get(key, raw or b"")
+            if (raw := _read_planned_bytes(planned_bytes, key, path)) is None:
+                return None
+            return path, self._delombok_overlay.get(key, raw)
 
         self._expand_callable_flow(
             [
-                (path, key, self._pin_reingest_overlay(planned_bytes, key, path))
+                (path, key, data)
                 for key, path in {**present, **joined}.items()
+                if (data := self._pin_reingest_overlay(planned_bytes, key, path))
+                is not None
             ],
             present.keys(),
             queue_callers,

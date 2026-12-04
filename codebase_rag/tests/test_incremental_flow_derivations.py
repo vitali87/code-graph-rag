@@ -27,13 +27,14 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.checkout_state import state_file
-from codebase_rag.graph_updater import ReingestAborted
+from codebase_rag.graph_updater import GraphUpdater, ReingestAborted, _FileScan
 from codebase_rag.tests.test_incremental_interface_skip import (
     PROJECT,
     _clean,
@@ -871,5 +872,122 @@ def test_reingest_pins_flow_source_bytes_used_for_planning(temp_repo: Path) -> N
     assert (f"{PROJECT}.registry.run_callback", f"{PROJECT}.cbs.h1") in calls, calls
     assert (f"{PROJECT}.registry.run_callback", f"{PROJECT}.cbs.h2") not in calls, calls
     # And the committed hash matches `planned`, so a subsequent sync sees h2.
+    _updater(store, root).run()
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_unreadable_flow_receiver_aborts_before_deletion_and_recovers(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    # CodeRabbit, PR #3812: an unreadable candidate receiver must abort
+    # planning before any deletion rather than being cached as an empty file
+    # and letting the new caller commit without the callback edge.
+    root = temp_repo / PROJECT
+    before = {"registry.py": _RUN, "cbs.py": _CALLBACKS}
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    _apply_files(root, before, {**before, "entry.py": _PASS_H1})
+    cache = state_file(root, cs.HASH_CACHE_FILENAME)
+    hashes = cache.read_bytes()
+    registry_path = (root / "registry.py").resolve()
+    real_read_bytes = Path.read_bytes
+
+    def fail_on_registry(self: Path) -> bytes:
+        if self.resolve() == registry_path:
+            raise PermissionError("receiver temporarily unreadable")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_on_registry)
+    synced = _updater(store, root)
+    if mode == "new":
+        with pytest.raises(PermissionError, match="receiver temporarily unreadable"):
+            synced.run()
+    else:
+        with pytest.raises(ReingestAborted, match="receiver temporarily unreadable"):
+            synced.reingest([root / "entry.py"])
+    assert cache.read_bytes() == hashes
+    assert not synced.committed
+
+    monkeypatch.undo()
+    retry = _updater(store, root)
+    if mode == "new":
+        retry.run()
+    else:
+        retry.reingest([root / "entry.py"])
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+def test_batch_flow_closure_uses_same_bytes_for_analysis_and_parse(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # CodeRabbit, PR #3812: if a candidate receiver mutates on disk between
+    # candidate analysis and queuing, analysis and parsing must still see the
+    # same bytes rather than combining v1's flow scan with v2's parse.
+    other_src = "def fire(cb):\n    return cb()\n"
+    v2_registry = (
+        "from pkg.other import fire\n\n\ndef run_callback(cb):\n    return fire(cb)\n"
+    )
+    entry_src = (
+        "from cbs import h1\n"
+        "from pkg.registry import run_callback\n\n\n"
+        "def main():\n    return run_callback(h1)\n"
+    )
+    root = temp_repo / PROJECT
+    before = {
+        "pkg/__init__.py": "",
+        "pkg/other.py": other_src,
+        "pkg/registry.py": _RUN,
+        "cbs.py": _CALLBACKS,
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    _apply_files(root, before, {**before, "entry.py": entry_src})
+    registry_path = root / "pkg" / "registry.py"
+    real_queue = GraphUpdater._queue_affected_callers
+    mutated = False
+
+    def mutate_before_queue(
+        self: GraphUpdater,
+        caller_keys: list[str],
+        present: set[str],
+        eligible_by_key: dict[str, Path],
+        scan: _FileScan,
+        reindexed_keys: list[str],
+        prefetched: Mapping[str, bytes] | None = None,
+    ) -> list[str]:
+        nonlocal mutated
+        if not mutated and "pkg/registry.py" in caller_keys:
+            mutated = True
+            registry_path.write_text(v2_registry, encoding="utf-8")
+        return real_queue(
+            self,
+            caller_keys,
+            present,
+            eligible_by_key,
+            scan,
+            reindexed_keys,
+            prefetched=prefetched,
+        )
+
+    monkeypatch.setattr(GraphUpdater, "_queue_affected_callers", mutate_before_queue)
+    _updater(store, root).run()
+    monkeypatch.undo()
+
+    calls = {
+        (edge[1], edge[4])
+        for edge in _snapshot(store)[1]
+        if edge[2] == cs.RelationshipType.CALLS.value
+    }
+    assert mutated
+    assert (
+        f"{PROJECT}.pkg.registry.run_callback",
+        f"{PROJECT}.cbs.h1",
+    ) in calls, calls
+
     _updater(store, root).run()
     assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
