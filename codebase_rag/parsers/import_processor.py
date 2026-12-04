@@ -3547,7 +3547,6 @@ class ImportProcessor:
         self._csharp_module_namespaces.pop(module_qn, None)
         self._csharp_module_identifiers.pop(module_qn, None)
         self._csharp_recovered_usings.pop(module_qn, None)
-        self.import_mapping.pop(module_qn, None)
         self._scala_scans.pop(module_qn, None)
         self._scala_resolved_edges = {
             pair for pair in self._scala_resolved_edges if pair[0] != module_qn
