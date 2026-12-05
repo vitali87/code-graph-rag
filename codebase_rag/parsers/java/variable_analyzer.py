@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
 
@@ -70,6 +70,75 @@ def _is_anonymous_class_body(node: ASTNode) -> bool:
         and node.parent is not None
         and node.parent.type == cs.TS_OBJECT_CREATION_EXPRESSION
     )
+
+
+class _ScopedEvent(NamedTuple):
+    start_byte: int
+    is_assignment: bool
+    name: str
+    span_start: int
+    span_end: int
+    node: ASTNode
+
+
+class _ScopedCollection(NamedTuple):
+    found: dict[str, list[tuple[int, int, ASTNode]]]
+    assigned: dict[str, list[tuple[ASTNode, int]]]
+    enclosing: dict[str, tuple[int, int, str]]
+
+
+def _narrowest_span_type(
+    spans: Sequence[tuple[int, int, str | None]], offset: int
+) -> tuple[bool, str | None]:
+    covering = [
+        (start, end, type_name)
+        for start, end, type_name in spans
+        if start <= offset < end
+    ]
+    if not covering:
+        return False, None
+    _start, _end, chosen = min(covering, key=lambda span: (span[1] - span[0], -span[0]))
+    return True, chosen
+
+
+def _active_types_at(
+    spans_by_name: Mapping[str, Sequence[tuple[int, int, str | None]]],
+    offset: int,
+    exclude: str,
+    fallback: Mapping[str, str],
+) -> dict[str, str]:
+    scratch = {key: value for key, value in fallback.items() if key != exclude}
+    for other, spans in spans_by_name.items():
+        if other == exclude:
+            continue
+        matched, chosen = _narrowest_span_type(spans, offset)
+        if not matched:
+            continue
+        if chosen is not None:
+            scratch[other] = chosen
+        else:
+            scratch.pop(other, None)
+    return scratch
+
+
+def _record_assignment_span(
+    active_spans: dict[str, list[tuple[int, int, str | None]]],
+    decl_spans: Mapping[str, Sequence[tuple[int, int, str | None]]],
+    name: str,
+    site_limit: tuple[int, int],
+    inferred: str | None,
+) -> None:
+    if inferred is None:
+        return
+    site, limit = site_limit
+    owners = [
+        (start, end)
+        for start, end, _type in decl_spans.get(name, ())
+        if start <= site < end
+    ]
+    if owners:
+        _start, end = min(owners, key=lambda span: span[1] - span[0])
+        active_spans.setdefault(name, []).append((site, min(end, limit), inferred))
 
 
 def _java_literal_type(expr_node: ASTNode) -> str | None:
@@ -272,24 +341,19 @@ class JavaVariableAnalyzerMixin:
                 limit = current.end_byte
             pending.extend((child, limit) for child in reversed(current.children))
         enclosing_bindings = self._scoped_enclosing_bindings(
-            scope_node, found, module_qn
+            scope_node, found.keys() | assigned.keys(), module_qn
         )
-        bindings: list[SpanBinding] = []
-        for name, declarations in found.items():
-            enclosing_span = enclosing_bindings.get(name)
-            if len(declarations) <= 1 and enclosing_span is None:
-                continue
-            bindings.extend(
-                self._scoped_bindings_for_name(
-                    name,
-                    enclosing_span,
-                    declarations,
-                    assigned.get(name, ()),
-                    module_qn,
-                    local_var_types,
-                )
-            )
-        return bindings
+        conflicting = [
+            name
+            for name, declarations in found.items()
+            if len(declarations) > 1 or name in enclosing_bindings
+        ]
+        if not conflicting:
+            return []
+        collected = _ScopedCollection(found, assigned, enclosing_bindings)
+        return self._resolve_scoped_bindings(
+            collected, conflicting, module_qn, local_var_types
+        )
 
     def _scoped_enclosing_bindings(
         self,
@@ -357,52 +421,72 @@ class JavaVariableAnalyzerMixin:
             if name not in bindings and (captured := captures.get(name)):
                 bindings[name] = (start, end, captured)
 
-    def _scoped_bindings_for_name(
+    def _resolve_scoped_bindings(
         self,
-        name: str,
-        field_span: tuple[int, int, str] | None,
-        declarations: list[tuple[int, int, ASTNode]],
-        assignments: Collection[tuple[ASTNode, int]],
+        collected: _ScopedCollection,
+        conflicting: Sequence[str],
         module_qn: str,
         local_var_types: Mapping[str, str],
     ) -> list[SpanBinding]:
-        declaration_spans: list[tuple[int, int, str | None]] = (
-            [field_span] if field_span is not None else []
-        )
-        # When one local shadows an enclosing field without reassigning itself,
-        # keep the type the forward declaration pass already inferred before
-        # later reassignments of other locals (`var s = x; x = new Other()`).
-        preserved_type = (
-            local_var_types.get(name)
-            if field_span is not None
-            and len(declarations) == 1
-            and not assignments
-            and local_var_types.get(name) != field_span[2]
-            else None
-        )
-        declaration_spans.extend(
-            (
-                start,
-                end,
-                preserved_type
-                if preserved_type is not None
-                else self._scoped_declaration_type(
-                    node, name, module_qn, local_var_types
-                ),
-            )
+        # Type all declarations and assignments in source order against the
+        # narrowest active binding of every other name at each node's position:
+        # a shadowing `var s = x` sees `x`'s loop/local type in scope there,
+        # not a captured outer `x` or a later `x = new Other()` reassignment.
+        decl_spans: dict[str, list[tuple[int, int, str | None]]] = {
+            name: [span] for name, span in collected.enclosing.items()
+        }
+        active_spans: dict[str, list[tuple[int, int, str | None]]] = {
+            name: [span] for name, span in collected.enclosing.items()
+        }
+        assign_spans: dict[str, list[tuple[int, int, str | None]]] = {}
+        events: list[_ScopedEvent] = [
+            _ScopedEvent(node.start_byte, False, name, start, end, node)
+            for name, declarations in collected.found.items()
             for start, end, node in declarations
-        )
-        assignment_spans = [
-            (
+        ]
+        events.extend(
+            _ScopedEvent(
+                assignment.start_byte,
+                True,
+                name,
                 assignment.end_byte,
                 limit,
-                self._scoped_declaration_type(
-                    assignment, name, module_qn, local_var_types
-                ),
+                assignment,
             )
+            for name, assignments in collected.assigned.items()
             for assignment, limit in assignments
-        ]
-        return conflicting_declaration_spans(name, declaration_spans, assignment_spans)
+        )
+        events.sort(key=lambda ev: (ev.start_byte, ev.is_assignment))
+        for ev in events:
+            scratch = _active_types_at(
+                active_spans, ev.start_byte, ev.name, local_var_types
+            )
+            inferred = self._scoped_declaration_type(
+                ev.node, ev.name, module_qn, scratch
+            )
+            if ev.is_assignment:
+                assign_spans.setdefault(ev.name, []).append(
+                    (ev.span_start, ev.span_end, inferred)
+                )
+                _record_assignment_span(
+                    active_spans,
+                    decl_spans,
+                    ev.name,
+                    (ev.span_start, ev.span_end),
+                    inferred,
+                )
+            else:
+                span = (ev.span_start, ev.span_end, inferred)
+                decl_spans.setdefault(ev.name, []).append(span)
+                active_spans.setdefault(ev.name, []).append(span)
+        bindings: list[SpanBinding] = []
+        for name in conflicting:
+            bindings.extend(
+                conflicting_declaration_spans(
+                    name, decl_spans.get(name, ()), assign_spans.get(name, ())
+                )
+            )
+        return bindings
 
     def _scoped_parameters(
         self,
@@ -497,12 +581,11 @@ class JavaVariableAnalyzerMixin:
         node: ASTNode,
         name: str,
         module_qn: str,
-        local_var_types: Mapping[str, str],
+        scratch: dict[str, str],
     ) -> str | None:
         # The declaration or assignment typed alone, by the pass that types
-        # it in the flat map, against the rest of the map: nothing another
-        # write of the name can answer for it.
-        scratch = {key: value for key, value in local_var_types.items() if key != name}
+        # it in the flat map, against the active types in scope at its site
+        # (with `name` excluded so no other write of `name` answers for it).
         match node.type:
             case cs.TS_FORMAL_PARAMETER:
                 self._process_formal_parameter(node, scratch, module_qn)

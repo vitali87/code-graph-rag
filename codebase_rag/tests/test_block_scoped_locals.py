@@ -1186,3 +1186,43 @@ def test_a_java_shadowing_var_keeps_its_initializer_type_before_later_reassignme
     assert edges[10] == _exact("Source.read()")
     assert edges[14] == _exact("Item.read()")
     assert edges[15] == _exact("Other.read()")
+
+
+def test_a_java_shadowing_var_reads_a_shadowing_loop_variable_over_a_capture(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # With an outer `Source s` field and captured `Other x` parameter, an
+    # anonymous class method running `for (Item x : items) { var s = x;
+    # s.read(); }` must resolve `s.read()` to `Item.read()`, not the captured
+    # `Other.read()`, while keeping `s.read()` outside the loop on `Source`.
+    source = (
+        "package app;\n"
+        "\n"
+        "import java.util.List;\n"
+        "\n"
+        "class Source { int read() { return 0; } }\n"
+        "class Item { int read() { return 1; } }\n"
+        "class Other { int read() { return 2; } }\n"
+        "\n"
+        "public class Holder {\n"
+        "  Source s;\n"
+        "  Runnable make(Other x, List<Item> items) {\n"
+        "    return new Runnable() {\n"
+        "      public void run() {\n"
+        "        int before = s.read();\n"
+        "        int outerX = x.read();\n"
+        "        for (Item x : items) {\n"
+        "          var s = x;\n"
+        "          int inside = s.read();\n"
+        "        }\n"
+        "      }\n"
+        "    };\n"
+        "  }\n"
+        "}\n"
+    )
+
+    edges = _index(temp_repo, {"Holder.java": source}, mock_ingestor)
+
+    assert edges[14] == _exact("Source.read()")
+    assert edges[15] == _exact("Other.read()")
+    assert edges[18] == _exact("Item.read()")
