@@ -357,6 +357,62 @@ def test_emit_type_edges_memoizes_repeated_annotations_in_module(
     assert calls <= 4
 
 
+def test_emit_type_edges_revalidates_cached_miss_after_imports_load() -> None:
+    """A cached annotation miss before a requeued module's imports are loaded
+    must not hide a later parameter binding once another annotation in the same
+    module triggers import restoration (PR #3857 review)."""
+    lookup: SimpleNameLookup = defaultdict(set)
+    registry = FunctionRegistryTrie(simple_name_lookup=lookup)
+    registry.insert("proj.models.Trigger", NodeType.CLASS)
+    registry.insert("proj.models.NewType", NodeType.CLASS)
+    imports: dict[str, dict[str, str]] = {}
+    resolver = type_facts.TypeReferenceResolver(registry, imports, "proj")
+
+    def restore_imports(module_qn: str) -> None:
+        if module_qn == "proj.unchanged":
+            imports[module_qn] = {
+                "Trigger": "proj.models.Trigger",
+                "Alias": "proj.models.NewType",
+            }
+
+    resolver.join_unparsed({"proj.unchanged.fn", "proj.unchanged.fn2"}, restore_imports)
+    ingestor = MagicMock()
+
+    pending = [
+        PendingTypeFact(
+            label=cs.NodeLabel.FUNCTION.value,
+            qualified_name="proj.unchanged.fn",
+            module_qn="proj.unchanged",
+            return_type="Alias",
+            param_types=["Trigger", "Alias"],
+            path="unchanged.py",
+        ),
+        PendingTypeFact(
+            label=cs.NodeLabel.FUNCTION.value,
+            qualified_name="proj.unchanged.fn2",
+            module_qn="proj.unchanged",
+            return_type="Alias",
+            param_types=[],
+            path="unchanged.py",
+        ),
+    ]
+
+    type_facts.emit_type_edges(pending, resolver, ingestor)
+
+    accepts_targets = {
+        call.args[2][2]
+        for call in ingestor.ensure_relationship_batch.call_args_list
+        if call.args[1] == cs.RelationshipType.ACCEPTS
+    }
+    returns_targets = {
+        (call.args[0][2], call.args[2][2])
+        for call in ingestor.ensure_relationship_batch.call_args_list
+        if call.args[1] == cs.RelationshipType.RETURNS
+    }
+    assert accepts_targets == {"proj.models.Trigger", "proj.models.NewType"}
+    assert returns_targets == {("proj.unchanged.fn2", "proj.models.NewType")}
+
+
 def test_scan_invoked_parameters_skips_leaves_and_stops_early(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -382,6 +382,9 @@ class TypeReferenceResolver:
     def is_unparsed(self, qn: str) -> bool:
         return qn in self._unparsed
 
+    def has_imports(self, module_qn: str) -> bool:
+        return module_qn in self._imports
+
     def _every_part(self, types: Mapping[str, None]) -> list[str]:
         # A reference to a partial type names every part, not one chosen
         # part. Which part comes first changes when a sync adds or drops one,
@@ -547,7 +550,9 @@ def _target_spec(
     return (resolver.label_for(target_qn), cs.KEY_QUALIFIED_NAME, target_qn)
 
 
-type _TypeEdgeMemo = dict[tuple[str, str, str | None, frozenset[str], bool], list[str]]
+type _TypeEdgeMemo = dict[
+    tuple[str, str, str | None, frozenset[str], bool, bool], list[str]
+]
 
 
 def _resolve_annotation_cached(
@@ -559,12 +564,33 @@ def _resolve_annotation_cached(
     resolved_targets: frozenset[str],
     requeued: bool,
 ) -> list[str]:
-    key = (annotation, module_qn, path, resolved_targets, requeued)
+    key = (
+        annotation,
+        module_qn,
+        path,
+        resolved_targets,
+        requeued,
+        resolver.has_imports(module_qn),
+    )
     targets = memo.get(key)
     if targets is None:
-        targets = memo[key] = resolver.resolve_annotation(
+        targets = resolver.resolve_annotation(
             annotation, module_qn, path, resolved_targets, requeued
         )
+        # Re-read `has_imports` after resolution: resolving a requeued
+        # annotation may have loaded `module_qn`'s imports, and any earlier
+        # miss cached under `has_imports=False` must not mask lookups now
+        # that imports are available (PR #3857 review).
+        memo[
+            (
+                annotation,
+                module_qn,
+                path,
+                resolved_targets,
+                requeued,
+                resolver.has_imports(module_qn),
+            )
+        ] = targets
     return targets
 
 
