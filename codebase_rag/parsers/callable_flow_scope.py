@@ -703,21 +703,30 @@ def _returned_names(
         if node.type != cs.TS_PY_RETURN_STATEMENT:
             continue
         for raw_value in node.named_children:
-            unwrapped = _unwrap_single_expression_list(raw_value)
-            if unwrapped is None:
-                continue
-            value: Node | None = _uncast(unwrapped)
-            into = returned
-            if value.type == cs.TS_PY_CALL:
-                value = value.child_by_field_name(cs.FIELD_FUNCTION)
-                into = called
-            if (
-                value is not None
-                and value.type in _RETURNED
-                and (name := _written_name(value, aliases))
-            ):
-                into.add(name)
+            _record_return_value(raw_value, aliases, returned, called)
     return frozenset(returned), frozenset(called)
+
+
+def _record_return_value(
+    raw_value: Node,
+    aliases: Mapping[str, str],
+    returned: set[str],
+    called: set[str],
+) -> None:
+    unwrapped = _unwrap_single_expression_list(raw_value)
+    if unwrapped is None:
+        return
+    value: Node | None = _uncast(unwrapped)
+    into = returned
+    if value.type == cs.TS_PY_CALL:
+        value = value.child_by_field_name(cs.FIELD_FUNCTION)
+        into = called
+    if (
+        value is not None
+        and value.type in _RETURNED
+        and (name := _written_name(value, aliases))
+    ):
+        into.add(name)
 
 
 def _unwrap_single_expression_list(node: Node) -> Node | None:
