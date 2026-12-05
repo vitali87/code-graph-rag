@@ -1152,3 +1152,37 @@ def test_an_untyped_redeclaration_keeps_the_one_type_the_name_has(
     edges = _index(temp_repo, {"errs.go": source}, mock_ingestor)
 
     assert 13 not in edges
+
+
+def test_a_java_shadowing_var_keeps_its_initializer_type_before_later_reassignment(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # With a `Source s` field, `var s = x; x = new Other(); s.read()` must
+    # keep `s` typed as `Item` from its declaration position instead of
+    # retyping `s` from the later reassignment of `x`.
+    source = (
+        "package app;\n"
+        "\n"
+        "class Source { int read() { return 0; } }\n"
+        "class Item { int read() { return 1; } }\n"
+        "class Other extends Item { int read() { return 2; } }\n"
+        "\n"
+        "public class Holder {\n"
+        "  Source s;\n"
+        "  int run() {\n"
+        "    int before = s.read();\n"
+        "    var x = new Item();\n"
+        "    var s = x;\n"
+        "    x = new Other();\n"
+        "    int fromS = s.read();\n"
+        "    int fromX = x.read();\n"
+        "    return before + fromS + fromX;\n"
+        "  }\n"
+        "}\n"
+    )
+
+    edges = _index(temp_repo, {"Holder.java": source}, mock_ingestor)
+
+    assert edges[10] == _exact("Source.read()")
+    assert edges[14] == _exact("Item.read()")
+    assert edges[15] == _exact("Other.read()")

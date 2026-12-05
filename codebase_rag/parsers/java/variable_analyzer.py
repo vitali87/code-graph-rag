@@ -309,11 +309,12 @@ class JavaVariableAnalyzerMixin:
         bindings: dict[str, tuple[int, int, str]] = {}
         is_anon = _is_anonymous_class_body(enclosing)
         containing = self._find_containing_java_class(scope_node)
-        own_fields = (
-            _body_declared_fields(enclosing)
-            if is_anon
-            else (_declared_fields(containing) if containing else ())
-        )
+        if is_anon:
+            own_fields = _body_declared_fields(enclosing)
+        elif containing:
+            own_fields = _declared_fields(containing)
+        else:
+            own_fields = ()
         self._add_declared_field_spans(own_fields, names, span, module_qn, bindings)
         if len(bindings) == len(names):
             return bindings
@@ -368,11 +369,26 @@ class JavaVariableAnalyzerMixin:
         declaration_spans: list[tuple[int, int, str | None]] = (
             [field_span] if field_span is not None else []
         )
+        # When one local shadows an enclosing field without reassigning itself,
+        # keep the type the forward declaration pass already inferred before
+        # later reassignments of other locals (`var s = x; x = new Other()`).
+        preserved_type = (
+            local_var_types.get(name)
+            if field_span is not None
+            and len(declarations) == 1
+            and not assignments
+            and local_var_types.get(name) != field_span[2]
+            else None
+        )
         declaration_spans.extend(
             (
                 start,
                 end,
-                self._scoped_declaration_type(node, name, module_qn, local_var_types),
+                preserved_type
+                if preserved_type is not None
+                else self._scoped_declaration_type(
+                    node, name, module_qn, local_var_types
+                ),
             )
             for start, end, node in declarations
         )
