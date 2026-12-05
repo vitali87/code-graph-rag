@@ -12,6 +12,7 @@ class Provider(StrEnum):
     OLLAMA = "ollama"
     ANTHROPIC = "anthropic"
     OPENAI = "openai"
+    COPILOT = "copilot"
     GOOGLE = "google"
     AZURE = "azure"
     LITELLM_PROXY = "litellm_proxy"
@@ -25,6 +26,7 @@ DEFAULT_MODEL = "llama3.2"
 DEFAULT_API_KEY = "ollama"
 
 ENV_OPENAI_API_KEY = "OPENAI_API_KEY"
+ENV_GITHUB_TOKEN = "GITHUB_TOKEN"
 ENV_GOOGLE_API_KEY = "GOOGLE_API_KEY"
 ENV_ANTHROPIC_API_KEY = "ANTHROPIC_API_KEY"
 ENV_AZURE_API_KEY = "AZURE_API_KEY"
@@ -40,6 +42,7 @@ class GoogleProviderType(StrEnum):
 
 # Provider endpoints
 OPENAI_DEFAULT_ENDPOINT = "https://api.openai.com/v1"
+COPILOT_DEFAULT_ENDPOINT = "https://api.githubcopilot.com"
 MINIMAX_DEFAULT_ENDPOINT = "https://api.minimax.io/v1"
 LITELLM_DEFAULT_ENDPOINT = "http://localhost:4000/v1"
 # pydantic-ai module whose presence decides whether the LiteLLM provider registers.

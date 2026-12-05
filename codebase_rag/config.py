@@ -10,6 +10,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, TypedDict, Unpack
+from urllib.parse import urlsplit
 
 from dotenv.main import DotEnv
 from loguru import logger
@@ -86,6 +87,11 @@ API_KEY_INFO: dict[str, ApiKeyInfoEntry] = {
         "url": "https://platform.openai.com/api-keys",
         "name": "OpenAI",
     },
+    cs.Provider.COPILOT: {
+        "env_var": "GITHUB_TOKEN",
+        "url": "https://cli.github.com/manual/gh_auth_login",
+        "name": "GitHub Copilot",
+    },
     cs.Provider.ANTHROPIC: {
         "env_var": "ANTHROPIC_API_KEY",
         "url": "https://console.anthropic.com/settings/keys",
@@ -113,6 +119,28 @@ def format_missing_api_key_errors(
     provider: str, role: str = cs.DEFAULT_MODEL_ROLE
 ) -> str:
     provider_lower = provider.lower()
+
+    if provider_lower == cs.Provider.COPILOT:
+        role_msg = f" for {role}" if role != cs.DEFAULT_MODEL_ROLE else ""
+        return f"""
+─── API Key Missing ───────────────────────────────────────────────
+
+    Error: GITHUB_TOKEN environment variable is not set.
+         This is required to use GitHub Copilot{role_msg}.
+
+  To fix this:
+
+  1. Authenticate with GitHub CLI:
+     gh auth login
+
+  2. Export a Copilot-compatible token from GitHub CLI auth:
+     export GITHUB_TOKEN="$(gh auth token)"
+
+  3. Optionally add one to your .env file in the project root:
+     GITHUB_TOKEN=your-gh-auth-token
+
+───────────────────────────────────────────────────────────────────
+""".strip()
 
     if provider_lower in API_KEY_INFO:
         info = API_KEY_INFO[provider_lower]
@@ -186,7 +214,40 @@ PROVIDER_ENV_KEYS = {
 }
 
 
-def provider_env_api_key(provider: str) -> str | None:
+def _copilot_cli_auth_token() -> str | None:
+    """Token from `gh auth token`, if GitHub CLI auth is available."""
+    try:
+        result = subprocess.run(
+            ["gh", "auth", "token"],
+            capture_output=True,
+            text=True,
+            encoding=cs.ENCODING_UTF8,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return normalised_credential(result.stdout)
+
+
+def _copilot_endpoint_trusted_for_cli_token(endpoint: str | None) -> bool:
+    """Whether `endpoint` may receive a token discovered from GitHub CLI auth.
+
+    Only the canonical Copilot host is trusted for automatic token discovery.
+    A repository-controlled `.env` can point Copilot at another host, so
+    `gh auth token` fallback must not send credentials there implicitly.
+    """
+    raw_endpoint = endpoint or cs.COPILOT_DEFAULT_ENDPOINT
+    parsed = urlsplit(raw_endpoint)
+    return (
+        parsed.scheme.casefold() == "https"
+        and (parsed.hostname or "").casefold() == "api.githubcopilot.com"
+        and parsed.port in (None, 443)
+    )
+
+
+def provider_env_api_key(provider: str, endpoint: str | None = None) -> str | None:
     """The key `provider` falls back to when none is configured for a role.
 
     `_resolve_api_key` in providers/base.py reads the same variable, so a
@@ -194,7 +255,15 @@ def provider_env_api_key(provider: str) -> str | None:
     provider will actually send; the context token counter reads `api_key`
     directly (#2195).
     """
-    env_var = PROVIDER_ENV_KEYS.get(provider.lower())
+    provider_lower = provider.lower()
+    if provider_lower == cs.Provider.COPILOT:
+        if _copilot_endpoint_trusted_for_cli_token(endpoint):
+            if token := normalised_credential(os.environ.get(cs.ENV_GITHUB_TOKEN)):
+                return token
+            return _copilot_cli_auth_token()
+        return None
+
+    env_var = PROVIDER_ENV_KEYS.get(provider_lower)
     return normalised_credential(os.environ.get(env_var)) if env_var else None
 
 
@@ -225,14 +294,13 @@ class ModelConfig:
         if (message := unknown_provider_message(self.provider)) is not None:
             raise ex.UnknownProviderError(message)
         provider_lower = self.provider.lower()
-        env_key = PROVIDER_ENV_KEYS.get(provider_lower)
         if (
             provider_lower in LOCAL_PROVIDERS
             or (
                 provider_lower == cs.Provider.GOOGLE
                 and self.provider_type == cs.GoogleProviderType.VERTEX
             )
-            or (env_key and normalised_credential(os.environ.get(env_key)))
+            or provider_env_api_key(provider_lower, self.endpoint)
         ):
             return
         if normalised_credential(self.api_key) is None:

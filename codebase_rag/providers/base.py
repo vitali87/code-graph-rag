@@ -13,16 +13,31 @@ from loguru import logger
 from .. import constants as cs
 from .. import exceptions as ex
 from .. import logs as ls
-from ..config import ModelConfig, normalised_credential, settings
+from ..config import (
+    ModelConfig,
+    normalised_credential,
+    provider_env_api_key,
+    settings,
+)
 from ..utils.endpoints import join_endpoint_path, strip_v1_suffix
 
 # Each provider imports its pydantic-ai model and provider classes inside
 # `create_model`, so building one model loads one SDK rather than all of them
 # (issue #2253). These names are for annotations only.
 if TYPE_CHECKING:
+    from openai.types import chat
     from pydantic_ai.models.anthropic import AnthropicModel
     from pydantic_ai.models.google import GoogleModel
-    from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
+    from pydantic_ai.models.openai import (
+        OpenAIChatModel,
+        OpenAIResponsesModel,
+        _ChatCompletion,
+    )
+
+
+type JsonValue = (
+    str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
+)
 
 
 class ModelProvider(ABC):
@@ -71,6 +86,43 @@ def _resolve_api_key(api_key: str | None, env_var: str) -> str | None:
     return normalised_credential(api_key) or normalised_credential(
         os.environ.get(env_var)
     )
+
+
+def _looks_like_github_pat(token: str) -> bool:
+    # PAT formats explicitly rejected by Copilot chat endpoints.
+    return token.startswith(("ghp_", "github_pat_"))
+
+
+def _normalise_copilot_chat_completion(
+    payload: dict[str, JsonValue],
+) -> dict[str, JsonValue]:
+    """Fill fields that Copilot-compatible endpoints may omit.
+
+    `pydantic-ai` validates chat completions against OpenAI's stricter schema,
+    which requires `object='chat.completion'` and `choices[i].index`. Some
+    Copilot-backed models omit one or both fields while still returning valid
+    assistant messages.
+    """
+    if payload.get("object") is None:
+        payload["object"] = "chat.completion"
+
+    choices = payload.get("choices")
+    if isinstance(choices, list):
+        for i, choice in enumerate(choices):
+            if isinstance(choice, dict) and choice.get("index") is None:
+                choice["index"] = i
+
+    return payload
+
+
+class CopilotOpenAIChatModel:
+    """Mixin-style shim for OpenAIChatModel validation compatibility."""
+
+    def _validate_completion(self, response: chat.ChatCompletion) -> _ChatCompletion:
+        from pydantic_ai.models.openai import _ChatCompletion
+
+        payload = _normalise_copilot_chat_completion(response.model_dump())
+        return _ChatCompletion.model_validate(payload)
 
 
 def _output_budget(model_id: str) -> int:
@@ -217,6 +269,50 @@ class OpenAIProvider(ApiKeyProvider):
 
         provider = PydanticOpenAIProvider(api_key=self.api_key, base_url=self.endpoint)
         return OpenAIResponsesModel(model_id, provider=provider)
+
+
+class CopilotProvider(ApiKeyProvider):
+    __slots__ = ("api_key", "endpoint")
+    _missing_key_error: ClassVar[str] = ex.COPILOT_NO_KEY
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        endpoint: str | None = cs.COPILOT_DEFAULT_ENDPOINT,
+        **kwargs: str | int | None,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.endpoint = endpoint or cs.COPILOT_DEFAULT_ENDPOINT
+        self.api_key = normalised_credential(api_key) or provider_env_api_key(
+            cs.Provider.COPILOT, self.endpoint
+        )
+
+    @property
+    def provider_name(self) -> cs.Provider:
+        return cs.Provider.COPILOT
+
+    def validate_config(self) -> None:
+        super().validate_config()
+        # api_key is guaranteed to be set by ApiKeyProvider.validate_config.
+        assert self.api_key is not None
+        if _looks_like_github_pat(self.api_key):
+            raise ValueError(ex.COPILOT_PAT_UNSUPPORTED)
+
+    def create_model(
+        self, model_id: str, **kwargs: str | int | None
+    ) -> OpenAIChatModel:
+        from pydantic_ai.models.openai import OpenAIChatModel
+        from pydantic_ai.providers.openai import (
+            OpenAIProvider as PydanticOpenAIProvider,
+        )
+
+        class _CopilotChatModel(CopilotOpenAIChatModel, OpenAIChatModel):
+            pass
+
+        self.validate_config()
+
+        provider = PydanticOpenAIProvider(api_key=self.api_key, base_url=self.endpoint)
+        return _CopilotChatModel(model_id, provider=provider)
 
 
 class OllamaProvider(ModelProvider):
@@ -390,6 +486,7 @@ class MiniMaxProvider(ApiKeyProvider):
 PROVIDER_REGISTRY: dict[str, type[ModelProvider]] = {
     cs.Provider.GOOGLE: GoogleProvider,
     cs.Provider.OPENAI: OpenAIProvider,
+    cs.Provider.COPILOT: CopilotProvider,
     cs.Provider.OLLAMA: OllamaProvider,
     cs.Provider.ANTHROPIC: AnthropicProvider,
     cs.Provider.AZURE: AzureOpenAIProvider,

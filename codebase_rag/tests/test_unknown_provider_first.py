@@ -62,6 +62,10 @@ def test_the_start_flag_names_the_unknown_provider(
     suggestion: str,
 ) -> None:
     # The issue's reproduction, through the real `start` command.
+    monkeypatch.setattr(settings, "ORCHESTRATOR_PROVIDER", cs.Provider.OLLAMA)
+    monkeypatch.setattr(settings, "ORCHESTRATOR_MODEL", cs.DEFAULT_MODEL)
+    monkeypatch.setattr(settings, "CYPHER_PROVIDER", cs.Provider.OLLAMA)
+    monkeypatch.setattr(settings, "CYPHER_MODEL", cs.DEFAULT_MODEL)
     patch_active_model(monkeypatch, "_active_orchestrator", None)
     patch_active_model(monkeypatch, "_active_cypher", None)
     args = ["start", "--repo-path", str(tmp_path), "--no-sync", flag, value]

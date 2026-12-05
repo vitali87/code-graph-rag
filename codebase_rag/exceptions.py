@@ -11,6 +11,16 @@ OPENAI_NO_KEY = (
     "OpenAI provider requires api_key. "
     "Set ORCHESTRATOR_API_KEY or CYPHER_API_KEY in .env file."
 )
+COPILOT_NO_KEY = (
+    "Copilot provider requires api_key. "
+    "Set ORCHESTRATOR_API_KEY or CYPHER_API_KEY, or authenticate with "
+    "GitHub CLI (gh auth login) and export GITHUB_TOKEN from `gh auth token`."
+)
+COPILOT_PAT_UNSUPPORTED = (
+    "Copilot provider does not accept GitHub Personal Access Tokens (PATs). "
+    "Use a Copilot-compatible token from GitHub CLI auth (gh auth token) "
+    "instead."
+)
 ANTHROPIC_NO_KEY = (
     "Anthropic provider requires api_key. "
     "Set ORCHESTRATOR_API_KEY or CYPHER_API_KEY in .env file."

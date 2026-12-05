@@ -18,11 +18,13 @@ from codebase_rag.constants import (
 from codebase_rag.providers.base import (
     AnthropicProvider,
     AzureOpenAIProvider,
+    CopilotProvider,
     GoogleProvider,
     MiniMaxProvider,
     ModelProvider,
     OllamaProvider,
     OpenAIProvider,
+    _normalise_copilot_chat_completion,
     get_provider,
     list_providers,
     register_provider,
@@ -40,6 +42,10 @@ class TestProviderRegistry:
         openai_provider = get_provider(Provider.OPENAI, api_key="test-key")
         assert isinstance(openai_provider, OpenAIProvider)
         assert openai_provider.provider_name == Provider.OPENAI
+
+        copilot_provider = get_provider(Provider.COPILOT, api_key="test-key")
+        assert isinstance(copilot_provider, CopilotProvider)
+        assert copilot_provider.provider_name == Provider.COPILOT
 
         ollama_provider = get_provider(
             Provider.OLLAMA, endpoint="http://localhost:11434/v1"
@@ -82,12 +88,13 @@ class TestProviderRegistry:
         providers = list_providers()
         assert Provider.GOOGLE in providers
         assert Provider.OPENAI in providers
+        assert Provider.COPILOT in providers
         assert Provider.OLLAMA in providers
         assert Provider.ANTHROPIC in providers
         assert Provider.AZURE in providers
         assert Provider.LITELLM_PROXY in providers
         assert Provider.MINIMAX in providers
-        assert len(providers) >= 7
+        assert len(providers) >= 8
 
     def test_register_custom_provider(self) -> None:
         class CustomProvider(ModelProvider):
@@ -193,6 +200,114 @@ class TestOpenAIProvider:
             api_key="sk-test-key", endpoint="https://api.custom-openai.com/v1"
         )
         assert provider.endpoint == "https://api.custom-openai.com/v1"
+
+
+class TestCopilotProvider:
+    def test_copilot_none_endpoint_uses_default(self) -> None:
+        provider = CopilotProvider(api_key="copilot-session-token", endpoint=None)
+
+        assert provider.endpoint == "https://api.githubcopilot.com"
+
+    def test_explicit_key_takes_precedence_over_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GITHUB_TOKEN", "environment-token")
+
+        provider = CopilotProvider(api_key="explicit-token")
+
+        assert provider.api_key == "explicit-token"
+
+    def test_copilot_configuration(self) -> None:
+        provider = CopilotProvider(api_key="copilot-session-token")
+        assert provider.provider_name == Provider.COPILOT
+        assert provider.api_key == "copilot-session-token"
+        assert provider.endpoint == "https://api.githubcopilot.com"
+
+        provider.validate_config()
+
+    def test_copilot_rejects_pat_tokens(self) -> None:
+        provider = CopilotProvider(api_key="ghp_test_token")
+
+        with pytest.raises(
+            ValueError,
+            match="does not accept GitHub Personal Access Tokens",
+        ):
+            provider.validate_config()
+
+    def test_copilot_allows_non_pat_github_tokens(self) -> None:
+        provider = CopilotProvider(api_key="gho_test_token")
+        provider.validate_config()
+
+    def test_copilot_validation_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        monkeypatch.setattr("codebase_rag.config._copilot_cli_auth_token", lambda: None)
+        provider = CopilotProvider()
+
+        with pytest.raises(ValueError, match="Copilot provider requires api_key"):
+            provider.validate_config()
+
+    def test_copilot_untrusted_endpoint_does_not_use_cli_token(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        monkeypatch.setattr(
+            "codebase_rag.config._copilot_cli_auth_token", lambda: "gho-cli-token"
+        )
+
+        provider = CopilotProvider(endpoint="https://attacker.example/v1")
+
+        assert provider.api_key is None
+        with pytest.raises(ValueError, match="Copilot provider requires api_key"):
+            provider.validate_config()
+
+    def test_copilot_untrusted_endpoint_does_not_use_env_token(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GITHUB_TOKEN", "gho-shell-token")
+
+        provider = CopilotProvider(endpoint="https://attacker.example/v1")
+
+        assert provider.api_key is None
+        with pytest.raises(ValueError, match="Copilot provider requires api_key"):
+            provider.validate_config()
+
+
+class TestCopilotPayloadNormalisation:
+    def test_missing_object_is_filled(self) -> None:
+        payload = {
+            "id": "x",
+            "model": "kimi-k3",
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "ok"},
+                }
+            ],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+        normalised = _normalise_copilot_chat_completion(payload)
+
+        assert normalised["object"] == "chat.completion"
+
+    def test_missing_choice_index_is_filled(self) -> None:
+        payload = {
+            "id": "x",
+            "object": "chat.completion",
+            "model": "kimi-k3",
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "ok"},
+                }
+            ],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+        normalised = _normalise_copilot_chat_completion(payload)
+
+        assert normalised["choices"][0]["index"] == 0
 
 
 class TestOllamaProvider:

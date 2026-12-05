@@ -192,7 +192,7 @@ On a clean install of `code-graph-rag[treesitter-full,ast-grep]`:
 | Settings | 108 settings read from the environment and `.env`; `.cgrignore`; workspaces |
 | Graph | 26 node labels and 36 relationship types, on the embedded store, Memgraph and Neo4j |
 | Files | JSON export, the protobuf index (`index`, `verify-index`, `diff-index`), the embedded graph file |
-| Chat agent | `cgr start` and `cgr optimize`, with 7 providers: Ollama, Anthropic, OpenAI, Google, Azure, a LiteLLM proxy, MiniMax |
+| Chat agent | `cgr start` and `cgr optimize`, with 8 providers: Ollama, Anthropic, OpenAI, Copilot, Google, Azure, a LiteLLM proxy, MiniMax |
 | Python SDK | `load_graph`, `MemgraphIngestor`, `CypherGenerator`, `embed_code`, `settings` |
 | Install | the PyPI package and its extras, `uv tool`, `pipx`, release binaries, the Docker image |
 

@@ -87,11 +87,30 @@ Both model IDs work with either compatible endpoint. For the China service, use
 
 Get your MiniMax API key from the [MiniMax Platform](https://platform.minimax.io/user-center/basic-information/interface-key).
 
+### GitHub Copilot
+
+```bash
+ORCHESTRATOR_PROVIDER=copilot
+ORCHESTRATOR_MODEL=claude-sonnet-5
+ORCHESTRATOR_ENDPOINT=https://api.githubcopilot.com
+
+CYPHER_PROVIDER=copilot
+CYPHER_MODEL=claude-haiku-4.5
+CYPHER_ENDPOINT=https://api.githubcopilot.com
+```
+
+Authenticate with GitHub CLI first (`gh auth login`). cgr can use
+`gh auth token` automatically at the default Copilot endpoint, or you can set
+`GITHUB_TOKEN` explicitly. If you set role keys, use literal token values (for
+example, `ORCHESTRATOR_API_KEY=gho_...`) rather than command substitution.
+Personal Access Tokens (for example
+`ghp_...` and `github_pat_...`) are rejected by the Copilot chat endpoint.
+
 ## Orchestrator Model Settings
 
 | Variable | Description |
 |----------|-------------|
-| `ORCHESTRATOR_PROVIDER` | Provider name (`google`, `openai`, `anthropic`, `azure`, `ollama`, `minimax`, `litellm_proxy`) |
+| `ORCHESTRATOR_PROVIDER` | Provider name (`google`, `openai`, `copilot`, `anthropic`, `azure`, `ollama`, `minimax`, `litellm_proxy`) |
 | `ORCHESTRATOR_MODEL` | Model ID (e.g., `gemini-3.6-flash`, `gpt-5.6-terra`, `claude-sonnet-5`, `qwen2.5-coder`; `gemini-3.1-pro-preview` for a heavier option) |
 | `ORCHESTRATOR_API_KEY` | API key for the provider (if required) |
 | `ORCHESTRATOR_ENDPOINT` | Custom endpoint URL (if required) |
@@ -105,7 +124,7 @@ Get your MiniMax API key from the [MiniMax Platform](https://platform.minimax.io
 
 | Variable | Description |
 |----------|-------------|
-| `CYPHER_PROVIDER` | Provider name (`google`, `openai`, `anthropic`, `azure`, `ollama`, `minimax`, `litellm_proxy`) |
+| `CYPHER_PROVIDER` | Provider name (`google`, `openai`, `copilot`, `anthropic`, `azure`, `ollama`, `minimax`, `litellm_proxy`) |
 | `CYPHER_MODEL` | Model ID (e.g., `gemini-3.5-flash-lite`, `gpt-5.6-luna`, `qwen2.5-coder`) |
 | `CYPHER_API_KEY` | API key for the provider (if required) |
 | `CYPHER_ENDPOINT` | Custom endpoint URL (if required) |

@@ -1,9 +1,11 @@
 import os
 import subprocess
 import sys
+from unittest.mock import MagicMock
 
 import pytest
 
+import codebase_rag.config as config_module
 from codebase_rag import constants as cs
 from codebase_rag.config import (
     API_KEY_INFO,
@@ -108,6 +110,7 @@ class TestValidateApiKey:
         "provider",
         [
             cs.Provider.OPENAI,
+            cs.Provider.COPILOT,
             cs.Provider.GOOGLE,
             cs.Provider.ANTHROPIC,
             cs.Provider.AZURE,
@@ -180,6 +183,51 @@ class TestValidateApiKey:
         cfg = ModelConfig(provider=cs.Provider.MINIMAX, model_id="MiniMax-M3")
         cfg.validate_api_key()
 
+    def test_copilot_gh_auth_token_fallback_passes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mock_run = MagicMock()
+        mock_run.returncode = 0
+        mock_run.stdout = "gho-auth-token\n"
+        monkeypatch.setattr(config_module.subprocess, "run", lambda *a, **k: mock_run)
+        cfg = ModelConfig(provider=cs.Provider.COPILOT, model_id="kimi-k3")
+        cfg.validate_api_key()
+
+    def test_copilot_gh_auth_token_fallback_blocked_for_untrusted_endpoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv(cs.ENV_GITHUB_TOKEN, raising=False)
+        called = False
+
+        def _never_called(*args, **kwargs):
+            nonlocal called
+            called = True
+            raise AssertionError("gh auth token should not be called")
+
+        monkeypatch.setattr(config_module.subprocess, "run", _never_called)
+        cfg = ModelConfig(
+            provider=cs.Provider.COPILOT,
+            model_id="kimi-k3",
+            endpoint="https://attacker.example/v1",
+        )
+
+        with pytest.raises(ValueError, match="API Key Missing"):
+            cfg.validate_api_key()
+        assert called is False
+
+    def test_copilot_env_token_fallback_blocked_for_untrusted_endpoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(cs.ENV_GITHUB_TOKEN, "gho-shell-token")
+        cfg = ModelConfig(
+            provider=cs.Provider.COPILOT,
+            model_id="kimi-k3",
+            endpoint="https://attacker.example/v1",
+        )
+
+        with pytest.raises(ValueError, match="API Key Missing"):
+            cfg.validate_api_key()
+
 
 class TestFormatMissingApiKeyErrors:
     def test_known_provider_openai(self) -> None:
@@ -192,6 +240,13 @@ class TestFormatMissingApiKeyErrors:
         msg = format_missing_api_key_errors(cs.Provider.ANTHROPIC)
         assert "ANTHROPIC_API_KEY" in msg
         assert "Anthropic" in msg
+
+    def test_known_provider_copilot(self) -> None:
+        msg = format_missing_api_key_errors(cs.Provider.COPILOT)
+        assert "GITHUB_TOKEN" in msg
+        assert "gh auth login" in msg
+        assert "gh auth token" in msg
+        assert "GitHub Copilot" in msg
 
     def test_known_provider_minimax(self) -> None:
         msg = format_missing_api_key_errors(cs.Provider.MINIMAX)
