@@ -905,6 +905,17 @@ _FLAT_LOOP_TYPES = frozenset(
 # Loops whose body ALWAYS runs at least once (do-while, Rust `loop`): no
 # zero-iteration skip path in the exit merge.
 _FLAT_MANDATORY_LOOP_TYPES = frozenset({cs.TS_DO_STATEMENT, cs.TS_RS_LOOP_EXPRESSION})
+
+
+def _is_flat_mandatory_loop(node_type: str, language: cs.SupportedLanguage) -> bool:
+    # Lua names a plain lexical `do ... end` block `do_statement`, not a
+    # do-while loop, so walking it as a loop doubles work per nesting level
+    # and fabricates loop-carried flows (issue #3832).
+    return node_type in _FLAT_MANDATORY_LOOP_TYPES and not (
+        node_type == cs.TS_DO_STATEMENT and language == cs.SupportedLanguage.LUA
+    )
+
+
 _FLAT_TRY_TYPES = frozenset(
     {cs.TS_JS_TRY_STATEMENT, cs.TS_TRY_WITH_RESOURCES_STATEMENT}
 )
@@ -1725,7 +1736,7 @@ class FlowProcessor:
             return state
         if node_type in _FLAT_LOOP_TYPES:
             return self._walk_flat_loop(node, state, jc)
-        if node_type in _FLAT_MANDATORY_LOOP_TYPES:
+        if _is_flat_mandatory_loop(node_type, jc.flow.language):
             return self._walk_flat_mandatory_loop(node, state, jc)
         if node_type in _FLAT_TRY_TYPES:
             return self._walk_flat_try(node, state, jc)
