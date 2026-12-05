@@ -561,36 +561,37 @@ class TestCrashBetweenCacheSaveAndFlush:
         target = py_project / "module_b.py"
         target.write_text("def b():\n    return 2\n", encoding="utf-8")
 
-        real_hash = graph_updater_module._hash_file_with_bytes
+        from codebase_rag import engine_frame
+
+        real_changes = engine_frame.frame_changes
         raced = "def b():\n    return 999\n"
         fired = False
 
-        def _hash_then_edit(path: Path, *args: object, **kwargs: object) -> object:
+        def _changes_then_edit(
+            baseline: engine_frame.ChangeBaseline,
+            inputs: engine_frame.StateInputs,
+            single: tuple[Path, str | None] | None,
+            graph_paths: frozenset[str] | None,
+        ) -> engine_frame.FileChanges | None:
             nonlocal fired
-            result = real_hash(path, *args, **kwargs)
-            if path.name == "module_b.py" and not fired:
+            result = real_changes(baseline, inputs, single, graph_paths)
+            if not fired:
                 fired = True
-                # After this file's own hash is taken, still inside the loop.
-                # As in the test above, the pause makes this edit measurably
-                # later than the captured instant instead of trusting the
-                # filesystem to separate two writes made in the same moment.
-                # It moves nothing, it only waits: it widens a gap the fix
-                # creates and the unfixed placement reverses, so it cannot
-                # decide the assertion either way.
+                # After hashing took its observation watermark, before the run
+                # publishes the cache: the pause separates this edit from the
+                # captured watermark regardless of filesystem resolution.
                 time.sleep(0.2)
-                path.write_text(raced, encoding="utf-8")
+                target.write_text(raced, encoding="utf-8")
             return result
 
-        monkeypatch.setattr(
-            graph_updater_module, "_hash_file_with_bytes", _hash_then_edit
-        )
+        monkeypatch.setattr(engine_frame, "frame_changes", _changes_then_edit)
         GraphUpdater(
             ingestor=mock_ingestor,
             repo_path=py_project,
             parsers=parsers,
             queries=queries,
         ).run()
-        monkeypatch.setattr(graph_updater_module, "_hash_file_with_bytes", real_hash)
+        monkeypatch.setattr(engine_frame, "frame_changes", real_changes)
 
         assert fired, (
             "the wrapper never fired, so no edit raced the loop and the "

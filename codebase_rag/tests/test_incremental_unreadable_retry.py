@@ -33,9 +33,41 @@ def _updater(root: Path, store: _StatefulIngestor) -> GraphUpdater:
     )
 
 
+def _refuse_file_changes(monkeypatch: pytest.MonkeyPatch, target_key: str) -> object:
+    from codebase_rag import engine_frame
+
+    real = engine_frame.frame_changes
+
+    def refusing(
+        baseline: engine_frame.ChangeBaseline,
+        inputs: engine_frame.StateInputs,
+        single: tuple[Path, str | None] | None,
+        graph_paths: frozenset[str] | None,
+    ) -> engine_frame.FileChanges | None:
+        found = real(baseline, inputs, single, graph_paths)
+        assert found is not None
+        hashes = tuple(
+            (k, cs.HASH_CACHE_UNREADABLE if k == target_key else v)
+            for k, v in found.hashes
+        )
+        if not any(k == target_key for k, _ in hashes):
+            hashes = (*hashes, (target_key, cs.HASH_CACHE_UNREADABLE))
+        return found._replace(
+            hashes=hashes,
+            unreadable=tuple(sorted({*found.unreadable, target_key})),
+            current=found.current - {target_key},
+            changed=tuple((k, n) for k, n in found.changed if k != target_key),
+        )
+
+    monkeypatch.setattr(engine_frame, "frame_changes", refusing)
+    return real
+
+
 def test_an_unreadable_file_is_retried_by_the_next_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from codebase_rag import engine_frame
+
     root = tmp_path / "proj"
     root.mkdir()
     (root / "a.py").write_text("def a():\n    return 1\n")
@@ -46,17 +78,13 @@ def test_an_unreadable_file_is_retried_by_the_next_run(
     (root / "pkg" / "__init__.py").write_text("")
     (root / "pkg" / "b.py").write_text("def b():\n    return 2\n")
     store = _StatefulIngestor()
-    real = gu._hash_file_with_bytes
 
     # Portable unreadability: the read of `b.py` fails on this run only.
-    def failing(path: Path):  # noqa: ANN202
-        return None if path.name == "b.py" else real(path)
-
-    monkeypatch.setattr(gu, "_hash_file_with_bytes", failing)
+    real = _refuse_file_changes(monkeypatch, "pkg/b.py")
     first = _updater(root, store)
     first.run(force=True)
     assert first._reparsed_file_keys == {"a.py", "pkg/__init__.py"}
-    monkeypatch.setattr(gu, "_hash_file_with_bytes", real)
+    monkeypatch.setattr(engine_frame, "frame_changes", real)
 
     second = _updater(root, store)
     assert second._is_already_in_sync() is False
@@ -89,6 +117,8 @@ def test_a_file_that_becomes_unreadable_after_a_healthy_run_is_retried(
     the stamp would leave the healthy run's stamp on disk and the fast path
     would fire on it (local review); the stamp is cleared instead, so the
     run after walks the tree and parses the file."""
+    from codebase_rag import engine_frame
+
     root = tmp_path / "proj"
     root.mkdir()
     (root / "a.py").write_text("def a():\n    return 1\n")
@@ -102,19 +132,12 @@ def test_a_file_that_becomes_unreadable_after_a_healthy_run_is_retried(
     cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
     edited = root / "pkg" / "b.py"
     edited.write_text("def b():\n    return 3\n")
-    import os
-
     os.utime(edited, (cache_mtime + 1, cache_mtime + 1))
-    real = gu._hash_file_with_bytes
-    monkeypatch.setattr(
-        gu,
-        "_hash_file_with_bytes",
-        lambda path: None if path.name == "b.py" else real(path),
-    )
+    real = _refuse_file_changes(monkeypatch, "pkg/b.py")
     unreadable_run = _updater(root, store)
     unreadable_run.run()
     assert "pkg/b.py" not in unreadable_run._reparsed_file_keys
-    monkeypatch.setattr(gu, "_hash_file_with_bytes", real)
+    monkeypatch.setattr(engine_frame, "frame_changes", real)
 
     retry = _updater(root, store)
     assert retry._is_already_in_sync() is False
@@ -132,6 +155,8 @@ def test_a_symbol_renamed_while_unreadable_leaves_no_stale_entity(
     carries the unreadable mark, so the retry is a known-file re-parse."""
     import json
 
+    from codebase_rag import engine_frame
+
     root = tmp_path / "proj"
     root.mkdir()
     (root / "a.py").write_text("def a():\n    return 1\n")
@@ -147,16 +172,11 @@ def test_a_symbol_renamed_while_unreadable_leaves_no_stale_entity(
     edited = root / "pkg" / "b.py"
     edited.write_text("def new_name():\n    return 2\n")
     os.utime(edited, (cache_mtime + 1, cache_mtime + 1))
-    real = gu._hash_file_with_bytes
-    monkeypatch.setattr(
-        gu,
-        "_hash_file_with_bytes",
-        lambda path: None if path.name == "b.py" else real(path),
-    )
+    real = _refuse_file_changes(monkeypatch, "pkg/b.py")
     _updater(root, store).run()
     cache = json.loads(state_file(root, cs.HASH_CACHE_FILENAME).read_text())
     assert cache["pkg/b.py"] == cs.HASH_CACHE_UNREADABLE
-    monkeypatch.setattr(gu, "_hash_file_with_bytes", real)
+    monkeypatch.setattr(engine_frame, "frame_changes", real)
 
     retry = _updater(root, store)
     assert retry._is_already_in_sync() is False

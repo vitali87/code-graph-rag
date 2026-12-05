@@ -19,7 +19,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from codebase_rag import constants as cs
-from codebase_rag import graph_updater as graph_updater_module
 from codebase_rag.checkout_state import state_file
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -140,18 +139,23 @@ def test_a_target_deleted_during_hashing_is_a_deletion_too(temp_repo: Path) -> N
     # in-sync skip.
     cache_mtime = state_file(temp_repo, cs.HASH_CACHE_FILENAME).stat().st_mtime
     os.utime(target, (cache_mtime + 2, cache_mtime + 2))
-    updater = _create_graph_updater(target, store)
-    real_hash = graph_updater_module._hash_file_with_bytes
+    from codebase_rag import engine_frame
 
-    def _vanish_then_hash(path: Path):
-        # The updater hashes its RESOLVED target (`/private/var/...` for a
-        # `/var/...` temp dir on macOS), so compare resolved paths.
-        if path.resolve() == target.resolve() and target.exists():
+    updater = _create_graph_updater(target, store)
+    real_changes = engine_frame.frame_changes
+
+    def _vanish_then_changes(
+        baseline: engine_frame.ChangeBaseline,
+        inputs: engine_frame.StateInputs,
+        single: tuple[Path, str | None] | None,
+        graph_paths: frozenset[str] | None,
+    ) -> engine_frame.FileChanges | None:
+        if target.exists():
             target.unlink()
-        return real_hash(path)
+        return real_changes(baseline, inputs, single, graph_paths)
 
     with (
-        patch.object(graph_updater_module, "_hash_file_with_bytes", _vanish_then_hash),
+        patch.object(engine_frame, "frame_changes", _vanish_then_changes),
         patch.object(store, "execute_write", wraps=store.execute_write) as spy,
     ):
         updater.run()
@@ -176,9 +180,11 @@ def test_an_unreadable_but_present_target_is_not_treated_as_deleted(
     temp_repo: Path,
 ) -> None:
     # The other side of the race rule (#1755 review): a read that fails for a
-    # reason other than a missing path (here the hash helper returns nothing
-    # while the file is still there) must stay on the unreadable path and
-    # keep the target's state and cache entry.
+    # reason other than a missing path (here the frame reports the target
+    # unreadable while the file is still there) must stay on the unreadable
+    # path and keep the target's state and cache entry.
+    from codebase_rag import engine_frame
+
     (temp_repo / "module_a.py").write_text("def func_a():\n    pass\n")
     (temp_repo / "module_b.py").write_text("def func_b():\n    pass\n")
     store = _StatefulIngestor()
@@ -190,9 +196,27 @@ def test_an_unreadable_but_present_target_is_not_treated_as_deleted(
     cache_mtime = state_file(temp_repo, cs.HASH_CACHE_FILENAME).stat().st_mtime
     os.utime(target, (cache_mtime + 2, cache_mtime + 2))
     updater = _create_graph_updater(target, store)
+    real_changes = engine_frame.frame_changes
+
+    def _unreadable_changes(
+        baseline: engine_frame.ChangeBaseline,
+        inputs: engine_frame.StateInputs,
+        single: tuple[Path, str | None] | None,
+        graph_paths: frozenset[str] | None,
+    ) -> engine_frame.FileChanges | None:
+        found = real_changes(baseline, inputs, single, graph_paths)
+        assert found is not None
+        return found._replace(
+            hashes=(("module_a.py", cs.HASH_CACHE_UNREADABLE),),
+            unreadable=("module_a.py",),
+            current=frozenset(),
+            changed=(),
+            gone=None,
+            deleted=(),
+        )
 
     with (
-        patch.object(graph_updater_module, "_hash_file_with_bytes", return_value=None),
+        patch.object(engine_frame, "frame_changes", _unreadable_changes),
         patch.object(store, "execute_write", wraps=store.execute_write) as spy,
     ):
         updater.run()

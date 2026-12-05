@@ -7,7 +7,6 @@ import pytest
 
 from codebase_rag.constants import SupportedLanguage
 from codebase_rag.models import LanguageSpec
-from codebase_rag.parsers import structure_processor
 from codebase_rag.parsers.structure_processor import StructureProcessor
 from codebase_rag.tests.conftest import (
     create_and_run_updater,
@@ -355,27 +354,27 @@ class TestIdentifyStructure:
         self,
         temp_repo: Path,
         processor: StructureProcessor,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # CodeRabbit review of #3644: `rglob` listed all of `.git/objects`
-        # only to reject each entry; the walk now prunes before descending.
+        # only to reject each entry; the Rust frame's walk prunes before
+        # descending (#3766).
         for folder in ("objects/12", "objects/34", "refs/heads"):
             (temp_repo / ".git" / folder).mkdir(parents=True)
         (temp_repo / "valid" / "inner").mkdir(parents=True)
-        asked: list[str] = []
-        real = structure_processor.should_skip_path
+        from codebase_rag import engine_frame
 
-        def spy(
-            path: Path, repo_path: Path, **kwargs: frozenset[str] | bool | None
-        ) -> bool:
-            asked.append(path.relative_to(temp_repo).as_posix())
-            return real(path, repo_path, **kwargs)
-
-        monkeypatch.setattr(structure_processor, "should_skip_path", spy)
+        plan = engine_frame.require_file_plan(temp_repo)
+        visited = [visited.key for visited in plan.dirs]
         processor.identify_structure(emit=False)
 
-        assert ".git" in asked
-        assert not [path for path in asked if path.startswith(".git/")], asked
+        assert not [
+            key for key in visited if key == ".git" or key.startswith(".git/")
+        ], visited
+        assert not [
+            key
+            for key in processor.structural_elements
+            if key == Path(".git") or ".git" in key.parts
+        ]
         assert Path("valid/inner") in processor.structural_elements
 
     def test_a_scoped_walk_reaches_a_directory_under_an_unnamed_one(
