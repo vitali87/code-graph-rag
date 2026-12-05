@@ -905,6 +905,15 @@ _FLAT_LOOP_TYPES = frozenset(
 # Loops whose body ALWAYS runs at least once (do-while, Rust `loop`): no
 # zero-iteration skip path in the exit merge.
 _FLAT_MANDATORY_LOOP_TYPES = frozenset({cs.TS_DO_STATEMENT, cs.TS_RS_LOOP_EXPRESSION})
+
+
+def _is_lua_do_block(node_type: str, language: cs.SupportedLanguage) -> bool:
+    # Lua names a plain lexical `do ... end` block `do_statement`, not a
+    # do-while loop, so walking it as a loop doubles work per nesting level
+    # and fabricates loop-carried flows (issue #3832).
+    return node_type == cs.TS_DO_STATEMENT and language == cs.SupportedLanguage.LUA
+
+
 _FLAT_TRY_TYPES = frozenset(
     {cs.TS_JS_TRY_STATEMENT, cs.TS_TRY_WITH_RESOURCES_STATEMENT}
 )
@@ -1695,6 +1704,9 @@ class FlowProcessor:
                 if node_type in _FLAT_IF_TYPES:
                     paused.append((pending, self._flat_if_steps(current, state, jc)))
                     pending, state = _resume_if(paused, None)
+                elif _is_lua_do_block(node_type, jc.flow.language):
+                    paused.append((pending, self._flat_do_steps(current, state, jc)))
+                    pending, state = _resume_if(paused, None)
                 elif (
                     walked := self._walk_flat_construct(current, node_type, state, jc)
                 ) is not None:
@@ -1705,6 +1717,17 @@ class FlowProcessor:
             if not paused:
                 return state
             pending, state = _resume_if(paused, state)
+
+    def _flat_do_steps(
+        self, node: Node, state: _LeanState, jc: _JsCtx
+    ) -> _IfSteps[_LeanState]:
+        # A Lua `do ... end` block walks its body once on the shared iterative
+        # stack and restores block-local shadows on exit (issue #3832).
+        pre_shadows = set(jc.local_names)
+        for child in node.named_children:
+            state = yield child, state
+        self._restore_shadows(pre_shadows, jc)
+        return state
 
     def _walk_flat_construct(
         self, node: Node, node_type: str, state: _LeanState, jc: _JsCtx

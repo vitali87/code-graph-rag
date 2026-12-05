@@ -668,6 +668,83 @@ def test_deeply_nested_ifs_keep_their_calls_and_flow_as_one_if_does(
     assert _edges(deep, deep_mock, cs.RelationshipType.FLOWS_TO) == flows
 
 
+def _lua_nested_do(depth: int) -> dict[str, str]:
+    body = (
+        "do\n" * depth
+        + 'print(os.getenv("DEEP"))\nreturn helper()\n'
+        + "end\n" * depth
+        + "return 0"
+    )
+    return _lua(body)
+
+
+def test_lua_deeply_nested_do_blocks_keep_calls_and_flow_as_one_block_does(
+    tmp_path: Path,
+) -> None:
+    (deep, deep_mock, updater), (without, plain_mock) = _index_both(
+        tmp_path / "deep", _lua_nested_do(DEPTH), _IO
+    )
+    shallow, shallow_mock = tmp_path / "shallow" / "deep", _MockIngestor()
+    _index(shallow, _lua_nested_do(1), shallow_mock, capture=_IO)
+
+    expected = _calls(without, plain_mock)
+    assert ("a.dispatch", "a.helper") in expected, expected
+    assert _calls(deep, deep_mock) == expected
+    assert updater.call_pass_failures == []
+    flows = _edges(shallow, shallow_mock, cs.RelationshipType.FLOWS_TO)
+    assert any(
+        src.startswith("resource::ENV::") and dst.startswith("resource::STDOUT::")
+        for src, dst in flows
+    ), flows
+    assert _edges(deep, deep_mock, cs.RelationshipType.FLOWS_TO) == flows
+
+
+def test_lua_do_block_does_not_carry_flow_back_to_its_start(tmp_path: Path) -> None:
+    backward = _lua('local v = "clean"\ndo\n  print(v)\n  v = os.getenv("DEEP")\nend')
+    forward = _lua('do\n  local v = os.getenv("DEEP")\n  print(v)\nend')
+
+    back_root, back_mock = tmp_path / "back" / "deep", _MockIngestor()
+    _index(back_root, backward, back_mock, capture=_IO)
+    fwd_root, fwd_mock = tmp_path / "fwd" / "deep", _MockIngestor()
+    _index(fwd_root, forward, fwd_mock, capture=_IO)
+
+    back_flows = _edges(back_root, back_mock, cs.RelationshipType.FLOWS_TO)
+    assert not any(
+        src.startswith("resource::ENV::") and dst.startswith("resource::STDOUT::")
+        for src, dst in back_flows
+    ), back_flows
+    fwd_flows = _edges(fwd_root, fwd_mock, cs.RelationshipType.FLOWS_TO)
+    assert any(
+        src.startswith("resource::ENV::") and dst.startswith("resource::STDOUT::")
+        for src, dst in fwd_flows
+    ), fwd_flows
+
+
+def test_lua_do_block_restores_local_shadows_on_exit(tmp_path: Path) -> None:
+    after_block = _lua(
+        "do\n  local os = {}\n  local print = function() end\nend\n"
+        "do end\n"
+        'print(os.getenv("DEEP"))'
+    )
+    inside_block = _lua('do\n  local os = {}\n  print(os.getenv("DEEP"))\nend')
+
+    after_root, after_mock = tmp_path / "after" / "deep", _MockIngestor()
+    _index(after_root, after_block, after_mock, capture=_IO)
+    inside_root, inside_mock = tmp_path / "inside" / "deep", _MockIngestor()
+    _index(inside_root, inside_block, inside_mock, capture=_IO)
+
+    after_flows = _edges(after_root, after_mock, cs.RelationshipType.FLOWS_TO)
+    assert any(
+        src.startswith("resource::ENV::") and dst.startswith("resource::STDOUT::")
+        for src, dst in after_flows
+    ), after_flows
+    inside_flows = _edges(inside_root, inside_mock, cs.RelationshipType.FLOWS_TO)
+    assert not any(
+        src.startswith("resource::ENV::") and dst.startswith("resource::STDOUT::")
+        for src, dst in inside_flows
+    ), inside_flows
+
+
 # --- the sync summary ---------------------------------------------------------
 
 
