@@ -346,14 +346,54 @@ def test_an_output_under_an_unsearchable_directory_fails_before_the_graph_is_rea
 def test_a_failing_probe_is_the_reason_whatever_the_os_says(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def is_dir(self: Path, *args: object, **kwargs: object) -> bool:
-        raise OSError(errno.EIO, os.strerror(errno.EIO), str(self))
-
-    monkeypatch.setattr(Path, "is_dir", is_dir)
     output = tmp_path / "graph.json"
+    real_stat = Path.stat
+
+    def stat_fail(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if self == output:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(self))
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", stat_fail)
 
     assert unwritable_output_reason(output) == cs.CLI_ERR_OUTPUT_UNUSABLE.format(
         reason=os.strerror(errno.EIO), path=output
+    )
+
+
+def test_probe_errors_do_not_depend_on_path_exists_or_is_dir_raising(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Python 3.14 makes Path.exists()/is_dir() swallow every OSError and return
+    # False; probing via Path.stat() must still surface non-missing errors.
+    output = tmp_path / "graph.json"
+    real_stat = Path.stat
+    real_exists = Path.exists
+    real_is_dir = Path.is_dir
+
+    def exists_or_false(self: Path, *, follow_symlinks: bool = True) -> bool:
+        if self == output:
+            return False
+        return real_exists(self, follow_symlinks=follow_symlinks)
+
+    def is_dir_or_false(self: Path, *, follow_symlinks: bool = True) -> bool:
+        if self == output:
+            return False
+        return real_is_dir(self, follow_symlinks=follow_symlinks)
+
+    def stat_fail(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if self == output:
+            raise OSError(
+                errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), str(self)
+            )
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "exists", exists_or_false)
+    monkeypatch.setattr(Path, "is_dir", is_dir_or_false)
+    monkeypatch.setattr(Path, "stat", stat_fail)
+
+    assert unwritable_output_reason(output) == cs.CLI_ERR_OUTPUT_UNUSABLE.format(
+        reason=os.strerror(errno.ENAMETOOLONG), path=output
     )
 
 

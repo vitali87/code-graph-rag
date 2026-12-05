@@ -104,11 +104,12 @@ def unwritable_output_reason(path: Path) -> str | None:
     instead of after the work it was meant to save (issue #2410). Missing
     parent directories are fine: the writer creates them.
 
-    The probes are stat calls, and `Path` answers "no" only for a missing
-    entry: a component over the file name limit or a parent that cannot be
-    searched raises instead, and the callers only handle a returned reason, so
-    the check meant to replace a traceback produced one (issue #3688). Such an
-    error is itself the reason nothing can be written there.
+    The probes use `stat()` directly so only missing-entry errors count as
+    absent (Python 3.14 makes `Path.exists()`/`is_dir()` swallow every
+    `OSError`): a component over the file name limit or a parent that cannot
+    be searched raises instead, and the callers only handle a returned reason,
+    so the check meant to replace a traceback produced one (issue #3688). Such
+    an error is itself the reason nothing can be written there.
     """
     try:
         return _unwritable_output_reason(path)
@@ -118,20 +119,31 @@ def unwritable_output_reason(path: Path) -> str | None:
         )
 
 
+def _stat_if_present(path: Path) -> os.stat_result | None:
+    """Stat `path`, returning None only when the entry or a parent is missing."""
+    try:
+        return path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
 def _unwritable_output_reason(path: Path) -> str | None:
-    if path.is_dir():
-        return cs.CLI_ERR_OUTPUT_IS_DIR.format(path=path)
-    if path.exists():
+    entry = _stat_if_present(path)
+    if entry is not None:
+        if stat.S_ISDIR(entry.st_mode):
+            return cs.CLI_ERR_OUTPUT_IS_DIR.format(path=path)
         if os.access(path, os.W_OK):
             return None
         return cs.CLI_ERR_OUTPUT_NOT_WRITABLE.format(target=path)
-    ancestor = next((parent for parent in path.parents if parent.exists()), None)
-    if ancestor is None:
+    for ancestor in path.parents:
+        ancestor_stat = _stat_if_present(ancestor)
+        if ancestor_stat is None:
+            continue
+        if not stat.S_ISDIR(ancestor_stat.st_mode):
+            return cs.CLI_ERR_OUTPUT_PARENT_NOT_DIR.format(parent=ancestor)
+        if not os.access(ancestor, os.W_OK | os.X_OK):
+            return cs.CLI_ERR_OUTPUT_NOT_WRITABLE.format(target=ancestor)
         return None
-    if not ancestor.is_dir():
-        return cs.CLI_ERR_OUTPUT_PARENT_NOT_DIR.format(parent=ancestor)
-    if not os.access(ancestor, os.W_OK | os.X_OK):
-        return cs.CLI_ERR_OUTPUT_NOT_WRITABLE.format(target=ancestor)
     return None
 
 
