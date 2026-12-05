@@ -4857,6 +4857,7 @@ class GraphUpdater:
         query: str,
         project_params: PropertyParams,
         pending: list[P],
+        requeued: set[str],
         make: Callable[[str, str, str, str], P],
     ) -> None:
         # OF_TYPE for the Parameter and Field nodes of files this run does not
@@ -4895,6 +4896,7 @@ class GraphUpdater:
             if path in self._reparsed_file_keys:
                 continue
             pending.append(make(qn, self._recorded_module_qn(path), type_name, path))
+            requeued.add(qn)
 
     def _requeue_constant_types(self, project_params: PropertyParams) -> None:
         # The Constant counterpart of _requeue_member_types (issue #1806),
@@ -5120,12 +5122,14 @@ class GraphUpdater:
             cs.CYPHER_PROJECT_PARAMETER_TYPES,
             project_params,
             dp.pending_parameter_types,
+            dp.requeued_parameter_qns,
             PendingParameterType,
         )
         self._requeue_member_types(
             cs.CYPHER_PROJECT_FIELD_TYPES,
             project_params,
             dp.pending_field_types,
+            dp.requeued_field_qns,
             PendingFieldType,
         )
         self._requeue_constant_types(project_params)
@@ -11955,20 +11959,23 @@ class GraphUpdater:
         # The same for parameter annotations: the scoped prologue rehydrates
         # them from the graph before this delete, so a changed annotation
         # would otherwise emit OF_TYPE to both the old and the new type.
-        pending_params = self.factory.definition_processor.pending_parameter_types
-        pending_params[:] = [
-            fact for fact in pending_params if fact.path not in stale_keys
+        dp = self.factory.definition_processor
+        dp.pending_parameter_types[:] = [
+            fact for fact in dp.pending_parameter_types if fact.path not in stale_keys
         ]
+        dp.requeued_parameter_qns &= {
+            f.parameter_qn for f in dp.pending_parameter_types
+        }
         # Fields the same, keyed on the file for the same reason.
-        pending_fields = self.factory.definition_processor.pending_field_types
-        pending_fields[:] = [
-            fact for fact in pending_fields if fact.path not in stale_keys
+        dp.pending_field_types[:] = [
+            fact for fact in dp.pending_field_types if fact.path not in stale_keys
         ]
+        dp.requeued_field_qns &= {f.field_qn for f in dp.pending_field_types}
         # Constants the same, keyed on the file for the same reason.
-        pending_constants = self.factory.definition_processor.pending_constant_types
-        pending_constants[:] = [
-            fact for fact in pending_constants if fact.path not in stale_keys
+        dp.pending_constant_types[:] = [
+            fact for fact in dp.pending_constant_types if fact.path not in stale_keys
         ]
+        dp.requeued_constant_qns &= {f.constant_qn for f in dp.pending_constant_types}
         for key, path in reparse.items():
             self.remove_file_from_state(path)
             self._delete_module_entities(key)

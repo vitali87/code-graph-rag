@@ -488,6 +488,8 @@ class DefinitionProcessor(
         self.pending_constant_types: list[PendingConstantType] = []
         # The queued Constants read back from the graph rather than parsed:
         # their annotations resolve through their file's restored imports.
+        self.requeued_parameter_qns: set[str] = set()
+        self.requeued_field_qns: set[str] = set()
         self.requeued_constant_qns: set[str] = set()
         # Registered qns that are macro definitions (Rust macro_rules!):
         # macros register as Function nodes but live in a separate namespace,
@@ -626,6 +628,9 @@ class DefinitionProcessor(
             or self.pending_field_types
             or self.pending_constant_types
         ):
+            self.requeued_parameter_qns.clear()
+            self.requeued_field_qns.clear()
+            self.requeued_constant_qns.clear()
             return 0
         resolver = TypeReferenceResolver(
             self.function_registry,
@@ -643,9 +648,14 @@ class DefinitionProcessor(
             self.pending_parameter_types,
             resolver,
             self.ingestor,
+            self.requeued_parameter_qns,
         )
         emitted += emit_of_type_edges(
-            cs.NodeLabel.FIELD, self.pending_field_types, resolver, self.ingestor
+            cs.NodeLabel.FIELD,
+            self.pending_field_types,
+            resolver,
+            self.ingestor,
+            self.requeued_field_qns,
         )
         emitted += emit_of_type_edges(
             cs.NodeLabel.CONSTANT,
@@ -654,6 +664,8 @@ class DefinitionProcessor(
             self.ingestor,
             self.requeued_constant_qns,
         )
+        self.requeued_parameter_qns.clear()
+        self.requeued_field_qns.clear()
         self.requeued_constant_qns.clear()
         return emitted
 
