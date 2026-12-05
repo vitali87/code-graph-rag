@@ -27,6 +27,9 @@ DECODE_ERRORS_BACKSLASHREPLACE = "backslashreplace"
 # is not valid UTF-8 keeps its bytes as lone surrogates, as `os.walk` spells
 # it, so it can be left out by name rather than stop the read (issue #3737).
 DECODE_ERRORS_SURROGATEESCAPE = "surrogateescape"
+# The decode error handler that substitutes U+FFFD for undecodable bytes,
+# matching Rust's `String::from_utf8_lossy` (issue #3817).
+DECODE_ERRORS_REPLACE = "replace"
 # Codec names (as `codecs.lookup` normalises them) whose bytes the grammar
 # already reads as they are, so a source declaring one needs no transcoding.
 UTF8_CODEC_NAMES: frozenset[str] = frozenset({ENCODING_UTF8, ENCODING_UTF8_SIG})
@@ -479,6 +482,12 @@ GRAMMAR_VERSION_FMT = "{name}=={version}"
 RUST_EXTENSION_DIST = "cgr-graph-rs"
 GIT_DIR_NAME = ".git"
 ROOT_DIR_KEY = "."
+# What `os.readlink` puts before a Windows junction's target, and its form
+# for a share: the drive or share path after it names the same folder.
+WINDOWS_VERBATIM_PREFIX = "\\\\?\\"
+WINDOWS_VERBATIM_UNC_PREFIX = "\\\\?\\UNC\\"
+WINDOWS_UNC_PREFIX = "\\\\"
+WINDOWS_DRIVE_SEPARATOR = ":"
 JSON_EMPTY_OBJECT = "{}"
 
 STR_NONE = "None"

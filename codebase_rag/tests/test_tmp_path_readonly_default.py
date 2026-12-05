@@ -846,3 +846,100 @@ def test_the_loose_object_filter_accepts_a_sha256_repo(
         f"expected 62-hex sha256 basenames, got lengths "
         f"{sorted({len(n) for n in listed})}"
     )
+
+
+def test_teardown_skips_junction_directories_and_their_contents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`_make_tmp_path_removable` must neither descend into nor chmod a junction.
+
+    On Windows `os.walk(..., followlinks=False)` enters directory junctions
+    because `os.path.islink` is False for them, sending teardown into an
+    unbounded walk on junction loops (issue #3740) and chmodding targets
+    outside `tmp_path`.
+    """
+    from codebase_rag.tests.conftest import _make_tmp_path_removable
+
+    root = tmp_path / "tree"
+    real_dir = root / "real"
+    real_dir.mkdir(parents=True)
+    real_file = real_dir / "file.txt"
+    real_file.write_text("real", encoding=cs.ENCODING_UTF8)
+    real_file.chmod(stat.S_IRUSR)
+
+    fake_junction = root / "junction"
+    fake_junction.mkdir()
+    buried = fake_junction / "buried.txt"
+    buried.write_text("buried", encoding=cs.ENCODING_UTF8)
+    buried.chmod(stat.S_IRUSR)
+
+    junction_str = os.fspath(fake_junction)
+    real_isjunction = os.path.isjunction
+    monkeypatch.setattr(
+        os.path,
+        "isjunction",
+        lambda p: os.fspath(p) == junction_str or real_isjunction(p),
+    )
+
+    try:
+        _make_tmp_path_removable(root)
+
+        assert os.stat(real_file).st_mode & stat.S_IWUSR
+        assert not (os.stat(buried).st_mode & stat.S_IWUSR), (
+            "a file inside a junction directory was chmodded: teardown walked "
+            "into the junction instead of pruning it"
+        )
+    finally:
+        if buried.exists():
+            buried.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+def test_clear_readonly_does_not_chmod_a_junction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`_clear_readonly` must retry removal on a junction without chmodding its target."""
+    from codebase_rag.tests.conftest import _clear_readonly
+
+    fake_junction = tmp_path / "junction"
+    fake_junction.mkdir()
+    junction_str = os.fspath(fake_junction)
+    real_isjunction = os.path.isjunction
+    monkeypatch.setattr(
+        os.path,
+        "isjunction",
+        lambda p: os.fspath(p) == junction_str or real_isjunction(p),
+    )
+
+    chmod_calls: list[str] = []
+    monkeypatch.setattr(
+        os, "chmod", lambda path, _mode: chmod_calls.append(os.fspath(path))
+    )
+
+    retried: list[str] = []
+    _clear_readonly(retried.append, junction_str, PermissionError("denied"))
+
+    assert retried == [junction_str]
+    assert chmod_calls == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions are Windows'")
+def test_teardown_finishes_on_windows_junction_loops(tmp_path: Path) -> None:
+    """On Windows, real junction loops finish teardown and leave outside targets untouched."""
+    from codebase_rag.tests.conftest import _make_tmp_path_removable
+    from codebase_rag.tests.test_symlink_policy import _junction, _loops_repo
+
+    repo = _loops_repo(tmp_path / "repo")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret.txt"
+    secret.write_text("secret", encoding=cs.ENCODING_UTF8)
+    secret.chmod(stat.S_IRUSR)
+    _junction(repo / "elsewhere", outside)
+
+    try:
+        _make_tmp_path_removable(repo)
+
+        assert not (os.stat(secret).st_mode & stat.S_IWUSR)
+    finally:
+        if secret.exists():
+            secret.chmod(stat.S_IRUSR | stat.S_IWUSR)

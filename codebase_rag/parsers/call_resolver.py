@@ -4,7 +4,7 @@ import re
 from collections import defaultdict, deque
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePath
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
 from tree_sitter import Node
@@ -15,6 +15,16 @@ from ..language_spec import get_language_for_extension
 from ..types_defs import CppOperatorSignature, FunctionRegistryTrieProtocol, NodeType
 from ..utils import qn_markers
 from .cpp import utils as cpp_utils
+from .csharp import utils as csharp_utils
+from .csharp.overloads import (
+    DeclaredTypes,
+    Scope,
+    TypeScopes,
+    spells_interface,
+    spells_member,
+    unshadowed,
+    written_bindings,
+)
 from .go import interfaces as go_ifaces
 from .go import utils as go_utils
 from .go.builds import ALWAYS, Expr, all_of, holds_wherever, possible
@@ -45,6 +55,9 @@ from .rs import utils as rs_utils
 from .semantic_call_join import call_site_key, declared_location
 from .type_inference import TypeInferenceEngine
 from .utils import module_qn_for_entity, safe_decode_text
+
+if TYPE_CHECKING:
+    from .csharp.type_inference import CSharpTypeInferenceEngine
 
 _SEPARATOR_PATTERN = re.compile(r"[.:]|::")
 # One initializer block's scope record, as held per module by
@@ -101,6 +114,12 @@ _CONSTRUCTIBLE_NODE_TYPES = frozenset(
 # An unqualified Go call names a package-level function: a method needs its
 # receiver.
 _GO_PACKAGE_FUNCTION_TYPES = frozenset({NodeType.FUNCTION})
+# Languages whose bare name never reaches a method through the caller's scope
+# chain, so the walk from a method into its type answers nothing there: Rust
+# (issue #1011) and Go (issue #3783).
+_BARE_NAME_NEVER_METHOD_LANGUAGES = frozenset(
+    {cs.SupportedLanguage.RUST, cs.SupportedLanguage.GO}
+)
 # A definition nested inside one of these is scoped to that body, so the
 # simple-name fallback prefers candidates that are not (issue #945).
 _SCOPING_PARENT_TYPES = frozenset({NodeType.FUNCTION, NodeType.METHOD})
@@ -170,9 +189,11 @@ class _CallSite(NamedTuple):
     receiver: cs.CallReceiver
 
 
-# A cached answer is keyed by the call name, the module and the two flags that
-# change the question: `constructing` and what the call is made on.
-_ResolutionKey = tuple[str, str, bool, cs.CallReceiver]
+# A cached answer is keyed by the call name, the module, the language and the
+# two flags that change the question: `constructing` and what the call is made
+# on. A resolve that names no language skips every language's own rules, so
+# its answer is never one for a caller that names one (issue #3822).
+_ResolutionKey = tuple[str, str, cs.SupportedLanguage | None, bool, cs.CallReceiver]
 
 
 def _rust_assoc_path(call: _CallSite) -> tuple[list[str], str] | None:
@@ -391,7 +412,6 @@ class CallResolver:
         "_cpp_free_operators",
         "_ctor_params",
         "_ctor_param_attrs",
-        "_pending_field_bindings",
         "_module_language_cache",
         "_c_includers_cache",
         "_c_unit_reach_cache",
@@ -547,11 +567,10 @@ class CallResolver:
         # params, or annotated class-body fields for NamedTuple/dataclass),
         # plus the param -> stored-attribute renames found in __init__ bodies
         # (self.ctx_factory = create_context). Construction-site bindings are
-        # held PENDING until every file's ctor metadata is collected, since a
-        # site may be scanned before its class's file.
+        # resolved only once every file's ctor metadata is collected, since a
+        # site may be scanned before its class's file (`rebuild_field_bindings`).
         self._ctor_params: dict[str, tuple[str, ...]] = {}
         self._ctor_param_attrs: dict[tuple[str, str], str] = {}
-        self._pending_field_bindings: list[tuple[str, int | str, str]] = []
         self._module_language_cache: dict[str, cs.SupportedLanguage | None] = {}
         # {included C/C++ module qn: the modules that `#include` it}, built
         # once per call pass from the include map, and {module qn: every
@@ -597,24 +616,36 @@ class CallResolver:
 
     def record_ctor_params(self, class_qn: str, params: tuple[str, ...]) -> None:
         self._ctor_params[class_qn] = params
+        # Clear any stale param -> attr renames from an earlier walk of this
+        # class before recording the current walk's renames (PR #3812 review).
+        self._ctor_param_attrs = {
+            key: attr
+            for key, attr in self._ctor_param_attrs.items()
+            if key[0] != class_qn
+        }
 
     def record_ctor_param_attr(self, class_qn: str, param: str, attr: str) -> None:
         self._ctor_param_attrs[(class_qn, param)] = attr
 
-    def record_pending_field_binding(
-        self, class_qn: str, key: int | str, func_qn: str
+    def rebuild_field_bindings(
+        self, sites: Iterable[tuple[str, int | str, str]]
     ) -> None:
-        # key: keyword name, or positional index awaiting the ctor param order.
-        self._pending_field_bindings.append((class_qn, key, func_qn))
+        """The callable-field bindings, from every construction site the
+        call pass holds: (class, keyword name or positional index, function).
 
-    def finalize_field_bindings(self) -> None:
-        # Resolve pendings now that every class's ctor metadata is known. A
+        Rebuilt whole, so a site a later pass re-walked or deleted binds only
+        what it binds now: a watcher's updater kept every binding it ever
+        saw, and a field call went on reaching a function no site handed it
+        any more (issue #3781)."""
+        self._field_bindings.clear()
+        self._field_to_classes.clear()
+        # Resolved now that every class's ctor metadata is known. A
         # subclass without its own __init__ inherits the base's params and
         # field, so both a positional index and a keyword name resolve against
         # the nearest self-or-ancestor that owns the ctor param, and the
         # binding is recorded under THAT owner (where the field lives) so an
         # inherited self.handler(), typed to the base, still matches.
-        for class_qn, key, func_qn in self._pending_field_bindings:
+        for class_qn, key, func_qn in sites:
             if isinstance(key, int):
                 owner_qn, params = self._ctor_params_owner(class_qn)
                 if key >= len(params):
@@ -625,7 +656,6 @@ class CallResolver:
                 owner_qn = self._ctor_param_owner(class_qn, param)
             field = self._ctor_param_attrs.get((owner_qn, param), param)
             self.record_callable_field_binding(owner_qn, field, func_qn)
-        self._pending_field_bindings.clear()
 
     def _ctor_params_owner(self, class_qn: str) -> tuple[str, tuple[str, ...]]:
         # Nearest self-or-ancestor with a non-empty recorded ctor param list
@@ -817,7 +847,7 @@ class CallResolver:
         # PRIVATE attribute so a project with no C# does not build an engine
         # just to clear an empty dict.
         if (csharp := self.type_inference._csharp_type_inference) is not None:
-            csharp._call_memo.clear()
+            csharp.clear_call_memo()
         # The Java class headers (issue #2470) were read off the trees the
         # last pass saw; a re-parsed superclass must be walked again.
         if (java := self.type_inference._java_type_inference) is not None:
@@ -1530,13 +1560,15 @@ class CallResolver:
     ) -> bool:
         # A bare Rust path NEVER names a method: inherent methods are
         # reachable only via self./Self::/Type:: (rustc-verified; the bare
-        # spelling calls the module item, issue #1011). Other languages
-        # keep their scope-chain semantics, except that no bare name
-        # reaches a JS/TS object literal's function value (issue #2435).
+        # spelling calls the module item, issue #1011). Nor does a Go call
+        # with no selector: it names a local value or a package-level
+        # function, and a method needs `u.f()` (issue #3783). Other
+        # languages keep their scope-chain semantics, except that no bare
+        # name reaches a JS/TS object literal's function value (#2435).
         if self._only_object_members(qn):
             return False
         return (
-            language != cs.SupportedLanguage.RUST
+            language not in _BARE_NAME_NEVER_METHOD_LANGUAGES
             or self.function_registry[qn] != cs.NodeLabel.METHOD.value
         )
 
@@ -1899,9 +1931,8 @@ class CallResolver:
         # `package_dir`: a string test that drops the other packages' same
         # names before any path lookup. Empty, dropping nothing, when the
         # caller's own qn does not carry it.
-        try:
-            parts = package_dir.relative_to(self.type_inference.repo_path).parts
-        except ValueError:
+        parts = go_utils.directory_parts(package_dir, self.type_inference.repo_path)
+        if parts is None:
             return ""
         project = self.import_processor.project_name
         prefix = cs.SEPARATOR_DOT.join((project, *parts, ""))
@@ -2113,12 +2144,32 @@ class CallResolver:
             ):
                 for interface_qn, implementers in source.items():
                     implementers_of.setdefault(interface_qn, set()).update(implementers)
+            # A C# base list naming an interface its `I` guess reads as a
+            # class, an alias among them, implements it too (PR 2814 review).
+            for interface_qn, class_qn in self._csharp_inherited_interfaces():
+                implementers_of.setdefault(interface_qn, set()).add(class_qn)
             self._interface_impl_cache = {
                 interface_qn: next(iter(implementers))
                 for interface_qn, implementers in implementers_of.items()
                 if len(implementers) == 1
             }
         return self._interface_impl_cache
+
+    def _csharp_inherited_interfaces(self) -> Iterator[tuple[str, str]]:
+        # (interface, class) for each C# class whose base list names an
+        # interface its spelling hid, an alias (`using Run = N.IRun;`) or a
+        # name the `I` prefix guess reads as a class: the base resolves to a
+        # registered interface, so the class implements it, as C# reads it
+        # (PR 2814 review). An interface's own bases are no implementations.
+        registry = self.function_registry
+        for class_qn, bases in self.class_inheritance.items():
+            if registry.get(class_qn) == NodeType.INTERFACE:
+                continue
+            for base in bases:
+                if registry.get(base) == NodeType.INTERFACE and (
+                    self._module_language(class_qn) == cs.SupportedLanguage.CSHARP
+                ):
+                    yield base, class_qn
 
     def interface_sole_impl_targets(self, callee_qn: str) -> set[tuple[str, str]]:
         # A callee that IS an interface/trait method (the receiver was typed to
@@ -2127,16 +2178,119 @@ class CallResolver:
         # it for an additional CALLS edge. REPLACING the interface edge instead
         # (the pre-#665-era redirect) orphaned the interface stub: OVERRIDES
         # expansion only walks interface -> impl, so the stub's declaration
-        # (gson's FieldNamingStrategy.translateName) reported dead.
-        class_qn, sep, method_name = callee_qn.rpartition(cs.SEPARATOR_DOT)
-        if not sep:
+        # (gson's FieldNamingStrategy.translateName) reported dead. The
+        # member is split off before its parameter list, whose qualified
+        # types (`Go(List<System.String>)`) hold dots too (PR 2814 review).
+        class_qn, method_name = qn_markers.owner_and_member(callee_qn)
+        if not class_qn:
             return set()
         impl_qn = self._interface_impl_map().get(class_qn)
         if impl_qn is None:
             return set()
+        # A C# class that implements the member explicitly runs that body for
+        # an interface-typed call, even beside a public same-signature one.
+        if result := self._explicit_implementation(impl_qn, class_qn, method_name):
+            return {result}
         if result := self._try_resolve_method(impl_qn, method_name):
             return {result}
         return set()
+
+    def _explicit_implementation(
+        self, impl_qn: str, interface_qn: str, method_name: str
+    ) -> tuple[str, str] | None:
+        # A C# implementer that implements the member EXPLICITLY registers it
+        # as `IValidator#Validate(Ctx)` (issue #2619), and that body is the one
+        # an interface-typed call runs. Its spelling must name this interface,
+        # so `A.IRun.Go` and `B.IRun.Go` on one class stay apart, and spells a
+        # generic one's type parameters as its arguments: `IValidator<Person>
+        # #Validate(Person)` is `IValidator<T>`'s `Validate(T)`.
+        if self._module_language(impl_qn) != cs.SupportedLanguage.CSHARP:
+            return None
+        inference = self.type_inference
+        types = DeclaredTypes(
+            inference.csharp_class_namespaced, inference.csharp_class_generic_arity
+        )
+        shape = inference.csharp_generic_shapes.get(interface_qn)
+        declared = self._csharp_declared_type_parameters(
+            f"{interface_qn}{cs.SEPARATOR_DOT}{method_name}"
+        )
+        # Each side's types resolve once, in its own file, so an interface's
+        # bare `Widget` is never an implementer's other `Widget`, and the
+        # interface spelling binds in the implementer's file (PR 2814 review).
+        engine = inference.csharp_type_inference
+        spelled_in = engine.scope_of(impl_qn)
+        wanted = engine.scope_of(
+            interface_qn,
+            declared,
+            engine.member_lifts(f"{interface_qn}{cs.SEPARATOR_DOT}{method_name}"),
+        )
+        # A type parameter the member declares itself is not the interface's,
+        # so the spelling's argument never reaches it.
+        found = [
+            (node_type, qn)
+            for qn, node_type, written, member in self._explicit_members(
+                impl_qn, method_name
+            )
+            if spells_interface(written, interface_qn, spelled_in, types)
+            and spells_member(
+                member,
+                method_name,
+                unshadowed(written_bindings(written, shape, spelled_in), declared),
+                self._explicit_scopes(engine, impl_qn, qn, wanted),
+                (
+                    self._csharp_own_parameters(qn),
+                    self._csharp_own_parameters(
+                        f"{interface_qn}{cs.SEPARATOR_DOT}{method_name}"
+                    ),
+                ),
+            )
+        ]
+        # Two closings of one generic interface (`IRun<int>`, `IRun<string>`)
+        # each implement the member, and which body runs depends on the
+        # receiver's type arguments, which this lookup is not given: neither
+        # is guessed (PR 2814 review). A `#if` twin is the same body.
+        bodies = {qn_markers.strip_dup_marker(qn) for _, qn in found}
+        return found[0] if len(bodies) == 1 else None
+
+    def _explicit_scopes(
+        self,
+        engine: CSharpTypeInferenceEngine,
+        impl_qn: str,
+        member_qn: str,
+        wanted: Scope | None,
+    ) -> TypeScopes | None:
+        # The explicit member's file, its own type parameters in scope, and
+        # the interface member's.
+        given = engine.scope_of(
+            impl_qn,
+            self._csharp_declared_type_parameters(member_qn),
+            engine.member_lifts(member_qn),
+        )
+        return TypeScopes(given, wanted) if given and wanted else None
+
+    def _explicit_members(
+        self, impl_qn: str, method_name: str
+    ) -> Iterator[tuple[str, str, str, str]]:
+        # (qn, label, interface as written, member) for each explicit
+        # interface implementation `impl_qn` declares of `method_name`'s
+        # member, read off the class's method index rather than its every
+        # member per call (issue #2453).
+        prefix = f"{impl_qn}{cs.SEPARATOR_DOT}"
+        engine = self.type_inference.csharp_type_inference
+        member = method_name.split(cs.CHAR_PAREN_OPEN, 1)[0]
+        for qn in engine.explicit_methods(impl_qn, member):
+            if explicit := csharp_utils.split_explicit_member(qn[len(prefix) :]):
+                yield qn, NodeType.METHOD, explicit[0], explicit[1]
+
+    def _csharp_declared_type_parameters(self, method_qn: str) -> tuple[str, ...]:
+        # `M<T, U>` -> ("T", "U"): the type parameters a C# method declares.
+        return self._csharp_own_parameters(method_qn) or ()
+
+    def _csharp_own_parameters(self, method_qn: str) -> tuple[str, ...] | None:
+        # A C# method's own type parameters, () for none; None when its
+        # shape is not known, which leaves them unmatched by position.
+        shape = self.type_inference.csharp_call_shapes.get(method_qn)
+        return shape.type_parameters if shape is not None else None
 
     def interface_dispatch_targets(
         self, callee_qn: str
@@ -3175,10 +3329,10 @@ class CallResolver:
 
     def _resolution_cache_key(self, call: _CallSite) -> _ResolutionKey | None:
         module_qn, caller_qn = call.module_qn, call.caller_qn
-        # The cache is keyed by (call_name, module_qn) only, so a caller whose
-        # class carries extends-clause type arguments must bypass it: its
-        # member resolution is class-context-dependent (#875) and a sibling
-        # class's cached answer for the same name would be wrong.
+        # The cache is keyed by the call and its module, not its caller, so a
+        # caller whose class carries extends-clause type arguments must bypass
+        # it: its member resolution is class-context-dependent (#875) and a
+        # sibling class's cached answer for the same name would be wrong.
         use_cache = not call.local_var_types and not (
             call.language == cs.SupportedLanguage.DART
             and call.class_context in self.type_inference.dart_extends_type_args
@@ -3217,8 +3371,15 @@ class CallResolver:
             return None
         # `new X()` and a bare `X()` in one module are different
         # questions with different answers, so they never share a slot; so
-        # are PHP's `count($xs)` and `$bag->count()`, both named `count`.
-        return (call.call_name, module_qn, call.constructing, call.receiver)
+        # are PHP's `count($xs)` and `$bag->count()`, both named `count`,
+        # and a resolve with no language and one with the module's.
+        return (
+            call.call_name,
+            module_qn,
+            call.language,
+            call.constructing,
+            call.receiver,
+        )
 
     def _resolve_structural_call(
         self, call: _CallSite

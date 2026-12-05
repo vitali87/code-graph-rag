@@ -3,6 +3,34 @@ status: 0
 --- stdout
 [
   {
+    "depth": 2,
+    "label": "Method",
+    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_behavior_registration",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddBehavior(Type, ServiceLifetime)"
+  },
+  {
+    "depth": 2,
+    "label": "Method",
+    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_post_processor_registration",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddRequestPostProcessor(Type, ServiceLifetime)"
+  },
+  {
+    "depth": 2,
+    "label": "Method",
+    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_pre_processor_registration",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddRequestPreProcessor(Type, ServiceLifetime)"
+  },
+  {
+    "depth": 2,
+    "label": "Method",
+    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_stream_behavior_registration",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddStreamBehavior(Type, ServiceLifetime)"
+  },
+  {
     "depth": 3,
     "label": "Method",
     "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
@@ -15,34 +43,6 @@ status: 0
     "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
     "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_exceptions_from_behaviors",
     "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddBehavior(ServiceLifetime)@154"
-  },
-  {
-    "depth": 3,
-    "label": "Method",
-    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
-    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_behavior_registration",
-    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddBehavior(ServiceLifetime)@154"
-  },
-  {
-    "depth": 3,
-    "label": "Method",
-    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
-    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_post_processor_registration",
-    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddRequestPostProcessor(ServiceLifetime)@426"
-  },
-  {
-    "depth": 3,
-    "label": "Method",
-    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
-    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_pre_processor_registration",
-    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddRequestPreProcessor(ServiceLifetime)@340"
-  },
-  {
-    "depth": 3,
-    "label": "Method",
-    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
-    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_stream_behavior_registration",
-    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddStreamBehavior(ServiceLifetime)@255"
   },
   {
     "depth": 3,
@@ -75,8 +75,22 @@ status: 0
   {
     "depth": 4,
     "label": "Method",
+    "path": "test/MediatR.Benchmarks/Benchmarks.cs",
+    "qualified_name": "mediatr.test.MediatR.Benchmarks.Benchmarks.Benchmarks.GlobalSetup",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
+  },
+  {
+    "depth": 4,
+    "label": "Method",
     "path": "test/MediatR.Tests/GenericRequestHandlerTests.cs",
     "qualified_name": "mediatr.test.MediatR.Tests.GenericRequestHandlerTests.GenericRequestHandlerTests.ShouldNotRegisterGenericHandlersWhenOptingOut",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
+  },
+  {
+    "depth": 4,
+    "label": "Method",
+    "path": "test/MediatR.Tests/GenericRequestHandlerTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.GenericRequestHandlerTests.GenericRequestHandlerTests.ShouldResolveAllCombinationsOfGenericHandler(int, int, int)",
     "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
   },
   {
@@ -117,6 +131,13 @@ status: 0
   {
     "depth": 4,
     "label": "Method",
+    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/AssemblyResolutionTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.AssemblyResolutionTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.AssemblyResolutionTests.ShouldRequireAtLeastOneAssembly",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
+  },
+  {
+    "depth": 4,
+    "label": "Method",
     "path": "test/MediatR.Tests/MicrosoftExtensionsDI/CustomMediatorTests.cs",
     "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.CustomMediatorTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.CustomMediatorTests.Can_Call_AddMediatr_multiple_times",
     "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
@@ -145,6 +166,34 @@ status: 0
   {
     "depth": 4,
     "label": "Method",
+    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/NotificationPublisherTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.NotificationPublisherTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.NotificationPublisherTests.ShouldResolveDefaultPublisher",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
+  },
+  {
+    "depth": 4,
+    "label": "Method",
+    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/NotificationPublisherTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.NotificationPublisherTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.NotificationPublisherTests.ShouldSubstitutePublisherInstance",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
+  },
+  {
+    "depth": 4,
+    "label": "Method",
+    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/NotificationPublisherTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.NotificationPublisherTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.NotificationPublisherTests.ShouldSubstitutePublisherServiceType",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
+  },
+  {
+    "depth": 4,
+    "label": "Method",
+    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/NotificationPublisherTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.NotificationPublisherTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.NotificationPublisherTests.ShouldSubstitutePublisherServiceTypeWithWhenAll",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
+  },
+  {
+    "depth": 4,
+    "label": "Method",
     "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipeLineMultiCallToConstructorTest.cs",
     "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipeLineMultiCallToConstructorTest.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineMultiCallToConstructorTests.Should_not_call_constructor_multiple_times_when_using_a_pipeline",
     "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
@@ -154,6 +203,20 @@ status: 0
     "label": "Method",
     "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
     "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_auto_register_processors_when_configured_including_all_concrete_types",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
+  },
+  {
+    "depth": 4,
+    "label": "Method",
+    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_open_behavior_registration",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
+  },
+  {
+    "depth": 4,
+    "label": "Method",
+    "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_open_behaviors_registration_from_a_single_type",
     "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
   },
   {
@@ -210,6 +273,34 @@ status: 0
     "label": "Method",
     "path": "test/MediatR.Tests/MicrosoftExtensionsDI/TypeResolutionTests.cs",
     "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.TypeResolutionTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.TypeResolutionTests.TypeResolutionTests",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
+  },
+  {
+    "depth": 4,
+    "label": "Method",
+    "path": "test/MediatR.Tests/NotificationPublisherTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.NotificationPublisherTests.NotificationPublisherTests.Should_handle_sequentially_by_default",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
+  },
+  {
+    "depth": 4,
+    "label": "Method",
+    "path": "test/MediatR.Tests/SendTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.SendTests.SendTests.SendTests",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
+  },
+  {
+    "depth": 4,
+    "label": "Method",
+    "path": "test/MediatR.Tests/SendTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.SendTests.SendTests.Should_resolve_closed_handler_if_defined",
+    "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
+  },
+  {
+    "depth": 4,
+    "label": "Method",
+    "path": "test/MediatR.Tests/SendTests.cs",
+    "qualified_name": "mediatr.test.MediatR.Tests.SendTests.SendTests.Should_resolve_open_handler_if_not_defined",
     "through": "mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)"
   }
 ]

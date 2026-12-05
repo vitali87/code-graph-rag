@@ -52,6 +52,10 @@ def resolve_class_identity(
                     class_node, class_name, language
                 )
             return class_qn, class_name, is_exported
+        if language == cs.SupportedLanguage.LEAN:
+            # A Lean type's name is read from the source by Lean's own rule
+            # (parsers.lean.utils); one with no name there has none.
+            return None
 
     return resolve_class_identity_fallback(class_node, module_qn, language, lang_config)
 

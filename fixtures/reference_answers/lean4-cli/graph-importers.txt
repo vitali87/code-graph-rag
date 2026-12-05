@@ -1,0 +1,36 @@
+$ cgr -q graph importers lean4-cli.Cli.Basic --project lean4-cli
+status: 0
+--- stdout
+[
+  {
+    "alias": "Cli.Basic",
+    "col": 0,
+    "end_col": 23,
+    "end_line": 3,
+    "imported_name": "Cli.Basic",
+    "line": 3,
+    "module": "lean4-cli.Cli",
+    "path": "Cli.lean"
+  },
+  {
+    "alias": "Cli.Basic",
+    "col": 0,
+    "end_col": 23,
+    "end_line": 3,
+    "imported_name": "Cli.Basic",
+    "line": 3,
+    "module": "lean4-cli.Cli.Extensions",
+    "path": "Cli/Extensions.lean"
+  },
+  {
+    "alias": "Cli.Basic",
+    "col": 0,
+    "end_col": 16,
+    "end_line": 1,
+    "imported_name": "Cli.Basic",
+    "line": 1,
+    "module": "lean4-cli.CliTest.Tests",
+    "path": "CliTest/Tests.lean"
+  }
+]
+--- stderr
