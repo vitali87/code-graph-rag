@@ -33,11 +33,33 @@ from . import native_trees
 from .anchor_hash import anchor_hash_props
 from .ast_fingerprint import fingerprint_props
 from .endpoints import emit_endpoints, queue_endpoints
+from .lean import utils as lean_utils
 
 if TYPE_CHECKING:
     from ..language_spec import LanguageSpec
     from ..services import IngestorProtocol
     from ..types_defs import FunctionRegistryTrieProtocol
+
+
+def direct_methods_by_name(
+    class_qn: str, function_registry: FunctionRegistryTrieProtocol
+) -> dict[str, tuple[str, ...]]:
+    """The methods `class_qn` itself declares, by name, in registry order.
+
+    Read off the registry once and asked by name after: finding one name's
+    methods by enumerating every member of the class on each ask made a
+    class's lookups cost O(asks x members) (issue #2453). A nested type's
+    method, whose name holds a dot, is not the class's own.
+    """
+    prefix = f"{class_qn}{cs.SEPARATOR_DOT}"
+    grouped: dict[str, list[str]] = {}
+    for qn, node_type in function_registry.find_with_prefix(class_qn):
+        if node_type != NodeType.METHOD or not qn.startswith(prefix):
+            continue
+        base = qn[len(prefix) :].split(cs.CHAR_PAREN_OPEN, 1)[0]
+        if cs.SEPARATOR_DOT not in base:
+            grouped.setdefault(base, []).append(qn)
+    return {name: tuple(qns) for name, qns in grouped.items()}
 
 
 def _member_name_start_point(node: Node) -> tuple[int, int]:
@@ -215,6 +237,9 @@ class _ImportMapWalk:
         return None, cut
 
 
+_MODULE_PRIVATE_LANGUAGES = cs.JS_TS_LANGUAGES | {cs.SupportedLanguage.LEAN}
+
+
 def mark_js_ts_module_private(
     function_registry: FunctionRegistryTrieProtocol,
     qualified_name: str,
@@ -224,7 +249,9 @@ def mark_js_ts_module_private(
     # `export * from` passes on only what a module exports, so the star lookup
     # in follow_reexports must tell a private declaration from an exported
     # one; the flag the node already carries is recorded where it can ask.
-    if language in cs.JS_TS_LANGUAGES and not is_exported:
+    # A Lean `private` declaration is likewise its own file's alone, which
+    # a name written in another file must not resolve to (issue #3838).
+    if language in _MODULE_PRIVATE_LANGUAGES and not is_exported:
         function_registry.mark_module_private(qualified_name)
 
 
@@ -389,6 +416,11 @@ def get_function_captures(
 def extract_modifiers_and_decorators(
     node: ASTNode, lang_queries: LanguageQueries
 ) -> tuple[list[str], list[str]]:
+    if lang_queries[cs.QUERY_CONFIG].language == cs.SupportedLanguage.LEAN:
+        # Lean's modifiers are tokens before the declaration, and its
+        # attributes sit in a wrapper around it: read from the tree, not
+        # from a highlights query (the grammar's crate packages none).
+        return lean_utils.lean_modifiers_and_decorators(node)
     query = lang_queries.get(cs.QUERY_HIGHLIGHTS)
     if not query:
         return [], []
@@ -436,7 +468,9 @@ def _annotated_nodes(node: ASTNode) -> list[ASTNode]:
     return nodes
 
 
-def decorated_start_props(node: ASTNode) -> PropertyDict:
+def decorated_start_props(
+    node: ASTNode, language: cs.SupportedLanguage | None = None
+) -> PropertyDict:
     """`decorated_start_line` when decorators or attributes sit above `node`
     but outside its own span, else nothing (issue #2428).
 
@@ -445,7 +479,10 @@ def decorated_start_props(node: ASTNode) -> PropertyDict:
     on the definition's own line (`export class`) widens nothing. The node's
     `start_line` stays where it is: everything line-based keys on it.
     """
-    first_row = _annotated_nodes(node)[0].start_point[0]
+    if language == cs.SupportedLanguage.LEAN:
+        first_row = lean_utils.lean_decorated_start_row(node)
+    else:
+        first_row = _annotated_nodes(node)[0].start_point[0]
     if first_row >= node.start_point[0]:
         return {}
     return {cs.KEY_DECORATED_START_LINE: first_row + 1}
@@ -1754,6 +1791,19 @@ def _method_is_property(
     )
 
 
+def _named_by_its_bare_name(
+    method_node: ASTNode, language: cs.SupportedLanguage
+) -> bool:
+    # A C# explicit interface implementation (`int IValidator.Validate(Ctx)`)
+    # is reachable only through an `IValidator` receiver, never by its bare
+    # name, so no name-only fallback may offer it (issue #2619). The registry
+    # still finds it under its own `IValidator#Validate(Ctx)` leaf.
+    return language != cs.SupportedLanguage.CSHARP or not any(
+        child.type == cs.TS_CSHARP_EXPLICIT_INTERFACE_SPECIFIER
+        for child in method_node.children
+    )
+
+
 def _method_container_label(
     function_registry: FunctionRegistryTrieProtocol,
     container_qn: str,
@@ -1799,6 +1849,31 @@ def _record_method_overrides(
     ):
         annotated_override_sink.setdefault(container_qn, []).append(
             (method_qn, method_name)
+        )
+
+
+def _ingest_method_endpoints(
+    ingestor: IngestorProtocol,
+    pending_endpoints: list | None,
+    method_qn: str,
+    decorators: object,
+    module_qn: str | None,
+) -> None:
+    if pending_endpoints is not None:
+        # Deferred so router mount prefixes can resolve after Pass 2 (#877).
+        queue_endpoints(
+            pending_endpoints,
+            cs.NodeLabel.METHOD,
+            method_qn,
+            decorators,
+            module_qn,
+        )
+    else:
+        emit_endpoints(
+            ingestor,
+            cs.NodeLabel.METHOD,
+            method_qn,
+            decorators,
         )
 
 
@@ -1935,9 +2010,13 @@ def _language_method_props(
     """The Method properties only one language records."""
     if language == cs.SupportedLanguage.CSHARP:
         # Local import: the C# helpers import this module.
+        from .csharp import graph_facts as csharp_graph_facts
         from .csharp import utils as csharp_utils
 
-        return csharp_utils.extension_method_props(method_node)
+        return {
+            **csharp_utils.extension_method_props(method_node),
+            **csharp_graph_facts.method_props(method_node),
+        }
     if language == cs.SupportedLanguage.JAVA:
         # Local import: the Java helpers import this module.
         from .java import utils as java_utils
@@ -2086,22 +2165,13 @@ def ingest_method(
         method_props,
         has_receiver=not _is_static_decorator(decorators),
     )
-    if pending_endpoints is not None:
-        # Deferred so router mount prefixes can resolve after Pass 2 (#877).
-        queue_endpoints(
-            pending_endpoints,
-            cs.NodeLabel.METHOD,
-            method_qn,
-            method_props.get(cs.KEY_DECORATORS),
-            module_qn,
-        )
-    else:
-        emit_endpoints(
-            ingestor,
-            cs.NodeLabel.METHOD,
-            method_qn,
-            method_props.get(cs.KEY_DECORATORS),
-        )
+    _ingest_method_endpoints(
+        ingestor,
+        pending_endpoints,
+        method_qn,
+        method_props.get(cs.KEY_DECORATORS),
+        module_qn,
+    )
     function_registry[method_qn] = NodeType.METHOD
     if is_property:
         function_registry.mark_property(method_qn)
@@ -2110,7 +2180,8 @@ def ingest_method(
     function_registry.mark_callable_params(
         method_qn, callable_parameter_indices(method_node, language)
     )
-    simple_name_lookup[method_name].add(method_qn)
+    if _named_by_its_bare_name(method_node, language):
+        simple_name_lookup[method_name].add(method_qn)
 
     # A container that may never register (a Rust impl on a primitive type)
     # defers so the edge is verified once every pass has run, falling back

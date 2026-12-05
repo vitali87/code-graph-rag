@@ -127,8 +127,14 @@ TS_CAST_WRAPPER_TYPES = frozenset(
     {TS_AS_EXPRESSION, TS_SATISFIES_EXPRESSION, TS_NON_NULL_EXPRESSION}
 )
 # The angle-bracket cast `<T>x`: transparent too, but its value is its LAST
-# named child (the first is the type).
+# named child (the first is the type, held in its type_arguments).
 TS_TYPE_ASSERTION = "type_assertion"
+TS_TYPE_ARGUMENTS = "type_arguments"
+# What a call receiver passes through without changing its type: parens,
+# `x!` and `x satisfies T` (issue #2890).
+TS_TYPE_KEEPING_WRAPPERS = frozenset(
+    {"parenthesized_expression", TS_NON_NULL_EXPRESSION, TS_SATISFIES_EXPRESSION}
+)
 
 # JS/TS ingest node types
 TS_PAIR = "pair"
@@ -333,6 +339,8 @@ TS_JS_TERNARY_EXPRESSION = "ternary_expression"
 # spelled `await` with X as its argument (the TS grammar does not); climbs
 # treat that call as the transparent await it denotes.
 JS_AWAIT_IDENTIFIER = "await"
+JS_ASYNC_KEYWORD = "async"
+JS_ARGUMENTS_OBJECT = "arguments"
 # tree-sitter-typescript binds `await` / a unary operator tighter than a call
 # with type arguments: `await f<T>(x)` is a call whose `function` is the
 # await_expression `await f` (issue #2930).
@@ -374,6 +382,8 @@ TS_JS_SWITCH_BODY = "switch_body"
 # `for (var x of xs)` hoists x to the function; only this `kind` widens the
 # loop binding's scope past the for statement itself.
 TS_JS_VAR_KIND = "var"
+JS_LET_KIND = "let"
+JS_CONST_KIND = "const"
 TS_JS_FINALLY_CLAUSE = "finally_clause"
 FIELD_ALTERNATIVE = "alternative"
 FIELD_CONSEQUENCE = "consequence"
@@ -605,6 +615,11 @@ CAPTURE_EXPORTS_PROP = "exports_prop"
 CAPTURE_EXPORT_NAME = "export_name"
 CAPTURE_EXPORT_FUNCTION = "export_function"
 
+# Inline-function evaluation checks (PR #2058).
+TS_JS_YIELD_EXPRESSION = "yield_expression"
+TS_JS_ARGUMENTS_NAME = "arguments"
+TS_ASYNC_KEYWORD = "async"
+TS_GENERATOR_STAR = "*"
 # Value nodes a call argument can be without running code, and the methods
 # through which a function is called with an explicit receiver, for
 # change_signature (issue #1908).

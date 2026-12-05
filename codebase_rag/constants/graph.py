@@ -934,6 +934,29 @@ KEY_DECLARED_IN_CLASS = "declared_in_class"
 KEY_EXTENSION_RECEIVER = "extension_receiver"
 KEY_EXTENSION_NAMESPACE = "extension_namespace"
 KEY_EXTENSION_RECEIVER_ARITY = "extension_receiver_arity"
+# What C# overload ranking reads of a declaration (issue #2619), stored for
+# the same reason (PR 2814 review): a generic type's or method's own
+# `type_parameters` (KEY_TYPE_PARAMETERS), a method's `where` clauses as
+# "T:Person" entries, the generic bases a type passes type arguments to
+# (`Base<Circle>`), and an `implicit operator`'s [source, target] types.
+KEY_TYPE_CONSTRAINTS = "type_constraints"
+KEY_GENERIC_BASES = "generic_bases"
+# For inferring a method's type parameters (PR 2814 review): an interface's
+# parameters' variances, "out", "in" or "" each, stored only when one varies,
+# and `true` on a value type (a struct or a `record struct`).
+KEY_TYPE_PARAMETER_VARIANCES = "type_parameter_variances"
+KEY_VALUE_TYPE = "value_type"
+# For judging a `where` clause (PR 2814 review): every base a C# type's base
+# list writes, as written, so what it implements is known.
+KEY_BASE_TYPES = "base_types"
+# A C# type's indexers, each as `<return type>=><parameter types>` written
+# (`Right=>int`), for what indexing a value of it gives (PR 2814 review).
+KEY_INDEXER_TYPES = "indexer_types"
+KEY_IMPLICIT_CONVERSION = "implicit_conversion"
+# How each of a C# method's parameters is passed ("ref", "out", "in", "ref
+# readonly", "" by value), stored only when one is not by value (PR 2814).
+KEY_PARAMETER_MODES = "parameter_modes"
+CSHARP_CONSTRAINT_SEPARATOR = ":"
 # Declared POSITIONAL parameter names of a Python function, receiver included,
 # for arity-TypeError diagnosis (issue #227). Positional-only because CPython's
 # "takes N positional arguments" counts nothing after `*`/`*args`, and
@@ -1373,8 +1396,16 @@ CYPHER_ALL_DEFINITION_QNS = (
     "n.extension_receiver AS extension_receiver, "
     "n.extension_namespace AS extension_namespace, "
     "n.extension_receiver_arity AS extension_receiver_arity, "
-    "n.embeds AS embeds, "
-    "n.field_types AS field_types"
+    "n.positional_params AS positional_params, "
+    "n.type_parameters AS type_parameters, "
+    "n.type_constraints AS type_constraints, "
+    "n.implicit_conversion AS implicit_conversion, "
+    "n.parameter_modes AS parameter_modes, "
+    "n.generic_bases AS generic_bases, "
+    "n.type_parameter_variances AS type_parameter_variances, "
+    "n.value_type AS value_type, n.base_types AS base_types, "
+    "n.indexer_types AS indexer_types, n.field_types AS field_types, "
+    "n.embeds AS embeds"
 )
 
 # Module-level qns (plus C++20 module interfaces) for incremental runs:
@@ -1384,7 +1415,8 @@ CYPHER_ALL_MODULE_QNS = (
     "MATCH (n) WHERE (n:Module OR n:ModuleInterface) "
     "AND n.qualified_name STARTS WITH $project_prefix "
     "RETURN n.qualified_name AS qualified_name, head(labels(n)) AS label, "
-    "n.go_package AS go_package, n.php_namespace AS php_namespace"
+    "n.go_package AS go_package, n.php_namespace AS php_namespace, "
+    "n.path AS path"
 )
 
 # Inbound reference edges (from unchanged files) into symbols defined in one
@@ -1473,6 +1505,18 @@ CYPHER_FOREIGN_MEMBER_PATHS = (
     "WHERE c.path IS NOT NULL AND NOT c.path IN $paths "
     "RETURN DISTINCT c.path AS path"
 )
+# The other way round: the files whose module subtrees hold nodes declared at
+# $paths, such as the type a Go method in methods.go hangs off in types.go.
+# The re-parse delete of methods.go cannot reach those nodes, so its stale
+# methods and their edges go only with their owner's re-parse (issue #3781).
+CYPHER_MEMBER_OWNER_PATHS = (
+    "MATCH (c) WHERE c.path IN $paths "
+    f"MATCH (m:Module)-[:{MODULE_SUBTREE_REL_PATTERN}*1..]->(c) "
+    "WHERE m.path IS NOT NULL AND NOT m.path IN $paths "
+    "AND (m.qualified_name = $project_name "
+    "OR m.qualified_name STARTS WITH $project_prefix) "
+    "RETURN DISTINCT m.path AS path"
+)
 CYPHER_AFFECTED_CALLER_PATHS = (
     "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
     "WHERE target.path IN $paths AND caller.path IS NOT NULL "
@@ -1480,6 +1524,49 @@ CYPHER_AFFECTED_CALLER_PATHS = (
     "AND caller.qualified_name STARTS WITH $project_prefix "
     "AND target.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT caller.path AS caller_path"
+)
+# The same edges with what each one ends at, for the callable-flow closure
+# (issue #3781): a holder's flow edges are written from the bindings of the
+# calls INTO its flow functions, so only the callers holding an edge into one
+# of those need re-walking, not every caller of anything in the file.
+CYPHER_FLOW_CALLER_TARGETS = (
+    "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
+    "WHERE target.path IN $paths AND caller.path IS NOT NULL "
+    "AND NOT caller.path IN $paths "
+    "AND caller.qualified_name STARTS WITH $project_prefix "
+    "AND target.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT caller.path AS caller_path, target.path AS target_path, "
+    "target.name AS target_name"
+)
+# The closure's other direction (issue #3781): what the files at $paths
+# reach, by the name and path of each node their edges end at. A file whose
+# calls changed, or that is deleted, may have handed one of those a callback
+# whose flow edge starts there.
+CYPHER_FLOW_CALLEE_TARGETS = (
+    "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
+    "WHERE caller.path IN $paths AND target.path IS NOT NULL "
+    "AND NOT target.path IN $paths "
+    "AND caller.qualified_name STARTS WITH $project_prefix "
+    "AND target.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT target.path AS target_path, target.name AS target_name"
+)
+# The files defining a function or method by one of $names: a call names its
+# receiver or factory by text, which the closure reads before any file is
+# parsed, so the file is found by the name (issue #3781).
+CYPHER_FLOW_DEFINITION_PATHS = (
+    "MATCH (d) WHERE (d:Function OR d:Method) AND d.name IN $names "
+    "AND d.path IS NOT NULL "
+    "AND d.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT d.path AS path, d.name AS name"
+)
+# Functions, methods or classes named one of $names: used when deciding whether
+# an edited call site hands a callable (including a class whose invocation
+# emits INSTANTIATES) to a receiver (PR #3812 review).
+CYPHER_FLOW_CALLABLE_NAMES = (
+    "MATCH (d) WHERE (d:Function OR d:Method OR d:Class) AND d.name IN $names "
+    "AND d.path IS NOT NULL "
+    "AND d.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT d.name AS name"
 )
 # Documents whose links point into $paths (issue #2458). A link that names a
 # heading ends at that heading's Section, which a re-parse of the linked
@@ -1591,6 +1678,17 @@ CYPHER_PACKAGE_URI_IMPORTS = (
     "target.qualified_name AS to_qn"
 )
 CYPHER_PARAM_URI_PREFIX = "uri_prefix"
+# Every Lean module, which a lakefile added or removed can change the
+# imports of: one between a project module and an external one, or one that
+# named two files, and so had no edge, naming one.
+CYPHER_LEAN_MODULES = (
+    "MATCH (module:Module) "
+    "WHERE module.path IS NOT NULL "
+    "AND module.qualified_name STARTS WITH $project_prefix "
+    "AND module.path ENDS WITH '.lean' "
+    "RETURN DISTINCT module.path AS caller_path, "
+    "module.qualified_name AS qualified_name"
+)
 # Modules carrying at least one unresolved relative specifier, with the
 # specifiers themselves. The specifier is relative to the IMPORTING module's
 # directory, so the match against a created file is resolved in Python rather
@@ -1851,6 +1949,7 @@ CYPHER_PARAM_QUALIFIED_NAMES = "qualified_names"
 KEY_TARGET_LABEL = "target_label"
 KEY_TARGET_QN = "target_qn"
 KEY_TARGET_PATH = "target_path"
+KEY_TARGET_NAME = "target_name"
 
 # Gloss nodes (issue #1808): the properties an agent-authored note carries and
 # the keys its read tools answer with.

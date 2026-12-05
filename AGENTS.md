@@ -51,3 +51,77 @@ To move them:
 `test_native_trees.py` fails when the pins disagree with the checked pair.
 Dependabot bumps the `pyproject.toml` pin on its own; such a pull
 request fails those tests until steps 1 to 5 are done.
+
+## Removing, renaming or moving a test
+
+Never delete a test to get a pull request through. A test goes only once a
+test that checks the same thing exists, in the same pull request or an
+earlier one, and `codebase_rag/tests/removed_tests.toml` names it
+(CONTRIBUTING.md, "Removing a test", has the format). A rename, a move to
+another file, class or Rust `mod` and a deleted file all count as removals,
+Rust `#[test]` functions included (named
+`rust/<crate>/<path>.rs::<mod>::<fn>`). Commit, then run
+`python3 scripts/test_removals.py check --base origin/main`: it reads the
+committed trees, not the working tree, and prints the entry each removal
+needs, with the moved test's new id when an added test has the same name.
+Write `reason` and `pull_request` yourself. Never delete an entry to quiet
+the check; the one exception is a test that is back, whose entry the check
+calls stale.
+
+## Bumping a compiled grammar
+
+`rust/cgr_graph_rs/src/grammars` compiles Go's grammar and the patched C and
+C++ forks (#555, #2424) into the crate, each at exactly the release or commit
+`uv.lock` holds for its Python package, and the parser loader hands
+py-tree-sitter the C and C++ ones on every install
+(`codebase_rag/crate_grammars.py`). So each grammar's two sides move together,
+in one pull request:
+
+| Pin | Where |
+|---|---|
+| the Python package | its exact pin in `treesitter-full` in `pyproject.toml`, and for a fork its `rev` in `[tool.uv.sources]` |
+| the crate | `tree-sitter-<lang>` in `rust/cgr_graph_rs/Cargo.toml`: `=X`, or the fork's `git` and `rev` |
+| what the build reports | `pin` in `GRAMMARS` in `rust/cgr_graph_rs/src/grammars/mod.rs` |
+
+To move one:
+
+1. For Go, take the crates.io release with the PyPI release's version. For C
+   or C++, rebase the fork, give the new commit a tag of its own so no push
+   can take it away (the tag `code-graph-rag-pin` holds the current one,
+   #2424), and use that commit on both sides. A fork's `treesitter-full` pin
+   is the version its `pyproject.toml` declares.
+2. Update the three places above, then run `uv lock`, and `cargo update -p
+   <crate>` in both `rust/cgr_graph_rs` and `rust/cgr_graph_rs/fuzz`.
+3. Bump the crate's own version as for any change to the library (see
+   "Bumping tree-sitter", step 4) and regenerate its licences with
+   `python scripts/generate_rust_licenses.py`.
+4. Run `codebase_rag/tests/test_grammar_pins.py`, `cargo test --manifest-path
+   rust/cgr_graph_rs/Cargo.toml` and `scripts/reference_graphs.py check`. A
+   new grammar can change a graph: the pull request then records the graphs
+   again and says why each line moved.
+
+`test_grammar_pins.py` fails while the two sides disagree, and also when one
+version's Python package and crate hold different grammars: it compares their
+fingerprints (ABI, node-kind, field and parse-state counts, and a hash of the
+kind and field names) and parses its samples with both. Dependabot leaves the
+crates and the forks alone. It still bumps `tree-sitter-go` in `pyproject.toml`,
+and that pull request fails the test until steps 1 to 4 are done. A grammar
+whose crate is named differently from its Python package (SQL's is
+`tree-sitter-sequel`, Markdown's `tree-sitter-md`) gets both names in that
+test's `COMPILED`.
+
+Lean's grammar is compiled in and has no Python package at all, so it has
+one side: `tree-sitter-lean4` in `Cargo.toml` and its `pin` in `GRAMMARS`,
+listed in `CRATE_ONLY` in `test_grammar_pins.py`. Release 0.3.0 depends on
+`tree-sitter = "0.25"`, and Cargo allows one crate that links the C runtime,
+which is the pinned `tree-sitter`. A shim at
+`rust/cgr_graph_rs/shims/tree-sitter-0.25` stands in for it through
+`[patch.crates-io]` (in both `Cargo.toml` and `fuzz/Cargo.toml`): the grammar
+uses only `Language::into_raw`, which the shim provides. When a release of the
+grammar depends on `tree-sitter-language` instead, drop the shim and both
+patches. The crate ships no licence file, so its licence text comes from
+`WITHOUT_LICENCE_FILE` in `scripts/generate_rust_licenses.py`; check that it
+still declares MIT. Its parser names `→`, `×` and the like with universal
+character names, which MSVC writes in the system code page: the repository's
+`.cargo/config.toml` gives every MSVC build `/utf-8`, and
+`test_lean_grammar.py::TestNonAsciiTokens` fails on Windows without it.

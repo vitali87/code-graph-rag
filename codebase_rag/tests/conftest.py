@@ -9,7 +9,8 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, Self
@@ -18,8 +19,9 @@ from unittest.mock import MagicMock, call
 import pytest
 from loguru import logger
 
+from codebase_rag import config as cgr_config
 from codebase_rag import constants as rag_cs
-from codebase_rag import graph_audit
+from codebase_rag import engine_frame, graph_audit
 from codebase_rag.capture import CaptureSelection
 from codebase_rag.checkout_state import state_file
 from codebase_rag.config import ModelConfig, settings
@@ -28,6 +30,11 @@ from codebase_rag.language_spec import LANGUAGE_SPECS, get_language_for_extensio
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import native_trees
 from codebase_rag.parsers.py.ast_analyzer import clear_scope_facts
+from codebase_rag.tests.engine_modes import (
+    PASS_FAILURE_LEVEL,
+    PASS_FAILURE_PREFIXES,
+    SCRATCH_RUN_KEY,
+)
 from codebase_rag.types_defs import GraphNodeRecord, GraphRelRecord
 
 if TYPE_CHECKING:
@@ -137,20 +144,6 @@ def create_mock_node(
 
 logger.remove()
 
-# Every per-file pass swallows all exceptions so one bad file cannot abandon a
-# whole index, and only logs. Nothing looked at those logs, so a bug inside a
-# pass dropped the file's edges while the run reported success, and the suite
-# saw it at best as unrelated assertion failures elsewhere (issue #1070). One
-# entry per pass, and the import pass logs at WARNING rather than ERROR.
-_PASS_FAILURE_PREFIXES = (
-    "Failed to process calls in ",
-    # A caller's local types, contained to that caller (issue #3173).
-    "Failed to infer local types in ",
-    "Failed to parse or ingest ",
-    "Failed to parse imports in ",
-    "Error parsing ",
-)
-
 
 @pytest.fixture(autouse=True)
 def _fail_on_swallowed_pass_errors(
@@ -165,7 +158,9 @@ def _fail_on_swallowed_pass_errors(
     unit tests that call a parser directly to exercise its own error path.
 
     A test that means to index a broken file requests this fixture, asserts on
-    the list and clears it.
+    the list and clears it. The `both` engine mode's scratch runs happen inside
+    the test's `run` and report their own failures with the comparison, so
+    what they log is left out (`engine_modes.swallowed_failures`).
     """
     failures: list[str] = []
     original_run = GraphUpdater.run
@@ -173,8 +168,11 @@ def _fail_on_swallowed_pass_errors(
     def run_watching_for_pass_failures(self: GraphUpdater, force: bool = False) -> None:
         sink_id = logger.add(
             lambda message: failures.append(message.record["message"]),
-            level="WARNING",
-            filter=lambda record: record["message"].startswith(_PASS_FAILURE_PREFIXES),
+            level=PASS_FAILURE_LEVEL,
+            filter=lambda record: (
+                record["message"].startswith(PASS_FAILURE_PREFIXES)
+                and SCRATCH_RUN_KEY not in record["extra"]
+            ),
         )
         try:
             original_run(self, force)
@@ -278,15 +276,24 @@ def _grammars_missing_for(updater: GraphUpdater) -> frozenset[rag_cs.SupportedLa
     # would ignore anyway (node_modules, exclusions, hidden dirs) must not
     # gate the test on its language's grammar.
     # The probe is the harness's, not the run's: what the walk logs (each
-    # skipped symlink and their summary, issue #2451) belongs to the run.
+    # skipped symlink and their summary, issue #2451) belongs to the run, and
+    # so does the frame's plan check, which counts and compares each run's
+    # walk. A project run's files are therefore Python's walk taken directly,
+    # the plan `_collect_eligible_files` hands the check, not the check itself.
     logger.disable(GraphUpdater.__module__)
     try:
-        files = updater._collect_eligible_files()
+        if updater._single_file is not None:
+            files = [path for path, _rel_path in updater._collect_eligible_files()]
+        else:
+            plan = engine_frame.python_file_plan(
+                updater.repo_path, updater.exclude_paths, updater.unignore_paths
+            )
+            files = [engine_frame.file_path(file) for file in plan.files]
     finally:
         logger.enable(GraphUpdater.__module__)
     return frozenset(
         language
-        for path, _rel_path in files
+        for path in files
         if (language := get_language_for_extension(path.suffix)) is not None
         and language in unavailable
     )
@@ -371,35 +378,90 @@ def _forget_toolchain_probe_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(parser_fingerprint, "_PROBE_ANSWERS", {})
 
 
-@pytest.fixture(autouse=True)
-def _isolate_vector_store(
-    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+def _isolate_setting(
+    patch: pytest.MonkeyPatch,
+    name: str,
+    value: str | Path | bool | None,
+    *,
+    exported: bool = True,
+) -> None:
+    """`value` for setting `name`, in `settings` and in the environment.
+
+    Exported as well: a `cgr`, script or pytest a test starts reads its
+    settings from the environment, not from this process's `settings`, and
+    the environment holds the developer's own, `.env` merged in at import
+    (PR #3809 review). Settings match a name in any case, so every spelling
+    goes; None, or `exported=False`, leaves the name unset, for its default.
+    """
+    patch.setattr(cgr_config.settings, name, value)
+    for spelling in [key for key in os.environ if key.upper() == name]:
+        patch.delenv(spelling)
+    if exported and value is not None:
+        patch.setenv(name, str(value))
+
+
+def _isolate_vector_stores(
+    patch: pytest.MonkeyPatch, factory: pytest.TempPathFactory
 ) -> None:
     # Tests must never touch the developer's real vector store: a clean-path
     # test would purge it for real, and parallel xdist workers would collide
     # on its file lock. A developer .env sets QDRANT_URL to the live daemon
     # stack, and URL mode never reads QDRANT_DB_PATH, so the URL must be
     # cleared too or the purge lands on the live server.
-    from codebase_rag.config import settings
-
-    monkeypatch.setattr(settings, "QDRANT_URL", None)
-    monkeypatch.setattr(settings, "QDRANT_API_KEY", None)
-    monkeypatch.setattr(settings, "QDRANT_ALLOW_INSECURE_API_KEY", False)
-    monkeypatch.setattr(
-        settings, "QDRANT_DB_PATH", str(tmp_path_factory.mktemp("qdrant-iso"))
-    )
-    monkeypatch.setattr(
-        settings,
+    _isolate_setting(patch, "QDRANT_URL", None)
+    _isolate_setting(patch, "QDRANT_API_KEY", None)
+    _isolate_setting(patch, "QDRANT_ALLOW_INSECURE_API_KEY", False)
+    _isolate_setting(patch, "QDRANT_DB_PATH", str(factory.mktemp("qdrant-iso")))
+    # Unset in the environment, not exported: pymilvus reads MILVUS_URI when
+    # imported and refuses a file path there. A child gets the default, a
+    # file in its own working directory.
+    _isolate_setting(
+        patch,
         "MILVUS_URI",
-        str(tmp_path_factory.mktemp("milvus-iso") / "milvus.db"),
+        str(factory.mktemp("milvus-iso") / "milvus.db"),
+        exported=False,
     )
     # Unset it already lands under the isolated CGR_HOME; a developer .env
     # that sets it would not.
-    monkeypatch.setattr(
-        settings,
+    _isolate_setting(
+        patch,
         "SQLITE_VECTOR_PATH",
-        tmp_path_factory.mktemp("sqlite-vec-iso") / "vectors.sqlite",
+        factory.mktemp("sqlite-vec-iso") / "vectors.sqlite",
     )
+
+
+def _isolate_home(patch: pytest.MonkeyPatch, factory: pytest.TempPathFactory) -> Path:
+    home = factory.mktemp("cgr-home-iso")
+    _isolate_setting(patch, rag_cs.ENV_CGR_HOME, home)
+    # The trust store's home when the working directory's `.env` sets
+    # CGR_HOME (`_trust_store`): the user's own, read at import.
+    patch.setattr(cgr_config, "_DEFAULT_CGR_HOME", home)
+    return home
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_configure(config: pytest.Config) -> None:
+    """CGR_HOME and the vector stores isolated for the whole session (#3808).
+
+    The fixtures below give each test its own, but they are function-scoped,
+    so collection and every module- and session-scoped fixture ran on the
+    real ones: an index made there left its checkout state in the user's
+    `~/.cgr/state`. Set here, the session's are in place before collection,
+    in every process of the run, xdist workers included. Last, so pytest's
+    temporary root, which they are made under, is configured.
+    """
+    patch = pytest.MonkeyPatch()
+    config.add_cleanup(patch.undo)
+    factory: pytest.TempPathFactory = config._tmp_path_factory
+    _isolate_vector_stores(patch, factory)
+    _isolate_home(patch, factory)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_vector_store(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_vector_stores(monkeypatch, tmp_path_factory)
 
 
 @pytest.fixture(autouse=True)
@@ -428,11 +490,7 @@ def _pin_vector_backend(monkeypatch: pytest.MonkeyPatch) -> None:
 def _isolate_cgr_home(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> Path:
-    from codebase_rag.config import settings
-
-    home = tmp_path_factory.mktemp("cgr-home-iso")
-    monkeypatch.setattr(settings, "CGR_HOME", home)
-    return home
+    return _isolate_home(monkeypatch, tmp_path_factory)
 
 
 @pytest.fixture
@@ -489,6 +547,16 @@ def one_go_helper_per_session(
 # tool's version by (executable, argument), and the grammar packages.
 _TOOL_VERSIONS: dict[tuple[str, str], str] = {}
 _GRAMMAR_VERSIONS: list[list[str]] = []
+
+
+@pytest.fixture
+def no_engine_preview(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No language previewed on Rust (`index_engine.PREVIEW` empty), for a
+    test of what this build runs without one: a session run with the plugin's
+    `--engine-preview` sets one before any test. Its own comes back after."""
+    from codebase_rag import index_engine
+
+    monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
 
 
 @pytest.fixture
@@ -616,11 +684,12 @@ def _clear_readonly(
         _attempted = set()
     path_key = os.fspath(path)
 
-    if os.path.islink(path):
-        # Same vanished-path tolerance as the non-link path below: the link
-        # can be gone by the time this retry runs, and that is the state the
-        # teardown wanted. Without this the link branch would raise out of
-        # teardown for a case every other branch tolerates.
+    if _is_link_or_junction(path):
+        # Same vanished-path tolerance as the non-link path below: the link or
+        # junction can be gone by the time this retry runs, and that is the
+        # state the teardown wanted. Without this the link branch would raise
+        # out of teardown for a case every other branch tolerates, and without
+        # `isjunction` `os.chmod` would follow a Windows junction to its target.
         try:
             func(path)
         except FileNotFoundError:
@@ -683,6 +752,61 @@ def _clear_readonly(
         return
 
 
+def _is_link_or_junction(path: str | os.PathLike[str]) -> bool:
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
+def _walk_real_tree(
+    root: Path,
+    *,
+    onerror: Callable[[OSError], None] | None = None,
+) -> Iterator[tuple[str, list[str], list[str]]]:
+    """Top-down `os.walk(root, followlinks=False)` entering no Windows junction.
+
+    `os.walk(..., followlinks=False)` skips symlinks via `os.path.islink`, which
+    is False for a Windows directory junction. A test creating a junction loop
+    under `tmp_path` (issue #3740) would otherwise send teardown into an
+    unbounded walk, and a junction pointing outside `tmp_path` would have its
+    target's permissions modified.
+    """
+    for dirpath, dirnames, filenames in os.walk(
+        root, topdown=True, followlinks=False, onerror=onerror
+    ):
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if not os.path.isjunction(os.path.join(dirpath, name))
+        ]
+        yield dirpath, dirnames, filenames
+
+
+def _widen_path(target: str) -> None:
+    if _is_link_or_junction(target):
+        return
+    try:
+        mode = os.stat(target).st_mode
+        # A directory needs READ to be listed as well as EXECUTE to be
+        # entered: at 0o300 it is traversable but `os.walk` still cannot
+        # enumerate it, so its children stay unreachable and unremovable.
+        extra = stat.S_IREAD | stat.S_IEXEC if os.path.isdir(target) else 0
+        os.chmod(target, mode | stat.S_IWRITE | extra)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError:
+        # A mode we cannot widen is not worth failing teardown over: the
+        # removal that follows reports the real problem.
+        return
+
+
+def _widen_tree_dirs(
+    root: Path, *, onerror: Callable[[OSError], None] | None = None
+) -> None:
+    for dirpath, dirnames, _filenames in _walk_real_tree(root, onerror=onerror):
+        _widen_path(dirpath)
+        for name in dirnames:
+            _widen_path(os.path.join(dirpath, name))
+
+
 def _make_tmp_path_removable(root: Path) -> None:
     """Add the owner write bit to everything under `root`, bottom-up.
 
@@ -702,36 +826,20 @@ def _make_tmp_path_removable(root: Path) -> None:
     * The bit is ADDED to the existing mode, never assigned. `chmod(p, 0o200)`
       sets a DIRECTORY untraversable for good, turning a recoverable state
       into a permanent one.
-    * Symlinks are skipped. `os.chmod` follows links and `follow_symlinks`
-      is unsupported for chmod on Linux, one of the three matrix platforms.
+    * Symlinks and Windows directory junctions are skipped. `os.chmod` follows
+      both, `follow_symlinks` is unsupported for chmod on Linux, and `os.walk`
+      with `followlinks=False` still enters junctions (issue #3740).
     * A path that vanishes mid-walk is already in the state teardown wanted;
       git's background maintenance deletes its own lock asynchronously.
     """
-    if not root.exists():
+    if _is_link_or_junction(root) or not root.exists():
         return
-
-    def widen(target: str) -> None:
-        if os.path.islink(target):
-            return
-        try:
-            mode = os.stat(target).st_mode
-            # A directory needs READ to be listed as well as EXECUTE to be
-            # entered: at 0o300 it is traversable but `os.walk` still cannot
-            # enumerate it, so its children stay unreachable and unremovable.
-            extra = stat.S_IREAD | stat.S_IEXEC if os.path.isdir(target) else 0
-            os.chmod(target, mode | stat.S_IWRITE | extra)
-        except (FileNotFoundError, NotADirectoryError):
-            return
-        except OSError:
-            # A mode we cannot widen is not worth failing teardown over: the
-            # removal that follows reports the real problem.
-            return
 
     # The root FIRST: every walk below has to list it, so a restrictive mode
     # on `tmp_path` itself blocks all of them and the retry re-walks a root
     # that is still unreadable. Fixing it last cannot help the passes that
     # already failed.
-    widen(str(root))
+    _widen_path(str(root))
     # Then top-down, widening each directory as it ARRIVES rather than its
     # children afterwards. `os.walk` is lazy and lists a directory when it
     # yields it, so fixing a mode on arrival fixes it before the listing for
@@ -744,28 +852,20 @@ def _make_tmp_path_removable(root: Path) -> None:
     # it. `onerror` collects what would otherwise be swallowed, turning a
     # silently empty subtree into a signal.
     walk_errors: list[OSError] = []
-    for dirpath, dirnames, _filenames in os.walk(
-        root, topdown=True, followlinks=False, onerror=walk_errors.append
-    ):
-        widen(dirpath)
-        for name in dirnames:
-            widen(os.path.join(dirpath, name))
+    _widen_tree_dirs(root, onerror=walk_errors.append)
     if walk_errors:
         # A listing failed before its mode was fixed; the modes are fixed now,
         # so a second walk reaches what the first could not. Bounded at one
         # retry: anything still unlistable is a genuine failure, and the
         # removal that follows reports it rather than this helper looping.
-        for dirpath, dirnames, _filenames in os.walk(
-            root, topdown=True, followlinks=False
-        ):
-            widen(dirpath)
-            for name in dirnames:
-                widen(os.path.join(dirpath, name))
+        _widen_tree_dirs(root)
     # Finally the files, bottom-up, now that every directory holding one can
-    # actually be listed.
-    for dirpath, dirnames, filenames in os.walk(root, topdown=False, followlinks=False):
+    # actually be listed. Collected top-down via `_walk_real_tree` and reversed
+    # because `os.walk(..., topdown=False)` enters junctions before yielding
+    # them, where pruning `dirnames` has no effect.
+    for dirpath, dirnames, filenames in reversed(list(_walk_real_tree(root))):
         for name in (*filenames, *dirnames):
-            widen(os.path.join(dirpath, name))
+            _widen_path(os.path.join(dirpath, name))
 
 
 @pytest.fixture(autouse=True)
@@ -976,6 +1076,28 @@ class _MockIngestor:
 @pytest.fixture
 def mock_ingestor() -> _MockIngestor:
     return _MockIngestor()
+
+
+# Mode bits bind only a non-root user on POSIX: root enters a mode-000
+# folder anyway, and Windows ignores the bits.
+needs_binding_permissions = pytest.mark.skipif(
+    sys.platform == rag_cs.PLATFORM_WINDOWS or os.geteuid() == 0,
+    reason="needs POSIX permissions that bind the user running the tests",
+)
+
+
+@contextmanager
+def entry_denied(directory: Path) -> Iterator[None]:
+    """Hold `directory` at mode 000: its parent lists it, nothing in it is reached.
+
+    A folder cgr may not enter (issue #3748). The mode is restored on the
+    way out, so the fixture that made the folder can remove it.
+    """
+    directory.chmod(0o000)
+    try:
+        yield
+    finally:
+        directory.chmod(0o755)
 
 
 def run_updater(

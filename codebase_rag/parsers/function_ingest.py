@@ -17,6 +17,7 @@ from ..types_defs import (
     CppDefinitionSpan,
     CSharpCallShape,
     DeferredCppInherit,
+    DeferredLeanInstance,
     DeferredParentLink,
     FunctionLocation,
     FunctionLocations,
@@ -48,6 +49,8 @@ from .go import interfaces as go_interfaces
 from .go import utils as go_utils
 from .go.builds import GoBuilds
 from .js_ts import utils as js_ts_utils
+from .lean import utils as lean_utils
+from .lean.names import lean_candidates
 from .lua import utils as lua_utils
 from .parameter_nodes import (
     PendingParameterType,
@@ -80,6 +83,7 @@ if TYPE_CHECKING:
     from ..services import IngestorProtocol
     from ..types_defs import LanguageQueries
     from .handlers import LanguageHandler
+    from .import_processor import ImportProcessor
 
 
 def _name_start_point(func_node: Node) -> tuple[int, int]:
@@ -330,6 +334,7 @@ class FunctionIngestMixin:
     repo_path: Path
     project_name: str
     function_registry: FunctionRegistryTrieProtocol
+    import_processor: ImportProcessor
     simple_name_lookup: SimpleNameLookup
     module_qn_to_file_path: dict[str, Path]
     go_package_names: dict[str, str]
@@ -357,6 +362,7 @@ class FunctionIngestMixin:
     _deferred_cpp_prototypes: list[_DeferredCppPrototype]
     class_inheritance: dict[str, list[str]]
     _deferred_cpp_inherits: list[DeferredCppInherit]
+    _deferred_lean_instances: list[DeferredLeanInstance]
     rehydrated_definition_paths: dict[str, str]
     class_owner_module: dict[str, str]
     csharp_methods: set[str]
@@ -416,6 +422,27 @@ class FunctionIngestMixin:
             self._record_free_function_return_type(
                 func_node, language, resolution.qualified_name
             )
+            if language == cs.SupportedLanguage.LEAN:
+                self.import_processor.lean_declaration_modules[
+                    resolution.qualified_name
+                ] = module_qn
+                self._defer_lean_instance(func_node, module_qn)
+
+    def _defer_lean_instance(self, func_node: Node, module_qn: str) -> None:
+        # `instance : C T`: which declarations `C` and `T` are is settled
+        # once every file's types are registered (_resolve_lean_instances).
+        parts = lean_utils.lean_instance_parts(func_node)
+        if parts is None:
+            return
+        scope = lean_utils.lean_scope_at(func_node)
+        class_name, type_name = parts
+        self._deferred_lean_instances.append(
+            DeferredLeanInstance(
+                module_qn,
+                tuple(lean_candidates(class_name, scope)),
+                tuple(lean_candidates(type_name, scope)),
+            )
+        )
 
     def _skip_language_function(
         self,
@@ -437,6 +464,11 @@ class FunctionIngestMixin:
                 )
             case cs.SupportedLanguage.GO:
                 return self._defer_go_receiver_method(func_node, module_qn)
+            case cs.SupportedLanguage.LEAN:
+                # A declaration the source gives no name (`theorem : P`, an
+                # `instance` with no type to be named after) is not given
+                # an invented one.
+                return lean_utils.lean_declaration_name(func_node) is None
             case (
                 cs.SupportedLanguage.PYTHON
                 | cs.SupportedLanguage.TS
@@ -1964,7 +1996,7 @@ class FunctionIngestMixin:
             props.update(rs_utils.function_visibility_props(func_node))
         props.update(fingerprint_props(func_node))
         props.update(anchor_hash_props(func_node, decorators))
-        props.update(decorated_start_props(func_node))
+        props.update(decorated_start_props(func_node, language))
         return props
 
     def _create_function_relationships(
@@ -2286,11 +2318,8 @@ class FunctionIngestMixin:
         from .csharp import utils as csharp_utils
 
         class_qn = self._csharp_scope_qn(class_node, module_qn, file_path)
-        cs_name, cs_params = csharp_utils.extract_method_signature(func_node)
-        method_qualified_name = None
-        if cs_name and cs_params:
-            param_sig = cs.SEPARATOR_COMMA_SPACE.join(cs_params)
-            method_qualified_name = f"{class_qn}.{cs_name}({param_sig})"
+        leaf = csharp_utils.member_qn_leaf(func_node)
+        method_qualified_name = f"{class_qn}.{leaf}" if leaf else None
 
         ingested_qn = ingest_method(
             func_node,

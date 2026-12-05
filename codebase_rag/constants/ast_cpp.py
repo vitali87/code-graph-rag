@@ -55,6 +55,9 @@ class CppNodeType(StrEnum):
     VARIADIC_PARAMETER_DECLARATION = "variadic_parameter_declaration"
     VARIADIC_DECLARATOR = "variadic_declarator"
     INIT_DECLARATOR = "init_declarator"
+    # `auto [tag, dispatch] = callbacks;`: one declarator binding every name
+    # in the brackets (Greptile, PR #2948).
+    STRUCTURED_BINDING_DECLARATOR = "structured_binding_declarator"
     TEMPLATE_TYPE = "template_type"
     FIELD_EXPRESSION = "field_expression"
     COMPOUND_STATEMENT = "compound_statement"
@@ -389,9 +392,26 @@ CPP_OP_LEFT_SHIFT = "<<"
 # READ of that handle's resource (issue #714).
 CPP_OP_RIGHT_SHIFT = ">>"
 TS_CPP_FOR_RANGE_LOOP = "for_range_loop"
+TS_CPP_FOR_STATEMENT = "for_statement"
+TS_CPP_IF_STATEMENT = "if_statement"
+TS_CPP_WHILE_STATEMENT = "while_statement"
 # Switch family: cases may fall through; a default arm is a
 # case_statement without a `value` field.
 TS_CPP_SWITCH_STATEMENT = "switch_statement"
+TS_CPP_CATCH_CLAUSE = "catch_clause"
+# Statements whose own header can declare a name (`for (auto x = ...;;)`,
+# `if (auto p = ...)`, `catch (E e)`): it is in scope to the statement's end,
+# not the end of the block around it.
+CPP_HEADER_SCOPED_STATEMENTS = frozenset(
+    {
+        TS_CPP_FOR_STATEMENT,
+        TS_CPP_FOR_RANGE_LOOP,
+        TS_CPP_IF_STATEMENT,
+        TS_CPP_WHILE_STATEMENT,
+        TS_CPP_SWITCH_STATEMENT,
+        TS_CPP_CATCH_CLAUSE,
+    }
+)
 TS_CPP_CASE_STATEMENT = "case_statement"
 # field_expression = `obj.field` (argument/field); subscript_expression =
 # `arr[i]` (argument/indices). Inert for C++ I/O, wired for shape correctness.
@@ -444,6 +464,10 @@ CPP_ARGUMENT_TOKEN_PATTERN = CPP_LITERAL_PATTERN + rb"|[()]"
 # Two words in a row (`int a`, `const T& x`) declare a parameter; a macro's
 # arguments are expressions.
 CPP_DECLARED_NAME_PATTERN = rb"\b[A-Za-z_]\w*\s+[A-Za-z_]\w*\b"
+# What a quoted `#include` path splits into segments at: its quotes and the
+# separators `os.path.normpath` reads, so the name of the file it resolves
+# to stands alone between two of them (Windows reads a backslash too).
+CPP_INCLUDE_PATH_SEPARATORS_PATTERN = r'["/\\]'
 CPP_OPEN_PAREN = b"("
 CPP_CLOSE_PAREN = b")"
 CPP_BLANK_BYTE = ord(" ")

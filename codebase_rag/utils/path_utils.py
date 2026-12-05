@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import NamedTuple
 
 from pathspec import GitIgnoreSpec, PathSpec, RegexPattern
@@ -286,6 +286,26 @@ def compiled_ignore_spec(patterns: frozenset[str]) -> _IgnoreMatcher:
     )
 
 
+def ignore_line_error(line: str) -> ValueError | re.error | None:
+    """Why pathspec refuses `line` as an ignore pattern, or None if it takes it.
+
+    `compiled_ignore_spec` compiles a pattern set at once, so a single line it
+    refuses, such as one ending in a backslash with nothing left to escape,
+    failed the whole run (#3723). The ignore files are checked line by line as
+    they are read, so such a line is left out on its own. A line can end up
+    among the plain patterns or in an ordered `.gitignore` block, so it is
+    compiled the way each of them compiles it. pathspec refuses some lines
+    itself (ValueError) and hands others, such as the backwards range
+    `[z-a]`, to `re.compile`, which raises `re.error`.
+    """
+    try:
+        PathSpec.from_lines(cs.GITWILDMATCH_STYLE, [line])
+        GitIgnoreSpec.from_lines([line])
+    except (ValueError, re.error) as error:
+        return error
+    return None
+
+
 def matches_ignore_patterns(rel_path_str: str, patterns: frozenset[str]) -> bool:
     return compiled_ignore_spec(patterns).match_file(rel_path_str)
 
@@ -403,8 +423,199 @@ def is_symlink_entry(path: str | os.PathLike[str]) -> bool:
     already declined to enter linked directories. `os.path.islink` judges the
     entry itself and answers False on any error, and a dangling link or a
     cycle is a link like any other.
+
+    A Windows directory junction is no link to `os.path.islink`, so the walk
+    enters one; `is_junction_left_out` leaves out, as a link, one that names
+    a folder outside the repository or one the walk entered on its way to it.
     """
     return os.path.islink(path)
+
+
+def is_junction_left_out(path: str | os.PathLike[str], repo_path: Path) -> bool:
+    """Whether a repository walk leaves this entry out as a junction, reporting
+    it as it reports a link: one naming a folder outside the repository, or
+    one naming a folder the walk entered on its way to the junction.
+
+    `os.walk` enters a Windows directory junction, so the walk indexed what
+    one named wherever it pointed, while the structure pass leaves out a
+    folder that resolves outside the root: those files became modules with
+    no parent (issue #3740). Content beyond `--repo-path` is never indexed
+    through a link (issue #2451), nor through a junction. And one naming its
+    own folder or an ancestor was entered again at every level until the
+    path grew too long, two of them doubling the walk each time. The way
+    down is the root and each folder below it to the junction's own, each
+    by its real path, so a cycle through other junctions is a loop too.
+
+    A junction is judged by its target as `os.readlink` reads it, so a
+    dangling one by where it points, and one whose target cannot be read is
+    left out. Any other junction is entered, as before. Always False off
+    Windows, where `os.path.isjunction` is.
+    """
+    if not os.path.isjunction(path):
+        return False
+    try:
+        target = os.readlink(path)
+        folder = Path(os.path.dirname(path))
+        resolved = Path(folder, without_verbatim_prefix(target)).resolve()
+        way_down = [entered.resolve() for entered in _way_down(folder, repo_path)]
+        return junction_left_out(resolved, way_down, repo_path.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return True
+
+
+def junction_left_out(
+    target: PurePath, way_down: Iterable[PurePath], root: PurePath
+) -> bool:
+    """Whether a junction whose resolved target is `target` is left out: it
+    is outside the resolved `root`, or the same folder as one of `way_down`,
+    the real paths of the folders entered to reach it.
+
+    Each path is compared without the `\\\\?\\` prefix where a drive or share
+    follows it and as its flavour compares (without case on Windows):
+    `Path.resolve()` keeps a prefix it is given, so a root spelled with one
+    held no target spelled without it.
+    """
+    spelled = _comparable(target)
+    return not spelled.is_relative_to(_comparable(root)) or any(
+        spelled == _comparable(entered) for entered in way_down
+    )
+
+
+def _comparable(path: PurePath) -> PurePath:
+    return type(path)(without_verbatim_prefix(str(path)))
+
+
+def _way_down(folder: Path, repo_path: Path) -> list[Path]:
+    """The folders a walk of `repo_path` entered to reach `folder`: the root,
+    each folder below it, `folder` last."""
+    try:
+        parts = folder.relative_to(repo_path).parts
+    except ValueError:
+        return [folder]
+    way_down = [repo_path]
+    for part in parts:
+        way_down.append(way_down[-1] / part)
+    return way_down
+
+
+def without_verbatim_prefix(path: str) -> str:
+    """`path` without the `\\\\?\\` prefix `os.readlink` gives a junction's target,
+    where a drive or a share follows it.
+
+    `Path.resolve()` keeps a prefix it is given, so a target spelled with
+    one would never compare as inside the root. Any other path keeps it: a
+    volume's name after it is no path on a drive.
+    """
+    if path.startswith(cs.WINDOWS_VERBATIM_UNC_PREFIX):
+        return cs.WINDOWS_UNC_PREFIX + path[len(cs.WINDOWS_VERBATIM_UNC_PREFIX) :]
+    rest = path[len(cs.WINDOWS_VERBATIM_PREFIX) :]
+    if (
+        path.startswith(cs.WINDOWS_VERBATIM_PREFIX)
+        and rest[1:2] == cs.WINDOWS_DRIVE_SEPARATOR
+    ):
+        return rest
+    return path
+
+
+def walk_tree(
+    top: str | os.PathLike[str],
+) -> Iterator[tuple[str, list[str], list[str]]]:
+    """`os.walk(top)`, top-down, entering no Windows junction the repository
+    walk leaves out (`is_junction_left_out`, judged against `top`).
+
+    `os.walk` and `rglob` enter every junction, as one is no link to
+    `os.path.islink`, so each walk of the repository besides the indexer's
+    (the import maps', the build files', the contracts') went on down one
+    naming a folder on its own way down until the path grew too long, two
+    of them doubling the walk at every level: the run never ended (issue
+    #3740). The caller prunes the folders it is given as it would
+    `os.walk`'s. Off Windows it is `os.walk`.
+    """
+    root = Path(top)
+    for dirpath, dirnames, filenames in os.walk(top):
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if not is_junction_left_out(os.path.join(dirpath, name), root)
+        ]
+        yield dirpath, dirnames, filenames
+
+
+def rglob_files(top: Path, pattern: str) -> Iterator[Path]:
+    """What `top.rglob(pattern)` finds that is no folder, walked by
+    `walk_tree`, as `rglob` enters every junction too.
+
+    A folder whose name matches is left out: each caller keeps only the
+    regular files it finds.
+    """
+    for dirpath, _dirnames, filenames in walk_tree(top):
+        for name in fnmatch.filter(filenames, pattern):
+            yield Path(dirpath, name)
+
+
+def is_special_file_entry(path: str | os.PathLike[str]) -> bool:
+    """Whether a repository walk leaves this entry out as a pipe, socket or device.
+
+    Opening a named pipe blocks until something writes to it, so hashing one
+    hung the run for good (issue #3721), and a device can be read forever.
+    Judged by `os.lstat`, which never opens the entry. A regular file and a
+    directory are not special, nor is a link, which `is_symlink_entry` judges
+    on its own. An entry `lstat` cannot read is not special either: the
+    unreadable-file handling deals with it, as it did before.
+    """
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return False
+    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode))
+
+
+def is_regular_file(path: str | os.PathLike[str]) -> bool:
+    """Whether a file a reader found by listing a directory itself may be read.
+
+    The walk leaves pipes, sockets and devices out (`is_special_file_entry`),
+    but a resolver that lists folders on its own sees them, and opening a
+    named pipe blocks until something writes to it: one manifest or source
+    of that name hung the whole run (issue #3721). `os.path.isfile` follows
+    a link, so a link to a pipe counts as the pipe, and holds for a regular
+    file only; a path it cannot stat reads as absent, as a failed read did.
+    """
+    return os.path.isfile(path)
+
+
+def is_enterable_dir(path: str | os.PathLike[str]) -> bool:
+    """Whether the walk would list this directory and reach what is in it.
+
+    `os.walk` indexes a directory's contents only when it may both read
+    (list) and search (reach the entries of) it, and passes over one it may
+    not without a word, so nothing inside such a directory reaches the
+    graph. A reader that maps names to directories on its own, such as
+    source-root discovery, asks this to agree with the walk: an import
+    resolved into a folder cgr may not enter names nothing the graph holds
+    (issues #3748, #3750). Never raises. Root, and Windows, where the mode
+    bits do not bind, read every directory as enterable.
+    """
+    return os.path.isdir(path) and os.access(path, os.R_OK | os.X_OK)
+
+
+def is_utf8_name(name: str) -> bool:
+    """Whether a name from a repository walk can be stored as text.
+
+    `os.walk` decodes bytes that are not valid UTF-8 as lone surrogates
+    (PEP 383), and no surrogate encodes: one such file or directory name
+    reached the graph's keys and the hand-off files, and failing to write it
+    ended the whole run (issue #3722). The walk leaves such an entry out.
+    """
+    try:
+        name.encode(cs.ENCODING_UTF8)
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def readable_name(name: str) -> str:
+    """A path `is_utf8_name` rejects, spelled for a log: each bad byte as `\\xff`."""
+    return os.fsencode(name).decode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_BACKSLASHREPLACE)
 
 
 def is_ignored_filename(name: str) -> bool:
@@ -898,12 +1109,64 @@ def _skipped_link(
     return True
 
 
+def _skipped_dir_link(
+    dirpath: str,
+    name: str,
+    rel_path_str: str,
+    on_symlink: Callable[[str], None] | None,
+    repo_path: Path,
+) -> bool:
+    """Whether the walk leaves this folder out as a link or as a junction
+    naming one outside the repository or on its way down, reporting it if
+    so."""
+    path = os.path.join(dirpath, name)
+    if not (is_symlink_entry(path) or is_junction_left_out(path, repo_path)):
+        return False
+    if on_symlink is not None:
+        on_symlink(rel_path_str)
+    return True
+
+
+def _skipped_name(
+    name: str, rel_path_str: str, on_undecodable: Callable[[str], None] | None
+) -> bool:
+    """Whether the walk leaves this entry out by its name, reporting it if so."""
+    if is_utf8_name(name):
+        return False
+    if on_undecodable is not None:
+        on_undecodable(rel_path_str)
+    return True
+
+
+def _skipped_special(
+    dirpath: str,
+    name: str,
+    rel_path_str: str,
+    on_special: Callable[[str], None] | None,
+) -> bool:
+    """Whether the walk leaves this file out as a pipe, socket or device."""
+    if not is_special_file_entry(os.path.join(dirpath, name)):
+        return False
+    if on_special is not None:
+        on_special(rel_path_str)
+    return True
+
+
+def walk_position(rel_path: str) -> tuple[tuple[str, ...], str]:
+    """Where `walk_eligible_files` yields a file, which is the order a clean
+    build parses in: a directory's files by name, then its subdirectories'."""
+    path = PurePosixPath(rel_path)
+    return path.parent.parts, path.name
+
+
 def walk_eligible_files(
     repo_path: Path,
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
     on_dir: Callable[[str, str], None] | None = None,
     on_symlink: Callable[[str], None] | None = None,
+    on_special: Callable[[str], None] | None = None,
+    on_undecodable: Callable[[str], None] | None = None,
 ) -> Iterator[tuple[str, str, str]]:
     """Yield ``(dirpath, filename, rel_path)`` for every indexable file, in order.
 
@@ -921,9 +1184,15 @@ def walk_eligible_files(
     ``on_dir`` receives ``(dir_key, dirpath)`` per visited directory, for the
     indexer's mtime bookkeeping; it must not mutate the walk.
 
-    A symbolic link is never walked (`is_symlink_entry`), and ``on_symlink``
-    receives the repo-relative path of each one the ignore rules would
-    otherwise have let through, file or directory.
+    A symbolic link is never walked (`is_symlink_entry`), nor a Windows
+    junction naming a folder outside the repository or one the walk entered
+    on its way to it (`is_junction_left_out`),
+    and ``on_symlink`` receives the repo-relative path of each one the ignore
+    rules would otherwise have let through, file or directory. The same goes for a pipe,
+    socket or device (`is_special_file_entry`, reported to ``on_special``)
+    and for a file or directory whose name is not valid UTF-8
+    (`is_utf8_name`, reported to ``on_undecodable``): only regular files the
+    graph can name are yielded.
     """
     repo_str = str(repo_path)
     # A repo path that already ends in a separator (the filesystem root, "/")
@@ -939,19 +1208,28 @@ def walk_eligible_files(
             d
             for d in dirnames
             if should_keep_dir(d, dir_prefix, exclude_paths, unignore_paths)
-            and not _skipped_link(dirpath, d, f"{dir_prefix}{d}", on_symlink)
+            and not _skipped_dir_link(
+                dirpath, d, f"{dir_prefix}{d}", on_symlink, repo_path
+            )
+            and not _skipped_name(d, f"{dir_prefix}{d}", on_undecodable)
         )
         for fname in sorted(filenames):
             if fname in state_filenames:
                 continue
             rel_path_str = f"{dir_prefix}{fname}"
-            if not should_skip_rel_file(
-                rel_path_str,
-                dir_parts,
-                exclude_paths=exclude_paths,
-                unignore_paths=unignore_paths,
-            ) and not _skipped_link(dirpath, fname, rel_path_str, on_symlink):
-                yield dirpath, fname, rel_path_str
+            if (
+                should_skip_rel_file(
+                    rel_path_str,
+                    dir_parts,
+                    exclude_paths=exclude_paths,
+                    unignore_paths=unignore_paths,
+                )
+                or _skipped_link(dirpath, fname, rel_path_str, on_symlink)
+                or _skipped_name(fname, rel_path_str, on_undecodable)
+                or _skipped_special(dirpath, fname, rel_path_str, on_special)
+            ):
+                continue
+            yield dirpath, fname, rel_path_str
 
 
 def rescued_files(
@@ -1000,11 +1278,14 @@ def is_walked_dir(
     """Whether `walk_eligible_files` descends into this repo-relative directory.
 
     The walk prunes one level at a time, so a directory is reached only when
-    every ancestor passes `should_keep_dir` too.
+    every ancestor passes `should_keep_dir` too, under a name `is_utf8_name`
+    accepts.
     """
     prefix = ""
     for part in dir_parts:
-        if not should_keep_dir(part, prefix, exclude_paths, unignore_paths):
+        if not is_utf8_name(part) or not should_keep_dir(
+            part, prefix, exclude_paths, unignore_paths
+        ):
             return False
         prefix = f"{prefix}{part}{cs.SEPARATOR_SLASH}"
     return True
@@ -1024,7 +1305,7 @@ def is_eligible_rel_file(
     under one the user had excluded.
     """
     *dirs, filename = rel_path_str.split(cs.SEPARATOR_SLASH)
-    if filename in cs.CGR_STATE_FILENAMES:
+    if filename in cs.CGR_STATE_FILENAMES or not is_utf8_name(filename):
         return False
     dir_parts = tuple(dirs)
     if not is_walked_dir(dir_parts, exclude_paths, unignore_paths):

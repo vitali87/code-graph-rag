@@ -1,6 +1,6 @@
 [package]
 name = "cgr_graph_rs"
-version = "0.1.8"
+version = "0.1.31"
 edition = "2021"
 description = "Native acceleration for code-graph-rag: its embedded graph, and its indexer's tree walks"
 license = "MIT"
@@ -18,19 +18,73 @@ default = []
 
 [dependencies]
 blake2 = "0.11"
+# The engine's file hashes, the md5 the sync records (src/engine).
+md-5 = "0.11"
 pyo3 = { version = "0.30", features = ["abi3-py312"], optional = true }
-rusqlite = { version = "0.41", features = ["bundled"] }
+# The engine's thread pool (src/engine).
+rayon = "1.12"
+# The ignore rules' patterns (src/engine/ignore), a port of pathspec's
+# gitignore regexes. Already in the build through tree-sitter, with the
+# same features, so this adds no crate.
+regex = "1.12"
+rusqlite = { version = "0.43", features = ["bundled"] }
 sha2 = "0.11"
 # The tree walks (src/trees) read the trees py-tree-sitter built, so this
 # runtime must lay out and walk a tree exactly as the one compiled into the
-# `tree-sitter` wheel cgr pins does: 0.26.8's node, tree, cursor, subtree
-# and language sources are byte-identical to py-tree-sitter 0.26.0's. Bump
+# `tree-sitter` wheel cgr pins does: 0.27.2's node, tree, cursor, subtree
+# and language sources are byte-identical to py-tree-sitter 0.27.0's. Bump
 # the two together, as AGENTS.md describes; `TreeBridge` refuses any other
 # py-tree-sitter version, and test_native_trees.py any other pair of pins.
-tree-sitter = "=0.26.8"
+tree-sitter = "=0.27.2"
+# The grammars compiled in (src/grammars, PHASE2_FRAME.md section 11), each
+# exactly as uv.lock holds its Python package: Go's release, and the patched
+# C and C++ forks (issues #555 and #2424) at their commits, from git because
+# crates.io has only the unpatched ones. The parser loader hands py-tree-sitter
+# the C and C++ grammars compiled here, so both engines parse them alike on
+# every install. Each moves with its Python pin, by hand (AGENTS.md);
+# test_grammar_pins.py fails while the two disagree.
+tree-sitter-c = { git = "https://github.com/vitali87/tree-sitter-c", rev = "fa327ad98f847f8173fc46926be4165c7971f960" }
+tree-sitter-cpp = { git = "https://github.com/vitali87/tree-sitter-cpp", rev = "b4a7be2f62f36dd460a14b2d1728d42d81d2c486" }
+tree-sitter-go = "=0.25.0"
+# Lean 4 (issue #3838) has no Python package, so the crate is its only
+# grammar: py-tree-sitter parses Lean with the copy compiled here, as it
+# does C and C++. The exact crates.io release, which carries its generated
+# `parser.c` and the layout scanner. It names the tree-sitter 0.25 runtime
+# for its entry point's return type; `[patch.crates-io]` below says how that
+# builds beside the 0.27.2 pinned above.
+tree-sitter-lean4 = "=0.3.0"
+# The grammars' entry points (`LanguageFn`). Already in the build through
+# tree-sitter, so this adds no crate.
+tree-sitter-language = "0.1"
+
+# The engine's state files (src/engine/state): `O_NOFOLLOW` for the temporary
+# cache, and `ELOOP` among the errors that say a path is gone. Already linked
+# through pyo3, so this adds no crate to the wheel.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The reparse tag of an entry Rust calls a link (src/engine/lstat.rs), which
+# std does not expose: Python counts only a symbolic link's tag as a link, so
+# its walk enters a junction (#3740). Only what that one call needs.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
+] }
 
 [dev-dependencies]
 tree-sitter-python = "=0.25.0"
+
+# tree-sitter-lean4 0.3.0 depends on `tree-sitter = "0.25"`, where every
+# other grammar depends on tree-sitter-language. Cargo allows one crate per
+# `links` value and every tree-sitter runtime declares `links =
+# "tree-sitter"`, so the real 0.25 cannot be resolved beside the 0.27.2 the
+# tree walks need. The grammar uses the runtime for the `Language` type
+# alone, so a crate holding only that type takes 0.25's place, and no second
+# C runtime is compiled. The fuzz workspace carries the same patch. Drop
+# both, and the shim, when the grammar moves to tree-sitter-language.
+[patch.crates-io]
+tree-sitter = { path = "shims/tree-sitter-0.25" }
 
 [profile.release]
 lto = "thin"

@@ -382,7 +382,7 @@ class TestTokensResolveAsBefore:
     def test_the_option_is_still_a_repeatable_string(self, command: str) -> None:
         option = _option(command, "--capture")
         assert option.multiple
-        assert option.type.name == "str"
+        assert option.type_descriptor.annotation == list[str]
         assert option.default is None
         assert not option.required
 

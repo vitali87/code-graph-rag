@@ -69,6 +69,18 @@ CPP_FRONTEND_HYBRID_PENDING = (
 )
 CPP_FRONTEND_MACRO_CALLS = "Resolved {count} hybrid macro CALLS edge(s)"
 CPP_FRONTEND_EXPANSION_CALLS = "Resolved {count} hybrid expansion CALLS edge(s)"
+# The build lock the Go, C# and Java frontends share (parsers/build_lock.py).
+FRONTEND_BUILD_LOCK_UNUSABLE = (
+    "Frontend tool's build lock cannot be created ({error}); using tree-sitter"
+)
+FRONTEND_BUILD_LOCK_TIMED_OUT = (
+    "Frontend tool's build lock {lock} is still held by another process after "
+    "{seconds:g}s; using tree-sitter"
+)
+FRONTEND_BUILD_ARTIFACT_STALE = (
+    "Frontend tool's build finished but left {artifact} missing or older than "
+    "its sources; using tree-sitter"
+)
 CSHARP_FRONTEND_RUNNING = "--- C# Roslyn frontend: {path} ---"
 CSHARP_FRONTEND_UNAVAILABLE = (
     "C# Roslyn frontend enabled but dotnet is unavailable; using tree-sitter"
@@ -127,14 +139,18 @@ GO_FRONTEND_TOOLCHAIN_TOO_OLD = (
 )
 GO_FRONTEND_BUILD_FAILED_EARLIER = (
     "Go frontend tool failed to build with {version} on an earlier sync; using "
-    "tree-sitter. It is retried in {minutes} min, or sooner when Go or the "
-    "helper changes or {marker} is deleted"
+    "tree-sitter. It is retried in {minutes} min, or sooner when Go, a GO* "
+    "environment variable the build reads or the helper changes or {marker} "
+    "is deleted"
 )
 GO_FRONTEND_PARSE_FAILED = (
     "Go frontend produced no parseable JSON; using tree-sitter.\n"
     "stdout: {stdout}\nstderr: {stderr}"
 )
 GO_FRONTEND_RUN_FAILED = "Go frontend tool did not finish ({error}); using tree-sitter"
+GO_FRONTEND_RUN_NOT_UTF8 = (
+    "Go frontend tool printed output that is not UTF-8; using tree-sitter"
+)
 GO_FRONTEND_ANCHOR_DEGRADED = (
     "Go frontend tool failed for module anchor {anchor}; that module falls back "
     "to tree-sitter while the others keep their compiler facts. Recorded in "
@@ -143,6 +159,15 @@ GO_FRONTEND_ANCHOR_DEGRADED = (
 GO_FRONTEND_NO_FACTS = (
     "Go frontend produced no facts; every join falls back to tree-sitter. "
     "Tool diagnostics:\n{stderr}"
+)
+GO_FRONTEND_QUERY_FAILED = (
+    "Go frontend: `{command}` failed ({error}); pipes in the folders it would "
+    "name are not kept out of the type checker's loads"
+)
+GO_FRONTEND_REPLACE_LISTING_CUT = (
+    "Go frontend stopped listing the replace target {target} after {limit} "
+    "entries; a named pipe past them can still hold the type checker up until "
+    "its timeout"
 )
 # A run rooted at a path that is neither a file nor a directory used to walk
 # nothing and report success (issue #1651): a deleted or mistyped target was
@@ -179,6 +204,10 @@ REGISTRY_REHYDRATED = "Rehydrated {count} definitions from the graph for resolut
 IMPORT_STATE_RESTORED = (
     "Restored the imports of {count} unchanged modules the re-parsed files reach"
 )
+C_INCLUDERS_UNREAD = (
+    "Could not read which files include the re-parsed C/C++ headers; a call "
+    "in one may miss a static function of a file that includes it."
+)
 INCREMENTAL_REBUILD_INBOUND = "Restored {count} inbound edges from unchanged files"
 MARKDOWN_BROKEN_LINKS = (
     "{count} relative Markdown link(s) in {documents} document(s) point at files "
@@ -204,6 +233,10 @@ SQL_FUNCTIONS_UNPARSED = (
     "{path}: {count} CREATE FUNCTION statement(s) could not be parsed and are "
     "not in the graph (tree-sitter-sql cannot read their header, e.g. OUT/INOUT "
     "parameters)"
+)
+LEAN_DECLARATIONS_UNPARSED = (
+    "{path}: {count} Lean declaration(s) could not be parsed and are not in "
+    "the graph (tree-sitter-lean4 reads a subset of Lean's syntax)"
 )
 DEF_PARSE_FAILED = "Failed to parse or ingest {path}: {error}"
 DEF_PARSING_DEPENDENCY = "  Parsing dependency file: {path}"
@@ -421,6 +454,10 @@ CGRIGNORE_LOADED = (
     "Loaded {exclude_count} exclude and {unignore_count} unignore patterns from {path}"
 )
 CGRIGNORE_READ_FAILED = "Failed to read {path}: {error}"
+CGRIGNORE_LINE_SKIPPED = (
+    "Skipping line {line_number} of {path}, which is not a valid ignore "
+    "pattern: {error}"
+)
 
 CGR_INSTRUCTIONS_LOADED = "Loaded project instructions from {path} ({chars} chars)"
 CGR_INSTRUCTIONS_READ_FAILED = "Failed to read project instructions {path}: {error}"
@@ -1333,17 +1370,21 @@ HASH_CACHE_SAVE_FAILED = (
     "Failed to save hash cache to {path}: {error} "
     "(errno={errno} strerror={strerror} failing_path={failing_path})"
 )
-# A scoped re-ingest backdates the hash cache to the instant it observed
-# (`_reingest_update_hashes`); these name that step, distinct from the
-# atomic publish's own temporary-file cleanup below.
-REINGEST_CACHE_STAMP_FAILED = (
-    "Could not backdate {path} to the observed instant ({error}); removing it so "
-    "the next run rebuilds rather than trusting a stamp that can hide edits"
+# A scoped re-ingest publishes the hash cache stamped with the instant it
+# observed (`_reingest_update_hashes`). When that fails it keeps the previous
+# cache, unless the cache alone owed a skipped EXPOSES cleanup; these name
+# that removal, distinct from the atomic publish's own temporary-file cleanup
+# below. The publish logs its own cause first.
+REINGEST_CACHE_PUBLISH_FAILED = (
+    "Could not publish {path} stamped with the observed instant; removing it so "
+    "the next run rebuilds rather than trusting a cache that does not record the "
+    "EXPOSES cleanup this re-ingest owes"
 )
-REINGEST_CACHE_STAMP_CLEANUP_FAILED = (
-    "Could not remove {path} after its backdate failed ({error}); it keeps a write "
-    "time later than any edit made during this run, so the next run may skip that "
-    "file. Delete it by hand, or re-run once the path is writable"
+REINGEST_CACHE_PUBLISH_CLEANUP_FAILED = (
+    "Could not remove {path} after its publish failed ({error}); it still marks "
+    "every file confirmed, so the next run may treat the project as in sync and "
+    "skip the EXPOSES cleanup this re-ingest owes. Delete it by hand, or re-run "
+    "once the path is writable"
 )
 CACHE_STAMP_CLEANUP_FAILED = (
     "Could not remove the temporary cache file {path} ({error}); it is inert, since "
@@ -1567,6 +1608,39 @@ SYMLINKS_SKIPPED = (
     "the repository is never read and one inside it is indexed only under its "
     "own path (each is logged at DEBUG)"
 )
+# Nor is a pipe, socket or device, which reading could block on for good
+# (issue #3721), or a name that is not valid UTF-8, which the graph cannot
+# store (issue #3722). Each list is one warning per run.
+SPECIAL_FILES_SKIPPED = (
+    "Skipped {count} special file(s) (named pipes, sockets or devices), which "
+    "are never opened: {paths}"
+)
+UNDECODABLE_NAMES_SKIPPED = (
+    "Skipped {count} path(s) whose names are not valid UTF-8, which the graph "
+    "cannot store: {paths}"
+)
+# The Rust engine's frame checked against Python's walk (engine_frame.py):
+# on any difference the run uses Python's plan.
+ENGINE_FRAME_PLAN_DIFFERS = (
+    "The Rust engine's file plan for {repo} differs from Python's, first at "
+    "{first}; this run uses Python's"
+)
+ENGINE_FRAME_CHANGES_DIFFER = (
+    "The Rust engine's change detection for {repo} differs from Python's, "
+    "first at {first}; this run uses Python's"
+)
+ENGINE_FRAME_STRUCTURE_DIFFERS = (
+    "The Rust engine's folder structure for {repo} differs from Python's, "
+    "first at {first}; this run uses Python's"
+)
+ENGINE_FRAME_FILE_ROWS_DIFFER = (
+    "The Rust engine's File rows for {repo} differ from Python's, first at "
+    "{first}; this run uses Python's"
+)
+ENGINE_FRAME_MODULES_DIFFER = (
+    "The Rust engine's module names for {repo} differ from Python's, first at "
+    "{first}; this run uses Python's"
+)
 
 # Exclude prompt logs
 EXCLUDE_INVALID_INDEX = "Invalid index: {index} (out of range)"
@@ -1593,6 +1667,17 @@ CAPTURE_DEPENDENCY_GAP = (
     "obeying as requested (edges may be incomplete)"
 )
 CAPTURE_RESOLVED = "Capture enabled: {rels}"
+
+# Index engine selection logs. Rust asked for by name is warned about, once per
+# process; asked through a default it is only noted, since a `.env` that works
+# on one build must not warn on another.
+INDEX_ENGINE_NOT_ON_RUST = (
+    "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
+    "index it on; {language} indexes on Python"
+)
+INDEX_ENGINE_DEFAULT_NOT_ON_RUST = (
+    "Index engine: this build cannot index {languages} on Rust, so they index on Python"
+)
 
 WEB_SEARCH_QUERY = "Web search ({provider}): query {digest}"
 WEB_SEARCH_HTTP_ERROR = "Web search returned HTTP {status} for query {digest}"

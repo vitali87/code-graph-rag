@@ -1,12 +1,14 @@
 import os
 import posixpath
 import re
+import threading
 import tomllib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from copy import deepcopy
 from enum import Enum, auto
 from functools import lru_cache
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Self
 
 from loguru import logger
 from tree_sitter import Language, Node, Parser
@@ -43,10 +45,14 @@ from ..utils.path_utils import (
     base_module_qn,
     cached_relative_path,
     declaration_extension,
+    is_regular_file,
+    is_special_file_entry,
+    is_utf8_name,
     module_extension,
-    should_keep_dir,
+    rglob_files,
     should_skip_rel_file,
     walk_eligible_files,
+    walk_position,
 )
 from ..utils.source_encoding import grammar_bytes
 from .cpp.utils import cpp_include_local_name
@@ -80,6 +86,8 @@ from .js_ts.reexports import (
     js_ts_module_qn,
 )
 from .js_ts.utils import get_js_ts_language_obj
+from .lean import utils as lean_utils
+from .lean.names import LeanNames
 from .lua import utils as lua_utils
 from .php.namespaces import declared_namespace
 from .python_source_roots import discover_python_source_roots, resolve_via_source_roots
@@ -309,6 +317,16 @@ def _rs_char_escape_end(source: str, k: int) -> int:
     if k < n and source[k] == "x":
         return k + 3
     return k + 1
+
+
+class _ThreadJuliaParser(threading.local):
+    # The Julia fallback's lazily loaded parser, one per thread.
+    def __init__(self) -> None:
+        self.loaded = False
+        self.parser: Parser | None = None
+
+
+_JULIA_PARSER = _ThreadJuliaParser()
 
 
 class RustEntryDecls(NamedTuple):
@@ -649,7 +667,8 @@ def _warn_unparseable_tsconfig(path: Path, _mtime_ns: int) -> None:
 def _child_dirs(path: Path) -> list[Path]:
     # Immediate subdirectories worth searching, pruning dependency/build/VCS trees
     # at traversal time so we never stat into node_modules (thousands of package
-    # tsconfigs) or hidden dirs.
+    # tsconfigs) or hidden dirs. A folder the walk leaves out for its name goes
+    # too: an alias into it would carry that name into the import map (#3722).
     try:
         return sorted(
             child
@@ -657,6 +676,7 @@ def _child_dirs(path: Path) -> list[Path]:
             if child.is_dir()
             and child.name not in cs.TS_ALIAS_SKIP_DIRS
             and not child.name.startswith(cs.PATH_CURRENT_DIR)
+            and is_utf8_name(child.name)
         )
     except OSError:
         return []
@@ -674,7 +694,10 @@ def _find_tsconfig_files(repo_path: Path) -> list[Path]:
     for directory in search_dirs:
         for name in cs.TSCONFIG_FILENAMES:
             candidate = directory / name
-            if candidate.is_file():
+            # `is_regular_file` never raises: `Path.is_file` did on Python
+            # 3.12 and 3.13 inside a folder cgr may not enter, which ended
+            # the run before the walk began (#3748).
+            if is_regular_file(candidate):
                 found.append(candidate)
     return found
 
@@ -738,9 +761,11 @@ def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
         if not isinstance(entry, str) or not entry.startswith(cs.PATH_CURRENT_DIR):
             continue
         target = Path(os.path.normpath(cfg.parent / entry))
-        if not target.is_file():
+        # `is_regular_file`, as in `_find_tsconfig_files`: a base in a folder
+        # cgr may not enter is not followed, where `Path.is_file` raised (#3748).
+        if not is_regular_file(target):
             target = target.with_name(f"{target.name}{cs.TSCONFIG_EXTENSION}")
-        if target.is_file() and target.is_relative_to(repo_path):
+        if is_regular_file(target) and target.is_relative_to(repo_path):
             found.append(target)
     return found
 
@@ -2200,6 +2225,7 @@ class ImportProcessor:
         "import_mapping",
         "csharp_static_imports",
         "csharp_global_static_imports",
+        "csharp_global_usings",
         "java_static_imports",
         "commonjs_direct_exports",
         "esm_default_exports",
@@ -2231,7 +2257,10 @@ class ImportProcessor:
         "_julia_file_stems",
         "_julia_declared",
         "_julia_scope_declared",
-        "_julia_scope_map_keys",
+        "_julia_scope_bindings",
+        "_lean_names",
+        "_lean_private_imports",
+        "lean_declaration_modules",
         "_deferred_import_edges",
         "unresolved_specifiers",
         "unresolved_references",
@@ -2243,6 +2272,7 @@ class ImportProcessor:
         "_inferred_module_imports",
         "_csharp_module_namespaces",
         "_csharp_module_identifiers",
+        "_csharp_recovered_usings",
         "_cpp_declaration_mappings",
         "_cpp_include_targets",
         "_cpp_shadowed_include_targets",
@@ -2331,6 +2361,9 @@ class ImportProcessor:
         # compilation. Keyed by the DECLARING module, so a re-parse or a
         # removal of that file drops exactly its own directives.
         self.csharp_global_static_imports: dict[str, set[str]] = {}
+        # `global using N;` puts N's extension methods in scope in every file
+        # of the compilation; keyed by the declaring module as above.
+        self.csharp_global_usings: dict[str, set[str]] = {}
         # Java `import static` brings a class's static MEMBERS into bare-call
         # scope. import_mapping keys `import static C.m;` like a type import,
         # and files `import static C.*;` (members of CLASS C) under the same
@@ -2374,9 +2407,22 @@ class ImportProcessor:
         # include so non-C++ projects never pay for it.
         self._cpp_module_qn_map: dict[str, str] | None = None
         self._cpp_qn_to_rel: dict[str, str] = {}
-        # File module -> its nested-scope map keys; read unguarded on the
-        # re-ingest path, which never runs the per-run cache resets.
-        self._julia_scope_map_keys: dict[str, set[str]] = {}
+        # File module -> each nested-scope map key it wrote -> the bindings
+        # it wrote there; read unguarded on the re-ingest path, which never
+        # runs the per-run cache resets. A parse record, not a layout cache:
+        # the per-run resets keep it, so a file deleted in a later run still
+        # names what it wrote (#3787). The bindings, not just the keys: two
+        # files can write under one key, and each takes back only its own.
+        self._julia_scope_bindings: dict[str, dict[str, dict[str, str]]] = {}
+        # Lean's project-wide names and module paths, built on first use
+        # from the maps above (parsers.lean.names).
+        self._lean_names: LeanNames | None = None
+        # Per Lean module qn: the imports it keeps to itself, which do not
+        # reach what imports it (Lean's module system, `public import`).
+        self._lean_private_imports: dict[str, set[str]] = {}
+        # Per Lean declaration qn: the module that declares it, as the
+        # definition pass registered it (LeanNames._owning_module).
+        self.lean_declaration_modules: dict[str, str] = {}
         # IMPORTS edges held back until every file is parsed, so internal
         # targets verify against the full module registry (issue #652).
         self._deferred_import_edges: list[DeferredImportEdge] = []
@@ -2420,6 +2466,9 @@ class ImportProcessor:
         self._inferred_module_imports: dict[str, set[str]] = {}
         self._csharp_module_namespaces: dict[str, dict[str, set[str]]] = {}
         self._csharp_module_identifiers: dict[str, frozenset[str]] = {}
+        # An unchanged C# file's `using`s, as `import_mapping` records a
+        # parsed one's, read back for the type names its declarations write.
+        self._csharp_recovered_usings: dict[str, dict[str, str]] = {}
         # Scala packages need not mirror directories (issue #2450): each
         # file's package clauses, scanned when it is parsed, say which
         # modules declare a package an import names.
@@ -2817,10 +2866,15 @@ class ImportProcessor:
                 *self.java_generated_roots,
             ):
                 base = repo_path.joinpath(*root)
-                if base.joinpath(*parts).is_dir() or any(
-                    base.joinpath(
-                        *parts[: end - 1], f"{parts[end - 1]}{cs.EXT_JAVA}"
-                    ).is_file()
+                # Never raises: `Path.is_dir` and `is_file` did on Python 3.12
+                # and 3.13 inside a folder cgr may not enter, and the import
+                # parse lost every import of the file (#3750).
+                if os.path.isdir(base.joinpath(*parts)) or any(
+                    is_regular_file(
+                        base.joinpath(
+                            *parts[: end - 1], f"{parts[end - 1]}{cs.EXT_JAVA}"
+                        )
+                    )
                     for end in range(len(parts), 0, -1)
                 ):
                     return (
@@ -2842,6 +2896,20 @@ class ImportProcessor:
             save_persistent_cache()
         except Exception:  # noqa: S110 - a destructor must not raise
             pass
+
+    def detached_copy(self) -> Self:
+        """A copy whose import state can grow without this one's changing.
+
+        It reads the same function registry and standard-library lookups as
+        this processor, and has no ingestor, so nothing it parses reaches the
+        graph.
+        """
+        shared = {
+            id(self.function_registry): self.function_registry,
+            id(self.stdlib_extractor): self.stdlib_extractor,
+            id(self.ingestor): None,
+        }
+        return deepcopy(self, shared)
 
     @staticmethod
     def flush_stdlib_cache() -> None:
@@ -2865,14 +2933,16 @@ class ImportProcessor:
         """
         self.import_mapping[module_qn] = {}
         self._js_side_effect_imports.pop(module_qn, None)
+        self._lean_private_imports.pop(module_qn, None)
         # Re-recorded once the Scala parse completes; a parse that fails
         # midway must not leave the previous imports to be restored.
         self._scala_imports.pop(module_qn, None)
         self._scala_block_imports.pop(module_qn, None)
         self.csharp_static_imports.pop(module_qn, None)
         self.csharp_global_static_imports.pop(module_qn, None)
+        self.csharp_global_usings.pop(module_qn, None)
         self.java_static_imports.pop(module_qn, None)
-        self._julia_scope_map_keys.pop(module_qn, None)
+        self._drop_julia_scope_bindings(module_qn)
         # Cleared with the mapping it shadows: these entries ADD edges, so a
         # stale one would resurrect an include the edited file has removed
         # (issue #1758).
@@ -2922,6 +2992,105 @@ class ImportProcessor:
         self.dart_exposed_libraries.pop(module_qn, None)
         self._retract_import_sites(module_qn)
 
+    def _drop_julia_scope_bindings(self, module_qn: str) -> None:
+        """Take back what this module's nested Julia `module`s bound.
+
+        A nested `module` keys its bindings under its own qn, which the parse
+        recorded; they go with the record, or a re-parse that drops the nested
+        module, or the file's deletion, left its map behind. Exactly the
+        recorded keys, never a prefix sweep, and not one that is a file
+        module's own qn (`a/A.jl` beside `a.jl`'s `module A`): that map is
+        the other file's parse output. A key two files' nested modules share
+        (`module B; module C` in `a.jl`, `module C` in `a/B.jl`) is rebuilt
+        from the bindings the other files recorded, which no re-parse of
+        theirs writes again (#3787 review).
+        """
+        self._rebuild_julia_scope_keys(self._julia_scope_bindings.pop(module_qn, {}))
+
+    def _rebuild_julia_scope_keys(self, keys: Iterable[str]) -> None:
+        """Rebuild each nested-scope key no file module owns."""
+        for key in keys:
+            if key not in self.module_qn_to_file_path:
+                self._restore_julia_scope_key(key)
+
+    def _restore_julia_scope_key(self, key: str) -> None:
+        """Rebuild an unowned map key from the nested `module` bindings the
+        files still parsed record under it, or drop it when none do.
+
+        Also the deleted file module's own key: `a.jl`'s `module B` writes
+        under `a/B.jl`'s qn, held back while that file owns the map, and
+        takes it once the file goes. The writers merge in walk order, so a
+        name two of them bind keeps the binding of the one a fresh index
+        parses last, whichever this updater parsed last (#3787 review)."""
+        writers = sorted(
+            (
+                writer
+                for writer, scopes in self._julia_scope_bindings.items()
+                if key in scopes
+            ),
+            key=self._julia_writer_position,
+        )
+        if kept := {
+            local_name: target
+            for writer in writers
+            for local_name, target in self._julia_scope_bindings[writer][key].items()
+        }:
+            self.import_mapping[key] = kept
+        else:
+            self.import_mapping.pop(key, None)
+
+    def _julia_writer_position(
+        self, writer_qn: str
+    ) -> tuple[tuple[str, ...], str, str]:
+        """Where a fresh index parses the file `writer_qn` names, by its path;
+        the qn breaks a tie."""
+        path = self.module_qn_to_file_path.get(writer_qn)
+        rel_path = "" if path is None else path.as_posix()
+        if path is not None and path.is_relative_to(self.repo_path):
+            rel_path = cached_relative_path(path, self.repo_path).as_posix()
+        return (*walk_position(rel_path), writer_qn)
+
+    def _clear_module_side_tables(self, module_qn: str) -> None:
+        """Drop the rest of what a previous parse of this module recorded.
+
+        Kept apart from `_clear_module_import_state`, which `parse_imports`
+        calls first, for the cognitive complexity limit (S3776). Both run
+        before a re-parse writes the module again, and both before a deleted
+        module's keys go (`drop_module_import_state`), so a table added to
+        either is dropped with a deleted module too.
+        """
+        # A watch-mode re-parse must not carry references the edited file no
+        # longer makes (issue #1347).
+        self._inferred_module_imports.pop(module_qn, None)
+        # A re-parsed module that no longer directly exports one function
+        # must not leave the stale whole-module alias mapping behind.
+        self.commonjs_direct_exports.pop(module_qn, None)
+        self.esm_default_exports.pop(module_qn, None)
+        # Reset per-module PHP use-function state too, so a re-index that drops a
+        # `use function` import does not leave a stale exemption behind.
+        self.php_function_imports.pop(module_qn, None)
+        self.php_const_imports.pop(module_qn, None)
+        # A re-index that removes or edits the `namespace` declaration must not
+        # leave the old namespace bound to this module.
+        self.php_module_namespaces.pop(module_qn, None)
+        # The class index is filled as classes are ingested, which is after
+        # this clear. Drop the previous parse of this module first or a
+        # renamed class keeps answering `App\\Old::m`.
+        self.drop_php_classes_for_module(module_qn)
+        self.js_ts_bare_imports.pop(module_qn, None)
+        self.js_ts_package_imports.pop(module_qn, None)
+        # A re-parse that drops a fallback import must not leave the binding
+        # it removed standing beside the one that remains.
+        self.python_import_rebinds.pop(module_qn, None)
+        self.python_module_all.pop(module_qn, None)
+        self.python_binding_order.pop(module_qn, None)
+        # A re-parse re-derives these from the current source, so the previous
+        # run's specifiers must not survive: an import the edit removed, or one
+        # whose target now exists, would otherwise keep nominating this file
+        # for ever (issue #1714).
+        self.unresolved_specifiers.pop(module_qn, None)
+        self.unresolved_references.pop(module_qn, None)
+
     def declares_cpp_module(self, module_qn: str, target: str) -> bool:
         """Whether the file's binding to `target` is its own `module X;`
         declaration alone, which includes nothing: a global module fragment's
@@ -2941,7 +3110,7 @@ class ImportProcessor:
         """
         displaced: dict[str, set[str]] = {}
         for module_qn, target in self._cpp_shadowed_include_targets:
-            if (module_qn, target) not in self._cpp_declaration_mappings:
+            if not self.declares_cpp_module(module_qn, target):
                 displaced.setdefault(module_qn, set()).add(target)
         return {module: frozenset(targets) for module, targets in displaced.items()}
 
@@ -2962,16 +3131,17 @@ class ImportProcessor:
         # (flush_deferred_import_edges).
         sites = self._import_sites.get(module_qn, {})
         # Nested Julia `module` bindings are keyed under `module_qn.scope`,
-        # but the IMPORTS edge stays on the file module (#652). The explicit
-        # registry keeps a sibling FILE module whose qn is a prefix
-        # (`proj.a.b` beside `proj.a`) from leaking in.
-        map_keys = {module_qn, *self._julia_scope_map_keys.get(module_qn, ())}
-        for map_key in map_keys:
-            bindings = self.import_mapping.get(map_key)
-            if not bindings:
-                continue
+        # but the IMPORTS edge stays on the file module (#652). Read from
+        # the bindings this parse recorded, not the shared map: a key can
+        # hold another file's bindings too (`module C` in `a.jl` and in
+        # `a/B.jl`), or be a file module's map that holds none of these
+        # (`a.jl`'s `module B` beside `a/B.jl`), and the explicit record
+        # keeps a sibling FILE module whose qn is a prefix (`proj.a.b`
+        # beside `proj.a`) out.
+        scoped = self._julia_scope_bindings.get(module_qn, {})
+        for bindings in (self.import_mapping.get(module_qn, {}), *scoped.values()):
             for local_name, full_name in bindings.items():
-                if (module_qn, full_name) in self._cpp_declaration_mappings:
+                if self.declares_cpp_module(module_qn, full_name):
                     continue
                 if full_name == cs.RUST_UNRESOLVABLE_QN:
                     # The unrepresentable-#[path] sentinel names no module;
@@ -3011,7 +3181,7 @@ class ImportProcessor:
         for module_key, shadowed in self._cpp_shadowed_include_targets:
             if module_key != module_qn:
                 continue
-            if (module_qn, shadowed) in self._cpp_declaration_mappings:
+            if self.declares_cpp_module(module_qn, shadowed):
                 # The displaced binding can be one `export module X;`
                 # wrote, not an include: re-emitting it here would
                 # rebuild the self-import the main loop above filters
@@ -3103,10 +3273,9 @@ class ImportProcessor:
         lang_config = queries[language]["config"]
 
         self._clear_module_import_state(module_qn)
-        # A watch-mode re-parse must not carry references the edited file no
-        # longer makes (issue #1347).
-        self._inferred_module_imports.pop(module_qn, None)
+        self._clear_module_side_tables(module_qn)
         if language == cs.SupportedLanguage.CSHARP:
+            self._csharp_recovered_usings.pop(module_qn, None)
             self._csharp_module_namespaces[module_qn] = self._collect_csharp_namespaces(
                 root_node
             )
@@ -3115,38 +3284,10 @@ class ImportProcessor:
             )
         elif language == cs.SupportedLanguage.SCALA:
             self._scala_scans[module_qn] = scan_scala_packages(root_node)
-        # A re-parsed module that no longer directly exports one function
-        # must not leave the stale whole-module alias mapping behind.
-        self.commonjs_direct_exports.pop(module_qn, None)
-        self.esm_default_exports.pop(module_qn, None)
-        # Reset per-module PHP use-function state too, so a re-index that drops a
-        # `use function` import does not leave a stale exemption behind.
-        self.php_function_imports.pop(module_qn, None)
-        self.php_const_imports.pop(module_qn, None)
-        # A re-index that removes or edits the `namespace` declaration must not
-        # leave the old namespace bound to this module.
-        self.php_module_namespaces.pop(module_qn, None)
-        # The class index is filled as classes are ingested, which is after
-        # this clear. Drop the previous parse of this module first or a
-        # renamed class keeps answering `App\\Old::m`.
-        self.drop_php_classes_for_module(module_qn)
-        self.js_ts_bare_imports.pop(module_qn, None)
-        self.js_ts_package_imports.pop(module_qn, None)
-        # A re-parse that drops a fallback import must not leave the binding
-        # it removed standing beside the one that remains.
-        self.python_import_rebinds.pop(module_qn, None)
-        self.python_module_all.pop(module_qn, None)
-        self.python_binding_order.pop(module_qn, None)
-        if language == cs.SupportedLanguage.PYTHON and (
+        elif language == cs.SupportedLanguage.PYTHON and (
             (exported := _python_dunder_all(root_node)) is not None
         ):
             self.python_module_all[module_qn] = exported
-        # A re-parse re-derives these from the current source, so the previous
-        # run's specifiers must not survive: an import the edit removed, or one
-        # whose target now exists, would otherwise keep nominating this file
-        # for ever (issue #1714).
-        self.unresolved_specifiers.pop(module_qn, None)
-        self.unresolved_references.pop(module_qn, None)
 
         try:
             if pre_captures is not None:
@@ -3183,6 +3324,8 @@ class ImportProcessor:
                     self._parse_lua_imports(captures, module_qn)
                 case cs.SupportedLanguage.JULIA:
                     self._parse_julia_imports(captures, module_qn)
+                case cs.SupportedLanguage.LEAN:
+                    self._parse_lean_imports(captures, module_qn)
                 case cs.SupportedLanguage.PHP:
                     self._parse_php_imports(captures, module_qn, root_node)
                 case cs.SupportedLanguage.CSHARP:
@@ -3379,23 +3522,48 @@ class ImportProcessor:
                 mentions.add(text)
         return frozenset(type_positions | (mentions - declared))
 
-    def drop_cpp_module_import_state(self, module_qn: str) -> None:
-        """Retract a deleted C/C++ module without leaving an empty import mapping."""
-        self._clear_module_import_state(module_qn)
-        self.import_mapping.pop(module_qn, None)
-        self._cpp_module_qn_map = None
-        self._cpp_qn_to_rel.clear()
+    def drop_module_import_state(self, module_qn: str) -> None:
+        """Retract a deleted module's import state, its keys with it.
 
-    def drop_csharp_module_import_state(self, module_qn: str) -> None:
-        # A deleted C# file must stop declaring its namespaces, contributing
-        # identifier evidence, and queueing its using entries, or the requeue
-        # would rebuild edges a clean rebuild of the same tree never emits.
+        A re-parse empties these and writes them again. A deleted module is
+        never parsed again, so whatever its last parse wrote stayed for the
+        rest of a reused updater's life (the watcher's, the MCP server's):
+        its import map, which the project index writes as an `imports` line
+        that a fresh index of the same tree, or the Rust engine reading every
+        file again, does not have, and its import sites, its PHP classes and
+        its Scala package scan with it (issue #3787).
+        """
+        self._clear_module_import_state(module_qn)
+        self._clear_module_side_tables(module_qn)
+        self._restore_julia_scope_key(module_qn)
+        # The file's own scope key keeps what an inline module of another file
+        # wrote under it (`_retract_import_sites`), and goes when nothing does.
+        if not self._import_sites.get(module_qn):
+            self._import_sites.pop(module_qn, None)
+        self.conditional_imports.pop(module_qn, None)
+        self._python_displaced_eager_imports.pop(module_qn, None)
+        # A deleted C# file must stop declaring its namespaces and contributing
+        # identifier evidence, or the requeue would rebuild edges a clean
+        # rebuild of the same tree never emits (issue #1347).
         self._csharp_module_namespaces.pop(module_qn, None)
         self._csharp_module_identifiers.pop(module_qn, None)
-        self._inferred_module_imports.pop(module_qn, None)
-        self.import_mapping.pop(module_qn, None)
-        self.csharp_static_imports.pop(module_qn, None)
-        self.csharp_global_static_imports.pop(module_qn, None)
+        self._csharp_recovered_usings.pop(module_qn, None)
+        self._scala_scans.pop(module_qn, None)
+        self._scala_resolved_edges = {
+            pair for pair in self._scala_resolved_edges if pair[0] != module_qn
+        }
+
+    def csharp_declared_namespaces(self, module_qn: str) -> Collection[str] | None:
+        """The namespaces a C# file declares its types in (none for the
+        global namespace); None when the file was not scanned."""
+        declared = self._csharp_module_namespaces.get(module_qn)
+        return None if declared is None else declared.keys()
+
+    def drop_cpp_module_import_state(self, module_qn: str) -> None:
+        """Retract a deleted C/C++ module and the include maps built over it."""
+        self.drop_module_import_state(module_qn)
+        self._cpp_module_qn_map = None
+        self._cpp_qn_to_rel.clear()
 
     def requeue_csharp_import_edges(self) -> None:
         """Re-queue every parsed C# module's using entries for a fresh flush.
@@ -3508,7 +3676,45 @@ class ImportProcessor:
             self._csharp_module_identifiers[module_qn] = (
                 self._collect_csharp_identifiers(tree.root_node)
             )
+            self._csharp_recovered_usings[module_qn] = self._collect_csharp_usings(
+                tree.root_node
+            )
             self._collect_csharp_global_static_imports(tree.root_node, module_qn)
+
+    def _collect_csharp_usings(self, root: Node) -> dict[str, str]:
+        # Each `using` a file writes, keyed as `_parse_csharp_imports` keys
+        # a parsed file's in `import_mapping`: its alias, or its path's last
+        # segment.
+        usings: dict[str, str] = {}
+        pending = [root]
+        while pending:
+            node = pending.pop()
+            if node.type != cs.TS_CSHARP_USING_DIRECTIVE:
+                pending.extend(
+                    child
+                    for child in node.children
+                    if child.type == cs.TS_CSHARP_USING_DIRECTIVE
+                    or child.type in cs.CSHARP_USING_HOLDERS
+                )
+                continue
+            parsed = self._csharp_using_target(node)
+            if parsed is None:
+                continue
+            imported_path, alias_node = parsed
+            local_name = (
+                safe_decode_with_fallback(alias_node)
+                if alias_node is not None and alias_node.text
+                else imported_path.split(cs.SEPARATOR_DOT)[-1]
+            )
+            usings[local_name] = imported_path
+        return usings
+
+    def csharp_usings(self, module_qn: str) -> Mapping[str, str]:
+        """A C# file's `using`s by local name: as its parse recorded them,
+        or, for a file this run did not parse, as its source writes them."""
+        return self.import_mapping.get(module_qn) or self._csharp_recovered_usings.get(
+            module_qn, {}
+        )
 
     def _emit_csharp_internal_imports(
         self,
@@ -3690,6 +3896,9 @@ class ImportProcessor:
                     continue
                 self._emit_import_edge(entry, cs.NodeLabel.MODULE, target)
                 emitted += 1
+                continue
+            if entry.language == cs.SupportedLanguage.LEAN:
+                emitted += self._flush_lean_import(entry)
                 continue
             if entry.language == cs.SupportedLanguage.CSHARP and (
                 declaring := csharp_namespace_modules.get(entry.full_name)
@@ -4652,11 +4861,15 @@ class ImportProcessor:
         segments = full_name[len(project_prefix) :].split(cs.SEPARATOR_DOT)
         for end in range(len(segments), 0, -1):
             candidate = segments[:end]
-            if self.repo_path.joinpath(*candidate).is_dir():
+            # Never raises, for the reason `_java_source_root_prefix_cached`
+            # gives (#3750).
+            if os.path.isdir(self.repo_path.joinpath(*candidate)):
                 break
-            if self.repo_path.joinpath(
-                *candidate[:-1], f"{candidate[-1]}{cs.EXT_JAVA}"
-            ).is_file():
+            if is_regular_file(
+                self.repo_path.joinpath(
+                    *candidate[:-1], f"{candidate[-1]}{cs.EXT_JAVA}"
+                )
+            ):
                 return project_prefix + cs.SEPARATOR_DOT.join(candidate)
         return full_name
 
@@ -4732,14 +4945,26 @@ class ImportProcessor:
         return cached
 
     def _rust_file_is_indexed(self, rel_parts: Sequence[str]) -> bool:
-        """Whether the graph holds this file, per `--exclude` and `.cgrignore`.
+        """Whether the graph holds this file, per `--exclude` and `.cgrignore`
+        and the walk's own rules.
 
         The redirect sweep already walks with the indexer's predicate (#1088),
         but the per-file declaration reads behind it did not, so a declaration
         in a file the user excluded still decided where an indexed module sits
-        (issue #1100).
+        (issue #1100). The walk also leaves out anything but a regular file
+        with a UTF-8 name (#3721, #3722): a pipe or a folder at
+        `src/engine.rs` must not claim `engine` from the `src/engine/mod.rs`
+        the graph holds. Only an entry shown to be a folder, pipe, socket or
+        device is ruled out here: a file missing for a moment mid-save still
+        counts, so its read fails uncached and the next import retries it, as
+        before.
         """
         if not rel_parts:
+            return False
+        if not all(is_utf8_name(part) for part in rel_parts):
+            return False
+        path = self.repo_path.joinpath(*rel_parts)
+        if is_special_file_entry(path) or os.path.isdir(path):
             return False
         return not should_skip_rel_file(
             cs.SEPARATOR_SLASH.join(rel_parts),
@@ -4960,11 +5185,15 @@ class ImportProcessor:
         return result
 
     def _rust_read_manifest(self, directory: Path) -> dict:
+        manifest = directory / cs.PKG_CARGO_TOML
+        # Every manifest is looked up by name, not found by the indexer's
+        # walk, so one that is a pipe, or links to one, reaches here; the
+        # read below would block on it for good (#3721). It reads as absent.
+        if not is_regular_file(manifest):
+            return {}
         try:
             return tomllib.loads(
-                (directory / cs.PKG_CARGO_TOML).read_text(
-                    encoding=cs.RS_ENCODING_UTF8, errors="ignore"
-                )
+                manifest.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
             )
         except (OSError, tomllib.TOMLDecodeError):
             return {}
@@ -5042,7 +5271,17 @@ class ImportProcessor:
                     ls.RUST_WORKSPACE_MEMBER_UNEXPANDED, pattern=pattern, error=error
                 )
                 continue
-            dirs.extend(match for match in matches if match.is_dir())
+            # A folder the walk leaves out for its name holds no crate the
+            # graph can name: its path would reach the import map, which
+            # cannot store it (#3722).
+            # `os.path.isdir` never raises: `Path.is_dir` did on Python 3.12
+            # and 3.13 for a match in a folder cgr may list but not enter (#3750).
+            dirs.extend(
+                match
+                for match in matches
+                if os.path.isdir(match)
+                and is_utf8_name(match.relative_to(self.repo_path).as_posix())
+            )
         return dirs
 
     def _rust_member_lib_root(
@@ -5672,10 +5911,14 @@ class ImportProcessor:
             stem = entry.rsplit(cs.SEPARATOR_DOT, 1)[0]
             if stem in decls:
                 continue
+            path = self.repo_path.joinpath(*dir_parts, entry)
+            # The entry is found by this directory's own listing, not the
+            # walk, so it can be a pipe, which the read would block on for
+            # good (#3721); it is left unfilled like an unreadable entry.
+            if not is_regular_file(path):
+                continue
             try:
-                source = self.repo_path.joinpath(*dir_parts, entry).read_text(
-                    encoding=cs.RS_ENCODING_UTF8, errors="ignore"
-                )
+                source = path.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
             except OSError:
                 # The listing says the entry exists but the read failed: a
                 # storm's transient absence. Leave the stem unfilled so the
@@ -5736,6 +5979,10 @@ class ImportProcessor:
         else:
             self._rust_module_mod_decls[key] = None
             return None
+        # Found by a listing of its own, so it can be a pipe, which the read
+        # would block on for good (#3721); it is passed over as unreadable.
+        if not is_regular_file(path):
+            return None
         try:
             source = path.read_text(encoding=cs.RS_ENCODING_UTF8, errors="ignore")
         except OSError:
@@ -5790,53 +6037,27 @@ class ImportProcessor:
         if self._rust_redirect_parents is not None:
             return self._rust_redirect_parents
         parents: dict[str, str] = {}
-        for dirpath, dirnames, filenames in os.walk(self.repo_path):
-            try:
-                here = Path(dirpath).relative_to(self.repo_path).parts
-            except ValueError:
-                continue
-            # Sorted so the tie-break below is the same on every filesystem,
-            # and pruned by the very predicate the indexer walks with: a
-            # declaration in a subtree the user excluded must claim nothing,
-            # and one in a subtree `.cgrignore` rescued must be read, or
-            # `super::` in the target counts from the wrong module (issue
-            # #1088). Cargo's src/bin/ carve-out rides along (issue #1085).
-            dir_prefix = f"{'/'.join(here)}/" if here else ""
-            dirnames[:] = sorted(
-                name
-                for name in dirnames
-                if should_keep_dir(
-                    name, dir_prefix, self.exclude_paths, self.unignore_paths
-                )
-            )
-            for path in self._swept_rust_files(dirpath, dir_prefix, here, filenames):
-                for key, declarer in self._rust_redirects_in(path, list(here)):
-                    # Several files may name one target (a helper shared by
-                    # two binaries), and rustc compiles it into each tree.
-                    # The graph keys it once, so the walk order decides.
-                    parents.setdefault(key, declarer)
-        self._rust_redirect_parents = parents
-        return parents
-
-    def _swept_rust_files(
-        self,
-        dirpath: str,
-        dir_prefix: str,
-        here: tuple[str, ...],
-        filenames: list[str],
-    ) -> Iterator[Path]:
-        """One directory's Rust sources the indexer would hold, sorted."""
-        for filename in sorted(filenames):
+        # The indexer's own walk, in its sorted order, so the tie-break below
+        # is the same on every filesystem: a declaration in a subtree the
+        # user excluded must claim nothing, and one in a subtree `.cgrignore`
+        # rescued must be read, or `super::` in the target counts from the
+        # wrong module (issue #1088). Cargo's src/bin/ carve-out rides along
+        # (issue #1085). It yields regular files only, so a pipe named like a
+        # source, which the read below would block on for good, is never
+        # reached (issue #3721).
+        for dirpath, filename, rel_path in walk_eligible_files(
+            self.repo_path, self.exclude_paths, self.unignore_paths
+        ):
             if not filename.endswith(cs.EXT_RS):
                 continue
-            if should_skip_rel_file(
-                f"{dir_prefix}{filename}",
-                here,
-                exclude_paths=self.exclude_paths,
-                unignore_paths=self.unignore_paths,
-            ):
-                continue
-            yield Path(dirpath, filename)
+            here = rel_path.split(cs.SEPARATOR_SLASH)[:-1]
+            for key, declarer in self._rust_redirects_in(Path(dirpath, filename), here):
+                # Several files may name one target (a helper shared by
+                # two binaries), and rustc compiles it into each tree.
+                # The graph keys it once, so the walk order decides.
+                parents.setdefault(key, declarer)
+        self._rust_redirect_parents = parents
+        return parents
 
     def _rust_redirects_in(
         self, path: Path, dir_parts: list[str]
@@ -5970,7 +6191,9 @@ class ImportProcessor:
             return declared
         if rest and (
             f"{rest[0]}{cs.EXT_RS}" in entries
-            or (rest[0] in entries and (directory / rest[0]).is_dir())
+            # `os.path.isdir`: `Path.is_dir` raised in a directory cgr may
+            # list but not enter, on Python 3.12 and 3.13 (#3750).
+            or (rest[0] in entries and os.path.isdir(directory / rest[0]))
         ):
             return self._rust_join_mods([*dir_parts, rest[0]], rest[1:])
         if rest and not definitive and chosen is not None:
@@ -6322,8 +6545,11 @@ class ImportProcessor:
             return False
         rel = module_qn[len(prefix) :].replace(cs.SEPARATOR_DOT, cs.SEPARATOR_SLASH)
         # A stub-only package's `__init__.pyi` names the package too (#2445).
+        # `is_regular_file` never raises: `Path.is_file` did on Python 3.12
+        # and 3.13 inside a folder cgr may not enter (#3750).
         return any(
-            (self.repo_path / rel / init).is_file() for init in cs.PY_PACKAGE_INIT_FILES
+            is_regular_file(self.repo_path / rel / init)
+            for init in cs.PY_PACKAGE_INIT_FILES
         )
 
     def _resolve_relative_import(self, relative_node: Node, module_qn: str) -> str:
@@ -6600,14 +6826,17 @@ class ImportProcessor:
         the tsconfig-alias resolver and the unresolved-specifier probe so the
         two cannot disagree about what "exists" means.
         """
+        # Never raises: `Path.is_file` and `is_dir` did on Python 3.12 and
+        # 3.13 inside a folder cgr may not enter, and the import parse lost
+        # every import of the file (#3750).
         if any(
-            (self.repo_path / f"{normalized}{ext}").is_file()
+            is_regular_file(self.repo_path / f"{normalized}{ext}")
             for ext in cs.JS_TS_MODULE_EXTENSIONS
         ):
             return normalized
         directory = self.repo_path / normalized
-        if directory.is_dir() and any(
-            (directory / f"{cs.JS_INDEX_STEM}{ext}").is_file()
+        if os.path.isdir(directory) and any(
+            is_regular_file(directory / f"{cs.JS_INDEX_STEM}{ext}")
             for ext in cs.JS_TS_MODULE_EXTENSIONS
         ):
             return f"{normalized}{cs.SEPARATOR_SLASH}{cs.JS_INDEX_STEM}"
@@ -7295,6 +7524,26 @@ class ImportProcessor:
                 self._record_csharp_static_import(
                     import_node, module_qn, imported_path, alias_node, global_only=True
                 )
+                self._record_csharp_global_using(
+                    import_node, module_qn, imported_path, alias_node
+                )
+
+    def _record_csharp_global_using(
+        self,
+        import_node: Node,
+        module_qn: str,
+        imported_path: str,
+        alias_node: Node | None,
+    ) -> None:
+        # `global using N;`: a namespace every file of the compilation
+        # imports, whose extension methods are in scope everywhere.
+        modifiers = {child.type for child in import_node.children}
+        if (
+            alias_node is None
+            and cs.TS_CSHARP_GLOBAL in modifiers
+            and cs.TS_CSHARP_STATIC not in modifiers
+        ):
+            self.csharp_global_usings.setdefault(module_qn, set()).add(imported_path)
 
     def _parse_csharp_imports(self, captures: dict, module_qn: str) -> None:
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
@@ -7310,6 +7559,9 @@ class ImportProcessor:
                 local_name = imported_path.split(cs.SEPARATOR_DOT)[-1]
             self.import_mapping[module_qn][local_name] = imported_path
             self._record_csharp_static_import(
+                import_node, module_qn, imported_path, alias_node
+            )
+            self._record_csharp_global_using(
                 import_node, module_qn, imported_path, alias_node
             )
             self._record_import_site(
@@ -7332,7 +7584,78 @@ class ImportProcessor:
         self._julia_file_stems = None
         self._julia_declared = None
         self._julia_scope_declared = None
-        self._julia_scope_map_keys = {}
+
+    def reset_lean_caches(self) -> None:
+        # Same contract as reset_rust_path_caches: the module index and the
+        # lakefile checks are read from the files on disk, and the name
+        # index from the registry, both as they were when first asked.
+        if self._lean_names is not None:
+            self._lean_names.reset()
+
+    @property
+    def lean_names(self) -> LeanNames:
+        """What a Lean name or import refers to, across the project."""
+        if self._lean_names is None:
+            self._lean_names = LeanNames(
+                self.repo_path,
+                self.module_qn_to_file_path,
+                self.function_registry,
+                self.import_mapping,
+                self._lean_private_imports,
+                self.lean_declaration_modules,
+            )
+        return self._lean_names
+
+    def _parse_lean_imports(self, captures: dict, module_qn: str) -> None:
+        # `import A.B.C` (with `public`, `meta` or `all`) names a module by
+        # its dotted path and binds no local name: everything the module
+        # declares is visible under its own full name. The path is kept as
+        # written; which file it is, if any, is settled once every file is
+        # known (_flush_lean_import).
+        for statement in captures.get(cs.CAPTURE_IMPORT, []):
+            if statement.type != cs.TS_LEAN_IMPORT:
+                continue
+            path = next(
+                iter(statement.children_by_field_name(cs.LEAN_FIELD_MODULE)), None
+            )
+            dotted = lean_utils.lean_node_name(path) if path is not None else None
+            if not dotted:
+                continue
+            self.import_mapping.setdefault(module_qn, {})[dotted] = dotted
+            self._record_import_site(module_qn, dotted, statement, dotted)
+            if lean_utils.lean_import_is_private(statement):
+                self._lean_private_imports.setdefault(module_qn, set()).add(dotted)
+
+    def lean_import_targets(self, module_qn: str) -> list[str]:
+        """The project modules a Lean module's imports name. Its map keeps
+        each path as written (`import B`, not `proj.B`), so the incremental
+        import walk, which follows module names, reads them through here."""
+        path = self.module_qn_to_file_path.get(module_qn)
+        if path is None or path.suffix != cs.EXT_LEAN:
+            return []
+        targets: list[str] = []
+        for dotted in self.import_mapping.get(module_qn, {}).values():
+            target = self.lean_names.module_for(dotted, module_qn)
+            if target is not None and target != module_qn:
+                targets.append(target)
+        return targets
+
+    def _flush_lean_import(self, entry: DeferredImportEdge) -> int:
+        target = self.lean_names.module_for(entry.full_name, entry.module_qn)
+        if target == entry.module_qn:
+            return 0
+        if target is not None:
+            self._emit_import_edge(entry, cs.NodeLabel.MODULE, target)
+            return 1
+        if self.lean_names.is_ambiguous_import(entry.full_name):
+            # The project holds the path under more than one root and
+            # nothing says which this file means; neither is guessed, and
+            # the import is not a library's either.
+            self.note_unresolved(entry.module_qn, entry.full_name)
+            return 0
+        self._ensure_external_module_node(entry.full_name, entry.full_name)
+        self._emit_import_edge(entry, cs.NodeLabel.EXTERNAL_MODULE, entry.full_name)
+        return 1
 
     def reset_dart_path_caches(self) -> None:
         # Same contract as reset_rust_path_caches: a pubspec added, removed
@@ -8644,14 +8967,24 @@ class ImportProcessor:
         for stmt_node in captures.get(cs.CAPTURE_IMPORT, []):
             scope = self._julia_import_scope_name(stmt_node)
             map_qn = f"{module_qn}{cs.SEPARATOR_DOT}{scope}" if scope else module_qn
-            if scope:
-                self._julia_scope_map_keys.setdefault(module_qn, set()).add(map_qn)
             for local_name, dotted, depth in self._julia_import_pairs(stmt_node):
                 target = self._julia_resolve_module_path(
                     dotted, depth, module_qn, scope
                 )
-                self.import_mapping.setdefault(map_qn, {})[local_name] = target
+                if scope:
+                    self._julia_scope_bindings.setdefault(module_qn, {}).setdefault(
+                        map_qn, {}
+                    )[local_name] = target
+                else:
+                    self.import_mapping.setdefault(map_qn, {})[local_name] = target
                 self._record_import_site(module_qn, local_name, stmt_node, dotted)
+        # Nested bindings reach the map through the rebuild, not a write: a
+        # re-parse of `a.jl` alone must not let its binding of a name `a/B.jl`
+        # binds too win, as a fresh index parses `a/B.jl` later. A key named
+        # like a file module (`a.jl`'s `module B`, the file `a/B.jl`) is that
+        # file's map, which its parse empties in a fresh index; the record
+        # takes the key once the file goes (#3787 review).
+        self._rebuild_julia_scope_keys(self._julia_scope_bindings.get(module_qn, {}))
 
     def _julia_import_pairs(self, stmt_node: Node):
         # Yields (local_name, dotted_target, depth) for every binding a
@@ -8765,7 +9098,9 @@ class ImportProcessor:
         one on demand. tree-sitter-julia ships with the treesitter-full
         extra; without it the fallback degrades to the path/stem lookups.
         """
-        if not hasattr(cls, "_julia_ts_parser"):
+        # One per thread: py-tree-sitter 0.27 refuses a second parse on a
+        # parser already in use, and re-ingests run on MCP worker threads.
+        if not _JULIA_PARSER.loaded:
             parser: Parser | None = None
             try:
                 import importlib
@@ -8778,8 +9113,9 @@ class ImportProcessor:
                 parser = Parser(Language(grammar.language()))
             except Exception:
                 parser = None
-            cls._julia_ts_parser = parser
-        return cls._julia_ts_parser
+            _JULIA_PARSER.parser = parser
+            _JULIA_PARSER.loaded = True
+        return _JULIA_PARSER.parser
 
     def _julia_nested_pkg_root(self, path: str) -> str | None:
         # The nearest enclosing directory with its own Project.toml (the
@@ -8811,7 +9147,7 @@ class ImportProcessor:
         parser = self._julia_tree_sitter_parser()
         if parser is not None:
             try:
-                for path in sorted(self.repo_path.rglob("*" + cs.EXT_JL)):
+                for path in sorted(rglob_files(self.repo_path, "*" + cs.EXT_JL)):
                     if not path.is_file():
                         continue
                     try:
@@ -8847,7 +9183,7 @@ class ImportProcessor:
         parser = self._julia_tree_sitter_parser()
         if parser is not None:
             try:
-                for path in sorted(self.repo_path.rglob("*" + cs.EXT_JL)):
+                for path in sorted(rglob_files(self.repo_path, "*" + cs.EXT_JL)):
                     if not path.is_file():
                         continue
                     rel = path.relative_to(self.repo_path).as_posix()
@@ -8959,7 +9295,9 @@ class ImportProcessor:
         found = sorted(
             c
             for c in candidates
-            if (self.repo_path / c).is_file()
+            # `is_regular_file` never raises: `Path.is_file` did on Python
+            # 3.12 and 3.13 inside a folder cgr may not enter (#3750).
+            if is_regular_file(self.repo_path / c)
             and not self._julia_candidate_excluded(c)
             and (
                 importer_root is None or self._julia_nested_pkg_root(c) == importer_root
@@ -8969,7 +9307,11 @@ class ImportProcessor:
 
     def _julia_candidate_excluded(self, rel_file: str) -> bool:
         # The same exclude/unignore predicate the indexer walks with, so an
-        # excluded generated module cannot win import resolution.
+        # excluded generated module cannot win import resolution. Its name
+        # rule too: these indexes are filled by `rglob_files`, and a file or folder
+        # whose name is not UTF-8 would carry it into the import map (#3722).
+        if not is_utf8_name(rel_file):
+            return True
         parts = rel_file.split(cs.SEPARATOR_SLASH)
         return should_skip_rel_file(
             rel_file,
@@ -9012,7 +9354,7 @@ class ImportProcessor:
             return cached
         index: dict[str, set[str]] = {}
         try:
-            for path in self.repo_path.rglob("*" + cs.EXT_JL):
+            for path in rglob_files(self.repo_path, "*" + cs.EXT_JL):
                 if not path.is_file():
                     continue
                 rel = path.relative_to(self.repo_path).as_posix()
