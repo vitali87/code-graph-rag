@@ -12833,7 +12833,11 @@ class CallProcessor:
                 language,
                 call_point=call_point,
             )
-            if resolved is None or resolved[0] not in _CALLABLE_NODE_LABELS:
+            if (
+                resolved is None
+                or resolved[0] not in _CALLABLE_NODE_LABELS
+                or self._resolver.last_resolution != cs.EdgeResolution.EXACT
+            ):
                 return
             target_qn = resolved[1]
         self._flow_bucket.returned_callables.setdefault(caller_qn, set()).update(

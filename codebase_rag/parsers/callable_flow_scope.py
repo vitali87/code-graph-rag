@@ -479,7 +479,7 @@ class FlowCallees:
             return
         self._seen.add(key)
         if flow.has_closure_calls:
-            need = _Need.NEW_FACTORY if changed else _Need.FACTORY
+            need = _Need.NEW_FACTORY if changed or edited else _Need.FACTORY
             self._want((name, need, None) for name in flow.calls.factories)
         if not edited:
             return

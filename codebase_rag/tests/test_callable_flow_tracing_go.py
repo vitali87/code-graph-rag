@@ -231,3 +231,70 @@ def test_go_factory_incremental_sync_updates_returned_callable_edge(
     }
     assert _has(edges, "use.Use", "factory.HelperB"), edges
     assert not _has(edges, "use.Use", "factory.HelperA"), edges
+
+
+def test_go_factory_returning_shadowed_parameter_does_not_bind_package_function(
+    tmp_path: Path,
+) -> None:
+    src = (
+        "package m\n\n"
+        "func helper() {}\n"
+        "func other() {}\n"
+        "func factory(helper func()) func() { return helper }\n"
+        "func Use() {\n"
+        "\tf := factory(other)\n"
+        "\tf()\n"
+        "}\n"
+    )
+    calls = _run_calls(tmp_path, {"m.go": src})
+    assert not _has(calls, "m.Use", "m.helper"), calls
+
+
+def test_go_edited_caller_adding_factory_callback_emits_receiver_edge_on_sync(
+    tmp_path: Path,
+) -> None:
+    parsers, queries = load_parsers()
+    if cs.SupportedLanguage.GO not in parsers:
+        pytest.skip("go parser not available")
+    repo = tmp_path / "repo"
+    (repo / "runner").mkdir(parents=True)
+    (repo / "fac").mkdir(parents=True)
+    (repo / "use").mkdir(parents=True)
+    (repo / "go.mod").write_text(
+        "module example.com/proj\n\ngo 1.22\n", encoding="utf-8"
+    )
+    (repo / "runner" / "run.go").write_text(
+        "package runner\n\nfunc Run(cb func()) { cb() }\n",
+        encoding="utf-8",
+    )
+    (repo / "fac" / "fac.go").write_text(
+        "package fac\n\n"
+        'import "example.com/proj/runner"\n\n'
+        "func Factory() func(func()) { return runner.Run }\n",
+        encoding="utf-8",
+    )
+    use_file = repo / "use" / "use.go"
+    use_file.write_text(
+        "package use\n\nfunc target() {}\nfunc Use() {}\n",
+        encoding="utf-8",
+    )
+    ingestor = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=ingestor, repo_path=repo, parsers=parsers, queries=queries
+    ).run(force=True)
+    use_file.write_text(
+        "package use\n\n"
+        'import "example.com/proj/fac"\n\n'
+        "func target() {}\n"
+        "func Use() {\n\tf := fac.Factory()\n\tf(target)\n}\n",
+        encoding="utf-8",
+    )
+    GraphUpdater(
+        ingestor=ingestor, repo_path=repo, parsers=parsers, queries=queries
+    ).run()
+    edges = {
+        (from_val, to_val)
+        for _fl, from_val, rel, _tl, to_val in ingestor.edges
+        if rel == cs.RelationshipType.CALLS
+    }
+    assert _has(edges, "run.Run", "use.target"), edges
