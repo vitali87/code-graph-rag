@@ -577,20 +577,12 @@ def _resolve_annotation_cached(
         targets = resolver.resolve_annotation(
             annotation, module_qn, path, resolved_targets, requeued
         )
-        # Re-read `has_imports` after resolution: resolving a requeued
-        # annotation may have loaded `module_qn`'s imports, and any earlier
-        # miss cached under `has_imports=False` must not mask lookups now
-        # that imports are available (PR #3857 review).
-        memo[
-            (
-                annotation,
-                module_qn,
-                path,
-                resolved_targets,
-                requeued,
-                resolver.has_imports(module_qn),
-            )
-        ] = targets
+        # Store under the pre-call lookup key, not the post-call `has_imports`
+        # state: resolving a compound annotation like `Alias | Trigger` while
+        # imports are unloaded can miss `Alias` and then load imports while
+        # resolving `Trigger` without revisiting `Alias`. Caching that partial
+        # result under `has_imports=True` would hide `Alias` from later facts.
+        memo[key] = targets
     return targets
 
 

@@ -7678,9 +7678,9 @@ class CallProcessor:
             call_name = None
         return call_name
 
-    def _ingest_named_call(
+    def _call_var_types_for_node(
         self, ctx: _CallScanContext, call_node: Node, call_name: str
-    ) -> None:
+    ) -> dict[str, str] | None:
         call_var_types = ctx.local_var_types
         if ctx.span_bindings:
             if ctx.span_bindings_by_name is None:
@@ -7716,9 +7716,14 @@ class CallProcessor:
                 for name, var_type in call_var_types.items()
                 if name != receiver
             }
-        call_var_types = _with_cast_receiver_type(
+        return _with_cast_receiver_type(
             call_node, ctx.language, call_name, call_var_types
         )
+
+    def _ingest_named_call(
+        self, ctx: _CallScanContext, call_node: Node, call_name: str
+    ) -> None:
+        call_var_types = self._call_var_types_for_node(ctx, call_node, call_name)
 
         if ctx.is_cpp:
             self._emit_cpp_template_dispatch(ctx, call_name, call_var_types)
