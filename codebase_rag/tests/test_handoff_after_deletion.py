@@ -99,11 +99,8 @@ JULIA_SHARED_SCOPE_FIXTURE = {
 # file module of `src/a/B.jl` too. That map is the file's parse output, as the
 # file's parse empties it in a fresh index; the nested module's bindings take
 # the key only while no file module has it. `src/a.jl` as given (one with no
-# function in `module B`, one with a function there, which a reused updater
-# re-parses when `src/a/B.jl` goes), and as an edit rewrites it. The function's
-# import stays whole-module: a selected `g` resolves its call exactly only
-# through the key, and a new updater or a reingest re-resolves no call of
-# `src/a.jl` when `src/a/B.jl` goes, which is not what these check.
+# function in `module B`, one with a function there), and as an edit rewrites
+# it. Selective imports in `module B` are covered separately below (#3837).
 JULIA_FILE_SCOPE_FIXTURE = {
     "src/Util.jl": "module Util\nexport helper\nhelper(x) = x + 1\nend\n",
     "src/Other.jl": "module Other\nexport g\ng(x) = x\nend\n",
@@ -528,3 +525,85 @@ def test_two_writers_of_one_name_leave_what_a_fresh_index_does(
 
     assert left == fresh
     assert shape == "new" or fresh.scope == {"Shared": "demo.src.Stats"}
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+def test_deleting_a_julia_file_module_reresolves_a_nested_module_s_calls(
+    shape: str, tmp_path: Path
+) -> None:
+    # Issue #3837: `src/a.jl`'s `module B` holds a selective `using Other: g`
+    # that `src/a/B.jl` shadows while that file exists. Deleting `src/a/B.jl`
+    # hands the key `demo.src.a.B` to `src/a.jl`, so a new updater and a
+    # reingest must re-parse `src/a.jl` and promote its call to `exact`.
+    files = {
+        **JULIA_FILE_SCOPE_FIXTURE,
+        "src/a.jl": "module B\nusing Other: g\nrun() = g(1)\nend\n",
+    }
+    left, fresh = _against_fresh(
+        tmp_path, files, JULIA_FILE_SCOPE_KEY, [_Step("src/a/B.jl", None)], shape
+    )
+
+    assert left == fresh
+    assert any(
+        "CALLS" in line
+        and "demo.src.a.B.run" in line
+        and '"resolution":"exact"' in line
+        for line in left.graph
+    )
+
+
+@pytest.mark.parametrize("shape", ("new", "reingest"))
+def test_deleting_a_deep_julia_file_module_reresolves_nested_module_calls(
+    shape: str, tmp_path: Path
+) -> None:
+    # Multi-level nesting: deleting `src/a/B/C.jl` hands `demo.src.a.B.C` to
+    # `src/a.jl`'s `module B; module C`, bringing `src/a.jl` into the re-parse.
+    files = {
+        "src/Other.jl": "module Other\nexport g\ng(x) = x\nend\n",
+        "src/a.jl": "module B\nmodule C\nusing Other: g\nrun() = g(1)\nend\nend\n",
+        "src/a/B/C.jl": "f() = 1\n",
+    }
+    left, fresh = _against_fresh(
+        tmp_path, files, JULIA_SAME_NAME_KEY, [_Step("src/a/B/C.jl", None)], shape
+    )
+
+    assert left == fresh
+    assert any(
+        "CALLS" in line
+        and "demo.src.a.B.C.run" in line
+        and '"resolution":"exact"' in line
+        for line in left.graph
+    )
+
+
+def test_fresh_updater_reingest_after_julia_file_deletion_reresolves_nested_module(
+    tmp_path: Path,
+) -> None:
+    # Issue #3837: a brand-new GraphUpdater calling `reingest` (as MCP or CLI
+    # reingest does, with no in-memory AST cache or scope bindings) also brings
+    # `src/a.jl` into the re-parse set when `src/a/B.jl` is deleted.
+    files = {
+        **JULIA_FILE_SCOPE_FIXTURE,
+        "src/a.jl": "module B\nusing Other: g\nrun() = g(1)\nend\n",
+    }
+    repo = _write(tmp_path / "repo", files)
+    state = tmp_path / "changed" / "state"
+    with _embedded_graph(tmp_path / "changed.sqlite") as ingestor:
+        _updater(repo, ingestor, state_dir=state, handoff_dir=None).run()
+        (repo / "src/a/B.jl").unlink()
+        fresh_reingest = _updater(repo, ingestor, state_dir=state, handoff_dir=None)
+        fresh_reingest.reingest([], deleted=["src/a/B.jl"])
+        got = canonical(ingestor.export_graph_to_dict(), repo)
+    with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+        _updater(
+            repo, ingestor, state_dir=tmp_path / "fresh" / "state", handoff_dir=None
+        ).run()
+        expected = canonical(ingestor.export_graph_to_dict(), repo)
+
+    assert got == expected
+    assert any(
+        "CALLS" in line
+        and "demo.src.a.B.run" in line
+        and '"resolution":"exact"' in line
+        for line in got
+    )

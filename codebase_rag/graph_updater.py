@@ -265,6 +265,42 @@ def _stored_language(path: object) -> cs.SupportedLanguage | None:
     )
 
 
+def _julia_module_name(node: Node) -> str | None:
+    for child in node.named_children:
+        if child.type == cs.TS_JULIA_IDENTIFIER:
+            return parser_utils.safe_decode_text(child)
+    return None
+
+
+def _julia_has_nested_module(
+    root: Node, target_chains: Collection[tuple[str, ...]]
+) -> bool:
+    pending: list[tuple[Node, tuple[str, ...]]] = [(root, ())]
+    while pending:
+        node, scope = pending.pop()
+        if node.type == cs.TS_JULIA_MODULE_DEFINITION:
+            name = _julia_module_name(node)
+            if name is None:
+                continue
+            scope = (*scope, name)
+            if scope in target_chains:
+                return True
+        pending.extend((child, scope) for child in node.named_children)
+    return False
+
+
+def _strict_qn_prefixes(
+    qn: str, project_prefix: str
+) -> list[tuple[str, tuple[str, ...]]]:
+    if not qn.startswith(project_prefix):
+        return []
+    parts = qn[len(project_prefix) :].split(cs.SEPARATOR_DOT)
+    return [
+        (f"{project_prefix}{cs.SEPARATOR_DOT.join(parts[:i])}", tuple(parts[i:]))
+        for i in range(1, len(parts))
+    ]
+
+
 def _owning_module_qn(qn: str, module_qns: Collection[str]) -> str | None:
     # The longest module qn `qn` sits under. Read off `qn`'s own prefixes, so
     # a lookup costs its depth whatever the number of modules: the
@@ -6704,6 +6740,87 @@ class GraphUpdater:
         # the lookup itself fails.
         return set() if self._registry_unread else waiters
 
+    def _julia_nested_scope_waiters(self, deleted_keys: Collection[str]) -> set[str]:
+        """Julia files holding a nested `module` whose scope key a deleted file
+        owned (issue #3837).
+
+        A nested `module B` in `src/a.jl` keys its imports under `demo.src.a.B`,
+        which the file module `src/a/B.jl` shadows while it exists. Deleting
+        `src/a/B.jl` hands that key to `src/a.jl`, whose calls inside `module B`
+        need re-resolving against its own bindings even though no graph edge
+        links `src/a.jl` to `src/a/B.jl`.
+        """
+        if self._is_full_build or not deleted_keys:
+            return set()
+        deleted_set = set(deleted_keys)
+        gone_qns = self._deleted_module_qns(deleted_set)
+        candidates = self._julia_nested_scope_candidates(gone_qns, deleted_set)
+        if not candidates:
+            return set()
+        return {
+            key
+            for key, (path, chains) in candidates.items()
+            if self._julia_file_has_nested_module(path, chains)
+        }
+
+    def _deleted_module_qns(self, deleted_keys: set[str]) -> set[str]:
+        qns = {base_module_qn(Path(key), self.project_name) for key in deleted_keys}
+        deleted_paths = {self.repo_path / key for key in deleted_keys}
+        dp = self.factory.definition_processor
+        qns.update(
+            qn
+            for qn, path in dp.module_qn_to_file_path.items()
+            if path in deleted_paths
+        )
+        return qns
+
+    def _julia_nested_scope_candidates(
+        self, gone_qns: set[str], deleted_keys: set[str]
+    ) -> dict[str, tuple[Path, set[tuple[str, ...]]]]:
+        project_prefix = self.project_name + cs.SEPARATOR_DOT
+        module_paths = self.factory.definition_processor.module_qn_to_file_path
+        candidates: dict[str, tuple[Path, set[tuple[str, ...]]]] = {}
+        for gone_qn in gone_qns:
+            for ancestor_qn, chain in _strict_qn_prefixes(gone_qn, project_prefix):
+                path = self._julia_ancestor_path(
+                    ancestor_qn, project_prefix, module_paths
+                )
+                if path is None:
+                    continue
+                key = cached_relative_path(path, self.repo_path).as_posix()
+                if key in deleted_keys:
+                    continue
+                candidates.setdefault(key, (path, set()))[1].add(chain)
+        return candidates
+
+    def _julia_ancestor_path(
+        self,
+        ancestor_qn: str,
+        project_prefix: str,
+        module_paths: Mapping[str, Path],
+    ) -> Path | None:
+        if (path := module_paths.get(ancestor_qn)) is not None:
+            return path if path.suffix == cs.EXT_JL and path.is_file() else None
+        rel = PurePosixPath(
+            *ancestor_qn[len(project_prefix) :].split(cs.SEPARATOR_DOT)
+        ).with_suffix(cs.EXT_JL)
+        return self._member_file_on_disk(rel.as_posix())
+
+    def _julia_file_has_nested_module(
+        self, path: Path, chains: Collection[tuple[str, ...]]
+    ) -> bool:
+        if (cached := self.ast_cache.peek(path)) is not None:
+            return _julia_has_nested_module(cached[0], chains)
+        lang_queries = self.queries.get(cs.SupportedLanguage.JULIA)
+        parser = lang_queries.get(cs.KEY_PARSER) if lang_queries else None
+        if parser is None:
+            return False
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            return False
+        return _julia_has_nested_module(parser.parse(raw).root_node, chains)
+
     def _unresolved_reference_waiters(
         self,
         added: list[tuple[str, bytes]],
@@ -9058,6 +9175,7 @@ class GraphUpdater:
             *self._unresolved_reference_waiters(added_entries, modified_entries),
             *self._dart_package_waiters({*present, *deleted_before_parse}),
             *self._lean_lakefile_waiters({*present, *deleted_before_parse}),
+            *self._julia_nested_scope_waiters(deleted_before_parse),
             # Dispatch dependents join the waiters, not the affected
             # callers: a new override or conformer rebinds callers the
             # caller query cannot see, and a waiter re-parses even when
@@ -11854,6 +11972,7 @@ class GraphUpdater:
             *self._unresolved_reference_waiters(created_entries, modified_entries),
             *self._dart_package_waiters(keys),
             *self._lean_lakefile_waiters(keys),
+            *self._julia_nested_scope_waiters(sorted(gone)),
             # Dispatch dependents join the waiters, as on the batch
             # path: a new override or conformer rebinds callers the
             # caller query cannot see, and a waiter re-parses even when
