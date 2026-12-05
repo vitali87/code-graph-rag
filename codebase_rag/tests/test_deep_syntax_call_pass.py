@@ -720,6 +720,31 @@ def test_lua_do_block_does_not_carry_flow_back_to_its_start(tmp_path: Path) -> N
     ), fwd_flows
 
 
+def test_lua_do_block_restores_local_shadows_on_exit(tmp_path: Path) -> None:
+    after_block = _lua(
+        "do\n  local os = {}\n  local print = function() end\nend\n"
+        "do end\n"
+        'print(os.getenv("DEEP"))'
+    )
+    inside_block = _lua('do\n  local os = {}\n  print(os.getenv("DEEP"))\nend')
+
+    after_root, after_mock = tmp_path / "after" / "deep", _MockIngestor()
+    _index(after_root, after_block, after_mock, capture=_IO)
+    inside_root, inside_mock = tmp_path / "inside" / "deep", _MockIngestor()
+    _index(inside_root, inside_block, inside_mock, capture=_IO)
+
+    after_flows = _edges(after_root, after_mock, cs.RelationshipType.FLOWS_TO)
+    assert any(
+        src.startswith("resource::ENV::") and dst.startswith("resource::STDOUT::")
+        for src, dst in after_flows
+    ), after_flows
+    inside_flows = _edges(inside_root, inside_mock, cs.RelationshipType.FLOWS_TO)
+    assert not any(
+        src.startswith("resource::ENV::") and dst.startswith("resource::STDOUT::")
+        for src, dst in inside_flows
+    ), inside_flows
+
+
 # --- the sync summary ---------------------------------------------------------
 
 
