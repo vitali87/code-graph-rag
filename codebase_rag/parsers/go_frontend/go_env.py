@@ -78,5 +78,11 @@ def _file_settings(path: str) -> dict[str, str]:
     for line in data.split(_LINE_END):
         name, given, value = line.partition(_KEY_END)
         if given and _FIRST_KEY_BYTES[0] <= line[:1] <= _FIRST_KEY_BYTES[1]:
-            found[os.fsdecode(name)] = os.fsdecode(value)
+            # Decode lossily as UTF-8 rather than via os.fsdecode: Windows uses
+            # strict UTF-8 and crashed on code-page bytes in the settings file,
+            # while POSIX produced surrogates that diverge from Rust's lossy
+            # UTF-8 decoding (issue #3817).
+            found[name.decode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_REPLACE)] = (
+                value.decode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_REPLACE)
+            )
     return found
