@@ -55,10 +55,15 @@ _PARAMETER_NAMES: dict[cs.SupportedLanguage, Callable[[Node], list[str]]] = {
 }
 # Where the call pass reads what a closure call goes through: Python's
 # `factory()(cb)`, and a `f = factory(); f(cb)` alias in each language
-# whose returns it reads (a Go return is an expression list it does not).
+# whose returns it reads.
 _CHAINED_LANGUAGES = frozenset({cs.SupportedLanguage.PYTHON})
 _ALIAS_LANGUAGES = frozenset(
-    {cs.SupportedLanguage.PYTHON, cs.SupportedLanguage.CPP, *cs.JS_TS_LANGUAGES}
+    {
+        cs.SupportedLanguage.PYTHON,
+        cs.SupportedLanguage.GO,
+        cs.SupportedLanguage.CPP,
+        *cs.JS_TS_LANGUAGES,
+    }
 )
 # The languages whose returns the call pass reads, and those whose imports
 # can alias a name.
@@ -78,7 +83,14 @@ _MEMBERS = {
 # What the call pass reads a return as (`_returned_names`,
 # `_returned_call_names`): a name or member handed back, or, in Python, the
 # function a returned call calls.
-_RETURNED = frozenset({cs.TS_PY_IDENTIFIER, cs.TS_PY_ATTRIBUTE})
+_RETURNED = frozenset(
+    {
+        cs.TS_PY_IDENTIFIER,
+        cs.TS_PY_ATTRIBUTE,
+        cs.TS_SELECTOR_EXPRESSION,
+        cs.TS_DOT_INDEX_EXPRESSION,
+    }
+)
 # A function written in place as an argument.
 _FUNCTION_LITERALS = frozenset(
     {
@@ -95,6 +107,7 @@ _BINDINGS = {
     cs.TS_PY_ASSIGNMENT: (cs.TS_FIELD_LEFT, cs.TS_FIELD_RIGHT),
     cs.TS_VARIABLE_DECLARATOR: (cs.FIELD_NAME, cs.FIELD_VALUE),
     cs.TS_CPP_INIT_DECLARATOR: (cs.TS_FIELD_DECLARATOR, cs.FIELD_VALUE),
+    cs.TS_GO_SHORT_VAR_DECLARATION: (cs.TS_FIELD_LEFT, cs.TS_FIELD_RIGHT),
 }
 # A parameter slot of a callee: its position, its name for a keyword
 # argument, or any slot at all.
@@ -466,7 +479,7 @@ class FlowCallees:
             return
         self._seen.add(key)
         if flow.has_closure_calls:
-            need = _Need.NEW_FACTORY if changed else _Need.FACTORY
+            need = _Need.NEW_FACTORY if changed or edited else _Need.FACTORY
             self._want((name, need, None) for name in flow.calls.factories)
         if not edited:
             return
@@ -689,19 +702,40 @@ def _returned_names(
         stack.extend(node.children)
         if node.type != cs.TS_PY_RETURN_STATEMENT:
             continue
-        for value in node.named_children:
-            value = _uncast(value)
-            into = returned
-            if value.type == cs.TS_PY_CALL:
-                value = value.child_by_field_name(cs.FIELD_FUNCTION)
-                into = called
-            if (
-                value is not None
-                and value.type in _RETURNED
-                and (name := _written_name(value, aliases))
-            ):
-                into.add(name)
+        for raw_value in node.named_children:
+            _record_return_value(raw_value, aliases, returned, called)
     return frozenset(returned), frozenset(called)
+
+
+def _record_return_value(
+    raw_value: Node,
+    aliases: Mapping[str, str],
+    returned: set[str],
+    called: set[str],
+) -> None:
+    unwrapped = _unwrap_single_expression_list(raw_value)
+    if unwrapped is None:
+        return
+    value: Node | None = _uncast(unwrapped)
+    into = returned
+    if value.type == cs.TS_PY_CALL:
+        value = value.child_by_field_name(cs.FIELD_FUNCTION)
+        into = called
+    if (
+        value is not None
+        and value.type in _RETURNED
+        and (name := _written_name(value, aliases))
+    ):
+        into.add(name)
+
+
+def _unwrap_single_expression_list(node: Node) -> Node | None:
+    if node.type != cs.TS_GO_EXPRESSION_LIST:
+        return node
+    if any(c.type == cs.CHAR_COMMA for c in node.children):
+        return None
+    exprs = [c for c in node.named_children if c.type != cs.TS_COMMENT]
+    return exprs[0] if len(exprs) == 1 else None
 
 
 def _record_binding_node(
@@ -797,6 +831,8 @@ def _binding(node: Node, aliases: Mapping[str, str]) -> list[tuple[str, str]]:
     right = node.child_by_field_name(value_field)
     if left is None or right is None:
         return []
+    if node.type == cs.TS_GO_SHORT_VAR_DECLARATION:
+        return _go_binding(left, right, aliases)
     right = _uncast(right)
     if (
         left.type == cs.TS_PY_IDENTIFIER
@@ -807,6 +843,24 @@ def _binding(node: Node, aliases: Mapping[str, str]) -> list[tuple[str, str]]:
     ):
         return [(variable, factory)]
     return []
+
+
+def _go_binding(
+    left: Node, right: Node, aliases: Mapping[str, str]
+) -> list[tuple[str, str]]:
+    left_items = [c for c in left.named_children if c.type != cs.TS_COMMENT]
+    right_items = [c for c in right.named_children if c.type != cs.TS_COMMENT]
+    bindings: list[tuple[str, str]] = []
+    for name_node, call in zip(left_items, right_items):
+        if (
+            name_node.type == cs.TS_PY_IDENTIFIER
+            and call.type == cs.TS_CALL_EXPRESSION
+            and (variable := safe_decode_text(name_node))
+            and (function := call.child_by_field_name(cs.FIELD_FUNCTION)) is not None
+            and (factory := _written_name(function, aliases))
+        ):
+            bindings.append((variable, factory))
+    return bindings
 
 
 def _peel(node: Node) -> Node:

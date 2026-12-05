@@ -12737,14 +12737,32 @@ class CallProcessor:
 
     def _returned_names(self, return_node: Node) -> list[str]:
         # The identifier / attribute names a return statement hands back.
+        # Go and Lua wrap every return value in an `expression_list`; unwrap
+        # only a single-expression list with no comma (skipping multi-value
+        # returns like `return helper, nil` and Python 1-tuples `return f,`).
         names: list[str] = []
         for returned in return_node.named_children:
-            child = self._unwrap_ts_cast(returned)
-            if child.type in (cs.TS_PY_IDENTIFIER, cs.TS_PY_ATTRIBUTE) and (
-                name := safe_decode_text(child)
-            ):
+            unwrapped = self._unwrap_single_expression_list(returned)
+            if unwrapped is None:
+                continue
+            child = self._unwrap_ts_cast(unwrapped)
+            if child.type in (
+                cs.TS_PY_IDENTIFIER,
+                cs.TS_PY_ATTRIBUTE,
+                cs.TS_SELECTOR_EXPRESSION,
+                cs.TS_DOT_INDEX_EXPRESSION,
+            ) and (name := safe_decode_text(child)):
                 names.append(name)
         return names
+
+    @staticmethod
+    def _unwrap_single_expression_list(node: Node) -> Node | None:
+        if node.type != cs.TS_GO_EXPRESSION_LIST:
+            return node
+        if any(c.type == cs.CHAR_COMMA for c in node.children):
+            return None
+        exprs = [c for c in node.named_children if c.type != cs.TS_COMMENT]
+        return exprs[0] if len(exprs) == 1 else None
 
     def _returned_call_names(self, return_node: Node) -> list[str]:
         # The functions a Python return statement calls for its value.
@@ -12815,7 +12833,18 @@ class CallProcessor:
                 language,
                 call_point=call_point,
             )
-            if resolved is None or resolved[0] not in _CALLABLE_NODE_LABELS:
+            # Go's resolver falls back to HEURISTIC via the name trie when a
+            # parameter or local shadows a package function, so require EXACT
+            # resolution for Go without rejecting Python `from m import *`
+            # wildcard matches (which resolve as HEURISTIC).
+            if (
+                resolved is None
+                or resolved[0] not in _CALLABLE_NODE_LABELS
+                or (
+                    language == cs.SupportedLanguage.GO
+                    and self._resolver.last_resolution != cs.EdgeResolution.EXACT
+                )
+            ):
                 return
             target_qn = resolved[1]
         self._flow_bucket.returned_callables.setdefault(caller_qn, set()).update(
@@ -12908,12 +12937,14 @@ class CallProcessor:
         right = node.child_by_field_name(cs.TS_FIELD_RIGHT)
         if left is None or right is None:
             return []
-        names = [c for c in left.named_children if c.type == cs.TS_PY_IDENTIFIER]
-        calls = [c for c in right.named_children if c.type == cs.TS_CALL_EXPRESSION]
+        left_items = [c for c in left.named_children if c.type != cs.TS_COMMENT]
+        right_items = [c for c in right.named_children if c.type != cs.TS_COMMENT]
         bindings: list[tuple[str, str]] = []
-        for name_node, call in zip(names, calls):
+        for name_node, call in zip(left_items, right_items):
             if (
-                (var := safe_decode_text(name_node))
+                name_node.type == cs.TS_PY_IDENTIFIER
+                and call.type == cs.TS_CALL_EXPRESSION
+                and (var := safe_decode_text(name_node))
                 and (fn := call.child_by_field_name(cs.TS_FIELD_FUNCTION)) is not None
                 and (fn_name := safe_decode_text(fn))
             ):
