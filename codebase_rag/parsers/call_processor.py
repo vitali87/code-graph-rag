@@ -258,6 +258,7 @@ class _CallScanContext:
     php_scope_classes: php_class_names.ScopeCache | None = None
     cpp_indirection: dict[str, int] | None = None
     py_flow: FlowBindings | None = None
+    span_bindings_by_name: dict[str, list[tuple[int, int, str]]] | None = None
 
     @property
     def py_caller(self) -> Node | None:
@@ -5638,12 +5639,46 @@ class CallProcessor:
             )
         return []
 
+    @staticmethod
+    def _group_span_bindings(
+        span_bindings: list[SpanBinding],
+    ) -> dict[str, list[tuple[int, int, str]]]:
+        grouped: dict[str, list[tuple[int, int, str]]] = {}
+        for start, end, name, bound_type in span_bindings:
+            grouped.setdefault(name, []).append((start, end, bound_type))
+        return grouped
+
+    @staticmethod
+    def _narrowest_span_binding(
+        base: str,
+        pos: int,
+        span_bindings: list[SpanBinding],
+        by_name: dict[str, list[tuple[int, int, str]]] | None,
+    ) -> str | None:
+        candidates = (
+            by_name.get(base, ())
+            if by_name is not None
+            else (
+                (start, end, bound_type)
+                for start, end, name, bound_type in span_bindings
+                if name == base
+            )
+        )
+        best: tuple[int, str] | None = None
+        for start, end, bound_type in candidates:
+            if start <= pos < end:
+                span = end - start
+                if best is None or span < best[0]:
+                    best = (span, bound_type)
+        return None if best is None else best[1]
+
     def _overlay_span_binding(
         self,
         call_name: str,
         call_node: Node,
         local_var_types: dict[str, str] | None,
         span_bindings: list[SpanBinding],
+        by_name: dict[str, list[tuple[int, int, str]]] | None = None,
     ) -> dict[str, str] | None:
         # If the call's receiver base is a span-scoped binding (match-arm
         # variant, adaptor-closure parameter, a local declared in several
@@ -5653,16 +5688,12 @@ class CallProcessor:
         if local_var_types is None or cs.SEPARATOR_DOT not in call_name:
             return local_var_types
         base = call_name.split(cs.SEPARATOR_DOT, 1)[0]
-        pos = call_node.start_byte
-        best: tuple[int, str] | None = None
-        for start, end, name, bound_type in span_bindings:
-            if name == base and start <= pos < end:
-                span = end - start
-                if best is None or span < best[0]:
-                    best = (span, bound_type)
-        if best is None or local_var_types.get(base) == best[1]:
+        bound_type = self._narrowest_span_binding(
+            base, call_node.start_byte, span_bindings, by_name
+        )
+        if bound_type is None or local_var_types.get(base) == bound_type:
             return local_var_types
-        if best[1] == cs.UNTYPED_SPAN_BINDING:
+        if bound_type == cs.UNTYPED_SPAN_BINDING:
             # A local nothing can type: the name is untyped here, not the type
             # another declaration of it has (issues #2483, #3332).
             return {
@@ -5670,7 +5701,7 @@ class CallProcessor:
                 for name, type_name in local_var_types.items()
                 if name != base
             }
-        return {**local_var_types, base: best[1]}
+        return {**local_var_types, base: bound_type}
 
     def _cpp_operator_callee(
         self,
@@ -7647,13 +7678,19 @@ class CallProcessor:
             call_name = None
         return call_name
 
-    def _ingest_named_call(
+    def _call_var_types_for_node(
         self, ctx: _CallScanContext, call_node: Node, call_name: str
-    ) -> None:
+    ) -> dict[str, str] | None:
         call_var_types = ctx.local_var_types
         if ctx.span_bindings:
+            if ctx.span_bindings_by_name is None:
+                ctx.span_bindings_by_name = self._group_span_bindings(ctx.span_bindings)
             call_var_types = self._overlay_span_binding(
-                call_name, call_node, ctx.local_var_types, ctx.span_bindings
+                call_name,
+                call_node,
+                ctx.local_var_types,
+                ctx.span_bindings,
+                ctx.span_bindings_by_name,
             )
         receiver = call_name.partition(cs.SEPARATOR_DOT)[0]
         if (
@@ -7679,9 +7716,14 @@ class CallProcessor:
                 for name, var_type in call_var_types.items()
                 if name != receiver
             }
-        call_var_types = _with_cast_receiver_type(
+        return _with_cast_receiver_type(
             call_node, ctx.language, call_name, call_var_types
         )
+
+    def _ingest_named_call(
+        self, ctx: _CallScanContext, call_node: Node, call_name: str
+    ) -> None:
+        call_var_types = self._call_var_types_for_node(ctx, call_node, call_name)
 
         if ctx.is_cpp:
             self._emit_cpp_template_dispatch(ctx, call_name, call_var_types)
@@ -12707,7 +12749,9 @@ class CallProcessor:
         # that binds and invokes the returned value (x = factory(); x(cb)) can flow
         # cb into the returned closure. Only this scope's own return statements
         # count; a nested function's returns belong to it.
-        stack: list[Node] = list(caller_node.children)
+        stack: list[Node] = [
+            c for c in caller_node.named_children if c.named_child_count > 0
+        ]
         while stack:
             node = stack.pop()
             if node.type in boundary_types:
@@ -12733,7 +12777,8 @@ class CallProcessor:
                         language,
                         node.start_byte,
                     )
-            stack.extend(node.children)
+                continue
+            stack.extend(c for c in node.named_children if c.named_child_count > 0)
 
     def _returned_names(self, return_node: Node) -> list[str]:
         # The identifier / attribute names a return statement hands back.

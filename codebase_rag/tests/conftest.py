@@ -67,6 +67,10 @@ class NodeProtocol(Protocol):
     @property
     def children(self) -> list[Self]: ...
     @property
+    def named_children(self) -> list[Self]: ...
+    @property
+    def named_child_count(self) -> int: ...
+    @property
     def parent(self) -> Self | None: ...
     @property
     def text(self) -> bytes: ...
@@ -94,6 +98,14 @@ class MockNode:
     @property
     def children(self) -> list[MockNode]:
         return self.node_children
+
+    @property
+    def named_children(self) -> list[MockNode]:
+        return self.node_children
+
+    @property
+    def named_child_count(self) -> int:
+        return len(self.node_children)
 
     @property
     def parent(self) -> MockNode | None:

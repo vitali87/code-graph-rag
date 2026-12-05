@@ -382,6 +382,9 @@ class TypeReferenceResolver:
     def is_unparsed(self, qn: str) -> bool:
         return qn in self._unparsed
 
+    def has_imports(self, module_qn: str) -> bool:
+        return module_qn in self._imports
+
     def _every_part(self, types: Mapping[str, None]) -> list[str]:
         # A reference to a partial type names every part, not one chosen
         # part. Which part comes first changes when a sync adds or drops one,
@@ -547,15 +550,54 @@ def _target_spec(
     return (resolver.label_for(target_qn), cs.KEY_QUALIFIED_NAME, target_qn)
 
 
+type _TypeEdgeMemo = dict[
+    tuple[str, str, str | None, frozenset[str], bool, bool], list[str]
+]
+
+
+def _resolve_annotation_cached(
+    resolver: TypeReferenceResolver,
+    memo: _TypeEdgeMemo,
+    annotation: str,
+    module_qn: str,
+    path: str | None,
+    resolved_targets: frozenset[str],
+    requeued: bool,
+) -> list[str]:
+    key = (
+        annotation,
+        module_qn,
+        path,
+        resolved_targets,
+        requeued,
+        resolver.has_imports(module_qn),
+    )
+    targets = memo.get(key)
+    if targets is None:
+        targets = resolver.resolve_annotation(
+            annotation, module_qn, path, resolved_targets, requeued
+        )
+        # Store under the pre-call lookup key, not the post-call `has_imports`
+        # state: resolving a compound annotation like `Alias | Trigger` while
+        # imports are unloaded can miss `Alias` and then load imports while
+        # resolving `Trigger` without revisiting `Alias`. Caching that partial
+        # result under `has_imports=True` would hide `Alias` from later facts.
+        memo[key] = targets
+    return targets
+
+
 def _emit_returns(
     fact: PendingTypeFact,
     resolver: TypeReferenceResolver,
     ingestor: IngestorProtocol,
     source: tuple[str, str, str],
+    memo: _TypeEdgeMemo,
 ) -> int:
     if fact.return_type is None:
         return 0
-    targets = resolver.resolve_annotation(
+    targets = _resolve_annotation_cached(
+        resolver,
+        memo,
         fact.return_type,
         fact.module_qn,
         fact.path,
@@ -574,14 +616,21 @@ def _emit_accepts(
     resolver: TypeReferenceResolver,
     ingestor: IngestorProtocol,
     source: tuple[str, str, str],
+    memo: _TypeEdgeMemo,
 ) -> int:
     accepted: dict[str, None] = {}
     requeued = resolver.is_unparsed(fact.qualified_name)
     for annotation in fact.param_types or ():
         if not annotation:
             continue
-        for target_qn in resolver.resolve_annotation(
-            annotation, fact.module_qn, fact.path, fact.resolved_accepts, requeued
+        for target_qn in _resolve_annotation_cached(
+            resolver,
+            memo,
+            annotation,
+            fact.module_qn,
+            fact.path,
+            fact.resolved_accepts,
+            requeued,
         ):
             accepted.setdefault(target_qn, None)
     for target_qn in accepted:
@@ -599,13 +648,16 @@ def emit_type_edges(
     """RETURNS / ACCEPTS edges for every queued fact.
 
     Runs after Pass 2 with the full registry, so an annotation naming a type
-    defined in a later file still resolves. Returns the number of edges.
+    defined in a later file still resolves. Memoises distinct annotations per
+    module just as `emit_of_type_edges` does (issue #3823). Returns the number
+    of edges.
     """
+    memo: _TypeEdgeMemo = {}
     emitted = 0
     for fact in pending:
         source = (fact.label, cs.KEY_QUALIFIED_NAME, fact.qualified_name)
-        emitted += _emit_returns(fact, resolver, ingestor, source)
-        emitted += _emit_accepts(fact, resolver, ingestor, source)
+        emitted += _emit_returns(fact, resolver, ingestor, source, memo)
+        emitted += _emit_accepts(fact, resolver, ingestor, source, memo)
     pending.clear()
     return emitted
 
