@@ -343,13 +343,11 @@ def test_a_factory_bound_after_the_block_of_its_local_keeps_its_call(
 ) -> None:
     # `f := factory(); f(1, 2)` after an inner block's `factory := 1` binds
     # the package's `factory` exactly, so the call through `f` is kept for
-    # the finalize. Taken for a guess, it was kept only for a callback it
-    # carried, and it carries none. The record is checked, not an edge: Go
-    # records no function a factory returns (`return helper` wraps the name
-    # in an expression list), so the finalize adds no edge for it yet.
+    # the finalize and resolves to the returned `helper` (issue #3834).
     updater, edges = indexed
     alias, factory = f"{SHADOW_QN}.Alias", f"{SHADOW_QN}.factory"
     assert edges[(CALLS, alias, factory)] == {cs.EdgeResolution.EXACT}, edges
+    assert (CALLS, alias, HELPER) in edges, edges
     flows = updater.factory.call_processor._callable_flow.values()
     recorded = {(c.scope_qn, c.factory_qn) for f in flows for c in f.factory_calls}
     assert (alias, factory) in recorded, recorded
