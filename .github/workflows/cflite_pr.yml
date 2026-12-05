@@ -7,9 +7,9 @@
 # one). A crash fails the job with the reproducing input attached as an
 # artifact, and its report goes to code scanning.
 #
-# Each job is bounded so it never holds a pull request for long: about ten
-# minutes of build and corpus download, ten of fuzzing on every core, and a
-# hard stop at thirty. The long runs belong to cflite_batch.yml.
+# Each job is bounded so it never holds a pull request for long: about
+# twenty minutes of build and corpus download, ten of fuzzing on every core,
+# and a hard stop at forty-five. The long runs belong to cflite_batch.yml.
 #
 # See https://google.github.io/clusterfuzzlite/
 
@@ -30,7 +30,7 @@ jobs:
   fuzzing:
     name: Fuzz (${{ matrix.language }}, ${{ matrix.sanitizer }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       security-events: write
     strategy:
