@@ -24,9 +24,13 @@ use rusqlite::{
 
 const SQL_FIND_NODE: &str = "SELECT id FROM cgr_nodes WHERE label = ?1 AND key = ?2";
 const SQL_INSERT_NODE: &str = "INSERT INTO cgr_nodes(label, key, props) VALUES (?1, ?2, ?3)";
+const SQL_INSERT_NODE_PATCHED: &str =
+    "INSERT INTO cgr_nodes(label, key, props) VALUES (?1, ?2, json_patch(?3, ?4))";
 const SQL_PATCH_NODE: &str = "UPDATE cgr_nodes SET props = json_patch(props, ?1) WHERE id = ?2";
 const SQL_INSERT_EDGE: &str =
     "INSERT INTO cgr_edges(src, dst, type, props) VALUES (?1, ?2, ?3, ?4)";
+const SQL_INSERT_EDGE_PATCHED: &str =
+    "INSERT INTO cgr_edges(src, dst, type, props) VALUES (?1, ?2, ?3, json_patch(?4, ?5))";
 const SQL_COUNT_FROM: &str = "SELECT count(*) FROM cgr_edges WHERE src = ?1 AND type = ?2";
 const SQL_COUNT_TO: &str = "SELECT count(*) FROM cgr_edges WHERE dst = ?1 AND type = ?2";
 // The engine's MERGE lookup, `SELECT id FROM cgr_edges WHERE src = ? AND
@@ -99,6 +103,104 @@ fn find_node(conn: &Connection, label: &str, key: &str) -> rusqlite::Result<Opti
         .optional()
 }
 
+fn simple_key_name(key_path: &str) -> Option<&str> {
+    let inner = key_path.strip_prefix("'$.")?.strip_suffix('\'')?;
+    if !inner.is_empty()
+        && inner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        Some(inner)
+    } else {
+        None
+    }
+}
+
+fn patch_may_touch_key(patch: &str, key_name: Option<&str>) -> bool {
+    match key_name {
+        Some(name) => patch.contains('\\') || patch.contains(name),
+        None => true,
+    }
+}
+
+fn prepare_refresh<'c, 's>(
+    tx: &'c Connection,
+    slot: &'s mut Option<rusqlite::Statement<'c>>,
+    sql: &str,
+) -> rusqlite::Result<&'s mut rusqlite::Statement<'c>> {
+    match slot {
+        Some(stmt) => Ok(stmt),
+        None => Ok(slot.insert(tx.prepare(sql)?)),
+    }
+}
+
+fn prepare_cached_lazy<'c, 's>(
+    tx: &'c Connection,
+    slot: &'s mut Option<rusqlite::CachedStatement<'c>>,
+    sql: &str,
+) -> rusqlite::Result<&'s mut rusqlite::CachedStatement<'c>> {
+    match slot {
+        Some(stmt) => Ok(stmt),
+        None => Ok(slot.insert(tx.prepare_cached(sql)?)),
+    }
+}
+
+fn insert_or_find_nodes(
+    tx: &Connection,
+    batch: &NodeBatch,
+    key_counts: &HashMap<&str, usize>,
+) -> rusqlite::Result<(Vec<i64>, Vec<bool>)> {
+    let mut insert = tx.prepare_cached(SQL_INSERT_NODE)?;
+    let mut insert_patched = tx.prepare_cached(SQL_INSERT_NODE_PATCHED)?;
+    let mut ids = Vec::with_capacity(batch.keys.len());
+    let mut patched_at_insert = vec![false; batch.keys.len()];
+    for (idx, (key, created)) in batch.keys.iter().zip(batch.created).enumerate() {
+        let id = match find_node(tx, batch.label, key)? {
+            Some(id) => id,
+            None => {
+                let single_patch = if key_counts[key.as_str()] == 1 {
+                    batch.patches[idx].as_deref()
+                } else {
+                    None
+                };
+                if let Some(text) = single_patch {
+                    insert_patched.execute(params![batch.label, key, created, text])?;
+                    patched_at_insert[idx] = true;
+                } else {
+                    insert.execute(params![batch.label, key, created])?;
+                }
+                tx.last_insert_rowid()
+            }
+        };
+        ids.push(id);
+    }
+    Ok((ids, patched_at_insert))
+}
+
+fn apply_node_patches(
+    tx: &Connection,
+    ids: &[i64],
+    patches: &[Option<String>],
+    patched_at_insert: &[bool],
+    refresh_sql: &str,
+    key_name: Option<&str>,
+) -> rusqlite::Result<()> {
+    let mut patch_stmt = None;
+    let mut refresh_stmt = None;
+    for (idx, (&id, text)) in ids.iter().zip(patches).enumerate() {
+        let Some(text) = text else {
+            continue;
+        };
+        if !patched_at_insert[idx] {
+            prepare_cached_lazy(tx, &mut patch_stmt, SQL_PATCH_NODE)?.execute(params![text, id])?;
+            prepare_refresh(tx, &mut refresh_stmt, refresh_sql)?.execute(params![id])?;
+        } else if patch_may_touch_key(text, key_name) {
+            prepare_refresh(tx, &mut refresh_stmt, refresh_sql)?.execute(params![id])?;
+        }
+    }
+    Ok(())
+}
+
 /// Write one node batch; the transaction commits only if every row does.
 /// `bump` is the engine's statement that bumps the graph version.
 ///
@@ -106,7 +208,8 @@ fn find_node(conn: &Connection, label: &str, key: &str) -> rusqlite::Result<Opti
 /// Here that rewrite is skipped where it would store what is already there
 /// (`IS NOT` compares through the column's TEXT affinity, as storing would):
 /// the same column either way, without rewriting the row and its key
-/// indexes for every node.
+/// indexes for every node. A freshly created node whose key appears once in
+/// the batch folds its `json_patch` directly into the INSERT (issue #3823).
 pub fn merge_nodes(conn: &mut Connection, bump: &str, batch: &NodeBatch) -> rusqlite::Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(bump)?;
@@ -114,28 +217,20 @@ pub fn merge_nodes(conn: &mut Connection, bump: &str, batch: &NodeBatch) -> rusq
         "UPDATE cgr_nodes SET key = json_extract(props, {path}) WHERE id = ?1 AND key IS NOT json_extract(props, {path})",
         path = batch.key_path
     );
-    {
-        let mut insert = tx.prepare_cached(SQL_INSERT_NODE)?;
-        let mut ids = Vec::with_capacity(batch.keys.len());
-        for (key, created) in batch.keys.iter().zip(batch.created) {
-            let id = match find_node(&tx, batch.label, key)? {
-                Some(id) => id,
-                None => {
-                    insert.execute(params![batch.label, key, created])?;
-                    tx.last_insert_rowid()
-                }
-            };
-            ids.push(id);
-        }
-        let mut patch = tx.prepare_cached(SQL_PATCH_NODE)?;
-        let mut refresh = tx.prepare(&refresh)?;
-        for (id, text) in ids.iter().zip(batch.patches) {
-            if let Some(text) = text {
-                patch.execute(params![text, id])?;
-                refresh.execute(params![id])?;
-            }
-        }
+    let key_name = simple_key_name(batch.key_path);
+    let mut key_counts: HashMap<&str, usize> = HashMap::with_capacity(batch.keys.len());
+    for key in batch.keys {
+        *key_counts.entry(key.as_str()).or_default() += 1;
     }
+    let (ids, patched_at_insert) = insert_or_find_nodes(&tx, batch, &key_counts)?;
+    apply_node_patches(
+        &tx,
+        &ids,
+        batch.patches,
+        &patched_at_insert,
+        &refresh,
+        key_name,
+    )?;
     tx.commit()
 }
 
@@ -165,6 +260,63 @@ impl Degrees {
     }
 }
 
+fn lookup_endpoint<'a>(
+    tx: &Connection,
+    nodes: &mut HashMap<(bool, &'a str), Option<i64>>,
+    to: bool,
+    label: &str,
+    key: &'a str,
+) -> rusqlite::Result<Option<i64>> {
+    if let Some(&found) = nodes.get(&(to, key)) {
+        return Ok(found);
+    }
+    let found = find_node(tx, label, key)?;
+    nodes.insert((to, key), found);
+    Ok(found)
+}
+
+fn match_endpoints(
+    tx: &Connection,
+    batch: &RelBatch,
+) -> rusqlite::Result<(Vec<(usize, i64, i64)>, HashMap<(i64, i64), usize>)> {
+    let mut nodes: HashMap<(bool, &str), Option<i64>> = HashMap::new();
+    let mut matched: Vec<(usize, i64, i64)> = Vec::new();
+    let mut pair_counts: HashMap<(i64, i64), usize> = HashMap::new();
+    for (i, (from, to)) in batch.from_keys.iter().zip(batch.to_keys).enumerate() {
+        let (Some(from), Some(to)) = (from, to) else {
+            continue;
+        };
+        let Some(a) = lookup_endpoint(tx, &mut nodes, false, batch.from_label, from.as_str())?
+        else {
+            continue;
+        };
+        if let Some(b) = lookup_endpoint(tx, &mut nodes, true, batch.to_label, to.as_str())? {
+            matched.push((i, a, b));
+            *pair_counts.entry((a, b)).or_default() += 1;
+        }
+    }
+    Ok((matched, pair_counts))
+}
+
+fn apply_edge_patches(
+    tx: &Connection,
+    matched: &[(usize, i64, i64)],
+    bound: &[i64],
+    patched_at_insert: &[bool],
+    patches: &[Option<String>],
+) -> rusqlite::Result<()> {
+    let mut patch_stmt = None;
+    for (pos, (&(i, _, _), &id)) in matched.iter().zip(bound).enumerate() {
+        if patched_at_insert[pos] {
+            continue;
+        }
+        if let Some(text) = &patches[i] {
+            prepare_cached_lazy(tx, &mut patch_stmt, SQL_PATCH_EDGE)?.execute(params![text, id])?;
+        }
+    }
+    Ok(())
+}
+
 /// Write one relationship batch and return what its RETURN counts: the
 /// distinct `row_index` of the rows whose two endpoints exist.
 ///
@@ -172,9 +324,10 @@ impl Degrees {
 /// matched row's MERGE (find, else insert), then each one's SET. Two things
 /// differ only in cost: a node is looked up once per batch (a relationship
 /// batch writes no nodes), and the MERGE lookup seeks from whichever end has
-/// fewer relationships of the type. SQLite's statistics pick the target's
-/// index, which for a much-called function scanned all its callers' edges
-/// for every new call to it.
+/// fewer relationships of the type (skipping the lookup altogether when
+/// either end has zero relationships of the type). A freshly created edge
+/// whose endpoint pair appears once in the batch folds its `json_patch` into
+/// the INSERT (issue #3823).
 pub fn merge_relationships(
     conn: &mut Connection,
     bump: &str,
@@ -193,67 +346,75 @@ pub fn merge_relationships(
         .collect();
     let find_from = format!("{SQL_FIND_EDGE_FROM}{conds}{SQL_FIND_EDGE_ORDER}");
     let find_to = format!("{SQL_FIND_EDGE_TO}{conds}{SQL_FIND_EDGE_ORDER}");
-    let mut nodes: HashMap<(bool, String), Option<i64>> = HashMap::new();
-    let mut node = |to: bool, key: &str| -> rusqlite::Result<Option<i64>> {
-        let label = if to { batch.to_label } else { batch.from_label };
-        if let Some(&found) = nodes.get(&(to, key.to_string())) {
-            return Ok(found);
-        }
-        let found = find_node(&tx, label, key)?;
-        nodes.insert((to, key.to_string()), found);
-        Ok(found)
-    };
-    let mut matched: Vec<(usize, i64, i64)> = Vec::new();
-    for (i, (from, to)) in batch.from_keys.iter().zip(batch.to_keys).enumerate() {
-        let (Some(from), Some(to)) = (from, to) else {
-            continue;
-        };
-        if let (Some(a), Some(b)) = (node(false, from)?, node(true, to)?) {
-            matched.push((i, a, b));
-        }
-    }
+    let (matched, pair_counts) = match_endpoints(&tx, batch)?;
     {
         let mut degrees = Degrees {
             from: HashMap::new(),
             to: HashMap::new(),
         };
         let mut insert = tx.prepare_cached(SQL_INSERT_EDGE)?;
+        let mut insert_patched = tx.prepare_cached(SQL_INSERT_EDGE_PATCHED)?;
+        let mut find_from_stmt = None;
+        let mut find_to_stmt = None;
         let mut bound = Vec::with_capacity(matched.len());
-        for &(i, a, b) in &matched {
+        let mut patched_at_insert = vec![false; matched.len()];
+        let mut args: Vec<&dyn ToSql> = Vec::with_capacity(3 + batch.merge_paths.len());
+        let rel_type_param = batch.rel_type;
+        for (pos, &(i, a, b)) in matched.iter().enumerate() {
             let out = Degrees::of(&mut degrees.from, &tx, SQL_COUNT_FROM, a, batch.rel_type)?;
-            let inbound = Degrees::of(&mut degrees.to, &tx, SQL_COUNT_TO, b, batch.rel_type)?;
-            let head = [
-                SqlValue::Integer(a),
-                SqlValue::Integer(b),
-                SqlValue::Text(batch.rel_type.to_string()),
-            ];
-            let args: Vec<&dyn ToSql> = head
-                .iter()
-                .map(|v| v as &dyn ToSql)
-                .chain(batch.merge_values[i].iter().map(|v| v as &dyn ToSql))
-                .collect();
-            let mut find = tx.prepare_cached(if out <= inbound { &find_from } else { &find_to })?;
-            let found: Option<i64> = find
-                .query_row(params_from_iter(args), |r| r.get(0))
-                .optional()?;
+            let found = if out == 0 {
+                None
+            } else {
+                let inbound = Degrees::of(&mut degrees.to, &tx, SQL_COUNT_TO, b, batch.rel_type)?;
+                if inbound == 0 {
+                    None
+                } else {
+                    let (_, ref a_ref, ref b_ref) = matched[pos];
+                    args.clear();
+                    args.push(a_ref);
+                    args.push(b_ref);
+                    args.push(&rel_type_param);
+                    args.extend(batch.merge_values[i].iter().map(|v| v as &dyn ToSql));
+                    let stmt = if out <= inbound {
+                        prepare_refresh(&tx, &mut find_from_stmt, &find_from)?
+                    } else {
+                        prepare_refresh(&tx, &mut find_to_stmt, &find_to)?
+                    };
+                    stmt.query_row(params_from_iter(args.iter().copied()), |r| r.get(0))
+                        .optional()?
+                }
+            };
             let id = match found {
                 Some(id) => id,
                 None => {
-                    insert.execute(params![a, b, batch.rel_type, batch.created[i]])?;
+                    let single_patch = if pair_counts[&(a, b)] == 1 {
+                        batch.patches.and_then(|p| p[i].as_deref())
+                    } else {
+                        None
+                    };
+                    if let Some(text) = single_patch {
+                        insert_patched.execute(params![
+                            a,
+                            b,
+                            batch.rel_type,
+                            batch.created[i],
+                            text
+                        ])?;
+                        patched_at_insert[pos] = true;
+                    } else {
+                        insert.execute(params![a, b, batch.rel_type, batch.created[i]])?;
+                    }
                     *degrees.from.entry(a).or_default() += 1;
-                    *degrees.to.entry(b).or_default() += 1;
+                    if let Some(d) = degrees.to.get_mut(&b) {
+                        *d += 1;
+                    }
                     tx.last_insert_rowid()
                 }
             };
             bound.push(id);
         }
         if let Some(patches) = batch.patches {
-            let mut patch = tx.prepare_cached(SQL_PATCH_EDGE)?;
-            for (&(i, _, _), id) in matched.iter().zip(&bound) {
-                if let Some(text) = &patches[i] {
-                    patch.execute(params![text, id])?;
-                }
-            }
+            apply_edge_patches(&tx, &matched, &bound, &patched_at_insert, patches)?;
         }
     }
     tx.commit()?;
@@ -912,5 +1073,97 @@ mod tests {
         assert_eq!((busy, keys), (1234, 1));
         drop(conn);
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn fresh_single_occurrence_merges_fold_patch_into_insert() {
+        let mut conn = graph();
+        let keys: Vec<String> = (0..20).map(|i| format!("fn_{i}")).collect();
+        let created: Vec<String> = keys.iter().map(|k| format!(r#"{{"qn": "{k}"}}"#)).collect();
+        let patches: Vec<Option<String>> =
+            (0..20).map(|i| Some(format!(r#"{{"n":{i}}}"#))).collect();
+        let before_nodes = conn.total_changes();
+        let node_batch = NodeBatch {
+            label: "Function",
+            key_path: "'$.qn'",
+            keys: &keys,
+            created: &created,
+            patches: &patches,
+        };
+        merge_nodes(&mut conn, BUMP, &node_batch).expect("merge nodes");
+        let node_changes = conn.total_changes() - before_nodes;
+        assert!(
+            node_changes <= 21,
+            "expected <= 21 SQLite row changes (20 inserts + 1 meta bump), got {node_changes}"
+        );
+
+        let from_keys: Vec<Option<String>> = keys[..19].iter().cloned().map(Some).collect();
+        let to_keys: Vec<Option<String>> = keys[1..].iter().cloned().map(Some).collect();
+        let merge_values = vec![vec![KeyValue::Int(1)]; 19];
+        let rel_created = strings(&[r#"{"line": 1}"#; 19]);
+        let rel_patches: Vec<Option<String>> = (0..19)
+            .map(|i| Some(format!(r#"{{"line":1,"col":{i}}}"#)))
+            .collect();
+        let merge_paths = strings(&["'$.line'"]);
+        let row_indexes: Vec<i64> = (0..19).collect();
+        let before_edges = conn.total_changes();
+        let rel_batch = RelBatch {
+            from_label: "Function",
+            to_label: "Function",
+            rel_type: "CALLS",
+            from_keys: &from_keys,
+            to_keys: &to_keys,
+            merge_paths: &merge_paths,
+            merge_values: &merge_values,
+            created: &rel_created,
+            patches: Some(&rel_patches),
+            row_indexes: &row_indexes,
+        };
+        let counted = merge_relationships(&mut conn, BUMP, &rel_batch).expect("merge rels");
+        assert_eq!(counted, 19);
+        let edge_changes = conn.total_changes() - before_edges;
+        assert!(
+            edge_changes <= 20,
+            "expected <= 20 SQLite row changes (19 inserts + 1 meta bump), got {edge_changes}"
+        );
+    }
+
+    #[test]
+    fn single_occurrence_node_patch_that_rewrites_key_still_refreshes_and_rolls_back_collisions() {
+        let mut conn = graph();
+        let keys = strings(&["a"]);
+        let created = strings(&[r#"{"qn": "a"}"#]);
+        let patches = [Some(r#"{"qn":"a_renamed","v":1}"#.to_string())];
+        let batch = NodeBatch {
+            label: "Function",
+            key_path: "'$.qn'",
+            keys: &keys,
+            created: &created,
+            patches: &patches,
+        };
+        merge_nodes(&mut conn, BUMP, &batch).expect("rename via patch");
+        assert_eq!(
+            nodes(&conn),
+            vec![(
+                1,
+                "Function".into(),
+                Some("a_renamed".into()),
+                r#"{"qn":"a_renamed","v":1}"#.into()
+            )]
+        );
+
+        // Cross-key collision within one batch must still fail and roll back.
+        let keys2 = strings(&["x", "y"]);
+        let created2 = strings(&[r#"{"qn": "x"}"#, r#"{"qn": "y"}"#]);
+        let patches2 = [Some(r#"{"qn":"y"}"#.to_string()), None];
+        let batch2 = NodeBatch {
+            label: "Function",
+            key_path: "'$.qn'",
+            keys: &keys2,
+            created: &created2,
+            patches: &patches2,
+        };
+        assert!(merge_nodes(&mut conn, BUMP, &batch2).is_err());
+        assert_eq!(nodes(&conn).len(), 1);
     }
 }

@@ -924,6 +924,39 @@ def _js_ts_parameter_name(param: Node) -> str | None:
     return None
 
 
+def _all_invoked(
+    candidates: set[str], invoked: set[str], sites: dict[str, list[Node]] | None
+) -> bool:
+    return sites is None and candidates <= invoked
+
+
+def _scan_invoked_child(
+    child: Node,
+    candidates: set[str],
+    invoked: set[str],
+    config: _CallableScanConfig,
+    bound_names: Callable[[Node], set[str]],
+    sites: dict[str, list[Node]] | None,
+    stack: list[Node],
+) -> bool:
+    # Inspect one non-leaf named child; return True when every candidate has
+    # been found and callers need no call sites.
+    child_type = child.type
+    if child_type == config.call_type:
+        _record_invocation(child, candidates, invoked, config, sites)
+        if _all_invoked(candidates, invoked, sites):
+            return True
+    if child_type in config.closure_types:
+        inner = candidates - bound_names(child)
+        if inner and not _all_invoked(inner, invoked, sites):
+            _scan_invoked_parameters(child, inner, invoked, config, bound_names, sites)
+            if _all_invoked(candidates, invoked, sites):
+                return True
+    elif child_type not in config.opaque_types:
+        stack.append(child)
+    return False
+
+
 def _scan_invoked_parameters(
     scope_node: Node,
     candidates: set[str],
@@ -939,20 +972,18 @@ def _scan_invoked_parameters(
     # bound names are removed first so a shadowing local cannot masquerade as the
     # captured outer parameter. Class-like scopes are skipped entirely. `sites`,
     # when given, also collects every invoking call node per parameter.
-    if not candidates:
+    if not candidates or _all_invoked(candidates, invoked, sites):
         return
     stack: list[Node] = [scope_node]
     while stack:
         node = stack.pop()
-        for child in node.children:
-            _record_invocation(child, candidates, invoked, config, sites)
-            if child.type in config.closure_types:
-                inner = candidates - bound_names(child)
-                _scan_invoked_parameters(
-                    child, inner, invoked, config, bound_names, sites
-                )
-            elif child.type not in config.opaque_types:
-                stack.append(child)
+        for child in node.named_children:
+            if child.named_child_count == 0:
+                continue
+            if _scan_invoked_child(
+                child, candidates, invoked, config, bound_names, sites, stack
+            ):
+                return
 
 
 def _record_invocation(

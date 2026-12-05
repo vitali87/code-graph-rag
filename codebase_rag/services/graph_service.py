@@ -190,6 +190,8 @@ def _group_by_merge_keys(
 ) -> dict[tuple[str, ...], list[RelBatchRow]]:
     # Bucket rows by which of the relationship's merge-key props they carry.
     candidate = MERGE_KEY_PROPS_BY_REL.get(rel_type, ())
+    if not candidate:
+        return {(): params_list} if params_list else {}
     by_keys: defaultdict[tuple[str, ...], list[RelBatchRow]] = defaultdict(list)
     for row in params_list:
         props = row[KEY_PROPS] or {}
@@ -1137,9 +1139,11 @@ class MemgraphIngestor:
             logger.warning(ls.MG_NO_CONN_RELS.format(pattern=pattern))
             return len(params_list), 0
         lock = self._conn_lock if conn is None else nullcontext()
-        indexed = [
-            RelBatchRow(**row, row_index=index) for index, row in enumerate(params_list)
-        ]
+        indexed: list[RelBatchRow] = []
+        for index, row in enumerate(params_list):
+            entry = row.copy()
+            entry[KEY_ROW_INDEX] = index
+            indexed.append(entry)
         with lock:
             # `merge` says what the MERGE query was built from, so the Rust
             # extension can write the same rows (native.py).

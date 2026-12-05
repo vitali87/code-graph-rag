@@ -3816,6 +3816,7 @@ class ImportProcessor:
         self._deferred_import_edges = []
         known_module_qns = set(known_module_paths)
         module_aliases = self._module_alias_map(known_module_qns)
+        suffix_index = self._build_module_suffix_index(known_module_qns, module_aliases)
         siblings = self.stem_sibling_modules(known_module_paths)
         # namespace -> the indexed modules DECLARING it, from the per-file
         # scan done at parse time: C# namespaces need not mirror directory
@@ -3840,6 +3841,7 @@ class ImportProcessor:
                     module_aliases,
                     entry.language,
                     siblings,
+                    suffix_index,
                 )
             ):
                 self._emit_import_edge(entry, cs.NodeLabel.MODULE, full_target)
@@ -3847,7 +3849,7 @@ class ImportProcessor:
                 continue
             if self._is_rust_project_import(entry):
                 emitted += self._flush_rust_project_import(
-                    entry, known_module_paths, module_aliases, siblings
+                    entry, known_module_paths, module_aliases, siblings, suffix_index
                 )
                 continue
             if entry.language == cs.SupportedLanguage.JULIA and (
@@ -3865,7 +3867,11 @@ class ImportProcessor:
                 target = None
                 while True:
                     target = self._verify_internal_import_target(
-                        candidate, known_module_paths, module_aliases, entry.language
+                        candidate,
+                        known_module_paths,
+                        module_aliases,
+                        entry.language,
+                        suffix_index=suffix_index,
                     )
                     target_pkg = (
                         self._julia_nested_pkg_root(known_module_paths.get(target, ""))
@@ -3911,7 +3917,7 @@ class ImportProcessor:
                 emitted += self._flush_scala_project_import(entry, known_module_qns)
                 continue
             emitted += self._flush_resolved_import(
-                entry, known_module_paths, module_aliases, siblings
+                entry, known_module_paths, module_aliases, siblings, suffix_index
             )
         return emitted
 
@@ -3996,6 +4002,10 @@ class ImportProcessor:
         known_module_paths: dict[str, str],
         module_aliases: dict[str, list[str]],
         siblings: StemSiblingModules,
+        suffix_index: tuple[
+            dict[str, list[str]], dict[str, list[tuple[str, list[str]]]]
+        ]
+        | None = None,
     ) -> int:
         # A crate::/super::/self:: use path was rewritten to a project
         # qn at parse time. The module target is the longest prefix
@@ -4008,7 +4018,12 @@ class ImportProcessor:
         target = None
         while True:
             target = self._verify_internal_import_target(
-                candidate, known_module_paths, module_aliases, entry.language, siblings
+                candidate,
+                known_module_paths,
+                module_aliases,
+                entry.language,
+                siblings,
+                suffix_index,
             )
             if target is not None:
                 break
@@ -4037,6 +4052,10 @@ class ImportProcessor:
         known_module_paths: dict[str, str],
         module_aliases: dict[str, list[str]],
         siblings: StemSiblingModules,
+        suffix_index: tuple[
+            dict[str, list[str]], dict[str, list[tuple[str, list[str]]]]
+        ]
+        | None = None,
     ) -> int:
         if self._flush_js_whole_package_import(entry):
             return 1
@@ -4056,6 +4075,7 @@ class ImportProcessor:
                 module_aliases,
                 entry.language,
                 siblings,
+                suffix_index,
             )
             if verified is None and entry.language == cs.SupportedLanguage.PYTHON:
                 # A package-anchored guess that names no sibling module is an
@@ -4092,6 +4112,7 @@ class ImportProcessor:
                     module_aliases,
                     entry.language,
                     siblings,
+                    suffix_index,
                 )
                 or module_path
             )
@@ -4635,6 +4656,23 @@ class ImportProcessor:
             return None
         return absolute
 
+    @staticmethod
+    def _build_module_suffix_index(
+        known_module_qns: set[str], module_aliases: dict[str, list[str]]
+    ) -> tuple[dict[str, list[str]], dict[str, list[tuple[str, list[str]]]]]:
+        # Group modules and aliases by last dot-segment so suffix verification
+        # checks only matching tails instead of scanning every module per import
+        # (issue #3823).
+        known_by_tail: dict[str, list[str]] = {}
+        for qn in known_module_qns:
+            known_by_tail.setdefault(qn.rsplit(cs.SEPARATOR_DOT, 1)[-1], []).append(qn)
+        aliases_by_tail: dict[str, list[tuple[str, list[str]]]] = {}
+        for base, aliases in module_aliases.items():
+            aliases_by_tail.setdefault(base.rsplit(cs.SEPARATOR_DOT, 1)[-1], []).append(
+                (base, aliases)
+            )
+        return known_by_tail, aliases_by_tail
+
     def _verify_internal_import_target(
         self,
         module_path: str,
@@ -4642,6 +4680,10 @@ class ImportProcessor:
         module_aliases: dict[str, list[str]],
         language: cs.SupportedLanguage,
         siblings: StemSiblingModules | None = None,
+        suffix_index: tuple[
+            dict[str, list[str]], dict[str, list[tuple[str, list[str]]]]
+        ]
+        | None = None,
     ) -> str | None:
         family = language_family(language)
 
@@ -4665,12 +4707,21 @@ class ImportProcessor:
         if not tail:
             return None
         suffix = f"{cs.SEPARATOR_DOT}{tail}"
+        if suffix_index is not None:
+            last_seg = tail.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+            known_candidates: Iterable[str] = suffix_index[0].get(last_seg, ())
+            alias_candidates: Iterable[tuple[str, list[str]]] = suffix_index[1].get(
+                last_seg, ()
+            )
+        else:
+            known_candidates = known_module_paths
+            alias_candidates = module_aliases.items()
         matches = {
-            qn for qn in known_module_paths if qn.endswith(suffix) and reachable(qn)
+            qn for qn in known_candidates if qn.endswith(suffix) and reachable(qn)
         }
         matches.update(
             real
-            for base, aliases in module_aliases.items()
+            for base, aliases in alias_candidates
             if base.endswith(suffix)
             for real in aliases
             if reachable(real)
