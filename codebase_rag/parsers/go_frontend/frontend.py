@@ -40,7 +40,7 @@ from ...utils.path_utils import (
 from ..build_lock import artifact_fresh, build_cached_artifact, newest_source_mtime
 from ..frontend_mode import resolve_frontend_mode
 from ..go.module_paths import discover_go_module_paths
-from .go_env import go_setting
+from .go_env import go_setting, go_settings
 
 # Call-site join key: (rel_file, name_token_line, name_token_byte_col, simple_name).
 # The NAME token, not the call-expression start: nested calls (`make().Handle(x)`
@@ -313,18 +313,15 @@ def _build_goflags(goflags: str) -> str:
     return _GOFLAGS_JOIN.join(kept) or _NO_GOFLAGS
 
 
-def _go_settings(env: Mapping[str, str]) -> str:
-    """A digest of the Go settings in `env`: every variable whose name
-    starts with GO, sorted by name. A failed build is remembered against
-    it, so a change to one, such as a GOPROXY or GOMODCACHE that caused
-    the failure, builds again (issue #3806). A digest, since the marker
-    sits in a cache every repository shares and a GOPROXY can carry a
-    token."""
-    found = sorted(
-        (name, value)
-        for name, value in env.items()
-        if name.startswith(_GO_SETTING_PREFIX)
-    )
+def _go_settings(env: Mapping[str, str], folder: str) -> str:
+    """A digest of the effective Go settings a build in `folder` with `env`
+    sees: every non-empty variable whose name starts with GO (from `env` when
+    set and non-empty, else from Go's settings file, matching `go_setting`),
+    sorted by name. A failed build is remembered against it, so a change to
+    one, whether in the environment or via `go env -w`, builds again (issues
+    #3806, #3815). A digest, since the marker sits in a cache every repository
+    shares and a GOPROXY can carry a token."""
+    found = sorted(go_settings(folder, env, prefix=_GO_SETTING_PREFIX).items())
     text = "".join(f"{name}={value}\0" for name, value in found)
     return hashlib.sha256(
         text.encode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_BACKSLASHREPLACE)
@@ -493,7 +490,13 @@ def _build_tool(go: str) -> Path | None:
         )
         return None
     try:
-        return _cached_tool(go, _BuildInputs(version, _go_settings(_host_build_env())))
+        return _cached_tool(
+            go,
+            _BuildInputs(
+                version,
+                _go_settings(_host_build_env(), str(_cache_dir() / _BUILD_SRC)),
+            ),
+        )
     except OSError as error:
         # A CGR_HOME that cannot be written, or a `go` that cannot start, is
         # a failed build, and the error ended the index (#3792). It is not

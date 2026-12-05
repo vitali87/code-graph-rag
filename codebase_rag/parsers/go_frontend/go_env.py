@@ -37,6 +37,29 @@ def go_setting(name: str, folder: str, env: Mapping[str, str] = os.environ) -> s
     return "" if path is None else _file_settings(path).get(name, "")
 
 
+def go_settings(
+    folder: str,
+    env: Mapping[str, str] = os.environ,
+    *,
+    prefix: str = "",
+) -> dict[str, str]:
+    """Every effective non-empty setting a `go` command run in `folder` with
+    `env` takes (optionally narrowed to names starting with `prefix`): the
+    environment's value when set and not empty, else the settings file's.
+    Matches `go_setting(name, folder, env)` for every name."""
+    path = _settings_file(folder, env)
+    file_settings = {} if path is None else _file_settings(path)
+    effective: dict[str, str] = {
+        name: value
+        for name, value in file_settings.items()
+        if value and name.startswith(prefix)
+    }
+    for name, value in env.items():
+        if value and name.startswith(prefix):
+            effective[name] = value
+    return effective
+
+
 def _settings_file(folder: str, env: Mapping[str, str]) -> str | None:
     """The settings file of a `go` command run in `folder` with `env`, or
     None when it has none. Go opens a relative GOENV from the folder it
