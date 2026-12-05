@@ -570,7 +570,7 @@ class CallResolver:
         # resolved only once every file's ctor metadata is collected, since a
         # site may be scanned before its class's file (`rebuild_field_bindings`).
         self._ctor_params: dict[str, tuple[str, ...]] = {}
-        self._ctor_param_attrs: dict[tuple[str, str], str] = {}
+        self._ctor_param_attrs: dict[str, dict[str, str]] = {}
         self._module_language_cache: dict[str, cs.SupportedLanguage | None] = {}
         # {included C/C++ module qn: the modules that `#include` it}, built
         # once per call pass from the include map, and {module qn: every
@@ -618,14 +618,32 @@ class CallResolver:
         self._ctor_params[class_qn] = params
         # Clear any stale param -> attr renames from an earlier walk of this
         # class before recording the current walk's renames (PR #3812 review).
-        self._ctor_param_attrs = {
-            key: attr
-            for key, attr in self._ctor_param_attrs.items()
-            if key[0] != class_qn
-        }
+        self._ctor_param_attrs.pop(class_qn, None)
 
     def record_ctor_param_attr(self, class_qn: str, param: str, attr: str) -> None:
-        self._ctor_param_attrs[(class_qn, param)] = attr
+        self._ctor_param_attrs.setdefault(class_qn, {})[param] = attr
+
+    def resolve_field_site(
+        self, class_qn: str, key: int | str
+    ) -> tuple[str, str] | None:
+        """Resolve one construction-site argument `(class_qn, key)` to the
+        owning `(owner_qn, field_name)` pair using recorded ctor metadata."""
+        if isinstance(key, int):
+            owner_qn, params = self._ctor_params_owner(class_qn)
+            if key >= len(params):
+                return None
+            param = params[key]
+        else:
+            param = key
+            owner_qn = self._ctor_param_owner(class_qn, param)
+        field = self._ctor_param_attrs.get(owner_qn, {}).get(param, param)
+        return owner_qn, field
+
+    def ctor_params_for(self, class_qn: str) -> tuple[str, ...]:
+        return self._ctor_params.get(class_qn, ())
+
+    def ctor_param_attrs_for(self, class_qn: str) -> tuple[tuple[str, str], ...]:
+        return tuple(sorted(self._ctor_param_attrs.get(class_qn, {}).items()))
 
     def rebuild_field_bindings(
         self, sites: Iterable[tuple[str, int | str, str]]
@@ -646,15 +664,10 @@ class CallResolver:
         # binding is recorded under THAT owner (where the field lives) so an
         # inherited self.handler(), typed to the base, still matches.
         for class_qn, key, func_qn in sites:
-            if isinstance(key, int):
-                owner_qn, params = self._ctor_params_owner(class_qn)
-                if key >= len(params):
-                    continue
-                param = params[key]
-            else:
-                param = key
-                owner_qn = self._ctor_param_owner(class_qn, param)
-            field = self._ctor_param_attrs.get((owner_qn, param), param)
+            resolved = self.resolve_field_site(class_qn, key)
+            if resolved is None:
+                continue
+            owner_qn, field = resolved
             self.record_callable_field_binding(owner_qn, field, func_qn)
 
     def _ctor_params_owner(self, class_qn: str) -> tuple[str, tuple[str, ...]]:

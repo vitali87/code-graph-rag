@@ -14,6 +14,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -67,10 +68,16 @@ from .parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
 from .parsers import utils as parser_utils
 from .parsers.ast_grep_tier import AstGrepTier
 from .parsers.callable_flow_scope import (
+    CALL_SITE_FINGERPRINT_LANGUAGES,
+    CtorMeta,
+    FileCalls,
     FileFlowFunctions,
     FlowCallees,
     FlowNames,
+    FlowState,
+    call_site_fingerprint,
     defined_names,
+    extract_file_calls,
     flow_caller_paths,
     handed_names,
     settled_flow_names,
@@ -1039,6 +1046,35 @@ def _embeddings_store_stamp(state_dir: Path, project_name: str) -> Path:
     return state_dir / cs.EMBEDDINGS_STORE_PROJECT_TEMPLATE.format(digest=digest)
 
 
+_CALLABLE_NODE_TYPES = frozenset({NodeType.FUNCTION, NodeType.METHOD, NodeType.CLASS})
+
+
+def _flow_state_file(state_dir: Path, project_name: str) -> Path:
+    """Per-project callable-flow closure state file in `state_dir` (issue #3835)."""
+    digest = hashlib.sha256(project_name.encode(cs.ENCODING_UTF8)).hexdigest()
+    return state_dir / cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest=digest)
+
+
+def _load_flow_state(state_path: Path) -> FlowState:
+    try:
+        loaded = loads_json(state_path.read_text(encoding=cs.ENCODING_UTF8))
+    except (OSError, json.JSONDecodeError):
+        return FlowState()
+    return FlowState.from_json_dict(loaded)
+
+
+def _save_flow_state(state_path: Path, state: FlowState) -> None:
+    payload = json.dumps(state.to_json_dict(), sort_keys=True)
+    tmp_path = state_path.with_name(f"{state_path.name}.{os.getpid()}.tmp")
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_text(payload, encoding=cs.ENCODING_UTF8)
+        os.replace(tmp_path, state_path)
+    except OSError:
+        with suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+
+
 def _stamp_names_selected_store(stamp: Path) -> bool:
     try:
         stamped = stamp.read_text(encoding=cs.ENCODING_UTF8).strip()
@@ -1766,13 +1802,15 @@ class _HashBaseline(NamedTuple):
 
 
 class _FlowMoves(NamedTuple):
-    # The call sites whose callbacks a sync may move (issue #3781): the
+    # The call sites whose callbacks a sync may move (issue #3781, #3835): the
     # edited files, those among them whose calls changed, the deleted ones,
-    # and how a file the closure has not read yet is read.
+    # how a file the closure has not read yet is read, and the edited files
+    # whose interface fingerprint held.
     edited: Collection[str]
     changed: Collection[str]
     gone: Collection[str]
     read: Callable[[str], tuple[Path, bytes] | None] | None
+    held: Collection[str] = ()
 
 
 def _gained_flow_holders(
@@ -2317,6 +2355,9 @@ class GraphUpdater:
         # then found the stamp equal to its own and never warned that the
         # graph was built by different parser code.
         self._pending_parser_fingerprint: str | None = None
+        self._pending_flow_state: FlowState | None = None
+        self._flow_call_sites_this_run: dict[str, FileCalls] = {}
+        self._flow_reparsed_files: list[tuple[Path, cs.SupportedLanguage]] = []
         # Package paths read from the graph before Pass 1 of an incremental
         # run; None on a full build or when the graph could not be read.
         self._packages_before_run: set[str] | None = None
@@ -3852,6 +3893,9 @@ class GraphUpdater:
         self._pending_dir_mtimes = None
         self._pending_cache_observed_at = None
         self._pending_parser_fingerprint = None
+        self._pending_flow_state = None
+        self._flow_call_sites_this_run = {}
+        self._flow_reparsed_files = []
         self._captured_trace_edges = []
         self._trace_gone_paths = frozenset()
         if not force and self._is_already_in_sync():
@@ -4039,6 +4083,7 @@ class GraphUpdater:
         self._settle_prune_marker()
 
         self._generate_semantic_embeddings()
+        self._prepare_pending_flow_state()
 
         self._commit_run_state()
         if self._embeddings_interrupted:
@@ -4101,7 +4146,15 @@ class GraphUpdater:
         # Nothing to save on this path, and nothing left half-written.
         self.committed = True
 
-    def _commit_run_state(self) -> None:
+    def _prepare_pending_flow_state(self) -> None:
+        if self._single_file is not None and self._pending_hash_cache is None:
+            return
+        self._pending_flow_state = self._build_updated_flow_state(
+            self._trace_gone_paths,
+            is_full_build=self._is_full_build and self._single_file is None,
+        )
+
+    def _commit_sidecar_state_files(self) -> None:
         # The delombok state commits ONLY here, after every pass and the
         # graph flush succeeded: a run that dies mid-way must not convince
         # its successor that the overlay-affected files were reprocessed.
@@ -4111,6 +4164,10 @@ class GraphUpdater:
                 self.state_dir / cs.DELOMBOK_STATE_FILENAME,
                 self._delombok_state_candidate,
             )
+
+        if self._pending_flow_state is not None:
+            self._persist_flow_state(self._pending_flow_state)
+            self._pending_flow_state = None
 
         # The parser fingerprint commits here too, for the same reason
         # (issue #1634). `_reparse_all_if_parser_changed` compares the stored stamp
@@ -4128,6 +4185,9 @@ class GraphUpdater:
                 self._pending_parser_fingerprint,
             )
             self._pending_parser_fingerprint = None
+
+    def _commit_run_state(self) -> None:
+        self._commit_sidecar_state_files()
 
         # Same commit point, for the same reason. The module deletions a newly
         # excluded file triggers are execute_write calls that only become
@@ -10111,6 +10171,10 @@ class GraphUpdater:
                 return None
             return path, self._delombok_overlay.get(key, raw)
 
+        edited_bytes = {
+            key: data for _p, key, _n, data in scan.changed_entries[:edited_count]
+        }
+        held_keys = held or ()
         moves = _FlowMoves(
             edited,
             self._flow_changed_keys(
@@ -10118,15 +10182,18 @@ class GraphUpdater:
                     key: path
                     for path, key, _n, _b in scan.changed_entries[:edited_count]
                 },
-                held or (),
+                held_keys,
                 {
                     key
                     for _p, key, new, _b in scan.changed_entries[:edited_count]
                     if new
                 },
+                read_bytes=lambda key, _path: edited_bytes.get(key),
+                known=flow_functions,
             ),
             deleted_keys,
             read,
+            held_keys,
         )
         while True:
             reindexed_keys = self._queue_callable_flow_passers(
@@ -10257,17 +10324,31 @@ class GraphUpdater:
         queried: dict[str, frozenset[str]] = {}
         callees = FlowCallees()
         candidates: dict[str, FileFlowFunctions | None] = {}
+        asked_field: set[str] = set()
+        prior_flow_state = (
+            _load_flow_state(_flow_state_file(self.state_dir, self.project_name))
+            if moves is not None
+            else None
+        )
         if moves is not None:
             callees.lost(self._flow_callee_names([*moves.changed, *moves.gone]))
         while True:
             flow_names = settled_flow_names(files.values())
             joined = _gained_flow_holders(files, edited, flow_names, queried)
             reached = self._flow_callee_keys(callees, files, candidates, known, moves)
-            if not joined and not reached:
+            field_extra = [
+                key
+                for key in self._flow_field_keys(
+                    prior_flow_state, files, candidates, moves
+                )
+                if key not in asked_field
+            ]
+            asked_field.update(field_extra)
+            if not joined and not reached and not field_extra:
                 return
             callers = self._flow_caller_keys(joined) if joined else []
             self._queue_and_scan_flow(
-                sorted({*callers, *reached}), queue_callers, files, known
+                sorted({*callers, *reached, *field_extra}), queue_callers, files, known
             )
 
     def _scan_flow_file(
@@ -10300,22 +10381,203 @@ class GraphUpdater:
         edited: Mapping[str, Path],
         held: Collection[str],
         created: Collection[str],
+        read_bytes: Callable[[str, Path], bytes | None] | None = None,
+        known: dict[str, tuple[bytes, FileFlowFunctions | None]] | None = None,
     ) -> set[str]:
         """The edited files whose calls may hand a receiver a callback it did
-        not get before, or no longer get one it did: a new file, or one whose
-        interface fingerprint moved (issue #3781).
-
-        A file in a language the fingerprint has no rules for may have
-        changed too, but nothing says so, and taking every edit of one as a
-        change re-parsed half of golang/tools for a comment: its call sites
-        leave the receivers' edges as they were, as before."""
+        not get before, or no longer get one it did: a new file, one whose
+        interface fingerprint moved (issue #3781), or a Go/C++ file whose
+        call-site fingerprint moved (issue #3835)."""
         fingerprinted = INTERFACE_LANGUAGES - _semantic_frontend_languages()
-        return {
+        changed = {
             key
             for key, path in edited.items()
             if key in created
             or (key not in held and self._tree_sitter_language(path) in fingerprinted)
         }
+        go_cpp_edited = {
+            key: path
+            for key, path in edited.items()
+            if key not in changed
+            and self._tree_sitter_language(path) in CALL_SITE_FINGERPRINT_LANGUAGES
+        }
+        if go_cpp_edited:
+            changed |= self._go_cpp_call_site_changed(
+                go_cpp_edited, edited, read_bytes, known
+            )
+        return changed
+
+    def _scan_go_cpp_edited(
+        self,
+        all_edited: Mapping[str, Path],
+        read_bytes: Callable[[str, Path], bytes | None] | None,
+        cache: dict[str, tuple[bytes, FileFlowFunctions | None]],
+    ) -> dict[str, FileFlowFunctions]:
+        scanned: dict[str, FileFlowFunctions] = {}
+        for key, path in all_edited.items():
+            if self._tree_sitter_language(path) not in CALL_SITE_FINGERPRINT_LANGUAGES:
+                continue
+            data = (
+                read_bytes(key, path) if read_bytes is not None else _read_bytes(path)
+            )
+            if data is None:
+                continue
+            if (flow := self._scan_flow_file(path, key, data, cache)) is not None:
+                scanned[key] = flow
+        return scanned
+
+    def _go_cpp_call_site_changed(
+        self,
+        go_cpp_edited: Mapping[str, Path],
+        all_edited: Mapping[str, Path],
+        read_bytes: Callable[[str, Path], bytes | None] | None,
+        known: dict[str, tuple[bytes, FileFlowFunctions | None]] | None,
+    ) -> set[str]:
+        prior = _load_flow_state(_flow_state_file(self.state_dir, self.project_name))
+        cache = {} if known is None else known
+        all_scanned = self._scan_go_cpp_edited(all_edited, read_bytes, cache)
+        target_flows = {
+            key: flow for key, flow in all_scanned.items() if key in go_cpp_edited
+        }
+        if not target_flows:
+            return set()
+        handed = sorted(handed_names(target_flows.values()))
+        callables = self._flow_callable_names(handed) | defined_names(
+            all_scanned.values()
+        )
+        return {
+            key
+            for key, flow in target_flows.items()
+            if prior.call_site_fps.get(key)
+            != call_site_fingerprint(flow.calls, callables)
+        }
+
+    def _flow_field_keys(
+        self,
+        prior_flow_state: FlowState | None,
+        files: Mapping[str, FileFlowFunctions],
+        candidates: Mapping[str, FileFlowFunctions | None],
+        moves: _FlowMoves | None,
+    ) -> list[str]:
+        if prior_flow_state is None or not (
+            prior_flow_state.field_sites
+            or prior_flow_state.field_calls
+            or prior_flow_state.field_ctors
+        ):
+            return []
+        held = moves.held if moves is not None else ()
+        gone = moves.gone if moves is not None else ()
+        active_py = [
+            flow
+            for key, flow in files.items()
+            if key not in held and flow.language == cs.SupportedLanguage.PYTHON
+        ]
+        py_handed = sorted(handed_names(active_py))
+        functions = self._flow_callable_names(py_handed) | defined_names(
+            [*files.values(), *(c for c in candidates.values() if c)]
+        )
+        return prior_flow_state.field_closure_keys(files, held, gone, functions)
+
+    def _registry_callable_simple_names(self) -> set[str]:
+        prefix = self.project_name + cs.SEPARATOR_DOT
+        names: set[str] = set()
+        for qn, node_type in self.function_registry.items():
+            if node_type not in _CALLABLE_NODE_TYPES or not qn.startswith(prefix):
+                continue
+            tail = qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+            names.add(tail.rpartition(cs.SEPARATOR_DOUBLE_COLON)[2])
+        return names
+
+    def _saved_flow_callable_names(self, handed: list[str]) -> set[str]:
+        if not handed:
+            return set()
+        if isinstance(self.ingestor, QueryProtocol):
+            try:
+                return self._flow_callable_names(handed)
+            except Exception:
+                return self._registry_callable_simple_names()
+        return self._registry_callable_simple_names()
+
+    def _build_updated_flow_state(
+        self, deleted_keys: Collection[str], *, is_full_build: bool
+    ) -> FlowState:
+        state = (
+            FlowState()
+            if is_full_build
+            else _load_flow_state(_flow_state_file(self.state_dir, self.project_name))
+        )
+        reparsed_by_key: dict[str, tuple[Path, cs.SupportedLanguage]] = {
+            cached_relative_path(fp, self.repo_path).as_posix(): (fp, lang)
+            for fp, lang in self._flow_reparsed_files
+        }
+        state.drop_files({*deleted_keys, *reparsed_by_key})
+        self._update_flow_state_ctors(state, reparsed_by_key)
+        self._update_flow_state_fields(state, reparsed_by_key)
+        self._update_flow_state_call_sites(state)
+        return state
+
+    def _update_flow_state_ctors(
+        self,
+        state: FlowState,
+        reparsed_by_key: Mapping[str, tuple[Path, cs.SupportedLanguage]],
+    ) -> None:
+        call_processor = self.factory.call_processor
+        for key, (fp, lang) in reparsed_by_key.items():
+            if lang != cs.SupportedLanguage.PYTHON:
+                continue
+            for cls_qn in call_processor.ctor_classes_for(fp):
+                params, param_attrs, bases = call_processor.ctor_class_details(cls_qn)
+                state.field_ctors[cls_qn] = CtorMeta(key, params, param_attrs, bases)
+
+    @staticmethod
+    def _resolved_field_pairs(
+        state: FlowState, raw_sites: Iterable[tuple[str, int | str]]
+    ) -> set[tuple[str, str]]:
+        resolved_pairs: set[tuple[str, str]] = set()
+        for cls_qn, slot in raw_sites:
+            if (resolved := state.resolve_field_site_owner(cls_qn, slot)) is None:
+                continue
+            owner_qn, fld = resolved
+            resolved_pairs.add((owner_qn, fld))
+            if cls_qn != owner_qn:
+                resolved_pairs.add((cls_qn, fld))
+        return resolved_pairs
+
+    def _update_flow_state_fields(
+        self,
+        state: FlowState,
+        reparsed_by_key: Mapping[str, tuple[Path, cs.SupportedLanguage]],
+    ) -> None:
+        call_processor = self.factory.call_processor
+        for key, (fp, lang) in reparsed_by_key.items():
+            if lang != cs.SupportedLanguage.PYTHON:
+                continue
+            if field_calls := call_processor.field_call_names_for(fp):
+                state.field_calls[key] = field_calls
+            if resolved_pairs := self._resolved_field_pairs(
+                state, call_processor.raw_field_sites_for(fp)
+            ):
+                state.field_sites[key] = resolved_pairs
+
+    def _update_flow_state_call_sites(self, state: FlowState) -> None:
+        if not self._flow_call_sites_this_run:
+            return
+        handed = sorted(
+            {
+                h.name
+                for calls in self._flow_call_sites_this_run.values()
+                for h in calls.handed
+                if h.name is not None
+            }
+        )
+        callables = self._saved_flow_callable_names(handed)
+        for key, calls in self._flow_call_sites_this_run.items():
+            state.call_site_fps[key] = call_site_fingerprint(calls, callables)
+
+    def _persist_flow_state(self, state: FlowState) -> None:
+        flow_path = _flow_state_file(self.state_dir, self.project_name)
+        if state.is_non_empty() or flow_path.is_file():
+            _save_flow_state(flow_path, state)
 
     def _flow_callee_keys(
         self,
@@ -10355,9 +10617,16 @@ class GraphUpdater:
             callees.answer(definitions, {**candidates, **files})
         everything = [*files.values(), *(flow for flow in candidates.values() if flow)]
         flow_names = settled_flow_names(everything)
+        scanned_all = {**candidates, **files}
+        returned = sorted(callees.returned_names(scanned_all))
+        factory_callables = (
+            self._flow_callable_names(returned) | defined_names(everything)
+            if returned
+            else None
+        )
         return sorted(
             key
-            for key in callees.joined({**candidates, **files}, flow_names)
+            for key in callees.joined(scanned_all, flow_names, factory_callables)
             if key not in files
         )
 
@@ -11204,6 +11473,8 @@ class GraphUpdater:
             if only is None
             else [(fp, lang) for fp, lang in self._parsed_files if fp in only]
         )
+        self._flow_reparsed_files = list(files)
+        self._flow_call_sites_this_run = {}
         for file_path, language in files:
             root_node = self._ast_for(file_path)
             if root_node is None:
@@ -11254,6 +11525,11 @@ class GraphUpdater:
             # Do not re-add it.
             #
             # Uncached files were always walked, so the walk is now uniform.
+            if language in CALL_SITE_FINGERPRINT_LANGUAGES:
+                key = cached_relative_path(file_path, self.repo_path).as_posix()
+                self._flow_call_sites_this_run[key] = extract_file_calls(
+                    root_node, language
+                )
             self.factory.call_processor.process_calls_in_file(
                 file_path,
                 root_node,
@@ -11866,6 +12142,8 @@ class GraphUpdater:
         gone: dict[str, Path],
         joined: dict[str, Path],
         changed: Collection[str] = (),
+        held: Collection[str] = (),
+        known: dict[str, tuple[bytes, FileFlowFunctions | None]] | None = None,
     ) -> dict[str, Path]:
         """The callable-flow passers, Go package files and member files the
         re-parse needs beside `present` and `joined`, until none brings in
@@ -11873,9 +12151,12 @@ class GraphUpdater:
         (`_queue_callable_flow_closure`). `changed` names the files whose
         calls may hand on other callbacks (`_flow_changed_keys`)."""
         reached = dict(joined)
+        flow_cache = {} if known is None else known
         while True:
             reached.update(
-                self._reingest_callable_flow_passers(present, gone, reached, changed)
+                self._reingest_callable_flow_passers(
+                    present, gone, reached, changed, held, flow_cache
+                )
             )
             flowed = len(reached)
             reached.update(self._reingest_go_package_files({*present, *gone, *reached}))
@@ -11898,6 +12179,8 @@ class GraphUpdater:
         gone: dict[str, Path],
         joined: dict[str, Path],
         changed: Collection[str] = (),
+        held: Collection[str] = (),
+        known: dict[str, tuple[bytes, FileFlowFunctions | None]] | None = None,
     ) -> dict[str, Path]:
         """On-disk files the re-parse needs to re-derive a callable-flow edge
         out of a re-parsed file, beside `present` and the files it `joined`."""
@@ -11942,7 +12225,8 @@ class GraphUpdater:
             initial,
             present.keys(),
             queue_callers,
-            moves=_FlowMoves(present.keys(), changed, gone.keys(), read),
+            known,
+            moves=_FlowMoves(present.keys(), changed, gone.keys(), read, held),
         )
         return passers
 
@@ -12459,12 +12743,27 @@ class GraphUpdater:
                     {*present, *gone, *survivors, *affected}
                 )
             )
+            reingest_flow_cache: dict[str, tuple[bytes, FileFlowFunctions | None]] = {}
+
+            def read_reingest_flow(key: str, path: Path) -> bytes | None:
+                return self._pin_reingest_overlay(
+                    self._reingest_pinned_sources, key, path
+                )
+
             affected.update(
                 self._reingest_callable_flow_closure(
                     present,
                     gone,
                     {**survivors, **affected},
-                    self._flow_changed_keys(present, held, created),
+                    self._flow_changed_keys(
+                        present,
+                        held,
+                        created,
+                        read_bytes=read_reingest_flow,
+                        known=reingest_flow_cache,
+                    ),
+                    held=held,
+                    known=reingest_flow_cache,
                 )
             )
             all_keys = sorted({*present, *gone, *survivors, *affected})
@@ -12579,6 +12878,12 @@ class GraphUpdater:
         # for good rather than retried (raised by CodeRabbit on #1852).
         self.ingestor.flush_all()
         self._reingest_update_hashes(cache_path, hashes, reparse, parsed, gone)
+        self._persist_flow_state(
+            self._build_updated_flow_state(
+                {*gone.keys(), *(reparse.keys() - parsed.keys())},
+                is_full_build=False,
+            )
+        )
 
         report = ReingestReport(
             # `parsed`, not `present`: a file that became unreadable between
