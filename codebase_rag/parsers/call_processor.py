@@ -12833,10 +12833,17 @@ class CallProcessor:
                 language,
                 call_point=call_point,
             )
+            # Go's resolver falls back to HEURISTIC via the name trie when a
+            # parameter or local shadows a package function, so require EXACT
+            # resolution for Go without rejecting Python `from m import *`
+            # wildcard matches (which resolve as HEURISTIC).
             if (
                 resolved is None
                 or resolved[0] not in _CALLABLE_NODE_LABELS
-                or self._resolver.last_resolution != cs.EdgeResolution.EXACT
+                or (
+                    language == cs.SupportedLanguage.GO
+                    and self._resolver.last_resolution != cs.EdgeResolution.EXACT
+                )
             ):
                 return
             target_qn = resolved[1]
