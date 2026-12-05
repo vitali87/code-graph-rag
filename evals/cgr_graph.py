@@ -1556,6 +1556,20 @@ class _StatefulIngestor:
                 return self._path_rows(_FILE_LABEL)
             case cs.CYPHER_MODULE_RESOURCE_FLOWS:
                 return self._module_resource_flow_rows(params or {})
+            case cs.CYPHER_MODULE_RESOURCE_FLOWS_BY_PATH:
+                return self._module_resource_flow_rows(params or {}, by_path=True)
+            case cs.CYPHER_PROJECT_CAPTURED_RELATIONSHIPS:
+                name = (params or {}).get(cs.KEY_PROJECT_NAME)
+                props = self.nodes.get((cs.NodeLabel.PROJECT.value, name))
+                if props is None:
+                    return []
+                return [
+                    {
+                        cs.KEY_CAPTURED_RELATIONSHIPS: _result(
+                            props.get(cs.KEY_CAPTURED_RELATIONSHIPS)
+                        )
+                    }
+                ]
             case (
                 cq.CYPHER_DELTA_DEFINITIONS
                 | cq.CYPHER_DELTA_DEFINITIONS_BY_QN
@@ -1714,6 +1728,8 @@ class _StatefulIngestor:
                 return self._check_scope_edges(params or {})
             case cs.CYPHER_INBOUND_EDGES:
                 return self._inbound_edge_rows(params or {})
+            case cs.CYPHER_INBOUND_EDGES_BY_PATH:
+                return self._inbound_edge_rows(params or {}, by_path=True)
             case cq.CYPHER_TRACE_EDGES_AT_PATHS:
                 # Trace-derived CALLS edges touching the re-parsed files, in
                 # both directions (issue #2429). Only an edge a test wrote
@@ -2527,6 +2543,14 @@ class _StatefulIngestor:
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
                     params.get(cs.KEY_NESTED_PROJECTS) if params else None,
                 )
+            case cs.CYPHER_DELETE_FILE_DEFINITIONS:
+                self._delete_module_subtree(
+                    path,
+                    _text(params.get(cs.KEY_PROJECT_NAME)) if params else None,
+                    _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
+                    params.get(cs.KEY_NESTED_PROJECTS) if params else None,
+                    by_path=True,
+                )
             case cs.CYPHER_DELETE_FILE:
                 # Mirrors the real query: File/Folder delete keys on the
                 # absolute path (issue #897).
@@ -2871,7 +2895,9 @@ class _StatefulIngestor:
                     return True
         return False
 
-    def _inbound_edge_rows(self, params: PropertyDict) -> list[ResultRow]:
+    def _inbound_edge_rows(
+        self, params: PropertyDict, *, by_path: bool = False
+    ) -> list[ResultRow]:
         raw_paths = params.get(cs.CYPHER_PARAM_PATHS)
         changed: set[str] = set(raw_paths) if isinstance(raw_paths, list) else set()
         # Mirrors the real query: the edges into what the module delete is
@@ -2886,6 +2912,7 @@ class _StatefulIngestor:
                 project_name,
                 project_prefix,
                 params.get(cs.KEY_NESTED_PROJECTS),
+                by_path=by_path,
             )
         inbound: list[ResultRow] = []
         for edge in (e for t in targets for e in self._in.get(t, ())):
@@ -3373,9 +3400,11 @@ class _StatefulIngestor:
         project_name: str | None,
         project_prefix: str | None,
         nested_projects: PropertyValue = None,
+        *,
+        by_path: bool = False,
     ) -> None:
         doomed = self._module_subtree(
-            path, project_name, project_prefix, nested_projects
+            path, project_name, project_prefix, nested_projects, by_path=by_path
         )
         # Mirrors CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS: the flows between
         # two Resources whose `scope` names a doomed node go first.
@@ -3406,12 +3435,15 @@ class _StatefulIngestor:
             key=repr,
         )
 
-    def _module_resource_flow_rows(self, params: PropertyDict) -> list[ResultRow]:
+    def _module_resource_flow_rows(
+        self, params: PropertyDict, *, by_path: bool = False
+    ) -> list[ResultRow]:
         doomed = self._module_subtree(
             params.get(cs.KEY_PATH),
             _text(params.get(cs.KEY_PROJECT_NAME)),
             _text(params.get(cs.KEY_PROJECT_PREFIX)),
             params.get(cs.KEY_NESTED_PROJECTS),
+            by_path=by_path,
         )
         rows: list[ResultRow] = []
         for edge in self._scoped_resource_flows(doomed):
@@ -3441,6 +3473,8 @@ class _StatefulIngestor:
         project_name: str | None,
         project_prefix: str | None,
         nested_projects: PropertyValue = None,
+        *,
+        by_path: bool = False,
     ) -> set[_NodeId]:
         # Scoped like the real query: another project in the shared graph can
         # hold the same relative path, and only a module whose qn is the
@@ -3474,9 +3508,18 @@ class _StatefulIngestor:
             return not any(qn == n or qn.startswith(f"{n}.") for n in nested_names)
 
         doomed: set[_NodeId] = set()
+        if by_path:
+            owned_labels = {label.value for label in cs.FILE_OWNED_NODE_LABELS}
+            roots = [
+                (node_label, uid)
+                for (node_label, uid), props in self.nodes.items()
+                if node_label in owned_labels and props.get(cs.KEY_PATH) == path
+            ]
+        else:
+            roots = list(self._nodes_at_path(_MODULE_LABEL, path))
         frontier = [
             node
-            for node in self._nodes_at_path(_MODULE_LABEL, path)
+            for node in roots
             if (qn := _text(self.nodes[node].get(cs.KEY_QUALIFIED_NAME)))
             and in_scope(qn)
         ]

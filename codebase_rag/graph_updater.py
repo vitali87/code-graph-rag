@@ -2149,6 +2149,11 @@ class GraphUpdater:
         # such a run re-resolves all edges itself, so graph reads may degrade
         # on failure; an incremental run's correctness depends on them.
         self._is_full_build = False
+        # True when the graph previously indexed this project without the
+        # `structure` subtree edges (`DEFINES`/`DEFINES_METHOD`/`CONTAINS_SECTION`),
+        # so path-based deletion is needed even if this run turns them back on
+        # (issue #3839).
+        self._prior_subtree_incomplete = False
         # path -> module qualified name as the graph records it, read once
         # per rehydration for the requeues (issue #1935).
         self._module_qns_by_path: dict[str, str] | None = None
@@ -3760,6 +3765,7 @@ class GraphUpdater:
         # a previous run's failures as its own.
         if self.factory._call_processor is not None:
             self.factory._call_processor.failed_call_files.clear()
+        self._prior_subtree_incomplete = self._read_prior_subtree_incomplete()
         self._sink.ensure_node_batch(
             cs.NODE_PROJECT,
             {
@@ -7446,8 +7452,13 @@ class GraphUpdater:
         if not reindexed_keys or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
+            query = (
+                cs.CYPHER_INBOUND_EDGES_BY_PATH
+                if self._use_path_subtree_queries()
+                else cs.CYPHER_INBOUND_EDGES
+            )
             return self.ingestor.fetch_all(
-                cs.CYPHER_INBOUND_EDGES,
+                query,
                 {
                     cs.CYPHER_PARAM_PATHS: reindexed_keys,
                     cs.KEY_PROJECT_NAME: self.project_name,
@@ -8302,6 +8313,33 @@ class GraphUpdater:
         except (TypeError, AttributeError):
             return frozenset()
 
+    def _capture_lacks_subtree_edges(self) -> bool:
+        return not cs.SUBTREE_STRUCTURE_RELS <= self.capture.enabled_rels or (
+            cs.NodeLabel.PARAMETER in self.capture.enabled_node_labels
+            and cs.RelationshipType.HAS_PARAMETER not in self.capture.enabled_rels
+        )
+
+    def _read_prior_subtree_incomplete(self) -> bool:
+        if self._capture_lacks_subtree_edges() or not isinstance(
+            self.ingestor, QueryProtocol
+        ):
+            return False
+        try:
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_PROJECT_CAPTURED_RELATIONSHIPS,
+                {cs.KEY_PROJECT_NAME: self.project_name},
+            )
+        except Exception:
+            return False
+        stored = rows[0].get(cs.KEY_CAPTURED_RELATIONSHIPS) if rows else None
+        if not isinstance(stored, list):
+            return False
+        stored_names = {str(rel) for rel in stored}
+        return not {rel.value for rel in cs.SUBTREE_STRUCTURE_RELS} <= stored_names
+
+    def _use_path_subtree_queries(self) -> bool:
+        return self._capture_lacks_subtree_edges() or self._prior_subtree_incomplete
+
     def _delete_module_entities(self, file_key: str) -> None:
         """Remove a changed/deleted file's Module subtree from the graph.
 
@@ -8309,7 +8347,9 @@ class GraphUpdater:
         entities, but the entities the previous parse contributed (the
         Module and everything it DEFINES, plus their IMPORTS/CALLS edges via
         DETACH) must be removed first; otherwise renamed-away Function/Class/
-        Method nodes and their edges linger alongside the new ones.
+        Method nodes and their edges linger alongside the new ones. When the
+        `structure` capture group's subtree edges are absent, definitions are
+        matched by `path` and project ownership instead (issue #3839).
         """
         if isinstance(self.ingestor, QueryProtocol):
             params: PropertyDict = {
@@ -8318,12 +8358,18 @@ class GraphUpdater:
                 cs.KEY_PROJECT_PREFIX: self.project_name + ".",
                 cs.KEY_NESTED_PROJECTS: self._nested_project_names(),
             }
+            by_path = self._use_path_subtree_queries()
             if self.capture.rel_enabled(cs.RelationshipType.FLOWS_TO):
-                self._remember_prior_flows(self.ingestor, params)
-            self.ingestor.execute_write(cs.CYPHER_DELETE_MODULE, params)
+                self._remember_prior_flows(self.ingestor, params, by_path=by_path)
+            delete_query = (
+                cs.CYPHER_DELETE_FILE_DEFINITIONS
+                if by_path
+                else cs.CYPHER_DELETE_MODULE
+            )
+            self.ingestor.execute_write(delete_query, params)
 
     def _remember_prior_flows(
-        self, ingestor: QueryProtocol, params: PropertyDict
+        self, ingestor: QueryProtocol, params: PropertyDict, *, by_path: bool = False
     ) -> None:
         """Hand the flow walk the resource flows the delete is about to take.
 
@@ -8332,8 +8378,13 @@ class GraphUpdater:
         rebuilt from the caller, and the walk puts it back while the caller
         still makes that call (review of PR #2759). A failed read keeps none.
         """
+        query = (
+            cs.CYPHER_MODULE_RESOURCE_FLOWS_BY_PATH
+            if by_path
+            else cs.CYPHER_MODULE_RESOURCE_FLOWS
+        )
         try:
-            rows = ingestor.fetch_all(cs.CYPHER_MODULE_RESOURCE_FLOWS, params)
+            rows = ingestor.fetch_all(query, params)
         except Exception as error:
             logger.debug(ls.PRIOR_FLOWS_UNREAD, path=params[cs.KEY_PATH], error=error)
             return
@@ -12262,6 +12313,7 @@ class GraphUpdater:
         # aborts (it must, or the run drops cross-file edges under a
         # success log) and whether unchanged handlers rehydrate.
         self._is_full_build = False
+        self._prior_subtree_incomplete = self._read_prior_subtree_incomplete()
         # A project registered since the last run must not read as owned.
         self._registered_projects = None
         self._registry_unread = False

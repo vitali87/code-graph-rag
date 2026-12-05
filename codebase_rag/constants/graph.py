@@ -1105,12 +1105,57 @@ MODULE_SUBTREE_REL_PATTERN = (
     "|HAS_FIELD|HAS_VARIANT|DEFINES_CONSTANT"
     "|IMPLEMENTS_PATTERN|HAS_SMELL|HAS_VULNERABILITY"
 )
+# Ownership relations from the `structure` capture group that link a Module
+# to its definitions and document sections. When any of these is disabled,
+# `CYPHER_DELETE_MODULE`'s walk from Module alone misses disconnected
+# definitions, so path-scoped queries replace the walk (issue #3839).
+SUBTREE_STRUCTURE_RELS: frozenset[RelationshipType] = frozenset(
+    {
+        RelationshipType.DEFINES,
+        RelationshipType.DEFINES_METHOD,
+        RelationshipType.CONTAINS_SECTION,
+    }
+)
+# Every node label owned by a single source or document file and carrying
+# `path` + `qualified_name` (excluding structural containers File/Folder/
+# Package/Project and shared/durable External*/Resource/Gloss nodes).
+FILE_OWNED_NODE_LABELS: frozenset[NodeLabel] = frozenset(
+    {
+        NodeLabel.MODULE,
+        NodeLabel.MODULE_INTERFACE,
+        NodeLabel.MODULE_IMPLEMENTATION,
+        NodeLabel.CLASS,
+        NodeLabel.FUNCTION,
+        NodeLabel.METHOD,
+        NodeLabel.INTERFACE,
+        NodeLabel.ENUM,
+        NodeLabel.TYPE,
+        NodeLabel.UNION,
+        NodeLabel.SECTION,
+        NodeLabel.PARAMETER,
+        NodeLabel.FIELD,
+        NodeLabel.ENUM_VARIANT,
+        NodeLabel.CONSTANT,
+        NodeLabel.PATTERN,
+        NodeLabel.CODE_SMELL,
+        NodeLabel.SECURITY_ISSUE,
+    }
+)
+_FILE_OWNED_LABEL_PREDICATE = (
+    "("
+    + " OR ".join(
+        f"m:{label.value}"
+        for label in sorted(FILE_OWNED_NODE_LABELS, key=lambda lbl: lbl.value)
+    )
+    + ")"
+)
+
 # Which matched Module `m` this project owns. `svc.` also prefixes
 # `svc.v2`'s modules, so a registered project whose name extends this one is
 # excluded: a module belongs to the LONGEST registered name it sits under
 # (issue #1985).
-_CYPHER_OWN_MODULE = (
-    "WHERE (m.qualified_name = $project_name "
+_CYPHER_OWN_MODULE_PREDICATE = (
+    "(m.qualified_name = $project_name "
     "OR m.qualified_name STARTS WITH $project_prefix) "
     "AND NOT any(p IN $nested_projects WHERE m.qualified_name = p "
     "OR m.qualified_name STARTS WITH (p + '.')) "
@@ -1126,6 +1171,7 @@ _CYPHER_OWN_MODULE = (
     "OR m.qualified_name STARTS WITH (nested.name + '.')) "
     "WITH m, nested WHERE nested IS NULL "
 )
+_CYPHER_OWN_MODULE = "WHERE " + _CYPHER_OWN_MODULE_PREDICATE
 # This project's Module at `$path` and the subtree its re-parse delete
 # removes, bound to `c`: shared by the delete and by the read of the resource
 # flows it takes, so the two cannot disagree on what goes.
@@ -1159,19 +1205,42 @@ CYPHER_DELETE_MODULE = (
     + "WITH m, collect(DISTINCT c) AS owned "
     + CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS
 )
-# The resource flows CYPHER_DELETE_MODULE is about to take, read first: a
-# flow composed through a callee in a file the run does not re-parse cannot
-# be rebuilt from the caller alone, so the flow walk puts it back while the
-# caller still makes that call (review of PR #2759).
-CYPHER_MODULE_RESOURCE_FLOWS = (
-    _CYPHER_MODULE_SUBTREE
-    + "WITH collect(DISTINCT c.qualified_name) AS owners "
+_CYPHER_MODULE_RESOURCE_FLOWS_TAIL = (
+    "WITH collect(DISTINCT c.qualified_name) AS owners "
     + f"MATCH (a:{NodeLabel.RESOURCE.value})-[rf:{RelationshipType.FLOWS_TO.value}]->"
     + f"(b:{NodeLabel.RESOURCE.value}) "
     + "WHERE rf.scope IN owners "
     + "RETURN rf.scope AS scope, a.qualified_name AS src, a.name AS src_name, "
     + "a.kind AS src_kind, b.qualified_name AS dst, b.name AS dst_name, "
     + "b.kind AS dst_kind, rf.through AS through"
+)
+# The resource flows CYPHER_DELETE_MODULE is about to take, read first: a
+# flow composed through a callee in a file the run does not re-parse cannot
+# be rebuilt from the caller alone, so the flow walk puts it back while the
+# caller still makes that call (review of PR #2759).
+CYPHER_MODULE_RESOURCE_FLOWS = (
+    _CYPHER_MODULE_SUBTREE + _CYPHER_MODULE_RESOURCE_FLOWS_TAIL
+)
+# Path-based counterpart to `_CYPHER_MODULE_SUBTREE` for syncs when `structure`
+# capture edges (`DEFINES`/`DEFINES_METHOD`/`CONTAINS_SECTION`) are absent from
+# the current or previously indexed graph (issue #3839).
+_CYPHER_FILE_DEFINITIONS_SUBTREE = (
+    f"MATCH (m) WHERE m.path = $path AND {_FILE_OWNED_LABEL_PREDICATE} "
+    + "AND "
+    + _CYPHER_OWN_MODULE_PREDICATE
+    + f"OPTIONAL MATCH (m)-[:{MODULE_SUBTREE_REL_PATTERN}*0..]->(c) "
+)
+CYPHER_DELETE_FILE_DEFINITIONS = (
+    _CYPHER_FILE_DEFINITIONS_SUBTREE
+    + "WITH collect(DISTINCT c) AS owned "
+    + CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS
+)
+CYPHER_MODULE_RESOURCE_FLOWS_BY_PATH = (
+    _CYPHER_FILE_DEFINITIONS_SUBTREE + _CYPHER_MODULE_RESOURCE_FLOWS_TAIL
+)
+CYPHER_PROJECT_CAPTURED_RELATIONSHIPS = (
+    "MATCH (p:Project {name: $project_name}) "
+    "RETURN p.captured_relationships AS captured_relationships"
 )
 # The functions a composed flow came through, a list column of the read.
 PRIOR_FLOW_THROUGH = "through"
@@ -1448,6 +1517,17 @@ CYPHER_ALL_MODULE_QNS = (
 # CYPHER_AFFECTED_CALLER_PATHS' `caller_path` projection IS pinned, expression
 # and alias both, by test_incremental_implements_edge.py; its other RETURN
 # aliases are not.
+_CYPHER_INBOUND_EDGES_TAIL = (
+    "WITH DISTINCT target "
+    "MATCH (caller)-[r:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS|OVERRIDES"
+    "|RETURNS|ACCEPTS|ANNOTATES|MENTIONS|LINKS_TO]->(target) "
+    "WHERE caller.qualified_name IS NOT NULL "
+    "AND (caller.path IS NULL OR NOT caller.path IN $paths) "
+    "RETURN head(labels(caller)) AS caller_label, "
+    "caller.qualified_name AS caller_qn, type(r) AS rel, "
+    "head(labels(target)) AS target_label, target.qualified_name AS target_qn, "
+    "caller.path AS caller_path, properties(r) AS props"
+)
 CYPHER_INBOUND_EDGES = (
     # RETURNS and ACCEPTS join the restore (issue #1527): a function whose
     # annotation names a type resolves it by unique suffix without importing
@@ -1474,15 +1554,15 @@ CYPHER_INBOUND_EDGES = (
     "MATCH (m:Module {path: path}) "
     + _CYPHER_OWN_MODULE
     + f"MATCH (m)-[:{MODULE_SUBTREE_REL_PATTERN}*0..]->(target) "
-    "WITH DISTINCT target "
-    "MATCH (caller)-[r:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS|OVERRIDES"
-    "|RETURNS|ACCEPTS|ANNOTATES|MENTIONS|LINKS_TO]->(target) "
-    "WHERE caller.qualified_name IS NOT NULL "
-    "AND (caller.path IS NULL OR NOT caller.path IN $paths) "
-    "RETURN head(labels(caller)) AS caller_label, "
-    "caller.qualified_name AS caller_qn, type(r) AS rel, "
-    "head(labels(target)) AS target_label, target.qualified_name AS target_qn, "
-    "caller.path AS caller_path, properties(r) AS props"
+    + _CYPHER_INBOUND_EDGES_TAIL
+)
+CYPHER_INBOUND_EDGES_BY_PATH = (
+    "UNWIND $paths AS path "
+    f"MATCH (m) WHERE m.path = path AND {_FILE_OWNED_LABEL_PREDICATE} "
+    + "AND "
+    + _CYPHER_OWN_MODULE_PREDICATE
+    + f"MATCH (m)-[:{MODULE_SUBTREE_REL_PATTERN}*0..]->(target) "
+    + _CYPHER_INBOUND_EDGES_TAIL
 )
 # Files whose code DEPENDS on a re-indexed file (issue #1229 phase 4): a
 # change there can rebind their calls (a new override shadowing an inherited
