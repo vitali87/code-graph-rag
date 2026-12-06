@@ -148,8 +148,8 @@ def test_rust_catches_format_macro_captures_and_rewrites_turbofish_method_calls(
         temp_repo,
         {
             "src/fmt_and_turbo.rs": (
-                "pub fn show(x: i32, unused: i32) {\n"
-                '    println!("{x}");\n'
+                "pub fn show(x: i32, width: usize, prec: usize, unused: i32) {\n"
+                '    println!("{x} {:width$.prec$}", 1.5);\n'
                 "    let _ = unused;\n"
                 "}\n\n"
                 "pub struct Boxed;\n"
@@ -164,14 +164,30 @@ def test_rust_catches_format_macro_captures_and_rewrites_turbofish_method_calls(
             ),
         },
     )
-    # Implicit format capture `println!("{x}")` must block dropping `x`.
+    # Implicit format capture `println!("{x} {:width$.prec$}")` must block dropping any of them.
     with pytest.raises(SignatureRefused, match="still uses `x`"):
         change_signature(
             root,
             store.fetch_all,
             PROJECT,
             f"{PROJECT}.src.fmt_and_turbo.show",
-            ["unused"],
+            ["width", "prec", "unused"],
+        )
+    with pytest.raises(SignatureRefused, match="still uses `width`"):
+        change_signature(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.src.fmt_and_turbo.show",
+            ["x", "prec", "unused"],
+        )
+    with pytest.raises(SignatureRefused, match="still uses `prec`"):
+        change_signature(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.src.fmt_and_turbo.show",
+            ["x", "width", "unused"],
         )
 
     # Turbofish method call `b.run::<u32>(4)` rewrites cleanly; UFCS stays unmapped.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 
 from tree_sitter import Node, Parser
@@ -189,8 +190,11 @@ def _first_call(root: Node) -> Node | None:
     return None
 
 
+_FORMAT_SPEC_PARAM = re.compile(r"([A-Za-z_]\w*)\$")
+
+
 def _format_capture_names(template: str) -> set[str]:
-    """Identifier names in Rust format placeholders `{x}` / `{x:?}`."""
+    """Identifier names in Rust format placeholders `{x}`, `{:w$}`, `{:.p$}`."""
     found: set[str] = set()
     i, length = 0, len(template)
     while i < length:
@@ -203,9 +207,12 @@ def _format_capture_names(template: str) -> set[str]:
         close = template.find("}", i + 1)
         if close == -1:
             break
-        candidate = template[i + 1 : close].split(":", 1)[0].strip()
+        arg, sep, spec = template[i + 1 : close].partition(":")
+        candidate = arg.strip()
         if candidate.isidentifier():
             found.add(candidate)
+        if sep:
+            found.update(_FORMAT_SPEC_PARAM.findall(spec))
         i = close + 1
     return found
 
