@@ -3315,7 +3315,7 @@ class Renamer:
             offsets = rewriter.rename_in_all(path, old_name, new_name)
             if offsets:
                 self._all_rewrites[path] = offsets
-        tx = EditTransaction(self.repo_root)
+        tx = EditTransaction(self.repo_root, project=self.project)
         try:
             results = patcher.stage_into(tx)
         except PatcherError as error:

@@ -400,7 +400,7 @@ class SignatureChanger:
         A file that changed on disk since is refused, since the transaction
         would otherwise record the new bytes as the baseline it overwrites.
         """
-        tx = EditTransaction(self.repo_root)
+        tx = EditTransaction(self.repo_root, project=self.project)
         try:
             for edit in edits:
                 planned.replace_span(edit.path, edit.span, edit.text)

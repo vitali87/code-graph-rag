@@ -1016,6 +1016,7 @@ EDIT_UNDO_RESYNC_COMMAND = "cgr start --repo-path {repo} --update-graph"
 EDIT_UNDO_RESYNC_PROJECT = " --project-name {project}"
 EDIT_SHOW_NONE = "No recorded edit transactions"
 EDIT_SHOW_HEADER = "{tx}  {at}  {count} file(s)  verification={ok}"
+EDIT_SHOW_PROJECT = "  project={project}"
 # Messages every graph-driven edit operation shares.
 EDIT_UNKNOWN_DEFINITION = "No definition named {qn} in the graph"
 EDIT_NO_DEFINITION = "Could not locate the definition of {qn} in {path}"
