@@ -145,11 +145,14 @@ def _slice_omitting(
     out = bytearray()
     cursor = start
     for lo, hi in sorted(omit):
-        if lo < cursor or hi > end:
+        eff_lo = max(lo, cursor)
+        eff_hi = min(hi, end)
+        if eff_lo >= eff_hi:
             continue
-        out.extend(source[cursor:lo])
-        out.extend(b" ")
-        cursor = hi
+        if eff_lo > cursor:
+            out.extend(source[cursor:eff_lo])
+            out.extend(b" ")
+        cursor = eff_hi
     out.extend(source[cursor:end])
     return bytes(out)
 

@@ -1131,6 +1131,14 @@ class TestCppChangeSignature:
         assert "int paren_ptr(int *p, int extra);" in cpp_src
         assert "int paren_ptr(int (* const p), int extra) { return *p; }" in cpp_src
 
+        # 4a0d. Overlapping omission spans (e.g. outer paren + full parenthesized name) merge cleanly.
+        from codebase_rag.editing.signature_c_proto import _slice_omitting
+
+        assert (
+            _slice_omitting(b"int (proto)", 0, 11, [(4, 5), (4, 11), (10, 11)]).strip()
+            == b"int"
+        )
+
         # 4a. C++ equivalent canonical type collision (`int` vs `signed int`) refuses.
         # 4a1. `decltype(1 < 2) const` strips top-level `const` despite `<` inside parens.
         with pytest.raises(
