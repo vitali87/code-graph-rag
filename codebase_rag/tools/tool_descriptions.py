@@ -423,11 +423,17 @@ MCP_PARAM_ALLOW_EXTERNAL_OVERRIDE = (
 )
 MCP_PARAM_RENAME_DRY_RUN = "Plan only: report the sites and diff, write nothing."
 MCP_CHANGE_SIGNATURE = (
-    "Change a Python or JavaScript function's or method's parameter list and "
-    "rewrite every "
-    "call site the graph knows, on the definition and on every override in "
-    "both directions. `new_params` lists the new parameters in order (`n: int`, "
-    "`limit: int = 10`, or a bare old name to carry it over unchanged). "
+    "Change a function's or method's parameter list and rewrite every call "
+    "site the graph knows, on the definition and on every override in both "
+    "directions. Supports Python, JavaScript, TypeScript/TSX, Go, Rust, Java, "
+    "C#, C, and C++. `new_params` lists the new parameters in order using the "
+    "language's parameter syntax (`n: int`, `limit: int = 10` in Python/TS; "
+    "`n`, `limit = 10` in JavaScript, which takes no type annotations; "
+    "`n int` in Go; `n: i32` in Rust; `int n` in Java/C/C#/C++, with "
+    "`= default` in C#/C++; or a bare old name to carry it over unchanged). "
+    "Parameter renaming is currently supported for Python only (other "
+    "languages refuse renames), and constructors, getters, setters, "
+    "destructors and operator overloads are refused. "
     "`mapping` says where each new parameter's value comes from at a call site: "
     "an old parameter's name, its 0-based index, or `=literal` to insert that "
     "text at every site; a new parameter absent from the mapping takes the old "
@@ -487,8 +493,12 @@ MCP_PARAM_KEEP_ALIAS = (
     "Leave a re-export at the old location so the old import path still works."
 )
 MCP_PARAM_NEW_PARAMS = (
-    "The new parameter list in order, one entry per parameter (`name`, "
-    "`name: type`, `name = default`, `name: type = default`)."
+    "The new parameter list in order, one entry per parameter in the "
+    "definition's language (`name`, `name: type`, `name = default`, "
+    "`name: type = default` in Python/TS; only `name` and `name = default` "
+    "in JavaScript, which takes no type annotations; `name type` in Go; "
+    "`name: Type` in Rust; `Type name` in Java/C/C#/C++, with `= default` "
+    "in C#/C++), or a bare old parameter name to carry it over unchanged."
 )
 MCP_PARAM_MAPPING = (
     "Optional. New parameter name to its source: an old parameter name, a "

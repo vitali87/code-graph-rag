@@ -54,8 +54,13 @@ from .signature_bind import (
     _take_receiver,
     _text,
 )
+from .signature_c import C
+from .signature_c_proto import PrototypePlan, apply_c_cpp_prototype_edits
 from .signature_contract import enforce_contract
+from .signature_cpp import CPP
+from .signature_csharp import CSHARP
 from .signature_go import GO
+from .signature_java import JAVA
 from .signature_js_bind import JAVASCRIPT
 from .signature_rust import RUST
 from .signature_spec import (
@@ -113,7 +118,9 @@ class SignatureChanger:
         allow_heuristic: bool,
     ) -> tuple[SignatureReport, list[_Edit]]:
         """Everything the change touches, and the edits that do it."""
-        report, edits, _patcher = self._plan(qn, new_params, mapping, allow_heuristic)
+        report, edits, _patcher, _renames = self._plan(
+            qn, new_params, mapping, allow_heuristic
+        )
         return report, edits
 
     def _plan(
@@ -122,7 +129,7 @@ class SignatureChanger:
         new_params: Sequence[str],
         mapping: Mapping[str, str] | None,
         allow_heuristic: bool,
-    ) -> tuple[SignatureReport, list[_Edit], Patcher]:
+    ) -> tuple[SignatureReport, list[_Edit], Patcher, tuple[tuple[str, str], ...]]:
         """`plan`, plus the patcher holding the bytes every edit was read from.
 
         `_stage` splices the edits into those same bytes: a file re-read from
@@ -177,8 +184,12 @@ class SignatureChanger:
         dialect.refuse_body_conflicts(headers, old_names, new, renamed)
         sites: list[SignatureSite] = []
         edits: list[_Edit] = []
+        header_texts: dict[str, str] = {}
         for header in headers:
-            edits.extend(dialect.definition_edits(header, new, carried, renamed))
+            def_edits = dialect.definition_edits(header, new, carried, renamed)
+            edits.extend(def_edits)
+            if def_edits:
+                header_texts[header.qn] = def_edits[0].text
             sites.append(
                 SignatureSite(
                     _DEFINITION,
@@ -193,6 +204,13 @@ class SignatureChanger:
                     ),
                 )
             )
+        apply_c_cpp_prototype_edits(
+            headers,
+            PrototypePlan(self.repo_root, new, sources, self._parsers, patcher),
+            edits,
+            sites,
+        )
+        expected_renames = self._expected_renames(dialect, headers, header_texts)
         unmapped = self._collect_sites(
             headers, old, new, sources, allow_heuristic, patcher, sites, edits
         )
@@ -211,7 +229,39 @@ class SignatureChanger:
                 count=sum(1 for s in sites if s.kind == _CALL), skipped=len(unmapped)
             ),
         )
-        return report, edits, patcher
+        return report, edits, patcher, expected_renames
+
+    def _expected_renames(
+        self,
+        dialect: SignatureDialect,
+        headers: Sequence[_Header],
+        header_texts: Mapping[str, str],
+    ) -> tuple[tuple[str, str], ...]:
+        """Compute `(old_qn, new_qn)` pairs for signature-qualified dialects."""
+        if dialect.new_qn is None:
+            return ()
+        hierarchy_qns = {header.qn for header in headers}
+        pairs: list[tuple[str, str]] = []
+        for header in headers:
+            params_text = header_texts.get(header.qn)
+            if params_text is None:
+                continue
+            target_qn = dialect.new_qn(header, params_text)
+            if target_qn == header.qn:
+                continue
+            if (
+                target_qn not in hierarchy_qns
+                and graph_query.definition(
+                    self.fetch_all, self.project, target_qn, None
+                )["found"]
+            ):
+                raise SignatureRefused(
+                    cs.SIGNATURE_OVERLOAD_COLLISION.format(
+                        qn=header.qn, target=target_qn
+                    )
+                )
+            pairs.append((header.qn, target_qn))
+        return tuple(pairs)
 
     def _header(self, qn: str, patcher: Patcher) -> _Header:
         definition = graph_query.definition(self.fetch_all, self.project, qn, None)
@@ -237,7 +287,15 @@ class SignatureChanger:
         name = definition["name"] or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         root = self._parsers[language].parse(source).root_node
         node = dialect.find_definition(root, name, start, end)
-        params = node.child_by_field_name(cs.FIELD_PARAMETERS) if node else None
+        params = (
+            (
+                dialect.params_node(node)
+                if dialect.params_node is not None
+                else node.child_by_field_name(cs.FIELD_PARAMETERS)
+            )
+            if node is not None
+            else None
+        )
         if node is None or params is None:
             raise SignatureRefused(cs.SIGNATURE_NO_HEADER.format(qn=qn, path=path))
         specs = dialect.params_of(params, source, qn)
@@ -456,7 +514,9 @@ class SignatureChanger:
         allow_heuristic: bool,
     ) -> SignatureReport:
         """Plan and stage, return the diff, and leave the tree untouched."""
-        report, edits, planned = self._plan(qn, new_params, mapping, allow_heuristic)
+        report, edits, planned, _renames = self._plan(
+            qn, new_params, mapping, allow_heuristic
+        )
         tx, results, broken = self._stage(edits, planned)
         try:
             diff = tx.diff()
@@ -479,7 +539,9 @@ class SignatureChanger:
         allow_heuristic: bool,
     ) -> SignatureReport:
         """Plan, patch, verify and commit; the tree is untouched on failure."""
-        report, edits, planned = self._plan(qn, new_params, mapping, allow_heuristic)
+        report, edits, planned, expected_renames = self._plan(
+            qn, new_params, mapping, allow_heuristic
+        )
         tx, results, broken = self._stage(edits, planned)
         if broken:
             tx.rollback()
@@ -513,6 +575,7 @@ class SignatureChanger:
                 project=self.project,
                 repo_root=self.repo_root,
                 reingest=self.reingest,
+                expected_renames=expected_renames,
             )
             if not report.applied:
                 report = report._replace(unmapped=pre_unmapped)
@@ -662,6 +725,7 @@ def _imported_as(node: Node, source: bytes, alias: str) -> str | None:
 
 
 _TS_FAMILY = frozenset({cs.SupportedLanguage.TS, cs.SupportedLanguage.TSX})
+_C_FAMILY = frozenset({cs.SupportedLanguage.C, cs.SupportedLanguage.CPP})
 
 
 def _same_dialect_family(
@@ -670,8 +734,10 @@ def _same_dialect_family(
 ) -> bool:
     if site_language is None:
         return False
-    return site_language == header_language or (
-        site_language in _TS_FAMILY and header_language in _TS_FAMILY
+    return (
+        site_language == header_language
+        or (site_language in _TS_FAMILY and header_language in _TS_FAMILY)
+        or (site_language in _C_FAMILY and header_language in _C_FAMILY)
     )
 
 
@@ -693,6 +759,10 @@ _DIALECTS: dict[cs.SupportedLanguage, SignatureDialect] = {
     cs.SupportedLanguage.TSX: TSX,
     cs.SupportedLanguage.GO: GO,
     cs.SupportedLanguage.RUST: RUST,
+    cs.SupportedLanguage.JAVA: JAVA,
+    cs.SupportedLanguage.CSHARP: CSHARP,
+    cs.SupportedLanguage.C: C,
+    cs.SupportedLanguage.CPP: CPP,
 }
 
 
