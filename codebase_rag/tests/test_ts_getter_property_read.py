@@ -863,3 +863,59 @@ def test_receiver_reassignment_tracks_reaching_class_and_invalidates_uncertain(
         (b_set, 16, exact),
         (b_set, 22, exact),
     ]
+
+
+def test_for_of_inferred_receiver_and_multi_declarator_shadowing(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "loop_decl.ts": (
+            "function consume(n: number): number { return n; }\n"
+            "export class A {\n"
+            "  get value(): number { return 1; }\n"
+            "}\n"
+            "export class B {\n"
+            "  get value(): number { return 2; }\n"
+            "}\n"
+            "function getBoxes(): B[] { return [new B()]; }\n"
+            "export function forOfLiteral(): void {\n"
+            "  for (const b of [new B()]) {\n"
+            "    consume(b.value);\n"
+            "  }\n"
+            "}\n"
+            "export function forOfTypedCall(): void {\n"
+            "  for (const b of getBoxes()) {\n"
+            "    consume(b.value);\n"
+            "  }\n"
+            "}\n"
+            "export function forOfLiteralShadowsOuter(b: A): void {\n"
+            "  for (const b of [new B()]) {\n"
+            "    consume(b.value);\n"
+            "  }\n"
+            "}\n"
+            "export function multiDeclShadow(b: A): number {\n"
+            "  {\n"
+            "    const b = new B(), result = b.value;\n"
+            "    return result;\n"
+            "  }\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    a_get = f"{PROJECT}.loop_decl.A.value"
+    b_get = f"{PROJECT}.loop_decl.B.value"
+    exact = cs.EdgeResolution.EXACT.value
+
+    got = sorted(
+        (caller, target, line, res)
+        for caller, target, line, _col, res in refs
+        if target in (a_get, b_get)
+    )
+    assert got == sorted(
+        [
+            (f"{PROJECT}.loop_decl.forOfLiteral", b_get, 11, exact),
+            (f"{PROJECT}.loop_decl.forOfTypedCall", b_get, 16, exact),
+            (f"{PROJECT}.loop_decl.forOfLiteralShadowsOuter", b_get, 21, exact),
+            (f"{PROJECT}.loop_decl.multiDeclShadow", b_get, 26, exact),
+        ]
+    )

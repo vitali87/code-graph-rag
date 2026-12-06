@@ -15131,6 +15131,26 @@ class CallProcessor:
                 decl.child_by_field_name(cs.FIELD_NAME), bound
             )
 
+    def _js_ts_apply_declarator_shadow(
+        self,
+        decl: Node,
+        dctx: _JsTsDeclCtx,
+        target: dict[str, str],
+    ) -> None:
+        if dctx.is_program and self._js_ts_is_class_expr(
+            decl.child_by_field_name(cs.FIELD_VALUE)
+        ):
+            return
+        name_node = decl.child_by_field_name(cs.FIELD_NAME)
+        names: set[str] = set()
+        if name_node is not None:
+            self._collect_js_ts_pattern_names(name_node, names)
+        is_ident = name_node is not None and name_node.type == cs.TS_IDENTIFIER
+        for nm in names:
+            target[nm] = (
+                self._js_ts_declarator_type(decl, nm, dctx, target) if is_ident else ""
+            )
+
     def _js_ts_var_decl_shadows(
         self,
         stmt: Node,
@@ -15138,23 +15158,8 @@ class CallProcessor:
         target: dict[str, str],
     ) -> None:
         for decl in stmt.named_children:
-            if decl.type != "variable_declarator":
-                continue
-            if dctx.is_program and self._js_ts_is_class_expr(
-                decl.child_by_field_name(cs.FIELD_VALUE)
-            ):
-                continue
-            name_node = decl.child_by_field_name(cs.FIELD_NAME)
-            names: set[str] = set()
-            if name_node is not None:
-                self._collect_js_ts_pattern_names(name_node, names)
-            is_ident = name_node is not None and name_node.type == cs.TS_IDENTIFIER
-            for nm in names:
-                target[nm] = (
-                    self._js_ts_declarator_type(decl, nm, dctx, target)
-                    if is_ident
-                    else ""
-                )
+            if decl.type == "variable_declarator":
+                self._js_ts_apply_declarator_shadow(decl, dctx, target)
 
     def _js_ts_block_local_shadows(
         self,
@@ -15202,7 +15207,22 @@ class CallProcessor:
         self._collect_js_ts_pattern_names(param, names)
         return dict.fromkeys(names, "")
 
-    def _js_ts_for_loop_shadows(self, node: Node) -> dict[str, str]:
+    def _js_ts_array_elem_class_type(
+        self, rhs: Node | None, module_qn: str, visible: set[str]
+    ) -> str:
+        while rhs is not None and rhs.type == "parenthesized_expression":
+            rhs = rhs.named_children[0] if rhs.named_children else None
+        if rhs is None or rhs.type != "array" or not rhs.named_children:
+            return ""
+        elem_cls = ""
+        for elem in rhs.named_children:
+            cls_qn = self._js_ts_new_expr_class_type(elem, module_qn, visible)
+            if not cls_qn or (elem_cls and cls_qn != elem_cls):
+                return ""
+            elem_cls = cls_qn
+        return elem_cls
+
+    def _js_ts_for_loop_names(self, node: Node) -> set[str]:
         names: set[str] = set()
         if node.type == "for_in_statement":
             self._collect_js_ts_pattern_names(node.child_by_field_name("left"), names)
@@ -15213,7 +15233,46 @@ class CallProcessor:
                 "variable_declaration",
             ):
                 self._js_ts_collect_var_decl_names(init, names, is_program=False)
-        return dict.fromkeys(names, "")
+        return names
+
+    def _js_ts_for_loop_bindings(
+        self,
+        node: Node,
+        dctx: _JsTsDeclCtx,
+        current_types: dict[str, str],
+    ) -> dict[str, str]:
+        if node.type == "for_in_statement":
+            left = node.child_by_field_name("left")
+            names: set[str] = set()
+            self._collect_js_ts_pattern_names(left, names)
+            bindings = dict.fromkeys(names, "")
+            if left is not None and left.type == cs.TS_IDENTIFIER:
+                if nm := safe_decode_text(left):
+                    elem_cls = self._js_ts_array_elem_class_type(
+                        node.child_by_field_name("right"),
+                        dctx.module_qn,
+                        dctx.visible_names,
+                    )
+                    if elem_cls:
+                        bindings[nm] = elem_cls
+                    elif (
+                        dctx.caller_local_types
+                        and nm in dctx.caller_local_types
+                        and nm not in dctx.outer_names
+                        and nm not in current_types
+                    ):
+                        bindings[nm] = dctx.caller_local_types[nm]
+            return bindings
+        if node.type == "for_statement":
+            init = node.child_by_field_name("initializer")
+            if init is not None and init.type in (
+                "lexical_declaration",
+                "variable_declaration",
+            ):
+                bindings = {}
+                self._js_ts_var_decl_shadows(init, dctx, bindings)
+                return bindings
+        return {}
 
     def _js_ts_record_reassigned(
         self, cur: Node, shadowed: frozenset[str], reassigned: set[str]
@@ -15225,6 +15284,12 @@ class CallProcessor:
             left = cur.child_by_field_name(cs.FIELD_LEFT)
             if left is not None and left.type != cs.TS_MEMBER_EXPRESSION:
                 found: set[str] = set()
+                self._collect_js_ts_pattern_names(left, found)
+                reassigned.update(found - shadowed)
+        elif cur.type == "for_in_statement" and cur.child_by_field_name("kind") is None:
+            left = cur.child_by_field_name("left")
+            if left is not None and left.type != cs.TS_MEMBER_EXPRESSION:
+                found = set()
                 self._collect_js_ts_pattern_names(left, found)
                 reassigned.update(found - shadowed)
         elif cur.type == cs.TS_JS_UPDATE_EXPRESSION:
@@ -15251,8 +15316,11 @@ class CallProcessor:
                     shadowed = shadowed | self._js_ts_block_bound_names(
                         cur, lexical_only=True
                     )
-                elif cur.type in ("for_in_statement", "for_statement"):
-                    shadowed = shadowed | set(self._js_ts_for_loop_shadows(cur))
+                elif cur.type == "for_in_statement":
+                    if cur.child_by_field_name("kind") is not None:
+                        shadowed = shadowed | self._js_ts_for_loop_names(cur)
+                elif cur.type == "for_statement":
+                    shadowed = shadowed | self._js_ts_for_loop_names(cur)
                 elif cur.type == "catch_clause":
                     shadowed = shadowed | set(self._js_ts_catch_shadows(cur))
             self._js_ts_record_reassigned(cur, shadowed, reassigned)
@@ -15292,7 +15360,22 @@ class CallProcessor:
             elif anc.type == "catch_clause":
                 inherited.update(self._js_ts_catch_shadows(anc))
             elif anc.type in ("for_in_statement", "for_statement"):
-                inherited.update(self._js_ts_for_loop_shadows(anc))
+                loop_dctx = _JsTsDeclCtx(
+                    module_qn=module_qn,
+                    caller_local_types=None,
+                    outer_names=set(inherited),
+                    visible_names=set(inherited) | self._js_ts_for_loop_names(anc),
+                    type_params=type_params,
+                    reassigned=frozenset(),
+                    is_program=False,
+                )
+                inherited.update(
+                    self._js_ts_for_loop_bindings(anc, loop_dctx, inherited)
+                )
+                for nm in self._js_ts_reassigned_names(
+                    anc, function_types, class_types
+                ):
+                    inherited[nm] = ""
         return inherited, type_params
 
     def _js_ts_apply_assignment_effect(
@@ -15359,6 +15442,19 @@ class CallProcessor:
         ):
             block_types[nm] = ""
 
+    def _walk_js_ts_var_decl(
+        self,
+        stmt: Node,
+        ctx: _JsTsAccessorWalkCtx,
+        dctx: _JsTsDeclCtx,
+        stmt_scope: _JsTsAccessorScope,
+        block_types: dict[str, str],
+    ) -> None:
+        for decl in stmt.named_children:
+            self._walk_js_ts_accessor_node(decl, ctx, stmt_scope)
+            if decl.type == "variable_declarator":
+                self._js_ts_apply_declarator_shadow(decl, dctx, block_types)
+
     def _walk_js_ts_accessor_block(
         self,
         block: Node,
@@ -15391,6 +15487,17 @@ class CallProcessor:
             reassigned=block_reassigned,
         )
         for stmt in block.named_children:
+            unwrapped = (
+                stmt.child_by_field_name("declaration")
+                if stmt.type == "export_statement"
+                else stmt
+            )
+            if unwrapped is not None and unwrapped.type in (
+                "lexical_declaration",
+                "variable_declaration",
+            ):
+                self._walk_js_ts_var_decl(unwrapped, ctx, dctx, stmt_scope, block_types)
+                continue
             self._walk_js_ts_accessor_node(stmt, ctx, stmt_scope)
             self._js_ts_update_block_types_after_stmt(stmt, ctx, dctx, block_types)
 
@@ -15410,12 +15517,26 @@ class CallProcessor:
             "while_statement",
             "do_statement",
         ):
-            loop_updates = self._js_ts_for_loop_shadows(node)
-            for nm in self._js_ts_reassigned_names(
-                node,
-                ctx.lang_config.function_node_types,
-                ctx.lang_config.class_node_types,
-            ):
+            loop_reassigned = frozenset(
+                self._js_ts_reassigned_names(
+                    node,
+                    ctx.lang_config.function_node_types,
+                    ctx.lang_config.class_node_types,
+                )
+            )
+            loop_dctx = _JsTsDeclCtx(
+                module_qn=ctx.module_qn,
+                caller_local_types=ctx.local_var_types,
+                outer_names=ctx.outer_names,
+                visible_names=set(scope.var_types) | self._js_ts_for_loop_names(node),
+                type_params=scope.type_params,
+                reassigned=scope.reassigned | loop_reassigned,
+                is_program=False,
+            )
+            loop_updates = self._js_ts_for_loop_bindings(
+                node, loop_dctx, scope.var_types
+            )
+            for nm in loop_reassigned:
                 loop_updates[nm] = ""
             if loop_updates:
                 return scope._replace(var_types={**scope.var_types, **loop_updates})
@@ -15491,7 +15612,6 @@ class CallProcessor:
         )
         base_types = {
             **enclosing,
-            **(local_var_types or {}),
             **own_params,
         }
         ctx = _JsTsAccessorWalkCtx(
