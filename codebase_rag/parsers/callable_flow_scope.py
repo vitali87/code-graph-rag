@@ -168,6 +168,7 @@ class _Handed(NamedTuple):
     callee_text: str = ""
     arg_text: str = ""
     is_param: bool = False
+    factory_texts: tuple[str, ...] = ()
 
 
 class FileCalls(NamedTuple):
@@ -964,7 +965,7 @@ class _ScopeScanState:
     def __init__(self, aliases: Mapping[str, str]) -> None:
         self.aliases = aliases
         self.chained: set[str] = set()
-        self.handed: list[_Handed] = []
+        self.handed: list[tuple[int, _Handed]] = []
         self.assigned: set[str] = set()
         self.attr_calls: set[str] = set()
         self.bound_by_scope: dict[int, dict[str, set[str]]] = {}
@@ -980,6 +981,19 @@ class _ScopeScanState:
                 return True
             cur = self.parent_scope.get(cur)
         return False
+
+    def factory_texts_for(self, scope_id: int, callee_text: str) -> tuple[str, ...]:
+        if "." in callee_text or "::" in callee_text:
+            return ()
+        found: set[str] = set()
+        cur: int | None = scope_id
+        while cur is not None:
+            if bound := self.bound_text_by_scope.get(cur):
+                if texts := bound.get(callee_text):
+                    found |= texts
+                    break
+            cur = self.parent_scope.get(cur)
+        return tuple(sorted(found))
 
 
 def _record_binding_node(
@@ -1051,7 +1065,7 @@ def _record_handed_args(
             callee_name, callee_text, position, keyword, value, state, scope_id
         )
         if entry is not None:
-            state.handed.append(entry)
+            state.handed.append((scope_id, entry))
 
 
 def _record_call_node(
@@ -1144,11 +1158,17 @@ def _scope_factories(
         if language in _ALIAS_LANGUAGES
         else (set(), set())
     )
+    resolved_handed = [
+        handed._replace(
+            factory_texts=state.factory_texts_for(scope_id, handed.callee_text)
+        )
+        for scope_id, handed in state.handed
+    ]
     return (
         state.chained,
         aliased,
         factory_bindings,
-        state.handed,
+        resolved_handed,
         state.assigned,
         state.attr_calls,
     )
@@ -1281,16 +1301,30 @@ def _qualify_expr(
     return text
 
 
+def _qualify_callee_with_factories(
+    handed: _Handed,
+    import_map: Mapping[str, tuple[str, ...]],
+    dot_imports: tuple[str, ...],
+) -> str:
+    callee = _qualify_expr(handed.callee_text, import_map, dot_imports)
+    if not handed.factory_texts:
+        return callee
+    factories = ",".join(
+        _qualify_expr(ft, import_map, dot_imports) for ft in handed.factory_texts
+    )
+    return f"{callee}[{factories}]"
+
+
 def call_site_fingerprint(calls: FileCalls, callables: Collection[str]) -> str:
     """Digest of a Go or C++ file's callback call sites (issue #3835).
 
-    Hashes the sorted unique (callee, argument position, argument) triples
-    whose argument names a callable in `callables`, is a function literal, or
-    forwards an enclosing parameter, qualified by relevant Go imports (and
-    C++ includes/usings when callback sites exist), plus called factory-alias
-    `(var, factory)` bindings. A comment or unrelated edit keeps the digest,
-    while gaining, retargeting, swapping, or dropping a callback or factory
-    binding moves it.
+    Hashes the sorted unique (callee[factory_bindings], argument position,
+    argument) triples whose argument names a callable in `callables`, is a
+    function literal, or forwards an enclosing parameter, qualified by relevant
+    Go imports (and C++ includes/usings when callback sites exist), plus called
+    factory-alias `(var, factory)` bindings. A comment or unrelated edit keeps
+    the digest, while gaining, retargeting, swapping, or dropping a callback or
+    factory binding moves it.
     """
     import_map: dict[str, list[str]] = {}
     dot_imports: list[str] = []
@@ -1307,7 +1341,7 @@ def call_site_fingerprint(calls: FileCalls, callables: Collection[str]) -> str:
     entries = sorted(
         {
             (
-                _qualify_expr(handed.callee_text, frozen_imports, frozen_dots),
+                _qualify_callee_with_factories(handed, frozen_imports, frozen_dots),
                 handed.position,
                 _qualify_expr(handed.arg_text, frozen_imports, frozen_dots),
             )
@@ -1477,15 +1511,27 @@ class FlowState:
         }
 
     @classmethod
-    def from_json_dict(cls, raw: JsonValue) -> FlowState:
-        if not isinstance(raw, dict) or raw.get("version") != _FLOW_STATE_VERSION:
-            return cls()
-        return cls(
-            field_sites=_decode_field_sites(raw.get("field_sites")),
-            field_calls=_decode_str_sets(raw.get("field_calls")),
-            field_ctors=_decode_field_ctors(raw.get("field_ctors")),
-            call_site_fps=_decode_str_map(raw.get("call_site_fps")),
-        )
+    def from_json_dict(cls, raw: JsonValue) -> FlowState | None:
+        if not isinstance(raw, dict):
+            return None
+        version = raw.get("version")
+        if version == _FLOW_STATE_VERSION:
+            return cls(
+                field_sites=_decode_field_sites(raw.get("field_sites")),
+                field_calls=_decode_str_sets(raw.get("field_calls")),
+                field_ctors=_decode_field_ctors(raw.get("field_ctors")),
+                call_site_fps=_decode_str_map(raw.get("call_site_fps")),
+            )
+        if version == 1:
+            # v1 -> v2 upgrade: preserve compatible callable-field records and
+            # invalidate only old Go/C++ call-site digests (CodeRabbit, #3900).
+            return cls(
+                field_sites=_decode_field_sites(raw.get("field_sites")),
+                field_calls=_decode_str_sets(raw.get("field_calls")),
+                field_ctors=_decode_field_ctors(raw.get("field_ctors")),
+                call_site_fps={},
+            )
+        return None
 
     def drop_files(self, keys: Collection[str]) -> None:
         if not keys:

@@ -1445,3 +1445,208 @@ def test_save_flow_state_uses_exclusive_temp_and_ignores_planted_pid_symlink(
     assert victim.read_text(encoding="utf-8") == "untouched"
     assert state_path.is_file()
     assert gu._load_flow_state(state_path).call_site_fps == {"a.go": "abc"}
+
+
+def test_cacheless_full_build_survives_unwritable_flow_state_without_hash_cache(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # CodeRabbit, PR #3900: an unwritable state dir on a cacheless full build
+    # must warn and complete (matching checkout_state's cacheless contract)
+    # without publishing a hash cache.
+    import codebase_rag.graph_updater as gu
+
+    root = temp_repo / PROJECT
+    _materialise(root, _FIELD)
+    store = _StatefulIngestor()
+
+    def fail_save(_path: Path, _state: object) -> None:
+        raise OSError("read-only state dir")
+
+    monkeypatch.setattr(gu, "_save_flow_state", fail_save)
+    updater = _updater(store, root)
+    updater.run()
+
+    assert not state_file(root, cs.HASH_CACHE_FILENAME).exists()
+    assert updater._pending_flow_state is not None
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_missing_flow_state_with_hash_cache_recovers_on_sync_and_aborts_reingest(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: when the flow-state file is missing while the hash
+    # cache is intact, a batch sync must rebuild field closure across Python
+    # files (keeping `fire -> h1`), while scoped `reingest` must abort before
+    # deleting or committing hashes.
+    root = temp_repo / PROJECT
+    before = {
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": _SITE,
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    for flow_file in state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+        cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+    ):
+        flow_file.unlink()
+
+    after = {
+        **before,
+        "fire.py": "def fire(obj):\n    # edited\n    return obj.handler()\n",
+    }
+    _apply_files(root, before, after)
+    cache = state_file(root, cs.HASH_CACHE_FILENAME)
+    before_hashes = cache.read_bytes()
+    synced = _updater(store, root)
+    if mode == "new":
+        synced.run()
+        assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+    else:
+        with pytest.raises(ReingestAborted, match="callable-flow state unavailable"):
+            synced.reingest([root / "fire.py"])
+        assert cache.read_bytes() == before_hashes
+        assert not synced.reingest_mutated
+
+
+def test_v1_flow_state_preserves_callable_field_edges_on_first_reingest(
+    temp_repo: Path,
+) -> None:
+    # CodeRabbit, PR #3900: a valid v1 sidecar retains its compatible
+    # callable-field records on the first scoped re-ingest after upgrade, so an
+    # edit to an untyped caller preserves `fire -> h1` and upgrades to v2.
+    import json
+
+    root = temp_repo / PROJECT
+    before = {
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": _SITE,
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    flow_files = list(
+        state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+            cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+        )
+    )
+    assert len(flow_files) == 1
+    data = json.loads(flow_files[0].read_text(encoding="utf-8"))
+    data["version"] = 1
+    data["call_site_fps"] = {"stale.go": "old-v1-digest"}
+    flow_files[0].write_text(json.dumps(data), encoding="utf-8")
+
+    after = {
+        **before,
+        "fire.py": "def fire(obj):\n    # comment\n    return obj.handler()\n",
+    }
+    _apply_files(root, before, after)
+    _updater(store, root).reingest([root / "fire.py"])
+
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+    upgraded = json.loads(flow_files[0].read_text(encoding="utf-8"))
+    assert upgraded["version"] == 2
+    assert "stale.go" not in upgraded["call_site_fps"]
+
+
+@pytest.mark.usefixtures("treesitter_go")
+def test_pass3_ast_eviction_and_concurrent_edit_keeps_planned_go_fingerprint(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # CodeRabbit, PR #3900: if a Go file is edited concurrently after Pass 2
+    # planning and evicted from the AST cache before Pass 3, the persisted
+    # call-site fingerprint must still reflect the planned bytes so the next
+    # sync detects the concurrent callback change.
+    root = temp_repo / PROJECT
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "reg/reg.go": "package reg\n\nfunc RunCallback(cb func()) { cb() }\n",
+        "cbs/cbs.go": "package cbs\n\nfunc First() {}\n\nfunc Second() {}\n",
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\t"example.com/m/cbs"\n'
+            '\t"example.com/m/reg"\n'
+            ")\n\nfunc Main() { reg.RunCallback(cbs.First) }\n"
+        ),
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    commented = before["entry/entry.go"] + "// comment\n"
+    _apply_files(root, before, {**before, "entry/entry.go": commented})
+
+    concurrent = before["entry/entry.go"].replace("cbs.First", "cbs.Second")
+    entry_path = root / "entry" / "entry.go"
+    real_process_calls = GraphUpdater._process_function_calls
+
+    def evict_and_edit_before_pass3(
+        self: GraphUpdater, only: set[Path] | None = None
+    ) -> None:
+        self.ast_cache.clear()
+        entry_path.write_text(concurrent, encoding="utf-8")
+        real_process_calls(self, only=only)
+
+    monkeypatch.setattr(
+        GraphUpdater, "_process_function_calls", evict_and_edit_before_pass3
+    )
+    _updater(store, root).run()
+    monkeypatch.setattr(GraphUpdater, "_process_function_calls", real_process_calls)
+
+    # Make the concurrent write visible to the next sync's mtime check.
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    os.utime(entry_path, (cache_mtime + 2, cache_mtime + 2))
+    _updater(store, root).run()
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_go_multi_function_factory_swap_updates_separate_receiver_files(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: swapping `f := a.Make()` and `f := b.Make()` across
+    # two functions `Left` and `Right` in the same Go file keeps the same
+    # `(f, factory)` set and callback triples unless factory identity is tied
+    # to the scoped callback call, and must bring in both separate receiver
+    # files.
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "ra/ra.go": "package ra\n\nfunc RunA(cb func()) { cb() }\n",
+        "rb/rb.go": "package rb\n\nfunc RunB(cb func()) { cb() }\n",
+        "fa/fa.go": (
+            'package fa\n\nimport "example.com/m/ra"\n\n'
+            "func Make() func(func()) { return ra.RunA }\n"
+        ),
+        "fb/fb.go": (
+            'package fb\n\nimport "example.com/m/rb"\n\n'
+            "func Make() func(func()) { return rb.RunB }\n"
+        ),
+        "cbs/cbs.go": "package cbs\n\nfunc First() {}\n\nfunc Second() {}\n",
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\t"example.com/m/cbs"\n'
+            '\t"example.com/m/fa"\n'
+            '\t"example.com/m/fb"\n'
+            ")\n\nfunc Left() {\n\tf := fa.Make()\n\tf(cbs.First)\n}\n\n"
+            "func Right() {\n\tf := fb.Make()\n\tf(cbs.Second)\n}\n"
+        ),
+    }
+    after: dict[str, str | None] = {
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\t"example.com/m/cbs"\n'
+            '\t"example.com/m/fa"\n'
+            '\t"example.com/m/fb"\n'
+            ")\n\nfunc Left() {\n\tf := fb.Make()\n\tf(cbs.First)\n}\n\n"
+            "func Right() {\n\tf := fa.Make()\n\tf(cbs.Second)\n}\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)

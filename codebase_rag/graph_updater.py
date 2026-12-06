@@ -1055,11 +1055,11 @@ def _flow_state_file(state_dir: Path, project_name: str) -> Path:
     return state_dir / cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest=digest)
 
 
-def _load_flow_state(state_path: Path) -> FlowState:
+def _load_flow_state(state_path: Path) -> FlowState | None:
     try:
         loaded = loads_json(state_path.read_text(encoding=cs.ENCODING_UTF8))
     except (OSError, json.JSONDecodeError):
-        return FlowState()
+        return None
     return FlowState.from_json_dict(loaded)
 
 
@@ -1808,13 +1808,15 @@ class _HashBaseline(NamedTuple):
 class _FlowMoves(NamedTuple):
     # The call sites whose callbacks a sync may move (issue #3781, #3835): the
     # edited files, those among them whose calls changed, the deleted ones,
-    # how a file the closure has not read yet is read, and the edited files
-    # whose interface fingerprint held.
+    # how a file the closure has not read yet is read, the edited files whose
+    # interface fingerprint held, and all eligible Python keys to fall back on
+    # when the persisted flow-state file is unavailable on a batch sync.
     edited: Collection[str]
     changed: Collection[str]
     gone: Collection[str]
     read: Callable[[str], tuple[Path, bytes] | None] | None
     held: Collection[str] = ()
+    fallback_py_keys: Collection[str] | None = None
 
 
 def _gained_flow_holders(
@@ -2360,6 +2362,7 @@ class GraphUpdater:
         # graph was built by different parser code.
         self._pending_parser_fingerprint: str | None = None
         self._pending_flow_state: FlowState | None = None
+        self._had_prior_hash_cache = False
         self._flow_call_sites_this_run: dict[str, FileCalls] = {}
         self._flow_reparsed_files: list[tuple[Path, cs.SupportedLanguage]] = []
         # Package paths read from the graph before Pass 1 of an incremental
@@ -3898,6 +3901,7 @@ class GraphUpdater:
         self._pending_cache_observed_at = None
         self._pending_parser_fingerprint = None
         self._pending_flow_state = None
+        self._had_prior_hash_cache = False
         self._flow_call_sites_this_run = {}
         self._flow_reparsed_files = []
         self._captured_trace_edges = []
@@ -4169,9 +4173,7 @@ class GraphUpdater:
                 self._delombok_state_candidate,
             )
 
-        if self._pending_flow_state is not None:
-            self._persist_flow_state(self._pending_flow_state)
-            self._pending_flow_state = None
+        self._commit_pending_flow_state()
 
         # The parser fingerprint commits here too, for the same reason
         # (issue #1634). `_reparse_all_if_parser_changed` compares the stored stamp
@@ -4189,6 +4191,35 @@ class GraphUpdater:
                 self._pending_parser_fingerprint,
             )
             self._pending_parser_fingerprint = None
+
+    def _commit_pending_flow_state(self) -> None:
+        if self._pending_flow_state is None:
+            return
+        is_whole_full = self._is_full_build and self._single_file is None
+        cacheless_full = is_whole_full and not self._had_prior_hash_cache
+        try:
+            self._persist_flow_state(
+                self._pending_flow_state, force_write=is_whole_full
+            )
+        except OSError as exc:
+            if not cacheless_full:
+                raise
+            # A cacheless full build on an unwritable CGR_HOME is explicitly
+            # supported (`checkout_state.py`): warn and complete without
+            # publishing an incremental baseline (CodeRabbit, PR #3900).
+            logger.warning(
+                "Failed to save callable-flow state for {}; withholding hash cache: {}",
+                self.project_name,
+                exc,
+            )
+            with suppress(OSError):
+                (self.state_dir / cs.HASH_CACHE_FILENAME).unlink(missing_ok=True)
+            with suppress(OSError):
+                (self.state_dir / cs.DIR_MTIMES_FILENAME).unlink(missing_ok=True)
+            self._pending_hash_cache = None
+            self._pending_dir_mtimes = None
+            return
+        self._pending_flow_state = None
 
     def _commit_run_state(self) -> None:
         self._commit_sidecar_state_files()
@@ -9582,6 +9613,7 @@ class GraphUpdater:
             force or (not old_hashes and not reindex_all)
         ) and self._single_file is None
         self._is_full_build = is_full_build
+        self._had_prior_hash_cache = cache_path.is_file()
         cache_mtime = (
             _trustworthy_cache_mtime(cache_path) if cache_path.is_file() else 0.0
         )
@@ -10198,6 +10230,7 @@ class GraphUpdater:
             deleted_keys,
             read,
             held_keys,
+            tuple(k for k in eligible_by_key if k.endswith(".py")),
         )
         while True:
             reindexed_keys = self._queue_callable_flow_passers(
@@ -10438,6 +10471,7 @@ class GraphUpdater:
         known: dict[str, tuple[bytes, FileFlowFunctions | None]] | None,
     ) -> set[str]:
         prior = _load_flow_state(_flow_state_file(self.state_dir, self.project_name))
+        prior_fps = prior.call_site_fps if prior is not None else {}
         cache = {} if known is None else known
         all_scanned = self._scan_go_cpp_edited(all_edited, read_bytes, cache)
         target_flows = {
@@ -10452,8 +10486,7 @@ class GraphUpdater:
         return {
             key
             for key, flow in target_flows.items()
-            if prior.call_site_fps.get(key)
-            != call_site_fingerprint(flow.calls, callables)
+            if prior_fps.get(key) != call_site_fingerprint(flow.calls, callables)
         }
 
     def _flow_field_keys(
@@ -10463,7 +10496,9 @@ class GraphUpdater:
         candidates: Mapping[str, FileFlowFunctions | None],
         moves: _FlowMoves | None,
     ) -> list[str]:
-        if prior_flow_state is None or not (
+        if prior_flow_state is None:
+            return self._fallback_python_field_keys(files, moves)
+        if not (
             prior_flow_state.field_sites
             or prior_flow_state.field_calls
             or prior_flow_state.field_ctors
@@ -10481,6 +10516,28 @@ class GraphUpdater:
             [*files.values(), *(c for c in candidates.values() if c)]
         )
         return prior_flow_state.field_closure_keys(files, held, gone, functions)
+
+    @staticmethod
+    def _fallback_python_field_keys(
+        files: Mapping[str, FileFlowFunctions], moves: _FlowMoves | None
+    ) -> list[str]:
+        """When the persisted flow-state file is missing or corrupt on a batch
+        incremental sync, bring in all eligible Python files whenever a Python
+        file is touched so callable-field metadata rebuilds completely instead
+        of dropping edges (CodeRabbit, PR #3900)."""
+        if moves is None or not moves.fallback_py_keys:
+            return []
+        touches_python = any(
+            flow.language == cs.SupportedLanguage.PYTHON for flow in files.values()
+        ) or any(key.endswith(".py") for key in moves.gone)
+        if not touches_python:
+            return []
+        gone = set(moves.gone)
+        return sorted(
+            key
+            for key in moves.fallback_py_keys
+            if key not in files and key not in gone
+        )
 
     def _registry_callable_simple_names(self) -> set[str]:
         prefix = self.project_name + cs.SEPARATOR_DOT
@@ -10508,7 +10565,10 @@ class GraphUpdater:
         state = (
             FlowState()
             if is_full_build
-            else _load_flow_state(_flow_state_file(self.state_dir, self.project_name))
+            else (
+                _load_flow_state(_flow_state_file(self.state_dir, self.project_name))
+                or FlowState()
+            )
         )
         reparsed_by_key: dict[str, tuple[Path, cs.SupportedLanguage]] = {
             cached_relative_path(fp, self.repo_path).as_posix(): (fp, lang)
@@ -10578,9 +10638,11 @@ class GraphUpdater:
         for key, calls in self._flow_call_sites_this_run.items():
             state.call_site_fps[key] = call_site_fingerprint(calls, callables)
 
-    def _persist_flow_state(self, state: FlowState) -> None:
+    def _persist_flow_state(
+        self, state: FlowState, *, force_write: bool = False
+    ) -> None:
         flow_path = _flow_state_file(self.state_dir, self.project_name)
-        if state.is_non_empty() or flow_path.is_file():
+        if force_write or state.is_non_empty() or flow_path.is_file():
             _save_flow_state(flow_path, state)
 
     def _flow_callee_keys(
@@ -11250,6 +11312,11 @@ class GraphUpdater:
                     root_node, language = result
                     self.ast_cache[filepath] = (root_node, language)
                     self._parsed_files.append((filepath, language))
+                    if language in CALL_SITE_FINGERPRINT_LANGUAGES:
+                        key = cached_relative_path(filepath, self.repo_path).as_posix()
+                        self._flow_call_sites_this_run[key] = extract_file_calls(
+                            root_node, language
+                        )
             case FileRoute(tier=cs.FileTier.MANIFEST):
                 self.factory.definition_processor.process_dependencies(filepath)
             case FileRoute(tier=cs.FileTier.NOTEBOOK):
@@ -11478,7 +11545,6 @@ class GraphUpdater:
             else [(fp, lang) for fp, lang in self._parsed_files if fp in only]
         )
         self._flow_reparsed_files = list(files)
-        self._flow_call_sites_this_run = {}
         for file_path, language in files:
             root_node = self._ast_for(file_path)
             if root_node is None:
@@ -11531,9 +11597,10 @@ class GraphUpdater:
             # Uncached files were always walked, so the walk is now uniform.
             if language in CALL_SITE_FINGERPRINT_LANGUAGES:
                 key = cached_relative_path(file_path, self.repo_path).as_posix()
-                self._flow_call_sites_this_run[key] = extract_file_calls(
-                    root_node, language
-                )
+                if key not in self._flow_call_sites_this_run:
+                    self._flow_call_sites_this_run[key] = extract_file_calls(
+                        root_node, language
+                    )
             self.factory.call_processor.process_calls_in_file(
                 file_path,
                 root_node,
@@ -12140,6 +12207,28 @@ class GraphUpdater:
             )
             self.ingestor.execute_write(stale, {cs.KEY_PATH: absolute})
 
+    def _require_flow_state_for_reingest(
+        self,
+        present: Mapping[str, Path],
+        gone: Mapping[str, Path],
+        hashes: FileHashCache,
+    ) -> None:
+        """Refuse scoped re-ingest of Python files when other Python files are
+        cached but the persisted flow-state file is missing or corrupt, so
+        callable-field edges cannot be silently dropped (CodeRabbit, #3900)."""
+        if not any(key.endswith(".py") for key in (*present, *gone)):
+            return
+        if not any(
+            key.endswith(".py") and key not in present and key not in gone
+            for key in hashes
+        ):
+            return
+        if (
+            _load_flow_state(_flow_state_file(self.state_dir, self.project_name))
+            is None
+        ):
+            raise RuntimeError("callable-flow state unavailable; run a full sync")
+
     def _reingest_callable_flow_closure(
         self,
         present: dict[str, Path],
@@ -12688,6 +12777,8 @@ class GraphUpdater:
         self.reingest_scope = ()
         self._missing_grammar_files.clear()
         self._reingest_pinned_sources = {}
+        self._flow_call_sites_this_run = {}
+        self._flow_reparsed_files = []
         self.ast_grep_tier.reset_unparsed()
         present, gone, skipped = self._reingest_split(paths, deleted)
         if skipped:
@@ -12747,6 +12838,7 @@ class GraphUpdater:
                     {*present, *gone, *survivors, *affected}
                 )
             )
+            self._require_flow_state_for_reingest(present, gone, hashes)
             reingest_flow_cache: dict[str, tuple[bytes, FileFlowFunctions | None]] = {}
 
             def read_reingest_flow(key: str, path: Path) -> bytes | None:
