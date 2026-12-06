@@ -1261,3 +1261,262 @@ class TestUnresolvedReferencesReviewRegressions:
             and r["name"] == "gone"
             for r in stale_refs
         ), stale_refs
+
+    def test_provider_only_edit_and_js_resolve_export_edge_cases(
+        self, temp_repo: Path
+    ) -> None:
+        # Provider-only edit (use_lib.mjs untouched), nested star ambiguity
+        # propagation, order-independent cyclic re-exports, and 25-level
+        # cyclic diamond barrels.
+        files: dict[str, str] = {
+            "lib.mjs": "function run() { return 1; }\nexport { run };\n",
+            "use_lib.mjs": 'import { run } from "./lib.mjs";\nexport const x = run();\n',
+            "a.mjs": "export function run() { return 1; }\n",
+            "b.mjs": "export function run() { return 2; }\n",
+            "c_ambig.mjs": 'export * from "./a.mjs";\nexport * from "./b.mjs";\n',
+            "d_ambig.mjs": 'export * from "./c_ambig.mjs";\nexport * from "./a.mjs";\n',
+            "d_explicit.mjs": (
+                'export * from "./c_ambig.mjs";\n'
+                'export * from "./a.mjs";\n'
+                'export { run } from "./a.mjs";\n'
+            ),
+            "cyc_c.mjs": "export function x() { return 1; }\n",
+            "cyc_a.mjs": (
+                'export { x } from "./cyc_c.mjs";\nexport { y } from "./cyc_b.mjs";\n'
+            ),
+            "cyc_b.mjs": 'export { x as y } from "./cyc_a.mjs";\n',
+            "cyc_e.mjs": 'export { x as y } from "./cyc_c.mjs";\n',
+            "cyc_d.mjs": (
+                'export * from "./cyc_a.mjs";\nexport * from "./cyc_e.mjs";\n'
+            ),
+            "diamond_root.mjs": (
+                "export function work() { return 1; }\n"
+                'export * from "./lvl_0_a.mjs";\n'
+                'export * from "./lvl_0_b.mjs";\n'
+            ),
+        }
+        depth = 25
+        for lvl in range(depth):
+            if lvl + 1 < depth:
+                body = (
+                    f'export * from "./lvl_{lvl + 1}_a.mjs";\n'
+                    f'export * from "./lvl_{lvl + 1}_b.mjs";\n'
+                )
+            else:
+                body = 'export * from "./diamond_root.mjs";\n'
+            files[f"lvl_{lvl}_a.mjs"] = body
+            files[f"lvl_{lvl}_b.mjs"] = body
+
+        store, updater = _index(temp_repo, files)
+        # Provider-only edit: ONLY lib.mjs is written; use_lib.mjs is untouched.
+        provider_delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {"lib.mjs": "function run() { return 1; }\n"},
+        )
+        assert any(
+            r["path"] == "use_lib.mjs"
+            and r["kind"] == cs.UnresolvedRefKind.IMPORT
+            and r["name"] == "run"
+            and r["finding"] is True
+            for r in provider_delta["unresolved_references"]
+        ), provider_delta["unresolved_references"]
+
+        # Nested ambiguity propagation, order-independent cycle, and 25-level diamond.
+        edge_delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "consumer.mjs": (
+                    'import * as da from "./d_ambig.mjs";\n'
+                    'import * as de from "./d_explicit.mjs";\n'
+                    'import * as cd from "./cyc_d.mjs";\n'
+                    'import * as dr from "./diamond_root.mjs";\n'
+                    "export function go() {\n"
+                    "  return da.run() + de.run() + cd.y() + dr.work();\n"
+                    "}\n"
+                ),
+            },
+        )
+        edge_refs = edge_delta["unresolved_references"]
+        assert any(
+            r["path"] == "consumer.mjs"
+            and r["kind"] == cs.UnresolvedRefKind.MISSING_ATTRIBUTE
+            and r["name"] == "da.run"
+            and r["finding"] is True
+            for r in edge_refs
+        ), edge_refs
+        assert not any(r["name"] in ("de.run", "cd.y", "dr.work") for r in edge_refs), (
+            edge_refs
+        )
+
+    def test_tsconfig_missing_aliased_first_party_imports(
+        self, temp_repo: Path
+    ) -> None:
+        store, updater = _index(
+            temp_repo,
+            {
+                "tsconfig.base.json": (
+                    '{"compilerOptions": {"paths": {"@shared/*": ["shared/*"]}}}\n'
+                ),
+                "tsconfig.json": (
+                    "{\n"
+                    '  "extends": "./tsconfig.base.json",\n'
+                    '  "compilerOptions": {\n'
+                    '    "baseUrl": ".",\n'
+                    '    "paths": {\n'
+                    '      "@app/*": ["src/*"],\n'
+                    '      "@ext/*": ["../outside/*"],\n'
+                    '      "@vendor/*": ["node_modules/vendor/*"]\n'
+                    "    }\n"
+                    "  }\n"
+                    "}\n"
+                ),
+                "src/real.ts": "export function ok(): number { return 1; }\n",
+                "shared/util.ts": "export function util(): number { return 2; }\n",
+                "app.ts": "export const start = 0;\n",
+            },
+        )
+        delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "app.ts": (
+                    'import { ok } from "@app/real";\n'
+                    'import { run } from "@app/missing";\n'
+                    'import { gone } from "@shared/nope";\n'
+                    'import { ext } from "@ext/missing";\n'
+                    'import { vend } from "@vendor/missing";\n'
+                    'import { util } from "@shared/util";\n'
+                    "export const res = ok() + run() + gone() + ext() + vend() + util();\n"
+                ),
+            },
+        )
+        refs = delta["unresolved_references"]
+        import_pairs = {
+            (r["name"], r["target"], r["finding"])
+            for r in refs
+            if r["kind"] == cs.UnresolvedRefKind.IMPORT
+        }
+        assert ("run", "@app/missing", True) in import_pairs, refs
+        assert ("gone", "@shared/nope", True) in import_pairs, refs
+        assert not any(
+            r["target"]
+            in ("@app/real", "@shared/util", "@ext/missing", "@vendor/missing")
+            for r in refs
+        ), refs
+
+    def test_python_root_precedence_self_imports_cfg_and_closures(
+        self, temp_repo: Path
+    ) -> None:
+        store, updater = _index(
+            temp_repo,
+            {
+                "widget.py": "def run() -> int:\n    return 1\n",
+                "src/widget.py": "def other() -> int:\n    return 2\n",
+                "empty.py": "def noop() -> int:\n    return 0\n",
+                "live.py": "def work() -> int:\n    return 1\n",
+                "pkg_reexport/__init__.py": "from . import api\n",
+                "pkg_reexport/api.py": "def present() -> int:\n    return 1\n",
+                "pkg_ns/__init__.py": (
+                    "from types import SimpleNamespace\n"
+                    "api = SimpleNamespace(work=lambda: 1)\n"
+                ),
+                "pkg_ns/api.py": "def unrelated() -> int:\n    return 0\n",
+                "pkg_cls/__init__.py": (
+                    "class api:\n"
+                    "    @staticmethod\n"
+                    "    def work() -> int:\n"
+                    "        return 1\n"
+                ),
+                "pkg_cls/api.py": "def unrelated() -> int:\n    return 0\n",
+                "client.py": "x = 1\n",
+            },
+        )
+        delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "pkg_ns/__init__.py": (
+                    "from types import SimpleNamespace\n"
+                    "api = SimpleNamespace(work=lambda: 1)\n"
+                    "from . import api as public_api\n"
+                    "val = public_api.work()\n"
+                ),
+                "pkg_cls/__init__.py": (
+                    "class api:\n"
+                    "    @staticmethod\n"
+                    "    def work() -> int:\n"
+                    "        return 1\n"
+                    "from . import api\n"
+                    "val = api.work()\n"
+                ),
+                "client.py": (
+                    "import widget\n"
+                    "from pkg_reexport import api as reexp_api\n"
+                    "def use_root() -> int:\n"
+                    "    return widget.run()\n"
+                    "def use_reexp() -> int:\n"
+                    "    return reexp_api.missing()\n"
+                    "def try_except_rebind() -> int:\n"
+                    "    import empty as api\n"
+                    "    try:\n"
+                    "        import live as api\n"
+                    "        int('bad')\n"
+                    "        import empty as api\n"
+                    "    except ValueError:\n"
+                    "        return api.work()\n"
+                    "    return 0\n"
+                    "def try_finally_return(flag: bool) -> int:\n"
+                    "    import live as api\n"
+                    "    try:\n"
+                    "        if flag:\n"
+                    "            return 1\n"
+                    "        import empty as api\n"
+                    "    finally:\n"
+                    "        if flag:\n"
+                    "            api.work()\n"
+                    "    return 0\n"
+                    "def try_finally_invariant() -> None:\n"
+                    "    import empty as api\n"
+                    "    try:\n"
+                    "        x = 1\n"
+                    "    finally:\n"
+                    "        api.missing_in_fin()\n"
+                    "def match_failed_guard(obj: object) -> int:\n"
+                    "    import empty as api\n"
+                    "    match obj:\n"
+                    "        case api if False:\n"
+                    "            return 0\n"
+                    "    return api.work()\n"
+                    "def closure_rebound() -> int:\n"
+                    "    import empty as api\n"
+                    "    def inner(d: int = api.missing_default()) -> int:\n"
+                    "        return api.work() + d\n"
+                    "    import live as api\n"
+                    "    return inner()\n"
+                    "def closure_stable() -> int:\n"
+                    "    import empty as api\n"
+                    "    def inner() -> int:\n"
+                    "        return api.missing_stable()\n"
+                    "    return inner()\n"
+                ),
+            },
+        )
+        refs = delta["unresolved_references"]
+        missing_attrs = {
+            (r["path"], r["name"], r["finding"])
+            for r in refs
+            if r["kind"] == cs.UnresolvedRefKind.MISSING_ATTRIBUTE
+        }
+        assert ("client.py", "reexp_api.missing", True) in missing_attrs, refs
+        assert ("client.py", "api.missing_in_fin", True) in missing_attrs, refs
+        assert ("client.py", "api.missing_default", True) in missing_attrs, refs
+        assert ("client.py", "api.missing_stable", True) in missing_attrs, refs
+        assert not any(
+            r["name"] in ("widget.run", "public_api.work", "api.work") for r in refs
+        ), refs

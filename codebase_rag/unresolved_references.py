@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import ast
 import builtins
-from collections import Counter
+import posixpath
+from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from difflib import SequenceMatcher, get_close_matches
+from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, Protocol, TypedDict
 
@@ -31,6 +33,8 @@ from .parsers.python_source_roots import (
     discover_python_source_roots,
     resolve_via_source_roots,
 )
+from .types_defs import JsonValue
+from .utils.json_io import loads_json, strip_jsonc
 from .utils.source_encoding import decode_source
 
 if TYPE_CHECKING:
@@ -183,6 +187,23 @@ class _JsDirectExports(NamedTuple):
     namespace_exports: tuple[tuple[str, str], ...] = ()
     local_imports: tuple[tuple[str, str, str], ...] = ()
     local_exports: tuple[tuple[str, str], ...] = ()
+    opaque: bool = False
+
+
+class _JsExportStatus(Enum):
+    FOUND = "found"
+    NOT_FOUND = "not_found"
+    AMBIGUOUS = "ambiguous"
+    DYNAMIC = "dynamic"
+
+
+class _TsPathRule(NamedTuple):
+    """One `compilerOptions.paths` entry with its resolving base directories."""
+
+    prefix: str
+    suffix: str
+    wildcard: bool
+    targets: tuple[tuple[Path, str], ...]
 
 
 class _JsModuleSurface(NamedTuple):
@@ -251,9 +272,10 @@ class _AnalyzerContext:
         "_py_surfaces",
         "_js_direct_exports",
         "_js_surfaces",
-        "_js_resolved_bindings",
-        "_py_pkg_aliases",
+        "_js_export_cache",
+        "_py_pkg_state",
         "_py_pkg_visiting",
+        "_ts_rules_by_dir",
         "_bindings_by_path",
     )
 
@@ -287,25 +309,47 @@ class _AnalyzerContext:
         self._py_surfaces: dict[str, _PyModuleSurface] = {}
         self._js_direct_exports: dict[str, _JsDirectExports] = {}
         self._js_surfaces: dict[str, _JsModuleSurface] = {}
-        self._js_resolved_bindings: dict[
-            str, tuple[dict[str, tuple[str, str]], bool]
+        self._js_export_cache: dict[tuple[str, str], _JsExportStatus] = {}
+        self._py_pkg_state: dict[
+            str, tuple[dict[str, tuple[str, str]], frozenset[str], bool]
         ] = {}
-        self._py_pkg_aliases: dict[str, dict[str, tuple[str, str]]] = {}
         self._py_pkg_visiting: set[str] = set()
+        self._ts_rules_by_dir: dict[tuple[str, ...], tuple[_TsPathRule, ...]] = {}
         by_path: dict[str, list[ImportBinding]] = {}
         for binding in snapshot.bindings:
             by_path.setdefault(binding.importer_path, []).append(binding)
         self._bindings_by_path = by_path
 
+    def _has_root_py_top(self, top_level: str) -> bool:
+        """Match the indexer's root-first check (`import_processor._is_local_module`)."""
+        if self.repo_root is None:
+            return False
+        if any(self.file_exists(init) for init in cs.PY_PACKAGE_INIT_FILES):
+            return top_level == self.project_prefix
+        if any(self.file_exists(f"{top_level}{ext}") for ext in cs.PY_EXTENSIONS):
+            return True
+        if self.project_prefix:
+            root_top_qn = f"{self.project_prefix}{cs.SEPARATOR_DOT}{top_level}"
+            if root_top_qn in self.module_paths and (
+                self.source_override is None
+                or self.file_exists(self.module_paths[root_top_qn])
+            ):
+                return True
+        return (self.repo_root / top_level).is_dir()
+
     def resolve_py_absolute_qn(self, module_name: str, project_prefix: str) -> str:
-        """Map an absolute Python import name through discovered source roots."""
+        """Map an absolute Python import name: repo root first, then source roots."""
+        root_qn = f"{project_prefix}{cs.SEPARATOR_DOT}{module_name}"
         if self.repo_root is not None and self.py_source_roots:
+            top = module_name.split(cs.SEPARATOR_DOT, 1)[0]
+            if self._has_root_py_top(top):
+                return root_qn
             mapped = resolve_via_source_roots(
                 self.repo_root, self.py_source_roots, module_name
             )
             if mapped is not None:
                 return f"{project_prefix}{cs.SEPARATOR_DOT}{mapped}"
-        return f"{project_prefix}{cs.SEPARATOR_DOT}{module_name}"
+        return root_qn
 
     def read_text(self, path: str) -> str | None:
         if self.source_override is not None and path in self.overridden_paths:
@@ -411,6 +455,53 @@ class _AnalyzerContext:
                 return rel
         return None
 
+    def _ts_rules_for(self, importer_path: str) -> tuple[_TsPathRule, ...]:
+        if self.repo_root is None:
+            return ()
+        dir_parts = Path(importer_path).parent.parts
+        dir_key = () if dir_parts == (".",) else dir_parts
+        if dir_key in self._ts_rules_by_dir:
+            return self._ts_rules_by_dir[dir_key]
+        rules = _load_governing_ts_path_rules(self, dir_key)
+        self._ts_rules_by_dir[dir_key] = rules
+        return rules
+
+    def resolve_js_ts_alias(
+        self, importer_path: str, spec: str
+    ) -> tuple[str, str | None]:
+        """Match `spec` against governing tsconfig `paths`.
+
+        Returns `("resolved", rel_path)`, `("missing", None)` when every mapped
+        target stays inside the repository and none exists, or `("unmatched", None)`.
+        """
+        if self.repo_root is None or spec.startswith("."):
+            return "unmatched", None
+        rules = self._ts_rules_for(importer_path)
+        matched = _best_ts_path_match(rules, spec)
+        if matched is None:
+            return "unmatched", None
+        rule, star_text = matched
+        repo_resolved = self.repo_root.resolve()
+        saw_external = False
+        for base_dir, target_pat in rule.targets:
+            mapped = (
+                target_pat.replace("*", star_text, 1) if rule.wildcard else target_pat
+            )
+            candidate_base = base_dir / mapped
+            if not _is_in_repo_first_party(candidate_base, repo_resolved):
+                saw_external = True
+                continue
+            for candidate in _js_relative_candidates(candidate_base):
+                if (rel := self._rel_if_exists(candidate)) is not None:
+                    return "resolved", rel
+        return ("unmatched", None) if saw_external else ("missing", None)
+
+    def resolve_js_import_path(self, importer_path: str, spec: str) -> str | None:
+        if spec.startswith("."):
+            return self.resolve_js_relative_path(importer_path, spec)
+        status, rel_path = self.resolve_js_ts_alias(importer_path, spec)
+        return rel_path if status == "resolved" else None
+
     def py_ast(self, path: str) -> ast.Module | None:
         if path in self._py_asts:
             return self._py_asts[path]
@@ -483,87 +574,278 @@ class _AnalyzerContext:
         language = get_language_for_extension(Path(path).suffix)
         text = self.read_text(path)
         if language is None or text is None:
-            direct = _JsDirectExports(frozenset(), True, ())
+            direct = _JsDirectExports(frozenset(), True, (), opaque=True)
             self._js_direct_exports[path] = direct
             return direct
         direct = _parse_js_direct_exports(self, path, text, language)
         self._js_direct_exports[path] = direct
         return direct
 
-    def _merge_js_star_targets(
-        self,
-        star_targets: tuple[tuple[str, str], ...],
-        bindings: dict[str, tuple[str, str]],
-        visiting: frozenset[str],
-    ) -> tuple[bool, bool]:
-        dynamic = False
-        hit_cycle = False
-        star_origins: dict[str, set[tuple[str, str]]] = {}
-        for _mod, target_path in star_targets:
-            sub_bindings, sub_dyn, sub_cycle = self._js_surface_bindings(
-                target_path, visiting
-            )
-            dynamic = dynamic or sub_dyn
-            hit_cycle = hit_cycle or sub_cycle
-            for name, origin in sub_bindings.items():
-                if name == cs.JS_DEFAULT_EXPORT_NAME or name in bindings:
-                    continue
-                star_origins.setdefault(name, set()).add(origin)
-        for name, origins in star_origins.items():
-            if len(origins) == 1:
-                bindings[name] = next(iter(origins))
-        return dynamic, hit_cycle
-
-    def _js_surface_bindings(
-        self, path: str, visiting: frozenset[str] = frozenset()
-    ) -> tuple[dict[str, tuple[str, str]], bool, bool]:
-        """Resolve each exported JS/TS name to its originating `(path, name)` binding."""
-        if path in self._js_resolved_bindings:
-            cached, cached_dyn = self._js_resolved_bindings[path]
-            return cached, cached_dyn, False
-        if path in visiting:
-            return {}, False, True
-        next_visiting = visiting | {path}
-        direct = self.js_direct_exports(path)
-        hit_cycle = False
-        local_origin: dict[str, tuple[str, str]] = {}
-        for local, orig, target_path in direct.local_imports:
-            sub_bindings, _, sub_cycle = self._js_surface_bindings(
-                target_path, next_visiting
-            )
-            hit_cycle = hit_cycle or sub_cycle
-            local_origin[local] = sub_bindings.get(orig, (target_path, orig))
-        bindings: dict[str, tuple[str, str]] = {
-            name: local_origin.get(name, (path, name)) for name in direct.names
-        }
-        for exported, local in direct.local_exports:
-            bindings[exported] = local_origin.get(local, (path, local))
-        for exported, target_path in direct.namespace_exports:
-            bindings[exported] = (target_path, cs.IMPORTED_NAME_WILDCARD)
+    def _js_explicit_export_step(
+        self, direct: _JsDirectExports, path: str, name: str
+    ) -> tuple[bool, tuple[str, str] | None, list[tuple[str, str]]]:
+        """Check explicit exports of `path` for `name`; returns `(matched, leaf, nexts)`."""
+        if name in direct.names:
+            return True, (path, name), []
+        local_imports = {loc: (tgt, orig) for loc, orig, tgt in direct.local_imports}
+        local_exports = dict(direct.local_exports)
+        if (local := local_exports.get(name)) is not None:
+            if (imp := local_imports.get(local)) is not None:
+                return True, None, [imp]
+            return True, (path, local), []
+        if any(exported == name for exported, _t in direct.namespace_exports):
+            return True, (path, name), []
         for exported, orig, target_path in direct.named_reexports:
-            sub_bindings, _, sub_cycle = self._js_surface_bindings(
-                target_path, next_visiting
-            )
-            hit_cycle = hit_cycle or sub_cycle
-            bindings[exported] = sub_bindings.get(orig, (target_path, orig))
-        star_dyn, star_cycle = self._merge_js_star_targets(
-            direct.star_targets, bindings, next_visiting
-        )
-        hit_cycle = hit_cycle or star_cycle
-        dynamic = direct.dynamic or star_dyn
-        if not hit_cycle or not visiting:
-            self._js_resolved_bindings[path] = (bindings, dynamic)
-        return bindings, dynamic, hit_cycle
+            if exported == name:
+                return True, None, [(target_path, orig)]
+        return False, None, []
+
+    def _js_step_export(
+        self, path: str, name: str
+    ) -> tuple[tuple[str, str] | None, list[tuple[str, str]], bool]:
+        """Single ECMAScript ResolveExport step for `(path, name)`."""
+        direct = self.js_direct_exports(path)
+        matched, leaf, next_nodes = self._js_explicit_export_step(direct, path, name)
+        if matched:
+            return leaf, next_nodes, False
+        if direct.opaque:
+            return None, [], True
+        if name == cs.JS_DEFAULT_EXPORT_NAME:
+            return None, [], False
+        star_nodes = [(tgt, name) for _mod, tgt in direct.star_targets]
+        return None, star_nodes, direct.dynamic
+
+    def _resolve_js_export(self, path: str, name: str) -> _JsExportStatus:
+        """Order-independent, O(V+E) ECMAScript ResolveExport for `(path, name)`."""
+        key = (path, name)
+        if key in self._js_export_cache:
+            return self._js_export_cache[key]
+        visited: set[tuple[str, str]] = {key}
+        queue: deque[tuple[str, str]] = deque([key])
+        origins: set[tuple[str, str]] = set()
+        saw_dynamic = False
+        while queue:
+            cur_path, cur_name = queue.popleft()
+            leaf, next_nodes, is_dyn = self._js_step_export(cur_path, cur_name)
+            saw_dynamic = saw_dynamic or is_dyn
+            if leaf is not None:
+                origins.add(leaf)
+                if len(origins) > 1:
+                    self._js_export_cache[key] = _JsExportStatus.AMBIGUOUS
+                    return _JsExportStatus.AMBIGUOUS
+                continue
+            for nxt in next_nodes:
+                if nxt not in visited:
+                    visited.add(nxt)
+                    queue.append(nxt)
+        if len(origins) > 1:
+            status = _JsExportStatus.AMBIGUOUS
+        elif len(origins) == 1:
+            status = _JsExportStatus.FOUND
+        elif saw_dynamic:
+            status = _JsExportStatus.DYNAMIC
+        else:
+            status = _JsExportStatus.NOT_FOUND
+        self._js_export_cache[key] = status
+        return status
+
+    def _collect_js_star_component(self, path: str) -> tuple[set[str], bool]:
+        """Collect all candidate export names reachable via `export *` in O(V+E)."""
+        visited: set[str] = {path}
+        queue: deque[str] = deque([path])
+        candidates: set[str] = set()
+        dynamic = False
+        while queue:
+            cur = queue.popleft()
+            direct = self.js_direct_exports(cur)
+            dynamic = dynamic or direct.dynamic
+            explicit = _js_direct_explicit_names(direct)
+            if cur == path:
+                candidates.update(explicit)
+            else:
+                candidates.update(n for n in explicit if n != cs.JS_DEFAULT_EXPORT_NAME)
+            for _mod, tgt in direct.star_targets:
+                if tgt not in visited:
+                    visited.add(tgt)
+                    queue.append(tgt)
+        return candidates, dynamic
 
     def js_surface(self, module_qn: str, path: str) -> _JsModuleSurface:
         """Complete export surface preserving binding identity across `export *`."""
         _ = module_qn
         if path in self._js_surfaces:
             return self._js_surfaces[path]
-        bindings, dynamic, _ = self._js_surface_bindings(path)
-        surface = _JsModuleSurface(frozenset(bindings.keys()), dynamic)
+        candidates, dynamic = self._collect_js_star_component(path)
+        if dynamic:
+            surface = _JsModuleSurface(frozenset(candidates), True)
+            self._js_surfaces[path] = surface
+            return surface
+        resolved = frozenset(
+            name
+            for name in candidates
+            if self._resolve_js_export(path, name)
+            in (_JsExportStatus.FOUND, _JsExportStatus.DYNAMIC)
+        )
+        surface = _JsModuleSurface(resolved, False)
         self._js_surfaces[path] = surface
         return surface
+
+
+def _js_direct_explicit_names(direct: _JsDirectExports) -> set[str]:
+    names = set(direct.names)
+    names.update(exported for exported, _local in direct.local_exports)
+    names.update(exported for exported, _tgt in direct.namespace_exports)
+    names.update(exported for exported, _orig, _tgt in direct.named_reexports)
+    return names
+
+
+def _is_in_repo_first_party(candidate: Path, repo_resolved: Path) -> bool:
+    try:
+        rel = candidate.resolve().relative_to(repo_resolved)
+    except ValueError:
+        return False
+    return "node_modules" not in rel.parts
+
+
+def _best_ts_path_match(
+    rules: tuple[_TsPathRule, ...], spec: str
+) -> tuple[_TsPathRule, str] | None:
+    best: tuple[_TsPathRule, str] | None = None
+    best_score = (-1, -1)
+    for rule in rules:
+        if not rule.wildcard:
+            if spec == rule.prefix:
+                return rule, ""
+            continue
+        if (
+            spec.startswith(rule.prefix)
+            and spec.endswith(rule.suffix)
+            and len(spec) >= len(rule.prefix) + len(rule.suffix)
+        ):
+            score = (len(rule.prefix), len(rule.suffix))
+            if score > best_score:
+                end = len(spec) - len(rule.suffix) if rule.suffix else len(spec)
+                best = (rule, spec[len(rule.prefix) : end])
+                best_score = score
+    return best
+
+
+def _read_jsonc_object(
+    ctx: _AnalyzerContext, rel_path: str
+) -> dict[str, JsonValue] | None:
+    text = ctx.read_text(rel_path)
+    if text is None:
+        return None
+    try:
+        raw = loads_json(strip_jsonc(text))
+    except ValueError:
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _resolve_ts_extends_paths(
+    ctx: _AnalyzerContext, cfg_rel: str, extends_val: JsonValue
+) -> list[str]:
+    if ctx.repo_root is None:
+        return []
+    entries = (
+        [extends_val]
+        if isinstance(extends_val, str)
+        else [e for e in extends_val if isinstance(e, str)]
+        if isinstance(extends_val, list)
+        else []
+    )
+    repo_resolved = ctx.repo_root.resolve()
+    cfg_dir = (ctx.repo_root / cfg_rel).parent
+    out: list[str] = []
+    for entry in reversed(entries):
+        if not entry.startswith("."):
+            continue
+        cand = cfg_dir / entry
+        if cand.suffix != ".json":
+            cand = Path(f"{cand}.json")
+        try:
+            rel = cand.resolve().relative_to(repo_resolved).as_posix()
+        except ValueError:
+            continue
+        if ctx.file_exists(rel):
+            out.append(rel)
+    return out
+
+
+def _extract_ts_rules_from_config(
+    ctx: _AnalyzerContext,
+    cfg_rel: str,
+    seen: frozenset[str],
+) -> tuple[list[_TsPathRule], Path | None]:
+    if ctx.repo_root is None or cfg_rel in seen:
+        return [], None
+    data = _read_jsonc_object(ctx, cfg_rel)
+    if data is None:
+        return [], None
+    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
+    opts = options if isinstance(options, dict) else {}
+    cfg_dir = (ctx.repo_root / cfg_rel).parent
+    own_base_raw = opts.get(cs.TS_BASE_URL_KEY)
+    own_base = (cfg_dir / own_base_raw) if isinstance(own_base_raw, str) else None
+    parent_rules: list[_TsPathRule] = []
+    inherited_base: Path | None = None
+    next_seen = seen | {cfg_rel}
+    for parent_rel in _resolve_ts_extends_paths(ctx, cfg_rel, data.get("extends")):
+        p_rules, p_base = _extract_ts_rules_from_config(ctx, parent_rel, next_seen)
+        parent_rules.extend(p_rules)
+        if inherited_base is None and p_base is not None:
+            inherited_base = p_base
+    effective_base = own_base or inherited_base
+    paths_base = effective_base if effective_base is not None else cfg_dir
+    own_rules = _parse_ts_path_rules(opts.get(cs.TS_PATHS_KEY), paths_base)
+    return [*own_rules, *parent_rules], effective_base
+
+
+def _parse_ts_path_rules(paths_raw: JsonValue, base_dir: Path) -> list[_TsPathRule]:
+    if not isinstance(paths_raw, dict):
+        return []
+    rules: list[_TsPathRule] = []
+    for pattern, targets_raw in paths_raw.items():
+        if not isinstance(pattern, str) or not isinstance(targets_raw, list):
+            continue
+        targets = tuple(
+            (base_dir, posixpath.normpath(t) if t else ".")
+            for t in targets_raw
+            if isinstance(t, str) and t
+        )
+        if not targets:
+            continue
+        if "*" in pattern:
+            prefix, _, suffix = pattern.partition("*")
+            rules.append(_TsPathRule(prefix, suffix, True, targets))
+        else:
+            rules.append(_TsPathRule(pattern, "", False, targets))
+    return rules
+
+
+def _load_governing_ts_path_rules(
+    ctx: _AnalyzerContext, dir_parts: tuple[str, ...]
+) -> tuple[_TsPathRule, ...]:
+    if ctx.repo_root is None:
+        return ()
+    cur = dir_parts
+    while True:
+        prefix = "/".join(cur)
+        found_cfgs = [
+            f"{prefix}/{name}" if prefix else name
+            for name in cs.TSCONFIG_FILENAMES
+            if ctx.file_exists(f"{prefix}/{name}" if prefix else name)
+        ]
+        if found_cfgs:
+            rules: list[_TsPathRule] = []
+            for cfg_rel in found_cfgs:
+                cfg_rules, _ = _extract_ts_rules_from_config(ctx, cfg_rel, frozenset())
+                rules.extend(cfg_rules)
+            return tuple(rules)
+        if not cur:
+            return ()
+        cur = cur[:-1]
 
 
 def _collect_module_paths(snapshot: Snapshot) -> dict[str, str]:
@@ -948,6 +1230,214 @@ def _py_scope_has_dynamic(stmts: Sequence[ast.stmt]) -> bool:
     return False
 
 
+class _PySelfImportContext(NamedTuple):
+    """Current module/scope bindings used when `pkg/__init__.py` self-imports."""
+
+    aliases: Mapping[str, tuple[str, str]]
+    non_module: frozenset[str]
+    in_function: bool
+    dynamic: bool
+
+
+class _PyModuleExecState:
+    """Mutable abstract state while simulating Python module top-level statements."""
+
+    __slots__ = ("aliases", "loaded_subs", "non_module", "dynamic")
+
+    def __init__(
+        self,
+        aliases: dict[str, tuple[str, str]],
+        loaded_subs: set[tuple[str, str]],
+        non_module: set[str],
+        dynamic: bool = False,
+    ) -> None:
+        self.aliases = aliases
+        self.loaded_subs = loaded_subs
+        self.non_module = non_module
+        self.dynamic = dynamic
+
+    def copy(self) -> _PyModuleExecState:
+        return _PyModuleExecState(
+            dict(self.aliases),
+            set(self.loaded_subs),
+            set(self.non_module),
+            self.dynamic,
+        )
+
+
+def _py_stmts_written_names(stmts: Sequence[ast.stmt]) -> set[str]:
+    """Every name bound, imported, or deleted in `stmts` within the same scope."""
+    own, imported, _ = _py_collect_bindings(stmts)
+    written = own | imported
+    stack: list[ast.AST] = list(stmts)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Delete):
+            for target in node.targets:
+                written.update(_py_target_names(target))
+        elif isinstance(node, ast.Match):
+            for case in node.cases:
+                if case.guard is not None:
+                    _py_collect_walrus(case.guard, written)
+                stack.extend(case.body)
+        elif isinstance(node, ast.If):
+            if (rt := _py_type_checking_runtime_branch(node)) is not None:
+                stack.extend(rt)
+            else:
+                stack.extend(node.body)
+                stack.extend(node.orelse)
+        else:
+            stack.extend(ast.iter_child_nodes(node))
+    return written
+
+
+def _py_try_inner_written_names(stmt: ast.Try | ast.TryStar) -> set[str]:
+    stmts: list[ast.stmt] = [*stmt.body, *stmt.orelse]
+    written: set[str] = set()
+    for handler in stmt.handlers:
+        if handler.name:
+            written.add(handler.name)
+        stmts.extend(handler.body)
+    written.update(_py_stmts_written_names(stmts))
+    return written
+
+
+class _PyClosureWriteTracker:
+    """Counts local writes in a function body to spot rebound closure cells."""
+
+    __slots__ = ("counts", "loop_written", "nonlocals")
+
+    def __init__(self, params: set[str]) -> None:
+        self.counts: Counter[str] = Counter(params)
+        self.loop_written: set[str] = set()
+        self.nonlocals: set[str] = set()
+
+    def bump(self, names: Iterable[str], *, in_loop: bool) -> None:
+        for name in names:
+            self.counts[name] += 1
+            if in_loop:
+                self.loop_written.add(name)
+
+    def record_block(self, stmts: Sequence[ast.stmt], *, in_loop: bool) -> None:
+        for stmt in stmts:
+            self._record_stmt(stmt, in_loop=in_loop)
+
+    def _record_stmt(self, stmt: ast.stmt, *, in_loop: bool) -> None:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            self._record_def(stmt, in_loop=in_loop)
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            self.bump(_py_import_local_targets(stmt), in_loop=in_loop)
+        elif isinstance(stmt, ast.If):
+            self._record_if(stmt, in_loop=in_loop)
+        elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            self._record_loop(stmt, in_loop=in_loop)
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            self._record_with(stmt, in_loop=in_loop)
+        elif isinstance(stmt, (ast.Try, ast.TryStar)):
+            self._record_try(stmt, in_loop=in_loop)
+        elif isinstance(stmt, ast.Match):
+            self._record_match(stmt, in_loop=in_loop)
+        else:
+            self.bump(_py_simple_stmt_writes(stmt), in_loop=in_loop)
+
+    def _record_def(
+        self,
+        stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+        *,
+        in_loop: bool,
+    ) -> None:
+        hdr: set[str] = {stmt.name}
+        _py_def_header_walrus(stmt, hdr)
+        self.bump(hdr, in_loop=in_loop)
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Nonlocal):
+                self.nonlocals.update(node.names)
+
+    def _record_if(self, stmt: ast.If, *, in_loop: bool) -> None:
+        if (rt := _py_type_checking_runtime_branch(stmt)) is not None:
+            self.record_block(rt, in_loop=in_loop)
+            return
+        wal: set[str] = set()
+        _py_collect_walrus(stmt.test, wal)
+        self.bump(wal, in_loop=in_loop)
+        self.record_block(stmt.body, in_loop=in_loop)
+        self.record_block(stmt.orelse, in_loop=in_loop)
+
+    def _record_loop(
+        self, stmt: ast.For | ast.AsyncFor | ast.While, *, in_loop: bool
+    ) -> None:
+        names: set[str] = set()
+        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+            names.update(_py_target_names(stmt.target))
+            _py_collect_walrus(stmt.iter, names)
+        else:
+            _py_collect_walrus(stmt.test, names)
+        self.bump(names, in_loop=True)
+        self.record_block(stmt.body, in_loop=True)
+        self.record_block(stmt.orelse, in_loop=in_loop)
+
+    def _record_with(self, stmt: ast.With | ast.AsyncWith, *, in_loop: bool) -> None:
+        names: set[str] = set()
+        for item in stmt.items:
+            _py_collect_walrus(item.context_expr, names)
+            if item.optional_vars is not None:
+                names.update(_py_target_names(item.optional_vars))
+        self.bump(names, in_loop=in_loop)
+        self.record_block(stmt.body, in_loop=in_loop)
+
+    def _record_try(self, stmt: ast.Try | ast.TryStar, *, in_loop: bool) -> None:
+        for block in (stmt.body, stmt.orelse, stmt.finalbody):
+            self.record_block(block, in_loop=in_loop)
+        for handler in stmt.handlers:
+            if handler.name:
+                self.bump((handler.name,), in_loop=in_loop)
+            self.record_block(handler.body, in_loop=in_loop)
+
+    def _record_match(self, stmt: ast.Match, *, in_loop: bool) -> None:
+        subj_wal: set[str] = set()
+        _py_collect_walrus(stmt.subject, subj_wal)
+        self.bump(subj_wal, in_loop=in_loop)
+        for case in stmt.cases:
+            cnames = set(_py_pattern_names(case.pattern))
+            if case.guard is not None:
+                _py_collect_walrus(case.guard, cnames)
+            self.bump(cnames, in_loop=in_loop)
+            self.record_block(case.body, in_loop=in_loop)
+
+
+def _py_simple_stmt_writes(stmt: ast.stmt) -> set[str]:
+    if isinstance(stmt, ast.Delete):
+        names: set[str] = set()
+        for target in stmt.targets:
+            names.update(_py_target_names(target))
+        _py_collect_walrus(stmt, names)
+        return names
+    return _py_stmt_bound_names(stmt)
+
+
+def _py_mutable_closure_names(
+    stmts: Sequence[ast.stmt], params: set[str]
+) -> frozenset[str]:
+    """Names in a function that may be rebound before a nested closure runs."""
+    tracker = _PyClosureWriteTracker(params)
+    tracker.record_block(stmts, in_loop=False)
+    return frozenset(
+        {n for n, c in tracker.counts.items() if c > 1}
+        | tracker.loop_written
+        | tracker.nonlocals
+    )
+
+
+def _py_pattern_is_irrefutable(pattern: ast.pattern) -> bool:
+    if isinstance(pattern, ast.MatchAs):
+        return pattern.pattern is None or _py_pattern_is_irrefutable(pattern.pattern)
+    if isinstance(pattern, ast.MatchOr):
+        return any(_py_pattern_is_irrefutable(sub) for sub in pattern.patterns)
+    return False
+
+
 def _py_package_shadows_submodule(
     base_qn: str,
     base_path: str,
@@ -959,22 +1449,74 @@ def _py_package_shadows_submodule(
     tree = ctx.py_ast(base_path)
     if tree is None:
         return True
-    own, imported, stars = _py_module_names(tree)
-    if name in own or _PY_MODULE_GETATTR in own or bool(stars):
-        return True
-    if name not in imported:
-        return False
-    if base_path not in ctx._py_pkg_aliases:
+    if base_path not in ctx._py_pkg_state:
         if base_path in ctx._py_pkg_visiting:
             return True
         ctx._py_pkg_visiting.add(base_path)
         try:
-            pkg_aliases, _ = _py_final_module_aliases(tree, base_qn, base_path, ctx)
-            ctx._py_pkg_aliases[base_path] = pkg_aliases
+            ctx._py_pkg_state[base_path] = _py_final_module_state(
+                tree, base_qn, base_path, ctx
+            )
         finally:
             ctx._py_pkg_visiting.discard(base_path)
-    target = ctx._py_pkg_aliases[base_path].get(name)
-    return target is None or target[0] != sub_qn
+    pkg_aliases, pkg_non_mod, pkg_dynamic = ctx._py_pkg_state[base_path]
+    if pkg_dynamic or _PY_MODULE_GETATTR in pkg_non_mod or name in pkg_non_mod:
+        return True
+    if (target := pkg_aliases.get(name)) is not None:
+        return target[0] != sub_qn
+    return False
+
+
+def _py_resolve_import_from_alias(
+    alias: ast.alias,
+    base_qn: str,
+    base_path: str | None,
+    path: str,
+    ctx: _AnalyzerContext,
+    self_ctx: _PySelfImportContext | None,
+) -> tuple[tuple[str, str] | None, tuple[str, str] | None]:
+    """Resolve one `from base import alias` item to `(mod_target, loaded_sub)`."""
+    sub_qn = f"{base_qn}{cs.SEPARATOR_DOT}{alias.name}"
+    if base_path and base_path == path:
+        if self_ctx is not None and not self_ctx.in_function:
+            if self_ctx.dynamic or alias.name in self_ctx.non_module:
+                return None, None
+            if (existing := self_ctx.aliases.get(alias.name)) is not None:
+                return existing, None
+        elif _py_package_shadows_submodule(base_qn, base_path, alias.name, sub_qn, ctx):
+            return None, None
+    elif base_path and _py_package_shadows_submodule(
+        base_qn, base_path, alias.name, sub_qn, ctx
+    ):
+        return None, None
+    sub_path = (
+        ctx.py_submodule_path(base_qn, base_path, alias.name)
+        if base_path
+        else ctx.resolve_py_module_path(sub_qn)
+    )
+    if sub_path and Path(sub_path).suffix in (".py", ".pyi"):
+        return (sub_qn, sub_path), (base_qn, alias.name)
+    return None, None
+
+
+def _py_plain_import_aliases(
+    stmt: ast.Import, project_prefix: str, ctx: _AnalyzerContext
+) -> tuple[dict[str, tuple[str, str]], set[tuple[str, str]]]:
+    aliases: dict[str, tuple[str, str]] = {}
+    loaded_subs: set[tuple[str, str]] = set()
+    for alias in stmt.names:
+        parts = alias.name.split(cs.SEPARATOR_DOT)
+        local = alias.asname or parts[0]
+        target_name = alias.name if alias.asname else local
+        candidate = ctx.resolve_py_absolute_qn(target_name, project_prefix)
+        if (mod_path := ctx.resolve_py_module_path(candidate)) is not None:
+            aliases[local] = (candidate, mod_path)
+        for idx in range(1, len(parts)):
+            parent = ctx.resolve_py_absolute_qn(
+                cs.SEPARATOR_DOT.join(parts[:idx]), project_prefix
+            )
+            loaded_subs.add((parent, parts[idx]))
+    return aliases, loaded_subs
 
 
 def _py_stmt_module_aliases(
@@ -982,6 +1524,7 @@ def _py_stmt_module_aliases(
     importer_qn: str,
     path: str,
     ctx: _AnalyzerContext,
+    self_ctx: _PySelfImportContext | None = None,
 ) -> tuple[dict[str, tuple[str, str]], set[tuple[str, str]]]:
     """Module aliases and loaded `(pkg_qn, sub_name)` pairs bound by one import."""
     project_prefix = (
@@ -989,24 +1532,9 @@ def _py_stmt_module_aliases(
     )
     if not project_prefix:
         return {}, set()
-    is_package = Path(path).name in cs.PY_PACKAGE_INIT_FILES
-    aliases: dict[str, tuple[str, str]] = {}
-    loaded_subs: set[tuple[str, str]] = set()
     if isinstance(stmt, ast.Import):
-        for alias in stmt.names:
-            parts = alias.name.split(cs.SEPARATOR_DOT)
-            local = alias.asname or parts[0]
-            target_name = alias.name if alias.asname else local
-            candidate = ctx.resolve_py_absolute_qn(target_name, project_prefix)
-            if (mod_path := ctx.resolve_py_module_path(candidate)) is not None:
-                aliases[local] = (candidate, mod_path)
-            if len(parts) > 1:
-                for idx in range(1, len(parts)):
-                    parent = ctx.resolve_py_absolute_qn(
-                        cs.SEPARATOR_DOT.join(parts[:idx]), project_prefix
-                    )
-                    loaded_subs.add((parent, parts[idx]))
-        return aliases, loaded_subs
+        return _py_plain_import_aliases(stmt, project_prefix, ctx)
+    is_package = Path(path).name in cs.PY_PACKAGE_INIT_FILES
     base_qn = (
         _resolve_py_import_from(
             importer_qn, stmt, project_prefix, is_package=is_package, ctx=ctx
@@ -1015,29 +1543,21 @@ def _py_stmt_module_aliases(
         else None
     )
     if base_qn is None:
-        return aliases, loaded_subs
+        return {}, set()
+    aliases: dict[str, tuple[str, str]] = {}
+    loaded_subs: set[tuple[str, str]] = set()
     base_path = ctx.resolve_py_module_path(base_qn)
     for alias in stmt.names:
         if alias.name == cs.IMPORTED_NAME_WILDCARD:
             continue
         local = alias.asname or alias.name
-        sub_qn = f"{base_qn}{cs.SEPARATOR_DOT}{alias.name}"
-        if (
-            base_path
-            and base_path != path
-            and _py_package_shadows_submodule(
-                base_qn, base_path, alias.name, sub_qn, ctx
-            )
-        ):
-            continue
-        sub_path = (
-            ctx.py_submodule_path(base_qn, base_path, alias.name)
-            if base_path
-            else ctx.resolve_py_module_path(sub_qn)
+        target, loaded = _py_resolve_import_from_alias(
+            alias, base_qn, base_path, path, ctx, self_ctx
         )
-        if sub_path and Path(sub_path).suffix in (".py", ".pyi"):
-            aliases[local] = (sub_qn, sub_path)
-            loaded_subs.add((base_qn, alias.name))
+        if target is not None:
+            aliases[local] = target
+        if loaded is not None:
+            loaded_subs.add(loaded)
     return aliases, loaded_subs
 
 
@@ -1061,47 +1581,106 @@ def _join_alias_maps(
     }
 
 
+def _py_apply_import_to_state(
+    stmt: ast.Import | ast.ImportFrom,
+    new_aliases: Mapping[str, tuple[str, str]],
+    new_subs: set[tuple[str, str]],
+    aliases: dict[str, tuple[str, str]],
+    loaded_subs: set[tuple[str, str]],
+    non_module: set[str],
+) -> bool:
+    """Apply an import statement's bindings; returns True if it is a star import."""
+    for bound in _py_import_local_targets(stmt):
+        if bound in new_aliases:
+            aliases[bound] = new_aliases[bound]
+            non_module.discard(bound)
+        else:
+            aliases.pop(bound, None)
+            non_module.add(bound)
+    loaded_subs.update(new_subs)
+    return isinstance(stmt, ast.ImportFrom) and any(
+        a.name == cs.IMPORTED_NAME_WILDCARD for a in stmt.names
+    )
+
+
+def _py_apply_delete_to_state(
+    stmt: ast.Delete,
+    aliases: dict[str, tuple[str, str]],
+    non_module: set[str],
+) -> None:
+    for target in stmt.targets:
+        for name in _py_target_names(target):
+            aliases.pop(name, None)
+            non_module.discard(name)
+    wal: set[str] = set()
+    _py_collect_walrus(stmt, wal)
+    for name in wal:
+        aliases.pop(name, None)
+        non_module.add(name)
+
+
+def _py_exec_single_stmt(
+    stmt: ast.stmt,
+    importer_qn: str,
+    path: str,
+    ctx: _AnalyzerContext,
+    exec_state: _PyModuleExecState,
+) -> None:
+    if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+        self_ctx = _PySelfImportContext(
+            exec_state.aliases,
+            frozenset(exec_state.non_module),
+            False,
+            exec_state.dynamic,
+        )
+        new_aliases, new_subs = _py_stmt_module_aliases(
+            stmt, importer_qn, path, ctx, self_ctx
+        )
+        if _py_apply_import_to_state(
+            stmt,
+            new_aliases,
+            new_subs,
+            exec_state.aliases,
+            exec_state.loaded_subs,
+            exec_state.non_module,
+        ):
+            exec_state.dynamic = True
+        return
+    if isinstance(stmt, ast.If):
+        if (runtime_branch := _py_type_checking_runtime_branch(stmt)) is not None:
+            _py_exec_module_aliases(runtime_branch, importer_qn, path, ctx, exec_state)
+        else:
+            _py_exec_branch_aliases(
+                (stmt.body, stmt.orelse), importer_qn, path, ctx, exec_state
+            )
+        return
+    if isinstance(stmt, (ast.Try, ast.TryStar)):
+        _py_exec_try_aliases(stmt, importer_qn, path, ctx, exec_state)
+        return
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        header_bound: set[str] = {stmt.name}
+        _py_def_header_walrus(stmt, header_bound)
+        for name in header_bound:
+            exec_state.aliases.pop(name, None)
+            exec_state.non_module.add(name)
+        return
+    if isinstance(stmt, ast.Delete):
+        _py_apply_delete_to_state(stmt, exec_state.aliases, exec_state.non_module)
+        return
+    for name in _py_stmt_bound_names(stmt):
+        exec_state.aliases.pop(name, None)
+        exec_state.non_module.add(name)
+
+
 def _py_exec_module_aliases(
     stmts: Sequence[ast.stmt],
     importer_qn: str,
     path: str,
     ctx: _AnalyzerContext,
-    aliases: dict[str, tuple[str, str]],
-    loaded_subs: set[tuple[str, str]],
+    exec_state: _PyModuleExecState,
 ) -> None:
     for stmt in stmts:
-        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-            for bound in _py_import_local_targets(stmt):
-                aliases.pop(bound, None)
-            new_aliases, new_subs = _py_stmt_module_aliases(
-                stmt, importer_qn, path, ctx
-            )
-            aliases.update(new_aliases)
-            loaded_subs.update(new_subs)
-        elif isinstance(stmt, ast.If):
-            if (runtime_branch := _py_type_checking_runtime_branch(stmt)) is not None:
-                _py_exec_module_aliases(
-                    runtime_branch, importer_qn, path, ctx, aliases, loaded_subs
-                )
-            else:
-                _py_exec_branch_aliases(
-                    (stmt.body, stmt.orelse),
-                    importer_qn,
-                    path,
-                    ctx,
-                    aliases,
-                    loaded_subs,
-                )
-        elif isinstance(stmt, (ast.Try, ast.TryStar)):
-            _py_exec_try_aliases(stmt, importer_qn, path, ctx, aliases, loaded_subs)
-        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            header_bound: set[str] = {stmt.name}
-            _py_def_header_walrus(stmt, header_bound)
-            for name in header_bound:
-                aliases.pop(name, None)
-        else:
-            for name in _py_stmt_bound_names(stmt):
-                aliases.pop(name, None)
+        _py_exec_single_stmt(stmt, importer_qn, path, ctx, exec_state)
 
 
 def _py_exec_branch_aliases(
@@ -1109,22 +1688,23 @@ def _py_exec_branch_aliases(
     importer_qn: str,
     path: str,
     ctx: _AnalyzerContext,
-    aliases: dict[str, tuple[str, str]],
-    loaded_subs: set[tuple[str, str]],
+    exec_state: _PyModuleExecState,
 ) -> None:
     outgoing: list[dict[str, tuple[str, str]]] = []
+    out_non_mod: set[str] = set()
     for branch in branches:
-        branch_aliases = dict(aliases)
-        branch_subs = set(loaded_subs)
-        _py_exec_module_aliases(
-            branch, importer_qn, path, ctx, branch_aliases, branch_subs
-        )
-        loaded_subs.update(branch_subs)
+        branch_state = exec_state.copy()
+        _py_exec_module_aliases(branch, importer_qn, path, ctx, branch_state)
+        exec_state.loaded_subs.update(branch_state.loaded_subs)
+        exec_state.dynamic = exec_state.dynamic or branch_state.dynamic
         if not _branch_always_exits(branch):
-            outgoing.append(branch_aliases)
+            outgoing.append(branch_state.aliases)
+            out_non_mod.update(branch_state.non_module)
     joined = _join_alias_maps(outgoing)
-    aliases.clear()
-    aliases.update(joined)
+    exec_state.aliases.clear()
+    exec_state.aliases.update(joined)
+    exec_state.non_module.clear()
+    exec_state.non_module.update(out_non_mod)
 
 
 def _py_exec_try_aliases(
@@ -1132,37 +1712,83 @@ def _py_exec_try_aliases(
     importer_qn: str,
     path: str,
     ctx: _AnalyzerContext,
-    aliases: dict[str, tuple[str, str]],
-    loaded_subs: set[tuple[str, str]],
+    exec_state: _PyModuleExecState,
 ) -> None:
-    try_aliases = dict(aliases)
-    try_subs = set(loaded_subs)
-    _py_exec_module_aliases(stmt.body, importer_qn, path, ctx, try_aliases, try_subs)
-    loaded_subs.update(try_subs)
-    else_aliases = dict(try_aliases)
-    else_subs = set(try_subs)
-    _py_exec_module_aliases(
-        stmt.orelse, importer_qn, path, ctx, else_aliases, else_subs
-    )
-    loaded_subs.update(else_subs)
+    pre_aliases = dict(exec_state.aliases)
+    pre_non_mod = set(exec_state.non_module)
+    try_state = exec_state.copy()
+    _py_exec_module_aliases(stmt.body, importer_qn, path, ctx, try_state)
+    exec_state.loaded_subs.update(try_state.loaded_subs)
+    exec_state.dynamic = exec_state.dynamic or try_state.dynamic
+    else_state = try_state.copy()
+    _py_exec_module_aliases(stmt.orelse, importer_qn, path, ctx, else_state)
+    exec_state.loaded_subs.update(else_state.loaded_subs)
+    exec_state.dynamic = exec_state.dynamic or else_state.dynamic
     outgoing: list[dict[str, tuple[str, str]]] = []
+    out_non_mod: set[str] = set()
     if not _branch_always_exits(stmt.body) and not _branch_always_exits(stmt.orelse):
-        outgoing.append(else_aliases)
-    handler_base = _join_alias_maps((aliases, try_aliases))
+        outgoing.append(else_state.aliases)
+        out_non_mod.update(else_state.non_module)
+    try_written = _py_stmts_written_names(stmt.body)
+    handler_base = {k: v for k, v in pre_aliases.items() if k not in try_written}
+    handler_non_mod = pre_non_mod | try_written
     for handler in stmt.handlers:
         h_aliases = {k: v for k, v in handler_base.items() if k != handler.name}
-        h_subs = set(loaded_subs)
-        _py_exec_module_aliases(handler.body, importer_qn, path, ctx, h_aliases, h_subs)
-        loaded_subs.update(h_subs)
-        if not _branch_always_exits(handler.body):
-            outgoing.append(h_aliases)
-    joined = _join_alias_maps(outgoing)
-    aliases.clear()
-    aliases.update(joined)
-    if stmt.finalbody:
-        _py_exec_module_aliases(
-            stmt.finalbody, importer_qn, path, ctx, aliases, loaded_subs
+        h_non_mod = set(handler_non_mod)
+        if handler.name:
+            h_non_mod.add(handler.name)
+        h_state = _PyModuleExecState(
+            h_aliases, set(exec_state.loaded_subs), h_non_mod, exec_state.dynamic
         )
+        _py_exec_module_aliases(handler.body, importer_qn, path, ctx, h_state)
+        exec_state.loaded_subs.update(h_state.loaded_subs)
+        exec_state.dynamic = exec_state.dynamic or h_state.dynamic
+        if not _branch_always_exits(handler.body):
+            outgoing.append(h_state.aliases)
+            out_non_mod.update(h_state.non_module)
+    joined = _join_alias_maps(outgoing)
+    exec_state.aliases.clear()
+    exec_state.aliases.update(joined)
+    exec_state.non_module.clear()
+    exec_state.non_module.update(out_non_mod)
+    if stmt.finalbody:
+        _py_exec_try_finally(
+            stmt, pre_aliases, pre_non_mod, importer_qn, path, ctx, exec_state
+        )
+
+
+def _py_exec_try_finally(
+    stmt: ast.Try | ast.TryStar,
+    pre_aliases: dict[str, tuple[str, str]],
+    pre_non_mod: set[str],
+    importer_qn: str,
+    path: str,
+    ctx: _AnalyzerContext,
+    exec_state: _PyModuleExecState,
+) -> None:
+    all_written = _py_try_inner_written_names(stmt)
+    abrupt = {k: v for k, v in pre_aliases.items() if k not in all_written}
+    fin_in = _join_alias_maps(
+        (exec_state.aliases, abrupt) if exec_state.aliases else (abrupt,)
+    )
+    fin_state = _PyModuleExecState(
+        dict(fin_in),
+        set(exec_state.loaded_subs),
+        set(exec_state.non_module) | pre_non_mod | all_written,
+        exec_state.dynamic,
+    )
+    _py_exec_module_aliases(stmt.finalbody, importer_qn, path, ctx, fin_state)
+    exec_state.loaded_subs.update(fin_state.loaded_subs)
+    exec_state.dynamic = exec_state.dynamic or fin_state.dynamic
+    fin_written = _py_stmts_written_names(stmt.finalbody)
+    for name in fin_written:
+        if name in fin_state.aliases:
+            exec_state.aliases[name] = fin_state.aliases[name]
+            exec_state.non_module.discard(name)
+        else:
+            exec_state.aliases.pop(name, None)
+            if name in fin_state.non_module:
+                exec_state.non_module.add(name)
 
 
 def _py_nested_global_names(stmts: Sequence[ast.stmt]) -> set[str]:
@@ -1175,16 +1801,27 @@ def _py_nested_global_names(stmts: Sequence[ast.stmt]) -> set[str]:
     return names
 
 
+def _py_final_module_state(
+    tree: ast.Module, importer_qn: str, path: str, ctx: _AnalyzerContext
+) -> tuple[dict[str, tuple[str, str]], frozenset[str], bool]:
+    """Final `(aliases, non_module, dynamic)` after module top-level runs."""
+    exec_state = _PyModuleExecState({}, set(), set(), _py_scope_has_dynamic(tree.body))
+    _py_exec_module_aliases(tree.body, importer_qn, path, ctx, exec_state)
+    for name in _py_nested_global_names(tree.body):
+        exec_state.aliases.pop(name, None)
+        exec_state.non_module.add(name)
+    return exec_state.aliases, frozenset(exec_state.non_module), exec_state.dynamic
+
+
 def _py_final_module_aliases(
     tree: ast.Module, importer_qn: str, path: str, ctx: _AnalyzerContext
 ) -> tuple[dict[str, tuple[str, str]], set[tuple[str, str]]]:
     """Module aliases valid inside functions/classes after module top-level runs."""
-    aliases: dict[str, tuple[str, str]] = {}
-    loaded_subs: set[tuple[str, str]] = set()
-    _py_exec_module_aliases(tree.body, importer_qn, path, ctx, aliases, loaded_subs)
+    exec_state = _PyModuleExecState({}, set(), set(), _py_scope_has_dynamic(tree.body))
+    _py_exec_module_aliases(tree.body, importer_qn, path, ctx, exec_state)
     for name in _py_nested_global_names(tree.body):
-        aliases.pop(name, None)
-    return aliases, loaded_subs
+        exec_state.aliases.pop(name, None)
+    return exec_state.aliases, exec_state.loaded_subs
 
 
 def _resolve_py_import_from(
@@ -1229,6 +1866,8 @@ class _PyWalkState(NamedTuple):
     dynamic: bool
     scope: str
     in_function: bool = False
+    non_module: set[str] | None = None
+    mutable_enclosing: frozenset[str] = frozenset()
 
 
 class _PyFileWalker:
@@ -1258,11 +1897,16 @@ class _PyFileWalker:
         self.fn_loaded_subs = fn_loaded_subs
         self.findings: list[_ScopedRef] = []
 
+    @staticmethod
+    def _non_mod(state: _PyWalkState) -> set[str]:
+        return state.non_module if state.non_module is not None else set()
+
     def walk_block(self, stmts: Sequence[ast.stmt], state: _PyWalkState) -> None:
         for stmt in stmts:
             self._walk_stmt(stmt, state)
 
     def _walk_stmt(self, stmt: ast.stmt, state: _PyWalkState) -> None:
+        non_mod = self._non_mod(state)
         if isinstance(stmt, ast.If):
             if (runtime_branch := _py_type_checking_runtime_branch(stmt)) is not None:
                 self.walk_block(runtime_branch, state)
@@ -1272,13 +1916,23 @@ class _PyFileWalker:
             return
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             self._check_py_source_import(stmt, state.scope)
-            new_aliases, new_subs = _py_stmt_module_aliases(
-                stmt, self.importer_qn, self.path, self.ctx
+            self_ctx = _PySelfImportContext(
+                state.aliases,
+                frozenset(non_mod),
+                state.in_function,
+                state.dynamic,
             )
-            for bound in _py_import_local_targets(stmt):
-                state.aliases.pop(bound, None)
-            state.aliases.update(new_aliases)
-            state.loaded_subs.update(new_subs)
+            new_aliases, new_subs = _py_stmt_module_aliases(
+                stmt, self.importer_qn, self.path, self.ctx, self_ctx
+            )
+            _py_apply_import_to_state(
+                stmt,
+                new_aliases,
+                new_subs,
+                state.aliases,
+                state.loaded_subs,
+                non_mod,
+            )
             return
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             self._walk_func(stmt, state)
@@ -1286,6 +1940,7 @@ class _PyFileWalker:
             _py_def_header_walrus(stmt, header_bound)
             for name in header_bound:
                 state.aliases.pop(name, None)
+                non_mod.add(name)
             return
         if isinstance(stmt, ast.ClassDef):
             self._walk_class(stmt, state)
@@ -1293,6 +1948,7 @@ class _PyFileWalker:
             _py_def_header_walrus(stmt, header_bound)
             for name in header_bound:
                 state.aliases.pop(name, None)
+                non_mod.add(name)
             return
         if isinstance(stmt, (ast.Try, ast.TryStar)):
             self._walk_try(stmt, state)
@@ -1302,74 +1958,150 @@ class _PyFileWalker:
     def _walk_branches(
         self, branches: Sequence[Sequence[ast.stmt]], state: _PyWalkState
     ) -> None:
+        non_mod = self._non_mod(state)
         outgoing: list[dict[str, tuple[str, str]]] = []
+        out_non_mod: set[str] = set()
         for branch in branches:
+            branch_non_mod = set(non_mod)
             branch_state = state._replace(
                 aliases=dict(state.aliases),
                 loaded_subs=set(state.loaded_subs),
+                non_module=branch_non_mod,
             )
             self.walk_block(branch, branch_state)
             state.loaded_subs.update(branch_state.loaded_subs)
             if not _branch_always_exits(branch):
                 outgoing.append(branch_state.aliases)
+                out_non_mod.update(branch_non_mod)
         joined = _join_alias_maps(outgoing)
         state.aliases.clear()
         state.aliases.update(joined)
+        non_mod.clear()
+        non_mod.update(out_non_mod)
 
     def _walk_try(self, stmt: ast.Try | ast.TryStar, state: _PyWalkState) -> None:
+        non_mod = self._non_mod(state)
+        pre_aliases = dict(state.aliases)
+        pre_non_mod = set(non_mod)
+        try_non_mod = set(pre_non_mod)
         try_state = state._replace(
-            aliases=dict(state.aliases),
+            aliases=dict(pre_aliases),
             loaded_subs=set(state.loaded_subs),
+            non_module=try_non_mod,
         )
         self.walk_block(stmt.body, try_state)
         state.loaded_subs.update(try_state.loaded_subs)
+        else_non_mod = set(try_non_mod)
         else_state = state._replace(
             aliases=dict(try_state.aliases),
             loaded_subs=set(try_state.loaded_subs),
+            non_module=else_non_mod,
         )
         self.walk_block(stmt.orelse, else_state)
         state.loaded_subs.update(else_state.loaded_subs)
         outgoing: list[dict[str, tuple[str, str]]] = []
+        out_non_mod: set[str] = set()
         if not _branch_always_exits(stmt.body) and not _branch_always_exits(
             stmt.orelse
         ):
             outgoing.append(else_state.aliases)
-        handler_base = _join_alias_maps((state.aliases, try_state.aliases))
+            out_non_mod.update(else_non_mod)
+        try_written = _py_stmts_written_names(stmt.body)
+        handler_base = {k: v for k, v in pre_aliases.items() if k not in try_written}
+        handler_non_mod = pre_non_mod | try_written
+        handler_type_state = state._replace(
+            aliases=handler_base,
+            non_module=set(handler_non_mod),
+        )
         for handler in stmt.handlers:
             if handler.type is not None:
-                self._walk_expr(handler.type, state)
+                self._walk_expr(handler.type, handler_type_state)
             h_aliases = {k: v for k, v in handler_base.items() if k != handler.name}
+            h_non_mod = set(handler_non_mod)
+            if handler.name:
+                h_non_mod.add(handler.name)
             h_state = state._replace(
                 aliases=h_aliases,
                 loaded_subs=set(state.loaded_subs),
+                non_module=h_non_mod,
             )
             self.walk_block(handler.body, h_state)
             state.loaded_subs.update(h_state.loaded_subs)
             if not _branch_always_exits(handler.body):
                 outgoing.append(h_state.aliases)
+                out_non_mod.update(h_non_mod)
         joined = _join_alias_maps(outgoing)
         state.aliases.clear()
         state.aliases.update(joined)
+        non_mod.clear()
+        non_mod.update(out_non_mod)
         if stmt.finalbody:
-            self.walk_block(stmt.finalbody, state)
+            self._walk_finally(stmt, pre_aliases, pre_non_mod, state)
+
+    def _walk_finally(
+        self,
+        stmt: ast.Try | ast.TryStar,
+        pre_aliases: dict[str, tuple[str, str]],
+        pre_non_mod: set[str],
+        state: _PyWalkState,
+    ) -> None:
+        non_mod = self._non_mod(state)
+        all_written = _py_try_inner_written_names(stmt)
+        abrupt = {k: v for k, v in pre_aliases.items() if k not in all_written}
+        fin_in = _join_alias_maps(
+            (state.aliases, abrupt) if state.aliases else (abrupt,)
+        )
+        fin_non_mod = set(non_mod) | pre_non_mod | all_written
+        fin_state = state._replace(
+            aliases=dict(fin_in),
+            loaded_subs=set(state.loaded_subs),
+            non_module=fin_non_mod,
+        )
+        self.walk_block(stmt.finalbody, fin_state)
+        state.loaded_subs.update(fin_state.loaded_subs)
+        fin_written = _py_stmts_written_names(stmt.finalbody)
+        for name in fin_written:
+            if name in fin_state.aliases:
+                state.aliases[name] = fin_state.aliases[name]
+                non_mod.discard(name)
+            else:
+                state.aliases.pop(name, None)
+                if name in fin_non_mod:
+                    non_mod.add(name)
+
+    def _walk_for(self, stmt: ast.For | ast.AsyncFor, state: _PyWalkState) -> None:
+        non_mod = self._non_mod(state)
+        self._walk_expr(stmt.iter, state)
+        for name in _py_target_names(stmt.target):
+            state.aliases.pop(name, None)
+            non_mod.add(name)
+        self._walk_branches((stmt.body, stmt.orelse), state)
+
+    def _walk_with(self, stmt: ast.With | ast.AsyncWith, state: _PyWalkState) -> None:
+        non_mod = self._non_mod(state)
+        for item in stmt.items:
+            self._walk_expr(item.context_expr, state)
+            if item.optional_vars is not None:
+                for name in _py_target_names(item.optional_vars):
+                    state.aliases.pop(name, None)
+                    non_mod.add(name)
+        self.walk_block(stmt.body, state)
 
     def _walk_simple_or_loop_stmt(self, stmt: ast.stmt, state: _PyWalkState) -> None:
+        non_mod = self._non_mod(state)
         if isinstance(stmt, (ast.For, ast.AsyncFor)):
-            self._walk_expr(stmt.iter, state)
-            for name in _py_target_names(stmt.target):
-                state.aliases.pop(name, None)
-            self._walk_branches((stmt.body, stmt.orelse), state)
+            self._walk_for(stmt, state)
             return
         if isinstance(stmt, (ast.With, ast.AsyncWith)):
-            for item in stmt.items:
-                self._walk_expr(item.context_expr, state)
-                if item.optional_vars is not None:
-                    for name in _py_target_names(item.optional_vars):
-                        state.aliases.pop(name, None)
-            self.walk_block(stmt.body, state)
+            self._walk_with(stmt, state)
             return
         if isinstance(stmt, ast.Match):
             self._walk_match(stmt, state)
+            return
+        if isinstance(stmt, ast.Delete):
+            for child in ast.iter_child_nodes(stmt):
+                self._walk_expr(child, state)
+            _py_apply_delete_to_state(stmt, state.aliases, non_mod)
             return
         for child in ast.iter_child_nodes(stmt):
             if isinstance(child, ast.stmt):
@@ -1378,30 +2110,51 @@ class _PyFileWalker:
                 self._walk_expr(child, state)
         for name in _py_stmt_bound_names(stmt):
             state.aliases.pop(name, None)
+            non_mod.add(name)
 
     def _walk_match(self, stmt: ast.Match, state: _PyWalkState) -> None:
+        non_mod = self._non_mod(state)
         self._walk_expr(stmt.subject, state)
         outgoing: list[dict[str, tuple[str, str]]] = []
+        out_non_mod: set[str] = set()
+        fall_aliases = dict(state.aliases)
+        fall_non_mod = set(non_mod)
         has_irrefutable = False
         for case in stmt.cases:
             pat_names = set(_py_pattern_names(case.pattern))
+            case_aliases = {k: v for k, v in fall_aliases.items() if k not in pat_names}
+            case_non_mod = fall_non_mod | pat_names
             case_state = state._replace(
-                aliases={k: v for k, v in state.aliases.items() if k not in pat_names},
+                aliases=case_aliases,
                 loaded_subs=set(state.loaded_subs),
+                non_module=case_non_mod,
             )
             if case.guard is not None:
                 self._walk_expr(case.guard, case_state)
-            elif isinstance(case.pattern, ast.MatchAs) and case.pattern.pattern is None:
+                guard_wal: set[str] = set()
+                _py_collect_walrus(case.guard, guard_wal)
+                # Pattern captures and guard walrus persist when a guard fails.
+                fall_aliases = {
+                    k: v
+                    for k, v in fall_aliases.items()
+                    if k not in pat_names and k not in guard_wal
+                }
+                fall_non_mod = fall_non_mod | pat_names | guard_wal
+            elif _py_pattern_is_irrefutable(case.pattern):
                 has_irrefutable = True
             self.walk_block(case.body, case_state)
             state.loaded_subs.update(case_state.loaded_subs)
             if not _branch_always_exits(case.body):
                 outgoing.append(case_state.aliases)
+                out_non_mod.update(case_non_mod)
         if not has_irrefutable:
-            outgoing.append(dict(state.aliases))
+            outgoing.append(fall_aliases)
+            out_non_mod.update(fall_non_mod)
         joined = _join_alias_maps(outgoing)
         state.aliases.clear()
         state.aliases.update(joined)
+        non_mod.clear()
+        non_mod.update(out_non_mod)
 
     def _walk_func(
         self,
@@ -1419,11 +2172,21 @@ class _PyFileWalker:
         params = _py_param_names(node.args)
         fn_locals = params | own | imported
         fn_dynamic = state.dynamic or bool(stars) or _py_scope_has_dynamic(node.body)
-        base_aliases = (
-            self.fn_module_aliases if not state.in_function else state.aliases
-        )
-        base_subs = self.fn_loaded_subs if not state.in_function else state.loaded_subs
+        if not state.in_function:
+            base_aliases = self.fn_module_aliases
+            base_subs = self.fn_loaded_subs
+        else:
+            # Drop captured aliases that an enclosing function can rebind before call.
+            base_aliases = {
+                k: v
+                for k, v in state.aliases.items()
+                if k not in state.mutable_enclosing
+            }
+            base_subs = state.loaded_subs
         fn_aliases = {k: v for k, v in base_aliases.items() if k not in fn_locals}
+        fn_mutable = state.mutable_enclosing | _py_mutable_closure_names(
+            node.body, params
+        )
         child_scope = f"{state.scope}.{node.name}" if state.scope else node.name
         body_state = _PyWalkState(
             enclosing=state.enclosing | fn_locals,
@@ -1432,6 +2195,8 @@ class _PyFileWalker:
             dynamic=fn_dynamic,
             scope=child_scope,
             in_function=True,
+            non_module=set(params),
+            mutable_enclosing=fn_mutable,
         )
         self.walk_block(node.body, body_state)
 
@@ -1446,6 +2211,7 @@ class _PyFileWalker:
         class_locals = frozenset(own | imported)
         cls_dynamic = state.dynamic or bool(stars) or _py_scope_has_dynamic(node.body)
         child_scope = f"{state.scope}.{node.name}" if state.scope else node.name
+        cls_non_mod = set(self._non_mod(state))
         cls_state = _PyWalkState(
             enclosing=state.enclosing | class_locals,
             aliases=dict(state.aliases),
@@ -1453,6 +2219,8 @@ class _PyFileWalker:
             dynamic=cls_dynamic,
             scope=child_scope,
             in_function=state.in_function,
+            non_module=cls_non_mod,
+            mutable_enclosing=state.mutable_enclosing,
         )
         method_lexical = _PyWalkState(
             enclosing=state.enclosing,
@@ -1461,11 +2229,14 @@ class _PyFileWalker:
             dynamic=cls_dynamic,
             scope=child_scope,
             in_function=state.in_function,
+            non_module=set(self._non_mod(state)),
+            mutable_enclosing=state.mutable_enclosing,
         )
         for stmt in node.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self._walk_func(stmt, method_lexical, header_state=cls_state)
                 cls_state.aliases.pop(stmt.name, None)
+                cls_non_mod.add(stmt.name)
             else:
                 self._walk_stmt(stmt, cls_state)
 
@@ -1477,9 +2248,12 @@ class _PyFileWalker:
                 *(d for d in node.args.kw_defaults if d),
             ):
                 self._walk_expr(default, state)
+            excluded = params | (
+                state.mutable_enclosing if state.in_function else frozenset()
+            )
             lam_state = state._replace(
                 enclosing=state.enclosing | params,
-                aliases={k: v for k, v in state.aliases.items() if k not in params},
+                aliases={k: v for k, v in state.aliases.items() if k not in excluded},
             )
             self._walk_expr(node.body, lam_state)
             return
@@ -1798,6 +2572,7 @@ def _analyze_python_source(
             dynamic=dynamic,
             scope="",
             in_function=False,
+            non_module=set(),
         ),
     )
     return walker.findings
@@ -2037,7 +2812,7 @@ def _parse_js_direct_exports(
 
     root = _js_parse(text, language)
     if root is None or is_commonjs_module(root):
-        return _JsDirectExports(frozenset(), True, ())
+        return _JsDirectExports(frozenset(), True, (), opaque=True)
     draft = _JsExportDraft(set(), [], [], [])
     dynamic = False
     star_targets: list[tuple[str, str]] = []
@@ -2090,6 +2865,8 @@ def _collect_js_direct_clauses(
                 _collect_js_named_reexports(
                     child, reexport_target[1], draft.named_reexports
                 )
+            elif has_source:
+                _collect_js_external_reexport_names(child, draft.names)
             else:
                 _collect_js_local_export_specifiers(child, draft.local_exports)
         elif child.type == "namespace_export":
@@ -2102,6 +2879,14 @@ def _collect_js_direct_clauses(
     if not _is_js_star_reexport(stmt):
         return False, None
     return (True, None) if reexport_target is None else (False, reexport_target)
+
+
+def _collect_js_external_reexport_names(clause: Node, out: set[str]) -> None:
+    for spec in clause.named_children:
+        alias = _node_text(spec.child_by_field_name(cs.FIELD_ALIAS))
+        orig = _node_text(spec.child_by_field_name(cs.FIELD_NAME))
+        if exported := (alias or orig):
+            out.add(exported)
 
 
 def _collect_js_named_reexports(
@@ -2137,15 +2922,13 @@ def _resolve_js_star_target(
     reexports: Mapping[tuple[int | None, int | None], tuple[str, str]],
 ) -> tuple[str, str] | None:
     target = reexports.get((stmt.start_point[0] + 1, stmt.start_point[1]))
-    if target is not None and (
-        ctx.source_override is None or ctx.file_exists(target[1])
-    ):
+    if target is not None and (ctx.repo_root is None or ctx.file_exists(target[1])):
         return target
     source = stmt.child_by_field_name(cs.FIELD_SOURCE)
     spec = _node_text(source).strip("\"'`")
     if not spec:
         return None
-    rel_path = ctx.resolve_js_relative_path(path, spec)
+    rel_path = ctx.resolve_js_import_path(path, spec)
     if rel_path is None:
         return None
     return ctx.path_to_module.get(rel_path, ""), rel_path
@@ -2231,6 +3014,17 @@ def _js_param_nodes(func_node: Node) -> list[Node]:
     return [single] if single is not None else []
 
 
+def _js_namespace_import_names(stmt: Node) -> Iterator[str]:
+    for child in stmt.named_children:
+        if child.type != cs.TS_IMPORT_CLAUSE:
+            continue
+        for part in child.named_children:
+            if part.type == "namespace_import":
+                for sub in part.named_children:
+                    if sub.type == cs.TS_IDENTIFIER and (alias := _node_text(sub)):
+                        yield alias
+
+
 def _js_ast_namespace_aliases(
     root: Node, path: str, ctx: _AnalyzerContext
 ) -> dict[str, tuple[str, str]]:
@@ -2241,34 +3035,28 @@ def _js_ast_namespace_aliases(
         if b.imported_name == cs.IMPORTED_NAME_WILDCARD
         and b.bound
         and b.module_path
-        and (ctx.source_override is None or ctx.file_exists(b.module_path))
+        and (ctx.repo_root is None or ctx.file_exists(b.module_path))
     }
     for stmt in root.named_children:
         if stmt.type != cs.TS_IMPORT_STATEMENT:
             continue
         source = stmt.child_by_field_name(cs.FIELD_SOURCE)
         spec = _node_text(source).strip("\"'`")
-        if not spec.startswith("."):
+        if not spec:
             continue
-        rel_path = ctx.resolve_js_relative_path(path, spec)
+        rel_path = ctx.resolve_js_import_path(path, spec)
         if rel_path is None:
             continue
         target_mod = ctx.path_to_module.get(rel_path, "")
-        for child in stmt.named_children:
-            if child.type != cs.TS_IMPORT_CLAUSE:
-                continue
-            for part in child.named_children:
-                if part.type == "namespace_import":
-                    for sub in part.named_children:
-                        if sub.type == cs.TS_IDENTIFIER and (alias := _node_text(sub)):
-                            aliases.setdefault(alias, (target_mod, rel_path))
+        for alias in _js_namespace_import_names(stmt):
+            aliases.setdefault(alias, (target_mod, rel_path))
     return aliases
 
 
 def _js_unresolved_relative_imports(
     root: Node, path: str, ctx: _AnalyzerContext
 ) -> list[_ScopedRef]:
-    """Report broken relative JS/TS imports/re-exports that produced no graph edge."""
+    """Report broken relative and tsconfig-aliased JS/TS imports/re-exports."""
     if ctx.repo_root is None:
         return []
     resolved_positions = {
@@ -2277,7 +3065,7 @@ def _js_unresolved_relative_imports(
         if b.module_path
         and b.line is not None
         and b.col is not None
-        and (ctx.source_override is None or ctx.file_exists(b.module_path))
+        and ctx.file_exists(b.module_path)
     }
     found: list[_ScopedRef] = []
     for stmt in root.named_children:
@@ -2287,13 +3075,18 @@ def _js_unresolved_relative_imports(
         if source is None:
             continue
         spec = _node_text(source).strip("\"'`")
-        if not spec.startswith("."):
+        if not spec:
             continue
         if (stmt.start_point[0] + 1, stmt.start_point[1]) in resolved_positions:
             continue
-        if ctx.resolve_js_relative_path(path, spec) is not None:
+        if spec.startswith("."):
+            if ctx.resolve_js_relative_path(path, spec) is not None:
+                continue
+            found.extend(_js_missing_module_refs(stmt, path, spec))
             continue
-        found.extend(_js_missing_module_refs(stmt, path, spec))
+        alias_status, _ = ctx.resolve_js_ts_alias(path, spec)
+        if alias_status == "missing":
+            found.extend(_js_missing_module_refs(stmt, path, spec))
     return found
 
 
@@ -2736,6 +3529,14 @@ def _extract_py_base_imports(
     return found
 
 
+def _js_clause_specifier_names(clause: Node) -> list[str]:
+    return [
+        orig
+        for spec in clause.named_children
+        if (orig := _node_text(spec.child_by_field_name(cs.FIELD_NAME)))
+    ]
+
+
 def _js_stmt_imported_names(stmt: Node) -> list[str]:
     names: list[str] = []
     for child in stmt.named_children:
@@ -2744,13 +3545,9 @@ def _js_stmt_imported_names(stmt: Node) -> list[str]:
                 if part.type == cs.TS_IDENTIFIER:
                     names.append(cs.JS_DEFAULT_EXPORT_NAME)
                 elif part.type == cs.TS_NAMED_IMPORTS:
-                    for spec in part.named_children:
-                        if orig := _node_text(spec.child_by_field_name(cs.FIELD_NAME)):
-                            names.append(orig)
+                    names.extend(_js_clause_specifier_names(part))
         elif child.type == cs.TS_EXPORT_CLAUSE:
-            for spec in child.named_children:
-                if orig := _node_text(spec.child_by_field_name(cs.FIELD_NAME)):
-                    names.append(orig)
+            names.extend(_js_clause_specifier_names(child))
     return names
 
 
@@ -2779,17 +3576,13 @@ def _extract_js_base_imports(
         spec = _node_text(source).strip("\"'`")
         line = stmt.start_point[0] + 1
         col = stmt.start_point[1]
-        rel_target = (
-            before_ctx.resolve_js_relative_path(path, spec)
-            if spec.startswith(".")
-            else None
-        )
+        rel_target = before_ctx.resolve_js_import_path(path, spec)
         for imported_name in _js_stmt_imported_names(stmt):
             if rel_target is not None:
                 mod_qn = before_ctx.path_to_module.get(rel_target, "")
                 mod_path = rel_target
             elif (mapped := by_line_name.get((line, imported_name))) is not None and (
-                before_ctx.source_override is None or before_ctx.file_exists(mapped[1])
+                before_ctx.repo_root is None or before_ctx.file_exists(mapped[1])
             ):
                 mod_qn, mod_path = mapped
             else:
@@ -2825,38 +3618,32 @@ def _extract_base_unresolved_imports(
     return unresolved
 
 
-def _missing_import_refs(
-    before: Snapshot,
-    after: Snapshot,
-    ctx: _AnalyzerContext,
-    before_ctx: _AnalyzerContext | None,
+def _is_checkable_import_binding(
+    binding: ImportBinding,
+    after_paths: frozenset[str],
     skipped: frozenset[str],
-    base_source: Callable[[str], bytes | None] | None,
+    ctx: _AnalyzerContext,
+) -> bool:
+    if (
+        binding.importer_path in skipped
+        or not binding.module_path
+        or not binding.imported_name
+        or binding.imported_name == cs.IMPORTED_NAME_WILDCARD
+    ):
+        return False
+    if binding.importer_path not in after_paths and ctx.repo_root is not None:
+        return ctx.file_exists(binding.importer_path)
+    return True
+
+
+def _subtract_edited_import_refs(
+    edited_by_path: Mapping[str, list[UnresolvedReference]],
+    ctx: _AnalyzerContext,
+    before_ctx: _AnalyzerContext,
+    base_source: Callable[[str], bytes | None],
 ) -> list[UnresolvedReference]:
-    before_counts = Counter(
-        (b.importer_path, b.module, b.imported_name) for b in before.bindings
-    )
-    after_by_path: dict[str, list[UnresolvedReference]] = {}
-    for binding in after.bindings:
-        if binding.importer_path not in after.paths or binding.importer_path in skipped:
-            continue
-        if not binding.module_path or not binding.imported_name:
-            continue
-        if binding.imported_name == cs.IMPORTED_NAME_WILDCARD:
-            continue
-        ref = _check_import_binding(binding, ctx)
-        if ref is None:
-            continue
-        if base_source is None or before_ctx is None:
-            count_key = (binding.importer_path, binding.module, binding.imported_name)
-            if before_counts[count_key] > 0:
-                before_counts[count_key] -= 1
-                continue
-        after_by_path.setdefault(binding.importer_path, []).append(ref)
-    if base_source is None or before_ctx is None:
-        return [ref for refs in after_by_path.values() for ref in refs]
     found: list[UnresolvedReference] = []
-    for path, refs in after_by_path.items():
+    for path, refs in edited_by_path.items():
         old_raw = base_source(path)
         new_text = ctx.read_text(path)
         if old_raw is None or new_text is None:
@@ -2870,6 +3657,69 @@ def _missing_import_refs(
             )
         )
     return found
+
+
+def _missing_import_refs(
+    before: Snapshot,
+    after: Snapshot,
+    ctx: _AnalyzerContext,
+    before_ctx: _AnalyzerContext | None,
+    skipped: frozenset[str],
+    base_source: Callable[[str], bytes | None] | None,
+) -> list[UnresolvedReference]:
+    before_counts = Counter(
+        (b.importer_path, b.module, b.imported_name) for b in before.bindings
+    )
+    # Unchanged importers keep the bindings from the pre-edit graph even when
+    # the provider edit drops an export; edited importers use `after.bindings`.
+    candidates = [
+        *(
+            b
+            for b in before.bindings
+            if b.importer_path not in after.paths and b.module_path in after.paths
+        ),
+        *(b for b in after.bindings if b.importer_path in after.paths),
+    ]
+    edited_by_path: dict[str, list[UnresolvedReference]] = {}
+    unchanged_found: list[UnresolvedReference] = []
+    for binding in candidates:
+        if not _is_checkable_import_binding(binding, after.paths, skipped, ctx):
+            continue
+        ref = _check_import_binding(binding, ctx)
+        if ref is None:
+            continue
+        if binding.importer_path not in after.paths:
+            if _unchanged_importer_was_valid_before(binding, before, before_ctx):
+                unchanged_found.append(ref)
+            continue
+        if base_source is None or before_ctx is None:
+            count_key = (binding.importer_path, binding.module, binding.imported_name)
+            if before_counts[count_key] > 0:
+                before_counts[count_key] -= 1
+                continue
+        edited_by_path.setdefault(binding.importer_path, []).append(ref)
+    if base_source is None or before_ctx is None:
+        return [
+            *unchanged_found,
+            *(ref for refs in edited_by_path.values() for ref in refs),
+        ]
+    return [
+        *unchanged_found,
+        *_subtract_edited_import_refs(edited_by_path, ctx, before_ctx, base_source),
+    ]
+
+
+def _unchanged_importer_was_valid_before(
+    binding: ImportBinding,
+    before: Snapshot,
+    before_ctx: _AnalyzerContext | None,
+) -> bool:
+    if before_ctx is not None:
+        return _check_import_binding(binding, before_ctx) is None
+    return (
+        f"{binding.module}{cs.SEPARATOR_DOT}{binding.imported_name}"
+        in before.definitions
+    )
 
 
 def _is_py_submodule_import(
