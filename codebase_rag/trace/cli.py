@@ -293,9 +293,8 @@ def _convert_profile(
     did not supply, and ``TraceFormatError``/``OSError``/``JSONDecodeError``
     for unreadable or malformed profiles.
     """
-    import json
-
     from .. import constants as cs
+    from ..utils.json_io import loads_json
 
     if language is not None:
         return _convert_for_language(
@@ -336,7 +335,7 @@ def _convert_profile(
             workload=workload,
         )
 
-    raw = json.loads(profile_file.read_text(encoding="utf-8"))
+    raw = loads_json(profile_file.read_text(encoding="utf-8"))
     looks_like_cpuprofile = (isinstance(raw, dict) and "nodes" in raw) or (
         profile_file.suffix == ".cpuprofile"
     )
