@@ -88,7 +88,8 @@ class TestJavaChangeSignature:
             reingest=updater.reingest,
         )
         assert report.applied, report.message
-        assert report.verdict is not None and report.verdict.ok, report.verdict
+        assert report.verdict is not None, report.verdict
+        assert report.verdict.ok, report.verdict
         text = (root / "Calc.java").read_text(encoding="utf-8")
         assert "public int add(String b, boolean flag, int a)" in text
         assert 'add("x", true, 1)' in text
@@ -128,7 +129,8 @@ class TestJavaChangeSignature:
             reingest=updater.reingest,
         )
         assert report.applied, report.message
-        assert report.verdict is not None and report.verdict.ok, report.verdict
+        assert report.verdict is not None, report.verdict
+        assert report.verdict.ok, report.verdict
         assert "String greet(String who, int times);" in (
             root / "Greeter.java"
         ).read_text(encoding="utf-8")
@@ -220,7 +222,8 @@ class TestCSharpChangeSignature:
             reingest=updater.reingest,
         )
         assert report.applied, report.message
-        assert report.verdict is not None and report.verdict.ok, report.verdict
+        assert report.verdict is not None, report.verdict
+        assert report.verdict.ok, report.verdict
         text = (root / "Calc.cs").read_text(encoding="utf-8")
         assert 'public int Add(int a, string b = "hi", bool verbose = false)' in text
         assert 'Add(1, "x", true)' in text
@@ -254,7 +257,8 @@ class TestCSharpChangeSignature:
             reingest=updater.reingest,
         )
         assert report.applied, report.message
-        assert report.verdict is not None and report.verdict.ok, report.verdict
+        assert report.verdict is not None, report.verdict
+        assert report.verdict.ok, report.verdict
         text = (root / "Svc.cs").read_text(encoding="utf-8")
         assert "public int Ping(int retries)" in text
         assert "return Ping(3);" in text
@@ -308,7 +312,8 @@ class TestCChangeSignature:
             reingest=updater.reingest,
         )
         assert report.applied, report.message
-        assert report.verdict is not None and report.verdict.ok, report.verdict
+        assert report.verdict is not None, report.verdict
+        assert report.verdict.ok, report.verdict
         text = (root / "math.c").read_text(encoding="utf-8")
         assert "int add(const char *b, int scale, int a)" in text
         assert 'add("x", 2, 1)' in text
@@ -377,9 +382,8 @@ class TestCppChangeSignature:
             reingest=updater.reingest,
         )
         assert method_report.applied, method_report.message
-        assert method_report.verdict is not None and method_report.verdict.ok, (
-            method_report.verdict
-        )
+        assert method_report.verdict is not None, method_report.verdict
+        assert method_report.verdict.ok, method_report.verdict
         text = (root / "calc.cpp").read_text(encoding="utf-8")
         assert "int add(int a, const int &b = 0, int factor = 1)" in text
         assert "add(1, 2, 10)" in text
