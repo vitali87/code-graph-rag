@@ -1784,3 +1784,35 @@ class TestUnresolvedReferencesReviewRegressions:
             r["path"] == "consumer.mjs" and r["name"] == "gone"
             for r in no_base_delta["unresolved_references"]
         ), no_base_delta["unresolved_references"]
+
+        # Deleting a module-level assignment (`helper = print`) still flags an
+        # untouched importer even when `before` holds an unrelated function
+        # (`extra`) added since the git base.
+        base_lib = b"helper = print\n"
+        (temp_repo / "assign_lib.py").write_text(
+            "helper = print\ndef extra() -> int:\n    return 1\n",
+            encoding="utf-8",
+        )
+        (temp_repo / "assign_use.py").write_text(
+            "from assign_lib import helper\n",
+            encoding="utf-8",
+        )
+        updater.reingest(["assign_lib.py", "assign_use.py"])
+        (temp_repo / "assign_lib.py").write_text(
+            "def extra() -> int:\n    return 1\n",
+            encoding="utf-8",
+        )
+        assign_delta = sd.observe(
+            store.fetch_all,
+            PROJECT,
+            ["assign_lib.py"],
+            lambda: updater.reingest(["assign_lib.py"]),
+            repo_root=temp_repo,
+            base_source=lambda rel: base_lib if rel == "assign_lib.py" else None,
+        )
+        assert any(
+            r["path"] == "assign_use.py"
+            and r["name"] == "helper"
+            and r["finding"] is True
+            for r in assign_delta["unresolved_references"]
+        ), assign_delta["unresolved_references"]

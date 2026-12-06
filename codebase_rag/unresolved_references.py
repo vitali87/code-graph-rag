@@ -4141,7 +4141,7 @@ def _missing_import_refs(
         if ref is None:
             continue
         if binding.importer_path not in after.paths:
-            if _unchanged_importer_was_valid_before(binding, before, ctx, before_ctx):
+            if _unchanged_importer_was_valid_before(binding, before, before_ctx):
                 unchanged_found.append(ref)
             continue
         if base_source is None or before_ctx is None:
@@ -4164,49 +4164,88 @@ def _missing_import_refs(
     ]
 
 
-def _base_matches_before_defs(
-    module_qn: str,
-    module_path: str,
-    before: Snapshot,
-    after_ctx: _AnalyzerContext,
-    before_ctx: _AnalyzerContext,
-) -> bool:
-    """False when `before` already holds a top-level definition absent from `base_source`
-    (meaning the graph was indexed past `base_source`, not at it)."""
-    prefix = f"{module_qn}{cs.SEPARATOR_DOT}"
-    top_defs = {
-        defn.name
-        for qn, defn in before.definitions.items()
-        if defn.path == module_path
-        and qn.startswith(prefix)
-        and cs.SEPARATOR_DOT not in qn[len(prefix) :]
+_JS_TOP_LEVEL_NODE_TYPES = frozenset(
+    {
+        "function_declaration",
+        "generator_function_declaration",
+        "class_declaration",
+        "abstract_class_declaration",
+        "interface_declaration",
+        "type_alias_declaration",
+        "enum_declaration",
     }
-    if not top_defs:
-        return True
+)
+
+
+def _js_defines_top_level_node(
+    text: str, language: cs.SupportedLanguage, name: str
+) -> bool:
+    parsers, _queries = load_parsers()
+    parser = parsers.get(language)
+    if parser is None:
+        return False
+    root = parser.parse(text.encode(cs.ENCODING_UTF8)).root_node
+    for child in root.named_children:
+        target = (
+            child.child_by_field_name("declaration")
+            if child.type == "export_statement"
+            else child
+        )
+        if target is None or target.type not in _JS_TOP_LEVEL_NODE_TYPES:
+            continue
+        ident = target.child_by_field_name(cs.FIELD_NAME)
+        if ident is not None and _node_text(ident) == name:
+            return True
+    return False
+
+
+def _base_defines_graph_node(
+    module_path: str, name: str, before_ctx: _AnalyzerContext
+) -> bool:
+    """True when `base_source(module_path)` defines `name` as a top-level
+    function/class node that a matching `before` snapshot holds in
+    `before.definitions`."""
     lang = get_language_for_extension(Path(module_path).suffix)
     if lang == cs.SupportedLanguage.PYTHON:
-        return top_defs <= before_ctx.py_surface(module_qn, module_path).names
+        tree = before_ctx.py_ast(module_path)
+        if tree is None:
+            return False
+        return any(
+            isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and stmt.name == name
+            for stmt in tree.body
+        )
     if lang in cs.JS_TS_LANGUAGES:
-        after_exports = after_ctx.js_surface(module_qn, module_path).names
-        before_exports = before_ctx.js_surface(module_qn, module_path).names
-        return (top_defs & after_exports) <= before_exports
-    return True
+        text = before_ctx.read_text(module_path)
+        return (
+            _js_defines_top_level_node(text, lang, name) if text is not None else False
+        )
+    return False
 
 
 def _unchanged_importer_was_valid_before(
     binding: ImportBinding,
     before: Snapshot,
-    after_ctx: _AnalyzerContext,
     before_ctx: _AnalyzerContext | None,
 ) -> bool:
-    if before_ctx is not None and _base_matches_before_defs(
-        binding.module, binding.module_path, before, after_ctx, before_ctx
-    ):
-        return _check_import_binding(binding, before_ctx) is None
-    return (
+    if (
         f"{binding.module}{cs.SEPARATOR_DOT}{binding.imported_name}"
         in before.definitions
-    )
+    ):
+        return True
+    if before_ctx is None or _check_import_binding(binding, before_ctx) is not None:
+        return False
+    # If base defines this exact name as a top-level graph node (def/class),
+    # a graph indexed at base holds it in `before.definitions`; its absence
+    # when the module is indexed in `before` means `before` already reflects
+    # the post-rename/post-delete state, whereas an assignment/re-export never
+    # appears in `before.definitions` and stays checked against base bytes.
+    module_indexed = any(qn == binding.module for qn, _path in before.modules)
+    if module_indexed and _base_defines_graph_node(
+        binding.module_path, binding.imported_name, before_ctx
+    ):
+        return False
+    return True
 
 
 def _is_py_submodule_import(
