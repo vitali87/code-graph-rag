@@ -3078,7 +3078,9 @@ class CallProcessor:
         # Single-file cache for module-level JS/TS accessor scope summaries
         # (declarations + reassignments), avoiding O(N^2) program scans across
         # top-level functions in the same file.
-        self._js_ts_program_env_cache: tuple[str, Node, dict[str, str]] | None = None
+        self._js_ts_program_env_cache: (
+            tuple[str, Node, dict[str, str], frozenset[str]] | None
+        ) = None
         self.repo_path = repo_path
         self.project_name = project_name
         # Dispatchers that name their callee in a string argument, declared in
@@ -15378,6 +15380,114 @@ class CallProcessor:
                 self._js_ts_collect_var_decl_names(init, names, is_program=False)
         return names
 
+    @staticmethod
+    def _js_ts_is_top_level_fn(node: Node) -> bool:
+        if node.type not in ("function_declaration", "generator_function_declaration"):
+            return False
+        parent = node.parent
+        if parent is None:
+            return False
+        if parent.type == "program":
+            return True
+        return (
+            parent.type == "export_statement"
+            and parent.parent is not None
+            and parent.parent.type == "program"
+        )
+
+    def _js_ts_node_binds_name(self, cur: Node, name: str) -> bool:
+        cur_type = cur.type
+        if cur_type == "statement_block":
+            return name in self._js_ts_block_bound_names(cur)
+        if cur_type in ("for_in_statement", "for_statement"):
+            return name in self._js_ts_for_loop_names(cur)
+        if cur_type == "catch_clause":
+            return name in self._js_ts_catch_shadows(cur)
+        if cur_type in cs.JS_TS_FUNCTION_NODES:
+            if name in self._js_ts_param_names(cur):
+                return True
+            return (
+                not self._js_ts_is_top_level_fn(cur)
+                and self._get_node_name(cur) == name
+            )
+        return (
+            cur_type in ("class_declaration", "class")
+            and self._get_node_name(cur) == name
+        )
+
+    def _js_ts_has_inner_binding(
+        self, call_node: Node, name: str
+    ) -> tuple[bool, Node | None]:
+        cur = call_node.parent
+        while cur is not None:
+            if cur.type == "program":
+                return False, cur
+            if self._js_ts_node_binds_name(cur, name):
+                return True, None
+            cur = cur.parent
+        return False, None
+
+    @staticmethod
+    def _js_ts_const_declares_name(stmt: Node, name: str) -> bool:
+        if (
+            stmt.type != "lexical_declaration"
+            or not stmt.children
+            or safe_decode_text(stmt.children[0]) != "const"
+        ):
+            return False
+        return any(
+            decl.type == "variable_declarator"
+            and safe_decode_text(decl.child_by_field_name(cs.FIELD_NAME)) == name
+            for decl in stmt.named_children
+        )
+
+    def _js_ts_program_declares_stable_fn(self, program: Node, name: str) -> bool:
+        for child in program.named_children:
+            stmt = (
+                child.child_by_field_name("declaration")
+                if child.type == "export_statement"
+                else child
+            )
+            if stmt is None:
+                continue
+            if (
+                stmt.type in ("function_declaration", "generator_function_declaration")
+                and self._get_node_name(stmt) == name
+            ):
+                return True
+            if self._js_ts_const_declares_name(stmt, name):
+                return True
+        return False
+
+    def _js_ts_member_iterable_safe(self, func: Node, dctx: _JsTsDeclCtx) -> bool:
+        obj = self._js_ts_peel_parens(func.child_by_field_name(cs.FIELD_OBJECT))
+        if obj is None or obj.type != cs.TS_IDENTIFIER:
+            return False
+        obj_name = safe_decode_text(obj)
+        return bool(
+            obj_name
+            and obj_name not in dctx.visible_names
+            and obj_name not in dctx.outer_names
+            and obj_name not in dctx.reassigned
+        )
+
+    def _js_ts_call_iterable_safe(self, call_node: Node, dctx: _JsTsDeclCtx) -> bool:
+        func = self._js_ts_peel_parens(call_node.child_by_field_name(cs.FIELD_FUNCTION))
+        if func is None:
+            return False
+        if func.type == cs.TS_MEMBER_EXPRESSION:
+            return self._js_ts_member_iterable_safe(func, dctx)
+        if func.type != cs.TS_IDENTIFIER or not (callee := safe_decode_text(func)):
+            return False
+        if callee in dctx.reassigned:
+            return False
+        shadowed, program = self._js_ts_has_inner_binding(call_node, callee)
+        if shadowed or program is None:
+            return False
+        if not self._js_ts_program_declares_stable_fn(program, callee):
+            return False
+        return callee not in self._js_ts_program_reassigned(program, dctx.module_qn)
+
     def _js_ts_for_of_iterable_class_type(
         self,
         right: Node | None,
@@ -15392,6 +15502,8 @@ class CallProcessor:
                 unwrapped, dctx.module_qn, dctx.visible_names
             )
         if unwrapped.type == cs.TS_CALL_EXPRESSION:
+            if not self._js_ts_call_iterable_safe(unwrapped, dctx):
+                return ""
             elem = self._resolver.type_inference.js_type_inference._for_of_element_type(
                 unwrapped, {}, dctx.module_qn
             )
@@ -15567,8 +15679,28 @@ class CallProcessor:
         summary = self._js_ts_replay_enclosing_block(
             program, module_qn, set(), {}, function_types, class_types
         )
-        self._js_ts_program_env_cache = (module_qn, program, summary)
+        reassigned = frozenset(
+            self._js_ts_reassigned_names(
+                program, function_types, class_types, include_invoked=True
+            )
+        )
+        self._js_ts_program_env_cache = (module_qn, program, summary, reassigned)
         return dict(summary)
+
+    def _js_ts_program_reassigned(
+        self, program: Node, module_qn: str
+    ) -> frozenset[str]:
+        cached = self._js_ts_program_env_cache
+        if cached is not None and cached[0] == module_qn and cached[1] is program:
+            return cached[3]
+        return frozenset(
+            self._js_ts_reassigned_names(
+                program,
+                cs.JS_TS_FUNCTION_NODES,
+                cs.JS_TS_CLASS_NODES,
+                include_invoked=True,
+            )
+        )
 
     def _js_ts_enclosing_class_params(
         self,

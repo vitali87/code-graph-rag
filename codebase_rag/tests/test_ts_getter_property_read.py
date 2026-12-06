@@ -1172,3 +1172,91 @@ def test_override_method_late_capture_nested_assign_for_inits_and_var_for_of(
             (f"{PROJECT}.edge_cases.varForOfExit", b_get, 52, exact),
         ]
     )
+
+
+def test_for_of_call_iterable_respects_shadowing_bindings(tmp_path: Path) -> None:
+    files = {
+        "param_shadow.ts": (
+            "export class A {\n"
+            "  get value(): number { return 1; }\n"
+            "}\n"
+            "export class B {\n"
+            "  get value(): number { return 2; }\n"
+            "}\n"
+            "export class Factory {\n"
+            "  static getBoxes(): B[] { return [new B()]; }\n"
+            "}\n"
+            "export function getBoxes(): B[] {\n"
+            "  return [new B()];\n"
+            "}\n"
+            "export function paramShadowsFn(\n"
+            "  b: A,\n"
+            "  getBoxes: () => { value: number }[],\n"
+            "): void {\n"
+            "  for (const b of getBoxes()) {\n"
+            "    void b.value;\n"
+            "  }\n"
+            "}\n"
+            "export function localVarShadowsFn(\n"
+            "  provider: () => { value: number }[],\n"
+            "): void {\n"
+            "  const getBoxes = provider;\n"
+            "  for (const b of getBoxes()) {\n"
+            "    void b.value;\n"
+            "  }\n"
+            "}\n"
+            "export function outerParamShadowsFn(\n"
+            "  getBoxes: () => { value: number }[],\n"
+            "): () => void {\n"
+            "  return () => {\n"
+            "    for (const b of getBoxes()) {\n"
+            "      void b.value;\n"
+            "    }\n"
+            "  };\n"
+            "}\n"
+            "export function paramShadowsFactory(\n"
+            "  Factory: { getBoxes(): { value: number }[] },\n"
+            "): void {\n"
+            "  for (const b of Factory.getBoxes()) {\n"
+            "    void b.value;\n"
+            "  }\n"
+            "}\n"
+            "export function unshadowedStillResolves(): number {\n"
+            "  let total = 0;\n"
+            "  for (const b of getBoxes()) {\n"
+            "    total += b.value;\n"
+            "  }\n"
+            "  return total;\n"
+            "}\n"
+        ),
+        "sibling_local.ts": (
+            "export class B {\n"
+            "  get value(): number { return 2; }\n"
+            "}\n"
+            "export function other(): void {\n"
+            "  const onlyLocal = (): B[] => [new B()];\n"
+            "  void onlyLocal;\n"
+            "}\n"
+            "export function unrelated(\n"
+            "  onlyLocal: () => { value: number }[],\n"
+            "): void {\n"
+            "  for (const b of onlyLocal()) {\n"
+            "    void b.value;\n"
+            "  }\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    a_get = f"{PROJECT}.param_shadow.A.value"
+    b_get = f"{PROJECT}.param_shadow.B.value"
+    sib_b_get = f"{PROJECT}.sibling_local.B.value"
+    exact = cs.EdgeResolution.EXACT.value
+
+    got = sorted(
+        (caller, target, line, res)
+        for caller, target, line, _col, res in refs
+        if target in (a_get, b_get, sib_b_get)
+    )
+    assert got == [
+        (f"{PROJECT}.param_shadow.unshadowedStillResolves", b_get, 48, exact),
+    ], got
