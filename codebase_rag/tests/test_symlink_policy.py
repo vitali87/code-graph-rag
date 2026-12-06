@@ -1534,6 +1534,139 @@ class TestSpecialFiles:
 
         assert run.overlays == [{}]
 
+    @pytest.mark.parametrize(
+        "kind", ["outside-replace", "in-repo-replace", "use", "main"]
+    )
+    def test_a_pipe_behind_a_directory_link_enters_the_go_overlay(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+    ) -> None:
+        # Issue #3814: Go opens an imported subpackage behind a directory
+        # symlink by its link-spelled path, so the overlay must list pipes
+        # reached through directory links in outside targets, in-repo targets,
+        # workspace `use` modules, and the main module itself.
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        monkeypatch.delenv("GOFLAGS", raising=False)
+        target_pkg = tmp_path / "ext_sub"
+        _write(target_pkg / "sub.go", "package sub\n\nfunc G() {}\n")
+        os.mkfifo(target_pkg / "zz.go")
+        repo = tmp_path / "repo"
+        if kind == "outside-replace":
+            lib = tmp_path / "lib"
+            _write(lib / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+            _link(lib / "sub", str(target_pkg), directory=True)
+            _write(
+                repo / "go.mod",
+                "module example.com/app\n\ngo 1.21\n\n"
+                "require example.com/lib v0.0.0\n\n"
+                "replace example.com/lib => ../lib\n",
+            )
+            _write(
+                repo / "main.go",
+                'package main\n\nimport "example.com/lib/sub"\n\nfunc main() {\n\tsub.G()\n}\n',
+            )
+            opened = lib / "sub" / "zz.go"
+        elif kind == "in-repo-replace":
+            lib = repo / "vendor_lib"
+            _write(lib / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+            _link(lib / "sub", str(target_pkg), directory=True)
+            _write(
+                repo / "go.mod",
+                "module example.com/app\n\ngo 1.21\n\n"
+                "require example.com/lib v0.0.0\n\n"
+                "replace example.com/lib => ./vendor_lib\n",
+            )
+            _write(
+                repo / "main.go",
+                'package main\n\nimport "example.com/lib/sub"\n\nfunc main() {\n\tsub.G()\n}\n',
+            )
+            opened = lib / "sub" / "zz.go"
+        elif kind == "use":
+            lib = tmp_path / "lib"
+            _write(lib / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+            _link(lib / "sub", str(target_pkg), directory=True)
+            _write(tmp_path / "go.work", "go 1.21\n\nuse (\n\t./repo\n\t./lib\n)\n")
+            _write(repo / "go.mod", "module example.com/app\n\ngo 1.21\n")
+            _write(
+                repo / "main.go",
+                'package main\n\nimport "example.com/lib/sub"\n\nfunc main() {\n\tsub.G()\n}\n',
+            )
+            opened = lib / "sub" / "zz.go"
+        else:
+            _write(repo / "go.mod", "module example.com/app\n\ngo 1.21\n")
+            _link(repo / "sub", str(target_pkg), directory=True)
+            _write(
+                repo / "main.go",
+                'package main\n\nimport "example.com/app/sub"\n\nfunc main() {\n\tsub.G()\n}\n',
+            )
+            opened = repo / "sub" / "zz.go"
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays
+        assert all(str(opened) in overlay for overlay in run.overlays)
+        assert all(overlay[str(opened)] == "" for overlay in run.overlays)
+
+        # Also confirm a real `go list -overlay=...` finishes without opening
+        # the pipe.
+        helper = _go_list_helper(tmp_path / "helper")
+        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        facts = _go_facts_within_deadline(repo, target_pkg / "zz.go")
+        assert facts.degraded_modules == ()
+
+    def test_a_go_overlay_lists_a_linked_folder_under_both_spellings_and_stops_at_loops(
+        self, tmp_path: Path
+    ) -> None:
+        # Issue #3814: a folder reached through two links appears under both
+        # spellings, while a link looping onto its own ancestor chain ends.
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        os.mkfifo(shared / "zz.go")
+        repo = tmp_path / "repo"
+        (repo / "a").mkdir(parents=True)
+        (repo / "b").mkdir(parents=True)
+        os.mkfifo(repo / "a" / "p.go")
+        _link(repo / "link_one", str(shared), directory=True)
+        _link(repo / "link_two", str(shared), directory=True)
+        # Self-loop and mutual 2-cycle.
+        _link(repo / "a" / "self_loop", str(repo / "a"), directory=True)
+        _link(repo / "a" / "to_b", str(repo / "b"), directory=True)
+        _link(repo / "b" / "to_a", str(repo / "a"), directory=True)
+
+        found = set(go_frontend._special_files(repo))
+
+        assert str(repo / "link_one" / "zz.go") in found
+        assert str(repo / "link_two" / "zz.go") in found
+        assert str(repo / "a" / "p.go") in found
+        assert str(repo / "b" / "to_a" / "p.go") in found
+
+    def test_a_link_to_root_is_capped_without_hiding_unlinked_or_sibling_pipes(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        records: list[tuple[str, str]],
+    ) -> None:
+        # Issue #3814: unlinked folders are listed first, and each linked
+        # subtree is capped independently at GO_REPLACE_TARGET_MAX_ENTRIES with
+        # the existing warning, so a link to `/` cannot starve unlinked folders
+        # or sibling linked subtrees.
+        repo = tmp_path / "repo"
+        (repo / "real").mkdir(parents=True)
+        os.mkfifo(repo / "real" / "unlinked.go")
+        other = tmp_path / "other"
+        other.mkdir()
+        os.mkfifo(other / "linked.go")
+        _link(repo / "a_to_root", "/", directory=True)
+        _link(repo / "z_other", str(other), directory=True)
+        monkeypatch.setattr(cs, "GO_REPLACE_TARGET_MAX_ENTRIES", 5)
+
+        found = set(go_frontend._special_files(repo))
+
+        assert str(repo / "real" / "unlinked.go") in found
+        assert str(repo / "z_other" / "linked.go") in found
+        warnings = [text for level, text in records if level == "WARNING"]
+        assert any(str(repo / "a_to_root") in text for text in warnings)
+
     def test_a_pipe_among_the_rust_sources_is_never_read(
         self, tmp_path: Path, mock_ingestor: MagicMock
     ) -> None:
