@@ -18,6 +18,7 @@ from loguru import logger
 from .. import constants as cs
 from .. import logs as ls
 from ..config import load_ignore_patterns
+from ..editing.transaction import EditTransaction, TransactionConflict
 from ..language_spec import get_language_for_extension
 from ..types_defs import StructuralReplaceChange, StructuralSearchMatch
 from ..utils.path_utils import is_regular_file, is_symlink_entry, should_skip_path
@@ -176,7 +177,7 @@ class AstGrepService:
     @staticmethod
     def _read_with_codec(
         path: Path, rel: str, skipped: list[str] | None = None
-    ) -> tuple[str, str] | None:
+    ) -> tuple[str, str, bytes] | None:
         try:
             raw = path.read_bytes()
         except OSError:
@@ -185,7 +186,7 @@ class AstGrepService:
             text, codec, _errors = decode_for_edit(
                 raw, path, allow_surrogateescape=False, display_path=rel
             )
-            return text, codec
+            return text, codec, raw
         except SourceEncodingError as exc:
             logger.warning(ls.AST_GREP_SKIPPED_UNDECODABLE.format(path=rel, error=exc))
             if skipped is not None:
@@ -230,7 +231,7 @@ class AstGrepService:
             decoded = self._read_with_codec(abs_path, rel, skipped)
             if decoded is None:
                 continue
-            source, _codec = decoded
+            source, _codec, _raw = decoded
             for match in self._find_all(self._root(source, ast_grep_lang), pattern):
                 rng = match.range()
                 results.append(
@@ -269,6 +270,47 @@ class AstGrepService:
 
         return cs.AST_GREP_METAVAR_RE.sub(_sub, rewrite)
 
+    def _plan_file_replace(
+        self,
+        file_entry: tuple[Path, str, str],
+        pattern: str,
+        rewrite: str,
+        dry_run: bool,
+        skipped: list[str] | None,
+    ) -> tuple[bytes, bytes, StructuralReplaceChange] | None:
+        abs_path, rel, ast_grep_lang = file_entry
+        decoded = self._read_with_codec(abs_path, rel, skipped)
+        if decoded is None:
+            return None
+        source, codec, raw = decoded
+        root = self._root(source, ast_grep_lang)
+        matches = self._find_all(root, pattern)
+        if not matches:
+            return None
+        edits = [m.replace(self._interpolate(rewrite, m, source)) for m in matches]
+        new_source = root.commit_edits(edits)
+        if new_source == source:
+            return None
+        encoded = encode_for_edit(new_source, codec, abs_path, display_path=rel)
+        diff = "".join(
+            difflib.unified_diff(
+                source.splitlines(keepends=True),
+                new_source.splitlines(keepends=True),
+                fromfile=rel,
+                tofile=rel,
+            )
+        )
+        return (
+            raw,
+            encoded,
+            StructuralReplaceChange(
+                file=rel,
+                matches=len(matches),
+                diff=diff,
+                applied=not dry_run,
+            ),
+        )
+
     def replace(
         self,
         pattern: str,
@@ -278,42 +320,21 @@ class AstGrepService:
         *,
         skipped: list[str] | None = None,
     ) -> list[StructuralReplaceChange]:
-        planned: list[tuple[Path, bytes, StructuralReplaceChange]] = []
-        for abs_path, rel, ast_grep_lang in self._iter_source_files(language):
-            decoded = self._read_with_codec(abs_path, rel, skipped)
-            if decoded is None:
-                continue
-            source, codec = decoded
-            root = self._root(source, ast_grep_lang)
-            matches = self._find_all(root, pattern)
-            if not matches:
-                continue
-            edits = [m.replace(self._interpolate(rewrite, m, source)) for m in matches]
-            new_source = root.commit_edits(edits)
-            if new_source == source:
-                continue
-            encoded = encode_for_edit(new_source, codec, abs_path, display_path=rel)
-            diff = "".join(
-                difflib.unified_diff(
-                    source.splitlines(keepends=True),
-                    new_source.splitlines(keepends=True),
-                    fromfile=rel,
-                    tofile=rel,
-                )
+        changes: list[StructuralReplaceChange] = []
+        tx = None if dry_run else EditTransaction(self.project_root, record=False)
+        for file_entry in self._iter_source_files(language):
+            plan = self._plan_file_replace(
+                file_entry, pattern, rewrite, dry_run, skipped
             )
-            planned.append(
-                (
-                    abs_path,
-                    encoded,
-                    StructuralReplaceChange(
-                        file=rel,
-                        matches=len(matches),
-                        diff=diff,
-                        applied=not dry_run,
-                    ),
-                )
-            )
-        if not dry_run:
-            for abs_path, encoded, _change in planned:
-                abs_path.write_bytes(encoded)
-        return [change for _path, _encoded, change in planned]
+            if plan is None:
+                continue
+            raw, encoded, change = plan
+            if tx is not None:
+                rel = file_entry[1]
+                staged = tx.stage(rel, encoded)
+                if staged.before != raw:
+                    raise TransactionConflict(cs.EDIT_CONFLICT.format(path=rel))
+            changes.append(change)
+        if tx is not None and changes:
+            tx.commit()
+        return changes

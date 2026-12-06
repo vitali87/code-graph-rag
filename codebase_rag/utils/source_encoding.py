@@ -17,6 +17,7 @@ line (`extract_source_lines`) decode it with the same declaration.
 from __future__ import annotations
 
 import codecs
+import io
 import re
 from pathlib import Path
 
@@ -304,6 +305,24 @@ def decode_for_read(
     return source.decode(codec, errors=cs.DECODE_ERRORS_REPLACE)
 
 
+def _first_two_lines_bytes(text: str) -> bytes:
+    """First two physical lines of `text`, normalized to LF UTF-8 bytes."""
+    stream = io.StringIO(text, newline="")
+    first = stream.readline().replace("\r\n", "\n").replace("\r", "\n")
+    second = stream.readline().replace("\r\n", "\n").replace("\r", "\n")
+    return (first + second).encode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_REPLACE)
+
+
+def _python_edit_codec(text: str, codec: str, display: str) -> str:
+    """Target codec for an edited Python source, honouring any changed cookie."""
+    if (cookie := _coding_cookie(_first_two_lines_bytes(text))) is not None:
+        _validate_python_codec(cookie, display)
+        if codec == cs.ENCODING_UTF8_SIG and _is_utf8(cookie):
+            return cs.ENCODING_UTF8_SIG
+        return cookie
+    return cs.ENCODING_UTF8_SIG if codec == cs.ENCODING_UTF8_SIG else cs.ENCODING_UTF8
+
+
 def encode_for_edit(
     text: str,
     codec: str,
@@ -315,13 +334,18 @@ def encode_for_edit(
     """Encode edited `text` back to bytes, raising `SourceEncodingError` if
     `codec` cannot represent the new text."""
     display = display_path if display_path is not None else str(path)
+    target_codec = (
+        _python_edit_codec(text, codec, display)
+        if path.suffix in cs.PY_EXTENSIONS
+        else codec
+    )
     try:
-        return encode_source(text, codec, errors=errors)
+        return encode_source(text, target_codec, errors=errors)
     except UnicodeError as exc:
         raise SourceEncodingError(
             display,
-            codec,
-            cs.PATCH_UNENCODABLE.format(path=display, codec=codec),
+            target_codec,
+            cs.PATCH_UNENCODABLE.format(path=display, codec=target_codec),
         ) from exc
 
 
@@ -335,16 +359,12 @@ def encode_full_file(
     """Encode a full-file replacement preserving declared/BOM encodings."""
     display = display_path if display_path is not None else str(path)
     if path.suffix in cs.PY_EXTENSIONS:
-        header = new_content.encode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_REPLACE)
-        if (cookie := _coding_cookie(header)) is not None:
-            _validate_python_codec(cookie, display)
-            return encode_for_edit(new_content, cookie, path, display_path=display)
-        codec = (
+        existing_codec = (
             cs.ENCODING_UTF8_SIG
             if existing_bytes.startswith(codecs.BOM_UTF8)
             else cs.ENCODING_UTF8
         )
-        return encode_for_edit(new_content, codec, path, display_path=display)
+        return encode_for_edit(new_content, existing_codec, path, display_path=display)
     if (wide := _wide_bom(existing_bytes)) is not None:
         return encode_for_edit(new_content, wide[1], path, display_path=display)
     codec = (

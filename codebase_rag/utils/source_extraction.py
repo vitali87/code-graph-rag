@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import codecs
+import io
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -38,7 +39,9 @@ def read_source_lines(file_path: Path, encoding: str = ENCODING_UTF8) -> list[st
         text = raw_bytes.decode(fallback_codec, errors=cs.DECODE_ERRORS_REPLACE)
     else:
         text = raw_bytes.decode(encoding)
-    return text.splitlines(keepends=True)
+    # Split only on physical newlines (\r\n, \n, \r) so form feeds and Unicode
+    # line separators do not shift line numbers relative to tree-sitter rows.
+    return io.StringIO(text, newline="").readlines()
 
 
 def slice_source_lines(

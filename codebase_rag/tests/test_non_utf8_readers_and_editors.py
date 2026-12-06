@@ -29,6 +29,7 @@ from loguru import logger
 from codebase_rag import constants as cs
 from codebase_rag.context_slice import context
 from codebase_rag.editing.rename import RenameRefused, rename
+from codebase_rag.editing.transaction import TransactionConflict
 from codebase_rag.graph_query import QueryFn, definition
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.mcp.tools import MCPToolsRegistry, _plain_function
@@ -41,7 +42,10 @@ from codebase_rag.tools.file_reader import FileReader
 from codebase_rag.tools.structural_editor import create_structural_editor_tool
 from codebase_rag.tools.structural_search import create_structural_search_tool
 from codebase_rag.types_defs import PropertyValue, ResultRow
-from codebase_rag.utils.source_extraction import extract_source_lines
+from codebase_rag.utils.source_extraction import (
+    extract_source_lines,
+    read_source_lines,
+)
 from evals.cgr_graph import _StatefulIngestor
 
 _CALC_LATIN1 = (
@@ -616,3 +620,144 @@ class TestLegacyNonUtf8Readers:
         assert calc.read_bytes() == _CALC_LATIN1.replace(
             b"return x * 2", b"return x * 5"
         )
+
+
+class TestEncodingReviewRegressions:
+    def test_surgical_replace_changing_or_removing_coding_cookie_reencodes(
+        self, tmp_path: Path
+    ) -> None:
+        calc = tmp_path / "calc.py"
+        calc.write_bytes(_CALC_LATIN1)
+        editor = FileEditor(str(tmp_path))
+
+        # Switching coding: latin-1 -> coding: utf-8 re-encodes accented text as UTF-8.
+        res = editor.apply_code_block(
+            "calc.py",
+            "# -*- coding: latin-1 -*-",
+            "# -*- coding: utf-8 -*-",
+        )
+        assert res.success, res.error_message
+        utf8_bytes = calc.read_bytes()
+        decoded = utf8_bytes.decode("utf-8")
+        assert "Módulo de cálculo" in decoded
+        assert "señor" in decoded
+        assert compile(utf8_bytes, "calc.py", "exec") is not None
+
+        # Removing the coding cookie also writes valid UTF-8.
+        calc.write_bytes(_CALC_LATIN1)
+        removed = editor.apply_code_block(
+            "calc.py",
+            "# -*- coding: latin-1 -*-\n",
+            "",
+        )
+        assert removed.success, removed.error_message
+        no_cookie_bytes = calc.read_bytes()
+        assert "Módulo de cálculo" in no_cookie_bytes.decode("utf-8")
+        assert compile(no_cookie_bytes, "calc.py", "exec") is not None
+
+        # Switching to an unencodable or unknown codec refuses without writing.
+        calc.write_bytes(_CALC_LATIN1)
+        unencodable = editor.apply_code_block(
+            "calc.py",
+            "# -*- coding: latin-1 -*-",
+            "# -*- coding: ascii -*-",
+        )
+        assert not unencodable.success
+        assert unencodable.error_message is not None
+        assert "ascii" in unencodable.error_message
+        assert calc.read_bytes() == _CALC_LATIN1
+
+        unknown = editor.apply_code_block(
+            "calc.py",
+            "# -*- coding: latin-1 -*-",
+            "# -*- coding: no-such-codec -*-",
+        )
+        assert not unknown.success
+        assert unknown.error_message is not None
+        assert "no-such-codec" in unknown.error_message
+        assert calc.read_bytes() == _CALC_LATIN1
+
+    @pytest.mark.asyncio
+    async def test_code_retriever_preserves_physical_line_boundaries(
+        self, tmp_path: Path
+    ) -> None:
+        src = (
+            "# page\fmarker\n"
+            "def first():\n"
+            "    return 1\n"
+            "# sep\u2028inline\n"
+            "def second():\n"
+            "    return 2\n"
+        )
+        store = _index_stateful(tmp_path, {"mod.py": src.encode("utf-8")}, "phys")
+        lines = read_source_lines(tmp_path / "mod.py")
+        assert len(lines) == 6
+        assert lines[0] == "# page\fmarker\n"
+        assert lines[3] == "# sep\u2028inline\n"
+
+        fetch = _as_query_fn(store)
+        first_def = definition(fetch, "phys", "phys.mod.first", tmp_path)
+        assert first_def is not None
+        assert first_def["start_line"] == 2
+        assert first_def["end_line"] == 3
+        assert first_def["source"] == "def first():\n    return 1"
+
+        second_def = definition(fetch, "phys", "phys.mod.second", tmp_path)
+        assert second_def is not None
+        assert second_def["start_line"] == 5
+        assert second_def["end_line"] == 6
+        assert second_def["source"] == "def second():\n    return 2"
+
+        ingestor = MagicMock()
+        retriever = CodeRetriever(str(tmp_path), ingestor)
+
+        ingestor.fetch_all.return_value = [
+            {
+                "path": "mod.py",
+                "start": first_def["start_line"],
+                "end": first_def["end_line"],
+                "name": "first",
+            }
+        ]
+        first = await retriever.find_code_snippet("phys.mod.first")
+        assert first.found, first.error_message
+        assert first.source_code == "def first():\n    return 1\n"
+
+        ingestor.fetch_all.return_value = [
+            {
+                "path": "mod.py",
+                "start": second_def["start_line"],
+                "end": second_def["end_line"],
+                "name": "second",
+            }
+        ]
+        second = await retriever.find_code_snippet("phys.mod.second")
+        assert second.found, second.error_message
+        assert second.source_code == "def second():\n    return 2\n"
+
+    def test_ast_grep_replace_refuses_file_modified_during_scan(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        first = tmp_path / "a.py"
+        second = tmp_path / "b.py"
+        first.write_text("x = old(1)\n", encoding="utf-8")
+        second.write_text("y = old(2)\n", encoding="utf-8")
+
+        svc = AstGrepService(str(tmp_path))
+        original_read = AstGrepService._read_with_codec
+        concurrent_save = b"x = saved_by_user(1)\n"
+
+        def _mutating_read(
+            path: Path, rel: str, skipped: list[str] | None = None
+        ) -> tuple[str, str, bytes] | None:
+            if rel == "b.py":
+                first.write_bytes(concurrent_save)
+            return original_read(path, rel, skipped)
+
+        monkeypatch.setattr(
+            AstGrepService, "_read_with_codec", staticmethod(_mutating_read)
+        )
+        with pytest.raises(TransactionConflict, match=r"a\.py"):
+            svc.replace("old($A)", "new($A)", language="python", dry_run=False)
+        assert first.read_bytes() == concurrent_save
+        assert second.read_text(encoding="utf-8") == "y = old(2)\n"
