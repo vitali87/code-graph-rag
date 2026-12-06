@@ -14,13 +14,15 @@ from typer.testing import CliRunner
 from codebase_rag import constants as cs
 from codebase_rag import graph_query
 from codebase_rag.cli import app
-from codebase_rag.context_slice import context
+from codebase_rag.context_slice import _doc_pieces, context
 from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.graph_query import QueryFn
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.conftest import git_env
 from codebase_rag.types_defs import PropertyValue, ResultRow, SemanticSearchResult
+from codebase_rag.utils.path_utils import cached_resolve_posix
 from evals.cgr_graph import _StatefulIngestor
 
 PROJECT = "ctxp"
@@ -55,7 +57,9 @@ def _index(root: Path, files: dict[str, str]) -> tuple[Path, _StatefulIngestor]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    subprocess.run(
+        ["git", *args], cwd=cwd, env=git_env(), check=True, capture_output=True
+    )
 
 
 class TestContextLexicalAndHybrid:
@@ -126,6 +130,11 @@ class TestContextLexicalAndHybrid:
         assert missing_sym["resolved"] is None
         assert missing_sym["resolved_by"] is None
         assert missing_sym["reason"] == cs.CONTEXT_REASON_NO_MATCH
+
+        # Unmatched single-word search routes through lexical fallback too.
+        single_word = context(fetch, PROJECT, "templates", 1000, root, search=None)
+        assert single_word["resolved"] is not None
+        assert single_word["resolved_by"] == cs.CONTEXT_RESOLVED_BY_LEXICAL
 
         # Unmatched free-text without embeddings reports no_embedding_search.
         unmatched = context(
@@ -393,3 +402,93 @@ class TestContextWorktreeAndGraphOnly:
         assert all(p["source"] == "" for p in other_payload["pieces"])
         assert other_payload["pieces"][0]["file"] == "pkg/text.py"
         assert other_payload["pieces"][0]["span"] == [1, 3]
+
+        # 3. Graph-only target that exceeds budget stops immediately (empty + truncated + exit 1).
+        tiny_res = runner.invoke(
+            app,
+            [
+                "context",
+                "pkg.text.slug",
+                "--repo-path",
+                str(unrelated_dir),
+                "--project",
+                PROJECT,
+                "--budget",
+                "1",
+            ],
+        )
+        assert tiny_res.exit_code == 1
+        tiny_payload = json.loads(tiny_res.stdout)
+        assert tiny_payload["pieces"] == []
+        assert tiny_payload["truncated"] is True
+        assert tiny_payload["omitted_count"] == 1
+
+        # 4. Worktree doc lookup anchors `absolute_path` to indexed root while reading from worktree.
+        (wt_dir / "docs").mkdir()
+        (wt_dir / "docs" / "guide.md").write_text(
+            "# Guide\nUse `slug` for URLs.\n", encoding="utf-8"
+        )
+        seen_paths: list[object] = []
+
+        def fake_doc_query(
+            _q: str, params: Mapping[str, PropertyValue] | None = None
+        ) -> list[ResultRow]:
+            if params is not None:
+                seen_paths.append(params.get(cs.KEY_ABSOLUTE_PATH))
+            return [
+                {
+                    cs.KEY_FROM_QN: f"{PROJECT}.docs.guide",
+                    cs.KEY_QUALIFIED_NAME: f"{PROJECT}.docs.guide#1",
+                    cs.KEY_PATH: "docs/guide.md",
+                    cs.KEY_START_LINE: 1,
+                    cs.KEY_END_LINE: 2,
+                }
+            ]
+
+        docs = _doc_pieces(
+            fake_doc_query,
+            PROJECT,
+            "pkg/text.py",
+            "slug",
+            wt_dir,
+            indexed_root=app_dir,
+        )
+        assert seen_paths == [cached_resolve_posix(app_dir / "pkg" / "text.py")]
+        assert len(docs) == 1 and "Use `slug`" in docs[0].source
+
+        # 5. Inherited GIT_DIR/GIT_WORK_TREE cannot fool worktree check on unrelated_dir.
+        monkeypatch.setenv("GIT_DIR", str(app_dir / ".git"))
+        monkeypatch.setenv("GIT_WORK_TREE", str(app_dir))
+        assert graph_query.read_source_root_for(fetch, PROJECT, unrelated_dir) is None
+        monkeypatch.delenv("GIT_DIR")
+        monkeypatch.delenv("GIT_WORK_TREE")
+
+        # 6. Sibling worktree with edited tracked file or different commit is rejected -> graph-only.
+        (wt_dir / "pkg" / "text.py").write_text(
+            "# shifted\n\ndef other(): pass\n\ndef slug(text: str) -> str:\n    return text\n",
+            encoding="utf-8",
+        )
+        assert graph_query.read_source_root_for(fetch, PROJECT, wt_dir) is None
+        _git(wt_dir, "add", "pkg/text.py")
+        _git(
+            wt_dir,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "diverge",
+        )
+        assert graph_query.read_source_root_for(fetch, PROJECT, wt_dir) is None
+
+        # 7. Missing target source file in indexed checkout degrades to graph-only + warning.
+        (app_dir / "pkg" / "text.py").unlink()
+        missing_file_slice = context(
+            fetch, PROJECT, "pkg.text.slug", 800, app_dir, search=None
+        )
+        assert missing_file_slice["source_unavailable"] is True
+        assert missing_file_slice["warning"] is not None
+        assert "pkg/text.py" in missing_file_slice["warning"]
+        assert len(missing_file_slice["pieces"]) >= 2
+        assert missing_file_slice["pieces"][0]["source"] == ""

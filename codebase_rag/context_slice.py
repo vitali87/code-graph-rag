@@ -221,7 +221,6 @@ def _resolve_graph_or_single(
     fetch_all: QueryFn,
     project: str,
     target: str,
-    search: Searcher | None,
     *,
     is_free_text: bool,
 ) -> _Resolution | None:
@@ -230,15 +229,9 @@ def _resolve_graph_or_single(
         return _Resolution(qn, {}, candidates, cs.CONTEXT_RESOLVED_BY_NAME, None)
     if (suffix_ambiguous or candidates) and (not is_free_text or "(" in target):
         return _Resolution(None, {}, candidates, None, cs.CONTEXT_REASON_NO_MATCH)
-    if is_free_text:
-        return None
-    if cs.SEPARATOR_DOT in target:
+    if not is_free_text and cs.SEPARATOR_DOT in target:
         return _Resolution(None, {}, [], None, cs.CONTEXT_REASON_NO_MATCH)
-    if search is not None and (results := search(target)):
-        scores = {r["qualified_name"]: float(r["score"]) for r in results}
-        best = max(results, key=lambda r: r["score"])["qualified_name"]
-        return _Resolution(best, scores, [], cs.CONTEXT_RESOLVED_BY_EMBEDDING, None)
-    return _Resolution(None, {}, [], None, cs.CONTEXT_REASON_NO_MATCH)
+    return None
 
 
 def _resolve_target_detail(
@@ -260,7 +253,7 @@ def _resolve_target_detail(
     if not is_free_text or cs.SEPARATOR_DOT in stripped or "(" in stripped:
         if (
             resolved := _resolve_graph_or_single(
-                fetch_all, project, target, search, is_free_text=is_free_text
+                fetch_all, project, target, is_free_text=is_free_text
             )
         ) is not None:
             return resolved
@@ -474,6 +467,8 @@ def _doc_pieces(
     path: str | None,
     name: str,
     repo_root: Path | None,
+    *,
+    indexed_root: Path | None = None,
 ) -> list[_Candidate]:
     if repo_root is None or not path:
         return []
@@ -481,8 +476,10 @@ def _doc_pieces(
     # POSIX-separated. Building the lookup key with `str(...resolve())` matched
     # on Linux and macOS and produced backslashes on Windows, so the query found
     # no doc sections there, no CONTEXT_WHY_DOC candidate was built, and the
-    # grouping raised KeyError. Use the same helper the writer uses.
-    absolute = cached_resolve_posix(repo_root / path)
+    # grouping raised KeyError. Use the same helper the writer uses, anchored at
+    # the indexed checkout so a sibling worktree still finds linked docs.
+    lookup_root = indexed_root if indexed_root is not None else repo_root
+    absolute = cached_resolve_posix(lookup_root / path)
     out: list[_Candidate] = []
     rows = fetch_all(
         cq.CYPHER_CONTEXT_DOC_SECTIONS,
@@ -620,10 +617,11 @@ def _fit(
         source, tokens, trimmed = sized
         if trimmed:
             truncated = True
-        if not source and not allow_empty_source:
-            # A target too big for even its first line returns nothing,
-            # since its neighbours alone would read as context for it
-            # (issue #3005). A candidate with no source to quote is skipped.
+        if not source and (not allow_empty_source or (is_target and trimmed)):
+            # A target too big for even its first line (or metadata in graph-only
+            # mode) returns nothing, since its neighbours alone would read as
+            # context for it (issue #3005). A candidate with no source to quote
+            # is skipped when source is expected.
             if trimmed:
                 omitted.add(candidate)
                 return _Fitted([], omitted.sample, omitted.count, 0, truncated)
@@ -661,7 +659,9 @@ def _sized(
     source = candidate.source or (candidate.loader() if candidate.loader else "")
     if not source:
         if allow_empty_source:
-            return ("", floor, False) if floor <= room else None
+            if floor <= room:
+                return "", floor, False
+            return ("", 0, True) if is_target else None
         return "", 0, False
     tokens = _piece_tokens(
         candidate.qualified_name, candidate.file, span, candidate.why, source
@@ -776,13 +776,34 @@ def context(
         )
     hotness = _hotness(fetch_all, project, qn)
     name = definition["name"] or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+    target_piece = _target_piece(definition, repo_root)
+    if not source_unavailable and not target_piece.source:
+        source_unavailable = True
+        warning = warning or cs.CONTEXT_SOURCE_FILE_MISSING_WARNING.format(
+            path=definition["path"] or qn,
+            repo_path=repo_root.resolve() if repo_root is not None else "",
+            project=project,
+        )
+    stored_root = (
+        graph_query.stored_root_for(fetch_all, project)
+        if repo_root is not None
+        else None
+    )
+    indexed_root = Path(stored_root) if stored_root else repo_root
     candidates = [
-        _target_piece(definition, repo_root),
+        target_piece,
         *_caller_pieces(fetch_all, project, qn, repo_root, hotness),
         *_callee_pieces(fetch_all, project, qn, repo_root),
         *_type_pieces(fetch_all, project, qn, repo_root),
         *_test_pieces(fetch_all, project, qn, repo_root),
-        *_doc_pieces(fetch_all, project, definition["path"], name, repo_root),
+        *_doc_pieces(
+            fetch_all,
+            project,
+            definition["path"],
+            name,
+            repo_root,
+            indexed_root=indexed_root,
+        ),
     ]
     if res.scores:
         candidates = [

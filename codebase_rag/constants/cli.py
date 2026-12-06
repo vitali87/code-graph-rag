@@ -1438,6 +1438,9 @@ CONTEXT_SOURCE_UNAVAILABLE_WARNING = (
 CONTEXT_SOURCE_UNAVAILABLE_NO_ROOT = (
     "source not read: no local repository root matched {project} ({stored_root})"
 )
+CONTEXT_SOURCE_FILE_MISSING_WARNING = (
+    "source not read: {path} is missing or unreadable under {repo_path} for {project}"
+)
 CONTEXT_AMBIGUOUS = "Ambiguous target {target}; specify one of: {candidates}"
 CONTEXT_TARGET_OVER_BUDGET = (
     "The first line of {target} does not fit in {budget} tokens, so the slice "
