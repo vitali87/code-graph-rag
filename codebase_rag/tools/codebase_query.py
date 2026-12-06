@@ -144,13 +144,14 @@ _PROJECT_NAME_RE = re.compile(
 )
 
 _NODE_ALIAS_RE = re.compile(r"^\s*([A-Z_][A-Z0-9_]*)\b")
-_MATCH_CLAUSE_SPLIT_RE = re.compile(r"\b(MATCH|WHERE)\b")
+_MATCH_CLAUSE_SPLIT_RE = re.compile(r"\b(OPTIONAL\s+MATCH|MATCH|WHERE)\b")
 _PAGINATION_RE = re.compile(r"\b(?:SKIP|LIMIT)\b", re.IGNORECASE)
 _POST_RETURN_CI_RE = re.compile(_POST_RETURN_RE.pattern, re.IGNORECASE)
 _PLAIN_RETURN_TERM_RE = re.compile(
     r"^\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)"
     r"(?:\s+[Aa][Ss]\s+([A-Za-z_][A-Za-z0-9_]*))?\s*$"
 )
+_TERM_ALIAS_RE = re.compile(r"\s+[Aa][Ss]\s+([A-Za-z_][A-Za-z0-9_]*)\s*$")
 _TARGET_QN_TOKEN = "TARGET_QN"
 
 
@@ -161,6 +162,7 @@ class EntityAttribution:
     qn_column: str
     target_qn_column: str | None = None
     other_columns: tuple[str, ...] = ()
+    optional: bool = False
 
 
 def scope_rows_to_project(
@@ -609,22 +611,35 @@ def _scan_match_node_patterns(clause: str) -> tuple[set[str], bool]:
     return aliases, has_anonymous
 
 
-def _match_node_aliases(executable: str) -> tuple[set[str], bool]:
-    """Return `(matched_node_aliases, has_anonymous)` across every MATCH clause."""
+def _match_node_aliases_split(
+    executable: str,
+) -> tuple[set[str], set[str], bool]:
+    """Return `(mandatory_aliases, optional_aliases, has_anonymous)`."""
     upper = executable.upper()
     marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
     pre_return = upper if marker < 0 else upper[:marker]
     parts = _MATCH_CLAUSE_SPLIT_RE.split(pre_return)
-    aliases: set[str] = set()
+    mandatory: set[str] = set()
+    optional: set[str] = set()
     has_anonymous = False
     for idx in range(1, len(parts) - 1, 2):
-        if parts[idx] != "MATCH":
+        keyword = parts[idx]
+        if keyword == "WHERE":
             continue
         clause_aliases, clause_anon = _scan_match_node_patterns(parts[idx + 1])
-        aliases.update(clause_aliases)
+        if keyword.startswith("OPTIONAL"):
+            optional.update(clause_aliases)
+        else:
+            mandatory.update(clause_aliases)
         if clause_anon:
             has_anonymous = True
-    return aliases, has_anonymous
+    return mandatory, optional, has_anonymous
+
+
+def _match_node_aliases(executable: str) -> tuple[set[str], bool]:
+    """Return `(matched_node_aliases, has_anonymous)` across every MATCH clause."""
+    mandatory, optional, has_anonymous = _match_node_aliases_split(executable)
+    return mandatory | optional, has_anonymous
 
 
 def has_cypher_pagination(cypher_query: str) -> bool:
@@ -652,6 +667,15 @@ def every_matched_entity_restricted(cypher_query: str, project_name: str) -> boo
     return not _unrestricted_aliases(restrictable, project_name, matched)
 
 
+def _record_aggregate_columns(
+    term: str, term_upper: str, other_cols: dict[str, list[str]]
+) -> None:
+    alias_match = _TERM_ALIAS_RE.search(term)
+    col = alias_match.group(1) if alias_match is not None else term.strip()
+    for ent in _AGGREGATED_READ_RE.findall(term_upper):
+        other_cols.setdefault(ent, []).append(col)
+
+
 def projected_entity_attribution(
     cypher_query: str,
 ) -> tuple[EntityAttribution, ...]:
@@ -661,6 +685,8 @@ def projected_entity_attribution(
     marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
     if marker < 0:
         return ()
+    mandatory, optional, _ = _match_node_aliases_split(executable)
+    optional_only = optional - mandatory
     raw_projection = executable[marker + len(cs.CYPHER_RETURN_KEYWORD) :]
     if cut := _POST_RETURN_CI_RE.search(raw_projection):
         raw_projection = raw_projection[: cut.start()]
@@ -670,6 +696,7 @@ def projected_entity_attribution(
     for term in raw_projection.split(cs.CHAR_COMMA):
         term_upper = term.upper()
         if any(agg in term_upper for agg in cs.CYPHER_AGGREGATE_TOKENS):
+            _record_aggregate_columns(term, term_upper, other_cols)
             continue
         match = _PLAIN_RETURN_TERM_RE.match(term)
         if match is None:
@@ -689,6 +716,7 @@ def projected_entity_attribution(
             qn_column=col,
             target_qn_column=target_qn_cols.get(ent),
             other_columns=tuple(other_cols.get(ent, ())),
+            optional=ent in optional_only,
         )
         for ent, col in qn_cols.items()
     )
@@ -997,7 +1025,15 @@ def _contains_gloss_id(value: object) -> bool:
     return False
 
 
+def _is_empty_optional_value(value: object) -> bool:
+    if value is None or value == []:
+        return True
+    return type(value) is int and value == 0
+
+
 def _optional_entity_is_empty(row: ResultRow, entity: EntityAttribution) -> bool:
+    if not entity.optional:
+        return False
     extra = (
         (*entity.other_columns, entity.target_qn_column)
         if entity.target_qn_column is not None
@@ -1005,7 +1041,7 @@ def _optional_entity_is_empty(row: ResultRow, entity: EntityAttribution) -> bool
     )
     for col in extra:
         found, val = _lookup_row_column(row, col)
-        if found and val is not None:
+        if found and not _is_empty_optional_value(val):
             return False
     return True
 

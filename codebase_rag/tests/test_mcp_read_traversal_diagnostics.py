@@ -1019,5 +1019,23 @@ class TestDiagnosticsReviewEdgeCases:
             assert isinstance(file_join, dict)
             assert cs.DICT_KEY_ERROR not in file_join, file_join
             assert file_join["rows"] == []
+
+            file_collect = await registry.run_cypher(
+                "MATCH (f:Function), (p:File) "
+                "RETURN f.qualified_name AS fqn, p.qualified_name AS pqn, "
+                "collect(p.path) AS paths"
+            )
+            assert isinstance(file_collect, dict)
+            assert cs.DICT_KEY_ERROR not in file_collect, file_collect
+            assert file_collect["rows"] == []
+
+            opt_file_collect = await registry.run_cypher(
+                "MATCH (f:Function) OPTIONAL MATCH (p:File) "
+                "RETURN f.qualified_name AS fqn, p.qualified_name AS pqn, "
+                "collect(p.path) AS paths"
+            )
+            assert isinstance(opt_file_collect, dict)
+            assert cs.DICT_KEY_ERROR not in opt_file_collect, opt_file_collect
+            assert opt_file_collect["rows"] == []
         finally:
             ingestor.__exit__(None, None, None)
