@@ -8689,6 +8689,40 @@ class GraphUpdater:
         _log_skipped_entries(ls.UNDECODABLE_NAMES_SKIPPED, plan.undecodable)
         return [(engine_frame.file_path(file), file.rel_path) for file in plan.files]
 
+    def _filter_eligible_to_known_dirs(
+        self, eligible_files: list[tuple[Path, str]]
+    ) -> list[tuple[Path, str]]:
+        if self._single_file is not None:
+            return eligible_files
+        known_dirs = {
+            rel.as_posix()
+            for rel in self.factory.structure_processor.structural_elements
+        }
+        if not known_dirs:
+            return eligible_files
+        return [
+            (fp, key)
+            for fp, key in eligible_files
+            if PurePosixPath(key).parent.as_posix() in known_dirs
+        ]
+
+    def _single_file_frame_target(
+        self, eligible_files: list[tuple[Path, str]]
+    ) -> tuple[Path, str | None] | None:
+        if self._single_file is None:
+            return None
+        target_key = eligible_files[0][1] if eligible_files else None
+        return (self._single_file, target_key)
+
+    @staticmethod
+    def _reconciled_deleted_keys(
+        chosen: engine_frame.FileChanges, scan: _FileScan
+    ) -> set[str]:
+        deleted_keys = set(chosen.deleted) - scan.unreadable_keys
+        if scan.single_gone_key is not None:
+            deleted_keys.add(scan.single_gone_key)
+        return deleted_keys
+
     def _process_files(self, force: bool = False) -> None:
         self.factory.import_processor.reset_rust_path_caches()
         self.factory.import_processor.reset_java_path_caches()
@@ -8706,22 +8740,10 @@ class GraphUpdater:
         if is_full_build:
             self.factory.definition_processor.reset_interface_implementers()
 
-        eligible_files = self._collect_eligible_files()
-        if self._single_file is None and (
-            known_dirs := {
-                rel.as_posix()
-                for rel in self.factory.structure_processor.structural_elements
-            }
-        ):
-            eligible_files = [
-                (fp, key)
-                for fp, key in eligible_files
-                if PurePosixPath(key).parent.as_posix() in known_dirs
-            ]
-        frame_single: tuple[Path, str | None] | None = None
-        if self._single_file is not None:
-            target_key = eligible_files[0][1] if eligible_files else None
-            frame_single = (self._single_file, target_key)
+        eligible_files = self._filter_eligible_to_known_dirs(
+            self._collect_eligible_files()
+        )
+        frame_single = self._single_file_frame_target(eligible_files)
 
         flux_stems = self._prepare_flux_stems(eligible_files, old_hashes, is_full_build)
         preexisting_paths = self._preexisting_paths_for_run(
@@ -8867,9 +8889,7 @@ class GraphUpdater:
         # `scan` holds. The plan is written here, before the inbound edges are
         # captured and any subtree deleted, so a write that fails leaves the
         # graph as it was, and a failing parse still leaves the plan.
-        deleted_keys = set(chosen.deleted) - scan.unreadable_keys
-        if scan.single_gone_key is not None:
-            deleted_keys.add(scan.single_gone_key)
+        deleted_keys = self._reconciled_deleted_keys(chosen, scan)
         self._write_file_plan(
             eligible_files, scan, is_full_build, deleted_keys | deleted_set
         )
@@ -10215,7 +10235,7 @@ class GraphUpdater:
             case _:
                 self.process_with_secondary_tier(filepath)
 
-        self.factory.structure_processor.process_generic_file(filepath, filepath.name)
+        self.factory.structure_processor.process_generic_file(filepath)
 
     def _route(self, filepath: Path) -> FileRoute:
         """The tier `filepath` is indexed by, and the grammar that reads it.

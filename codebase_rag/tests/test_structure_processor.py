@@ -447,7 +447,7 @@ class TestProcessGenericFile:
         processor.identify_structure()
         mock_ingestor.reset_mock()
 
-        processor.process_generic_file(file_path, "data.json")
+        processor.process_generic_file(file_path)
 
         node_calls = [
             c
@@ -485,7 +485,7 @@ class TestProcessGenericFile:
         link = temp_repo / "alias.md"
         link.symlink_to(target)
 
-        processor.process_generic_file(link, "alias.md")
+        processor.process_generic_file(link)
 
         node_calls = [
             c
@@ -517,7 +517,7 @@ class TestProcessGenericFile:
         processor.identify_structure()
         mock_ingestor.reset_mock()
 
-        processor.process_generic_file(file_path, "readme.txt")
+        processor.process_generic_file(file_path)
 
         rel_calls = [
             c
@@ -544,7 +544,7 @@ class TestProcessGenericFile:
         processor.identify_structure()
         mock_ingestor.reset_mock()
 
-        processor.process_generic_file(file_path, "config.yaml")
+        processor.process_generic_file(file_path)
 
         node_calls = [
             c
@@ -573,7 +573,7 @@ class TestProcessGenericFile:
         file_path = temp_repo / "script.sh"
         file_path.touch()
 
-        processor.process_generic_file(file_path, "script.sh")
+        processor.process_generic_file(file_path)
 
         node_calls = [
             c
@@ -591,7 +591,7 @@ class TestProcessGenericFile:
         file_path = temp_repo / "Makefile"
         file_path.touch()
 
-        processor.process_generic_file(file_path, "Makefile")
+        processor.process_generic_file(file_path)
 
         node_calls = [
             c

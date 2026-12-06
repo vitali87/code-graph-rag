@@ -478,8 +478,9 @@ def test_file_row_settlement_failure_preserves_existing_subtrees_and_edges(
         raise RuntimeError("file rows unavailable")
 
     monkeypatch.setattr(engine_frame, "require_file_rows", boom)
+    failing = _updater(root, store)
     with pytest.raises(RuntimeError, match="file rows unavailable"):
-        _updater(root, store).run()
+        failing.run()
 
     assert ("Function", helper_qn) in store.nodes
     assert ("Function", caller_qn, "CALLS", "Function", helper_qn) in store.edges

@@ -213,7 +213,7 @@ class StructureProcessor:
             folders=sum(row.node.label == cs.NodeLabel.FOLDER for row in rows),
         )
 
-    def process_generic_file(self, file_path: Path, file_name: str) -> None:
+    def process_generic_file(self, file_path: Path) -> None:
         """Write the file's File node and its parent containment edge from the
         Rust frame (#3766)."""
         row = self.file_rows.pop(file_path, None)
