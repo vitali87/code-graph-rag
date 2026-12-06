@@ -46,9 +46,7 @@ def _is_test_file(file_name: str) -> bool:
     # only dot part is the qualifier (foo.test), so it must be judged too.
     stem, *suffixes = file_name.split(cs.SEPARATOR_DOT)
     qualifiers = suffixes if len(suffixes) == 1 else suffixes[:-1]
-    return _is_test_name(stem) or any(
-        _is_test_qualifier(part) for part in qualifiers
-    )
+    return _is_test_name(stem) or any(_is_test_qualifier(part) for part in qualifiers)
 
 
 def _is_test_qualifier(part: str) -> bool:

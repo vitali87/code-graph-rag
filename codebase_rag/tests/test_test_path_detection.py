@@ -108,7 +108,9 @@ def test_issue_test_layouts_are_test_code(path: str) -> None:
     assert matches_test_path(path)
 
 
-@pytest.mark.parametrize("path", ("foo.test", "foo.spec", "src/foo.test", "src/user.spec"))
+@pytest.mark.parametrize(
+    "path", ("foo.test", "foo.spec", "src/foo.test", "src/user.spec")
+)
 def test_extensionless_test_qualifiers_are_recognised(path: str) -> None:
     # With no extension, `.test`/`.spec` is the qualifier, not a file type to
     # ignore; otherwise these files are reported as production dead code.
