@@ -489,11 +489,19 @@ class SignatureChanger:
                     files=cs.SEPARATOR_COMMA_SPACE.join(broken)
                 ),
             )
+        pre_unmapped = report.unmapped
+        staged_after = {staged.path: staged.after for staged in tx.staged}
         outcome = tx.commit()
+        post_unmapped = (
+            _shift_unmapped(pre_unmapped, edits, planned, staged_after)
+            if outcome.applied
+            else pre_unmapped
+        )
         report = report._replace(
             applied=outcome.applied,
             transaction_id=outcome.transaction_id,
             files=outcome.files,
+            unmapped=post_unmapped,
             diff=outcome.diff,
             message=outcome.message,
         )
@@ -506,7 +514,55 @@ class SignatureChanger:
                 repo_root=self.repo_root,
                 reingest=self.reingest,
             )
+            if not report.applied:
+                report = report._replace(unmapped=pre_unmapped)
         return report
+
+
+def _line_col_to_byte(source: bytes, line: int, col: int) -> int | None:
+    if line < 1 or col < 0:
+        return None
+    lines = source.splitlines(keepends=True)
+    if line > len(lines):
+        return None
+    offset = sum(len(ln) for ln in lines[: line - 1]) + col
+    return offset if offset <= len(source) else None
+
+
+def _byte_to_line_col(source: bytes, offset: int) -> tuple[int, int]:
+    clamped = max(0, min(offset, len(source)))
+    prefix = source[:clamped]
+    line = prefix.count(b"\n") + 1
+    last_nl = prefix.rfind(b"\n")
+    return line, clamped - (last_nl + 1)
+
+
+def _shift_unmapped(
+    unmapped: Sequence[UnmappedSite],
+    edits: Sequence[_Edit],
+    planned: Patcher,
+    staged_after: Mapping[str, bytes | None],
+) -> tuple[UnmappedSite, ...]:
+    """Project each unmapped site's `(line, col)` past earlier edits in its file."""
+    by_path: dict[str, list[tuple[int, int]]] = {}
+    for edit in edits:
+        delta = len(edit.text.encode(cs.ENCODING_UTF8)) - (edit.span[1] - edit.span[0])
+        by_path.setdefault(edit.path, []).append((edit.span[1], delta))
+    shifted: list[UnmappedSite] = []
+    for site in unmapped:
+        path_edits = by_path.get(site.path)
+        after = staged_after.get(site.path)
+        if not path_edits or after is None or site.line is None or site.col is None:
+            shifted.append(site)
+            continue
+        offset = _line_col_to_byte(planned.source(site.path), site.line, site.col)
+        if offset is None:
+            shifted.append(site)
+            continue
+        new_offset = offset + sum(delta for end, delta in path_edits if end <= offset)
+        new_line, new_col = _byte_to_line_col(after, new_offset)
+        shifted.append(site._replace(line=new_line, col=new_col))
+    return tuple(shifted)
 
 
 def _python_site_arguments(header: _Header, call: Node, source: bytes) -> Node:

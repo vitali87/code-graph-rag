@@ -217,3 +217,48 @@ def test_go_refuses_type_shadowing_and_guessed_interface_without_opt_in(
         allow_heuristic=True,
     )
     assert allowed.applied, allowed.message
+
+
+def test_go_leaves_multi_result_call_forwarding_unmapped(temp_repo: Path) -> None:
+    root, store, updater = _index(
+        temp_repo,
+        {
+            "pkg/multi.go": (
+                "package pkg\n\n"
+                "func pair() (int, int) { return 1, 2 }\n"
+                "func single() int { return 3 }\n"
+                "func takeTwo(a, b int) int { return a }\n"
+                "func takeOne(a int) int { return a }\n\n"
+                "func useCalls() int {\n"
+                "\treturn takeTwo(pair()) + takeTwo(1, 2) + takeOne(single())\n"
+                "}\n"
+            ),
+        },
+    )
+    # Removing unused `b` from takeTwo(a, b int) must NOT silently map takeTwo(pair()).
+    removed = change_signature(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.multi.takeTwo",
+        ["a"],
+        reingest=updater.reingest,
+    )
+    assert removed.applied, removed.message
+    assert any("pair()" in site.reason for site in removed.unmapped)
+    text = (root / "pkg/multi.go").read_text(encoding="utf-8")
+    assert "takeTwo(pair()) + takeTwo(1)" in text
+
+    # Single-parameter function with a call argument still maps normally.
+    added = change_signature(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.multi.takeOne",
+        ["a", "b int"],
+        {"b": "=9"},
+        reingest=updater.reingest,
+    )
+    assert added.applied, added.message
+    assert not added.unmapped
+    assert "takeOne(single(), 9)" in (root / "pkg/multi.go").read_text(encoding="utf-8")

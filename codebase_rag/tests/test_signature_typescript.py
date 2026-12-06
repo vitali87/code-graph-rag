@@ -240,3 +240,39 @@ def test_ts_refuses_required_after_optional_return_predicate_and_accepts_tsx_jsx
     card_text = (root / "lib/card.tsx").read_text(encoding="utf-8")
     assert "export function Card(content = <span />, badge = <em />) {" in card_text
     assert "return Card(void 0, <b />);" in card_text
+
+
+def test_ts_refuses_dropping_effectful_default_but_allows_inert_default(
+    temp_repo: Path,
+) -> None:
+    root, store, updater = _index(
+        temp_repo,
+        {
+            "lib/defaults.ts": (
+                "function save(): number { return 1; }\n"
+                "export function withEffect(x: number = save()): void {}\n"
+                "export function withInert(x: number = 1): void {}\n"
+                "export function caller(): void { withEffect(); withInert(); }\n"
+            ),
+        },
+    )
+    with pytest.raises(SignatureRefused, match="save\\(\\)"):
+        change_signature(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.lib.defaults.withEffect",
+            [],
+        )
+    inert = change_signature(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.lib.defaults.withInert",
+        [],
+        reingest=updater.reingest,
+    )
+    assert inert.applied, inert.message
+    assert "export function withInert(): void" in (root / "lib/defaults.ts").read_text(
+        encoding="utf-8"
+    )

@@ -249,6 +249,35 @@ def _uses(header: _Header, name: str) -> bool:
     return has_identifier(body, name, _IDENT_TYPES) or _has_format_capture(body, name)
 
 
+def _const_params_of(node: Node, source: bytes) -> set[str]:
+    tp = node.child_by_field_name("type_parameters")
+    if tp is None:
+        return set()
+    names: set[str] = set()
+    for child in tp.named_children:
+        if child.type == "const_parameter":
+            ident = child.child_by_field_name(cs.FIELD_NAME)
+            if ident is not None:
+                names.add(_text(ident, source))
+    return names
+
+
+def _const_generic_names(func: Node, source: bytes) -> set[str]:
+    names: set[str] = set()
+    node: Node | None = func
+    while node is not None:
+        if node.type in (*_DEFINITIONS, "impl_item", "trait_item"):
+            names.update(_const_params_of(node, source))
+        node = node.parent
+    return names
+
+
+def _uses_for_added(header: _Header, name: str) -> bool:
+    return _uses(header, name) or name in _const_generic_names(
+        header.function, header.source
+    )
+
+
 def _refuse_body_conflicts(
     headers: Sequence[_Header],
     old_names: Sequence[str],
@@ -261,7 +290,13 @@ def _refuse_body_conflicts(
                 cs.SIGNATURE_RUST_SELF_CONFLICT.format(qn=headers[0].qn)
             )
     refuse_positional_body_conflicts(
-        headers, old_names, new, renamed, language_label="Rust", uses_fn=_uses
+        headers,
+        old_names,
+        new,
+        renamed,
+        language_label="Rust",
+        uses_fn=_uses,
+        added_uses_fn=_uses_for_added,
     )
 
 

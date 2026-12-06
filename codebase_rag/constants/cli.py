@@ -1411,6 +1411,10 @@ SIGNATURE_TS_OVERLOADED = (
     "Cannot change the signature of {qn}: it has TypeScript overload "
     "declarations whose parameter lists must be updated together"
 )
+SIGNATURE_TS_DROPPED_EFFECTFUL_DEFAULT = (
+    "Cannot drop parameter {name} of {qn}: its default `{default}` may run "
+    "code when callers omit `{name}`; remove that side effect by hand first"
+)
 SIGNATURE_GO_RECEIVER_CONFLICT = (
     "Cannot add parameter {name} to {qn}: its receiver is already named `{name}`"
 )

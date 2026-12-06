@@ -278,6 +278,11 @@ def _site_arguments(header: _Header, call: Node, source: bytes) -> Node:
 def _bind_arguments(
     args: Node, source: bytes, old: Sequence[ParamSpec]
 ) -> dict[int, _Binding]:
+    children = args.named_children
+    if len(old) > 1 and len(children) == 1 and children[0].type == "call_expression":
+        raise _Unmapped(
+            cs.SIGNATURE_SITE_UNREADABLE.format(text=_text(children[0], source))
+        )
     return bind_positional_arguments(
         args, source, old, forbidden_types=_FORBIDDEN_ARGS, inert_types=_INERT
     )

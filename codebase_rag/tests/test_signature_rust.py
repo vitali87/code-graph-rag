@@ -190,7 +190,8 @@ def test_rust_catches_format_macro_captures_and_rewrites_turbofish_method_calls(
             ["x", "width", "unused"],
         )
 
-    # Turbofish method call `b.run::<u32>(4)` rewrites cleanly; UFCS stays unmapped.
+    # Turbofish method call `b.run::<u32>(4)` rewrites cleanly; UFCS stays unmapped
+    # and its shifted post-edit column passes the re-ingest postcondition contract.
     report = change_signature(
         root,
         store.fetch_all,
@@ -198,8 +199,68 @@ def test_rust_catches_format_macro_captures_and_rewrites_turbofish_method_calls(
         f"{PROJECT}.src.fmt_and_turbo.Boxed.run",
         ["x", "bonus: i32"],
         {"bonus": "=1"},
+        reingest=_updater.reingest,
     )
     assert report.applied, report.message
+    assert report.verdict is not None and report.verdict.ok
+    assert len(report.unmapped) == 1
     text = (root / "src/fmt_and_turbo.rs").read_text(encoding="utf-8")
     assert "b.run::<u32>(4, 1)" in text
     assert "Boxed::run::<u32>(b, 5)" in text
+
+
+def test_rust_refuses_const_generic_collision_and_keeps_mut_param_with_ufcs_reingest(
+    temp_repo: Path,
+) -> None:
+    root, store, updater = _index(
+        temp_repo,
+        {
+            "src/svc.rs": (
+                "pub fn sized<const N: usize>() -> usize {\n"
+                "    N\n"
+                "}\n\n"
+                "pub fn empty_const<const N: usize>() {}\n\n"
+                "pub struct Svc;\n"
+                "impl Svc {\n"
+                "    pub fn run(&mut self, mut x: i32) -> i32 { x }\n"
+                "}\n"
+                "pub fn caller(s: &mut Svc) -> i32 { s.run(4) + Svc::run(s, 4) }\n"
+            ),
+        },
+    )
+    with pytest.raises(SignatureRefused, match="already used"):
+        change_signature(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.src.svc.empty_const",
+            ["N: usize"],
+            {"N": "=1"},
+        )
+    ok_added = change_signature(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.src.svc.empty_const",
+        ["x: usize"],
+        {"x": "=1"},
+        reingest=updater.reingest,
+    )
+    assert ok_added.applied, ok_added.message
+
+    report = change_signature(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.src.svc.Svc.run",
+        ["x", "bonus: i32"],
+        {"bonus": "=1"},
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    assert report.verdict is not None and report.verdict.ok
+    svc_text = (root / "src/svc.rs").read_text(encoding="utf-8")
+    assert "pub fn run(&mut self, mut x: i32, bonus: i32) -> i32" in svc_text
+    assert "s.run(4, 1) + Svc::run(s, 4)" in svc_text
+    assert len(report.unmapped) == 1
+    assert report.unmapped[0].col == svc_text.splitlines()[-1].index("Svc::run")

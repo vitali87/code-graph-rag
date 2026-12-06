@@ -334,6 +334,26 @@ def _refuse_required_after_optional(params: Node, source: bytes) -> None:
             )
 
 
+def _refuse_dropped_defaults(header: _Header, new: Sequence[ParamSpec]) -> None:
+    """Refuse dropping a parameter whose original default expression may run code."""
+    kept = {spec.name for spec in new}
+    orig_params = header.function.child_by_field_name(cs.FIELD_PARAMETERS)
+    if orig_params is None:
+        return
+    for child in orig_params.named_children:
+        pattern = child.child_by_field_name(_FIELD_PATTERN)
+        value = child.child_by_field_name(_FIELD_VALUE)
+        if pattern is None or value is None:
+            continue
+        name = _text(pattern, header.source)
+        if name not in kept and value.type not in _INERT:
+            raise SignatureRefused(
+                cs.SIGNATURE_TS_DROPPED_EFFECTFUL_DEFAULT.format(
+                    qn=header.qn, name=name, default=_text(value, header.source)
+                )
+            )
+
+
 def _definition_edits_for(
     language: cs.SupportedLanguage,
     header: _Header,
@@ -341,6 +361,7 @@ def _definition_edits_for(
     carried: set[str],
     renamed: Sequence[tuple[str, str]],
 ) -> list[_Edit]:
+    _refuse_dropped_defaults(header, new)
     params = format_header_params(header, new, carried)
     if (probed := _probe_params(params, language)) is None:
         raise SignatureRefused(
