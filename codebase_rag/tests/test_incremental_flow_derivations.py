@@ -1230,3 +1230,218 @@ def test_aborted_sync_leaves_flow_state_file_untouched(
             synced.reingest([root / "util.py", root / "site.py"])
     assert flow_files[0].read_bytes() == before_bytes
     assert not synced.committed
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_go_wrapper_retargeting_forwarded_callback_updates_both_receivers(
+    temp_repo: Path, mode: str
+) -> None:
+    # Greptile, PR #3900: changing a Go wrapper from `a.RunCallback(cb)` to
+    # `b.RunCallback(cb)` where `cb` is a parameter must move the call-site
+    # fingerprint and queue both the old and new receivers.
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "a/a.go": "package a\n\nfunc RunCallback(cb func()) { cb() }\n",
+        "b/b.go": "package b\n\nfunc RunCallback(cb func()) { cb() }\n",
+        "wrap/wrap.go": (
+            'package wrap\n\nimport "example.com/m/a"\n\n'
+            "func Forward(cb func()) { a.RunCallback(cb) }\n"
+        ),
+        "entry/entry.go": (
+            'package entry\n\nimport "example.com/m/wrap"\n\n'
+            "func Handler() {}\n\nfunc Main() { wrap.Forward(Handler) }\n"
+        ),
+    }
+    after: dict[str, str | None] = {
+        "wrap/wrap.go": (
+            'package wrap\n\nimport "example.com/m/b"\n\n'
+            "func Forward(cb func()) { b.RunCallback(cb) }\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_python_ctor_attr_rename_connects_unchanged_untyped_field_caller(
+    temp_repo: Path, mode: str
+) -> None:
+    # Greptile + CodeRabbit, PR #3900: renaming `self.old = handler` to
+    # `self.new = handler` in `Spec.__init__` must pull in an unchanged,
+    # untyped caller invoking `obj.new()` even though saved ctor metadata still
+    # records `old`.
+    before = {
+        "spec.py": (
+            "class Spec:\n    def __init__(self, handler):\n"
+            "        self.old = handler\n"
+        ),
+        "cbs.py": _CALLBACKS,
+        "site.py": (
+            "from cbs import h1\nfrom spec import Spec\n\n\n"
+            "def build():\n    return Spec(h1)\n"
+        ),
+        "fire.py": "def fire(obj):\n    return obj.new()\n",
+    }
+    after: dict[str, str | None] = {
+        "spec.py": (
+            "class Spec:\n    def __init__(self, handler):\n"
+            "        self.new = handler\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_go_callback_import_retarget_updates_receiver_edges(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: changing `import cb "example.com/m/first"` to
+    # `import cb "example.com/m/second"` while `registry.RunCallback(cb.Handler)`
+    # stays verbatim must invalidate the call-site fingerprint and update the
+    # receiver's CALLS edge.
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "reg/reg.go": "package reg\n\nfunc RunCallback(cb func()) { cb() }\n",
+        "first/first.go": "package first\n\nfunc Handler() {}\n",
+        "second/second.go": "package second\n\nfunc Handler() {}\n",
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\tcb "example.com/m/first"\n'
+            '\t"example.com/m/reg"\n'
+            ")\n\nfunc Main() { reg.RunCallback(cb.Handler) }\n"
+        ),
+    }
+    after: dict[str, str | None] = {
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\tcb "example.com/m/second"\n'
+            '\t"example.com/m/reg"\n'
+            ")\n\nfunc Main() { reg.RunCallback(cb.Handler) }\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_go_factory_binding_swap_updates_receiver_edges(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: swapping `f := a.Make(); g := b.Other()` to
+    # `f := b.Other(); g := a.Make()` keeps the same factory-name set but
+    # changes which receiver `f(Handler)` reaches.
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "a/a.go": (
+            "package a\n\nfunc RunA(cb func()) { cb() }\n\n"
+            "func Make() func(func()) { return RunA }\n"
+        ),
+        "b/b.go": (
+            "package b\n\nfunc RunB(cb func()) { cb() }\n\n"
+            "func Other() func(func()) { return RunB }\n"
+        ),
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\t"example.com/m/a"\n'
+            '\t"example.com/m/b"\n'
+            ")\n\nfunc Handler() {}\n\nfunc OtherHandler() {}\n\n"
+            "func Main() {\n\tf := a.Make()\n\tg := b.Other()\n"
+            "\tf(Handler)\n\tg(OtherHandler)\n}\n"
+        ),
+    }
+    after: dict[str, str | None] = {
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\t"example.com/m/a"\n'
+            '\t"example.com/m/b"\n'
+            ")\n\nfunc Handler() {}\n\nfunc OtherHandler() {}\n\n"
+            "func Main() {\n\tf := b.Other()\n\tg := a.Make()\n"
+            "\tf(Handler)\n\tg(OtherHandler)\n}\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_python_class_body_alias_factory_stays_in_closure(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: a Python factory returning a class-body alias
+    # (`run = invoke; def make(self): return self.run`) must remain in the
+    # incremental closure even though `run` has no Function/Method node.
+    before = {
+        "registry.py": "def invoke(cb):\n    return cb()\n",
+        "factory.py": (
+            "from registry import invoke\n\n\n"
+            "class Runner:\n    run = invoke\n\n"
+            "    def make(self):\n        return self.run\n"
+        ),
+        "cbs.py": _CALLBACKS,
+    }
+    after: dict[str, str | None] = {
+        "entry.py": (
+            "from cbs import h1\nfrom factory import Runner\n\n\n"
+            "def main():\n    return Runner().make()(h1)\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_flow_state_save_failure_surfaces_and_holds_hash_cache(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: a failure writing the flow-state file must surface
+    # and prevent committing the hash cache (and clearing `_pending_flow_state`
+    # on `run`) on both `run` and `reingest`.
+    import codebase_rag.graph_updater as gu
+
+    root = temp_repo / PROJECT
+    before = dict(_FIELD)
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    cache = state_file(root, cs.HASH_CACHE_FILENAME)
+    before_hashes = cache.read_bytes()
+    _apply_files(root, before, {**before, "site.py": _SITE.replace("h1", "h2")})
+
+    def fail_save(_path: Path, _state: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(gu, "_save_flow_state", fail_save)
+    synced = _updater(store, root)
+    if mode == "new":
+        with pytest.raises(OSError, match="disk full"):
+            synced.run()
+        assert synced._pending_flow_state is not None
+    else:
+        with pytest.raises(OSError, match="disk full"):
+            synced.reingest([root / "site.py"])
+    assert cache.read_bytes() == before_hashes
+    assert not synced.committed
+
+
+def test_save_flow_state_uses_exclusive_temp_and_ignores_planted_pid_symlink(
+    tmp_path: Path,
+) -> None:
+    # CodeRabbit, PR #3900: `_save_flow_state` must use `_open_exclusive_temp`
+    # so a planted symlink at `<state>.<pid>.tmp` is never followed or written.
+    import codebase_rag.graph_updater as gu
+    from codebase_rag.parsers.callable_flow_scope import FlowState
+
+    state_path = tmp_path / ".cgr-flow-state-test.json"
+    victim = tmp_path / "victim.txt"
+    victim.write_text("untouched", encoding="utf-8")
+    planted = state_path.with_name(f"{state_path.name}.{os.getpid()}.tmp")
+    try:
+        planted.symlink_to(victim)
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+
+    gu._save_flow_state(state_path, FlowState(call_site_fps={"a.go": "abc"}))
+
+    assert victim.read_text(encoding="utf-8") == "untouched"
+    assert state_path.is_file()
+    assert gu._load_flow_state(state_path).call_site_fps == {"a.go": "abc"}

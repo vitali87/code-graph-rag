@@ -1065,14 +1065,18 @@ def _load_flow_state(state_path: Path) -> FlowState:
 
 def _save_flow_state(state_path: Path, state: FlowState) -> None:
     payload = json.dumps(state.to_json_dict(), sort_keys=True)
-    tmp_path = state_path.with_name(f"{state_path.name}.{os.getpid()}.tmp")
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = _open_exclusive_temp(state_path)
+    tmp_path = Path(tmp_name)
     try:
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path.write_text(payload, encoding=cs.ENCODING_UTF8)
+        with os.fdopen(fd, "w", encoding=cs.ENCODING_UTF8) as out:
+            out.write(payload)
+            out.flush()
         os.replace(tmp_path, state_path)
     except OSError:
         with suppress(OSError):
             tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _stamp_names_selected_store(stamp: Path) -> bool:
@@ -12877,13 +12881,13 @@ class GraphUpdater:
         # skip the post-passes entirely -- so an unflushed queue here is lost
         # for good rather than retried (raised by CodeRabbit on #1852).
         self.ingestor.flush_all()
-        self._reingest_update_hashes(cache_path, hashes, reparse, parsed, gone)
         self._persist_flow_state(
             self._build_updated_flow_state(
                 {*gone.keys(), *(reparse.keys() - parsed.keys())},
                 is_full_build=False,
             )
         )
+        self._reingest_update_hashes(cache_path, hashes, reparse, parsed, gone)
 
         report = ReingestReport(
             # `parsed`, not `present`: a file that became unreadable between

@@ -102,7 +102,19 @@ CALL_SITE_FINGERPRINT_LANGUAGES = frozenset(
     {cs.SupportedLanguage.GO, cs.SupportedLanguage.CPP}
 )
 _FN_LITERAL_MARKER = "<fn>"
-_FLOW_STATE_VERSION = 1
+_FLOW_STATE_VERSION = 2
+_GO_IMPORT_SPEC = "import_spec"
+_CPP_PREPROC_INCLUDE = "preproc_include"
+_CPP_USING_DECLARATION = "using_declaration"
+_CPP_NAMESPACE_ALIAS = "namespace_alias_definition"
+_PY_SCOPE_BOUNDARY_TYPES = frozenset(
+    {
+        cs.TS_PY_FUNCTION_DEFINITION,
+        cs.TS_PY_CLASS_DEFINITION,
+        cs.TS_PY_LAMBDA,
+        cs.TS_PY_DECORATED_DEFINITION,
+    }
+)
 # A function written in place as an argument.
 _FUNCTION_LITERALS = frozenset(
     {
@@ -155,18 +167,22 @@ class _Handed(NamedTuple):
     name: str | None
     callee_text: str = ""
     arg_text: str = ""
+    is_param: bool = False
 
 
 class FileCalls(NamedTuple):
     # What a file's calls name: the factories whose result they call
     # (`factory()(cb)`, `f = factory(); f(cb)`), each argument they hand a
-    # callee, the locals the file assigns (`b = handler; run(b)`), and the
-    # dotted attribute call names (`spec.handler()`) for Python callable-field
-    # closure.
+    # callee, the locals the file assigns (`b = handler; run(b)`), the dotted
+    # attribute call names (`spec.handler()`) for Python callable-field
+    # closure, called `(var, factory_callee_text)` alias bindings, and
+    # Go/C++ import/include bindings for call-site retarget detection.
     factories: frozenset[str]
     handed: tuple[_Handed, ...]
     assigned: frozenset[str]
     attr_calls: frozenset[str] = frozenset()
+    factory_bindings: frozenset[tuple[str, str]] = frozenset()
+    import_bindings: tuple[tuple[str, str], ...] = ()
 
 
 class FlowNames(NamedTuple):
@@ -201,7 +217,15 @@ class FileFlowFunctions:
     Also what the file's calls hand on, and the factories whose result it
     calls."""
 
-    __slots__ = ("functions", "classes", "_root", "_language", "_aliases", "_calls")
+    __slots__ = (
+        "functions",
+        "classes",
+        "ctor_specs",
+        "_root",
+        "_language",
+        "_aliases",
+        "_calls",
+    )
 
     def __init__(
         self,
@@ -248,7 +272,13 @@ class FileFlowFunctions:
                 )
             )
         self.functions = tuple(functions)
-        self.classes = _callable_class_names(class_nodes, language)
+        class_list = tuple(class_nodes)
+        self.classes = _callable_class_names(class_list, language)
+        self.ctor_specs = (
+            _extract_python_ctor_specs(class_list)
+            if language == cs.SupportedLanguage.PYTHON
+            else {}
+        )
         self._root = root
         self._language = language
         self._aliases = aliases
@@ -331,7 +361,11 @@ class FileFlowFunctions:
             targets = fn.returned | fn.called
             if not targets:
                 continue
-            if callables is None or not targets.isdisjoint(callables):
+            if (
+                callables is None
+                or self._language not in CALL_SITE_FINGERPRINT_LANGUAGES
+                or not targets.isdisjoint(callables)
+            ):
                 return True
         return False
 
@@ -363,6 +397,103 @@ def _callable_class_names(
         if name:
             names.add(name)
     return frozenset(names)
+
+
+_CtorSpec = tuple[tuple[str, ...], tuple[tuple[str, str], ...]]
+
+
+def _py_init_method(class_body: Node) -> Node | None:
+    for child in class_body.children:
+        candidate = child
+        if candidate.type == cs.TS_PY_DECORATED_DEFINITION:
+            candidate = candidate.child_by_field_name(cs.FIELD_DEFINITION) or candidate
+        if candidate.type != cs.TS_PY_FUNCTION_DEFINITION:
+            continue
+        name_node = candidate.child_by_field_name(cs.FIELD_NAME)
+        if name_node is not None and safe_decode_text(name_node) == cs.PY_METHOD_INIT:
+            return candidate
+    return None
+
+
+def _py_init_param_attrs(
+    init_node: Node, params: set[str]
+) -> tuple[tuple[str, str], ...]:
+    body = init_node.child_by_field_name(cs.FIELD_BODY)
+    if body is None or not params:
+        return ()
+    self_prefix = f"{cs.PY_KEYWORD_SELF}{cs.SEPARATOR_DOT}"
+    renames: dict[str, str] = {}
+    stack = list(body.children)
+    while stack:
+        node = stack.pop()
+        if node.type in _PY_SCOPE_BOUNDARY_TYPES:
+            continue
+        if node.type == cs.TS_PY_ASSIGNMENT:
+            _record_self_attr_assign(node, self_prefix, params, renames)
+        stack.extend(node.children)
+    return tuple(sorted(renames.items()))
+
+
+def _record_self_attr_assign(
+    node: Node, self_prefix: str, params: set[str], renames: dict[str, str]
+) -> None:
+    left = node.child_by_field_name(cs.TS_FIELD_LEFT)
+    right = node.child_by_field_name(cs.TS_FIELD_RIGHT)
+    if (
+        left is None
+        or right is None
+        or left.type != cs.TS_PY_ATTRIBUTE
+        or right.type != cs.TS_PY_IDENTIFIER
+    ):
+        return
+    left_text = safe_decode_text(left)
+    param = safe_decode_text(right)
+    if left_text and left_text.startswith(self_prefix) and param in params:
+        attr = left_text[len(self_prefix) :]
+        if attr and attr != param:
+            renames[param] = attr
+
+
+def _py_annotated_fields(class_body: Node) -> tuple[str, ...]:
+    names: list[str] = []
+    for child in class_body.children:
+        if child.type != cs.TS_PY_EXPRESSION_STATEMENT or not child.named_children:
+            continue
+        stmt = child.named_children[0]
+        if (
+            stmt.type != cs.TS_PY_ASSIGNMENT
+            or stmt.child_by_field_name(cs.FIELD_TYPE) is None
+        ):
+            continue
+        left = stmt.child_by_field_name(cs.TS_FIELD_LEFT)
+        if (
+            left is not None
+            and left.type == cs.TS_PY_IDENTIFIER
+            and (name := safe_decode_text(left))
+        ):
+            names.append(name)
+    return tuple(names)
+
+
+def _extract_python_ctor_specs(class_nodes: Iterable[Node]) -> dict[str, _CtorSpec]:
+    specs: dict[str, _CtorSpec] = {}
+    for class_node in class_nodes:
+        name_node = class_node.child_by_field_name(cs.FIELD_NAME)
+        body = class_node.child_by_field_name(cs.FIELD_BODY)
+        if (
+            name_node is None
+            or body is None
+            or not (name := safe_decode_text(name_node))
+        ):
+            continue
+        if (init_node := _py_init_method(body)) is not None:
+            params = tuple(
+                p for p in python_parameter_names(init_node) if p != cs.PY_KEYWORD_SELF
+            )
+            specs[name] = (params, _py_init_param_attrs(init_node, set(params)))
+        elif fields := _py_annotated_fields(body):
+            specs[name] = (fields, ())
+    return specs
 
 
 def _reached(fn: _Function, flow: FlowNames) -> set[int]:
@@ -536,7 +667,7 @@ class FlowCallees:
             if (
                 handed.name in calls.assigned
                 or changed
-                and (handed.name is None or handed.name in functions)
+                and (handed.name is None or handed.name in functions or handed.is_param)
             ):
                 slot = (
                     handed.position if handed.position is not None else handed.keyword
@@ -816,26 +947,63 @@ def _unwrap_single_expression_list(node: Node) -> Node | None:
     return exprs[0] if len(exprs) == 1 else None
 
 
+class _ScopeScanState:
+    __slots__ = (
+        "aliases",
+        "chained",
+        "handed",
+        "assigned",
+        "attr_calls",
+        "bound_by_scope",
+        "bound_text_by_scope",
+        "called_by_scope",
+        "params_by_scope",
+        "parent_scope",
+    )
+
+    def __init__(self, aliases: Mapping[str, str]) -> None:
+        self.aliases = aliases
+        self.chained: set[str] = set()
+        self.handed: list[_Handed] = []
+        self.assigned: set[str] = set()
+        self.attr_calls: set[str] = set()
+        self.bound_by_scope: dict[int, dict[str, set[str]]] = {}
+        self.bound_text_by_scope: dict[int, dict[str, set[str]]] = {}
+        self.called_by_scope: dict[int, set[str]] = {}
+        self.params_by_scope: dict[int, set[str]] = {}
+        self.parent_scope: dict[int, int] = {}
+
+    def is_enclosing_param(self, scope_id: int, name: str) -> bool:
+        cur: int | None = scope_id
+        while cur is not None:
+            if name in self.params_by_scope.get(cur, ()):
+                return True
+            cur = self.parent_scope.get(cur)
+        return False
+
+
 def _record_binding_node(
     node: Node,
-    aliases: Mapping[str, str],
-    bound: dict[str, set[str]],
-    assigned: set[str],
+    state: _ScopeScanState,
+    scope_id: int,
 ) -> None:
-    for variable, factory in _binding(node, aliases):
+    bound = state.bound_by_scope.setdefault(scope_id, {})
+    bound_text = state.bound_text_by_scope.setdefault(scope_id, {})
+    for variable, factory, factory_text in _binding(node, state.aliases):
         bound.setdefault(variable, set()).add(factory)
+        bound_text.setdefault(variable, set()).add(factory_text)
         if node.type not in (
             cs.TS_GO_SHORT_VAR_DECLARATION,
             cs.TS_CPP_INIT_DECLARATOR,
         ):
-            assigned.add(variable)
+            state.assigned.add(variable)
     if (
         node.type == cs.TS_PY_ASSIGNMENT
         and (target := node.child_by_field_name(cs.TS_FIELD_LEFT)) is not None
         and target.type == cs.TS_PY_IDENTIFIER
         and (text := safe_decode_text(target))
     ):
-        assigned.add(text)
+        state.assigned.add(text)
 
 
 def _handed_arg_entry(
@@ -844,21 +1012,27 @@ def _handed_arg_entry(
     position: int | None,
     keyword: str | None,
     value: Node,
-    aliases: Mapping[str, str],
+    state: _ScopeScanState,
+    scope_id: int,
 ) -> _Handed | None:
     if value.type in _FUNCTION_LITERALS:
         return _Handed(
             callee_name, position, keyword, None, callee_text, _FN_LITERAL_MARKER
         )
     if (value.type == cs.TS_PY_IDENTIFIER or value.type in _MEMBERS) and (
-        argument := _written_name(value, aliases)
+        argument := _written_name(value, state.aliases)
     ):
         arg_text = safe_decode_text(value) or argument
-        return _Handed(callee_name, position, keyword, argument, callee_text, arg_text)
+        is_param = value.type == cs.TS_PY_IDENTIFIER and state.is_enclosing_param(
+            scope_id, arg_text
+        )
+        return _Handed(
+            callee_name, position, keyword, argument, callee_text, arg_text, is_param
+        )
     if (
         value.type == cs.TS_CPP_COMPOUND_LITERAL_EXPRESSION
         and (type_node := value.child_by_field_name(cs.FIELD_TYPE)) is not None
-        and (type_name := _written_name(type_node, aliases))
+        and (type_name := _written_name(type_node, state.aliases))
     ):
         arg_text = safe_decode_text(value) or type_name
         return _Handed(callee_name, position, keyword, type_name, callee_text, arg_text)
@@ -869,64 +1043,72 @@ def _record_handed_args(
     node: Node,
     callee_name: str,
     callee_text: str,
-    aliases: Mapping[str, str],
-    handed: list[_Handed],
+    state: _ScopeScanState,
+    scope_id: int,
 ) -> None:
     for position, keyword, value in _arguments(node):
         entry = _handed_arg_entry(
-            callee_name, callee_text, position, keyword, value, aliases
+            callee_name, callee_text, position, keyword, value, state, scope_id
         )
         if entry is not None:
-            handed.append(entry)
+            state.handed.append(entry)
 
 
 def _record_call_node(
     node: Node,
-    aliases: Mapping[str, str],
-    called: set[str],
-    chained: set[str],
-    handed: list[_Handed],
-    attr_calls: set[str],
+    state: _ScopeScanState,
+    scope_id: int,
 ) -> None:
     callee = node.child_by_field_name(cs.FIELD_FUNCTION)
     if callee is None:
         return
     if callee.type == cs.TS_PY_IDENTIFIER and (text := safe_decode_text(callee)):
-        called.add(text)
+        state.called_by_scope.setdefault(scope_id, set()).add(text)
     if (
         callee.type == cs.TS_PY_ATTRIBUTE
         and (attr := callee.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE)) is not None
         and (attr_text := safe_decode_text(attr))
     ):
-        attr_calls.add(attr_text)
+        state.attr_calls.add(attr_text)
     inner = callee
     while inner is not None and inner.type in _CALLS:
         inner = inner.child_by_field_name(cs.FIELD_FUNCTION)
     if (
         inner is not callee
         and inner is not None
-        and (inner_name := _written_name(inner, aliases))
+        and (inner_name := _written_name(inner, state.aliases))
     ):
-        chained.add(inner_name)
-    if name := _written_name(callee, aliases):
+        state.chained.add(inner_name)
+    if name := _written_name(callee, state.aliases):
         callee_text = safe_decode_text(callee) or name
-        _record_handed_args(node, name, callee_text, aliases, handed)
+        _record_handed_args(node, name, callee_text, state, scope_id)
 
 
 def _resolve_aliased_factories(
-    bound_by_scope: Mapping[int, Mapping[str, set[str]]],
-    called_by_scope: Mapping[int, set[str]],
-    parent_scope: Mapping[int, int],
-) -> set[str]:
+    state: _ScopeScanState,
+) -> tuple[set[str], set[tuple[str, str]]]:
     aliased: set[str] = set()
-    for scope_id, called_names in called_by_scope.items():
-        cur: int | None = scope_id
-        while cur is not None:
-            if bound := bound_by_scope.get(cur):
-                for variable in called_names & bound.keys():
-                    aliased |= bound[variable]
-            cur = parent_scope.get(cur)
-    return aliased
+    bindings: set[tuple[str, str]] = set()
+    for scope_id, called_names in state.called_by_scope.items():
+        _collect_scope_aliases(state, scope_id, called_names, aliased, bindings)
+    return aliased, bindings
+
+
+def _collect_scope_aliases(
+    state: _ScopeScanState,
+    scope_id: int,
+    called_names: set[str],
+    aliased: set[str],
+    bindings: set[tuple[str, str]],
+) -> None:
+    cur: int | None = scope_id
+    while cur is not None:
+        if bound := state.bound_by_scope.get(cur):
+            bound_text = state.bound_text_by_scope.get(cur, {})
+            for variable in called_names & bound.keys():
+                aliased |= bound[variable]
+                bindings.update((variable, ft) for ft in bound_text.get(variable, ()))
+        cur = state.parent_scope.get(cur)
 
 
 def _scope_factories(
@@ -934,46 +1116,42 @@ def _scope_factories(
     aliases: Mapping[str, str],
     language: cs.SupportedLanguage,
     scope_types: frozenset[str],
-) -> tuple[set[str], set[str], list[_Handed], set[str], set[str]]:
-    """Walk `root` keeping `bound` and `called` per lexical function scope so
-    a variable bound in one function (`f, err := os.Open(...)`) is not paired
-    with an unrelated call of the same name in another (`f(pkg)`), while
-    nested closures still see bindings from enclosing functions."""
-    chained: set[str] = set()
-    handed: list[_Handed] = []
-    assigned: set[str] = set()
-    attr_calls: set[str] = set()
-    bound_by_scope: dict[int, dict[str, set[str]]] = {}
-    called_by_scope: dict[int, set[str]] = {}
-    parent_scope: dict[int, int] = {}
+    func_types: frozenset[str],
+) -> tuple[set[str], set[str], set[tuple[str, str]], list[_Handed], set[str], set[str]]:
+    """Walk `root` keeping `bound`, `called`, and enclosing parameters per
+    lexical scope so a variable bound in one function is not paired with an
+    unrelated call in another, while nested closures still see enclosing
+    bindings and parameters."""
+    state = _ScopeScanState(aliases)
+    param_reader = _PARAMETER_NAMES.get(language)
     stack: list[tuple[Node, int]] = [(root, 0)]
     next_scope = 1
     while stack:
         node, scope_id = stack.pop()
         if node is not root and node.type in scope_types:
-            parent_scope[next_scope] = scope_id
+            state.parent_scope[next_scope] = scope_id
             scope_id = next_scope
             next_scope += 1
+            if param_reader is not None and node.type in func_types:
+                state.params_by_scope[scope_id] = set(param_reader(node))
         stack.extend((child, scope_id) for child in node.children)
         if node.type in _BINDINGS:
-            _record_binding_node(
-                node, aliases, bound_by_scope.setdefault(scope_id, {}), assigned
-            )
+            _record_binding_node(node, state, scope_id)
         if node.type in _CALLS:
-            _record_call_node(
-                node,
-                aliases,
-                called_by_scope.setdefault(scope_id, set()),
-                chained,
-                handed,
-                attr_calls,
-            )
-    aliased = (
-        _resolve_aliased_factories(bound_by_scope, called_by_scope, parent_scope)
+            _record_call_node(node, state, scope_id)
+    aliased, factory_bindings = (
+        _resolve_aliased_factories(state)
         if language in _ALIAS_LANGUAGES
-        else set()
+        else (set(), set())
     )
-    return chained, aliased, handed, assigned, attr_calls
+    return (
+        state.chained,
+        aliased,
+        factory_bindings,
+        state.handed,
+        state.assigned,
+        state.attr_calls,
+    )
 
 
 _GO_LEXICAL_SCOPES = frozenset(
@@ -989,20 +1167,86 @@ _GO_LEXICAL_SCOPES = frozenset(
 )
 
 
+def _go_import_bindings(root: Node) -> tuple[tuple[str, str], ...]:
+    bindings: list[tuple[str, str]] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == _GO_IMPORT_SPEC:
+            if pair := _parse_go_import_spec(node):
+                bindings.append(pair)
+            continue
+        stack.extend(node.children)
+    return tuple(sorted(set(bindings)))
+
+
+def _parse_go_import_spec(node: Node) -> tuple[str, str] | None:
+    path_node = node.child_by_field_name(cs.KEY_PATH)
+    if path_node is None:
+        return None
+    raw_path = (safe_decode_text(path_node) or "").strip('"`')
+    if not raw_path:
+        return None
+    name_node = node.child_by_field_name(cs.FIELD_NAME)
+    if name_node is not None:
+        local = safe_decode_text(name_node) or ""
+        if local == "_":
+            return None
+        return (local, raw_path) if local else None
+    parts = raw_path.split("/")
+    local = parts[-1]
+    if len(parts) >= 2 and local.startswith("v") and local[1:].isdigit():
+        local = parts[-2]
+    return (local, raw_path) if local else None
+
+
+def _cpp_import_bindings(root: Node) -> tuple[tuple[str, str], ...]:
+    bindings: list[tuple[str, str]] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == _CPP_PREPROC_INCLUDE:
+            if (p := node.child_by_field_name(cs.KEY_PATH)) is not None and (
+                text := safe_decode_text(p)
+            ):
+                bindings.append(("#include", text))
+            continue
+        if node.type in (_CPP_USING_DECLARATION, _CPP_NAMESPACE_ALIAS):
+            if text := safe_decode_text(node):
+                bindings.append((node.type, " ".join(text.split())))
+            continue
+        stack.extend(node.children)
+    return tuple(sorted(set(bindings)))
+
+
+def _language_import_bindings(
+    root: Node, language: cs.SupportedLanguage
+) -> tuple[tuple[str, str], ...]:
+    if language == cs.SupportedLanguage.GO:
+        return _go_import_bindings(root)
+    if language == cs.SupportedLanguage.CPP:
+        return _cpp_import_bindings(root)
+    return ()
+
+
 def _file_calls(
     root: Node, aliases: Mapping[str, str], language: cs.SupportedLanguage
 ) -> FileCalls:
     """What the file's calls name (`FileCalls`), scoping alias bindings
-    (`f = factory(); f(...)`) to their enclosing lexical scope so unrelated
-    functions or inner blocks sharing a short variable name do not fabricate
-    factory calls."""
+    (`f = factory(); f(...)`) and enclosing parameters to their lexical scope."""
     spec = LANGUAGE_SPECS.get(language)
-    scope_types = frozenset(spec.function_node_types) if spec else frozenset()
+    func_types = frozenset(spec.function_node_types) if spec else frozenset()
+    scope_types = func_types
     if language == cs.SupportedLanguage.GO:
-        scope_types |= _GO_LEXICAL_SCOPES
-    chained, aliased, handed, assigned, attr_calls = _scope_factories(
-        root, aliases, language, scope_types
-    )
+        scope_types = func_types | _GO_LEXICAL_SCOPES
+    (
+        chained,
+        aliased,
+        factory_bindings,
+        handed,
+        assigned,
+        attr_calls,
+    ) = _scope_factories(root, aliases, language, scope_types, func_types)
     factories: set[str] = set()
     if language in _CHAINED_LANGUAGES:
         factories |= chained
@@ -1013,6 +1257,8 @@ def _file_calls(
         tuple(handed),
         frozenset(assigned),
         frozenset(attr_calls),
+        frozenset(factory_bindings),
+        _language_import_bindings(root, language),
     )
 
 
@@ -1023,30 +1269,66 @@ def extract_file_calls(root: Node, language: cs.SupportedLanguage) -> FileCalls:
     return _file_calls(root, aliases, language)
 
 
+def _qualify_expr(
+    text: str, import_map: Mapping[str, tuple[str, ...]], dot_imports: tuple[str, ...]
+) -> str:
+    if "." in text:
+        head, tail = text.split(".", 1)
+        if paths := import_map.get(head):
+            return f"{'|'.join(paths)}::{tail}"
+    elif dot_imports and text != _FN_LITERAL_MARKER:
+        return f"{'|'.join(dot_imports)}::{text}"
+    return text
+
+
 def call_site_fingerprint(calls: FileCalls, callables: Collection[str]) -> str:
     """Digest of a Go or C++ file's callback call sites (issue #3835).
 
-    Hashes the sorted unique (callee text, argument position, argument text)
-    triples whose argument names a callable in `callables` (or is a function
-    literal), together with sorted factory-alias callee names. A comment or
-    unrelated body edit keeps the digest, while gaining, changing or dropping
-    a callback moves it.
+    Hashes the sorted unique (callee, argument position, argument) triples
+    whose argument names a callable in `callables`, is a function literal, or
+    forwards an enclosing parameter, qualified by relevant Go imports (and
+    C++ includes/usings when callback sites exist), plus called factory-alias
+    `(var, factory)` bindings. A comment or unrelated edit keeps the digest,
+    while gaining, retargeting, swapping, or dropping a callback or factory
+    binding moves it.
     """
+    import_map: dict[str, list[str]] = {}
+    dot_imports: list[str] = []
+    cpp_directives: list[str] = []
+    for key, val in calls.import_bindings:
+        if key == ".":
+            dot_imports.append(val)
+        elif key in ("#include", _CPP_USING_DECLARATION, _CPP_NAMESPACE_ALIAS):
+            cpp_directives.append(f"{key}\t{val}")
+        else:
+            import_map.setdefault(key, []).append(val)
+    frozen_imports = {k: tuple(sorted(v)) for k, v in import_map.items()}
+    frozen_dots = tuple(sorted(dot_imports))
     entries = sorted(
         {
-            (handed.callee_text, handed.position, handed.arg_text)
+            (
+                _qualify_expr(handed.callee_text, frozen_imports, frozen_dots),
+                handed.position,
+                _qualify_expr(handed.arg_text, frozen_imports, frozen_dots),
+            )
             for handed in calls.handed
             if handed.position is not None
-            and (handed.name is None or handed.name in callables)
+            and (handed.name is None or handed.name in callables or handed.is_param)
         }
     )
     parts = [f"{callee}\t{position}\t{arg}" for callee, position, arg in entries]
     parts.extend(f"factory\t{name}" for name in sorted(calls.factories))
+    parts.extend(
+        f"factory_bind\t{var}\t{_qualify_expr(ftext, frozen_imports, frozen_dots)}"
+        for var, ftext in sorted(calls.factory_bindings)
+    )
+    if parts and cpp_directives:
+        parts.extend(sorted(cpp_directives))
     return hashlib.sha256("\n".join(parts).encode(cs.ENCODING_UTF8)).hexdigest()
 
 
-def _binding(node: Node, aliases: Mapping[str, str]) -> list[tuple[str, str]]:
-    """The (name, factory) a `name = factory(...)` binding pairs."""
+def _binding(node: Node, aliases: Mapping[str, str]) -> list[tuple[str, str, str]]:
+    """The (name, factory_simple, factory_text) a `name = factory(...)` binding pairs."""
     name_field, value_field = _BINDINGS[node.type]
     left = node.child_by_field_name(name_field)
     right = node.child_by_field_name(value_field)
@@ -1062,16 +1344,16 @@ def _binding(node: Node, aliases: Mapping[str, str]) -> list[tuple[str, str]]:
         and (function := right.child_by_field_name(cs.FIELD_FUNCTION)) is not None
         and (factory := _written_name(function, aliases))
     ):
-        return [(variable, factory)]
+        return [(variable, factory, safe_decode_text(function) or factory)]
     return []
 
 
 def _go_binding(
     left: Node, right: Node, aliases: Mapping[str, str]
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, str]]:
     left_items = [c for c in left.named_children if c.type != cs.TS_COMMENT]
     right_items = [c for c in right.named_children if c.type != cs.TS_COMMENT]
-    bindings: list[tuple[str, str]] = []
+    bindings: list[tuple[str, str, str]] = []
     for name_node, call in zip(left_items, right_items):
         if (
             name_node.type == cs.TS_PY_IDENTIFIER
@@ -1080,7 +1362,7 @@ def _go_binding(
             and (function := call.child_by_field_name(cs.FIELD_FUNCTION)) is not None
             and (factory := _written_name(function, aliases))
         ):
-            bindings.append((variable, factory))
+            bindings.append((variable, factory, safe_decode_text(function) or factory))
     return bindings
 
 
@@ -1329,6 +1611,25 @@ class FlowState:
                 queue.extend(meta.bases)
         return bound
 
+    def _collect_edited_ctor_fields(
+        self,
+        files: Mapping[str, FileFlowFunctions],
+        active: set[str],
+        fields: set[str],
+        classes: set[str],
+    ) -> None:
+        bound_classes = self._bound_ctor_classes()
+        for cls_qn, meta in self.field_ctors.items():
+            if meta.path not in active or cls_qn not in bound_classes:
+                continue
+            classes.add(cls_qn)
+            _add_ctor_fields(meta.params, meta.param_attrs, fields)
+            simple = cls_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+            if (flow := files.get(meta.path)) is not None and (
+                cur := flow.ctor_specs.get(simple)
+            ) is not None:
+                _add_ctor_fields(cur[0], cur[1], fields)
+
     def _affected_fields_and_classes(
         self,
         files: Mapping[str, FileFlowFunctions],
@@ -1341,20 +1642,17 @@ class FlowState:
             for cls_qn, fld in self.field_sites.get(key, ()):
                 fields.add(fld)
                 classes.add(cls_qn)
-        bound_classes = self._bound_ctor_classes()
-        for cls_qn, meta in self.field_ctors.items():
-            if meta.path in active and cls_qn in bound_classes:
-                classes.add(cls_qn)
-                attrs = dict(meta.param_attrs)
-                fields.update(attrs.get(p, p) for p in meta.params)
-                fields.update(attrs.values())
+        self._collect_edited_ctor_fields(files, active, fields, classes)
+        current_specs = _collect_current_ctor_specs(files)
         by_simple = self._ctors_by_simple_name()
         for key in active:
             if (flow := files.get(key)) is None or (
                 flow.language != cs.SupportedLanguage.PYTHON
             ):
                 continue
-            self._collect_new_site_fields(flow, functions, by_simple, fields, classes)
+            self._collect_new_site_fields(
+                flow, functions, by_simple, current_specs, fields, classes
+            )
         return fields, classes
 
     def _ctors_by_simple_name(self) -> dict[str, list[str]]:
@@ -1369,22 +1667,27 @@ class FlowState:
         flow: FileFlowFunctions,
         functions: Collection[str],
         by_simple: Mapping[str, list[str]],
+        current_specs: Mapping[str, list[_CtorSpec]],
         fields: set[str],
         classes: set[str],
     ) -> None:
         for handed in flow.calls.handed:
             if handed.name is not None and handed.name in functions:
-                self._record_new_site_handed(handed, by_simple, fields, classes)
+                self._record_new_site_handed(
+                    handed, by_simple, current_specs, fields, classes
+                )
 
     def _record_new_site_handed(
         self,
         handed: _Handed,
         by_simple: Mapping[str, list[str]],
+        current_specs: Mapping[str, list[_CtorSpec]],
         fields: set[str],
         classes: set[str],
     ) -> None:
         matched = by_simple.get(handed.callee)
-        if not matched:
+        live = current_specs.get(handed.callee)
+        if not matched and not live:
             if handed.keyword is not None:
                 fields.add(handed.keyword)
             return
@@ -1393,10 +1696,47 @@ class FlowState:
         )
         if slot is None:
             return
-        for cls_qn in matched:
+        for cls_qn in matched or ():
             classes.add(cls_qn)
             if (fld := self._resolve_ctor_field(cls_qn, slot)) is not None:
                 fields.add(fld)
+        for params, param_attrs in live or ():
+            if (fld := _resolve_spec_field(params, param_attrs, slot)) is not None:
+                fields.add(fld)
+
+
+def _add_ctor_fields(
+    params: tuple[str, ...],
+    param_attrs: tuple[tuple[str, str], ...],
+    fields: set[str],
+) -> None:
+    attrs = dict(param_attrs)
+    fields.update(attrs.get(p, p) for p in params)
+    fields.update(attrs.values())
+
+
+def _collect_current_ctor_specs(
+    files: Mapping[str, FileFlowFunctions],
+) -> dict[str, list[_CtorSpec]]:
+    specs: dict[str, list[_CtorSpec]] = {}
+    for flow in files.values():
+        for simple, spec in flow.ctor_specs.items():
+            specs.setdefault(simple, []).append(spec)
+    return specs
+
+
+def _resolve_spec_field(
+    params: tuple[str, ...],
+    param_attrs: tuple[tuple[str, str], ...],
+    slot: int | str,
+) -> str | None:
+    if isinstance(slot, int):
+        param = params[slot] if slot < len(params) else None
+    else:
+        param = slot if slot in params else None
+    if param is None:
+        return slot if isinstance(slot, str) else None
+    return dict(param_attrs).get(param, param)
 
 
 def _match_ctor_param(meta: CtorMeta, key: int | str) -> str | None:
