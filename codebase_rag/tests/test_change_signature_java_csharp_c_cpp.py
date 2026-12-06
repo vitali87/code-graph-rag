@@ -851,6 +851,8 @@ class TestCppChangeSignature:
                     "int tpl_ov(TBox<unsigned int> b) { return (int)b.v; }\n"
                     "int ptr_ov(int * const *p);\n"
                     "int ptr_ov(int ** const p) { return **p; }\n"
+                    "int paren_ptr(int *p);\n"
+                    "int paren_ptr(int (* const p)) { return *p; }\n"
                     "int cmp_ov(long x) { return (int)x; }\n"
                     "int cmp_ov(decltype(1 < 2) const b) { return b ? 1 : 0; }\n"
                     "int drop_def(int count, int x = sizeof(count));\n"
@@ -1113,6 +1115,21 @@ class TestCppChangeSignature:
         cpp_src = (root / "cpp_cases.cpp").read_text(encoding="utf-8")
         assert "int ptr_ov(int * const *p);" in cpp_src
         assert "int ptr_ov(int ** const p, int extra) { return **p; }" in cpp_src
+
+        # 4a0c. Parenthesized top-level pointer cv (`int (* const p)`) matches `int *p`.
+        paren_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.cpp_cases.paren_ptr",
+            ["p", "int extra"],
+            mapping={"extra": "=0"},
+            reingest=updater.reingest,
+        )
+        assert paren_rep.applied, paren_rep.message
+        cpp_src = (root / "cpp_cases.cpp").read_text(encoding="utf-8")
+        assert "int paren_ptr(int *p, int extra);" in cpp_src
+        assert "int paren_ptr(int (* const p), int extra) { return *p; }" in cpp_src
 
         # 4a. C++ equivalent canonical type collision (`int` vs `signed int`) refuses.
         # 4a1. `decltype(1 < 2) const` strips top-level `const` despite `<` inside parens.

@@ -162,14 +162,24 @@ def _direct_cv_nodes(node: Node, source: bytes) -> list[Node]:
     ]
 
 
+def _unwrap_parens(node: Node | None) -> Node | None:
+    cur = node
+    while cur is not None and cur.type in (
+        "parenthesized_declarator",
+        "abstract_parenthesized_declarator",
+    ):
+        cur = cur.named_children[0] if cur.named_children else None
+    return cur
+
+
 def _top_level_param_pointer(decl: Node | None) -> Node | None:
     """Return the parameter's own outermost pointer declarator (wrapping only the name)."""
-    cur = decl
+    cur = _unwrap_parens(decl)
     while cur is not None and cur.type in (
         "pointer_declarator",
         "abstract_pointer_declarator",
     ):
-        inner = cur.child_by_field_name("declarator")
+        inner = _unwrap_parens(cur.child_by_field_name("declarator"))
         if inner is None or inner.type == "identifier":
             return cur
         cur = inner
@@ -184,7 +194,23 @@ def _cpp_param_omissions(
     end: int,
 ) -> tuple[list[tuple[int, int]], list[Node]]:
     omit: list[tuple[int, int]] = []
+    outer = child.child_by_field_name("declarator")
+    while outer is not None and outer.type in (
+        "parenthesized_declarator",
+        "abstract_parenthesized_declarator",
+    ):
+        if outer.end_byte <= end:
+            omit.append((outer.start_byte, outer.start_byte + 1))
+            omit.append((outer.end_byte - 1, outer.end_byte))
+        outer = outer.named_children[0] if outer.named_children else None
     ident = param_declarator_name(child)
+    while (
+        ident is not None
+        and ident.parent is not None
+        and ident.parent.type == "parenthesized_declarator"
+        and len(ident.parent.named_children) == 1
+    ):
+        ident = ident.parent
     if (
         ident is not None
         and child.start_byte <= ident.start_byte
@@ -206,7 +232,7 @@ def _cpp_param_omissions(
 
 def _canonical_cpp_param_type(child: Node, source: bytes, end: int) -> str:
     """Canonicalize a C++ parameter AST node while preserving nested template cv."""
-    decl = child.child_by_field_name("declarator")
+    decl = _unwrap_parens(child.child_by_field_name("declarator"))
     by_value = decl is None or decl.type == "identifier"
     type_node = child.child_by_field_name("type")
     omit, top_cv = _cpp_param_omissions(child, decl, type_node, source, end)
