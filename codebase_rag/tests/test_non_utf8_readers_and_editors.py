@@ -28,6 +28,7 @@ from loguru import logger
 
 from codebase_rag import constants as cs
 from codebase_rag.context_slice import context
+from codebase_rag.editing.patcher import Patcher, PatcherError
 from codebase_rag.editing.rename import RenameRefused, rename
 from codebase_rag.editing.transaction import TransactionConflict, TransactionError
 from codebase_rag.graph_query import QueryFn, definition
@@ -789,3 +790,212 @@ class TestEncodingReviewRegressions:
         with pytest.raises(TransactionError, match=r"\.git"):
             svc.replace("old($A)", "new($A)", language="python", dry_run=False)
         assert hook.read_text(encoding="utf-8") == "x = old(1)\n"
+
+    @pytest.mark.asyncio
+    async def test_python_normalized_coding_cookies_read_and_edit(
+        self, tmp_path: Path
+    ) -> None:
+        utf8_unix = tmp_path / "unix.py"
+        utf8_unix.write_bytes(
+            '# -*- coding: utf-8-unix -*-\ndef greet():\n    return "café"\n'.encode()
+        )
+        bom_unix = tmp_path / "bom_unix.py"
+        bom_unix.write_bytes(
+            codecs.BOM_UTF8
+            + b'# -*- coding: utf-8-unix -*-\ndef hello():\n    return "ok"\n'
+        )
+        latin1_unix = tmp_path / "latin_unix.py"
+        latin1_unix.write_bytes(
+            b'# -*- coding: latin-1-unix -*-\ndef calc():\n    return "caf\xe9"\n'
+        )
+
+        reader = FileReader(str(tmp_path))
+        r1 = await reader.read_file("unix.py")
+        assert r1.error_message is None
+        assert r1.content is not None
+        assert "café" in r1.content
+
+        r2 = await reader.read_file("bom_unix.py")
+        assert r2.error_message is None
+        assert r2.content is not None
+        assert "hello" in r2.content
+
+        r3 = await reader.read_file("latin_unix.py")
+        assert r3.error_message is None
+        assert r3.content is not None
+        assert "café" in r3.content
+
+        editor = FileEditor(str(tmp_path))
+        e1 = editor.apply_code_block("unix.py", 'return "café"', 'return "café!"')
+        assert e1.success, e1.error_message
+        assert "café!".encode() in utf8_unix.read_bytes()
+
+        e3 = editor.apply_code_block("latin_unix.py", 'return "café"', 'return "señor"')
+        assert e3.success, e3.error_message
+        assert b'"se\xf1or"' in latin1_unix.read_bytes()
+
+        patcher = Patcher(tmp_path)
+        patcher.replace_identifier_at("unix.py", 2, 4, "greet", "salute")
+        patched = patcher.apply()
+        assert b"def salute():" in patched["unix.py"].content
+
+    @pytest.mark.asyncio
+    async def test_raw_unicode_escape_non_roundtrip_is_refused_for_edits(
+        self, tmp_path: Path
+    ) -> None:
+        raw_py = tmp_path / "escape.py"
+        original = b'# coding: raw_unicode_escape\nx = "\\u005cU0000000a"\ny = 1\n'
+        raw_py.write_bytes(original)
+
+        editor = FileEditor(str(tmp_path))
+        surgical = editor.apply_code_block("escape.py", "y = 1", "y = 2")
+        assert not surgical.success
+        assert surgical.error_message is not None
+        assert "escape.py" in surgical.error_message
+        assert "raw_unicode_escape" in surgical.error_message
+        assert raw_py.read_bytes() == original
+
+        full = await editor.edit_file(
+            "escape.py",
+            '# coding: raw_unicode_escape\nx = "\\U0000000a"\ny = 2\n',
+        )
+        assert not full.success
+        assert full.error_message is not None
+        assert "escape.py" in full.error_message
+        assert "raw_unicode_escape" in full.error_message
+        assert raw_py.read_bytes() == original
+
+        patcher = Patcher(tmp_path)
+        with pytest.raises(PatcherError, match="raw_unicode_escape"):
+            patcher.replace_identifier_at("escape.py", 3, 0, "y", "z")
+        assert raw_py.read_bytes() == original
+
+    @pytest.mark.asyncio
+    async def test_legacy_surgical_edit_matches_reader_display_and_preserves_bytes(
+        self, tmp_path: Path
+    ) -> None:
+        legacy = tmp_path / "legacy.c"
+        legacy.write_bytes(
+            b"/* caf\xe9 */\n"
+            b"/* bad \xf0\x90\x80 seq */\n"
+            b"int calc(void) {\n    return 1;\n}\n"
+        )
+        reader = FileReader(str(tmp_path))
+        read_res = await reader.read_file("legacy.c")
+        assert read_res.error_message is None
+        assert read_res.content is not None
+        assert "/* caf\ufffd */" in read_res.content
+
+        editor = FileEditor(str(tmp_path))
+        target = (
+            "/* caf\ufffd */\n/* bad \ufffd seq */\nint calc(void) {\n    return 1;\n}"
+        )
+        replacement = (
+            "/* caf\ufffd */\n/* bad \ufffd seq */\nint calc(void) {\n    return 2;\n}"
+        )
+        res = editor.apply_code_block("legacy.c", target, replacement)
+        assert res.success, res.error_message
+        data = legacy.read_bytes()
+        assert data == (
+            b"/* caf\xe9 */\n"
+            b"/* bad \xf0\x90\x80 seq */\n"
+            b"int calc(void) {\n    return 2;\n}\n"
+        )
+        assert b"\xef\xbf\xbd" not in data
+
+        # Ambiguous display targets (distinct legacy bytes displayed identically) refuse.
+        ambig = tmp_path / "ambig.c"
+        ambig_raw = b"/* caf\xe9 */\nint a = 1;\n/* caf\xe8 */\nint a = 1;\n"
+        ambig.write_bytes(ambig_raw)
+        ambig_res = editor.apply_code_block(
+            "ambig.c",
+            "/* caf\ufffd */\nint a = 1;",
+            "/* caf\ufffd */\nint a = 2;",
+        )
+        assert not ambig_res.success
+        assert ambig_res.error_message is not None
+        assert "2" in ambig_res.error_message
+        assert ambig.read_bytes() == ambig_raw
+
+        # Introducing a new U+FFFD on a modified line refuses instead of writing EF BF BD.
+        bad_res = editor.apply_code_block(
+            "legacy.c",
+            "/* caf\ufffd */",
+            "/* new \ufffd */",
+        )
+        assert not bad_res.success
+        assert bad_res.error_message is not None
+        assert "legacy.c" in bad_res.error_message
+        assert b"\xef\xbf\xbd" not in legacy.read_bytes()
+
+    @pytest.mark.asyncio
+    async def test_legacy_full_file_edit_preserves_bytes_and_refuses_lossy_writes(
+        self, tmp_path: Path
+    ) -> None:
+        legacy = tmp_path / "legacy.c"
+        legacy.write_bytes(b"/* caf\xe9 */\nint f(void) { return 1; }\n")
+        reader = FileReader(str(tmp_path))
+        read_res = await reader.read_file("legacy.c")
+        assert read_res.content is not None
+
+        editor = FileEditor(str(tmp_path))
+        updated_text = read_res.content.replace("return 1;", "return 2;")
+        res = await editor.edit_file("legacy.c", updated_text)
+        assert res.success, res.error_message
+        assert legacy.read_bytes() == b"/* caf\xe9 */\nint f(void) { return 2; }\n"
+
+        # Editing the legacy comment line while leaving U+FFFD in it must refuse.
+        lossy = await editor.edit_file(
+            "legacy.c", "/* changed \ufffd */\nint f(void) { return 2; }\n"
+        )
+        assert not lossy.success
+        assert lossy.error_message is not None
+        assert "legacy.c" in lossy.error_message
+        assert legacy.read_bytes() == b"/* caf\xe9 */\nint f(void) { return 2; }\n"
+
+        # Deleting one of two distinct legacy lines that display identically is ambiguous.
+        ambig = tmp_path / "two.c"
+        ambig_raw = b"/* \xe9 */\n/* \xe8 */\n"
+        ambig.write_bytes(ambig_raw)
+        ambig_res = await editor.edit_file("two.c", "/* \ufffd */\n")
+        assert not ambig_res.success
+        assert ambig_res.error_message is not None
+        assert ambig.read_bytes() == ambig_raw
+
+        # Explicitly replacing the comment with clean UTF-8 succeeds.
+        clean = await editor.edit_file(
+            "legacy.c", "/* cafe */\nint f(void) { return 3; }\n"
+        )
+        assert clean.success, clean.error_message
+        assert legacy.read_bytes() == b"/* cafe */\nint f(void) { return 3; }\n"
+
+    def test_ast_grep_rollback_does_not_overwrite_concurrent_save(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from codebase_rag.tools import ast_grep_service as ags
+
+        first = tmp_path / "a.py"
+        second = tmp_path / "b.py"
+        first.write_text("x = old(1)\n", encoding="utf-8")
+        second.write_text("y = old(2)\n", encoding="utf-8")
+
+        real_atomic = ags._atomic_write_bytes
+        concurrent_save = b"x = concurrent_editor_save(1)\n"
+        written: list[str] = []
+
+        def _failing_second_write(path: Path, content: bytes) -> None:
+            if path.name == "a.py" and "a.py" not in written:
+                real_atomic(path, content)
+                written.append("a.py")
+                return
+            if path.name == "b.py":
+                first.write_bytes(concurrent_save)
+                raise OSError("disk full")
+            real_atomic(path, content)
+
+        monkeypatch.setattr(ags, "_atomic_write_bytes", _failing_second_write)
+        svc = AstGrepService(str(tmp_path))
+        with pytest.raises(TransactionConflict, match=r"a\.py"):
+            svc.replace("old($A)", "new($A)", language="python", dry_run=False)
+        assert first.read_bytes() == concurrent_save
+        assert second.read_text(encoding="utf-8") == "y = old(2)\n"

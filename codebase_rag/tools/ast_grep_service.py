@@ -131,6 +131,31 @@ def _verify_planned_unchanged(
             raise TransactionConflict(cs.EDIT_CONFLICT.format(path=rel))
 
 
+def _rollback_applied_writes(
+    applied: list[tuple[Path, str, bytes, bytes]],
+) -> list[str]:
+    """Restore each written file only when disk still holds the bytes we wrote."""
+    conflicts: list[str] = []
+    for abs_path, rel, raw, encoded in reversed(applied):
+        try:
+            if is_symlink_entry(abs_path) or not is_regular_file(abs_path):
+                conflicts.append(rel)
+                continue
+            if abs_path.read_bytes() != encoded:
+                conflicts.append(rel)
+                logger.warning(
+                    ls.EDIT_TX_RESTORE_FAILED,
+                    path=rel,
+                    error="concurrent modification detected during rollback",
+                )
+                continue
+            _atomic_write_bytes(abs_path, raw)
+        except OSError as restore_error:
+            conflicts.append(rel)
+            logger.error(ls.EDIT_TX_RESTORE_FAILED, path=rel, error=restore_error)
+    return conflicts
+
+
 def _commit_planned_writes(
     project_root: Path,
     planned: list[tuple[Path, str, bytes, bytes]],
@@ -138,19 +163,20 @@ def _commit_planned_writes(
     """Verify every planned file still matches disk, then replace atomically."""
     with repo_write_lock(project_root):
         _verify_planned_unchanged(project_root, planned)
-        applied: list[tuple[Path, str, bytes]] = []
+        applied: list[tuple[Path, str, bytes, bytes]] = []
         try:
             for abs_path, rel, raw, encoded in planned:
                 _atomic_write_bytes(abs_path, encoded)
-                applied.append((abs_path, rel, raw))
-        except Exception:
-            for abs_path, rel, raw in reversed(applied):
-                try:
-                    _atomic_write_bytes(abs_path, raw)
-                except OSError as restore_error:
-                    logger.error(
-                        ls.EDIT_TX_RESTORE_FAILED, path=rel, error=restore_error
+                applied.append((abs_path, rel, raw, encoded))
+        except Exception as write_exc:
+            conflicts = _rollback_applied_writes(applied)
+            if conflicts:
+                raise TransactionConflict(
+                    cs.EDIT_ROLLBACK_CONFLICT.format(
+                        paths=cs.SEPARATOR_COMMA_SPACE.join(conflicts),
+                        error=write_exc,
                     )
+                ) from write_exc
             raise
 
 

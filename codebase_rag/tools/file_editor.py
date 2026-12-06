@@ -24,9 +24,11 @@ from ..types_defs import AfterWrite, FunctionMatch
 from ..utils.source_encoding import (
     SourceEncodingError,
     decode_for_edit,
+    decode_legacy_display_map,
     encode_for_edit,
     encode_full_file,
     grammar_bytes,
+    reconstruct_legacy_bytes,
 )
 from . import tool_descriptions as td
 
@@ -90,6 +92,67 @@ def _ambiguous_lines(text: _StoredText, starts: list[int]) -> str:
     if len(lines) > cs.SURGICAL_MATCH_LINES_SHOWN:
         shown += cs.SURGICAL_MORE_LINES
     return shown
+
+
+def _locate_unique_span(
+    text: _StoredText,
+    file_path: str,
+    target_block: str,
+    failed: EditResult,
+) -> tuple[int, int] | EditResult:
+    target = _in_view(target_block)
+    starts = text.match_starts(target)
+    if not starts:
+        logger.error(ls.EDITOR_BLOCK_NOT_FOUND.format(path=file_path))
+        logger.debug(ls.EDITOR_LOOKING_FOR, block=repr(target_block))
+        return failed
+    # Replacing the first of several matches edits a place the caller
+    # may not have meant, so an ambiguous target changes nothing.
+    if len(starts) > 1:
+        logger.warning(
+            ls.EDITOR_MULTIPLE_OCCURRENCES.format(path=file_path, count=len(starts))
+        )
+        return EditResult(
+            file_path=file_path,
+            error_message=cs.MSG_SURGICAL_AMBIGUOUS.format(
+                path=file_path,
+                count=len(starts),
+                lines=_ambiguous_lines(text, starts),
+            ),
+        )
+    return text.stored_offset(starts[0]), text.stored_offset(starts[0] + len(target))
+
+
+def _apply_legacy_surgical_edit(
+    full_path: Path,
+    file_path: str,
+    raw_bytes: bytes,
+    target_block: str,
+    replacement_block: str,
+    failed: EditResult,
+) -> EditResult:
+    """Match a surgical target against the reader's U+FFFD display view of a
+    legacy non-UTF-8 file, splicing exact original bytes outside the match."""
+    bom, display_text, byte_offsets = decode_legacy_display_map(raw_bytes)
+    body = raw_bytes[len(bom) :]
+    text = _StoredText(display_text)
+    located = _locate_unique_span(text, file_path, target_block, failed)
+    if isinstance(located, EditResult):
+        return located
+    disp_begin, disp_end = located
+    byte_begin = byte_offsets[disp_begin]
+    byte_end = byte_offsets[disp_end]
+    raw_slice = body[byte_begin:byte_end]
+    replacement = _in_view(replacement_block).replace(cs.LINE_FEED, text.newline())
+    replacement_bytes = reconstruct_legacy_bytes(
+        raw_slice, replacement, display_path=file_path
+    )
+    if replacement_bytes == raw_slice:
+        logger.warning(ls.EDITOR_NO_CHANGES_IDENTICAL)
+        return failed
+    full_path.write_bytes(bom + body[:byte_begin] + replacement_bytes + body[byte_end:])
+    logger.success(ls.TOOL_FILE_EDIT_SURGICAL_SUCCESS.format(path=file_path))
+    return EditResult(file_path=file_path)
 
 
 def _node_source(node: Node) -> str | None:
@@ -309,35 +372,24 @@ class FileEditor:
         replacement_block: str,
         failed: EditResult,
     ) -> EditResult:
+        raw_bytes = full_path.read_bytes()
         decoded, codec, errors = decode_for_edit(
-            full_path.read_bytes(), full_path, display_path=file_path
+            raw_bytes, full_path, display_path=file_path
         )
+        if errors == cs.DECODE_ERRORS_SURROGATEESCAPE:
+            return _apply_legacy_surgical_edit(
+                full_path,
+                file_path,
+                raw_bytes,
+                target_block,
+                replacement_block,
+                failed,
+            )
         text = _StoredText(decoded)
-
-        target = _in_view(target_block)
-        starts = text.match_starts(target)
-        if not starts:
-            logger.error(ls.EDITOR_BLOCK_NOT_FOUND.format(path=file_path))
-            logger.debug(ls.EDITOR_LOOKING_FOR, block=repr(target_block))
-            return failed
-
-        # Replacing the first of several matches edits a place the caller
-        # may not have meant, so an ambiguous target changes nothing.
-        if len(starts) > 1:
-            logger.warning(
-                ls.EDITOR_MULTIPLE_OCCURRENCES.format(path=file_path, count=len(starts))
-            )
-            return EditResult(
-                file_path=file_path,
-                error_message=cs.MSG_SURGICAL_AMBIGUOUS.format(
-                    path=file_path,
-                    count=len(starts),
-                    lines=_ambiguous_lines(text, starts),
-                ),
-            )
-
-        begin = text.stored_offset(starts[0])
-        end = text.stored_offset(starts[0] + len(target))
+        located = _locate_unique_span(text, file_path, target_block, failed)
+        if isinstance(located, EditResult):
+            return located
+        begin, end = located
         replacement = _in_view(replacement_block).replace(cs.LINE_FEED, text.newline())
         original_content = text.stored
         modified_content = (

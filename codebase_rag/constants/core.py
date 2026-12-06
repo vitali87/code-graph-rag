@@ -46,8 +46,19 @@ SOURCE_ENCODING_BOM_CONFLICT = (
     "encoding {codec!r}"
 )
 SOURCE_ENCODING_UNDECODABLE = "{path} could not be decoded as {codec!r}: {error}"
+SOURCE_ENCODING_NON_ROUNDTRIP = (
+    "{path} declares encoding {codec!r}, which does not round-trip its bytes "
+    "cleanly, so it cannot be edited safely"
+)
+SOURCE_ENCODING_LOSSY_WRITE = (
+    "{path} contains non-UTF-8 bytes that cannot be round-tripped safely from "
+    "the supplied replacement text"
+)
 SOURCE_ENCODING_BINARY = (
     "{path} appears to be a binary file and cannot be edited as text"
+)
+EDIT_ROLLBACK_CONFLICT = (
+    "Write failed ({error}); rollback skipped concurrently modified file(s): {paths}"
 )
 # Codec names (as `codecs.lookup` normalises them) whose bytes the grammar
 # already reads as they are, so a source declaring one needs no transcoding.

@@ -17,6 +17,7 @@ line (`extract_source_lines`) decode it with the same declaration.
 from __future__ import annotations
 
 import codecs
+import difflib
 import io
 import re
 from pathlib import Path
@@ -29,6 +30,28 @@ from .. import logs as ls
 _CODING_COOKIE = re.compile(cs.PY_CODING_COOKIE_PATTERN)
 _BLANK_OR_COMMENT_LINE = re.compile(cs.PY_CODING_BLANK_LINE_PATTERN)
 _ASCII_TEXT = cs.ASCII_BYTES.decode(cs.ENCODING_ASCII)
+_NORMAL_LATIN1_PREFIXES = ("latin-1", "iso-8859-1", "iso-latin-1")
+_PHYSICAL_BYTE_LINE = re.compile(rb"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+")
+_LINE_BREAK_STR = re.compile(r"\r\n?")
+
+
+def _normalize_python_cookie(cookie: str) -> str:
+    """Normalize a PEP 263 coding cookie as CPython's `get_normal_name` does.
+
+    Handles editor-suffixed spellings such as `utf-8-unix` and `latin-1-unix`
+    that Python accepts even though `codecs.lookup` rejects them directly.
+    """
+    enc = cookie[:12].lower().replace("_", "-")
+    if enc == cs.ENCODING_UTF8 or enc.startswith(f"{cs.ENCODING_UTF8}-"):
+        return cs.ENCODING_UTF8
+    if enc == cs.ENCODING_LATIN1:
+        return cookie
+    if any(
+        enc == prefix or enc.startswith(f"{prefix}-")
+        for prefix in _NORMAL_LATIN1_PREFIXES
+    ):
+        return "iso-8859-1"
+    return cookie
 
 
 def _coding_cookie(source: bytes) -> str | None:
@@ -47,7 +70,9 @@ def _coding_cookie(source: bytes) -> str | None:
 
 def _is_utf8(codec: str) -> bool:
     try:
-        return codecs.lookup(codec).name in cs.UTF8_CODEC_NAMES
+        return (
+            codecs.lookup(_normalize_python_cookie(codec)).name in cs.UTF8_CODEC_NAMES
+        )
     except LookupError:
         return False
 
@@ -70,21 +95,22 @@ def _declared_codec(source: bytes, path: Path) -> str | None:
         return cs.ENCODING_UTF8_SIG
     if (cookie := _coding_cookie(source)) is None:
         return None
+    normalized = _normalize_python_cookie(cookie)
     try:
-        codecs.lookup(cookie)
+        codecs.lookup(normalized)
     except LookupError:
         logger.warning(ls.PY_ENCODING_UNKNOWN.format(path=path, codec=cookie))
         return None
     # A codec that is not a text encoding raises LookupError on `bytes.decode`
     # even though `codecs.lookup` knows it.
     try:
-        ascii_compatible = cs.ASCII_BYTES.decode(cookie) == _ASCII_TEXT
+        ascii_compatible = cs.ASCII_BYTES.decode(normalized) == _ASCII_TEXT
     except (LookupError, UnicodeError):
         ascii_compatible = False
     if not ascii_compatible:
         logger.warning(ls.PY_ENCODING_UNSUPPORTED.format(path=path, codec=cookie))
         return None
-    return cookie
+    return normalized
 
 
 def _decode(source: bytes, codec: str, path: Path) -> str | None:
@@ -158,9 +184,10 @@ class SourceEncodingError(Exception):
         self.is_binary = is_binary
 
 
-def _validate_python_codec(cookie: str, display: str) -> None:
+def _validate_python_codec(cookie: str, display: str) -> str:
+    normalized = _normalize_python_cookie(cookie)
     try:
-        codecs.lookup(cookie)
+        codecs.lookup(normalized)
     except LookupError as exc:
         raise SourceEncodingError(
             display,
@@ -168,7 +195,7 @@ def _validate_python_codec(cookie: str, display: str) -> None:
             cs.SOURCE_ENCODING_UNKNOWN.format(path=display, codec=cookie),
         ) from exc
     try:
-        ascii_compatible = cs.ASCII_BYTES.decode(cookie) == _ASCII_TEXT
+        ascii_compatible = cs.ASCII_BYTES.decode(normalized) == _ASCII_TEXT
     except (LookupError, UnicodeError):
         ascii_compatible = False
     if not ascii_compatible:
@@ -176,6 +203,30 @@ def _validate_python_codec(cookie: str, display: str) -> None:
             display,
             cookie,
             cs.SOURCE_ENCODING_UNSUPPORTED.format(path=display, codec=cookie),
+        )
+    return normalized
+
+
+def _verify_python_roundtrip(
+    source: bytes, text: str, codec: str, display: str
+) -> None:
+    """Refuse edit views whose codec alters untouched bytes on round-trip
+    (e.g. `raw_unicode_escape` rewriting escape sequences)."""
+    if _is_utf8(codec):
+        return
+    try:
+        roundtripped = encode_source(text, codec)
+    except UnicodeError as exc:
+        raise SourceEncodingError(
+            display,
+            codec,
+            cs.SOURCE_ENCODING_NON_ROUNDTRIP.format(path=display, codec=codec),
+        ) from exc
+    if roundtripped != source:
+        raise SourceEncodingError(
+            display,
+            codec,
+            cs.SOURCE_ENCODING_NON_ROUNDTRIP.format(path=display, codec=codec),
         )
 
 
@@ -204,8 +255,8 @@ def _decode_python_strict(source: bytes, display: str) -> tuple[str, str]:
             source, cs.ENCODING_UTF8_SIG, display
         ), cs.ENCODING_UTF8_SIG
     if (cookie := _coding_cookie(source)) is not None:
-        _validate_python_codec(cookie, display)
-        return _decode_strict(source, cookie, display), cookie
+        normalized = _validate_python_codec(cookie, display)
+        return _decode_strict(source, normalized, display), normalized
     return _decode_strict(source, cs.ENCODING_UTF8, display), cs.ENCODING_UTF8
 
 
@@ -217,6 +268,116 @@ def _decode_other_utf8(source: bytes) -> tuple[str, str] | None:
         return source.decode(codec), codec
     except UnicodeError:
         return None
+
+
+def decode_legacy_display_map(source: bytes) -> tuple[bytes, str, list[int]]:
+    """Decode legacy non-UTF-8 `source` the way `decode_for_read` displays it,
+    returning `(bom, display_text, byte_offsets)` where `body[offsets[i]:offsets[i+1]]`
+    are the exact original bytes for `display_text[i]`."""
+    bom = codecs.BOM_UTF8 if source.startswith(codecs.BOM_UTF8) else b""
+    body = source[len(bom) :]
+    mv = memoryview(body)
+    parts: list[str] = []
+    offsets: list[int] = [0]
+    pos = 0
+    total = len(body)
+    while pos < total:
+        try:
+            chunk, _ = codecs.utf_8_decode(mv[pos:], cs.DECODE_ERRORS_STRICT, True)
+        except UnicodeDecodeError as exc:
+            if exc.start:
+                valid, _ = codecs.utf_8_decode(
+                    mv[pos : pos + exc.start], cs.DECODE_ERRORS_STRICT, True
+                )
+                parts.append(valid)
+                off = pos
+                for ch in valid:
+                    off += len(ch.encode(cs.ENCODING_UTF8))
+                    offsets.append(off)
+            bad_end = pos + exc.end
+            parts.append(cs.UNICODE_REPLACEMENT_CHAR)
+            offsets.append(bad_end)
+            pos = bad_end
+        else:
+            parts.append(chunk)
+            off = pos
+            for ch in chunk:
+                off += len(ch.encode(cs.ENCODING_UTF8))
+                offsets.append(off)
+            break
+    return bom, "".join(parts), offsets
+
+
+def _reconstruct_legacy_pass(
+    raw_lines: list[bytes],
+    old_keys: list[str],
+    new_lines: list[str],
+    new_keys: list[str],
+    display_path: str,
+    *,
+    reverse: bool,
+) -> bytes:
+    if reverse:
+        raw_seq = list(reversed(raw_lines))
+        old_seq = list(reversed(old_keys))
+        new_seq = list(reversed(new_lines))
+        new_key_seq = list(reversed(new_keys))
+    else:
+        raw_seq, old_seq, new_seq, new_key_seq = (
+            raw_lines,
+            old_keys,
+            new_lines,
+            new_keys,
+        )
+    matcher = difflib.SequenceMatcher(None, old_seq, new_key_seq, autojunk=False)
+    chunks: list[bytes] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            chunks.extend(raw_seq[i1:i2])
+        elif tag in ("replace", "insert"):
+            for line in new_seq[j1:j2]:
+                if cs.UNICODE_REPLACEMENT_CHAR in line:
+                    raise SourceEncodingError(
+                        display_path,
+                        cs.ENCODING_UTF8,
+                        cs.SOURCE_ENCODING_LOSSY_WRITE.format(path=display_path),
+                    )
+                chunks.append(line.encode(cs.ENCODING_UTF8))
+    if reverse:
+        chunks.reverse()
+    return b"".join(chunks)
+
+
+def reconstruct_legacy_bytes(
+    existing_raw: bytes, new_text: str, *, display_path: str
+) -> bytes:
+    """Re-encode `new_text` against legacy non-UTF-8 `existing_raw`, preserving
+    every untouched line's exact bytes and refusing any unmapped or ambiguous
+    U+FFFD replacement character (issue #3152)."""
+    bom = codecs.BOM_UTF8 if existing_raw.startswith(codecs.BOM_UTF8) else b""
+    body = existing_raw[len(bom) :]
+    raw_lines = _PHYSICAL_BYTE_LINE.findall(body)
+    old_keys = [
+        _LINE_BREAK_STR.sub(
+            cs.LINE_FEED, line.decode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_REPLACE)
+        )
+        for line in raw_lines
+    ]
+    new_lines = io.StringIO(new_text, newline=cs.NEWLINE_UNTRANSLATED).readlines()
+    new_keys = [_LINE_BREAK_STR.sub(cs.LINE_FEED, line) for line in new_lines]
+    forward = _reconstruct_legacy_pass(
+        raw_lines, old_keys, new_lines, new_keys, display_path, reverse=False
+    )
+    backward = _reconstruct_legacy_pass(
+        raw_lines, old_keys, new_lines, new_keys, display_path, reverse=True
+    )
+    if forward != backward:
+        raise SourceEncodingError(
+            display_path,
+            cs.ENCODING_UTF8,
+            cs.SOURCE_ENCODING_LOSSY_WRITE.format(path=display_path),
+        )
+    return bom + forward
 
 
 def decode_for_edit(
@@ -237,6 +398,7 @@ def decode_for_edit(
     display = display_path if display_path is not None else str(path)
     if path.suffix in cs.PY_EXTENSIONS:
         text, codec = _decode_python_strict(source, display)
+        _verify_python_roundtrip(source, text, codec, display)
         return text, codec, cs.DECODE_ERRORS_STRICT
     if (wide := _wide_bom(source)) is not None:
         bom, codec, _reader_codec = wide
@@ -316,11 +478,30 @@ def _first_two_lines_bytes(text: str) -> bytes:
 def _python_edit_codec(text: str, codec: str, display: str) -> str:
     """Target codec for an edited Python source, honouring any changed cookie."""
     if (cookie := _coding_cookie(_first_two_lines_bytes(text))) is not None:
-        _validate_python_codec(cookie, display)
-        if codec == cs.ENCODING_UTF8_SIG and _is_utf8(cookie):
+        normalized = _validate_python_codec(cookie, display)
+        if codec == cs.ENCODING_UTF8_SIG and _is_utf8(normalized):
             return cs.ENCODING_UTF8_SIG
-        return cookie
+        return normalized
     return cs.ENCODING_UTF8_SIG if codec == cs.ENCODING_UTF8_SIG else cs.ENCODING_UTF8
+
+
+def _check_existing_python_roundtrip(
+    existing_bytes: bytes, new_content: str, display: str
+) -> None:
+    if not existing_bytes or existing_bytes.startswith(codecs.BOM_UTF8):
+        return
+    if (cookie := _coding_cookie(existing_bytes)) is None:
+        return
+    try:
+        existing_codec = _validate_python_codec(cookie, display)
+    except SourceEncodingError:
+        return
+    if _is_utf8(existing_codec):
+        return
+    if _python_edit_codec(new_content, existing_codec, display) != existing_codec:
+        return
+    text = _decode_strict(existing_bytes, existing_codec, display)
+    _verify_python_roundtrip(existing_bytes, text, existing_codec, display)
 
 
 def encode_for_edit(
@@ -359,6 +540,7 @@ def encode_full_file(
     """Encode a full-file replacement preserving declared/BOM encodings."""
     display = display_path if display_path is not None else str(path)
     if path.suffix in cs.PY_EXTENSIONS:
+        _check_existing_python_roundtrip(existing_bytes, new_content, display)
         existing_codec = (
             cs.ENCODING_UTF8_SIG
             if existing_bytes.startswith(codecs.BOM_UTF8)
@@ -367,12 +549,21 @@ def encode_full_file(
         return encode_for_edit(new_content, existing_codec, path, display_path=display)
     if (wide := _wide_bom(existing_bytes)) is not None:
         return encode_for_edit(new_content, wide[1], path, display_path=display)
-    codec = (
-        cs.ENCODING_UTF8_SIG
-        if existing_bytes.startswith(codecs.BOM_UTF8)
-        else cs.ENCODING_UTF8
-    )
-    return encode_for_edit(new_content, codec, path, display_path=display)
+    if not existing_bytes or _decode_other_utf8(existing_bytes) is not None:
+        codec = (
+            cs.ENCODING_UTF8_SIG
+            if existing_bytes.startswith(codecs.BOM_UTF8)
+            else cs.ENCODING_UTF8
+        )
+        return encode_for_edit(new_content, codec, path, display_path=display)
+    if b"\x00" in existing_bytes:
+        raise SourceEncodingError(
+            display,
+            cs.ENCODING_UTF8,
+            cs.SOURCE_ENCODING_BINARY.format(path=display),
+            is_binary=True,
+        )
+    return reconstruct_legacy_bytes(existing_bytes, new_content, display_path=display)
 
 
 def strict_python_source_view(
@@ -388,6 +579,7 @@ def strict_python_source_view(
     display = display_path if display_path is not None else str(path)
     if language == cs.SupportedLanguage.PYTHON:
         text, codec = _decode_python_strict(source, display)
+        _verify_python_roundtrip(source, text, codec, display)
         if _is_utf8(codec):
             return source, None
         return text.encode(cs.ENCODING_UTF8), codec
