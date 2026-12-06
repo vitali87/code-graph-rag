@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import TypedDict
 
@@ -152,55 +153,58 @@ def _execute(
                 + 'if [ "$gate_status" -eq 0 ]; then CI_GATE=success; fi\n'
             )
         scripts.append(script)
-    return subprocess.run(
-        [
-            bash,
-            "--noprofile",
-            "--norc",
-            "-e",
-            "-o",
-            "pipefail",
-            "-c",
-            STUBS + "\n".join(scripts),
-        ],
-        env={
-            **os.environ,
-            "GITHUB_REPOSITORY": REPO,
-            "GITHUB_REF": "refs/heads/main",
-            "GITHUB_SHA": SHA,
-            "GITHUB_TOKEN": "unused-test-token",
-            "PARENT_SHA": SHA,
-            "EXPECTED_WORKFLOW_ID": str(WORKFLOW_ID),
-            "CI_WAIT_ATTEMPTS": "2",
-            "GH_WORKFLOW": json.dumps(
-                dict(
-                    id=WORKFLOW_ID,
-                    name="CI",
-                    path=".github/workflows/ci.yml",
-                    state="active",
-                )
-            ),
-            "GH_PAGES": pages,
-            "GH_RUNS_EXIT": "0",
-            "GH_WORKFLOW_EXIT": "0",
-            "GH_NEXT_PAGES": "",
-            "NEW_VERSION": "0.0.951",
-            "RELEASE": str(release).lower(),
-            "CI_GATE": "skipped",
-            "DEFERRED_RELEASE_MARKER": MARKER,
-            "MERGE_COUNT_MARKER": COUNT_MARKER,
-            "MERGE_COUNT": "",
-            "MERGE_COUNT_FROM": "",
-            "GITHUB_OUTPUT": os.devnull,
-            "GITHUB_STEP_SUMMARY": os.devnull,
-            **(env or {}),
-        },
-        capture_output=True,
-        text=True,
-        encoding=cs.ENCODING_UTF8,
-        check=False,
-        timeout=15,
-    )
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        return subprocess.run(
+            [
+                bash,
+                "--noprofile",
+                "--norc",
+                "-e",
+                "-o",
+                "pipefail",
+                "-c",
+                STUBS + "\n".join(scripts),
+            ],
+            cwd=tmp_dir,
+            env={
+                **os.environ,
+                "GITHUB_REPOSITORY": REPO,
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_SHA": SHA,
+                "GITHUB_TOKEN": "unused-test-token",
+                "PARENT_SHA": SHA,
+                "EXPECTED_WORKFLOW_ID": str(WORKFLOW_ID),
+                "CI_WAIT_ATTEMPTS": "2",
+                "GH_WORKFLOW": json.dumps(
+                    dict(
+                        id=WORKFLOW_ID,
+                        name="CI",
+                        path=".github/workflows/ci.yml",
+                        state="active",
+                    )
+                ),
+                "GH_PAGES": pages,
+                "GH_RUNS_EXIT": "0",
+                "GH_WORKFLOW_EXIT": "0",
+                "GH_NEXT_PAGES": "",
+                "NEW_VERSION": "0.0.951",
+                "RELEASE": str(release).lower(),
+                "CI_GATE": "skipped",
+                "DEFERRED_RELEASE_MARKER": MARKER,
+                "MERGE_COUNT_MARKER": COUNT_MARKER,
+                "MERGE_COUNT": "",
+                "MERGE_COUNT_FROM": "",
+                "GITHUB_OUTPUT": str(tmp_dir / "github_output"),
+                "GITHUB_STEP_SUMMARY": str(tmp_dir / "github_step_summary"),
+                **(env or {}),
+            },
+            capture_output=True,
+            text=True,
+            encoding=cs.ENCODING_UTF8,
+            check=False,
+            timeout=15,
+        )
 
 
 def _assert_deferred(result: subprocess.CompletedProcess[str]) -> None:
