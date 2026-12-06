@@ -190,3 +190,42 @@ def test_lua_colon_method_rename_refuses_uncovered_dot_read_reference(
             dry_run=False,
         )
     assert (root / "lib/account.lua").read_text(encoding="utf-8") == account_src
+
+
+def test_lua_plain_function_and_stdlib_member_reads_are_not_blocked(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / PROJECT
+    root.mkdir(parents=True)
+    (root / "util.lua").write_text(
+        "local builtin = string.format\n"
+        "local function format(x)\n"
+        '  return builtin("%s", x)\n'
+        "end\n"
+        "return format(1)\n",
+        encoding="utf-8",
+    )
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.util.format",
+        "render",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    text = (root / "util.lua").read_text(encoding="utf-8")
+    assert "local builtin = string.format" in text
+    assert "local function render(x)" in text
+    assert "return render(1)" in text

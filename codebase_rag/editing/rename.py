@@ -3004,7 +3004,12 @@ class Renamer:
         if language is None:
             return [], ()
         kind = _target_kind(label)
-        owners = _owners(hierarchy)
+        owners = (
+            _lua_table_owners(hierarchy, self.project, definition)
+            if language == cs.SupportedLanguage.LUA
+            and kind is cs.RenameTargetKind.FUNCTION
+            else _owners(hierarchy)
+        )
         owner_paths = frozenset(s.path for s in definitions)
         target = Target(
             old_name,
@@ -3988,6 +3993,25 @@ def _target_kind(label: str | None) -> cs.RenameTargetKind:
             return cs.RenameTargetKind.METHOD
         case _:
             return cs.RenameTargetKind.TYPE
+
+
+def _lua_table_owners(
+    hierarchy: list[str], project: str, definition_path: str
+) -> frozenset[str]:
+    """Table names owning a Lua table/colon function, empty for plain functions."""
+    rel_parts = Path(definition_path).with_suffix("").parts
+    module_qns = {cs.SEPARATOR_DOT.join((project, *rel_parts))}
+    if rel_parts and rel_parts[-1] == "init":
+        module_qns.add(cs.SEPARATOR_DOT.join((project, *rel_parts[:-1])))
+    owners: set[str] = set()
+    for member in hierarchy:
+        owner_qn = _owner_class(member)
+        if not owner_qn:
+            continue
+        if cs.LUA_METHOD_SEPARATOR not in member and owner_qn in module_qns:
+            continue
+        owners.add(owner_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1])
+    return frozenset(owners)
 
 
 def _owners(hierarchy: list[str]) -> frozenset[str]:

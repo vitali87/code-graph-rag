@@ -988,6 +988,33 @@ def _type_use(file: _File, token: Node, access: _Access) -> bool | None:
     return file.qualified_type_use(_text(receiver), receiver.start_byte)
 
 
+_LUA_STDLIB_TABLES = frozenset(
+    {
+        "string",
+        "table",
+        "math",
+        "io",
+        "os",
+        "coroutine",
+        "debug",
+        "utf8",
+        "package",
+        "bit32",
+        "_G",
+    }
+)
+
+
+def _lua_unrelated_receiver(file: _File, receiver: Node) -> bool:
+    head = _text(receiver).split(cs.SEPARATOR_DOT, 1)[0].strip()
+    if head in _LUA_STDLIB_TABLES:
+        return True
+    bound = file._bound_at(head, receiver.start_byte)
+    if isinstance(bound, tuple) and bound:
+        return not _reaches(bound, file.modules.home) and not _possibly_project(bound)
+    return False
+
+
 def _function_use(file: _File, token: Node, access: _Access) -> bool | None:
     """A function by its bare name, or through its module (`util.helper`,
     `util::helper`, a name the file imports the module as). Through anything
@@ -1008,8 +1035,11 @@ def _function_use(file: _File, token: Node, access: _Access) -> bool | None:
     # indexed as Functions rather than Methods, so a dot-index value read
     # (`local f = Account.fmt`) is not recorded by a call edge and would
     # silently become `nil` unless held as refusal-only evidence (#3065).
-    if file.language == cs.SupportedLanguage.LUA and (
-        file.own_module or file.may_hold_owner
+    if (
+        file.language == cs.SupportedLanguage.LUA
+        and file.target.owners
+        and (file.own_module or file.may_hold_owner)
+        and not _lua_unrelated_receiver(file, receiver)
     ):
         return False
     return None
