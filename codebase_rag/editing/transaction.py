@@ -56,12 +56,15 @@ class StagedFile(NamedTuple):
 
     `mode` is the permission bits the file had when it was staged (`None`
     when absent), so a restore of a deleted executable is executable again.
+    `after_mode` overrides the mode written on the forward apply (for example
+    carrying a moved script's executable bits) while keeping `mode` for undo.
     """
 
     path: str
     before: bytes | None
     after: bytes | None
     mode: int | None = None
+    after_mode: int | None = None
 
 
 class TransactionOutcome(NamedTuple):
@@ -272,7 +275,13 @@ class EditTransaction:
         staged = self._overlay.get(key)
         return staged.after if staged is not None else self._current(key)
 
-    def stage(self, rel_path: str | Path, content: str | bytes | None) -> StagedFile:
+    def stage(
+        self,
+        rel_path: str | Path,
+        content: str | bytes | None,
+        *,
+        mode: int | None = None,
+    ) -> StagedFile:
         """Set a file's full content; `None` deletes it. Later stages win."""
         self._check_open()
         key = self._relative(rel_path)
@@ -286,11 +295,12 @@ class EditTransaction:
         )
         existing = self._overlay.get(key)
         if existing is not None:
-            before, mode = existing.before, existing.mode
+            before, orig_mode = existing.before, existing.mode
         else:
-            before, mode = self._current(key), _mode_of(self.repo_root / key)
-        staged = StagedFile(key, before, after, mode)
-        if before == after:
+            before, orig_mode = self._current(key), _mode_of(self.repo_root / key)
+        after_mode = mode if mode is not None else orig_mode
+        staged = StagedFile(key, before, after, orig_mode, after_mode)
+        if before == after and after_mode == orig_mode:
             # Staging what is already there is not an edit; forgetting a
             # no-op also lets a later real stage of the same path start
             # from the disk state again.
@@ -395,8 +405,11 @@ class EditTransaction:
         done: list[StagedFile] = []
         try:
             for staged in self.staged:
+                write_mode = (
+                    staged.after_mode if staged.after_mode is not None else staged.mode
+                )
                 _write_file(
-                    _contained(self.repo_root, staged.path), staged.after, staged.mode
+                    _contained(self.repo_root, staged.path), staged.after, write_mode
                 )
                 done.append(staged)
             if self._record:
@@ -539,6 +552,26 @@ def record_transaction(
         }
     )
     _save_history(repo_root, entries)
+
+
+def record_file_mutation(
+    repo_root: Path,
+    rel_path: str,
+    before: bytes | None,
+    after: bytes | None,
+    mode: int | None = None,
+    *,
+    _lock: bool = True,
+) -> str | None:
+    """Append an already-applied single-file write to edit history for undo (#3868)."""
+    if before == after:
+        return None
+    root = repo_root.resolve()
+    tx_id = uuid.uuid4().hex[: cs.EDIT_TRANSACTION_ID_LENGTH]
+    staged = (StagedFile(rel_path, before, after, mode),)
+    with _repo_lock(root) if _lock else nullcontext():
+        record_transaction(root, tx_id, staged, VerificationResult(True))
+    return tx_id
 
 
 def entry_files(entry: dict) -> list[StagedFile]:

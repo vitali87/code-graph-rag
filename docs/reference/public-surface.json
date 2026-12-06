@@ -5061,6 +5061,37 @@
       "needs_extra": null
     },
     {
+      "name": "delete_file",
+      "input_schema": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
       "name": "delete_project",
       "input_schema": {
         "properties": {
@@ -5077,6 +5108,54 @@
         "read_only_hint": false,
         "destructive_hint": true,
         "idempotent_hint": true,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
+      "name": "edits_show",
+      "input_schema": {
+        "properties": {
+          "count": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "include_diff": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "edits_undo",
+      "input_schema": {
+        "properties": {
+          "count": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": false,
         "open_world_hint": false
       },
       "served_read_only": false,
@@ -5488,6 +5567,44 @@
         "required": [
           "qualified_name",
           "target_module"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
+      "name": "move_file",
+      "input_schema": {
+        "properties": {
+          "dest_path": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "overwrite": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": "string"
+          },
+          "rewrite_imports": {
+            "type": "boolean"
+          },
+          "source_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_path",
+          "dest_path"
         ],
         "type": "object"
       },

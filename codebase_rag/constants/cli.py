@@ -1008,6 +1008,35 @@ EDIT_UNDO_GRAPH_NOT_INDEXED = (
     "No graph to update: project {project} is not indexed "
     "(pass --project if the edit was made under another name)"
 )
+# MCP file lifecycle & undo operations (issue #3868).
+FILE_OP_OUTSIDE_ROOT = "Path {path!r} is outside the repository root"
+FILE_OP_RESTRICTED = "Refusing to modify restricted or sensitive path {path!r}"
+FILE_OP_NOT_FOUND = "File {path!r} does not exist"
+FILE_OP_IS_DIR = "Path {path!r} is a directory, not a regular file"
+FILE_OP_SAME_PATH = "Source and destination paths are identical: {path!r}"
+FILE_OP_DEST_EXISTS = (
+    "Destination {path!r} already exists; pass overwrite=true to replace it"
+)
+FILE_OP_DELETE_HAS_USAGES = "Refusing to delete {path!r}: {count} live usage(s) remain; pass force=true to delete anyway"
+FILE_OP_DELETE_PLANNED = "Delete file {path!r}"
+FILE_OP_MOVE_PLANNED = "Move {src!r} -> {dst!r}"
+FILE_OP_MOVE_PARSE_FAILED = (
+    "Move aborted: rewriting imports would leave {files} unparsable"
+)
+FILE_OP_MOVE_UNREWRITABLE_IMPORTS = (
+    "Move aborted: cannot safely retarget import(s) in {sites}; "
+    "update them manually or pass rewrite_imports=false"
+)
+MCP_DIFF_SENSITIVE_REDACTED = "[diff redacted: sensitive path {path!r}]"
+EDIT_KEY_AFTER_MODE = "after_mode"
+MCP_EDITS_COUNT_INVALID = "count must be at least 1, got {count}"
+KEY_REWRITTEN_IMPORTS = "rewritten_imports"
+KEY_RESTORED_FILES = "restored_files"
+KEY_GRAPH_SYNCED = "graph_synced"
+KEY_TRANSACTIONS = "transactions"
+KEY_UNDONE = "undone"
+KEY_USAGES = "usages"
+KEY_DELTA = "delta"
 EDIT_UNDO_GRAPH_STALE = (
     "The files are restored but the graph was not updated ({error}); it still "
     "describes the undone edit. Run '{command}' to bring it in line."
