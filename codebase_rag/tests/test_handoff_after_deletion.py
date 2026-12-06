@@ -607,3 +607,30 @@ def test_fresh_updater_reingest_after_julia_file_deletion_reresolves_nested_modu
         and '"resolution":"exact"' in line
         for line in got
     )
+
+
+def test_julia_deleted_module_ancestor_skips_symlink_replacement(
+    tmp_path: Path,
+) -> None:
+    files = {
+        **JULIA_FILE_SCOPE_FIXTURE,
+        "src/a.jl": "module B\nusing Other: g\nrun() = g(1)\nend\n",
+    }
+    repo = _write(tmp_path / "repo", files)
+    outside = tmp_path / "secret.jl"
+    outside.write_text("module B\nsecret_leak() = 42\nend\n", encoding="utf-8")
+    state = tmp_path / "changed" / "state"
+    with _embedded_graph(tmp_path / "changed.sqlite") as ingestor:
+        reused = _updater(repo, ingestor, state_dir=state, handoff_dir=None)
+        reused.run()
+        ancestor = repo / "src/a.jl"
+        ancestor.unlink()
+        try:
+            ancestor.symlink_to(outside)
+        except OSError:
+            pytest.skip("symlinks unavailable on this platform")
+        (repo / "src/a/B.jl").unlink()
+        reused.reingest([], deleted=["src/a/B.jl"])
+        got = canonical(ingestor.export_graph_to_dict(), repo)
+
+    assert not any("secret_leak" in line for line in got)

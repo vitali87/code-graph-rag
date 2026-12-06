@@ -6800,7 +6800,13 @@ class GraphUpdater:
         module_paths: Mapping[str, Path],
     ) -> Path | None:
         if (path := module_paths.get(ancestor_qn)) is not None:
-            return path if path.suffix == cs.EXT_JL and path.is_file() else None
+            if path.suffix != cs.EXT_JL:
+                return None
+            try:
+                key = cached_relative_path(path, self.repo_path).as_posix()
+            except ValueError:
+                return None
+            return self._member_file_on_disk(key)
         rel = PurePosixPath(
             *ancestor_qn[len(project_prefix) :].split(cs.SEPARATOR_DOT)
         ).with_suffix(cs.EXT_JL)
