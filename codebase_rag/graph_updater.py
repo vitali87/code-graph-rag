@@ -1058,7 +1058,7 @@ def _flow_state_file(state_dir: Path, project_name: str) -> Path:
 def _load_flow_state(state_path: Path) -> FlowState | None:
     try:
         loaded = loads_json(state_path.read_text(encoding=cs.ENCODING_UTF8))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     return FlowState.from_json_dict(loaded)
 
@@ -2363,6 +2363,8 @@ class GraphUpdater:
         self._pending_parser_fingerprint: str | None = None
         self._pending_flow_state: FlowState | None = None
         self._had_prior_hash_cache = False
+        self._python_flow_rebuilt_this_run = False
+        self._flow_unreadable_py = False
         self._flow_call_sites_this_run: dict[str, FileCalls] = {}
         self._flow_reparsed_files: list[tuple[Path, cs.SupportedLanguage]] = []
         # Package paths read from the graph before Pass 1 of an incremental
@@ -3902,6 +3904,8 @@ class GraphUpdater:
         self._pending_parser_fingerprint = None
         self._pending_flow_state = None
         self._had_prior_hash_cache = False
+        self._python_flow_rebuilt_this_run = False
+        self._flow_unreadable_py = False
         self._flow_call_sites_this_run = {}
         self._flow_reparsed_files = []
         self._captured_trace_edges = []
@@ -10496,7 +10500,7 @@ class GraphUpdater:
         candidates: Mapping[str, FileFlowFunctions | None],
         moves: _FlowMoves | None,
     ) -> list[str]:
-        if prior_flow_state is None:
+        if prior_flow_state is None or not prior_flow_state.python_complete:
             return self._fallback_python_field_keys(files, moves)
         if not (
             prior_flow_state.field_sites
@@ -10517,21 +10521,22 @@ class GraphUpdater:
         )
         return prior_flow_state.field_closure_keys(files, held, gone, functions)
 
-    @staticmethod
     def _fallback_python_field_keys(
-        files: Mapping[str, FileFlowFunctions], moves: _FlowMoves | None
+        self, files: Mapping[str, FileFlowFunctions], moves: _FlowMoves | None
     ) -> list[str]:
-        """When the persisted flow-state file is missing or corrupt on a batch
-        incremental sync, bring in all eligible Python files whenever a Python
-        file is touched so callable-field metadata rebuilds completely instead
-        of dropping edges (CodeRabbit, PR #3900)."""
-        if moves is None or not moves.fallback_py_keys:
+        """When the persisted flow-state file is missing, corrupt, or has an
+        incomplete Python baseline on a batch incremental sync, bring in all
+        eligible Python files whenever a Python file is touched so
+        callable-field metadata rebuilds completely instead of dropping edges
+        (Greptile + CodeRabbit, PR #3900)."""
+        if moves is None or moves.fallback_py_keys is None:
             return []
         touches_python = any(
             flow.language == cs.SupportedLanguage.PYTHON for flow in files.values()
         ) or any(key.endswith(".py") for key in moves.gone)
         if not touches_python:
             return []
+        self._python_flow_rebuilt_this_run = True
         gone = set(moves.gone)
         return sorted(
             key
@@ -10562,14 +10567,18 @@ class GraphUpdater:
     def _build_updated_flow_state(
         self, deleted_keys: Collection[str], *, is_full_build: bool
     ) -> FlowState:
-        state = (
-            FlowState()
-            if is_full_build
-            else (
-                _load_flow_state(_flow_state_file(self.state_dir, self.project_name))
-                or FlowState()
+        rebuilt_py = self._python_flow_rebuilt_this_run and not self._flow_unreadable_py
+        if is_full_build:
+            state = FlowState(python_complete=not self._flow_unreadable_py)
+        else:
+            prior = _load_flow_state(
+                _flow_state_file(self.state_dir, self.project_name)
             )
-        )
+            state = (
+                prior if prior is not None else FlowState(python_complete=rebuilt_py)
+            )
+            if rebuilt_py:
+                state.python_complete = True
         reparsed_by_key: dict[str, tuple[Path, cs.SupportedLanguage]] = {
             cached_relative_path(fp, self.repo_path).as_posix(): (fp, lang)
             for fp, lang in self._flow_reparsed_files
@@ -11216,6 +11225,7 @@ class GraphUpdater:
     def _stash_parser_fingerprint(self, scan: _FileScan, is_full_build: bool) -> None:
         """Stash the parser fingerprint when this run covered the project."""
         unreadable_keys = scan.unreadable_keys
+        self._flow_unreadable_py = any(key.endswith(".py") for key in unreadable_keys)
         new_hashes = scan.new_hashes
         unmarked_unreadable = {
             key
@@ -12209,24 +12219,21 @@ class GraphUpdater:
 
     def _require_flow_state_for_reingest(
         self,
-        present: Mapping[str, Path],
-        gone: Mapping[str, Path],
+        all_keys: Collection[str],
         hashes: FileHashCache,
     ) -> None:
-        """Refuse scoped re-ingest of Python files when other Python files are
-        cached but the persisted flow-state file is missing or corrupt, so
-        callable-field edges cannot be silently dropped (CodeRabbit, #3900)."""
-        if not any(key.endswith(".py") for key in (*present, *gone)):
+        """Refuse scoped re-ingest whenever the final rewrite set touches any
+        Python file while other Python files are cached and the persisted
+        flow-state file is missing, corrupt, or has an incomplete Python
+        baseline, so callable-field edges cannot be silently dropped
+        (CodeRabbit, #3900)."""
+        rewritten = set(all_keys)
+        if not any(key.endswith(".py") for key in rewritten):
             return
-        if not any(
-            key.endswith(".py") and key not in present and key not in gone
-            for key in hashes
-        ):
+        if not any(key.endswith(".py") and key not in rewritten for key in hashes):
             return
-        if (
-            _load_flow_state(_flow_state_file(self.state_dir, self.project_name))
-            is None
-        ):
+        prior = _load_flow_state(_flow_state_file(self.state_dir, self.project_name))
+        if prior is None or not prior.python_complete:
             raise RuntimeError("callable-flow state unavailable; run a full sync")
 
     def _reingest_callable_flow_closure(
@@ -12777,6 +12784,8 @@ class GraphUpdater:
         self.reingest_scope = ()
         self._missing_grammar_files.clear()
         self._reingest_pinned_sources = {}
+        self._python_flow_rebuilt_this_run = False
+        self._flow_unreadable_py = False
         self._flow_call_sites_this_run = {}
         self._flow_reparsed_files = []
         self.ast_grep_tier.reset_unparsed()
@@ -12838,7 +12847,6 @@ class GraphUpdater:
                     {*present, *gone, *survivors, *affected}
                 )
             )
-            self._require_flow_state_for_reingest(present, gone, hashes)
             reingest_flow_cache: dict[str, tuple[bytes, FileFlowFunctions | None]] = {}
 
             def read_reingest_flow(key: str, path: Path) -> bytes | None:
@@ -12863,6 +12871,7 @@ class GraphUpdater:
                 )
             )
             all_keys = sorted({*present, *gone, *survivors, *affected})
+            self._require_flow_state_for_reingest(all_keys, hashes)
             captured = self._capture_inbound_edges(all_keys)
             captured_trace = self._capture_trace_edges(all_keys)
         except Exception as exc:

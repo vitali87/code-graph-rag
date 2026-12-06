@@ -169,6 +169,7 @@ class _Handed(NamedTuple):
     arg_text: str = ""
     is_param: bool = False
     factory_texts: tuple[str, ...] = ()
+    caller: str = ""
 
 
 class FileCalls(NamedTuple):
@@ -959,6 +960,7 @@ class _ScopeScanState:
         "bound_text_by_scope",
         "called_by_scope",
         "params_by_scope",
+        "fn_name_by_scope",
         "parent_scope",
     )
 
@@ -972,6 +974,7 @@ class _ScopeScanState:
         self.bound_text_by_scope: dict[int, dict[str, set[str]]] = {}
         self.called_by_scope: dict[int, set[str]] = {}
         self.params_by_scope: dict[int, set[str]] = {}
+        self.fn_name_by_scope: dict[int, str] = {}
         self.parent_scope: dict[int, int] = {}
 
     def is_enclosing_param(self, scope_id: int, name: str) -> bool:
@@ -981,6 +984,14 @@ class _ScopeScanState:
                 return True
             cur = self.parent_scope.get(cur)
         return False
+
+    def enclosing_function_name(self, scope_id: int) -> str:
+        cur: int | None = scope_id
+        while cur is not None:
+            if name := self.fn_name_by_scope.get(cur):
+                return name
+            cur = self.parent_scope.get(cur)
+        return ""
 
     def factory_texts_for(self, scope_id: int, callee_text: str) -> tuple[str, ...]:
         if "." in callee_text or "::" in callee_text:
@@ -1125,6 +1136,21 @@ def _collect_scope_aliases(
         cur = state.parent_scope.get(cur)
 
 
+def _record_scope_metadata(
+    node: Node,
+    scope_id: int,
+    state: _ScopeScanState,
+    func_types: frozenset[str],
+    language: cs.SupportedLanguage,
+) -> None:
+    if node.type not in func_types:
+        return
+    if (param_reader := _PARAMETER_NAMES.get(language)) is not None:
+        state.params_by_scope[scope_id] = set(param_reader(node))
+    if fn_name := get_handler(language).extract_function_name(node):
+        state.fn_name_by_scope[scope_id] = fn_name
+
+
 def _scope_factories(
     root: Node,
     aliases: Mapping[str, str],
@@ -1137,7 +1163,6 @@ def _scope_factories(
     unrelated call in another, while nested closures still see enclosing
     bindings and parameters."""
     state = _ScopeScanState(aliases)
-    param_reader = _PARAMETER_NAMES.get(language)
     stack: list[tuple[Node, int]] = [(root, 0)]
     next_scope = 1
     while stack:
@@ -1146,8 +1171,7 @@ def _scope_factories(
             state.parent_scope[next_scope] = scope_id
             scope_id = next_scope
             next_scope += 1
-            if param_reader is not None and node.type in func_types:
-                state.params_by_scope[scope_id] = set(param_reader(node))
+            _record_scope_metadata(node, scope_id, state, func_types, language)
         stack.extend((child, scope_id) for child in node.children)
         if node.type in _BINDINGS:
             _record_binding_node(node, state, scope_id)
@@ -1160,7 +1184,8 @@ def _scope_factories(
     )
     resolved_handed = [
         handed._replace(
-            factory_texts=state.factory_texts_for(scope_id, handed.callee_text)
+            factory_texts=state.factory_texts_for(scope_id, handed.callee_text),
+            caller=state.enclosing_function_name(scope_id),
         )
         for scope_id, handed in state.handed
     ]
@@ -1341,6 +1366,7 @@ def call_site_fingerprint(calls: FileCalls, callables: Collection[str]) -> str:
     entries = sorted(
         {
             (
+                handed.caller,
                 _qualify_callee_with_factories(handed, frozen_imports, frozen_dots),
                 handed.position,
                 _qualify_expr(handed.arg_text, frozen_imports, frozen_dots),
@@ -1350,7 +1376,10 @@ def call_site_fingerprint(calls: FileCalls, callables: Collection[str]) -> str:
             and (handed.name is None or handed.name in callables or handed.is_param)
         }
     )
-    parts = [f"{callee}\t{position}\t{arg}" for callee, position, arg in entries]
+    parts = [
+        f"{caller}\t{callee}\t{position}\t{arg}"
+        for caller, callee, position, arg in entries
+    ]
     parts.extend(f"factory\t{name}" for name in sorted(calls.factories))
     parts.extend(
         f"factory_bind\t{var}\t{_qualify_expr(ftext, frozen_imports, frozen_dots)}"
@@ -1472,6 +1501,7 @@ class FlowState:
     field_calls: dict[str, set[str]] = field(default_factory=dict)
     field_ctors: dict[str, CtorMeta] = field(default_factory=dict)
     call_site_fps: dict[str, str] = field(default_factory=dict)
+    python_complete: bool = True
 
     def is_non_empty(self) -> bool:
         return bool(
@@ -1504,6 +1534,7 @@ class FlowState:
         call_site_fps: dict[str, JsonValue] = dict(sorted(self.call_site_fps.items()))
         return {
             "version": _FLOW_STATE_VERSION,
+            "python_complete": self.python_complete,
             "field_sites": field_sites,
             "field_calls": field_calls,
             "field_ctors": field_ctors,
@@ -1515,23 +1546,33 @@ class FlowState:
         if not isinstance(raw, dict):
             return None
         version = raw.get("version")
+        if version not in (1, _FLOW_STATE_VERSION):
+            return None
+        if not all(
+            isinstance(raw.get(table), dict)
+            for table in ("field_sites", "field_calls", "field_ctors", "call_site_fps")
+        ):
+            return None
         if version == _FLOW_STATE_VERSION:
+            py_complete = raw.get("python_complete", True)
+            if not isinstance(py_complete, bool):
+                return None
             return cls(
-                field_sites=_decode_field_sites(raw.get("field_sites")),
-                field_calls=_decode_str_sets(raw.get("field_calls")),
-                field_ctors=_decode_field_ctors(raw.get("field_ctors")),
-                call_site_fps=_decode_str_map(raw.get("call_site_fps")),
+                field_sites=_decode_field_sites(raw["field_sites"]),
+                field_calls=_decode_str_sets(raw["field_calls"]),
+                field_ctors=_decode_field_ctors(raw["field_ctors"]),
+                call_site_fps=_decode_str_map(raw["call_site_fps"]),
+                python_complete=py_complete,
             )
-        if version == 1:
-            # v1 -> v2 upgrade: preserve compatible callable-field records and
-            # invalidate only old Go/C++ call-site digests (CodeRabbit, #3900).
-            return cls(
-                field_sites=_decode_field_sites(raw.get("field_sites")),
-                field_calls=_decode_str_sets(raw.get("field_calls")),
-                field_ctors=_decode_field_ctors(raw.get("field_ctors")),
-                call_site_fps={},
-            )
-        return None
+        # v1 -> v2 upgrade: preserve compatible callable-field records and
+        # invalidate only old Go/C++ call-site digests (CodeRabbit, #3900).
+        return cls(
+            field_sites=_decode_field_sites(raw["field_sites"]),
+            field_calls=_decode_str_sets(raw["field_calls"]),
+            field_ctors=_decode_field_ctors(raw["field_ctors"]),
+            call_site_fps={},
+            python_complete=True,
+        )
 
     def drop_files(self, keys: Collection[str]) -> None:
         if not keys:

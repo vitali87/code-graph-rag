@@ -1612,11 +1612,11 @@ def test_pass3_ast_eviction_and_concurrent_edit_keeps_planned_go_fingerprint(
 def test_go_multi_function_factory_swap_updates_separate_receiver_files(
     temp_repo: Path, mode: str
 ) -> None:
-    # CodeRabbit, PR #3900: swapping `f := a.Make()` and `f := b.Make()` across
-    # two functions `Left` and `Right` in the same Go file keeps the same
-    # `(f, factory)` set and callback triples unless factory identity is tied
-    # to the scoped callback call, and must bring in both separate receiver
-    # files.
+    # CodeRabbit, PR #3900: swapping `f := fa.Make()` and `f := fb.Make()`
+    # across two functions `Left` and `Right` in the same Go file keeps the
+    # same `(f, factory)` set and callback triples unless factory identity is
+    # tied to the scoped callback call, and must update both separate receiver
+    # files' callback edges.
     before = {
         "go.mod": "module example.com/m\n\ngo 1.22\n",
         "ra/ra.go": "package ra\n\nfunc RunA(cb func()) { cb() }\n",
@@ -1629,24 +1629,197 @@ def test_go_multi_function_factory_swap_updates_separate_receiver_files(
             'package fb\n\nimport "example.com/m/rb"\n\n'
             "func Make() func(func()) { return rb.RunB }\n"
         ),
-        "cbs/cbs.go": "package cbs\n\nfunc First() {}\n\nfunc Second() {}\n",
+        "entry/handlers.go": "package entry\n\nfunc First() {}\n\nfunc Second() {}\n",
         "entry/entry.go": (
             "package entry\n\nimport (\n"
-            '\t"example.com/m/cbs"\n'
             '\t"example.com/m/fa"\n'
             '\t"example.com/m/fb"\n'
-            ")\n\nfunc Left() {\n\tf := fa.Make()\n\tf(cbs.First)\n}\n\n"
-            "func Right() {\n\tf := fb.Make()\n\tf(cbs.Second)\n}\n"
+            ")\n\nfunc Left() {\n\tf := fa.Make()\n\tf(First)\n}\n\n"
+            "func Right() {\n\tf := fb.Make()\n\tf(Second)\n}\n"
         ),
     }
     after: dict[str, str | None] = {
         "entry/entry.go": (
             "package entry\n\nimport (\n"
-            '\t"example.com/m/cbs"\n'
             '\t"example.com/m/fa"\n'
             '\t"example.com/m/fb"\n'
-            ")\n\nfunc Left() {\n\tf := fb.Make()\n\tf(cbs.First)\n}\n\n"
-            "func Right() {\n\tf := fa.Make()\n\tf(cbs.Second)\n}\n"
+            ")\n\nfunc Left() {\n\tf := fb.Make()\n\tf(First)\n}\n\n"
+            "func Right() {\n\tf := fa.Make()\n\tf(Second)\n}\n"
         ),
     }
     _resync(temp_repo, before, after, mode)
+    calls = {
+        (edge[1], edge[4])
+        for edge in _clean(temp_repo / PROJECT)[1]
+        if edge[2] == cs.RelationshipType.CALLS.value
+    }
+    assert (f"{PROJECT}.ra.ra.RunA", f"{PROJECT}.entry.handlers.Second") in calls
+    assert (f"{PROJECT}.rb.rb.RunB", f"{PROJECT}.entry.handlers.First") in calls
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_go_forwarder_swap_between_two_functions_updates_both_receivers(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: swapping `a.RunA(cb)` and `b.RunB(cb)` between two
+    # forwarders `Left` and `Right` in one Go file keeps the same unordered
+    # `(callee, pos, arg)` set unless enclosing caller names are included.
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "a/a.go": "package a\n\nfunc RunA(cb func()) { cb() }\n",
+        "b/b.go": "package b\n\nfunc RunB(cb func()) { cb() }\n",
+        "wrap/wrap.go": (
+            "package wrap\n\nimport (\n"
+            '\t"example.com/m/a"\n'
+            '\t"example.com/m/b"\n'
+            ")\n\nfunc Left(cb func()) { a.RunA(cb) }\n\n"
+            "func Right(cb func()) { b.RunB(cb) }\n"
+        ),
+        "entry/entry.go": (
+            'package entry\n\nimport "example.com/m/wrap"\n\n'
+            "func First() {}\n\nfunc Second() {}\n\n"
+            "func Main() {\n\twrap.Left(First)\n\twrap.Right(Second)\n}\n"
+        ),
+    }
+    after: dict[str, str | None] = {
+        "wrap/wrap.go": (
+            "package wrap\n\nimport (\n"
+            '\t"example.com/m/a"\n'
+            '\t"example.com/m/b"\n'
+            ")\n\nfunc Left(cb func()) { b.RunB(cb) }\n\n"
+            "func Right(cb func()) { a.RunA(cb) }\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_missing_sidecar_go_only_edit_keeps_python_incomplete_until_rebuilt(
+    temp_repo: Path, mode: str
+) -> None:
+    # Greptile + CodeRabbit, PR #3900: in a mixed Python/Go project whose flow
+    # sidecar was removed, a Go-only sync must keep `python_complete=False` so
+    # a later edit to an untyped Python field caller still recovers on batch
+    # sync and aborts cleanly on scoped `reingest`.
+    root = temp_repo / PROJECT
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "main.go": "package main\n\nfunc Run() {}\n",
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": _SITE,
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    for flow_file in state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+        cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+    ):
+        flow_file.unlink()
+
+    mid = {**before, "main.go": "package main\n\n// comment\nfunc Run() {}\n"}
+    _apply_files(root, before, mid)
+    if mode == "new":
+        _updater(store, root).run()
+    else:
+        _updater(store, root).reingest([root / "main.go"])
+
+    after = {
+        **mid,
+        "fire.py": "def fire(obj):\n    # comment\n    return obj.handler()\n",
+    }
+    _apply_files(root, mid, after)
+    synced = _updater(store, root)
+    if mode == "new":
+        synced.run()
+        assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+    else:
+        with pytest.raises(ReingestAborted, match="callable-flow state unavailable"):
+            synced.reingest([root / "fire.py"])
+        assert not synced.reingest_mutated
+
+
+def test_corrupt_utf8_and_non_object_flow_sidecar_handled_as_unavailable(
+    temp_repo: Path,
+) -> None:
+    # CodeRabbit, PR #3900: invalid UTF-8 bytes or a non-object `field_sites`
+    # table in the sidecar must be treated as unavailable state (recovering on
+    # batch sync and aborting scoped `reingest`).
+    import json
+
+    root = temp_repo / PROJECT
+    before = {
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": _SITE,
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    flow_files = list(
+        state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+            cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+        )
+    )
+    assert len(flow_files) == 1
+    flow_files[0].write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "field_sites": [],
+                "field_calls": {},
+                "field_ctors": {},
+                "call_site_fps": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    after = {
+        **before,
+        "fire.py": "def fire(obj):\n    # c1\n    return obj.handler()\n",
+    }
+    _apply_files(root, before, after)
+    aborted = _updater(store, root)
+    with pytest.raises(ReingestAborted, match="callable-flow state unavailable"):
+        aborted.reingest([root / "fire.py"])
+    assert not aborted.reingest_mutated
+
+    flow_files[0].write_bytes(b"\xff\xfe\x00not-utf8")
+    _updater(store, root).run()
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+def test_scoped_reingest_checks_same_stem_python_survivor_when_sidecar_missing(
+    temp_repo: Path,
+) -> None:
+    # CodeRabbit, PR #3900: adding a same-stem `fire.pyi` pulls `fire.py` into
+    # `survivors`; when the flow sidecar is missing, `_require_flow_state_for_reingest`
+    # must check the final rewrite set and abort before deleting `fire.py`.
+    root = temp_repo / PROJECT
+    before = {
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": _SITE,
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    for flow_file in state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+        cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+    ):
+        flow_file.unlink()
+
+    stub = root / "fire.pyi"
+    stub.write_text("def fire(obj): ...\n", encoding="utf-8")
+    synced = _updater(store, root)
+    with pytest.raises(ReingestAborted, match="callable-flow state unavailable"):
+        synced.reingest([stub])
+    assert not synced.reingest_mutated
