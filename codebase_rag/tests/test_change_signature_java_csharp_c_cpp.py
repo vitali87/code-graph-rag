@@ -443,6 +443,9 @@ class TestCppChangeSignature:
             {
                 # C: same-file forward decl + separate header with unnamed params + VLA ref.
                 "api.h": "int sum_vals(int, int);\n",
+                "other_priv.c": (
+                    "static int fwd(int a);\nstatic int fwd(int a) { return a + 99; }\n"
+                ),
                 "api.c": (
                     '#include "api.h"\n'
                     "int fwd(int a);\n"
@@ -498,6 +501,10 @@ class TestCppChangeSignature:
         assert "int fwd(int a, int scale);" in api_c
         assert "int fwd(int a, int scale) { return a; }" in api_c
         assert "fwd(1, 2)" in api_c
+        # Private `static int fwd(int a);` in another translation unit must stay untouched.
+        assert "static int fwd(int a);" in (root / "other_priv.c").read_text(
+            encoding="utf-8"
+        )
 
         # 2. C: separate header prototype preserves unnamed params and adds new param.
         sum_report = change_signature(

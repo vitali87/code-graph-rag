@@ -186,6 +186,23 @@ def _ancestor_scope(node: Node, source: bytes) -> tuple[tuple[str, ...], bool, b
     return tuple(parts), in_anon_ns, in_class
 
 
+def _is_file_local_node(
+    node: Node,
+    source: bytes,
+    in_anon_ns: bool,
+    in_class: bool,
+    decl_scope: tuple[str, ...],
+) -> bool:
+    if in_anon_ns:
+        return True
+    if in_class or decl_scope:
+        return False
+    return any(
+        c.type == "storage_class_specifier" and _text(c, source) == "static"
+        for c in node.children
+    )
+
+
 def _identity_of(header: _Header) -> _DeclIdentity | None:
     func_decl = unwrap_function_declarator(header.function)
     if func_decl is None:
@@ -199,11 +216,9 @@ def _identity_of(header: _Header) -> _DeclIdentity | None:
         return None
     anc_scope, in_anon_ns, in_class = _ancestor_scope(header.function, header.source)
     decl_scope = _declarator_scope(func_decl, header.source)
-    has_static = any(
-        c.type == "storage_class_specifier" and _text(c, header.source) == "static"
-        for c in header.function.children
+    is_file_local = _is_file_local_node(
+        header.function, header.source, in_anon_ns, in_class, decl_scope
     )
-    is_file_local = in_anon_ns or (has_static and not in_class and not decl_scope)
     return _DeclIdentity(
         name=_text(ident, header.source),
         scope=(*anc_scope, *decl_scope),
@@ -306,8 +321,13 @@ def _matching_decl_params(
     ident = declarator_name_node(func_decl)
     if ident is None or _text(ident, source) != target.identity.name:
         return None
-    anc_scope, _anon, _in_cls = _ancestor_scope(node, source)
-    if (*anc_scope, *_declarator_scope(func_decl, source)) != target.identity.scope:
+    anc_scope, in_anon_ns, in_class = _ancestor_scope(node, source)
+    decl_scope = _declarator_scope(func_decl, source)
+    if (*anc_scope, *decl_scope) != target.identity.scope:
+        return None
+    if path != target.header.path and _is_file_local_node(
+        node, source, in_anon_ns, in_class, decl_scope
+    ):
         return None
     if (
         target.is_cpp
