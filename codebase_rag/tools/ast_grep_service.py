@@ -9,6 +9,7 @@ from __future__ import annotations
 import difflib
 import os
 import re
+import tempfile
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -18,7 +19,7 @@ from loguru import logger
 from .. import constants as cs
 from .. import logs as ls
 from ..config import load_ignore_patterns
-from ..editing.transaction import EditTransaction, TransactionConflict
+from ..editing.transaction import TransactionConflict, repo_write_lock
 from ..language_spec import get_language_for_extension
 from ..types_defs import StructuralReplaceChange, StructuralSearchMatch
 from ..utils.path_utils import is_regular_file, is_symlink_entry, should_skip_path
@@ -81,6 +82,66 @@ def format_skipped_files(output: str, skipped: list[str]) -> str:
         return output
     notes = "\n".join(f"- {note}" for note in skipped)
     return f"{output}\n\n{cs.AST_GREP_SKIPPED_HEADER}\n{notes}"
+
+
+def _atomic_write_bytes(path: Path, content: bytes) -> None:
+    """Replace `path` via a unique sibling temp file, preserving permissions."""
+    try:
+        mode = path.stat().st_mode & cs.EDIT_MODE_MASK
+    except OSError:
+        mode = None
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=cs.TMP_EXTENSION,
+    )
+    temp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        if mode is not None:
+            os.chmod(temp_path, mode)
+        os.replace(temp_path, path)
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        raise
+
+
+def _verify_planned_unchanged(
+    planned: list[tuple[Path, str, bytes, bytes]],
+) -> None:
+    for abs_path, rel, raw, _encoded in planned:
+        if is_symlink_entry(abs_path) or not is_regular_file(abs_path):
+            raise TransactionConflict(cs.EDIT_CONFLICT.format(path=rel))
+        try:
+            current = abs_path.read_bytes()
+        except OSError as exc:
+            raise TransactionConflict(cs.EDIT_CONFLICT.format(path=rel)) from exc
+        if current != raw:
+            raise TransactionConflict(cs.EDIT_CONFLICT.format(path=rel))
+
+
+def _commit_planned_writes(
+    project_root: Path,
+    planned: list[tuple[Path, str, bytes, bytes]],
+) -> None:
+    """Verify every planned file still matches disk, then replace atomically."""
+    with repo_write_lock(project_root):
+        _verify_planned_unchanged(planned)
+        applied: list[tuple[Path, str, bytes]] = []
+        try:
+            for abs_path, rel, raw, encoded in planned:
+                _atomic_write_bytes(abs_path, encoded)
+                applied.append((abs_path, rel, raw))
+        except Exception:
+            for abs_path, rel, raw in reversed(applied):
+                try:
+                    _atomic_write_bytes(abs_path, raw)
+                except OSError as restore_error:
+                    logger.error(
+                        ls.EDIT_TX_RESTORE_FAILED, path=rel, error=restore_error
+                    )
+            raise
 
 
 class AstGrepService:
@@ -321,7 +382,7 @@ class AstGrepService:
         skipped: list[str] | None = None,
     ) -> list[StructuralReplaceChange]:
         changes: list[StructuralReplaceChange] = []
-        tx = None if dry_run else EditTransaction(self.project_root, record=False)
+        planned: list[tuple[Path, str, bytes, bytes]] = []
         for file_entry in self._iter_source_files(language):
             plan = self._plan_file_replace(
                 file_entry, pattern, rewrite, dry_run, skipped
@@ -329,12 +390,8 @@ class AstGrepService:
             if plan is None:
                 continue
             raw, encoded, change = plan
-            if tx is not None:
-                rel = file_entry[1]
-                staged = tx.stage(rel, encoded)
-                if staged.before != raw:
-                    raise TransactionConflict(cs.EDIT_CONFLICT.format(path=rel))
+            planned.append((file_entry[0], file_entry[1], raw, encoded))
             changes.append(change)
-        if tx is not None and changes:
-            tx.commit()
+        if not dry_run and planned:
+            _commit_planned_writes(self.project_root, planned)
         return changes

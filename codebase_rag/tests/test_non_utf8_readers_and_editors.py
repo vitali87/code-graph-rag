@@ -761,3 +761,17 @@ class TestEncodingReviewRegressions:
             svc.replace("old($A)", "new($A)", language="python", dry_run=False)
         assert first.read_bytes() == concurrent_save
         assert second.read_text(encoding="utf-8") == "y = old(2)\n"
+
+    def test_ast_grep_replace_preserves_existing_dot_tmp_sibling(
+        self, tmp_path: Path
+    ) -> None:
+        target = tmp_path / "foo.py"
+        sibling = tmp_path / "foo.py.tmp"
+        target.write_text("x = old(1)\n", encoding="utf-8")
+        sibling.write_text("unsaved editor backup\n", encoding="utf-8")
+
+        svc = AstGrepService(str(tmp_path))
+        changes = svc.replace("old($A)", "new($A)", language="python", dry_run=False)
+        assert len(changes) == 1
+        assert target.read_text(encoding="utf-8") == "x = new(1)\n"
+        assert sibling.read_text(encoding="utf-8") == "unsaved editor backup\n"
