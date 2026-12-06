@@ -1000,7 +1000,19 @@ def _function_use(file: _File, token: Node, access: _Access) -> bool | None:
     receiver = _receiver_node(token)
     if receiver is None:
         return None
-    return file.is_home_module(_text(receiver), receiver.start_byte)
+    if (
+        verdict := file.is_home_module(_text(receiver), receiver.start_byte)
+    ) is not None:
+        return verdict
+    # Lua table functions and colon methods (`function Account:fmt()`) are
+    # indexed as Functions rather than Methods, so a dot-index value read
+    # (`local f = Account.fmt`) is not recorded by a call edge and would
+    # silently become `nil` unless held as refusal-only evidence (#3065).
+    if file.language == cs.SupportedLanguage.LUA and (
+        file.own_module or file.may_hold_owner
+    ):
+        return False
+    return None
 
 
 def _method_use(file: _File, token: Node, access: _Access, called: bool) -> bool | None:

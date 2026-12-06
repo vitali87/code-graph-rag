@@ -157,3 +157,36 @@ def test_stage_patcher_error_raises_rename_refused_not_crash(temp_repo: Path) ->
             "format",
             dry_run=True,
         )
+
+
+def test_lua_colon_method_rename_refuses_uncovered_dot_read_reference(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / PROJECT
+    (root / "lib").mkdir(parents=True)
+    account_src = ACCOUNT_LUA.replace(
+        "return Account\n",
+        "local f = Account.fmt\nreturn Account\n",
+    )
+    (root / "lib/account.lua").write_text(account_src, encoding="utf-8")
+    (root / "main.lua").write_text(MAIN_LUA, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+
+    with pytest.raises(RenameRefused, match="account.lua"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.lib.account.Account:fmt",
+            "format",
+            dry_run=False,
+        )
+    assert (root / "lib/account.lua").read_text(encoding="utf-8") == account_src
