@@ -447,6 +447,19 @@ def _ranked_section(report: "RootCauseReport") -> dict:
     }
 
 
+@asynccontextmanager
+async def _checkout_write_lock(project_root: str) -> AsyncGenerator[None]:
+    """Acquire the checkout's cross-process EditLock around write + history."""
+    from codebase_rag.checkout_state import EditLock
+
+    lock = EditLock(Path(project_root).resolve())
+    try:
+        await _run_in_thread(lock.acquire)
+        yield
+    finally:
+        await _run_in_thread(lock.__exit__, None, None, None)
+
+
 class MCPToolsRegistry:
     # Class-level default so the read guard cannot raise AttributeError on a
     # registry built through `__new__`. Tests construct it that way in a
@@ -4566,7 +4579,7 @@ class MCPToolsRegistry:
             return refused
         try:
             async with self._ingestor_lock:
-                async with self._checkout_write_lock():
+                async with _checkout_write_lock(self.project_root):
                     bases = self._base_sources([file_path])
                     result = await _plain_function(self._file_editor_tool)(
                         file_path=file_path,
@@ -4625,25 +4638,13 @@ class MCPToolsRegistry:
             return None
         return te.failure(cs.MCP_WRITE_SENSITIVE_REFUSED.format(path=file_path))
 
-    @asynccontextmanager
-    async def _checkout_write_lock(self) -> AsyncGenerator[None]:
-        """Acquire the checkout's cross-process EditLock around write + history."""
-        from codebase_rag.checkout_state import EditLock
-
-        lock = EditLock(Path(self.project_root).resolve())
-        try:
-            await _run_in_thread(lock.acquire)
-            yield
-        finally:
-            await _run_in_thread(lock.__exit__, None, None, None)
-
     async def write_file(self, file_path: str, content: str) -> str:
         logger.info(lg.MCP_WRITE_FILE.format(path=file_path))
         if refused := self._sensitive_write_refused(file_path):
             return refused
         try:
             async with self._ingestor_lock:
-                async with self._checkout_write_lock():
+                async with _checkout_write_lock(self.project_root):
                     bases = self._base_sources([file_path])
                     result = await _plain_function(self._file_writer_tool)(
                         file_path=file_path, content=content
