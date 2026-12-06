@@ -86,7 +86,7 @@ from .patcher import (
     byte_to_line_col,
     line_col_to_byte,
 )
-from .pyi_stubs import stub_declaration_sites, stub_reexport_sites
+from .pyi_stubs import StubSite, stub_declaration_sites, stub_reexport_sites
 from .sites import AMBIGUOUS, Hierarchy, call_node_at, calls_starting_at, hierarchy
 from .transaction import (
     EditTransaction,
@@ -2410,7 +2410,7 @@ class Renamer:
             )
             for site, module in imports
         )
-        doc_mentions = list(self._doc_mentions(old_name))
+        doc_mentions = tuple(self._doc_mentions(old_name))
         return RenameReport(
             qualified_name=qn,
             old_name=old_name,
@@ -2425,13 +2425,46 @@ class Renamer:
             sites=tuple(sites),
             ambiguous=tuple(ambiguous),
             unlocatable=tuple(unlocatable),
-            doc_mentions=tuple(doc_mentions),
+            doc_mentions=doc_mentions,
             hierarchy=tuple(members),
             diff="",
             message=cs.RENAME_PLANNED.format(count=len(sites)),
             unplanned=tuple(unplanned),
             companions=companions,
         )
+
+    @staticmethod
+    def _stub_site_kind(item: StubSite) -> str:
+        if item.in_string:
+            return cs.RENAME_SITE_KIND_STRING
+        if item.keep_alias:
+            return "stub_keep_alias"
+        return "stub" if item.rebinds_local else "stub_alias"
+
+    def _collect_stub_sites(
+        self,
+        items: Iterable[StubSite],
+        seen: set[tuple[str, int, int]],
+        planned: list[RenameSite],
+    ) -> None:
+        for item in items:
+            key = (item.path, item.line, item.col)
+            if item.preserve_only:
+                self._stub_preserved.add(key)
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            planned.append(
+                RenameSite(
+                    self._stub_site_kind(item),
+                    item.path,
+                    item.line,
+                    item.col,
+                    item.owner,
+                    cs.EdgeResolution.EXACT,
+                )
+            )
 
     def _pyi_stub_sites(
         self,
@@ -2480,32 +2513,9 @@ class Renamer:
             )
             self._stub_reexport_all_paths.update(reexport_scan.reexporting_paths)
             issues.extend(reexport_scan.issues)
-            for item in (*decl_scan.sites, *reexport_scan.sites):
-                key = (item.path, item.line, item.col)
-                if item.preserve_only:
-                    self._stub_preserved.add(key)
-                    continue
-                if key in seen:
-                    continue
-                seen.add(key)
-                if item.in_string:
-                    kind = cs.RENAME_SITE_KIND_STRING
-                elif item.keep_alias:
-                    kind = "stub_keep_alias"
-                elif item.rebinds_local:
-                    kind = "stub"
-                else:
-                    kind = "stub_alias"
-                planned.append(
-                    RenameSite(
-                        kind,
-                        item.path,
-                        item.line,
-                        item.col,
-                        item.owner,
-                        cs.EdgeResolution.EXACT,
-                    )
-                )
+            self._collect_stub_sites(
+                (*decl_scan.sites, *reexport_scan.sites), seen, planned
+            )
         if issues:
             raise RenameRefused(
                 f"Refusing to rename {qn} to {new_name}: {'; '.join(issues)}",

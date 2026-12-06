@@ -131,6 +131,28 @@ def _unwrap_stmt(stmt: Node) -> tuple[Node, Node | None]:
     return stmt, None
 
 
+def _matching_class_body(stmt: Node, head: str) -> Node | None:
+    if stmt.type != "class_definition":
+        return None
+    if _node_text(stmt.child_by_field_name(cs.FIELD_NAME)) != head:
+        return None
+    return stmt.child_by_field_name(cs.FIELD_BODY)
+
+
+def _leaf_declaration_nodes(
+    stmt: Node, decorated: Node | None, head: str
+) -> list[Node]:
+    if stmt.type not in ("function_definition", "class_definition"):
+        return []
+    name_node = stmt.child_by_field_name(cs.FIELD_NAME)
+    if name_node is None or _node_text(name_node) != head:
+        return []
+    nodes = [name_node]
+    if decorated is not None and stmt.type == "function_definition":
+        nodes.extend(_property_decorator_targets(decorated, head))
+    return nodes
+
+
 def _find_declarations_in_block(
     container: Node, rel_parts: tuple[str, ...]
 ) -> list[Node]:
@@ -142,18 +164,11 @@ def _find_declarations_in_block(
     for raw_stmt in _iter_block_statements(container):
         stmt, decorated = _unwrap_stmt(raw_stmt)
         if tail:
-            if stmt.type == "class_definition":
-                name_node = stmt.child_by_field_name(cs.FIELD_NAME)
-                body = stmt.child_by_field_name(cs.FIELD_BODY)
-                if _node_text(name_node) == head and body is not None:
-                    found.extend(_find_declarations_in_block(body, tail))
-            continue
-        if stmt.type in ("function_definition", "class_definition"):
-            name_node = stmt.child_by_field_name(cs.FIELD_NAME)
-            if name_node is not None and _node_text(name_node) == head:
-                found.append(name_node)
-                if decorated is not None and stmt.type == "function_definition":
-                    found.extend(_property_decorator_targets(decorated, head))
+            body = _matching_class_body(stmt, head)
+            if body is not None:
+                found.extend(_find_declarations_in_block(body, tail))
+        else:
+            found.extend(_leaf_declaration_nodes(stmt, decorated, head))
     return found
 
 
@@ -219,6 +234,16 @@ def _stmt_binds_name(stmt: Node, name: str) -> bool:
     return False
 
 
+def _except_clause_binds_name(stmt: Node, name: str) -> bool:
+    if stmt.type != "except_clause":
+        return False
+    return any(
+        child.type == "as_pattern"
+        and name in _binding_names(child.child_by_field_name("alias"))
+        for child in stmt.named_children
+    )
+
+
 def _scope_binds_name(block: Node | None, name: str) -> bool:
     """Whether `block` binds `name` in its own scope (ignoring nested defs/classes)."""
     if block is None:
@@ -233,12 +258,8 @@ def _scope_binds_name(block: Node | None, name: str) -> bool:
             continue
         if stmt.type == "as_pattern_target" and name in _binding_names(stmt):
             return True
-        if stmt.type == "except_clause":
-            for child in stmt.named_children:
-                if child.type == "as_pattern" and name in _binding_names(
-                    child.child_by_field_name("alias")
-                ):
-                    return True
+        if _except_clause_binds_name(stmt, name):
+            return True
         stack.extend(stmt.named_children)
     return False
 
@@ -584,14 +605,14 @@ class _RefCollector:
             )
             if inner.type == "identifier":
                 bound_names.add(_node_text(inner))
-            elif inner.type == "constrained_type" and len(inner.named_children) >= 2:
+            elif (
+                inner.type in ("constrained_type", "default_type")
+                and len(inner.named_children) >= 2
+            ):
                 bound_names.update(_binding_names(inner.named_children[0]))
                 bound_exprs.append(inner.named_children[1])
             elif inner.type in ("splat_type", "dictionary_splat_type"):
                 bound_names.update(_binding_names(inner))
-            elif inner.type == "default_type" and len(inner.named_children) >= 2:
-                bound_names.update(_binding_names(inner.named_children[0]))
-                bound_exprs.append(inner.named_children[1])
         return bound_names, bound_exprs
 
     def _parse_quoted_type(self, content_bytes: bytes, outer_byte: int) -> list[int]:
@@ -1184,6 +1205,61 @@ def _stub_intentionally_omits(root: Node, rel_parts: tuple[str, ...]) -> bool:
     return _is_private_name(leaf)
 
 
+def _stub_decl_collision_issue(
+    stub: _ParsedStub,
+    rel_parts: tuple[str, ...],
+    decls: list[Node],
+    new_name: str | None,
+) -> str | None:
+    if new_name is None or new_name == rel_parts[-1]:
+        return None
+    colliding = _find_declarations_in_block(stub.root, (*rel_parts[:-1], new_name)) or (
+        len(rel_parts) == 1 and _has_competing_non_decl_binding(stub.root, new_name)
+    )
+    if not colliding:
+        return None
+    return (
+        f"{stub.path}:{decls[0].start_point[0] + 1}: "
+        f"replacement `{new_name}` collides with existing binding in stub"
+    )
+
+
+def _scan_stub_declarations(
+    stub: _ParsedStub,
+    rel_parts: tuple[str, ...],
+    member_qn: str,
+    parser: Parser,
+    new_name: str | None,
+) -> tuple[list[StubSite], bool, list[str]]:
+    decls = _find_declarations_in_block(stub.root, rel_parts)
+    if not decls:
+        return [], not _stub_intentionally_omits(stub.root, rel_parts), []
+    issues: list[str] = []
+    if collision := _stub_decl_collision_issue(stub, rel_parts, decls, new_name):
+        issues.append(collision)
+    sites: list[StubSite] = []
+    seen_pos: set[tuple[int, int]] = set()
+    for name_node in decls:
+        pos = (name_node.start_point[0] + 1, name_node.start_point[1])
+        seen_pos.add(pos)
+        sites.append(StubSite(stub.path, pos[0], pos[1], member_qn))
+    if len(rel_parts) == 1 and not _has_competing_non_decl_binding(
+        stub.root, rel_parts[0]
+    ):
+        issues.extend(
+            _append_in_stub_refs(
+                sites,
+                seen_pos,
+                stub,
+                rel_parts[0],
+                member_qn,
+                parser,
+                new_name=new_name,
+            )
+        )
+    return sites, False, issues
+
+
 def stub_declaration_sites(
     repo_root: Path,
     stub_paths: Iterable[str],
@@ -1206,42 +1282,13 @@ def stub_declaration_sites(
         stub = _parse_stub(repo_root, stub_path, parser)
         if stub is None:
             continue
-        decls = _find_declarations_in_block(stub.root, rel_parts)
-        if not decls:
-            if not _stub_intentionally_omits(stub.root, rel_parts):
-                unmatched.add(stub.path)
-            continue
-        if new_name is not None and new_name != rel_parts[-1]:
-            colliding = _find_declarations_in_block(
-                stub.root, (*rel_parts[:-1], new_name)
-            ) or (
-                len(rel_parts) == 1
-                and _has_competing_non_decl_binding(stub.root, new_name)
-            )
-            if colliding:
-                issues.append(
-                    f"{stub.path}:{decls[0].start_point[0] + 1}: "
-                    f"replacement `{new_name}` collides with existing binding in stub"
-                )
-        seen_pos: set[tuple[int, int]] = set()
-        for name_node in decls:
-            pos = (name_node.start_point[0] + 1, name_node.start_point[1])
-            seen_pos.add(pos)
-            sites.append(StubSite(stub.path, pos[0], pos[1], member_qn))
-        if len(rel_parts) == 1 and not _has_competing_non_decl_binding(
-            stub.root, rel_parts[0]
-        ):
-            issues.extend(
-                _append_in_stub_refs(
-                    sites,
-                    seen_pos,
-                    stub,
-                    rel_parts[0],
-                    member_qn,
-                    parser,
-                    new_name=new_name,
-                )
-            )
+        stub_sites, is_unmatched, stub_issues = _scan_stub_declarations(
+            stub, rel_parts, member_qn, parser, new_name
+        )
+        if is_unmatched:
+            unmatched.add(stub.path)
+        sites.extend(stub_sites)
+        issues.extend(stub_issues)
     return StubDeclarationScan(sites, unmatched, issues)
 
 
@@ -1291,6 +1338,23 @@ def _leaf_identifier(node: Node) -> Node:
     return node
 
 
+def _aliased_import_tokens(
+    child: Node, old_name: str, preserve_local: bool
+) -> list[tuple[Node, bool, bool, bool]]:
+    imported = child.child_by_field_name(cs.FIELD_NAME)
+    if imported is None or _node_text(imported) != old_name:
+        return []
+    alias = child.child_by_field_name(cs.FIELD_ALIAS)
+    alias_is_old = alias is not None and _node_text(alias) == old_name
+    same_local = not preserve_local and alias_is_old
+    tokens: list[tuple[Node, bool, bool, bool]] = [
+        (_leaf_identifier(imported), same_local, False, False)
+    ]
+    if alias_is_old and alias is not None:
+        tokens.append((_leaf_identifier(alias), same_local, preserve_local, False))
+    return tokens
+
+
 def _matching_import_tokens(
     stmt: Node, old_name: str, *, preserve_local: bool = False
 ) -> list[tuple[Node, bool, bool, bool]]:
@@ -1298,23 +1362,13 @@ def _matching_import_tokens(
     tokens: list[tuple[Node, bool, bool, bool]] = []
     for child in stmt.children_by_field_name(cs.FIELD_NAME):
         if child.type == "dotted_name" and _node_text(child) == old_name:
-            if preserve_local:
-                # Preserve the competing local binding by rewriting `import old`
-                # to `import new as old` instead of leaving it unplanned.
-                tokens.append((_leaf_identifier(child), False, False, True))
-            else:
-                tokens.append((_leaf_identifier(child), True, False, False))
+            # When preserving a competing local binding, rewrite `import old`
+            # to `import new as old` instead of leaving it unplanned.
+            tokens.append(
+                (_leaf_identifier(child), not preserve_local, False, preserve_local)
+            )
         elif child.type == "aliased_import":
-            imported = child.child_by_field_name(cs.FIELD_NAME)
-            alias = child.child_by_field_name(cs.FIELD_ALIAS)
-            if imported is not None and _node_text(imported) == old_name:
-                alias_is_old = alias is not None and _node_text(alias) == old_name
-                same_local = not preserve_local and alias_is_old
-                tokens.append((_leaf_identifier(imported), same_local, False, False))
-                if alias_is_old and alias is not None:
-                    tokens.append(
-                        (_leaf_identifier(alias), same_local, preserve_local, False)
-                    )
+            tokens.extend(_aliased_import_tokens(child, old_name, preserve_local))
     return tokens
 
 
@@ -1612,6 +1666,25 @@ def _module_qn_exports_via_wildcard(
     )
 
 
+def _import_from_competes(
+    stmt: Node,
+    stub_path: str,
+    ctx: _ReexportContext,
+    targets: set[str],
+) -> bool:
+    resolved = _resolve_import_from_module(
+        ctx.project, stub_path, stmt.child_by_field_name("module_name")
+    )
+    if _import_binds_competing_local(stmt, ctx.old_name, resolved in targets):
+        return True
+    return bool(
+        resolved
+        and resolved not in targets
+        and any(c.type == "wildcard_import" for c in stmt.named_children)
+        and _module_qn_exports_via_wildcard(ctx, resolved)
+    )
+
+
 def _has_competing_binding(
     stub: _ParsedStub,
     ctx: _ReexportContext,
@@ -1627,19 +1700,10 @@ def _has_competing_binding(
             return True
         if stmt.type == "import_statement" and _import_binds_local(stmt, ctx.old_name):
             return True
-        if stmt.type == "import_from_statement":
-            resolved = _resolve_import_from_module(
-                ctx.project, stub.path, stmt.child_by_field_name("module_name")
-            )
-            if _import_binds_competing_local(stmt, ctx.old_name, resolved in targets):
-                return True
-            if (
-                resolved
-                and resolved not in targets
-                and any(c.type == "wildcard_import" for c in stmt.named_children)
-                and _module_qn_exports_via_wildcard(ctx, resolved)
-            ):
-                return True
+        if stmt.type == "import_from_statement" and _import_from_competes(
+            stmt, stub.path, ctx, targets
+        ):
+            return True
     return False
 
 
@@ -1715,6 +1779,57 @@ def _check_wildcard_reexport_stmt(
     return True, False, None
 
 
+def _reexport_collision_issue(stub: _ParsedStub, ctx: _ReexportContext) -> str | None:
+    if ctx.new_name is None or ctx.new_name == ctx.old_name:
+        return None
+    if _find_declarations_in_block(
+        stub.root, (ctx.new_name,)
+    ) or _has_competing_non_decl_binding(stub.root, ctx.new_name):
+        return (
+            f"{stub.path}:1: replacement `{ctx.new_name}` collides with "
+            "existing binding in re-exporting stub"
+        )
+    return None
+
+
+def _collect_stmt_reexports(
+    stmt: Node,
+    stub: _ParsedStub,
+    ctx: _ReexportContext,
+    sets: _ReexportSets,
+    competing: bool,
+) -> tuple[list[StubSite], bool, bool, str | None]:
+    resolved = _resolve_import_from_module(
+        ctx.project, stub.path, stmt.child_by_field_name("module_name")
+    )
+    if resolved not in sets.targets:
+        return [], False, False, None
+    rebinds = False
+    excluded_wc = False
+    issue: str | None = None
+    if any(child.type == "wildcard_import" for child in stmt.named_children):
+        rebinds, excluded_wc, issue = _check_wildcard_reexport_stmt(
+            stmt, stub, ctx, resolved, sets, competing
+        )
+    sites: list[StubSite] = []
+    for token, rebinds_local, preserve_only, keep_alias in _matching_import_tokens(
+        stmt, ctx.old_name, preserve_local=competing
+    ):
+        rebinds = rebinds or rebinds_local
+        sites.append(
+            StubSite(
+                stub.path,
+                token.start_point[0] + 1,
+                token.start_point[1],
+                ctx.member_qn,
+                rebinds_local=rebinds_local,
+                preserve_only=preserve_only,
+                keep_alias=keep_alias,
+            )
+        )
+    return sites, rebinds, excluded_wc, issue
+
+
 def _reexport_sites_in_stub(
     stub: _ParsedStub,
     ctx: _ReexportContext,
@@ -1729,48 +1844,18 @@ def _reexport_sites_in_stub(
         stmt, _ = _unwrap_stmt(raw_stmt)
         if stmt.type != "import_from_statement":
             continue
-        resolved = _resolve_import_from_module(
-            ctx.project, stub.path, stmt.child_by_field_name("module_name")
+        stmt_sites, stmt_rebinds, stmt_excl, stmt_issue = _collect_stmt_reexports(
+            stmt, stub, ctx, sets, competing
         )
-        if resolved not in sets.targets:
-            continue
-        if any(child.type == "wildcard_import" for child in stmt.named_children):
-            wc_rebinds, wc_excluded, wc_issue = _check_wildcard_reexport_stmt(
-                stmt, stub, ctx, resolved, sets, competing
-            )
-            rebinds_any = rebinds_any or wc_rebinds
-            non_exporting_wildcard = non_exporting_wildcard or wc_excluded
-            if wc_issue is not None:
-                issues.append(wc_issue)
-        for token, rebinds_local, preserve_only, keep_alias in _matching_import_tokens(
-            stmt, ctx.old_name, preserve_local=competing
-        ):
-            rebinds_any = rebinds_any or rebinds_local
-            found.append(
-                StubSite(
-                    stub.path,
-                    token.start_point[0] + 1,
-                    token.start_point[1],
-                    ctx.member_qn,
-                    rebinds_local=rebinds_local,
-                    preserve_only=preserve_only,
-                    keep_alias=keep_alias,
-                )
-            )
+        found.extend(stmt_sites)
+        rebinds_any = rebinds_any or stmt_rebinds
+        non_exporting_wildcard = non_exporting_wildcard or stmt_excl
+        if stmt_issue is not None:
+            issues.append(stmt_issue)
     seen_pos = {(item.line, item.col) for item in found}
     if rebinds_any:
-        if (
-            ctx.new_name is not None
-            and ctx.new_name != ctx.old_name
-            and (
-                _find_declarations_in_block(stub.root, (ctx.new_name,))
-                or _has_competing_non_decl_binding(stub.root, ctx.new_name)
-            )
-        ):
-            issues.append(
-                f"{stub.path}:1: replacement `{ctx.new_name}` collides with "
-                "existing binding in re-exporting stub"
-            )
+        if collision := _reexport_collision_issue(stub, ctx):
+            issues.append(collision)
         issues.extend(
             _append_in_stub_refs(
                 found,
