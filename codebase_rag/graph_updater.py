@@ -8315,7 +8315,7 @@ class GraphUpdater:
             return frozenset()
 
     def _capture_lacks_subtree_edges(self) -> bool:
-        return not cs.SUBTREE_STRUCTURE_RELS <= self.capture.enabled_rels or (
+        return not cs.SUBTREE_STRUCTURE_RELS.issubset(self.capture.enabled_rels) or (
             cs.NodeLabel.PARAMETER in self.capture.enabled_node_labels
             and cs.RelationshipType.HAS_PARAMETER not in self.capture.enabled_rels
         )
