@@ -886,5 +886,23 @@ class TestCrudEdgeCasesFromReviews:
             assert r_broken_body.applied is False
             assert r_broken_body.verdict is not None and not r_broken_body.verdict.ok
             assert "return x + 100" in (repo / "mixed.py").read_text(encoding="utf-8")
+
+            # Same when the replacement ALSO renames the symbol.
+            r_renamed_broken = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.mixed.unrelated",
+                "def renamed_broken(x):\n    return takes_one(x, 2)\n",
+                strict=True,
+                reingest=updater.reingest,
+            )
+            assert r_renamed_broken.applied is False
+            assert (
+                r_renamed_broken.verdict is not None and not r_renamed_broken.verdict.ok
+            )
+            assert "def unrelated(x):" in (repo / "mixed.py").read_text(
+                encoding="utf-8"
+            )
         finally:
             ingestor.__exit__(None, None, None)

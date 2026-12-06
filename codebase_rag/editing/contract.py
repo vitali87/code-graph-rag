@@ -275,6 +275,27 @@ def _in_affected_callers(caller: str, targets: tuple[str, ...]) -> bool:
     )
 
 
+def _replace_affected_callers(
+    expectation: Expectation, delta: StructuralDelta
+) -> tuple[str, ...]:
+    """Callers whose arity findings belong to a `replace_symbol` edit.
+
+    Covers the original target, any renamed symbol derived from it, and any
+    newly added symbol created when the replacement changed both name and
+    body, while ignoring pre-existing findings in unrelated functions.
+    """
+    renamed_targets = tuple(
+        r["new"]
+        for r in delta["symbols"]["renamed"]
+        if _in_affected_callers(r["old"], expectation.affected_callers)
+    )
+    return (
+        *expectation.affected_callers,
+        *renamed_targets,
+        *delta["symbols"]["added"],
+    )
+
+
 def _check_sites_mapped(
     expectation: Expectation, delta: StructuralDelta, rewritten: set[str]
 ) -> list[str]:
@@ -298,10 +319,15 @@ def _check_sites_mapped(
         for site in change["sites"]:
             if fault := _changed_site_fault(site, unmapped, rewritten):
                 bad.append(fault)
+    affected_callers = (
+        _replace_affected_callers(expectation, delta)
+        if expectation.operation == cs.CONTRACT_OP_REPLACE_SYMBOL
+        else ()
+    )
     for site in delta["arity_findings"]:
         if (
             expectation.operation == cs.CONTRACT_OP_REPLACE_SYMBOL
-            and not _in_affected_callers(site["caller"], expectation.affected_callers)
+            and not _in_affected_callers(site["caller"], affected_callers)
         ):
             continue
         key = _call_key(site)
