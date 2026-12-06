@@ -403,3 +403,159 @@ class TestWithProtocol:
         )
         calls = _calls(tmp_path, {"main.py": source}).get("main.use", set())
         assert not any(c.endswith(("__enter__", "__exit__")) for c in calls)
+
+
+class _ResolutionIngestor(_CapturingIngestor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.resolutions: dict[tuple[str, str], set[object]] = {}
+
+    def ensure_relationship_batch(self, from_spec, rel_type, to_spec, properties=None):
+        super().ensure_relationship_batch(from_spec, rel_type, to_spec, properties)
+        if rel_type == cs.RelationshipType.CALLS:
+            key = (
+                str(from_spec[2]).removeprefix(f"{PROJECT}."),
+                str(to_spec[2]).removeprefix(f"{PROJECT}."),
+            )
+            self.resolutions.setdefault(key, set()).add(
+                (properties or {}).get(cs.KEY_RESOLUTION)
+            )
+
+
+def _call_resolutions(
+    tmp_path: Path, files: dict[str, str]
+) -> dict[tuple[str, str], set[object]]:
+    repo = tmp_path / PROJECT
+    for rel, content in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    parsers, queries = load_parsers()
+    ingestor = _ResolutionIngestor()
+    GraphUpdater(
+        ingestor=ingestor,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+    return ingestor.resolutions
+
+
+SHAPES = (
+    "from typing import Optional, Union\n\n"
+    "class Shape:\n    def common(self) -> int:\n        return 0\n\n"
+    "class Circle(Shape):\n    def area(self) -> float:\n        return 1.0\n\n"
+    "class Square(Shape):\n    def area(self) -> float:\n        return 2.0\n\n"
+)
+
+
+class TestUnionAndMultiTargetResolution:
+    """Issue #3639 / #2842: union-annotated parameters and non-exact multi-target edges."""
+
+    @pytest.mark.parametrize(
+        "annotation",
+        ["Circle | Square", "Union[Circle, Square]", "Circle | Square | None"],
+        ids=["pep604", "typing-union", "pep604-with-none"],
+    )
+    def test_union_annotated_parameter_emits_overload_edges_for_each_member(
+        self, tmp_path: Path, annotation: str
+    ) -> None:
+        source = SHAPES + f"def total(s: {annotation}):\n    return s.area()\n"
+        res = _call_resolutions(tmp_path, {"shapes.py": source})
+        assert res[("shapes.total", "shapes.Circle.area")] == {
+            cs.EdgeResolution.OVERLOAD.value
+        }
+        assert res[("shapes.total", "shapes.Square.area")] == {
+            cs.EdgeResolution.OVERLOAD.value
+        }
+
+    def test_rebound_receiver_and_unknown_factory_branch_are_overload_not_exact(
+        self, tmp_path: Path
+    ) -> None:
+        source = SHAPES + (
+            "def if_else(c: bool):\n"
+            "    s = Circle() if c else Square()\n"
+            "    return s.area()\n\n"
+            "def branch_rebind(c: bool):\n"
+            "    if c:\n        s = Circle()\n"
+            "    else:\n        s = Square()\n"
+            "    return s.area()\n\n"
+            "def param_rebind(c: bool, s: Circle):\n"
+            "    if c:\n        s = Square()\n"
+            "    return s.area()\n\n"
+            "def unknown_factory_then_branch(c: bool, factory):\n"
+            "    s = factory()\n"
+            "    if c:\n        s = Square()\n"
+            "    return s.area()\n"
+        )
+        res = _call_resolutions(tmp_path, {"shapes.py": source})
+        for fn in ("if_else", "branch_rebind", "param_rebind"):
+            assert res[(f"shapes.{fn}", "shapes.Circle.area")] == {
+                cs.EdgeResolution.OVERLOAD.value
+            }
+            assert res[(f"shapes.{fn}", "shapes.Square.area")] == {
+                cs.EdgeResolution.OVERLOAD.value
+            }
+        assert res[("shapes.unknown_factory_then_branch", "shapes.Square.area")] == {
+            cs.EdgeResolution.OVERLOAD.value
+        }
+
+    def test_single_effective_target_stays_exact(self, tmp_path: Path) -> None:
+        source = SHAPES + (
+            "def opt_param(s: Optional[Circle]):\n    return s.area()\n\n"
+            "def pipe_none(s: Circle | None):\n    return s.area()\n\n"
+            "def straight_line():\n    s = Circle()\n    s = Square()\n    return s.area()\n\n"
+            "def shared_base(s: Circle | Square):\n    return s.common()\n"
+        )
+        res = _call_resolutions(tmp_path, {"shapes.py": source})
+        assert res[("shapes.opt_param", "shapes.Circle.area")] == {
+            cs.EdgeResolution.EXACT.value
+        }
+        assert res[("shapes.pipe_none", "shapes.Circle.area")] == {
+            cs.EdgeResolution.EXACT.value
+        }
+        assert res[("shapes.straight_line", "shapes.Square.area")] == {
+            cs.EdgeResolution.EXACT.value
+        }
+        assert ("shapes.straight_line", "shapes.Circle.area") not in res
+        assert res[("shapes.shared_base", "shapes.Shape.common")] == {
+            cs.EdgeResolution.EXACT.value
+        }
+
+    def test_rename_refuses_shared_union_and_rebound_call_sites_without_opt_in(
+        self, tmp_path: Path
+    ) -> None:
+        from codebase_rag.editing.rename import RenameRefused, rename
+        from evals.cgr_graph import _StatefulIngestor
+
+        source = SHAPES + (
+            "def via_union(s: Circle | Square):\n    return s.area()\n\n"
+            "def via_branch(flag: bool):\n"
+            "    if flag:\n        s = Circle()\n"
+            "    else:\n        s = Square()\n"
+            "    return s.area()\n"
+        )
+        repo = tmp_path / PROJECT
+        repo.mkdir()
+        (repo / "shapes.py").write_text(source, encoding="utf-8")
+        parsers, queries = load_parsers()
+        store = _StatefulIngestor()
+        updater = GraphUpdater(
+            ingestor=store,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            project_name=PROJECT,
+        )
+        updater.run(force=True)
+        with pytest.raises(RenameRefused):
+            rename(
+                repo,
+                store.fetch_all,
+                PROJECT,
+                f"{PROJECT}.shapes.Circle.area",
+                "measure",
+                dry_run=True,
+            )
+        assert (repo / "shapes.py").read_text(encoding="utf-8") == source

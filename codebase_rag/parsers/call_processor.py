@@ -85,6 +85,7 @@ from .py.receiver_rebinding import (
     receiver_rebinding,
 )
 from .py.type_inference import PythonTypeInferenceEngine
+from .py.variable_analyzer import python_union_members
 from .rpc_exposure import GoRpcExposureProcessor
 from .rs import utils as rs_utils
 from .scala import utils as scala_utils
@@ -258,6 +259,7 @@ class _CallScanContext:
     php_scope_classes: php_class_names.ScopeCache | None = None
     cpp_indirection: dict[str, int] | None = None
     py_flow: FlowBindings | None = None
+    py_param_types: dict[str, str] | None = None
     span_bindings_by_name: dict[str, list[tuple[int, int, str]]] | None = None
 
     @property
@@ -273,6 +275,7 @@ class _FlowTargets(NamedTuple):
     # callee carries the resolver's verdict on the binding that names it.
     callees: tuple[tuple[str, str, str], ...]
     views: tuple[dict[str, str], ...]
+    incomplete: bool = False
 
 
 # A binding a bare call goes through names something callable.
@@ -7751,15 +7754,87 @@ class CallProcessor:
         ):
             # The bindings that reach this call decide it, not the one the
             # flat map settled on for the whole body.
+            multi_callee = flow.incomplete or len(flow.callees) > 1
             for label, qn, verdict in flow.callees:
                 # The edge reads the verdict of whichever resolution ran
                 # last; give it the one on the binding that named this callee.
-                self._resolver.last_resolution = verdict
+                self._resolver.last_resolution = (
+                    cs.EdgeResolution.OVERLOAD
+                    if multi_callee and verdict == cs.EdgeResolution.EXACT
+                    else verdict
+                )
                 self._ingest_resolved_call(ctx, call_node, call_name, (label, qn))
-            for var_types in flow.views:
-                self._ingest_call_with_types(ctx, call_node, call_name, var_types)
+            if flow.views:
+                self._ingest_python_multi_view_call(
+                    ctx, call_node, call_name, flow.views, incomplete=flow.incomplete
+                )
+            return
+        if ctx.is_python and (
+            union_views := self._python_union_receiver_views(call_name, call_var_types)
+        ):
+            self._ingest_python_multi_view_call(
+                ctx, call_node, call_name, union_views, incomplete=False
+            )
             return
         self._ingest_call_with_types(ctx, call_node, call_name, call_var_types)
+
+    def _python_union_receiver_views(
+        self, call_name: str, call_var_types: dict[str, str] | None
+    ) -> tuple[dict[str, str], ...] | None:
+        """Per-member type views when a Python receiver holds a union annotation
+        (`s: Circle | Square`, `Union[Circle, Square]`, ternary union) (#3639)."""
+        if not call_var_types or cs.SEPARATOR_DOT not in call_name:
+            return None
+        parts = call_name.split(cs.SEPARATOR_DOT)
+        key = parts[0]
+        raw = call_var_types.get(key)
+        if raw is None and len(parts) >= 3 and parts[0] == cs.PY_KEYWORD_SELF:
+            key = f"{parts[0]}{cs.SEPARATOR_DOT}{parts[1]}"
+            raw = call_var_types.get(key)
+        if not raw:
+            return None
+        members = python_union_members(raw)
+        if len(members) >= 2:
+            return tuple({**call_var_types, key: member} for member in members)
+        if len(members) == 1 and members[0] != raw:
+            return ({**call_var_types, key: members[0]},)
+        return None
+
+    def _ingest_python_multi_view_call(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        views: tuple[dict[str, str], ...],
+        *,
+        incomplete: bool,
+    ) -> None:
+        """Resolve a Python call across candidate receiver types, marking
+        multi-target or incomplete dispatch as `overload` rather than `exact`."""
+        resolved: dict[tuple[str, str], str] = {}
+        unresolved = 0
+        for var_types in views:
+            callee = self._resolve_call_callee(ctx, call_node, call_name, var_types)
+            if callee is None:
+                unresolved += 1
+                continue
+            verdict = self._resolver.last_resolution
+            prev = resolved.get(callee)
+            if prev is None or prev == cs.EdgeResolution.EXACT:
+                resolved[callee] = verdict
+        if not resolved:
+            self._ingest_unresolved_call(ctx, call_node, call_name)
+            return
+        ambiguous = (
+            incomplete or len(resolved) > 1 or (len(views) > 1 and unresolved > 0)
+        )
+        for callee, verdict in resolved.items():
+            self._resolver.last_resolution = (
+                cs.EdgeResolution.OVERLOAD
+                if ambiguous and verdict == cs.EdgeResolution.EXACT
+                else verdict
+            )
+            self._ingest_resolved_call(ctx, call_node, call_name, callee)
 
     def _ingest_call_with_types(
         self,
@@ -7830,12 +7905,14 @@ class CallProcessor:
         if not dot:
             callees = self._flow_callees(ctx, bindings, set())
             return _FlowTargets(tuple(callees), ()) if callees else None
-        if base not in ctx.py_flow.rebound:
+        if base not in ctx.py_flow.rebound and base not in ctx.caller_params:
             # One binding: the flat map's passes type it from annotations and
             # with-targets too, which a lone value expression cannot.
             return None
-        views = self._flow_views(bindings, base, call_var_types or {}, ctx.module_qn)
-        return _FlowTargets((), views) if views else None
+        views, incomplete = self._flow_call_views(
+            ctx, bindings, base, call_var_types or {}
+        )
+        return _FlowTargets((), views, incomplete) if views else None
 
     def _assignments(self, caller_node: Node, name: str) -> int:
         """How many times the body's text assigns `name` (`name = `, `a,
@@ -7870,9 +7947,10 @@ class CallProcessor:
         too) and assigned twice, or a bare name the function binds itself
         and assigns (a nested def resolves without the analysis)."""
         if receiver:
-            return base in (call_var_types or {}) and (
-                self._assignments(ctx.caller_node, base) >= 2
-            )
+            if base not in (call_var_types or {}):
+                return False
+            assigns = self._assignments(ctx.caller_node, base)
+            return assigns >= 2 or (base in ctx.caller_params and assigns >= 1)
         if ctx.caller_node.type != cs.TS_PY_MODULE and (
             base not in self._resolver.python_local_names.get(ctx.caller_qn, ())
         ):
@@ -7885,6 +7963,47 @@ class CallProcessor:
             cached = (caller_node, FlowBindings.of(caller_node))
             self._py_flow_cache = cached
         return cached[1]
+
+    def _caller_param_type(self, ctx: _CallScanContext, name: str) -> str | None:
+        if ctx.py_param_types is None:
+            engine = self._resolver.type_inference.python_type_inference
+            ctx.py_param_types = engine.annotated_parameter_types(ctx.caller_node)
+        return ctx.py_param_types.get(name)
+
+    def _flow_call_views(
+        self,
+        ctx: _CallScanContext,
+        bindings: frozenset[Binding],
+        name: str,
+        var_types: dict[str, str],
+    ) -> tuple[tuple[dict[str, str], ...], bool]:
+        """Per-type views for a Python receiver call from its reaching bindings.
+
+        Expands declared parameter annotations on `ENTRY` and union types on
+        assignments, and flags `incomplete=True` when another reaching binding
+        cannot be typed (so emitted edges are marked `overload`, never `exact`).
+        """
+        types: list[str] = []
+        has_unknown = False
+        flat = {k: v for k, v in var_types.items() if k != name}
+        engine = self._resolver.type_inference.python_type_inference
+        for binding in sorted(bindings, key=lambda b: b.site):
+            bound: str | None = None
+            if binding.kind == BindingKind.ENTRY:
+                bound = self._caller_param_type(ctx, name)
+            elif binding.kind == BindingKind.ASSIGN and binding.value is not None:
+                bound = engine.expression_type(binding.value, ctx.module_qn, flat)
+            if not bound:
+                has_unknown = True
+                continue
+            for member in python_union_members(bound):
+                if member not in types:
+                    types.append(member)
+        if not types:
+            return (), False
+        if not has_unknown and len(types) == 1 and types == [var_types.get(name)]:
+            return (), False
+        return tuple({**flat, name: t} for t in types), has_unknown
 
     def _flow_views(
         self,
