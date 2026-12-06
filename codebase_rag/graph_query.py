@@ -478,6 +478,41 @@ def _span_width(symbol: SymbolRow) -> int:
     return (symbol["end_line"] or 0) - (symbol["start_line"] or 0)
 
 
+def strip_param_list(qn: str) -> str:
+    """Strip a trailing parameter list `(...)` (Java/C# methods) from `qn` (#3317)."""
+    if not qn.endswith(")"):
+        return qn
+    depth = 0
+    for index in range(len(qn) - 1, -1, -1):
+        ch = qn[index]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                return qn[:index]
+    return qn
+
+
+def _matches_suffix(qn: str, target: str, natural: set[str]) -> bool:
+    if qn == target:
+        return False
+    dot_target = f"{cs.SEPARATOR_DOT}{target}"
+    if qn.endswith(dot_target) or qn in natural:
+        return True
+    if "(" in target:
+        return False
+    stripped = strip_param_list(qn)
+    return stripped == target or stripped.endswith(dot_target)
+
+
+def resolve_name_tiers(
+    fetch_all: QueryFn, project_name: str, target: str
+) -> tuple[list[SymbolRow], list[SymbolRow], list[SymbolRow]]:
+    """The definitions a name matches: exact, dotted suffix, and bare name."""
+    return _resolve_name_tiers(fetch_all, project_name, target)
+
+
 def _resolve_name_tiers(
     fetch_all: QueryFn, project_name: str, target: str
 ) -> tuple[list[SymbolRow], list[SymbolRow], list[SymbolRow]]:
@@ -507,13 +542,7 @@ def _resolve_name_tiers(
     }
     exact = [s for s in symbols if s["qualified_name"] == target]
     suffix = [
-        s
-        for s in symbols
-        if s["qualified_name"] != target
-        and (
-            s["qualified_name"].endswith(f"{cs.SEPARATOR_DOT}{target}")
-            or s["qualified_name"] in natural
-        )
+        s for s in symbols if _matches_suffix(s["qualified_name"], target, natural)
     ]
     by_name = [s for s in symbols if s not in exact and s not in suffix]
     return exact, suffix, by_name

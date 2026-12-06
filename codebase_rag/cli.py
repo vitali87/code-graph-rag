@@ -3106,7 +3106,15 @@ def context_command(
         )
     typer.echo(json.dumps(payload, indent=cs.MCP_JSON_INDENT))
     if payload["resolved"] is None:
-        typer.echo(cs.CONTEXT_UNRESOLVED.format(target=target), err=True)
+        if candidates := payload.get("candidates"):
+            typer.echo(
+                cs.CONTEXT_AMBIGUOUS.format(
+                    target=target, candidates=", ".join(candidates)
+                ),
+                err=True,
+            )
+        else:
+            typer.echo(cs.CONTEXT_UNRESOLVED.format(target=target), err=True)
         raise typer.Exit(code=1)
     # Only the target's own trim marks a slice truncated, so truncated and
     # empty means not even its first line fitted.

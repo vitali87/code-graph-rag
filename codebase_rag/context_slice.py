@@ -22,7 +22,7 @@ import textwrap
 from collections.abc import Callable, Iterable
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import NamedTuple, TypedDict
+from typing import NamedTuple, NotRequired, TypedDict
 
 from . import constants as cs
 from . import cypher_queries as cq
@@ -72,6 +72,7 @@ class ContextSlice(TypedDict):
     omitted: list[str]
     omitted_count: int
     truncated: bool
+    candidates: NotRequired[list[str]]
 
 
 class _Candidate(NamedTuple):
@@ -168,6 +169,63 @@ def _header(
 # --- resolution ---------------------------------------------------------------
 
 
+def _prefer_definitions(
+    rows: list[graph_query.SymbolRow],
+) -> list[graph_query.SymbolRow]:
+    defs = [r for r in rows if r["label"] in _DEFINITION_LABELS]
+    return sorted(defs or rows, key=lambda r: (r["qualified_name"], r["path"] or ""))
+
+
+def _owner_prefix(qn: str) -> str:
+    return graph_query.strip_param_list(qn).rpartition(cs.SEPARATOR_DOT)[0]
+
+
+def _resolve_graph_name(
+    fetch_all: QueryFn, project: str, target: str
+) -> tuple[str | None, list[str]]:
+    """Resolve a symbol name from graph tiers without falling back across classes (#3317)."""
+    exact, suffix, by_name = graph_query.resolve_name_tiers(fetch_all, project, target)
+    if exact:
+        return _prefer_definitions(exact)[0]["qualified_name"], []
+    if suffix:
+        ranked = _prefer_definitions(suffix)
+        if cs.SEPARATOR_DOT in target:
+            owners = {_owner_prefix(r["qualified_name"]) for r in ranked}
+            if len(owners) > 1:
+                return None, [r["qualified_name"] for r in ranked]
+        return ranked[0]["qualified_name"], []
+    if cs.SEPARATOR_DOT in target:
+        # Dotted targets must not silently pick another class's bare-name match.
+        return None, [r["qualified_name"] for r in _prefer_definitions(by_name)]
+    if by_name:
+        return _prefer_definitions(by_name)[0]["qualified_name"], []
+    return None, []
+
+
+def _resolve_target_detail(
+    fetch_all: QueryFn,
+    project: str,
+    target: str,
+    search: Searcher | None,
+) -> tuple[str | None, dict[str, float], list[str]]:
+    if graph_query.parse_location(target) is not None or _LOCATION.match(target):
+        rows = graph_query.resolve(fetch_all, project, target)
+        rows = [r for r in rows if r["label"] in _DEFINITION_LABELS] or rows
+        if rows:
+            return rows[0]["qualified_name"], {}, []
+    elif " " not in target:
+        qn, candidates = _resolve_graph_name(fetch_all, project, target)
+        if qn is not None or candidates:
+            return qn, {}, candidates
+    if search is not None:
+        results = search(target)
+        if results:
+            scores = {r["qualified_name"]: float(r["score"]) for r in results}
+            best = max(results, key=lambda r: r["score"])
+            return best["qualified_name"], scores, []
+    return None, {}, []
+
+
 def resolve_target(
     fetch_all: QueryFn,
     project: str,
@@ -175,18 +233,8 @@ def resolve_target(
     search: Searcher | None,
 ) -> tuple[str | None, dict[str, float]]:
     """(qualified name, similarity by qualified name for free text)."""
-    if _LOCATION.match(target) or cs.SEPARATOR_DOT in target or " " not in target:
-        rows = graph_query.resolve(fetch_all, project, target)
-        rows = [r for r in rows if r["label"] in _DEFINITION_LABELS] or rows
-        if rows:
-            return rows[0]["qualified_name"], {}
-    if search is not None:
-        results = search(target)
-        if results:
-            scores = {r["qualified_name"]: float(r["score"]) for r in results}
-            best = max(results, key=lambda r: r["score"])
-            return best["qualified_name"], scores
-    return None, {}
+    qn, scores, _candidates = _resolve_target_detail(fetch_all, project, target, search)
+    return qn, scores
 
 
 # --- candidates -----------------------------------------------------------------
@@ -587,9 +635,9 @@ def context(
 ) -> ContextSlice:
     """The budgeted, graph-ranked slice around `target`."""
     budget = max(int(budget_tokens), 0)
-    qn, scores = resolve_target(fetch_all, project, target, search)
+    qn, scores, candidates = _resolve_target_detail(fetch_all, project, target, search)
     if qn is None:
-        return ContextSlice(
+        empty = ContextSlice(
             target=target,
             resolved=None,
             budget_tokens=budget,
@@ -599,6 +647,9 @@ def context(
             omitted_count=0,
             truncated=False,
         )
+        if candidates:
+            empty["candidates"] = candidates
+        return empty
     definition = graph_query.definition(fetch_all, project, qn, repo_root)
     if not definition["found"]:
         return ContextSlice(
