@@ -8,6 +8,7 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ... import logs
+from ...types_defs import SiteSpan
 from ..cpp import utils as cpp_utils
 from ..csharp import utils as csharp_utils
 from ..lean import utils as lean_utils
@@ -19,18 +20,55 @@ if TYPE_CHECKING:
     from ..import_processor import ImportProcessor
 
 
-def php_base_simple_name(node: Node) -> str | None:
-    # A PHP base type is a plain `name` (`Base`) or a `qualified_name`
-    # (`\Exception`, `\App\Base`) whose trailing `name` child is the simple
-    # name; cgr resolves bases by simple name.
+def _node_site(node: Node | None) -> SiteSpan | None:
+    if node is None:
+        return None
+    return (
+        node.start_point[0] + 1,
+        node.start_point[1],
+        node.end_point[0] + 1,
+        node.end_point[1],
+    )
+
+
+def _php_base_node(node: Node) -> Node | None:
     if node.type == cs.TS_PHP_NAME and node.text:
-        return safe_decode_text(node)
+        return node
     if node.type == cs.TS_PHP_QUALIFIED_NAME:
         last: Node | None = None
         for child in node.children:
             if child.type == cs.TS_PHP_NAME:
                 last = child
-        return safe_decode_text(last) if last and last.text else None
+        return last if last and last.text else None
+    return None
+
+
+def php_base_simple_name(node: Node) -> str | None:
+    # A PHP base type is a plain `name` (`Base`) or a `qualified_name`
+    # (`\Exception`, `\App\Base`) whose trailing `name` child is the simple
+    # name; cgr resolves bases by simple name.
+    base = _php_base_node(node)
+    return safe_decode_text(base) if base is not None else None
+
+
+def _csharp_base_type_node(node: Node) -> Node | None:
+    match node.type:
+        case cs.TS_CSHARP_IDENTIFIER:
+            return node if node.text else None
+        case cs.TS_CSHARP_GENERIC_NAME:
+            ident = find_child_by_type(node, cs.TS_CSHARP_IDENTIFIER)
+            return ident if ident and ident.text else None
+        case cs.TS_CSHARP_QUALIFIED_NAME:
+            return node if node.text else None
+        case cs.TS_CSHARP_PRIMARY_CONSTRUCTOR_BASE_TYPE:
+            return next(
+                (
+                    found
+                    for child in node.children
+                    if (found := _csharp_base_type_node(child)) is not None
+                ),
+                None,
+            )
     return None
 
 
@@ -120,20 +158,10 @@ def _csharp_base_arity(node: Node) -> int:
     return csharp_utils.generic_arity_of_type_text(text) if text else 0
 
 
-def split_csharp_base_refs(
+def split_csharp_base_refs_with_sites(
     class_node: Node,
     base_kinds: dict[str, str] | None = None,
-) -> tuple[list[str], list[str]]:
-    # Return the (inherited, implemented) bases as written: generic-free,
-    # with the written arity in CLR style (`NotificationHandler`1`), so a
-    # later scope lookup can tell `Base<T>` from `Base<T1, T2>`, and `Base`
-    # from `Base<T>`, which are two types too (issue #2579). C# folds
-    # the base class and all interfaces into one base_list; the base class,
-    # if any, is the FIRST entry (grammar-enforced) and must not look like
-    # an interface. An interface's bases are all inheritance; a
-    # struct/record/class implements the rest. `base_kinds` (from the
-    # Roslyn frontend) maps a base's simple name to its exact kind; when
-    # present it overrides the I-prefix heuristic per base.
+) -> tuple[list[tuple[str, SiteSpan | None]], list[tuple[str, SiteSpan | None]]]:
     if class_node.type == cs.TS_CSHARP_ENUM_DECLARATION:
         return [], []
     base_list = find_child_by_type(class_node, cs.TS_CSHARP_BASE_LIST)
@@ -141,32 +169,67 @@ def split_csharp_base_refs(
         return [], []
 
     written = [
-        (name, csharp_utils.type_ref(name, _csharp_base_arity(child)))
+        (
+            name,
+            csharp_utils.type_ref(name, _csharp_base_arity(child)),
+            _node_site(_csharp_base_type_node(child)),
+        )
         for child in base_list.children
         if (name := _csharp_base_written_name(child))
     ]
     is_interface = class_node.type == cs.TS_CSHARP_INTERFACE_DECLARATION
     is_struct = class_node.type == cs.TS_CSHARP_STRUCT_DECLARATION
 
-    inherited: list[str] = []
-    implemented: list[str] = []
-    for index, (name, ref) in enumerate(written):
+    inherited: list[tuple[str, SiteSpan | None]] = []
+    implemented: list[tuple[str, SiteSpan | None]] = []
+    for index, (name, ref, site) in enumerate(written):
         simple = name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         # An interface's own bases are all INHERITS in cgr's model (interface
         # extends interface), independent of the semantic kind.
         if is_interface:
-            inherited.append(ref)
+            inherited.append((ref, site))
             continue
         kind = base_kinds.get(simple) if base_kinds else None
         if kind == _CSHARP_BASE_KIND_INTERFACE:
-            implemented.append(ref)
+            implemented.append((ref, site))
         elif kind == _CSHARP_BASE_KIND_CLASS:
-            inherited.append(ref)
+            inherited.append((ref, site))
         elif index == 0 and not is_struct and not _csharp_looks_like_interface(simple):
-            inherited.append(ref)
+            inherited.append((ref, site))
         else:
-            implemented.append(ref)
+            implemented.append((ref, site))
     return inherited, implemented
+
+
+def split_csharp_base_refs(
+    class_node: Node,
+    base_kinds: dict[str, str] | None = None,
+) -> tuple[list[str], list[str]]:
+    # Return the (inherited, implemented) bases as written: generic-free,
+    # with the written arity in CLR style (`NotificationHandler`1`), so a
+    # later scope lookup can tell `Base<T>` from `Base<T1, T2>`, and `Base`
+    # from `Base<T>`, which are two types too (issue #2579).
+    inherited, implemented = split_csharp_base_refs_with_sites(class_node, base_kinds)
+    return [ref for ref, _ in inherited], [ref for ref, _ in implemented]
+
+
+def split_csharp_bases_with_sites(
+    class_node: Node,
+    module_qn: str,
+    resolve_to_qn: Callable[[str, str], str],
+    base_kinds: dict[str, str] | None = None,
+) -> tuple[list[tuple[str, SiteSpan | None]], list[tuple[str, SiteSpan | None]]]:
+    inherited, implemented = split_csharp_base_refs_with_sites(class_node, base_kinds)
+    return (
+        [
+            (_resolve_csharp_ref(ref, module_qn, resolve_to_qn), site)
+            for ref, site in inherited
+        ],
+        [
+            (_resolve_csharp_ref(ref, module_qn, resolve_to_qn), site)
+            for ref, site in implemented
+        ],
+    )
 
 
 def split_csharp_bases(
@@ -178,17 +241,180 @@ def split_csharp_bases(
     # Return (inherited_qns, implemented_qns), in the order and split of
     # split_csharp_base_refs. The parse-time lookup is by the written name;
     # the deferred pass moves it to the written arity's twin.
-    inherited, implemented = split_csharp_base_refs(class_node, base_kinds)
-    return (
-        [_resolve_csharp_ref(ref, module_qn, resolve_to_qn) for ref in inherited],
-        [_resolve_csharp_ref(ref, module_qn, resolve_to_qn) for ref in implemented],
+    inherited, implemented = split_csharp_bases_with_sites(
+        class_node, module_qn, resolve_to_qn, base_kinds
     )
+    return [qn for qn, _ in inherited], [qn for qn, _ in implemented]
 
 
 def _resolve_csharp_ref(
     ref: str, module_qn: str, resolve_to_qn: Callable[[str, str], str]
 ) -> str:
     return resolve_to_qn(csharp_utils.split_type_ref(ref)[0], module_qn)
+
+
+def extract_parent_classes_with_sites(
+    class_node: Node,
+    module_qn: str,
+    import_processor: ImportProcessor,
+    resolve_to_qn: Callable[[str, str], str],
+    csharp_base_kinds: dict[str, str] | None = None,
+) -> list[tuple[str, SiteSpan | None]]:
+    if class_node.type in cs.CPP_CLASS_TYPES:
+        return [
+            (guess, site)
+            for _, guess, site in extract_cpp_parent_bases_with_sites(
+                class_node, module_qn
+            )
+        ]
+
+    # C# base_list (unique to C#): the base class, or an interface's base
+    # interfaces, are INHERITS; the implemented interfaces are handled by
+    # extract_implemented_interfaces. Return early so the Java/TS clause
+    # walks below never touch a C# node (class_declaration is shared).
+    if find_child_by_type(class_node, cs.TS_CSHARP_BASE_LIST) is not None:
+        inherited, _ = split_csharp_bases_with_sites(
+            class_node, module_qn, resolve_to_qn, csharp_base_kinds
+        )
+        return inherited
+
+    parent_classes: list[tuple[str, SiteSpan | None]] = []
+
+    if class_node.type == cs.TS_CLASS_DECLARATION:
+        parent_classes.extend(
+            _extract_java_superclass_with_sites(class_node, module_qn, resolve_to_qn)
+        )
+
+    parent_classes.extend(
+        _extract_python_superclasses_with_sites(
+            class_node, module_qn, import_processor, resolve_to_qn
+        )
+    )
+
+    if class_heritage_node := find_child_by_type(class_node, cs.TS_CLASS_HERITAGE):
+        parent_classes.extend(
+            _extract_js_ts_heritage_parents_with_sites(
+                class_heritage_node, module_qn, import_processor, resolve_to_qn
+            )
+        )
+
+    if class_node.type == cs.TS_INTERFACE_DECLARATION:
+        parent_classes.extend(
+            _extract_interface_parents_with_sites(
+                class_node, module_qn, import_processor, resolve_to_qn
+            )
+        )
+
+    _extend_other_language_parents(class_node, module_qn, resolve_to_qn, parent_classes)
+    return parent_classes
+
+
+def _extend_other_language_parents(
+    class_node: Node,
+    module_qn: str,
+    resolve_to_qn: Callable[[str, str], str],
+    parent_classes: list[tuple[str, SiteSpan | None]],
+) -> None:
+    _extend_php_parents(class_node, module_qn, resolve_to_qn, parent_classes)
+
+    if class_node.type == cs.TS_RS_TRAIT_ITEM:
+        parent_classes.extend(
+            _rust_supertrait_parents_with_sites(class_node, module_qn, resolve_to_qn)
+        )
+
+    if class_node.type in (
+        cs.TS_DART_CLASS_DEFINITION,
+        cs.TS_DART_MIXIN_DECLARATION,
+    ):
+        parent_classes.extend(
+            _extract_dart_parent_classes_with_sites(
+                class_node, module_qn, resolve_to_qn
+            )
+        )
+
+    if class_node.type in (
+        cs.TS_JULIA_STRUCT_DEFINITION,
+        cs.TS_JULIA_ABSTRACT_DEFINITION,
+        cs.TS_JULIA_PRIMITIVE_DEFINITION,
+    ):
+        _extend_julia_parent(class_node, module_qn, resolve_to_qn, parent_classes)
+
+    if class_node.type in cs.SPEC_SCALA_CLASS_TYPES:
+        parent_classes.extend(
+            _extract_scala_parent_classes_with_sites(
+                class_node, module_qn, resolve_to_qn
+            )
+        )
+
+    if class_node.type == cs.TS_LEAN_STRUCTURE:
+        parent_classes.extend(
+            (f"{module_qn}{cs.SEPARATOR_DOT}{candidates[0]}", None)
+            for candidates in _lean_base_candidates(class_node)
+        )
+
+
+def _extend_php_parents(
+    class_node: Node,
+    module_qn: str,
+    resolve_to_qn: Callable[[str, str], str],
+    parent_classes: list[tuple[str, SiteSpan | None]],
+) -> None:
+    # PHP `extends` (a class's superclass or an interface's superinterfaces)
+    # is a base_clause listing `name` nodes; both are inheritance.
+    if base_clause := find_child_by_type(class_node, cs.TS_PHP_BASE_CLAUSE):
+        for child in base_clause.children:
+            base = _php_base_node(child)
+            if base is not None and (parent_name := safe_decode_text(base)):
+                parent_classes.append(
+                    (resolve_to_qn(parent_name, module_qn), _node_site(base))
+                )
+
+    # A PHP `use Describes;` in a class body copies the trait's methods into
+    # the class, so `$this->describe()` reaches them as a mixin's would
+    # (issue #3169).
+    if body := find_child_by_type(class_node, cs.TS_PHP_DECLARATION_LIST):
+        for use in body.children:
+            if use.type != cs.TS_PHP_USE_DECLARATION:
+                continue
+            for child in use.children:
+                base = _php_base_node(child)
+                if base is not None and (trait_name := safe_decode_text(base)):
+                    parent_classes.append(
+                        (resolve_to_qn(trait_name, module_qn), _node_site(base))
+                    )
+
+
+def _extend_julia_parent(
+    class_node: Node,
+    module_qn: str,
+    resolve_to_qn: Callable[[str, str], str],
+    parent_classes: list[tuple[str, SiteSpan | None]],
+) -> None:
+    # Julia `<:` base: the type_head's first named child is a
+    # binary_expression (type name left, supertype right).
+    type_head = find_child_by_type(class_node, cs.TS_JULIA_TYPE_HEAD)
+    if type_head is None or not type_head.named_children:
+        return
+    head = type_head.named_children[0]
+    if head.type != cs.TS_BINARY_EXPRESSION or not head.named_children:
+        return
+    base = head.named_children[-1]
+    if base.type == cs.TS_JULIA_PARAMETRIZED_TYPE_EXPRESSION:
+        # `struct Dog{T} <: Animal{T}`: the base name is the
+        # parametrized expression's first named child.
+        base = next(iter(base.named_children), None)
+    if (
+        base is not None
+        and base.type
+        in (
+            cs.TS_JULIA_IDENTIFIER,
+            cs.TS_JULIA_FIELD_EXPRESSION,
+            cs.TS_JULIA_SCOPED_IDENTIFIER,
+        )
+        and base.text
+        and (name := safe_decode_text(base))
+    ):
+        parent_classes.append((resolve_to_qn(name, module_qn), _node_site(base)))
 
 
 def extract_parent_classes(
@@ -198,124 +424,12 @@ def extract_parent_classes(
     resolve_to_qn: Callable[[str, str], str],
     csharp_base_kinds: dict[str, str] | None = None,
 ) -> list[str]:
-    if class_node.type in cs.CPP_CLASS_TYPES:
-        return extract_cpp_parent_classes(class_node, module_qn)
-
-    # C# base_list (unique to C#): the base class, or an interface's base
-    # interfaces, are INHERITS; the implemented interfaces are handled by
-    # extract_implemented_interfaces. Return early so the Java/TS clause
-    # walks below never touch a C# node (class_declaration is shared).
-    if find_child_by_type(class_node, cs.TS_CSHARP_BASE_LIST) is not None:
-        inherited, _ = split_csharp_bases(
-            class_node, module_qn, resolve_to_qn, csharp_base_kinds
+    return [
+        qn
+        for qn, _ in extract_parent_classes_with_sites(
+            class_node, module_qn, import_processor, resolve_to_qn, csharp_base_kinds
         )
-        return inherited
-
-    parent_classes: list[str] = []
-
-    if class_node.type == cs.TS_CLASS_DECLARATION:
-        parent_classes.extend(
-            extract_java_superclass(class_node, module_qn, resolve_to_qn)
-        )
-
-    parent_classes.extend(
-        extract_python_superclasses(
-            class_node, module_qn, import_processor, resolve_to_qn
-        )
-    )
-
-    if class_heritage_node := find_child_by_type(class_node, cs.TS_CLASS_HERITAGE):
-        parent_classes.extend(
-            extract_js_ts_heritage_parents(
-                class_heritage_node, module_qn, import_processor, resolve_to_qn
-            )
-        )
-
-    if class_node.type == cs.TS_INTERFACE_DECLARATION:
-        parent_classes.extend(
-            extract_interface_parents(
-                class_node, module_qn, import_processor, resolve_to_qn
-            )
-        )
-
-    # PHP `extends` (a class's superclass or an interface's superinterfaces)
-    # is a base_clause listing `name` nodes; both are inheritance.
-    if base_clause := find_child_by_type(class_node, cs.TS_PHP_BASE_CLAUSE):
-        parent_classes.extend(
-            resolve_to_qn(parent_name, module_qn)
-            for child in base_clause.children
-            if (parent_name := php_base_simple_name(child))
-        )
-
-    # A PHP `use Describes;` in a class body copies the trait's methods into
-    # the class, so `$this->describe()` reaches them as a mixin's would
-    # (issue #3169).
-    if body := find_child_by_type(class_node, cs.TS_PHP_DECLARATION_LIST):
-        parent_classes.extend(
-            resolve_to_qn(trait_name, module_qn)
-            for use in body.children
-            if use.type == cs.TS_PHP_USE_DECLARATION
-            for child in use.children
-            if (trait_name := php_base_simple_name(child))
-        )
-
-    if class_node.type == cs.TS_RS_TRAIT_ITEM:
-        parent_classes.extend(
-            _rust_supertrait_parents(class_node, module_qn, resolve_to_qn)
-        )
-
-    if class_node.type in (
-        cs.TS_DART_CLASS_DEFINITION,
-        cs.TS_DART_MIXIN_DECLARATION,
-    ):
-        parent_classes.extend(
-            extract_dart_parent_classes(class_node, module_qn, resolve_to_qn)
-        )
-
-    # Julia `<:` base: the type_head's first named child is a
-    # binary_expression (type name left, supertype right).
-    if class_node.type in (
-        cs.TS_JULIA_STRUCT_DEFINITION,
-        cs.TS_JULIA_ABSTRACT_DEFINITION,
-        cs.TS_JULIA_PRIMITIVE_DEFINITION,
-    ):
-        type_head = find_child_by_type(class_node, cs.TS_JULIA_TYPE_HEAD)
-        if type_head is not None and type_head.named_children:
-            head = type_head.named_children[0]
-            if head.type == cs.TS_BINARY_EXPRESSION and head.named_children:
-                base = head.named_children[-1]
-                if base.type == cs.TS_JULIA_PARAMETRIZED_TYPE_EXPRESSION:
-                    # `struct Dog{T} <: Animal{T}`: the base name is the
-                    # parametrized expression's first named child.
-                    base = next(iter(base.named_children), None)
-                if (
-                    base is not None
-                    and base.type
-                    in (
-                        cs.TS_JULIA_IDENTIFIER,
-                        cs.TS_JULIA_FIELD_EXPRESSION,
-                        cs.TS_JULIA_SCOPED_IDENTIFIER,
-                    )
-                    and base.text
-                ):
-                    if name := safe_decode_text(base):
-                        parent_classes.append(resolve_to_qn(name, module_qn))
-
-    if class_node.type in cs.SPEC_SCALA_CLASS_TYPES:
-        parent_classes.extend(
-            extract_scala_parent_classes(class_node, module_qn, resolve_to_qn)
-        )
-
-    if class_node.type == cs.TS_LEAN_STRUCTURE:
-        # A Lean base is found by scope, across files, once every type is
-        # registered (lean_base_refs carries the names to try). Until then
-        # the base is placed in this module under its most local name.
-        parent_classes.extend(
-            f"{module_qn}{cs.SEPARATOR_DOT}{candidates[0]}"
-            for candidates in _lean_base_candidates(class_node)
-        )
-
-    return parent_classes
+    ]
 
 
 def _lean_base_candidates(class_node: Node) -> list[list[str]]:
@@ -340,36 +454,24 @@ def lean_base_refs(class_node: Node) -> list[str]:
     ]
 
 
-def _rust_supertrait_parents(
+def _rust_supertrait_parents_with_sites(
     trait_node: Node, module_qn: str, resolve_to_qn: Callable[[str, str], str]
-) -> list[str]:
+) -> list[tuple[str, SiteSpan | None]]:
     # Rust supertrait bound (`trait Sub: Super`) is inheritance between traits.
     bounds = trait_node.child_by_field_name(cs.FIELD_BOUNDS)
     if bounds is None:
         return []
-    parents: list[str] = []
+    parents: list[tuple[str, SiteSpan | None]] = []
     for child in bounds.children:
         base = java_base_type_identifier(child)
         if base is not None and base.text and (name := safe_decode_text(base)):
-            parents.append(resolve_to_qn(name, module_qn))
+            parents.append((resolve_to_qn(name, module_qn), _node_site(base)))
     return parents
 
 
-def _scala_base_written_name(node: Node) -> str | None:
-    """The base as WRITTEN, qualifier included, with type arguments stripped.
-
-    `foo.Service[Int]` yields `foo.Service`, not `Service`. Returning the
-    terminal identifier alone discards the qualifier, so a class extending an
-    external `foo.Service` resolves to whatever same-named class is in scope
-    -- a WRONG edge rather than a missing one, which is the more damaging
-    failure because the graph gains a relationship the source never expressed.
-
-    Matches how C# handles the same shape (`_csharp_base_written_name`): pass
-    the full dotted name to the resolver and let it decide, rather than
-    pre-truncating to a simple name the resolver cannot disambiguate.
-    """
+def _scala_base_node(node: Node) -> Node | None:
     if node.type == cs.TS_SCALA_STABLE_TYPE_IDENTIFIER and node.text:
-        return safe_decode_text(node)
+        return node
     if node.type == cs.TS_SCALA_GENERIC_TYPE:
         # `foo.Service[Int]` / `Service[Int]`: the first child is the type,
         # the type_arguments sibling is what must not be included.
@@ -378,11 +480,33 @@ def _scala_base_written_name(node: Node) -> str | None:
                 cs.TS_SCALA_STABLE_TYPE_IDENTIFIER,
                 cs.TS_TYPE_IDENTIFIER,
             ):
-                return safe_decode_text(child) if child.text else None
+                return child if child.text else None
         return None
     if node.type == cs.TS_TYPE_IDENTIFIER and node.text:
-        return safe_decode_text(node)
+        return node
     return None
+
+
+def _scala_base_written_name(node: Node) -> str | None:
+    base = _scala_base_node(node)
+    return safe_decode_text(base) if base is not None else None
+
+
+def _extract_scala_parent_classes_with_sites(
+    class_node: Node,
+    module_qn: str,
+    resolve_to_qn: Callable[[str, str], str],
+) -> list[tuple[str, SiteSpan | None]]:
+    extends_clause = find_child_by_type(class_node, cs.TS_EXTENDS_CLAUSE)
+    if extends_clause is None:
+        return []
+
+    parents: list[tuple[str, SiteSpan | None]] = []
+    for child in extends_clause.children:
+        base = _scala_base_node(child)
+        if base is not None and (name := safe_decode_text(base)):
+            parents.append((resolve_to_qn(name, module_qn), _node_site(base)))
+    return parents
 
 
 def extract_scala_parent_classes(
@@ -390,40 +514,29 @@ def extract_scala_parent_classes(
     module_qn: str,
     resolve_to_qn: Callable[[str, str], str],
 ) -> list[str]:
-    """Bases from a Scala `extends A with B with C` clause.
+    return [
+        qn
+        for qn, _ in _extract_scala_parent_classes_with_sites(
+            class_node, module_qn, resolve_to_qn
+        )
+    ]
 
-    Every base is taken, not just the one after `extends`. Scala composes
-    behaviour by mixing traits in with `with`, so reading the first base only
-    would capture the superclass and silently drop the mixins -- which is most
-    of the structure in idiomatic Scala, and the linearization #1186 asks to
-    record.
 
-    `extends` and `with` are anonymous keyword children of the same
-    `extends_clause`, so the type nodes are collected by kind rather than by
-    position: no keyword marks where the base list stops.
-
-    The grammar nests the four base spellings to different depths, so the
-    `type_identifier` is found by descending rather than at a fixed level:
-
-        Named                -> type_identifier
-        Seq[Int]             -> generic_type > type_identifier
-        foo.Bar              -> stable_type_identifier > type_identifier
-        foo.Seq[Int]         -> generic_type > stable_type_identifier > type_identifier
-
-    A fixed one-level lookup finds the first three and drops the fourth, which
-    is the combination real Scala uses most (`extends akka.actor.Actor[T]`).
-    Dropping a base is invisible in the graph: the class still exists, it just
-    floats free of its parent.
-    """
-    extends_clause = find_child_by_type(class_node, cs.TS_EXTENDS_CLAUSE)
-    if extends_clause is None:
-        return []
-
-    parents: list[str] = []
-    for child in extends_clause.children:
-        if name := _scala_base_written_name(child):
-            parents.append(resolve_to_qn(name, module_qn))
-    return parents
+def _extract_dart_parent_classes_with_sites(
+    class_node: Node,
+    module_qn: str,
+    resolve_to_qn: Callable[[str, str], str],
+) -> list[tuple[str, SiteSpan | None]]:
+    entries: list[tuple[str, SiteSpan | None]] = []
+    if superclass := find_child_by_type(class_node, cs.TS_DART_SUPERCLASS):
+        for child in superclass.named_children:
+            if child.type == cs.TS_DART_MIXINS:
+                entries.extend(_dart_type_identifier_entries(child.named_children))
+            else:
+                entries.extend(_dart_type_identifier_entries([child]))
+    if class_node.type == cs.TS_DART_MIXIN_DECLARATION:
+        entries.extend(_dart_type_identifier_entries(class_node.named_children))
+    return [(resolve_to_qn(name, module_qn), site) for name, site in entries]
 
 
 def extract_dart_parent_classes(
@@ -431,31 +544,19 @@ def extract_dart_parent_classes(
     module_qn: str,
     resolve_to_qn: Callable[[str, str], str],
 ) -> list[str]:
-    # Dart inheritance is INHERITS: the `superclass` node's first
-    # type_identifier is the `extends` base, its nested `mixins` node holds
-    # the `with` types (a mixin contributes members like a base), and a
-    # `mixin M on Base` states a required superclass as a bare type_identifier
-    # child. `implements` targets are IMPLEMENTS (extract_implemented_interfaces).
-    names: list[str] = []
-    if superclass := find_child_by_type(class_node, cs.TS_DART_SUPERCLASS):
-        for child in superclass.named_children:
-            if child.type == cs.TS_DART_MIXINS:
-                names.extend(_dart_type_identifier_names(child))
-            else:
-                names.extend(_dart_type_identifier_names_of([child]))
-    if class_node.type == cs.TS_DART_MIXIN_DECLARATION:
-        names.extend(_dart_type_identifier_names(class_node))
-    return [resolve_to_qn(name, module_qn) for name in names]
-
-
-def _dart_type_identifier_names(node: Node) -> list[str]:
-    return _dart_type_identifier_names_of(node.named_children)
-
-
-def _dart_type_identifier_names_of(nodes: list[Node]) -> list[str]:
-    # The decoded names of the plain `type_identifier` nodes among `nodes`.
     return [
-        name
+        qn
+        for qn, _ in _extract_dart_parent_classes_with_sites(
+            class_node, module_qn, resolve_to_qn
+        )
+    ]
+
+
+def _dart_type_identifier_entries(
+    nodes: list[Node],
+) -> list[tuple[str, SiteSpan | None]]:
+    return [
+        (name, _node_site(node))
         for node in nodes
         if node.type == cs.TS_DART_TYPE_IDENTIFIER and (name := safe_decode_text(node))
     ]
@@ -503,27 +604,38 @@ def extract_dart_extends_type_args(
 
 
 def extract_cpp_parent_classes(class_node: Node, module_qn: str) -> list[str]:
-    return [guess for _, guess in extract_cpp_parent_bases(class_node, module_qn)]
+    return [
+        guess
+        for _, guess, _ in extract_cpp_parent_bases_with_sites(class_node, module_qn)
+    ]
 
 
 def extract_cpp_parent_bases(class_node: Node, module_qn: str) -> list[tuple[str, str]]:
-    """Return (written base name, parse-time guess qn) per base, in source order.
+    return [
+        (written, guess)
+        for written, guess, _ in extract_cpp_parent_bases_with_sites(
+            class_node, module_qn
+        )
+    ]
 
-    The written name keeps its ``::`` qualifiers (template arguments stripped)
-    so deferred resolution can scope-match it across files; the guess anchors
-    the base to the class's own module and only holds for same-file bases.
-    """
-    bases: list[tuple[str, str]] = []
+
+def extract_cpp_parent_bases_with_sites(
+    class_node: Node, module_qn: str
+) -> list[tuple[str, str, SiteSpan | None]]:
+    """Return (written base name, parse-time guess qn, site) per base, in source order."""
+    bases: list[tuple[str, str, SiteSpan | None]] = []
     for child in class_node.children:
         if child.type == cs.TS_BASE_CLASS_CLAUSE:
-            bases.extend(parse_cpp_base_classes(child, class_node, module_qn))
+            bases.extend(
+                parse_cpp_base_classes_with_sites(child, class_node, module_qn)
+            )
     return bases
 
 
-def parse_cpp_base_classes(
+def parse_cpp_base_classes_with_sites(
     base_clause_node: Node, class_node: Node, module_qn: str
-) -> list[tuple[str, str]]:
-    bases: list[tuple[str, str]] = []
+) -> list[tuple[str, str, SiteSpan | None]]:
+    bases: list[tuple[str, str, SiteSpan | None]] = []
     base_type_nodes = (
         cs.TS_TYPE_IDENTIFIER,
         cs.CppNodeType.QUALIFIED_IDENTIFIER,
@@ -548,7 +660,12 @@ def parse_cpp_base_classes(
                 parent_qn = cpp_utils.build_qualified_name(
                     class_node, module_qn, base_name
                 )
-                bases.append((written_name, parent_qn))
+                site_node = (
+                    base_child.child_by_field_name(cs.FIELD_NAME)
+                    if base_child.type == cs.TS_TEMPLATE_TYPE
+                    else base_child
+                ) or base_child
+                bases.append((written_name, parent_qn, _node_site(site_node)))
                 logger.debug(
                     logs.CLASS_CPP_INHERITANCE,
                     parent_name=parent_name,
@@ -556,6 +673,17 @@ def parse_cpp_base_classes(
                 )
 
     return bases
+
+
+def parse_cpp_base_classes(
+    base_clause_node: Node, class_node: Node, module_qn: str
+) -> list[tuple[str, str]]:
+    return [
+        (written, guess)
+        for written, guess, _ in parse_cpp_base_classes_with_sites(
+            base_clause_node, class_node, module_qn
+        )
+    ]
 
 
 def extract_cpp_base_class_name(parent_text: str) -> str:
@@ -593,16 +721,56 @@ def java_base_type_identifier(type_node: Node) -> Node | None:
     return None
 
 
+def _resolve_superclass_with_site(
+    type_identifier_node: Node,
+    module_qn: str,
+    resolve_to_qn: Callable[[str, str], str],
+) -> tuple[str, SiteSpan | None] | None:
+    base = java_base_type_identifier(type_identifier_node)
+    if base is not None and base.text and (parent_name := safe_decode_text(base)):
+        return resolve_to_qn(parent_name, module_qn), _node_site(base)
+    return None
+
+
 def resolve_superclass_from_type_identifier(
     type_identifier_node: Node,
     module_qn: str,
     resolve_to_qn: Callable[[str, str], str],
 ) -> str | None:
-    base = java_base_type_identifier(type_identifier_node)
-    if base is not None and base.text:
-        if parent_name := safe_decode_text(base):
-            return resolve_to_qn(parent_name, module_qn)
-    return None
+    resolved = _resolve_superclass_with_site(
+        type_identifier_node, module_qn, resolve_to_qn
+    )
+    return resolved[0] if resolved is not None else None
+
+
+def _extract_java_superclass_with_sites(
+    class_node: Node,
+    module_qn: str,
+    resolve_to_qn: Callable[[str, str], str],
+) -> list[tuple[str, SiteSpan | None]]:
+    superclass_node = class_node.child_by_field_name(cs.FIELD_SUPERCLASS)
+    if not superclass_node:
+        return []
+
+    java_base_types = (
+        cs.TS_TYPE_IDENTIFIER,
+        cs.TS_GENERIC_TYPE,
+        cs.TS_RS_SCOPED_TYPE_IDENTIFIER,
+    )
+    if superclass_node.type in java_base_types:
+        if resolved := _resolve_superclass_with_site(
+            superclass_node, module_qn, resolve_to_qn
+        ):
+            return [resolved]
+        return []
+
+    for child in superclass_node.children:
+        if child.type in java_base_types:
+            if resolved := _resolve_superclass_with_site(
+                child, module_qn, resolve_to_qn
+            ):
+                return [resolved]
+    return []
 
 
 def extract_java_superclass(
@@ -610,29 +778,38 @@ def extract_java_superclass(
     module_qn: str,
     resolve_to_qn: Callable[[str, str], str],
 ) -> list[str]:
-    superclass_node = class_node.child_by_field_name(cs.FIELD_SUPERCLASS)
-    if not superclass_node:
+    return [
+        qn
+        for qn, _ in _extract_java_superclass_with_sites(
+            class_node, module_qn, resolve_to_qn
+        )
+    ]
+
+
+def _extract_python_superclasses_with_sites(
+    class_node: Node,
+    module_qn: str,
+    import_processor: ImportProcessor,
+    resolve_to_qn: Callable[[str, str], str],
+) -> list[tuple[str, SiteSpan | None]]:
+    superclasses_node = class_node.child_by_field_name(cs.FIELD_SUPERCLASSES)
+    if not superclasses_node:
         return []
 
-    _JAVA_BASE_TYPES = (
-        cs.TS_TYPE_IDENTIFIER,
-        cs.TS_GENERIC_TYPE,
-        cs.TS_RS_SCOPED_TYPE_IDENTIFIER,
-    )
-    if superclass_node.type in _JAVA_BASE_TYPES:
-        if resolved := resolve_superclass_from_type_identifier(
-            superclass_node, module_qn, resolve_to_qn
-        ):
-            return [resolved]
-        return []
-
-    for child in superclass_node.children:
-        if child.type in _JAVA_BASE_TYPES:
-            if resolved := resolve_superclass_from_type_identifier(
-                child, module_qn, resolve_to_qn
-            ):
-                return [resolved]
-    return []
+    import_map = import_processor.import_mapping.get(module_qn)
+    out: list[tuple[str, SiteSpan | None]] = []
+    for child in superclasses_node.children:
+        base = _python_base_node(child)
+        if base is not None and (parent_name := safe_decode_text(base)):
+            out.append(
+                (
+                    _resolve_python_base(
+                        parent_name, module_qn, import_map, resolve_to_qn
+                    ),
+                    _node_site(base),
+                )
+            )
+    return out
 
 
 def extract_python_superclasses(
@@ -641,20 +818,16 @@ def extract_python_superclasses(
     import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
 ) -> list[str]:
-    superclasses_node = class_node.child_by_field_name(cs.FIELD_SUPERCLASSES)
-    if not superclasses_node:
-        return []
-
-    import_map = import_processor.import_mapping.get(module_qn)
     return [
-        _resolve_python_base(parent_name, module_qn, import_map, resolve_to_qn)
-        for child in superclasses_node.children
-        if (parent_name := _python_base_name(child))
+        qn
+        for qn, _ in _extract_python_superclasses_with_sites(
+            class_node, module_qn, import_processor, resolve_to_qn
+        )
     ]
 
 
-def _python_base_name(child: Node) -> str | None:
-    """The dotted name a Python base-list entry names, if it names one."""
+def _python_base_node(child: Node) -> Node | None:
+    """The identifier/attribute node a Python base-list entry names, if any."""
     # A SUBSCRIPTED generic base (`class IntRange(_NumberRangeBase[int,
     # int])`, click) is a `subscript` node; the base name is its `value`
     # field. Skipping it dropped the INHERITS edge and with it every
@@ -665,7 +838,12 @@ def _python_base_name(child: Node) -> str | None:
             child = value
     if child.type not in (cs.TS_IDENTIFIER, cs.TS_PY_ATTRIBUTE) or not child.text:
         return None
-    return safe_decode_text(child) or None
+    return child
+
+
+def _python_base_name(child: Node) -> str | None:
+    base = _python_base_node(child)
+    return safe_decode_text(base) or None if base is not None else None
 
 
 def _resolve_python_base(
@@ -684,18 +862,18 @@ def _resolve_python_base(
     return f"{resolved_head}{sep}{tail}"
 
 
-def extract_js_ts_heritage_parents(
+def _extract_js_ts_heritage_parents_with_sites(
     class_heritage_node: Node,
     module_qn: str,
     import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
-) -> list[str]:
-    parent_classes: list[str] = []
+) -> list[tuple[str, SiteSpan | None]]:
+    parent_classes: list[tuple[str, SiteSpan | None]] = []
 
     for child in class_heritage_node.children:
         if child.type == cs.TS_EXTENDS_CLAUSE:
             parent_classes.extend(
-                extract_from_extends_clause(
+                _extract_from_extends_clause_with_sites(
                     child, module_qn, import_processor, resolve_to_qn
                 )
             )
@@ -705,18 +883,55 @@ def extract_js_ts_heritage_parents(
         if child.type in cs.JS_TS_PARENT_REF_TYPES:
             if parent_name := safe_decode_text(child):
                 parent_classes.append(
-                    resolve_js_ts_parent_class(
-                        parent_name, module_qn, import_processor, resolve_to_qn
+                    (
+                        resolve_js_ts_parent_class(
+                            parent_name, module_qn, import_processor, resolve_to_qn
+                        ),
+                        _node_site(child),
                     )
                 )
         elif child.type == cs.TS_CALL_EXPRESSION:
             parent_classes.extend(
-                extract_mixin_parent_classes(
+                _extract_mixin_parent_classes_with_sites(
                     child, module_qn, import_processor, resolve_to_qn
                 )
             )
 
     return parent_classes
+
+
+def extract_js_ts_heritage_parents(
+    class_heritage_node: Node,
+    module_qn: str,
+    import_processor: ImportProcessor,
+    resolve_to_qn: Callable[[str, str], str],
+) -> list[str]:
+    return [
+        qn
+        for qn, _ in _extract_js_ts_heritage_parents_with_sites(
+            class_heritage_node, module_qn, import_processor, resolve_to_qn
+        )
+    ]
+
+
+def _extract_from_extends_clause_with_sites(
+    extends_clause: Node,
+    module_qn: str,
+    import_processor: ImportProcessor,
+    resolve_to_qn: Callable[[str, str], str],
+) -> list[tuple[str, SiteSpan | None]]:
+    for grandchild in extends_clause.children:
+        if grandchild.type in cs.JS_TS_PARENT_REF_TYPES:
+            if parent_name := safe_decode_text(grandchild):
+                return [
+                    (
+                        resolve_js_ts_parent_class(
+                            parent_name, module_qn, import_processor, resolve_to_qn
+                        ),
+                        _node_site(grandchild),
+                    )
+                ]
+    return []
 
 
 def extract_from_extends_clause(
@@ -725,15 +940,12 @@ def extract_from_extends_clause(
     import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
 ) -> list[str]:
-    for grandchild in extends_clause.children:
-        if grandchild.type in cs.JS_TS_PARENT_REF_TYPES:
-            if parent_name := safe_decode_text(grandchild):
-                return [
-                    resolve_js_ts_parent_class(
-                        parent_name, module_qn, import_processor, resolve_to_qn
-                    )
-                ]
-    return []
+    return [
+        qn
+        for qn, _ in _extract_from_extends_clause_with_sites(
+            extends_clause, module_qn, import_processor, resolve_to_qn
+        )
+    ]
 
 
 def is_preceded_by_extends(child: Node, parent_node: Node) -> bool:
@@ -743,41 +955,53 @@ def is_preceded_by_extends(child: Node, parent_node: Node) -> bool:
     )
 
 
-def extract_interface_parents(
+def _extract_interface_parents_with_sites(
     class_node: Node,
     module_qn: str,
     import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
-) -> list[str]:
+) -> list[tuple[str, SiteSpan | None]]:
     # Java interface `extends A, B` is an `extends_interfaces` clause holding a
     # type_list; superinterfaces are inheritance, so emit them as INHERITS.
     if java_extends := find_child_by_type(class_node, cs.TS_JAVA_EXTENDS_INTERFACES):
-        parents: list[str] = []
-        extract_java_interface_names(java_extends, parents, module_qn, resolve_to_qn)
+        parents: list[tuple[str, SiteSpan | None]] = []
+        _extract_java_interface_entries(java_extends, parents, module_qn, resolve_to_qn)
         return parents
 
     extends_clause = find_child_by_type(class_node, cs.TS_EXTENDS_TYPE_CLAUSE)
     if not extends_clause:
         return []
 
+    out: list[tuple[str, SiteSpan | None]] = []
+    for child in extends_clause.named_children:
+        type_node = _ts_heritage_type_node(child)
+        if type_node is not None and (parent_name := safe_decode_text(type_node)):
+            out.append(
+                (
+                    resolve_js_ts_parent_class(
+                        parent_name, module_qn, import_processor, resolve_to_qn
+                    ),
+                    _node_site(type_node),
+                )
+            )
+    return out
+
+
+def extract_interface_parents(
+    class_node: Node,
+    module_qn: str,
+    import_processor: ImportProcessor,
+    resolve_to_qn: Callable[[str, str], str],
+) -> list[str]:
     return [
-        resolve_js_ts_parent_class(
-            parent_name, module_qn, import_processor, resolve_to_qn
+        qn
+        for qn, _ in _extract_interface_parents_with_sites(
+            class_node, module_qn, import_processor, resolve_to_qn
         )
-        for child in extends_clause.named_children
-        if (parent_name := _ts_heritage_type_name(child))
     ]
 
 
-def _ts_heritage_type_name(type_node: Node) -> str | None:
-    """The type a TS `implements` or interface `extends` entry names, as written.
-
-    Only a bare type was read, so `implements Router<T>`, `extends Store<K, V>`
-    and `implements r.Plain` recorded no edge (issue #2560). A generic_type
-    names its supertype through its `name` field; its type arguments are uses
-    of other types, never supertypes. A namespace member stays dotted so the
-    deferred pass can resolve its head through the import that binds it.
-    """
+def _ts_heritage_type_node(type_node: Node) -> Node | None:
     if type_node.type == cs.TS_GENERIC_TYPE:
         name_node = type_node.child_by_field_name(cs.FIELD_NAME)
         if name_node is None:
@@ -785,7 +1009,12 @@ def _ts_heritage_type_name(type_node: Node) -> str | None:
         type_node = name_node
     if type_node.type not in cs.TS_HERITAGE_TYPE_NAME_TYPES:
         return None
-    return safe_decode_text(type_node) or None
+    return type_node
+
+
+def _ts_heritage_type_name(type_node: Node) -> str | None:
+    node = _ts_heritage_type_node(type_node)
+    return safe_decode_text(node) or None if node is not None else None
 
 
 def js_ts_namespace_member_qn(written: str, import_map: dict[str, str]) -> str | None:
@@ -801,20 +1030,20 @@ def js_ts_namespace_member_qn(written: str, import_map: dict[str, str]) -> str |
     return f"{bound}{cs.SEPARATOR_DOT}{tail}"
 
 
-def extract_mixin_parent_classes(
+def _extract_mixin_parent_classes_with_sites(
     call_expr_node: Node,
     module_qn: str,
     import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
-) -> list[str]:
+) -> list[tuple[str, SiteSpan | None]]:
     arguments = find_child_by_type(call_expr_node, cs.TS_ARGUMENTS)
     if arguments is None:
         return []
-    parent_classes: list[str] = []
+    parent_classes: list[tuple[str, SiteSpan | None]] = []
     for arg_child in arguments.children:
         if arg_child.type == cs.TS_CALL_EXPRESSION:
             parent_classes.extend(
-                extract_mixin_parent_classes(
+                _extract_mixin_parent_classes_with_sites(
                     arg_child, module_qn, import_processor, resolve_to_qn
                 )
             )
@@ -824,11 +1053,28 @@ def extract_mixin_parent_classes(
             and (parent_name := safe_decode_text(arg_child))
         ):
             parent_classes.append(
-                resolve_js_ts_parent_class(
-                    parent_name, module_qn, import_processor, resolve_to_qn
+                (
+                    resolve_js_ts_parent_class(
+                        parent_name, module_qn, import_processor, resolve_to_qn
+                    ),
+                    _node_site(arg_child),
                 )
             )
     return parent_classes
+
+
+def extract_mixin_parent_classes(
+    call_expr_node: Node,
+    module_qn: str,
+    import_processor: ImportProcessor,
+    resolve_to_qn: Callable[[str, str], str],
+) -> list[str]:
+    return [
+        qn
+        for qn, _ in _extract_mixin_parent_classes_with_sites(
+            call_expr_node, module_qn, import_processor, resolve_to_qn
+        )
+    ]
 
 
 def resolve_js_ts_parent_class(
@@ -845,51 +1091,58 @@ def resolve_js_ts_parent_class(
     return resolve_to_qn(parent_name, module_qn)
 
 
+def extract_implemented_interfaces_with_sites(
+    class_node: Node,
+    module_qn: str,
+    resolve_to_qn: Callable[[str, str], str],
+    csharp_base_kinds: dict[str, str] | None = None,
+) -> list[tuple[str, SiteSpan | None]]:
+    # C# implemented interfaces come from the shared base_list (the base
+    # class, if any, is stripped by split_csharp_bases). Return early so the
+    # Java/TS/PHP clause walks never run on a C# node.
+    if find_child_by_type(class_node, cs.TS_CSHARP_BASE_LIST) is not None:
+        _, implemented = split_csharp_bases_with_sites(
+            class_node, module_qn, resolve_to_qn, csharp_base_kinds
+        )
+        return implemented
+
+    implemented_interfaces: list[tuple[str, SiteSpan | None]] = []
+
+    interfaces_node = class_node.child_by_field_name(cs.FIELD_INTERFACES)
+    if interfaces_node:
+        _extract_java_interface_entries(
+            interfaces_node, implemented_interfaces, module_qn, resolve_to_qn
+        )
+
+    _extend_ts_implemented_interfaces_with_sites(
+        class_node, implemented_interfaces, module_qn, resolve_to_qn
+    )
+    _extend_php_implemented_interfaces_with_sites(
+        class_node, implemented_interfaces, module_qn, resolve_to_qn
+    )
+    _extend_dart_implemented_interfaces_with_sites(
+        class_node, implemented_interfaces, module_qn, resolve_to_qn
+    )
+    return implemented_interfaces
+
+
 def extract_implemented_interfaces(
     class_node: Node,
     module_qn: str,
     resolve_to_qn: Callable[[str, str], str],
     csharp_base_kinds: dict[str, str] | None = None,
 ) -> list[str]:
-    # C# implemented interfaces come from the shared base_list (the base
-    # class, if any, is stripped by split_csharp_bases). Return early so the
-    # Java/TS/PHP clause walks never run on a C# node.
-    if find_child_by_type(class_node, cs.TS_CSHARP_BASE_LIST) is not None:
-        _, implemented = split_csharp_bases(
+    return [
+        qn
+        for qn, _ in extract_implemented_interfaces_with_sites(
             class_node, module_qn, resolve_to_qn, csharp_base_kinds
         )
-        return implemented
-
-    implemented_interfaces: list[str] = []
-
-    interfaces_node = class_node.child_by_field_name(cs.FIELD_INTERFACES)
-    if interfaces_node:
-        extract_java_interface_names(
-            interfaces_node, implemented_interfaces, module_qn, resolve_to_qn
-        )
-
-    # TypeScript `class C implements I, J` lives in class_heritage >
-    # implements_clause (no `interfaces` field), holding the written types.
-    _extend_ts_implemented_interfaces(
-        class_node, implemented_interfaces, module_qn, resolve_to_qn
-    )
-
-    # PHP `class C implements I, J` is a class_interface_clause of `name` nodes.
-    _extend_php_implemented_interfaces(
-        class_node, implemented_interfaces, module_qn, resolve_to_qn
-    )
-
-    # Dart `class C implements I, J` is an `interfaces` node of type_identifiers.
-    _extend_dart_implemented_interfaces(
-        class_node, implemented_interfaces, module_qn, resolve_to_qn
-    )
-
-    return implemented_interfaces
+    ]
 
 
-def _extend_ts_implemented_interfaces(
+def _extend_ts_implemented_interfaces_with_sites(
     class_node: Node,
-    interface_list: list[str],
+    interface_list: list[tuple[str, SiteSpan | None]],
     module_qn: str,
     resolve_to_qn: Callable[[str, str], str],
 ) -> None:
@@ -899,28 +1152,32 @@ def _extend_ts_implemented_interfaces(
     implements_clause = find_child_by_type(class_heritage, cs.TS_IMPLEMENTS_CLAUSE)
     if not implements_clause:
         return
-    interface_list.extend(
-        resolve_to_qn(name, module_qn)
-        for child in implements_clause.named_children
-        if (name := _ts_heritage_type_name(child))
-    )
+    for child in implements_clause.named_children:
+        type_node = _ts_heritage_type_node(child)
+        if type_node is not None and (name := safe_decode_text(type_node)):
+            interface_list.append(
+                (resolve_to_qn(name, module_qn), _node_site(type_node))
+            )
 
 
-def _extend_php_implemented_interfaces(
+def _extend_php_implemented_interfaces_with_sites(
     class_node: Node,
-    interface_list: list[str],
+    interface_list: list[tuple[str, SiteSpan | None]],
     module_qn: str,
     resolve_to_qn: Callable[[str, str], str],
 ) -> None:
     if php_impl := find_child_by_type(class_node, cs.TS_PHP_CLASS_INTERFACE_CLAUSE):
         for child in php_impl.children:
-            if name := php_base_simple_name(child):
-                interface_list.append(resolve_to_qn(name, module_qn))
+            base = _php_base_node(child)
+            if base is not None and (name := safe_decode_text(base)):
+                interface_list.append(
+                    (resolve_to_qn(name, module_qn), _node_site(base))
+                )
 
 
-def _extend_dart_implemented_interfaces(
+def _extend_dart_implemented_interfaces_with_sites(
     class_node: Node,
-    interface_list: list[str],
+    interface_list: list[tuple[str, SiteSpan | None]],
     module_qn: str,
     resolve_to_qn: Callable[[str, str], str],
 ) -> None:
@@ -929,7 +1186,30 @@ def _extend_dart_implemented_interfaces(
             if child.type == cs.TS_DART_TYPE_IDENTIFIER and (
                 name := safe_decode_text(child)
             ):
-                interface_list.append(resolve_to_qn(name, module_qn))
+                interface_list.append(
+                    (resolve_to_qn(name, module_qn), _node_site(child))
+                )
+
+
+def _extract_java_interface_entries(
+    interfaces_node: Node,
+    interface_list: list[tuple[str, SiteSpan | None]],
+    module_qn: str,
+    resolve_to_qn: Callable[[str, str], str],
+) -> None:
+    for child in interfaces_node.children:
+        if child.type != cs.TS_TYPE_LIST:
+            continue
+        for type_child in child.children:
+            base = java_base_type_identifier(type_child)
+            if (
+                base is not None
+                and base.text
+                and (interface_name := safe_decode_text(base))
+            ):
+                interface_list.append(
+                    (resolve_to_qn(interface_name, module_qn), _node_site(base))
+                )
 
 
 def extract_java_interface_names(
@@ -938,17 +1218,6 @@ def extract_java_interface_names(
     module_qn: str,
     resolve_to_qn: Callable[[str, str], str],
 ) -> None:
-    for child in interfaces_node.children:
-        if child.type != cs.TS_TYPE_LIST:
-            continue
-        for type_child in child.children:
-            # Unwrap generic/qualified bases (`TBase<T>`, `pkg.IScheme`) to
-            # the base type_identifier; plain identifiers pass straight
-            # through. Skips list punctuation (commas).
-            base = java_base_type_identifier(type_child)
-            if (
-                base is not None
-                and base.text
-                and (interface_name := safe_decode_text(base))
-            ):
-                interface_list.append(resolve_to_qn(interface_name, module_qn))
+    entries: list[tuple[str, SiteSpan | None]] = []
+    _extract_java_interface_entries(interfaces_node, entries, module_qn, resolve_to_qn)
+    interface_list.extend(qn for qn, _ in entries)

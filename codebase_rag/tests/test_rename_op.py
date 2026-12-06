@@ -182,7 +182,12 @@ class RecordedGraph:
             rels = {
                 cq.CYPHER_GRAPH_CALLERS: {"CALLS"},
                 cq.CYPHER_GRAPH_REFERENCES: {"REFERENCES", "INSTANTIATES"},
-                cq.CYPHER_GRAPH_TYPE_EDGES: {"INHERITS", "ACCEPTS", "RETURNS"},
+                cq.CYPHER_GRAPH_TYPE_EDGES: {
+                    "INHERITS",
+                    "IMPLEMENTS",
+                    "ACCEPTS",
+                    "RETURNS",
+                },
             }[query]
             # `$label IN labels(target)`: the twin-aware reads scope to one.
             label = p.get(cs.KEY_LABEL)
@@ -196,7 +201,8 @@ class RecordedGraph:
                     {
                         cs.KEY_LABEL: self.nodes[src][cs.KEY_LABEL],
                         cs.KEY_QUALIFIED_NAME: src,
-                        cs.KEY_PATH: self.nodes[src].get(cs.KEY_PATH),
+                        cs.KEY_PATH: props.get(cs.KEY_PATH)
+                        or self.nodes[src].get(cs.KEY_PATH),
                         cs.KEY_REL_TYPE: rel,
                         **{
                             k: props.get(k)
@@ -949,6 +955,23 @@ def test_class_rename_refuses_when_a_base_or_annotation_edge_has_no_site(
     py_repo: tuple[Path, RecordedGraph],
 ) -> None:
     root, graph = py_repo
+    # Simulate a siteless structural edge (e.g. a legacy index or an unlocated
+    # base/annotation edge): rename must still refuse rather than leave it behind.
+    graph.edges = [
+        (
+            src,
+            rel,
+            dst,
+            {
+                k: v
+                for k, v in props.items()
+                if k not in (cs.KEY_LINE, cs.KEY_COL, cs.KEY_END_LINE, cs.KEY_END_COL)
+            }
+            if rel in ("INHERITS", "ACCEPTS", "RETURNS")
+            else props,
+        )
+        for src, rel, dst, props in graph.edges
+    ]
     with pytest.raises(RenameRefused) as refused:
         rename(
             root,

@@ -1,0 +1,366 @@
+"""Issue #2651: rewrite sites on INHERITS, IMPLEMENTS, ACCEPTS and RETURNS edges.
+
+Without site properties on base-class and annotation edges, `rename` refused
+nearly every class in typed code (`6 structural edge(s) carry no rewrite site`).
+Recording `(line, col, end_line, end_col)` on those edges lets `rename` rewrite
+base lists, `implements` clauses, parameter annotations, return annotations,
+repeated occurrences in a single signature, unions/subscripts, qualified names,
+and forward-reference strings while leaving aliased annotations and Go implicit
+interface implementations intact.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.editing.rename import RenameRefused, rename
+from codebase_rag.graph_query import QueryFn
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.types_defs import PropertyValue, ResultRow
+from evals.cgr_graph import _StatefulIngestor
+
+
+def _index_repo(
+    root: Path, files: dict[str, str], project: str = "proj"
+) -> _StatefulIngestor:
+    for rel, content in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=project,
+    ).run(force=True)
+    return store
+
+
+def _as_query_fn(store: _StatefulIngestor) -> QueryFn:
+    def _fetch(
+        query: str, params: Mapping[str, PropertyValue] | None = None
+    ) -> list[ResultRow]:
+        return store.fetch_all(query, dict(params) if params is not None else None)
+
+    return _fetch
+
+
+class TestPythonClassRenameWithTypeEdgeSites:
+    def test_renames_class_across_inherits_accepts_returns_and_imports(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "pkg/__init__.py": "from .models import Store\n\n__all__ = ['Store']\n",
+            "pkg/models.py": (
+                "class Store:\n    pass\n\nclass SpecialStore(Store):\n    pass\n"
+            ),
+            "app.py": (
+                "from typing import Optional\n"
+                "from pkg.models import Store\n\n"
+                "def build() -> Store:\n"
+                "    return Store()\n\n"
+                "def typed(s: Store) -> None:\n"
+                "    pass\n\n"
+                "def opt(s: Optional[Store]) -> Store | None:\n"
+                "    return s\n\n"
+                "def pair(a: Store, b: Store) -> tuple[Store, Store]:\n"
+                "    return a, b\n\n"
+                'def fwd(s: "Store") -> "Store":\n'
+                "    return s\n"
+            ),
+            "aliased.py": (
+                "from pkg.models import Store as S2\n\n"
+                "def keep_alias(s: S2) -> S2:\n"
+                "    return s\n"
+            ),
+            "qualified.py": (
+                "import pkg.models as m\n\n"
+                "def use_mod(s: m.Store) -> m.Store:\n"
+                "    return s\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.pkg.models.Store",
+            "Repository",
+            dry_run=False,
+        )
+        assert report.applied
+
+        models_text = (temp_repo / "pkg" / "models.py").read_text(encoding="utf-8")
+        assert "class Repository:" in models_text
+        assert "class SpecialStore(Repository):" in models_text
+        assert "Store" not in models_text.replace("SpecialStore", "")
+
+        init_text = (temp_repo / "pkg" / "__init__.py").read_text(encoding="utf-8")
+        assert "from .models import Repository" in init_text
+        assert "__all__ = ['Repository']" in init_text
+
+        app_text = (temp_repo / "app.py").read_text(encoding="utf-8")
+        assert "from pkg.models import Repository" in app_text
+        assert "def build() -> Repository:" in app_text
+        assert "return Repository()" in app_text
+        assert "def typed(s: Repository) -> None:" in app_text
+        assert "def opt(s: Optional[Repository]) -> Repository | None:" in app_text
+        assert (
+            "def pair(a: Repository, b: Repository) -> tuple[Repository, Repository]:"
+            in app_text
+        )
+        assert 'def fwd(s: "Repository") -> "Repository":' in app_text
+
+        # Aliased import rewrites the import target but leaves alias `S2` intact.
+        aliased_text = (temp_repo / "aliased.py").read_text(encoding="utf-8")
+        assert "from pkg.models import Repository as S2" in aliased_text
+        assert "def keep_alias(s: S2) -> S2:" in aliased_text
+
+        # Qualified attribute annotation rewrites only the rightmost identifier.
+        qualified_text = (temp_repo / "qualified.py").read_text(encoding="utf-8")
+        assert "def use_mod(s: m.Repository) -> m.Repository:" in qualified_text
+
+    def test_multiline_annotation_and_generic_base_record_exact_sites(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "types_.py": (
+                "from typing import Generic, TypeVar, Union\n\n"
+                "T = TypeVar('T')\n\n"
+                "class Box(Generic[T]):\n"
+                "    pass\n\n"
+                "class IntBox(Box[int]):\n"
+                "    pass\n\n"
+                "def wrap(\n"
+                "    x: Union[\n"
+                "        Box,\n"
+                "        None,\n"
+                "    ],\n"
+                ") -> Box:\n"
+                "    return x\n"
+            )
+        }
+        store = _index_repo(temp_repo, files)
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.types_.Box",
+            "Crate",
+            dry_run=False,
+        )
+        assert report.applied
+        text = (temp_repo / "types_.py").read_text(encoding="utf-8")
+        assert "class Crate(Generic[T]):" in text
+        assert "class IntBox(Crate[int]):" in text
+        assert "        Crate,\n" in text
+        assert ") -> Crate:" in text
+
+    def test_siteless_structural_edge_still_refuses_even_with_allow_heuristic(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "m.py": "class Base:\n    pass\n\nclass Sub(Base):\n    pass\n",
+        }
+        store = _index_repo(temp_repo, files)
+        # Drop site properties from the INHERITS edge to simulate a siteless edge.
+        for key, props in list(store.edge_props.items()):
+            if key[2] == cs.RelationshipType.INHERITS.value:
+                for site_key in (
+                    cs.KEY_LINE,
+                    cs.KEY_COL,
+                    cs.KEY_END_LINE,
+                    cs.KEY_END_COL,
+                ):
+                    props.pop(site_key, None)
+
+        with pytest.raises(RenameRefused) as exc_info:
+            rename(
+                temp_repo,
+                _as_query_fn(store),
+                "proj",
+                "proj.m.Base",
+                "Root",
+                allow_heuristic=True,
+            )
+        assert "structural edge" in str(exc_info.value)
+
+
+class TestMultiLanguageTypeEdgeSites:
+    def test_typescript_interface_and_class_rename_rewrites_implements_extends_and_annotations(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.TS not in parsers:
+            pytest.skip("TypeScript parser not available")
+        files = {
+            "shapes.ts": (
+                "export interface Shape {\n"
+                "  area(): number;\n"
+                "}\n\n"
+                "export class Circle implements Shape {\n"
+                "  area(): number { return 1; }\n"
+                "}\n\n"
+                "export class Dot extends Circle {}\n"
+            ),
+            "use.ts": (
+                'import { Shape } from "./shapes";\n\n'
+                "export function identity(s: Shape): Shape {\n"
+                "  return s;\n"
+                "}\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.shapes.Shape",
+            "Figure",
+            dry_run=False,
+        )
+        assert report.applied
+        shapes_text = (temp_repo / "shapes.ts").read_text(encoding="utf-8")
+        assert "export interface Figure {" in shapes_text
+        assert "export class Circle implements Figure {" in shapes_text
+        use_text = (temp_repo / "use.ts").read_text(encoding="utf-8")
+        assert 'import { Figure } from "./shapes";' in use_text
+        assert "export function identity(s: Figure): Figure {" in use_text
+
+    def test_go_implicit_implements_does_not_block_interface_rename(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.GO not in parsers:
+            pytest.skip("Go parser not available")
+        files = {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "reader.go": (
+                "package app\n\n"
+                "type Reader interface {\n"
+                "\tRead() int\n"
+                "}\n\n"
+                "type File struct{}\n\n"
+                "func (f File) Read() int { return 1 }\n\n"
+                "func Pass(r Reader) Reader { return r }\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        # Verify Go implicit IMPLEMENTS exists in the graph.
+        assert any(
+            edge[2] == cs.RelationshipType.IMPLEMENTS.value
+            and str(edge[4]).endswith(".Reader")
+            for edge in store.edges
+        )
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.reader.Reader",
+            "Source",
+            dry_run=False,
+        )
+        assert report.applied
+        text = (temp_repo / "reader.go").read_text(encoding="utf-8")
+        assert "type Source interface {" in text
+        assert "func Pass(r Source) Source { return r }" in text
+
+    def test_rust_trait_rename_rewrites_same_file_and_cross_file_impl_blocks(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.RUST not in parsers:
+            pytest.skip("Rust parser not available")
+        files = {
+            "src/lib.rs": "pub mod traits;\npub mod impls;\n",
+            "src/traits.rs": (
+                "pub trait Runner {\n"
+                "    fn run(&self);\n"
+                "}\n\n"
+                "pub struct Local;\n\n"
+                "impl Runner for Local {\n"
+                "    fn run(&self) {}\n"
+                "}\n"
+            ),
+            "src/impls.rs": (
+                "use crate::traits::Runner;\n\n"
+                "pub struct Remote;\n\n"
+                "impl Runner for Remote {\n"
+                "    fn run(&self) {}\n"
+                "}\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        # Both IMPLEMENTS edges carry exact site spans.
+        impl_edges = [
+            (edge, props)
+            for edge, props in store.edge_props.items()
+            if edge[2] == cs.RelationshipType.IMPLEMENTS.value
+            and str(edge[4]).endswith(".Runner")
+        ]
+        assert len(impl_edges) == 2
+        for _edge, props in impl_edges:
+            assert isinstance(props.get(cs.KEY_LINE), int)
+            assert isinstance(props.get(cs.KEY_COL), int)
+
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.src.traits.Runner",
+            "Executor",
+            dry_run=False,
+        )
+        assert report.applied
+        traits_text = (temp_repo / "src" / "traits.rs").read_text(encoding="utf-8")
+        assert "pub trait Executor {" in traits_text
+        assert "impl Executor for Local {" in traits_text
+        impls_text = (temp_repo / "src" / "impls.rs").read_text(encoding="utf-8")
+        assert "use crate::traits::Executor;" in impls_text
+        assert "impl Executor for Remote {" in impls_text
+
+    def test_rust_qualified_trait_path_and_supertrait_rename(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.RUST not in parsers:
+            pytest.skip("Rust parser not available")
+        files = {
+            "src/lib.rs": "pub mod traits;\npub mod wire;\n",
+            "src/traits.rs": (
+                "pub trait Runner {\n"
+                "    fn run(&self);\n"
+                "}\n\n"
+                "pub trait FastRunner: Runner {}\n"
+            ),
+            "src/wire.rs": (
+                "pub struct Job;\n\n"
+                "impl crate::traits::Runner for Job {\n"
+                "    fn run(&self) {}\n"
+                "}\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.src.traits.Runner",
+            "Executor",
+            dry_run=False,
+        )
+        assert report.applied
+        assert "pub trait FastRunner: Executor {}" in (
+            temp_repo / "src" / "traits.rs"
+        ).read_text(encoding="utf-8")
+        assert "impl crate::traits::Executor for Job {" in (
+            temp_repo / "src" / "wire.rs"
+        ).read_text(encoding="utf-8")

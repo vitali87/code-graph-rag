@@ -1115,6 +1115,20 @@ def _chain_links(
     return sorted(found)
 
 
+def _is_inside_python_string(source: bytes, line: int, col: int, old_name: str) -> bool:
+    tree = _python_tree(source)
+    if tree is None:
+        return False
+    start = line_col_to_byte(source, line, col)
+    end = start + len(old_name.encode(cs.ENCODING_UTF8))
+    node = tree.descendant_for_byte_range(start, end)
+    while node is not None:
+        if node.type == cs.TS_PY_STRING:
+            return True
+        node = node.parent
+    return False
+
+
 def _replace_in_string(
     patcher: Patcher, site: RenameSite, old_name: str, new_name: str
 ) -> None:
@@ -1868,13 +1882,22 @@ class Renamer:
         for row in rows:
             if not owns(str(row.get(cs.KEY_QUALIFIED_NAME) or "")):
                 continue
-            if not isinstance(row.get("path"), str) or not isinstance(
-                row.get("line"), int
-            ):
+            path = row.get("path")
+            if not isinstance(path, str) or not isinstance(row.get("line"), int):
+                # Go interface satisfaction is structural (implicit): the
+                # implementing struct never spells the interface name in source,
+                # so there is no token to rewrite there.
+                if (
+                    row.get(cs.KEY_REL_TYPE) == cs.RelationshipType.IMPLEMENTS.value
+                    and isinstance(path, str)
+                    and get_language_for_extension(Path(path).suffix)
+                    == cs.SupportedLanguage.GO
+                ):
+                    continue
                 sites.append(
                     RenameSite(
                         "unlocatable",
-                        str(row.get("path") or ""),
+                        str(path or ""),
                         0,
                         0,
                         str(row.get("qualified_name") or ""),
@@ -2160,7 +2183,19 @@ class Renamer:
                 resolution_text=resolution_text,
             )
             return
-        sites.append(RenameSite(kind, path, token[0], token[1], owner, resolution_text))
+        site_kind = kind
+        if (
+            kind == "reference"
+            and row.get(cs.KEY_REL_TYPE)
+            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+            and get_language_for_extension(Path(path).suffix)
+            == cs.SupportedLanguage.PYTHON
+            and _is_inside_python_string(source, token[0], token[1], old_name)
+        ):
+            site_kind = cs.RENAME_SITE_KIND_STRING
+        sites.append(
+            RenameSite(site_kind, path, token[0], token[1], owner, resolution_text)
+        )
         _add_jsx_closing_site(sites, kind, path, source, token, owner, resolution_text)
         if kind == "call":
             sites.extend(

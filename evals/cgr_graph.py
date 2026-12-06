@@ -875,13 +875,13 @@ class _StatefulIngestor:
     ) -> ResultRow:
         label, uid = node
         props = self.nodes.get(node, {})
+        edge_props = self.edge_props.get(edge, {})
         row: ResultRow = {
             cs.KEY_LABEL: label,
             cs.KEY_QUALIFIED_NAME: _result(uid),
-            cs.KEY_PATH: _result(props.get(cs.KEY_PATH)),
+            cs.KEY_PATH: _result(edge_props.get(cs.KEY_PATH) or props.get(cs.KEY_PATH)),
             cs.KEY_REL_TYPE: edge[2],
         }
-        edge_props = self.edge_props.get(edge, {})
         for key in keys:
             row[key] = _result(edge_props.get(key))
         return row
@@ -1271,6 +1271,7 @@ class _StatefulIngestor:
                 },
                 cq.CYPHER_GRAPH_TYPE_EDGES: {
                     cs.RelationshipType.INHERITS.value,
+                    cs.RelationshipType.IMPLEMENTS.value,
                     cs.RelationshipType.ACCEPTS.value,
                     cs.RelationshipType.RETURNS.value,
                 },
