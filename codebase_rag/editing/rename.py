@@ -56,6 +56,7 @@ from ..utils import qn_markers
 from ..utils.path_utils import (
     base_module_qn,
     declaration_implementations,
+    is_eligible_rel_file,
     is_regular_file,
     python_stub_implementations,
     walk_eligible_files,
@@ -2469,7 +2470,7 @@ class Renamer:
                 seen.add(key)
                 planned.append(
                     RenameSite(
-                        "stub",
+                        "stub" if item.rebinds_local else "stub_alias",
                         item.path,
                         item.line,
                         item.col,
@@ -4029,8 +4030,11 @@ def _declares_one_of(path: str, implementations: frozenset[str]) -> bool:
 
 
 def _stubs_of(repo_root: Path, path: str) -> set[str]:
-    """The `.pyi` stubs on disk that declare the module `path` implements:
+    """The eligible `.pyi` stubs on disk that declare the module `path` implements:
     `x.pyi` for `x.py`, and `x/__init__.pyi` or `x.pyi` for `x/__init__.py`."""
+    ignore = load_ignore_patterns(repo_root)
+    exclude = ignore.exclude or None
+    unignore = ignore.unignore or None
     implementation = PurePosixPath(path)
     candidates = [implementation.with_suffix(cs.EXT_PYI)]
     if implementation.parent.name:
@@ -4040,6 +4044,7 @@ def _stubs_of(repo_root: Path, path: str) -> set[str]:
         for stub in candidates
         if implementation in python_stub_implementations(stub)
         and (repo_root / stub).is_file()
+        and is_eligible_rel_file(stub.as_posix(), exclude, unignore)
     }
 
 

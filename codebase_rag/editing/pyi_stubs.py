@@ -17,8 +17,27 @@ from typing import NamedTuple
 from tree_sitter import Node, Parser
 
 from .. import constants as cs
+from ..config import load_ignore_patterns
 from ..utils import qn_markers
-from ..utils.path_utils import is_regular_file, python_stub_has_implementation
+from ..utils.path_utils import (
+    is_regular_file,
+    python_stub_has_implementation,
+    walk_eligible_files,
+)
+
+_CONTROL_CONTAINERS = frozenset(
+    {
+        "if_statement",
+        "elif_clause",
+        "else_clause",
+        "try_statement",
+        "except_clause",
+        "except_group_clause",
+        "finally_clause",
+        "with_statement",
+    }
+)
+_PROPERTY_ACCESSOR_ATTRS = frozenset({"getter", "setter", "deleter"})
 
 
 class StubSite(NamedTuple):
@@ -26,6 +45,7 @@ class StubSite(NamedTuple):
     line: int
     col: int
     owner: str
+    rebinds_local: bool = True
 
 
 def _node_text(node: Node | None) -> str:
@@ -46,34 +66,56 @@ def _parse_stub(repo_root: Path, rel_path: str, parser: Parser) -> Node | None:
 
 
 def _iter_block_statements(container: Node) -> Iterable[Node]:
-    """Yield statements directly in `container`, descending into `if`/`try` guards."""
+    """Yield statements directly in `container`, descending into `if`/`try`/`with`."""
     for child in container.named_children:
-        if child.type in (
-            "if_statement",
-            "elif_clause",
-            "else_clause",
-            "try_statement",
-        ):
+        if child.type == "block":
+            yield from _iter_block_statements(child)
+        elif child.type in _CONTROL_CONTAINERS:
             for branch in child.named_children:
-                if branch.type in ("block", "elif_clause", "else_clause"):
+                if branch.type == "block" or branch.type in _CONTROL_CONTAINERS:
                     yield from _iter_block_statements(branch)
-        elif child.type == "decorated_definition":
-            defn = child.child_by_field_name("definition")
-            if defn is not None:
-                yield defn
         else:
             yield child
+
+
+def _property_decorator_targets(decorated: Node, prop_name: str) -> list[Node]:
+    """Return `<prop_name>` identifier nodes in `@prop_name.{getter,setter,deleter}`."""
+    targets: list[Node] = []
+    for child in decorated.named_children:
+        if child.type != "decorator":
+            continue
+        expr = child.named_children[0] if child.named_children else None
+        if expr is None or expr.type != "attribute":
+            continue
+        obj = expr.child_by_field_name("object")
+        attr = expr.child_by_field_name("attribute")
+        if (
+            obj is not None
+            and obj.type == "identifier"
+            and _node_text(obj) == prop_name
+            and _node_text(attr) in _PROPERTY_ACCESSOR_ATTRS
+        ):
+            targets.append(obj)
+    return targets
+
+
+def _unwrap_stmt(stmt: Node) -> tuple[Node, Node | None]:
+    if stmt.type == "decorated_definition":
+        defn = stmt.child_by_field_name("definition")
+        return (defn, stmt) if defn is not None else (stmt, None)
+    return stmt, None
 
 
 def _find_declarations_in_block(
     container: Node, rel_parts: tuple[str, ...]
 ) -> list[Node]:
-    """Find name identifier nodes matching `rel_parts` inside a Python stub block."""
+    """Find declaration name (and property decorator) nodes matching `rel_parts`."""
     if not rel_parts:
         return []
     head, tail = rel_parts[0], rel_parts[1:]
     found: list[Node] = []
-    for stmt in _iter_block_statements(container):
+    for raw_stmt in _iter_block_statements(container):
+        stmt, decorated = _unwrap_stmt(raw_stmt)
         if tail:
             if stmt.type == "class_definition":
                 name_node = stmt.child_by_field_name(cs.FIELD_NAME)
@@ -85,6 +127,8 @@ def _find_declarations_in_block(
             name_node = stmt.child_by_field_name(cs.FIELD_NAME)
             if name_node is not None and _node_text(name_node) == head:
                 found.append(name_node)
+                if decorated is not None and stmt.type == "function_definition":
+                    found.extend(_property_decorator_targets(decorated, head))
     return found
 
 
@@ -164,20 +208,20 @@ def _leaf_identifier(node: Node) -> Node:
     return node
 
 
-def _matching_import_tokens(stmt: Node, old_name: str) -> list[Node]:
-    """Identifier tokens inside `from ... import ...` naming `old_name`."""
-    tokens: list[Node] = []
+def _matching_import_tokens(stmt: Node, old_name: str) -> list[tuple[Node, bool]]:
+    """Return `(token, rebinds_local)` pairs for `from ... import ...` naming `old_name`."""
+    tokens: list[tuple[Node, bool]] = []
     for child in stmt.children_by_field_name(cs.FIELD_NAME):
         if child.type == "dotted_name" and _node_text(child) == old_name:
-            tokens.append(_leaf_identifier(child))
+            tokens.append((_leaf_identifier(child), True))
         elif child.type == "aliased_import":
             imported = child.child_by_field_name(cs.FIELD_NAME)
             alias = child.child_by_field_name(cs.FIELD_ALIAS)
             if imported is not None and _node_text(imported) == old_name:
-                tokens.append(_leaf_identifier(imported))
-                # PEP 484 explicit re-export `from .m import x as x`: rename both.
-                if alias is not None and _node_text(alias) == old_name:
-                    tokens.append(_leaf_identifier(alias))
+                same_local = alias is not None and _node_text(alias) == old_name
+                tokens.append((_leaf_identifier(imported), same_local))
+                if same_local and alias is not None:
+                    tokens.append((_leaf_identifier(alias), True))
     return tokens
 
 
@@ -201,9 +245,12 @@ def _reexport_sites_in_stub(
     targets: set[str],
     member_qn: str,
     old_name: str,
-) -> list[StubSite]:
+) -> tuple[list[StubSite], bool]:
     found: list[StubSite] = []
-    for stmt in _iter_block_statements(root):
+    rebinds_any = False
+    has_local_def = bool(_find_declarations_in_block(root, (old_name,)))
+    for raw_stmt in _iter_block_statements(root):
+        stmt, _ = _unwrap_stmt(raw_stmt)
         if stmt.type != "import_from_statement":
             continue
         resolved = _resolve_import_from_module(
@@ -211,27 +258,36 @@ def _reexport_sites_in_stub(
         )
         if resolved not in targets:
             continue
-        for token in _matching_import_tokens(stmt, old_name):
+        for token, rebinds_local in _matching_import_tokens(stmt, old_name):
+            effective_rebind = rebinds_local and not has_local_def
+            if effective_rebind:
+                rebinds_any = True
             found.append(
                 StubSite(
                     rel_posix,
                     token.start_point[0] + 1,
                     token.start_point[1],
                     member_qn,
+                    rebinds_local=effective_rebind,
                 )
             )
-    return found
+    return found, rebinds_any
 
 
 def _iter_skipped_stubs(repo_root: Path) -> Iterable[str]:
-    for path in sorted(repo_root.rglob("*.pyi")):
-        if not is_regular_file(path):
+    ignore = load_ignore_patterns(repo_root)
+    exclude = ignore.exclude or None
+    unignore = ignore.unignore or None
+    for dirpath, fname, rel_path_str in walk_eligible_files(
+        repo_root, exclude, unignore
+    ):
+        if not fname.endswith(cs.EXT_PYI):
             continue
-        rel = path.relative_to(repo_root)
-        if any(part in cs.IGNORE_PATTERNS for part in rel.parts):
-            continue
-        if python_stub_has_implementation(path, repo_root):
-            yield rel.as_posix()
+        full = Path(dirpath) / fname
+        if python_stub_has_implementation(
+            full, repo_root, exclude_paths=exclude, unignore_paths=unignore
+        ):
+            yield rel_path_str
 
 
 def stub_reexport_sites(
@@ -243,25 +299,36 @@ def stub_reexport_sites(
     old_name: str,
     parser: Parser,
 ) -> tuple[list[StubSite], set[str]]:
-    """Find `from ... import old_name` sites in skipped `.pyi` stubs across the repo.
-
-    Returns `(sites, reexporting_stub_paths)` so `__all__` in re-exporting stubs
-    can be updated alongside the import statement.
-    """
+    """Find `from ... import old_name` sites (including transitive re-exports) in skipped stubs."""
     natural = qn_markers.strip_dup_marker(member_qn)
     if natural != f"{target_module_qn}{cs.SEPARATOR_DOT}{old_name}":
         return [], set()
     targets = _target_module_qns(project, target_module_qn, module_path)
+    parsed = [
+        (rel_posix, root)
+        for rel_posix in _iter_skipped_stubs(repo_root)
+        if (root := _parse_stub(repo_root, rel_posix, parser)) is not None
+    ]
     sites: list[StubSite] = []
+    seen_keys: set[tuple[str, int, int]] = set()
     reexporting_paths: set[str] = set()
-    for rel_posix in _iter_skipped_stubs(repo_root):
-        root = _parse_stub(repo_root, rel_posix, parser)
-        if root is None:
-            continue
-        found = _reexport_sites_in_stub(
-            root, project, rel_posix, targets, member_qn, old_name
-        )
-        if found:
-            sites.extend(found)
-            reexporting_paths.add(rel_posix)
+    changed = True
+    while changed:
+        changed = False
+        for rel_posix, root in parsed:
+            found, rebinds_any = _reexport_sites_in_stub(
+                root, project, rel_posix, targets, member_qn, old_name
+            )
+            for item in found:
+                key = (item.path, item.line, item.col)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    sites.append(item)
+            if rebinds_any and rel_posix not in reexporting_paths:
+                reexporting_paths.add(rel_posix)
+                stub_qn = _stub_module_qn(project, rel_posix)
+                before = len(targets)
+                targets.update(_target_module_qns(project, stub_qn, rel_posix))
+                if len(targets) > before:
+                    changed = True
     return sites, reexporting_paths

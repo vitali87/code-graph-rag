@@ -178,3 +178,116 @@ def test_standalone_pyi_without_py_implementation_still_renames(
         encoding="utf-8"
     )
     assert "return fast_op(1)" in (root / "use.py").read_text(encoding="utf-8")
+
+
+def test_pyi_branches_property_decorators_ignores_transitive_and_aliased_all(
+    temp_repo: Path,
+) -> None:
+    root, store, updater = _index(
+        temp_repo,
+        {
+            ".cgrignore": "ignored_fixtures/\n",
+            "ignored_fixtures/api.py": "x = 1\n",
+            "ignored_fixtures/api.pyi": "from pkg.core import helper as helper\n",
+            "pkg/__init__.py": "",
+            "pkg/core.py": (
+                "def helper(x):\n"
+                "    return x\n\n"
+                "class Box:\n"
+                "    @property\n"
+                "    def value(self):\n"
+                "        return 1\n"
+                "    @value.setter\n"
+                "    def value(self, v):\n"
+                "        pass\n"
+            ),
+            "pkg/core.pyi": (
+                "import sys\n\n"
+                "if sys.version_info >= (3, 12):\n"
+                "    def helper(x: int) -> int: ...\n"
+                "elif sys.version_info >= (3, 11):\n"
+                "    def helper(x: int) -> int: ...\n"
+                "else:\n"
+                "    def helper(x: int) -> int: ...\n\n"
+                "try:\n"
+                "    pass\n"
+                "except ImportError:\n"
+                "    def helper(x: int) -> int: ...\n"
+                "finally:\n"
+                "    pass\n\n"
+                "class Box:\n"
+                "    @property\n"
+                "    def value(self) -> int: ...\n"
+                "    @value.setter\n"
+                "    def value(self, v: int) -> None: ...\n"
+            ),
+            "pkg/other.py": "def helper(x):\n    return x\n",
+            "pkg/api.py": "from .core import helper\n",
+            "pkg/api.pyi": (
+                "from .core import helper as helper\n__all__ = ['helper']\n"
+            ),
+            "pkg/public.py": "from .api import helper\n",
+            "pkg/public.pyi": (
+                "from .api import helper as helper\n__all__ = ['helper']\n"
+            ),
+            "pkg/aliased.py": "from .other import helper\n",
+            "pkg/aliased.pyi": (
+                "from .core import helper as stable\n"
+                "from .other import helper as helper\n"
+                "__all__ = ['stable', 'helper']\n"
+            ),
+        },
+    )
+
+    fn_report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.core.helper",
+        "assist",
+        reingest=updater.reingest,
+    )
+    assert fn_report.applied, fn_report.message
+
+    # All if/elif/else/except branches in sibling stub updated.
+    core_pyi = (root / "pkg/core.pyi").read_text(encoding="utf-8")
+    assert "def helper(" not in core_pyi
+    assert core_pyi.count("def assist(") == 4
+
+    # Ignored directory stub must remain untouched.
+    assert "from pkg.core import helper as helper" in (
+        root / "ignored_fixtures/api.pyi"
+    ).read_text(encoding="utf-8")
+
+    # Transitive stub re-exports updated across api.pyi and public.pyi.
+    assert "from .core import assist as assist" in (root / "pkg/api.pyi").read_text(
+        encoding="utf-8"
+    )
+    assert "__all__ = ['assist']" in (root / "pkg/api.pyi").read_text(encoding="utf-8")
+    assert "from .api import assist as assist" in (root / "pkg/public.pyi").read_text(
+        encoding="utf-8"
+    )
+    assert "__all__ = ['assist']" in (root / "pkg/public.pyi").read_text(
+        encoding="utf-8"
+    )
+
+    # Aliased stub keeps unrelated 'helper' in __all__ untouched.
+    aliased_pyi = (root / "pkg/aliased.pyi").read_text(encoding="utf-8")
+    assert "from .core import assist as stable" in aliased_pyi
+    assert "from .other import helper as helper" in aliased_pyi
+    assert "__all__ = ['stable', 'helper']" in aliased_pyi
+
+    # Property @value.setter decorator in .pyi renamed alongside def value.
+    prop_report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.core.Box.value",
+        "amount",
+        reingest=updater.reingest,
+    )
+    assert prop_report.applied, prop_report.message
+    updated_core_pyi = (root / "pkg/core.pyi").read_text(encoding="utf-8")
+    assert "@amount.setter" in updated_core_pyi
+    assert "@value.setter" not in updated_core_pyi
+    assert updated_core_pyi.count("def amount(") == 2
