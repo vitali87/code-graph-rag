@@ -52,6 +52,7 @@ TS_LUA_FIELD_CLAUSE = "clause"
 TS_LUA_PARAMETERS = "parameters"
 TS_LUA_FOR_NUMERIC_CLAUSE = "for_numeric_clause"
 TS_LUA_FOR_GENERIC_CLAUSE = "for_generic_clause"
+TS_LUA_REPEAT_STATEMENT = "repeat_statement"
 
 # Import processor function names
 IMPORT_REQUIRE = "require"

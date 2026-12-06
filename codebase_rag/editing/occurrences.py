@@ -1005,14 +1005,39 @@ _LUA_STDLIB_TABLES = frozenset(
 )
 
 
-def _lua_is_global_assignment(variable_list: Node) -> bool:
-    assignment = variable_list.parent
-    if assignment is None or assignment.type != cs.TS_LUA_ASSIGNMENT_STATEMENT:
-        return False
-    return (
-        assignment.parent is None
-        or assignment.parent.type != cs.TS_LUA_VARIABLE_DECLARATION
-    )
+def _lua_enclosing_block_end(node: Node, size: int) -> int:
+    """Byte offset where a Lua local declared at `node` leaves scope."""
+    ancestor = node.parent
+    while ancestor is not None and ancestor.type not in (
+        cs.TS_LUA_BLOCK,
+        cs.TS_LUA_CHUNK,
+    ):
+        ancestor = ancestor.parent
+    if ancestor is None:
+        return size
+    if (
+        ancestor.type == cs.TS_LUA_BLOCK
+        and ancestor.parent is not None
+        and ancestor.parent.type == cs.TS_LUA_REPEAT_STATEMENT
+    ):
+        return ancestor.parent.end_byte
+    return ancestor.end_byte
+
+
+def _lua_variable_list_span(var_list: Node, size: int) -> tuple[int, int] | None:
+    holder = var_list.parent
+    if holder is None:
+        return None
+    if holder.type == cs.TS_LUA_VARIABLE_DECLARATION:
+        return holder.end_byte, _lua_enclosing_block_end(holder, size)
+    if holder.type == cs.TS_LUA_ASSIGNMENT_STATEMENT:
+        decl = holder.parent
+        if decl is not None and decl.type == cs.TS_LUA_VARIABLE_DECLARATION:
+            return decl.end_byte, _lua_enclosing_block_end(decl, size)
+        return 0, size
+    if holder.type == cs.TS_LUA_FOR_GENERIC_CLAUSE and holder.parent is not None:
+        return holder.end_byte, holder.parent.end_byte
+    return None
 
 
 def _lua_binding_span(token: Node, size: int) -> tuple[int, int] | None:
@@ -1020,16 +1045,22 @@ def _lua_binding_span(token: Node, size: int) -> tuple[int, int] | None:
     if parent is None:
         return None
     if parent.type == cs.TS_LUA_VARIABLE_LIST:
-        return (
-            (0, size)
-            if _lua_is_global_assignment(parent)
-            else _binding_span(token, size)
-        )
+        return _lua_variable_list_span(parent, size)
     if (
         parent.type == cs.TS_LUA_FOR_NUMERIC_CLAUSE
         and _field(parent, token) == cs.FIELD_NAME
-    ) or _binds(token):
-        return _binding_span(token, size)
+        and parent.parent is not None
+    ):
+        return parent.end_byte, parent.parent.end_byte
+    if parent.type == cs.TS_LUA_PARAMETERS and parent.parent is not None:
+        return parent.end_byte, parent.parent.end_byte
+    if (
+        parent.type == cs.TS_LUA_FUNCTION_DECLARATION
+        and _field(parent, token) == cs.FIELD_NAME
+    ):
+        if any(child.type == cs.TS_LUA_LOCAL_KEYWORD for child in parent.children):
+            return parent.start_byte, _lua_enclosing_block_end(parent, size)
+        return 0, size
     return None
 
 

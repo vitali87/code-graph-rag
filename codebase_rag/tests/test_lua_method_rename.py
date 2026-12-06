@@ -343,6 +343,7 @@ def test_lua_param_shadowing_stdlib_receiver_refuses_dot_read(
     [
         "local string = Account\n",
         "local function bind() string = Account end\n",
+        "repeat local string = Account until string.format\n",
     ],
 )
 def test_lua_local_or_global_rebind_of_stdlib_receiver_refuses_dot_read(
@@ -378,3 +379,47 @@ def test_lua_local_or_global_rebind_of_stdlib_receiver_refuses_dot_read(
             dry_run=False,
         )
     assert (root / "account.lua").read_text(encoding="utf-8") == src
+
+
+def test_lua_later_or_block_scoped_local_shadow_does_not_block_earlier_stdlib_read(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / PROJECT
+    root.mkdir(parents=True)
+    (root / "account.lua").write_text(
+        "local Account = {}\n"
+        "local builtin = string.format\n"
+        'function Account:format() return builtin("%s", "ok") end\n'
+        "do\n"
+        "  local string = {}\n"
+        "  local _ = string\n"
+        "end\n"
+        "local after = string.format\n"
+        "local string = {}\n"
+        "return Account, after, string\n",
+        encoding="utf-8",
+    )
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.account.Account:format",
+        "render",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    text = (root / "account.lua").read_text(encoding="utf-8")
+    assert "local builtin = string.format" in text
+    assert "local after = string.format" in text
+    assert "function Account:render()" in text
