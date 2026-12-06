@@ -873,3 +873,55 @@ def test_stub_refusals_for_ambiguous_typing_dynamic_all_nested_concat_and_collis
             "Gadget",
             reingest=updater.reingest,
         )
+
+
+def test_private_helper_omitted_from_public_only_stub_renames_cleanly(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/pub.py": (
+            "def _helper(x: int) -> int:\n"
+            "    return x + 1\n\n"
+            "def public(x: int) -> int:\n"
+            "    return _helper(x)\n\n"
+            "class Service:\n"
+            "    def _step(self) -> int:\n"
+            "        return 1\n"
+            "    def run(self) -> int:\n"
+            "        return self._step()\n"
+        ),
+        "pkg/pub.pyi": (
+            "def public(x: int) -> int: ...\n"
+            "class Service:\n"
+            "    def run(self) -> int: ...\n"
+        ),
+    }
+    root, store, updater = _index(temp_repo, files)
+
+    fn_rep = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.pub._helper",
+        "_assist",
+        reingest=updater.reingest,
+    )
+    assert fn_rep.applied, fn_rep.message
+    pub_py = (root / "pkg/pub.py").read_text(encoding="utf-8")
+    assert "def _assist(x: int) -> int:" in pub_py
+    assert "return _assist(x)" in pub_py
+    assert (root / "pkg/pub.pyi").read_text(encoding="utf-8") == files["pkg/pub.pyi"]
+
+    m_rep = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.pub.Service._step",
+        "_advance",
+        reingest=updater.reingest,
+    )
+    assert m_rep.applied, m_rep.message
+    pub_py = (root / "pkg/pub.py").read_text(encoding="utf-8")
+    assert "def _advance(self) -> int:" in pub_py
+    assert "return self._advance()" in pub_py

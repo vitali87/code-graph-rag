@@ -1128,6 +1128,24 @@ def _append_in_stub_refs(
     return [f"{stub.path}:{line}: {detail}" for line, detail in collector.issues]
 
 
+def _is_private_name(name: str) -> bool:
+    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
+
+
+def _stub_intentionally_omits(root: Node, rel_parts: tuple[str, ...]) -> bool:
+    """Whether `root` is a public-only stub that intentionally omits `rel_parts`."""
+    if _find_declarations_in_block(root, (*rel_parts[:-1], "__getattr__")):
+        return False
+    if len(rel_parts) > 1 and not _find_declarations_in_block(root, rel_parts[:-1]):
+        return any(_is_private_name(part) for part in rel_parts[:-1])
+    leaf = rel_parts[-1]
+    if len(rel_parts) == 1:
+        has_all, static_names = _extract_static_all(root)
+        if has_all:
+            return static_names is not None and leaf not in static_names
+    return _is_private_name(leaf)
+
+
 def stub_declaration_sites(
     repo_root: Path,
     stub_paths: Iterable[str],
@@ -1152,7 +1170,8 @@ def stub_declaration_sites(
             continue
         decls = _find_declarations_in_block(stub.root, rel_parts)
         if not decls:
-            unmatched.add(stub.path)
+            if not _stub_intentionally_omits(stub.root, rel_parts):
+                unmatched.add(stub.path)
             continue
         if new_name is not None and new_name != rel_parts[-1]:
             colliding = _find_declarations_in_block(
