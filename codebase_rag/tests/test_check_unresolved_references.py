@@ -982,3 +982,20 @@ class TestUnresolvedReferencesReviewRegressions:
         cond_refs = [r for r in refs if r["path"] == "use_cond_all.py"]
         assert all(r["finding"] is False for r in cond_refs), cond_refs
         assert not sd.has_findings(delta)
+
+        # Two JS/TS imports on the same line: one resolved must not hide the missing one.
+        same_line = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "same_line.ts": (
+                    'import { load } from "./app.config"; import { gone } from "./missing";\n'
+                    "export function run() { return load() + gone(); }\n"
+                )
+            },
+        )
+        sl_refs = same_line["unresolved_references"]
+        assert [r["name"] for r in sl_refs] == ["gone"]
+        assert sl_refs[0]["kind"] == cs.UnresolvedRefKind.IMPORT
+        assert sl_refs[0]["finding"] is True

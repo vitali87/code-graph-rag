@@ -2007,11 +2007,12 @@ def _js_unresolved_relative_imports(
     """Report broken relative JS/TS imports/re-exports that produced no graph edge."""
     if ctx.repo_root is None:
         return []
-    resolved_lines = {
-        b.line
+    resolved_positions = {
+        (b.line, b.col)
         for b in ctx._bindings_by_path.get(path, ())
         if b.module_path
         and b.line is not None
+        and b.col is not None
         and (ctx.source_override is None or ctx.file_exists(b.module_path))
     }
     found: list[_ScopedRef] = []
@@ -2024,7 +2025,7 @@ def _js_unresolved_relative_imports(
         spec = _node_text(source).strip("\"'`")
         if not spec.startswith("."):
             continue
-        if stmt.start_point[0] + 1 in resolved_lines:
+        if (stmt.start_point[0] + 1, stmt.start_point[1]) in resolved_positions:
             continue
         if ctx.resolve_js_relative_path(path, spec) is not None:
             continue
