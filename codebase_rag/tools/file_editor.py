@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import codecs
 import difflib
 import re
 from pathlib import Path
@@ -15,6 +16,7 @@ from .. import constants as cs
 from .. import logs as ls
 from .. import tool_errors as te
 from ..decorators import validate_project_path
+from ..editing.transaction import repo_write_lock
 from ..language_spec import get_language_for_extension, get_language_spec
 from ..models import LanguageSpec
 from ..parser_loader import load_parsers
@@ -24,10 +26,10 @@ from ..types_defs import AfterWrite, FunctionMatch
 from ..utils.source_encoding import (
     SourceEncodingError,
     decode_for_edit,
-    decode_legacy_display_map,
     encode_for_edit,
     encode_full_file,
     grammar_bytes,
+    legacy_display_span_to_bytes,
     reconstruct_legacy_bytes,
 )
 from . import tool_descriptions as td
@@ -133,19 +135,19 @@ def _apply_legacy_surgical_edit(
 ) -> EditResult:
     """Match a surgical target against the reader's U+FFFD display view of a
     legacy non-UTF-8 file, splicing exact original bytes outside the match."""
-    bom, display_text, byte_offsets = decode_legacy_display_map(raw_bytes)
+    bom = codecs.BOM_UTF8 if raw_bytes.startswith(codecs.BOM_UTF8) else b""
     body = raw_bytes[len(bom) :]
+    display_text = body.decode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_REPLACE)
     text = _StoredText(display_text)
     located = _locate_unique_span(text, file_path, target_block, failed)
     if isinstance(located, EditResult):
         return located
     disp_begin, disp_end = located
-    byte_begin = byte_offsets[disp_begin]
-    byte_end = byte_offsets[disp_end]
+    byte_begin, byte_end = legacy_display_span_to_bytes(body, disp_begin, disp_end)
     raw_slice = body[byte_begin:byte_end]
     replacement = _in_view(replacement_block).replace(cs.LINE_FEED, text.newline())
     replacement_bytes = reconstruct_legacy_bytes(
-        raw_slice, replacement, display_path=file_path
+        raw_slice, replacement, display_path=file_path, preserve_bom=False
     )
     if replacement_bytes == raw_slice:
         logger.warning(ls.EDITOR_NO_CHANGES_IDENTICAL)
@@ -335,22 +337,27 @@ class FileEditor:
     def apply_patch_to_file(self, file_path: str, patch_text: str) -> bool:
         try:
             path_obj = Path(file_path)
-            original_content, codec, errors = decode_for_edit(
-                path_obj.read_bytes(), path_obj, display_path=file_path
-            )
+            with repo_write_lock(self.project_root):
+                original_content, codec, errors = decode_for_edit(
+                    path_obj.read_bytes(), path_obj, display_path=file_path
+                )
 
-            patches = self.dmp.patch_fromText(patch_text)
+                patches = self.dmp.patch_fromText(patch_text)
 
-            new_content, results = self.dmp.patch_apply(patches, original_content)
+                new_content, results = self.dmp.patch_apply(patches, original_content)
 
-            if not all(results):
-                logger.warning(ls.EDITOR_PATCH_FAILED.format(path=file_path))
-                return False
+                if not all(results):
+                    logger.warning(ls.EDITOR_PATCH_FAILED.format(path=file_path))
+                    return False
 
-            encoded = encode_for_edit(
-                new_content, codec, path_obj, errors=errors, display_path=file_path
-            )
-            path_obj.write_bytes(encoded)
+                encoded = encode_for_edit(
+                    new_content,
+                    codec,
+                    path_obj,
+                    errors=errors,
+                    display_path=file_path,
+                )
+                path_obj.write_bytes(encoded)
 
             logger.success(ls.EDITOR_PATCH_SUCCESS.format(path=file_path))
             return True
@@ -433,9 +440,10 @@ class FileEditor:
                 logger.error(ls.EDITOR_FILE_NOT_FOUND.format(path=file_path))
                 return failed
 
-            return self._apply_surgical_edit(
-                full_path, file_path, target_block, replacement_block, failed
-            )
+            with repo_write_lock(self.project_root):
+                return self._apply_surgical_edit(
+                    full_path, file_path, target_block, replacement_block, failed
+                )
 
         except SourceEncodingError as e:
             logger.warning(ls.EDITOR_SURGICAL_ERROR.format(error=e))
@@ -485,10 +493,10 @@ class FileEditor:
             logger.error(ls.FILE_EDITOR_ERR_EDIT.format(path=file_path, error=e))
             return EditResult(file_path=str(file_path), error_message=error_msg)
 
-    @staticmethod
-    def _write_full_file(file_path: Path, new_content: str) -> None:
-        encoded = encode_full_file(new_content, file_path.read_bytes(), file_path)
-        file_path.write_bytes(encoded)
+    def _write_full_file(self, file_path: Path, new_content: str) -> None:
+        with repo_write_lock(self.project_root):
+            encoded = encode_full_file(new_content, file_path.read_bytes(), file_path)
+            file_path.write_bytes(encoded)
 
 
 def create_file_editor_tool(

@@ -17,10 +17,11 @@ line (`extract_source_lines`) decode it with the same declaration.
 from __future__ import annotations
 
 import codecs
-import difflib
 import io
 import re
+from collections import Counter
 from pathlib import Path
+from typing import NamedTuple
 
 from loguru import logger
 
@@ -33,6 +34,7 @@ _ASCII_TEXT = cs.ASCII_BYTES.decode(cs.ENCODING_ASCII)
 _NORMAL_LATIN1_PREFIXES = ("latin-1", "iso-8859-1", "iso-latin-1")
 _PHYSICAL_BYTE_LINE = re.compile(rb"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+")
 _LINE_BREAK_STR = re.compile(r"\r\n?")
+_SURROGATE_RUN = re.compile(r"[\udc80-\udcff]+")
 
 
 def _normalize_python_cookie(cookie: str) -> str:
@@ -270,91 +272,146 @@ def _decode_other_utf8(source: bytes) -> tuple[str, str] | None:
         return None
 
 
-def decode_legacy_display_map(source: bytes) -> tuple[bytes, str, list[int]]:
-    """Decode legacy non-UTF-8 `source` the way `decode_for_read` displays it,
-    returning `(bom, display_text, byte_offsets)` where `body[offsets[i]:offsets[i+1]]`
-    are the exact original bytes for `display_text[i]`."""
-    bom = codecs.BOM_UTF8 if source.startswith(codecs.BOM_UTF8) else b""
-    body = source[len(bom) :]
-    mv = memoryview(body)
-    parts: list[str] = []
-    offsets: list[int] = [0]
-    pos = 0
-    total = len(body)
-    while pos < total:
-        try:
-            chunk, _ = codecs.utf_8_decode(mv[pos:], cs.DECODE_ERRORS_STRICT, True)
-        except UnicodeDecodeError as exc:
-            if exc.start:
-                valid, _ = codecs.utf_8_decode(
-                    mv[pos : pos + exc.start], cs.DECODE_ERRORS_STRICT, True
-                )
-                parts.append(valid)
-                off = pos
-                for ch in valid:
-                    off += len(ch.encode(cs.ENCODING_UTF8))
-                    offsets.append(off)
-            bad_end = pos + exc.end
-            parts.append(cs.UNICODE_REPLACEMENT_CHAR)
-            offsets.append(bad_end)
-            pos = bad_end
-        else:
-            parts.append(chunk)
-            off = pos
-            for ch in chunk:
-                off += len(ch.encode(cs.ENCODING_UTF8))
-                offsets.append(off)
-            break
-    return bom, "".join(parts), offsets
-
-
-def _reconstruct_legacy_pass(
-    raw_lines: list[bytes],
-    old_keys: list[str],
-    new_lines: list[str],
-    new_keys: list[str],
-    display_path: str,
-    *,
-    reverse: bool,
-) -> bytes:
-    if reverse:
-        raw_seq = list(reversed(raw_lines))
-        old_seq = list(reversed(old_keys))
-        new_seq = list(reversed(new_lines))
-        new_key_seq = list(reversed(new_keys))
-    else:
-        raw_seq, old_seq, new_seq, new_key_seq = (
-            raw_lines,
-            old_keys,
-            new_lines,
-            new_keys,
+def _utf8_error_span_step(bad_bytes: bytes, bpos: int) -> int:
+    if len(bad_bytes) == 1:
+        return 1
+    try:
+        codecs.utf_8_decode(
+            bad_bytes[bpos : bpos + cs.UTF8_MAX_SEQUENCE_BYTES],
+            cs.DECODE_ERRORS_STRICT,
+            True,
         )
-    matcher = difflib.SequenceMatcher(None, old_seq, new_key_seq, autojunk=False)
-    chunks: list[bytes] = []
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            chunks.extend(raw_seq[i1:i2])
-        elif tag in ("replace", "insert"):
-            for line in new_seq[j1:j2]:
-                if cs.UNICODE_REPLACEMENT_CHAR in line:
-                    raise SourceEncodingError(
-                        display_path,
-                        cs.ENCODING_UTF8,
-                        cs.SOURCE_ENCODING_LOSSY_WRITE.format(path=display_path),
-                    )
-                chunks.append(line.encode(cs.ENCODING_UTF8))
-    if reverse:
-        chunks.reverse()
-    return b"".join(chunks)
+    except UnicodeDecodeError as exc:
+        return exc.end
+    return 1
+
+
+def legacy_display_span_to_bytes(
+    body: bytes, disp_begin: int, disp_end: int
+) -> tuple[int, int]:
+    """Map display char range `[disp_begin, disp_end]` (from `utf-8` with
+    `errors="replace"`) to exact byte offsets in `body` in O(N) time and O(1)
+    extra memory without materializing remaining suffixes on decode errors."""
+    text = body.decode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_SURROGATEESCAPE)
+    targets = (disp_begin, disp_end)
+    results: list[int] = []
+    pos = 0
+    disp_off = 0
+    byte_off = 0
+
+    def _consume_valid(valid: str) -> None:
+        nonlocal disp_off, byte_off
+        length = len(valid)
+        ascii_only = valid.isascii()
+        while len(results) < 2 and targets[len(results)] <= disp_off + length:
+            delta = targets[len(results)] - disp_off
+            sub_bytes = (
+                delta if ascii_only else len(valid[:delta].encode(cs.ENCODING_UTF8))
+            )
+            results.append(byte_off + sub_bytes)
+        if len(results) < 2:
+            disp_off += length
+            byte_off += length if ascii_only else len(valid.encode(cs.ENCODING_UTF8))
+
+    for match in _SURROGATE_RUN.finditer(text):
+        start, end = match.span()
+        if start > pos:
+            _consume_valid(text[pos:start])
+            if len(results) >= 2:
+                return results[0], results[1]
+        bad_bytes = bytes(ord(ch) - 0xDC00 for ch in text[start:end])
+        bpos = 0
+        while bpos < len(bad_bytes):
+            while len(results) < 2 and targets[len(results)] == disp_off:
+                results.append(byte_off)
+            if len(results) >= 2:
+                return results[0], results[1]
+            step = _utf8_error_span_step(bad_bytes, bpos)
+            disp_off += 1
+            byte_off += step
+            bpos += step
+        pos = end
+    if pos < len(text):
+        _consume_valid(text[pos:])
+    while len(results) < 2:
+        results.append(byte_off)
+    return results[0], results[1]
+
+
+def _common_prefix_suffix(old_keys: list[str], new_keys: list[str]) -> tuple[int, int]:
+    """Lengths `(prefix, suffix)` of non-overlapping identical leading/trailing lines."""
+    limit = min(len(old_keys), len(new_keys))
+    prefix = 0
+    while prefix < limit and old_keys[prefix] == new_keys[prefix]:
+        prefix += 1
+    suffix = 0
+    rem = limit - prefix
+    while suffix < rem and old_keys[-1 - suffix] == new_keys[-1 - suffix]:
+        suffix += 1
+    return prefix, suffix
+
+
+class _LegacyLineIndex(NamedTuple):
+    raw_lines: list[bytes]
+    raw_by_key: dict[str, set[bytes]]
+    old_counts: Counter[str]
+    new_counts: Counter[str]
+    prefix: int
+    suffix: int
+    new_len: int
+    display_path: str
+
+
+def _legacy_line_bytes(
+    index: _LegacyLineIndex, idx: int, new_line: str, key: str
+) -> bytes:
+    if cs.UNICODE_REPLACEMENT_CHAR not in new_line:
+        return new_line.encode(cs.ENCODING_UTF8)
+    candidates = index.raw_by_key.get(key)
+    if not candidates:
+        raise SourceEncodingError(
+            index.display_path,
+            cs.ENCODING_UTF8,
+            cs.SOURCE_ENCODING_LOSSY_WRITE.format(path=index.display_path),
+        )
+    if len(candidates) == 1:
+        return next(iter(candidates))
+    # Multiple distinct byte sequences display identically: only allow when the
+    # count is unchanged and this line sits in the untouched prefix or suffix.
+    if index.old_counts[key] != index.new_counts[key]:
+        raise SourceEncodingError(
+            index.display_path,
+            cs.ENCODING_UTF8,
+            cs.SOURCE_ENCODING_LOSSY_WRITE.format(path=index.display_path),
+        )
+    if idx < index.prefix:
+        return index.raw_lines[idx]
+    if idx >= index.new_len - index.suffix:
+        return index.raw_lines[len(index.raw_lines) - (index.new_len - idx)]
+    raise SourceEncodingError(
+        index.display_path,
+        cs.ENCODING_UTF8,
+        cs.SOURCE_ENCODING_LOSSY_WRITE.format(path=index.display_path),
+    )
 
 
 def reconstruct_legacy_bytes(
-    existing_raw: bytes, new_text: str, *, display_path: str
+    existing_raw: bytes,
+    new_text: str,
+    *,
+    display_path: str,
+    preserve_bom: bool = True,
 ) -> bytes:
-    """Re-encode `new_text` against legacy non-UTF-8 `existing_raw`, preserving
-    every untouched line's exact bytes and refusing any unmapped or ambiguous
-    U+FFFD replacement character (issue #3152)."""
-    bom = codecs.BOM_UTF8 if existing_raw.startswith(codecs.BOM_UTF8) else b""
+    """Re-encode `new_text` against legacy non-UTF-8 `existing_raw` in O(N)
+    time, preserving untouched legacy lines verbatim and refusing any unmapped
+    or ambiguous U+FFFD replacement character (issue #3152)."""
+    bom = (
+        codecs.BOM_UTF8
+        if preserve_bom and existing_raw.startswith(codecs.BOM_UTF8)
+        else b""
+    )
+    if cs.UNICODE_REPLACEMENT_CHAR not in new_text:
+        return bom + new_text.encode(cs.ENCODING_UTF8)
     body = existing_raw[len(bom) :]
     raw_lines = _PHYSICAL_BYTE_LINE.findall(body)
     old_keys = [
@@ -365,19 +422,28 @@ def reconstruct_legacy_bytes(
     ]
     new_lines = io.StringIO(new_text, newline=cs.NEWLINE_UNTRANSLATED).readlines()
     new_keys = [_LINE_BREAK_STR.sub(cs.LINE_FEED, line) for line in new_lines]
-    forward = _reconstruct_legacy_pass(
-        raw_lines, old_keys, new_lines, new_keys, display_path, reverse=False
+    raw_by_key: dict[str, set[bytes]] = {}
+    for key, raw_line in zip(old_keys, raw_lines, strict=True):
+        if cs.UNICODE_REPLACEMENT_CHAR in key:
+            raw_by_key.setdefault(key, set()).add(raw_line)
+    old_counts = Counter(k for k in old_keys if cs.UNICODE_REPLACEMENT_CHAR in k)
+    new_counts = Counter(k for k in new_keys if cs.UNICODE_REPLACEMENT_CHAR in k)
+    prefix, suffix = _common_prefix_suffix(old_keys, new_keys)
+    line_index = _LegacyLineIndex(
+        raw_lines=raw_lines,
+        raw_by_key=raw_by_key,
+        old_counts=old_counts,
+        new_counts=new_counts,
+        prefix=prefix,
+        suffix=suffix,
+        new_len=len(new_lines),
+        display_path=display_path,
     )
-    backward = _reconstruct_legacy_pass(
-        raw_lines, old_keys, new_lines, new_keys, display_path, reverse=True
-    )
-    if forward != backward:
-        raise SourceEncodingError(
-            display_path,
-            cs.ENCODING_UTF8,
-            cs.SOURCE_ENCODING_LOSSY_WRITE.format(path=display_path),
-        )
-    return bom + forward
+    chunks = [
+        _legacy_line_bytes(line_index, idx, new_line, key)
+        for idx, (new_line, key) in enumerate(zip(new_lines, new_keys, strict=True))
+    ]
+    return bom + b"".join(chunks)
 
 
 def decode_for_edit(
@@ -498,7 +564,8 @@ def _check_existing_python_roundtrip(
         return
     if _is_utf8(existing_codec):
         return
-    if _python_edit_codec(new_content, existing_codec, display) != existing_codec:
+    new_codec = _python_edit_codec(new_content, existing_codec, display)
+    if codecs.lookup(new_codec).name != codecs.lookup(existing_codec).name:
         return
     text = _decode_strict(existing_bytes, existing_codec, display)
     _verify_python_roundtrip(existing_bytes, text, existing_codec, display)
@@ -521,13 +588,33 @@ def encode_for_edit(
         else codec
     )
     try:
-        return encode_source(text, target_codec, errors=errors)
+        encoded = encode_source(text, target_codec, errors=errors)
     except UnicodeError as exc:
         raise SourceEncodingError(
             display,
             target_codec,
             cs.PATCH_UNENCODABLE.format(path=display, codec=target_codec),
         ) from exc
+    if path.suffix in cs.PY_EXTENSIONS and not _is_utf8(target_codec):
+        try:
+            decoded_back = encoded.decode(target_codec)
+        except UnicodeError as exc:
+            raise SourceEncodingError(
+                display,
+                target_codec,
+                cs.SOURCE_ENCODING_NON_ROUNDTRIP.format(
+                    path=display, codec=target_codec
+                ),
+            ) from exc
+        if decoded_back != text:
+            raise SourceEncodingError(
+                display,
+                target_codec,
+                cs.SOURCE_ENCODING_NON_ROUNDTRIP.format(
+                    path=display, codec=target_codec
+                ),
+            )
+    return encoded
 
 
 def encode_full_file(

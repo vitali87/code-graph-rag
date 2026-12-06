@@ -999,3 +999,88 @@ class TestEncodingReviewRegressions:
             svc.replace("old($A)", "new($A)", language="python", dry_run=False)
         assert first.read_bytes() == concurrent_save
         assert second.read_text(encoding="utf-8") == "y = old(2)\n"
+
+    @pytest.mark.asyncio
+    async def test_legacy_interior_ufeff_ambiguity_and_raw_unicode_escape_edge_cases(
+        self, tmp_path: Path
+    ) -> None:
+        editor = FileEditor(str(tmp_path))
+
+        # 1. Interior U+FEFF in a legacy file must not be treated as a BOM.
+        feff = tmp_path / "feff.c"
+        feff.write_bytes(b'/* caf\xe9 */\nconst char *s = "\xef\xbb\xbfold";\n')
+        res = editor.apply_code_block("feff.c", "\ufeffold", "\ufeffnew")
+        assert res.success, res.error_message
+        assert feff.read_bytes() == (
+            b'/* caf\xe9 */\nconst char *s = "\xef\xbb\xbfnew";\n'
+        )
+
+        # 2. Deleting one of two distinct-byte legacy lines after a shared prefix
+        #    must refuse, while leaving both untouched preserves both bytes, and
+        #    identical-byte duplicates remain editable.
+        distinct = tmp_path / "distinct.c"
+        distinct_raw = b"int x;\n/* \xe9 */\n/* \xe8 */\n"
+        distinct.write_bytes(distinct_raw)
+        del_one = await editor.edit_file("distinct.c", "int x;\n/* \ufffd */\n")
+        assert not del_one.success
+        assert distinct.read_bytes() == distinct_raw
+
+        keep_both = await editor.edit_file(
+            "distinct.c", "int y;\n/* \ufffd */\n/* \ufffd */\n"
+        )
+        assert keep_both.success, keep_both.error_message
+        assert distinct.read_bytes() == b"int y;\n/* \xe9 */\n/* \xe8 */\n"
+
+        same_dup = tmp_path / "same_dup.c"
+        same_dup.write_bytes(b"int x;\n/* \xe9 */\n/* \xe9 */\n")
+        del_same = await editor.edit_file("same_dup.c", "int x;\n/* \ufffd */\n")
+        assert del_same.success, del_same.error_message
+        assert same_dup.read_bytes() == b"int x;\n/* \xe9 */\n"
+
+        # 3. Respelling `raw_unicode_escape` as `raw-unicode-escape` still enforces
+        #    original-byte round-trip preservation.
+        respell = tmp_path / "respell.py"
+        respell_raw = b'# coding: raw_unicode_escape\nx = "\\u005cU0000000a"\ny = 1\n'
+        respell.write_bytes(respell_raw)
+        respell_res = await editor.edit_file(
+            "respell.py",
+            '# coding: raw-unicode-escape\nx = "\\U0000000a"\ny = 2\n',
+        )
+        assert not respell_res.success
+        assert respell.read_bytes() == respell_raw
+
+        # 4. Writing a `raw_unicode_escape` edit whose bytes decode differently
+        #    than the requested text is refused before writing.
+        output_rt = tmp_path / "output_rt.py"
+        output_raw = b'# coding: raw_unicode_escape\nx = "ok"\n'
+        output_rt.write_bytes(output_raw)
+        bad_out = editor.apply_code_block("output_rt.py", 'x = "ok"', 'x = "\\u0022"')
+        assert not bad_out.success
+        assert bad_out.error_message is not None
+        assert "raw_unicode_escape" in bad_out.error_message
+        assert output_rt.read_bytes() == output_raw
+
+    def test_ast_grep_rechecks_second_file_before_writing_and_rolls_back_first(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from codebase_rag.tools import ast_grep_service as ags
+
+        first = tmp_path / "a.py"
+        second = tmp_path / "b.py"
+        first.write_text("x = old(1)\n", encoding="utf-8")
+        second.write_text("y = old(2)\n", encoding="utf-8")
+
+        real_atomic = ags._atomic_write_bytes
+        concurrent_b = b"y = saved_externally(2)\n"
+
+        def _mutate_b_after_a(path: Path, content: bytes) -> None:
+            real_atomic(path, content)
+            if path.name == "a.py" and content == b"x = new(1)\n":
+                second.write_bytes(concurrent_b)
+
+        monkeypatch.setattr(ags, "_atomic_write_bytes", _mutate_b_after_a)
+        svc = AstGrepService(str(tmp_path))
+        with pytest.raises(TransactionConflict, match=r"b\.py"):
+            svc.replace("old($A)", "new($A)", language="python", dry_run=False)
+        assert first.read_text(encoding="utf-8") == "x = old(1)\n"
+        assert second.read_bytes() == concurrent_b

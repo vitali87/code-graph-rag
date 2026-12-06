@@ -165,7 +165,9 @@ def _commit_planned_writes(
         _verify_planned_unchanged(project_root, planned)
         applied: list[tuple[Path, str, bytes, bytes]] = []
         try:
-            for abs_path, rel, raw, encoded in planned:
+            for entry in planned:
+                _verify_planned_unchanged(project_root, [entry])
+                abs_path, rel, raw, encoded = entry
                 _atomic_write_bytes(abs_path, encoded)
                 applied.append((abs_path, rel, raw, encoded))
         except Exception as write_exc:
