@@ -451,3 +451,34 @@ class TestFileLifecycleReviewEdgeCases:
             )["found"]
         finally:
             ingestor.__exit__(None, None, None)
+
+    async def test_edits_undo_still_reverses_files_when_graph_incomplete_and_move_refuses_inline_split(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        (repo / "pkg").mkdir(parents=True)
+        (repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+        (repo / "pkg" / "old.py").write_text("X = 1\n", encoding="utf-8")
+        (repo / "pkg" / "other.py").write_text("Y = 2\n", encoding="utf-8")
+        (repo / "app.py").write_text(
+            "TYPE_CHECKING = False\nif TYPE_CHECKING: from pkg import old, other\n",
+            encoding="utf-8",
+        )
+        ingestor, registry, project = _setup_registry(repo)
+        try:
+            refused = await registry.move_file("pkg/old.py", "pkg/new.py")
+            assert isinstance(refused, dict)
+            assert cs.DICT_KEY_ERROR in refused
+            assert (repo / "pkg/old.py").exists()
+
+            await registry.write_file("pkg/other.py", "Y = 99\n")
+            registry._graph_incomplete = True
+            registry._incomplete_project = project
+            undone = await registry.edits_undo(count=1)
+            assert isinstance(undone, dict)
+            assert "pkg/other.py" in undone[cs.KEY_RESTORED_FILES]
+            assert (repo / "pkg/other.py").read_text(encoding="utf-8") == "Y = 2\n"
+            assert undone[cs.KEY_GRAPH_SYNCED] is False
+            assert cs.DICT_KEY_ERROR in undone
+        finally:
+            ingestor.__exit__(None, None, None)

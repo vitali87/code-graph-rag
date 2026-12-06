@@ -2803,6 +2803,17 @@ class MCPToolsRegistry:
             if retained is None and target_project not in self.ingestor.list_projects():
                 return None, None
             if retained is not None:
+                persisted_incomplete = self._recover_then_persisted_incomplete(
+                    target_project
+                )
+                latched_here = self._graph_incomplete and self._incomplete_project in (
+                    None,
+                    target_project,
+                )
+                if latched_here or persisted_incomplete:
+                    raise ValueError(
+                        cs.MCP_REINGEST_AFTER_FAILED_RUN.format(project=target_project)
+                    )
                 updater = retained
                 if (
                     refusal := self._require_marker(target_project, writing=False)
@@ -4997,12 +5008,13 @@ class MCPToolsRegistry:
             undo_steps,
         )
 
-        name, indexed, scope_error = self._file_op_project_context(
-            project, cs.MCPToolName.EDITS_UNDO
-        )
+        # Undo operates on disk history, never on graph answers: an incomplete
+        # graph or backend outage must NOT prevent reversing a broken edit.
+        scoped, scope_error = self._workspace_scope(project)
         if scope_error is not None:
             return {cs.DICT_KEY_ERROR: scope_error}
         root = Path(self.project_root).resolve()
+        name = scoped or derive_project_name(root)
         undone = []
         restored: set[str] = set()
         error_msg: str | None = None
@@ -5026,11 +5038,11 @@ class MCPToolsRegistry:
             error_msg = str(error)
         finally:
             restored_sorted = sorted(restored)
-            if restored_sorted and indexed:
+            if restored_sorted:
                 delta, sync_error = self._observe_delta_sync(
                     restored_sorted, project_name=name
                 )
-                graph_synced = sync_error is None
+                graph_synced = delta is not None and sync_error is None
                 if sync_error is not None and error_msg is None:
                     error_msg = sync_error
 

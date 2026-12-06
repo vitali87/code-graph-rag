@@ -185,14 +185,14 @@ def _resolve_py_relative(importer_path: str, module: str) -> str | None:
 
 def _rewrite_py_from_parent(
     statement: str,
-    lead: str,
-    module: str,
-    mid: str,
-    raw_names: str,
+    parsed: tuple[str, str, str, str],
     old_leaf: str,
     new_mod: str,
+    *,
+    shares_line: bool = False,
 ) -> str | None:
     """Rewrite `from pkg import old [as alias]` while keeping local bindings."""
+    lead, module, mid, raw_names = parsed
     names = raw_names.rstrip()
     tail = raw_names[len(names) :]
     _, open_deco, close_deco = _split_names(names)
@@ -212,6 +212,10 @@ def _rewrite_py_from_parent(
         else:
             indent = _indent_of(lead)
             moved_stmts.append(f"{indent}import {new_leaf}{alias_tail}")
+    # Splitting a single-line compound statement (`if TYPE_CHECKING: from pkg import a, b`)
+    # across newlines would drop the second statement outside the condition.
+    if shares_line and (kept or len(moved_stmts) > 1):
+        return None
     indent = _indent_of(statement.splitlines()[0])
     if not kept:
         return (
@@ -226,7 +230,12 @@ def _rewrite_py_from_parent(
 
 
 def _rewrite_py_module_import(
-    statement: str, importer_path: str, old_mod: str, new_mod: str
+    statement: str,
+    importer_path: str,
+    old_mod: str,
+    new_mod: str,
+    *,
+    shares_line: bool = False,
 ) -> str | None:
     if parsed := _match_py_from(statement):
         lead, module, mid, names = parsed
@@ -236,7 +245,11 @@ def _rewrite_py_module_import(
         old_parent, _, old_leaf = old_mod.rpartition(".")
         if old_parent and resolved == old_parent:
             return _rewrite_py_from_parent(
-                statement, lead, module, mid, names, old_leaf, new_mod
+                statement,
+                parsed,
+                old_leaf,
+                new_mod,
+                shares_line=shares_line,
             )
         return None
     if (m := _PY_IMPORT.match(statement)) and m.group("module") == old_mod:
@@ -286,10 +299,12 @@ def _rewrite_import_statement(
     old_dotted: str,
     new_dotted: str,
     dest_path: str,
+    *,
+    shares_line: bool = False,
 ) -> str | None:
     if language == cs.SupportedLanguage.PYTHON:
         return _rewrite_py_module_import(
-            statement, importer_path, old_dotted, new_dotted
+            statement, importer_path, old_dotted, new_dotted, shares_line=shares_line
         )
     if language in cs.JS_TS_LANGUAGES:
         return _rewrite_js_module_import(statement, importer_path, dest_path)
@@ -326,10 +341,18 @@ def _plan_import_rewrites(
         raw = patcher.source(imp_path)
         start = line_col_to_byte(raw, line, col)
         end = line_col_to_byte(raw, end_line, end_col)
+        line_start = raw.rfind(b"\n", 0, start) + 1
+        shares_line = bool(raw[line_start:start].strip())
         statement = raw[start:end].decode(cs.ENCODING_UTF8, errors="replace")
         language = get_language_for_extension(Path(imp_path).suffix)
         updated = _rewrite_import_statement(
-            language, statement, imp_path, old_dotted, new_dotted, dst_rel
+            language,
+            statement,
+            imp_path,
+            old_dotted,
+            new_dotted,
+            dst_rel,
+            shares_line=shares_line,
         )
         if updated is None:
             unrewritable.append(f"{imp_path}:{line}")
