@@ -824,6 +824,9 @@ class TestCppChangeSignature:
                     "int unnamed_proto(int n, int *a) { return *a; }\n"
                     "int arr_proto(int count, int *p);\n"
                     "int arr_proto(int n, int *a) { return a[0]; }\n"
+                    "typedef long Count;\n"
+                    "int td_shadow(int Count, int other);\n"
+                    "int td_shadow(int x, int y) { return x + y; }\n"
                     "enum { k = 4 };\n"
                     "int vla_proto(int k, int *a);\n"
                     "int vla_proto(int sz, int *a) { return *a; }\n"
@@ -846,6 +849,10 @@ class TestCppChangeSignature:
                     "template <typename T> struct TBox { T v; };\n"
                     "int tpl_ov(TBox<unsigned const int> b);\n"
                     "int tpl_ov(TBox<unsigned int> b) { return (int)b.v; }\n"
+                    "int cmp_ov(long x) { return (int)x; }\n"
+                    "int cmp_ov(decltype(1 < 2) const b) { return b ? 1 : 0; }\n"
+                    "int drop_def(int count, int x = sizeof(count));\n"
+                    "int drop_def(int n, int x) { return x; }\n"
                     "int ov(long x) { return (int)x; }\n"
                     "int ov(signed int x) { return x; }\n"
                     "int def_fn(int x = 1);\n"
@@ -871,9 +878,11 @@ class TestCppChangeSignature:
                     "public class Redirect {\n"
                     "    public int r(int x) { return 1; }\n"
                     "    public int r(long x) { return 2; }\n"
+                    "    public int b(boolean x) { return 1; }\n"
+                    "    public int b(long x) { return 2; }\n"
                     "    public int s(int x) { return 1; }\n"
                     "    public int s(String x) { return 2; }\n"
-                    "    public int use() { return r(1) + s(1); }\n"
+                    "    public int use() { return r(1) + b(1) + s(1); }\n"
                     "}\n"
                 ),
             },
@@ -1008,6 +1017,17 @@ class TestCppChangeSignature:
         assert "int arr_proto(int count, long *p);" in c_cases
         assert "int arr_proto(int n, long *a) { return a[0]; }" in c_cases
 
+        # 3a3e. Retargeted prototype param name (`Count`) cannot shadow a typedef used later.
+        with pytest.raises(SignatureRefused, match="cannot be updated safely"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.c_cases.td_shadow",
+                ["Count x", "Count y"],
+                dry_run=True,
+            )
+
         # 3a4. C++ file with public `int pub_ov(int);` and unrelated `static int pub_ov(double)`
         #      still updates the public declaration while leaving the private overload alone.
         pub_rep = change_signature(
@@ -1078,6 +1098,29 @@ class TestCppChangeSignature:
         )
 
         # 4a. C++ equivalent canonical type collision (`int` vs `signed int`) refuses.
+        # 4a1. `decltype(1 < 2) const` strips top-level `const` despite `<` inside parens.
+        with pytest.raises(
+            SignatureRefused, match="already has that parameter signature"
+        ):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.cpp_cases.cmp_ov",
+                ["decltype(1 < 2) x"],
+                dry_run=True,
+            )
+
+        # 4a2. Carried prototype default referencing a dropped prototype param (`count`) refuses.
+        with pytest.raises(SignatureRefused, match="cannot be updated safely"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.cpp_cases.drop_def",
+                ["x"],
+                dry_run=True,
+            )
         with pytest.raises(
             SignatureRefused, match="already has that parameter signature"
         ):
@@ -1145,7 +1188,8 @@ class TestCppChangeSignature:
                 dry_run=True,
             )
 
-        # 5c. Java retype refuses when a sibling overload (`r(long)`) could capture calls,
+        # 5c. Java retype refuses when a sibling overload (`r(long)`) could capture calls
+        #     OR when the new signature (`b(boolean)` -> `b(int)`) could hijack sibling calls,
         #     and succeeds when the sibling (`s(String)`) is type-disjoint.
         with pytest.raises(SignatureRefused, match="could bind to sibling overload"):
             change_signature(
@@ -1154,6 +1198,15 @@ class TestCppChangeSignature:
                 PROJECT,
                 f"{PROJECT}.Redirect.Redirect.r(int)",
                 ["double x"],
+                dry_run=True,
+            )
+        with pytest.raises(SignatureRefused, match="could bind to sibling overload"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.Redirect.Redirect.b(boolean)",
+                ["int x"],
                 dry_run=True,
             )
         s_rep = change_signature(
@@ -1212,6 +1265,38 @@ class TestCppChangeSignature:
         assert "int Box::scale(int a, int b, int extra)" in (
             root / "box.cpp"
         ).read_text(encoding="utf-8")
+
+        # Batch incremental `run()` adding `solo.cpp` beside an already-indexed
+        # `solo.hpp` must not let `solo.hpp`'s cleanup sweep `solo.cpp`'s fresh
+        # functions after `solo.cpp` takes the bare `solo` module QN.
+        (root / "solo.hpp").write_text("int h_only(int x);\n", encoding="utf-8")
+        GraphUpdater(
+            ingestor=store,
+            repo_path=root,
+            parsers=parsers,
+            queries=queries,
+            project_name=PROJECT,
+        ).run(force=False)
+        (root / "solo.cpp").write_text(
+            "int src_fn(int x) { return x + 1; }\n"
+            "int src_caller() { return src_fn(2); }\n",
+            encoding="utf-8",
+        )
+        batch = GraphUpdater(
+            ingestor=store,
+            repo_path=root,
+            parsers=parsers,
+            queries=queries,
+            project_name=PROJECT,
+        )
+        batch.run(force=False)
+        from codebase_rag import graph_query
+
+        assert f"{PROJECT}.solo.src_fn" in batch.function_registry
+        callers = graph_query.callers(_fetch(store), PROJECT, f"{PROJECT}.solo.src_fn")
+        assert any(
+            row["qualified_name"] == f"{PROJECT}.solo.src_caller" for row in callers
+        )
 
 
 def test_change_signature_descriptions_document_language_forms_and_limits() -> None:

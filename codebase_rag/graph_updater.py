@@ -2248,6 +2248,7 @@ class GraphUpdater:
         # Module-qn claims `_forget_flux_stem_qns` dropped this run, by file
         # key, so a survivor that turns out unreadable gets its claim back.
         self._forgotten_flux_claims: dict[str, tuple[str, Path]] = {}
+        self._pending_flux_sweep: dict[str, tuple[str, Path]] = {}
         # Hybrid-mode macro uses awaiting a caller: attribution needs the
         # tree-sitter definition spans, which exist only after Pass 2.
         self._pending_cpp_macro_calls: list[PendingMacroCall] = []
@@ -5951,6 +5952,7 @@ class GraphUpdater:
             )
         else:
             self._forgotten_flux_claims.setdefault(path, (qn, survivor))
+            self._pending_flux_sweep.setdefault(path, (qn, survivor))
             # A scoped re-ingest read the module qns back before this, and the
             # survivor's old one need not come back: beside a sibling in another
             # language neither file keeps the bare qn, so left here it is
@@ -7830,9 +7832,10 @@ class GraphUpdater:
         module_map = self.factory.definition_processor.module_qn_to_file_path
         recorded_qns = {qn for qn, path in module_map.items() if path == file_path}
         if (
-            forgotten := self._forgotten_flux_claims.get(relative_path.as_posix())
-        ) is not None and forgotten[1] == file_path:
-            recorded_qns.add(forgotten[0])
+            pending := self._pending_flux_sweep.pop(relative_path.as_posix(), None)
+        ) is not None and pending[1] == file_path:
+            if module_map.get(pending[0]) in (None, file_path):
+                recorded_qns.add(pending[0])
         if recorded_qns:
             # With the bodied inline `mod`s the seed read back for the file and
             # kept out of the map (issue #3810): the function spans read back
@@ -9588,6 +9591,7 @@ class GraphUpdater:
         # Per run: a full build forgets nothing, and a reused updater must not
         # restore a claim an earlier run recorded.
         self._forgotten_flux_claims = {}
+        self._pending_flux_sweep = {}
         if not is_full_build:
             self._forget_flux_stem_qns(flux_stems)
             self._seed_module_qns_from_graph(eligible_keys, flux_stems)
@@ -12408,6 +12412,7 @@ class GraphUpdater:
         self._missing_grammar_files.clear()
         self._reingest_pinned_sources = {}
         self._forgotten_flux_claims = {}
+        self._pending_flux_sweep = {}
         self.ast_grep_tier.reset_unparsed()
         present, gone, skipped = self._reingest_split(paths, deleted)
         if skipped:
@@ -12461,7 +12466,7 @@ class GraphUpdater:
             stable, held = self._reingest_interface_stable(
                 present, hashes, flux_stems, flipped_dirs
             )
-            created = {key for key in present if key not in known_paths}
+            created = {key for key in present if key not in hashes}
             affected = self._reingest_dependents(
                 {**present, **survivors}, gone, created=created, stable=stable
             )

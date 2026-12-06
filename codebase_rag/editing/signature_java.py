@@ -479,8 +479,10 @@ def _check_erasure_collision(
             raise SignatureRefused(
                 cs.SIGNATURE_OVERLOAD_COLLISION.format(qn=header.qn, target=sibling_qn)
             )
-        if call_arg_types is not None and _sibling_could_capture_calls(
-            call_arg_types, sib_erased
+        if call_arg_types is not None and (
+            _sibling_could_capture_calls(call_arg_types, sib_erased)
+            or _sibling_could_capture_calls(sib_erased, target_erased)
+            or _sibling_could_capture_calls(target_erased, sib_erased)
         ):
             raise SignatureRefused(
                 cs.SIGNATURE_JAVA_RETYPE_OVERLOAD_AMBIGUOUS.format(

@@ -53,6 +53,8 @@ _DECL_TYPES = frozenset({"declaration", "field_declaration"})
 _PARAM_TYPES = frozenset({"parameter_declaration", "optional_parameter_declaration"})
 _QUAL_TYPES = frozenset({"type_qualifier", "ref_qualifier"})
 _CV_TOKENS = frozenset({"const", "volatile"})
+_IDENT_TYPES = frozenset({"identifier"})
+_TYPE_IDENT_TYPES = frozenset({"type_identifier"})
 _SEP_WS = re.compile(r"\s*([*&\[\]<>,]|::)\s*")
 _DEFINITION = "definition"
 _CPP_INT_CANONICAL: dict[tuple[str, ...], str] = {
@@ -135,49 +137,94 @@ def _canonical_cpp_base(base: str) -> str:
     return _CPP_INT_CANONICAL.get(key, base)
 
 
-def _split_top_level_words(type_str: str) -> list[str]:
-    """Split `type_str` on whitespace outside `<...>` and `(...)`."""
-    tokens: list[str] = []
-    buf: list[str] = []
-    depth = 0
-    for ch in type_str:
-        if ch in "<(":
-            depth += 1
-            buf.append(ch)
-        elif ch in ">)" and depth:
-            depth -= 1
-            buf.append(ch)
-        elif ch.isspace() and depth == 0:
-            if buf:
-                tokens.append("".join(buf))
-                buf.clear()
-        else:
-            buf.append(ch)
-    if buf:
-        tokens.append("".join(buf))
-    return tokens
+def _slice_omitting(
+    source: bytes, start: int, end: int, omit: Sequence[tuple[int, int]]
+) -> bytes:
+    if not omit:
+        return source[start:end]
+    out = bytearray()
+    cursor = start
+    for lo, hi in sorted(omit):
+        if lo < cursor or hi > end:
+            continue
+        out.extend(source[cursor:lo])
+        out.extend(b" ")
+        cursor = hi
+    out.extend(source[cursor:end])
+    return bytes(out)
 
 
-def _canonical_cpp_type(type_str: str) -> str:
-    """Canonicalize equivalent C++ parameter types for overload comparison."""
-    suffix = ""
-    core = type_str.strip()
-    while core and core[-1] in "*&":
-        suffix = core[-1] + suffix
-        core = core[:-1].strip()
-    words = _split_top_level_words(core)
-    cv = [w for w in words if w in _CV_TOKENS]
-    non_cv = [w for w in words if w not in _CV_TOKENS]
-    base = _canonical_cpp_base(" ".join(non_cv))
-    if not suffix and "[" not in base:
-        # Top-level cv-qualifiers on by-value parameters do not affect C++ overload type.
-        return base
-    prefix = f"{' '.join(sorted(set(cv)))} " if cv else ""
-    return f"{prefix}{base}{suffix}"
+def _direct_cv_nodes(node: Node, source: bytes) -> list[Node]:
+    return [
+        c
+        for c in node.children
+        if c.type == "type_qualifier" and _text(c, source) in _CV_TOKENS
+    ]
+
+
+def _cpp_param_omissions(
+    child: Node,
+    decl: Node | None,
+    type_node: Node | None,
+    source: bytes,
+    end: int,
+) -> tuple[list[tuple[int, int]], list[Node]]:
+    omit: list[tuple[int, int]] = []
+    ident = param_declarator_name(child)
+    if (
+        ident is not None
+        and child.start_byte <= ident.start_byte
+        and ident.end_byte <= end
+    ):
+        omit.append((ident.start_byte, ident.end_byte))
+    top_cv = _direct_cv_nodes(child, source)
+    if type_node is not None and type_node.type == "sized_type_specifier":
+        top_cv.extend(_direct_cv_nodes(type_node, source))
+    omit.extend((c.start_byte, c.end_byte) for c in top_cv if c.end_byte <= end)
+    if decl is not None and decl.type in (
+        "pointer_declarator",
+        "abstract_pointer_declarator",
+    ):
+        omit.extend(
+            (c.start_byte, c.end_byte)
+            for c in _direct_cv_nodes(decl, source)
+            if c.end_byte <= end
+        )
+    return omit, top_cv
+
+
+def _canonical_cpp_param_type(child: Node, source: bytes, end: int) -> str:
+    """Canonicalize a C++ parameter AST node while preserving nested template cv."""
+    decl = child.child_by_field_name("declarator")
+    by_value = decl is None or decl.type == "identifier"
+    type_node = child.child_by_field_name("type")
+    omit, top_cv = _cpp_param_omissions(child, decl, type_node, source, end)
+    raw = _slice_omitting(source, child.start_byte, end, omit)
+    collapsed = " ".join(raw.decode(cs.ENCODING_UTF8, errors="replace").split())
+    norm = _SEP_WS.sub(r"\1", collapsed).strip()
+    if type_node is not None and type_node.type in (
+        "primitive_type",
+        "sized_type_specifier",
+    ):
+        if by_value:
+            return _canonical_cpp_base(norm)
+        type_raw = _slice_omitting(
+            source, type_node.start_byte, type_node.end_byte, omit
+        )
+        type_str = " ".join(type_raw.decode(cs.ENCODING_UTF8, errors="replace").split())
+        canon = _canonical_cpp_base(type_str)
+        if type_str and canon != type_str and norm.startswith(type_str):
+            norm = f"{canon}{norm[len(type_str) :]}"
+    if by_value:
+        return norm
+    cv_words = sorted({_text(c, source) for c in top_cv if c.end_byte <= end})
+    return f"{' '.join(cv_words)} {norm}" if cv_words else norm
 
 
 def _normalized_param_type(child: Node, source: bytes, *, is_cpp: bool) -> str:
     end = _param_end_before_default(child, source)
+    if is_cpp:
+        return _canonical_cpp_param_type(child, source, end)
     ident = param_declarator_name(child)
     if (
         ident is not None
@@ -192,8 +239,7 @@ def _normalized_param_type(child: Node, source: bytes, *, is_cpp: bool) -> str:
     else:
         raw = source[child.start_byte : end]
     collapsed = " ".join(raw.decode(cs.ENCODING_UTF8, errors="replace").split())
-    norm = _SEP_WS.sub(r"\1", collapsed).strip()
-    return _canonical_cpp_type(norm) if is_cpp else norm
+    return _SEP_WS.sub(r"\1", collapsed).strip()
 
 
 def _normalized_param_types(
@@ -801,19 +847,43 @@ def _render_proto_slot(
     return raw_text, False if ctx.strip_defaults else spec.has_default
 
 
-def _refuse_duplicate_proto_names(
-    qn: str, proto: _ProtoMatch, pnode: Node, source: bytes
+def _refuse_proto_param_conflicts(
+    header: _Header,
+    proto: _ProtoMatch,
+    plan: PrototypePlan,
+    pnode: Node,
+    source: bytes,
 ) -> None:
+    """Refuse duplicate param names, typedef-shadowing names, and refs to dropped proto params."""
+    kept_indices = {
+        s.index for s in plan.sources if s is not None and s.index is not None
+    }
+    dropped_names = frozenset(
+        name
+        for idx, name in enumerate(proto.param_names)
+        if idx not in kept_indices and name is not None
+    )
     seen: set[str] = set()
     for child in pnode.named_children:
         ident = param_declarator_name(child)
+        skip = frozenset({ident.id}) if ident is not None else frozenset()
+        for prev in seen:
+            if has_identifier_skipping(child, prev, _TYPE_IDENT_TYPES, skip):
+                _refuse_unsafe_proto(
+                    header, proto.path, proto.params_node, proto.source
+                )
+        for dropped in dropped_names:
+            if has_identifier_skipping(child, dropped, _IDENT_TYPES, skip):
+                _refuse_unsafe_proto(
+                    header, proto.path, proto.params_node, proto.source
+                )
         if ident is None:
             continue
         name = _text(ident, source)
         if name in seen:
             raise SignatureRefused(
                 cs.SIGNATURE_C_DUPLICATE_PROTO_PARAM.format(
-                    qn=qn,
+                    qn=header.qn,
                     path=proto.path,
                     line=proto.params_node.start_point[0] + 1,
                     name=name,
@@ -932,7 +1002,7 @@ def _apply_header_prototypes(
                     text=rendered,
                 )
             )
-        _refuse_duplicate_proto_names(header.qn, proto, probed[0], probed[1])
+        _refuse_proto_param_conflicts(header, proto, plan, probed[0], probed[1])
         refuse_param_order_dependencies(header.qn, probed[0], probed[1])
         edits.append(_Edit(proto.path, span, rendered))
         sites.append(
