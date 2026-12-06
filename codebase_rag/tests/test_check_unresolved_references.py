@@ -1537,3 +1537,184 @@ class TestUnresolvedReferencesReviewRegressions:
         assert not any(
             r["name"] in ("widget.run", "public_api.work", "api.work") for r in refs
         ), refs
+
+    def test_barrel_provider_edit_named_default_external_origin_tsconfig_and_git_ns_baseline(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            # 1. Provider-only edit through export * barrel.
+            "lib.mjs": "export function run() { return 1; }\n",
+            "barrel.mjs": 'export * from "./lib.mjs";\n',
+            "use_barrel.mjs": (
+                'import { run } from "./barrel.mjs";\n'
+                "export function go() { return run(); }\n"
+            ),
+            # 2. Named default export shares local identity with named export.
+            "def_lib.mjs": (
+                "export default function run() { return 1; }\n"
+                "export { run as shared };\n"
+            ),
+            "def_b1.mjs": 'export { default as run } from "./def_lib.mjs";\n',
+            "def_b2.mjs": 'export { shared as run } from "./def_lib.mjs";\n',
+            "def_merge.mjs": (
+                'export * from "./def_b1.mjs";\nexport * from "./def_b2.mjs";\n'
+            ),
+            # 3. External named re-export preserves module+name origin.
+            "ext_b1.mjs": 'export { readFile as run } from "node:fs";\n',
+            "ext_b2.mjs": 'export { readFile as run } from "node:fs";\n',
+            "ext_merge.mjs": (
+                'export * from "./ext_b1.mjs";\nexport * from "./ext_b2.mjs";\n'
+            ),
+            # 4. tsconfig extends paths replacement + named specifier check on source-resolved alias.
+            "tsconfig.legacy.json": (
+                '{"compilerOptions": {"paths": {"@app/live": ["./removed.ts"]}}}\n'
+            ),
+            "tsconfig.current.json": (
+                '{"compilerOptions": {"paths": {"@app/*": ["./src/*"]}}}\n'
+            ),
+            "tsconfig.json": (
+                '{"extends": ["./tsconfig.legacy.json", "./tsconfig.current.json"]}\n'
+            ),
+            "src/live.ts": "export function run(): number { return 1; }\n",
+            "app.ts": 'import { run } from "@app/live";\nexport const x = run();\n',
+            # 5. Git baseline namespace import override on already-indexed working tree.
+            "ns_live.mjs": "export function work() { return 1; }\n",
+            "ns_empty.mjs": "export function other() { return 2; }\n",
+            "ns_use.mjs": (
+                'import * as ns from "./ns_empty.mjs";\n'
+                "export function call() { return ns.work(); }\n"
+            ),
+            "check_merges.mjs": "export const ok = 1;\n",
+        }
+        store, updater = _index(temp_repo, files)
+
+        # Provider-only edit on lib.mjs breaks unchanged use_barrel.mjs through barrel.mjs.
+        prov_delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {"lib.mjs": "function run() { return 1; }\n"},
+        )
+        assert any(
+            r["path"] == "use_barrel.mjs"
+            and r["kind"] == cs.UnresolvedRefKind.IMPORT
+            and r["name"] == "run"
+            and r["finding"] is True
+            for r in prov_delta["unresolved_references"]
+        ), prov_delta["unresolved_references"]
+
+        # Named default + external re-export merges are unambiguous; tsconfig alias checks named imports.
+        alias_delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "check_merges.mjs": (
+                    'import * as dm from "./def_merge.mjs";\n'
+                    'import * as em from "./ext_merge.mjs";\n'
+                    "export function ok() { return dm.run() + em.run(); }\n"
+                ),
+                "app.ts": (
+                    'import { run, gone } from "@app/live";\nexport const x = run();\n'
+                ),
+            },
+        )
+        alias_refs = alias_delta["unresolved_references"]
+        assert not any(r["path"] == "check_merges.mjs" for r in alias_refs), alias_refs
+        assert any(
+            r["path"] == "app.ts"
+            and r["kind"] == cs.UnresolvedRefKind.IMPORT
+            and r["name"] == "gone"
+            and r["finding"] is True
+            for r in alias_refs
+        ), alias_refs
+        assert not any(
+            r["path"] == "app.ts" and r["name"] == "run" for r in alias_refs
+        ), alias_refs
+
+        # Already-indexed working tree (`ns_empty.mjs`) vs Git baseline (`ns_live.mjs`):
+        # baseline must override the graph namespace binding so `ns.work()` is reported.
+        base_map: dict[str, bytes | None] = {
+            "ns_use.mjs": (
+                b'import * as ns from "./ns_live.mjs";\n'
+                b"export function call() { return ns.work(); }\n"
+            )
+        }
+        ns_delta = sd.observe(
+            store.fetch_all,
+            PROJECT,
+            ["ns_use.mjs"],
+            lambda: updater.reingest(["ns_use.mjs"]),
+            repo_root=temp_repo,
+            base_source=base_map.get,
+        )
+        assert any(
+            r["path"] == "ns_use.mjs"
+            and r["kind"] == cs.UnresolvedRefKind.MISSING_ATTRIBUTE
+            and r["name"] == "ns.work"
+            and r["finding"] is True
+            for r in ns_delta["unresolved_references"]
+        ), ns_delta["unresolved_references"]
+
+    def test_python_branch_package_shadow_trystar_and_loop_else_exhaustion(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "pkg/__init__.py": (
+                "import sys\n"
+                "if sys.platform == 'win32':\n"
+                "    from . import live_a as api\n"
+                "else:\n"
+                "    from . import live_b as api\n"
+            ),
+            "pkg/live_a.py": "def work() -> int:\n    return 1\n",
+            "pkg/live_b.py": "def work() -> int:\n    return 2\n",
+            "pkg/api.py": "def unrelated() -> int:\n    return 0\n",
+            "empty.py": "def other() -> int:\n    return 0\n",
+            "live.py": "def work() -> int:\n    return 1\n",
+            "client.py": "def placeholder() -> int:\n    return 0\n",
+        }
+        store, updater = _index(temp_repo, files)
+        delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "client.py": (
+                    "from pkg import api as pkg_api\n"
+                    "def use_pkg() -> int:\n"
+                    "    return pkg_api.work()\n"
+                    "def use_trystar() -> int:\n"
+                    "    import empty as api\n"
+                    "    try:\n"
+                    "        raise ExceptionGroup('g', [ValueError(), TypeError()])\n"
+                    "    except* ValueError:\n"
+                    "        import live as api\n"
+                    "    except* TypeError:\n"
+                    "        return api.work()\n"
+                    "    return 0\n"
+                    "def use_loop_else() -> int:\n"
+                    "    import empty as api\n"
+                    "    for _ in (1,):\n"
+                    "        import live as api\n"
+                    "    else:\n"
+                    "        return api.work()\n"
+                    "def use_loop_break_else(items: list[int]) -> int:\n"
+                    "    import empty as api\n"
+                    "    for _ in items:\n"
+                    "        import live as api\n"
+                    "        break\n"
+                    "    else:\n"
+                    "        return api.missing_on_zero()\n"
+                    "    return 0\n"
+                ),
+            },
+        )
+        refs = delta["unresolved_references"]
+        missing = {
+            (r["path"], r["name"], r["finding"])
+            for r in refs
+            if r["kind"] == cs.UnresolvedRefKind.MISSING_ATTRIBUTE
+        }
+        assert ("client.py", "api.missing_on_zero", True) in missing, refs
+        assert not any(r["name"] in ("pkg_api.work", "api.work") for r in refs), refs
