@@ -471,6 +471,11 @@ class TestCppChangeSignature:
                     "int use_box(Box &b) { return b.scale(3, 4); }\n"
                     "auto trailing(int x) -> decltype(x) { return 0; }\n"
                 ),
+                "inc_utils.h": "static int inc_fn(int x);\n",
+                "uninc_priv.h": "static int inc_fn(int x);\n",
+                "inc_utils.cpp": (
+                    '#include "inc_utils.h"\nint inc_fn(int x) { return x + 1; }\n'
+                ),
                 # C#: in-position named + positional call, and dropping all params to bare QN.
                 "Calc.cs": (
                     "public class Calc {\n"
@@ -573,6 +578,29 @@ class TestCppChangeSignature:
         assert "int Box::scale(int a, int b, int extra) {" in box_cpp
         assert "int Box::mul(int a, int b, int extra) {" in box_cpp
         assert "b.scale(3, 4, 5)" in box_cpp
+
+        # 4b. Included header with `static int inc_fn(int x);` updates with its TU,
+        #     while an unincluded header's `static int inc_fn(int x);` stays untouched.
+        inc_report = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.inc_utils.inc_fn",
+            ["x", "int bias"],
+            mapping={"bias": "=0"},
+            reingest=updater.reingest,
+        )
+        assert inc_report.applied, inc_report.message
+        assert inc_report.verdict is not None and inc_report.verdict.ok
+        assert "static int inc_fn(int x, int bias);" in (
+            root / "inc_utils.h"
+        ).read_text(encoding="utf-8")
+        assert "int inc_fn(int x, int bias) { return x + 1; }" in (
+            root / "inc_utils.cpp"
+        ).read_text(encoding="utf-8")
+        assert "static int inc_fn(int x);" in (root / "uninc_priv.h").read_text(
+            encoding="utf-8"
+        )
 
         # 5. C++: trailing return type `decltype(x)` refuses dropping `x`.
         with pytest.raises(SignatureRefused, match="still uses"):

@@ -51,6 +51,7 @@ _DECL_TYPES = frozenset({"declaration", "field_declaration"})
 _PARAM_TYPES = frozenset({"parameter_declaration", "optional_parameter_declaration"})
 _QUAL_TYPES = frozenset({"type_qualifier", "ref_qualifier"})
 _SEP_WS = re.compile(r"\s*([*&\[\]<>,]|::)\s*")
+_INCLUDE_RE = re.compile(rb'^\s*#\s*include\s*[<"]([^">]+)[">]', re.MULTILINE)
 _DEFINITION = "definition"
 
 
@@ -75,6 +76,7 @@ class _ScanTarget(NamedTuple):
     identity: _DeclIdentity
     new_types: tuple[str, ...] | None
     is_cpp: bool
+    tu_paths: frozenset[str]
 
 
 class PrototypePlan(NamedTuple):
@@ -228,11 +230,7 @@ def _identity_of(header: _Header) -> _DeclIdentity | None:
     )
 
 
-def _candidate_paths(
-    repo_root: Path, header_path: str, is_file_local: bool
-) -> list[str]:
-    if is_file_local:
-        return [header_path]
+def _eligible_c_cpp_paths(repo_root: Path, header_path: str) -> set[str]:
     ignore = load_ignore_patterns(repo_root)
     paths: set[str] = {header_path}
     for _directory, name, rel in walk_eligible_files(
@@ -240,7 +238,45 @@ def _candidate_paths(
     ):
         if Path(name).suffix in _C_CPP_EXTENSIONS:
             paths.add(rel)
-    return sorted(paths)
+    return paths
+
+
+def _resolve_include(
+    repo_root: Path, current_path: str, target: str, eligible: set[str]
+) -> str | None:
+    norm = target.replace("\\", "/")
+    root_resolved = repo_root.resolve()
+    for base in ((repo_root / current_path).parent, repo_root):
+        try:
+            rel = (base / norm).resolve().relative_to(root_resolved).as_posix()
+        except (OSError, ValueError):
+            continue
+        if rel in eligible:
+            return rel
+    suffix = f"/{norm}"
+    matches = [p for p in eligible if p == norm or p.endswith(suffix)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _translation_unit_paths(
+    repo_root: Path, header_path: str, eligible: set[str], patcher: Patcher
+) -> frozenset[str]:
+    """`header_path` plus every repo-local header it transitively `#include`s."""
+    tu: set[str] = {header_path}
+    queue: list[str] = [header_path]
+    while queue:
+        cur = queue.pop()
+        try:
+            raw = patcher.source(cur)
+        except PatcherError:
+            continue
+        for match in _INCLUDE_RE.finditer(raw):
+            inc = match.group(1).decode(cs.ENCODING_UTF8, errors="ignore")
+            resolved = _resolve_include(repo_root, cur, inc, eligible)
+            if resolved is not None and resolved not in tu:
+                tu.add(resolved)
+                queue.append(resolved)
+    return frozenset(tu)
 
 
 def _probe_func_params(rendered: str, parser: Parser) -> tuple[Node, bytes] | None:
@@ -325,7 +361,7 @@ def _matching_decl_params(
     decl_scope = _declarator_scope(func_decl, source)
     if (*anc_scope, *decl_scope) != target.identity.scope:
         return None
-    if path != target.header.path and _is_file_local_node(
+    if path not in target.tu_paths and _is_file_local_node(
         node, source, in_anon_ns, in_class, decl_scope
     ):
         return None
@@ -397,13 +433,16 @@ def _find_prototypes(
     identity = _identity_of(header)
     if identity is None:
         return []
+    eligible = _eligible_c_cpp_paths(plan.repo_root, header.path)
+    tu_paths = _translation_unit_paths(
+        plan.repo_root, header.path, eligible, plan.patcher
+    )
     new_types = _new_param_types(plan.new, parser) if is_cpp else None
-    target = _ScanTarget(header, identity, new_types, is_cpp)
+    target = _ScanTarget(header, identity, new_types, is_cpp, tu_paths)
     name_bytes = identity.name.encode(cs.ENCODING_UTF8)
+    scan_paths = sorted(tu_paths if identity.is_file_local else eligible)
     found: list[_ProtoMatch] = []
-    for rel_path in _candidate_paths(
-        plan.repo_root, header.path, identity.is_file_local
-    ):
+    for rel_path in scan_paths:
         try:
             raw = plan.patcher.source(rel_path)
         except PatcherError:
