@@ -58,6 +58,18 @@ class Expectation(NamedTuple):
     unmapped: tuple[str, ...] = ()
     # Whether sites resolved by guesswork may have been rewritten.
     heuristic_allowed: bool = False
+    # For `replace_symbol`: callers whose own `arity_findings` are checked
+    # (the replaced definition and its nested functions), ignoring unrelated
+    # pre-existing findings elsewhere in the file.
+    affected_callers: tuple[str, ...] = ()
+    # For `replace_symbol`: `(path, start_line, end_line)` of the replaced
+    # definition (including decorators) so module-level decorator call-site
+    # findings inside the span are enforced under `strict=True`.
+    affected_span: tuple[str, int, int] | None = None
+    # When True, every qualified name in `added` must appear in `delta["symbols"]["added"]`.
+    require_added: bool = False
+    # When True, any entry in `delta["dangling_importers"]` fails the contract.
+    no_dangling_importers: bool = False
 
 
 class Verdict(NamedTuple):
@@ -216,6 +228,18 @@ def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str
         )
     unexpected_added = sorted(set(symbols["added"]) - set(expectation.added))
     unexpected_removed = sorted(set(symbols["removed"]) - set(expectation.removed))
+    if expectation.require_added and expectation.added:
+        measured_added = set(symbols["added"])
+        measured_stripped = {qn.split("(", maxsplit=1)[0] for qn in measured_added}
+        missing_added = sorted(
+            qn
+            for qn in expectation.added
+            if qn not in measured_added and qn not in measured_stripped
+        )
+        if missing_added:
+            failures.append(
+                cs.CONTRACT_ADDED_MISSING.format(names=", ".join(missing_added))
+            )
     if expectation.symbol_count_unchanged and (unexpected_added or unexpected_removed):
         failures.append(
             cs.CONTRACT_SYMBOLS_MOVED.format(
@@ -241,6 +265,12 @@ def _check_callers(expectation: Expectation, delta: StructuralDelta) -> list[str
                 sites=", ".join(_dangling_key(d) for d in delta["dangling_callers"])
             )
         )
+    if expectation.no_dangling_importers and delta["dangling_importers"]:
+        failures.append(
+            cs.CONTRACT_DANGLING_IMPORTERS.format(
+                sites=", ".join(_dangling_key(d) for d in delta["dangling_importers"])
+            )
+        )
     return failures
 
 
@@ -264,6 +294,49 @@ def _changed_site_fault(
     return f"{key} ({verdict})"
 
 
+def _in_affected_callers(caller: str, targets: tuple[str, ...]) -> bool:
+    return any(
+        caller == target or caller.startswith(f"{target}{cs.SEPARATOR_DOT}")
+        for target in targets
+    )
+
+
+def _replace_affected_callers(
+    expectation: Expectation, delta: StructuralDelta
+) -> tuple[str, ...]:
+    """Callers whose arity findings belong to a `replace_symbol` edit.
+
+    Covers the original target, any renamed symbol derived from it, and any
+    newly added symbol created when the replacement changed both name and
+    body, while ignoring pre-existing findings in unrelated functions.
+    """
+    renamed_targets = tuple(
+        r["new"]
+        for r in delta["symbols"]["renamed"]
+        if _in_affected_callers(r["old"], expectation.affected_callers)
+    )
+    return (
+        *expectation.affected_callers,
+        *renamed_targets,
+        *delta["symbols"]["added"],
+    )
+
+
+def _in_affected_span(
+    site: Mapping[str, object], span: tuple[str, int, int] | None
+) -> bool:
+    if span is None:
+        return False
+    path, start_line, end_line = span
+    line = site.get(cs.KEY_LINE)
+    return (
+        site.get(cs.KEY_PATH) == path
+        and isinstance(line, int)
+        and not isinstance(line, bool)
+        and start_line <= line <= end_line
+    )
+
+
 def _check_sites_mapped(
     expectation: Expectation, delta: StructuralDelta, rewritten: set[str]
 ) -> list[str]:
@@ -273,10 +346,13 @@ def _check_sites_mapped(
     supplied every value); a site it left alone must read `ok` or be
     listed as unmapped. `too_many` is definitive either way.
     """
-    if expectation.operation != cs.CONTRACT_OP_CHANGE_SIGNATURE:
-        # Only a signature change owes a mapping per site; a rename or a
-        # move leaves every call's arguments as they were, and the delta's
-        # arity findings list pre-existing faults in the touched files.
+    if expectation.operation not in (
+        cs.CONTRACT_OP_CHANGE_SIGNATURE,
+        cs.CONTRACT_OP_REPLACE_SYMBOL,
+    ):
+        # Only a signature change or symbol replacement can change a callee's
+        # parameter list; a rename or move leaves every call's arguments as
+        # they were, and the delta's arity findings list pre-existing faults.
         return []
     unmapped = set(expectation.unmapped)
     bad: list[str] = []
@@ -284,7 +360,18 @@ def _check_sites_mapped(
         for site in change["sites"]:
             if fault := _changed_site_fault(site, unmapped, rewritten):
                 bad.append(fault)
+    affected_callers = (
+        _replace_affected_callers(expectation, delta)
+        if expectation.operation == cs.CONTRACT_OP_REPLACE_SYMBOL
+        else ()
+    )
     for site in delta["arity_findings"]:
+        if (
+            expectation.operation == cs.CONTRACT_OP_REPLACE_SYMBOL
+            and not _in_affected_callers(site["caller"], affected_callers)
+            and not _in_affected_span(site, expectation.affected_span)
+        ):
+            continue
         key = _call_key(site)
         if key not in unmapped:
             bad.append(f"{key} ({site['verdict']})")

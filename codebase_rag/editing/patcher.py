@@ -407,6 +407,7 @@ class Patcher:
         self._parsers = parsers
         self._overlay = overlay or {}
         self._sources: dict[str, bytes] = {}
+        self._raw_disk: dict[str, bytes] = {}
         # A Python file declaring a non-UTF-8 encoding is patched in the
         # UTF-8 view its graph columns address and re-encoded on apply.
         self._codecs: dict[str, str] = {}
@@ -437,6 +438,7 @@ class Patcher:
                     # A file that vanished or became unreadable between the
                     # check and the read is the same refusal as a missing one.
                     raise PatcherError(cs.PATCH_NO_FILE.format(path=key)) from error
+                self._raw_disk[key] = raw
             view, codec = python_source_view(
                 raw, _language_for(Path(key)), self.repo_root / key
             )
@@ -588,8 +590,15 @@ class Patcher:
         checked by nothing is defensible; telling the caller it was checked
         is not (issue #1580).
         """
+        from .transaction import EditTransaction
+
         results = self.apply()
         for key, result in results.items():
             if result.parses is not False:
-                transaction.stage(key, result.content)
+                if isinstance(transaction, EditTransaction) and key in self._raw_disk:
+                    transaction.stage(
+                        key, result.content, expected_before=self._raw_disk[key]
+                    )
+                else:
+                    transaction.stage(key, result.content)
         return results

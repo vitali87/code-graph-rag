@@ -32,6 +32,10 @@ class MCPToolName(StrEnum):
     MOVE = "move"
     EXTRACT = "extract"
     INLINE = "inline"
+    # Graph-native symbol CRUD operations (issue #3867).
+    ADD_SYMBOL = "add_symbol"
+    REPLACE_SYMBOL = "replace_symbol"
+    DELETE_SYMBOL = "delete_symbol"
     CONTEXT = "context"
     QUERY_CODE_GRAPH = "query_code_graph"
     GET_CODE_SNIPPET = "get_code_snippet"
@@ -101,6 +105,9 @@ MCP_DESTRUCTIVE_TOOLS = frozenset(
         MCPToolName.MOVE,
         MCPToolName.EXTRACT,
         MCPToolName.INLINE,
+        MCPToolName.ADD_SYMBOL,
+        MCPToolName.REPLACE_SYMBOL,
+        MCPToolName.DELETE_SYMBOL,
         MCPToolName.SURGICAL_REPLACE_CODE,
         MCPToolName.WRITE_FILE,
         MCPToolName.STRUCTURAL_REPLACE,
@@ -211,6 +218,11 @@ class MCPParamName(StrEnum):
     START_LINE = "start_line"
     END_LINE = "end_line"
     BUDGET_TOKENS = "budget_tokens"
+    SOURCE = "source"
+    IMPORTS = "imports"
+    ALLOW_DUPLICATES = "allow_duplicates"
+    STRICT = "strict"
+    FORCE = "force"
 
 
 # MCP server constants
@@ -481,4 +493,5 @@ MCP_KEY_ERROR_MESSAGE = "error_message"
 MCP_KEY_QUERY_USED = "query_used"
 MCP_KEY_SUMMARY = "summary"
 MCP_NOT_AVAILABLE = "N/A"
+MCP_REINGEST_UNAVAILABLE = "Scoped re-ingest is unavailable for this project."
 MCP_TOOL_NAME_QUERY = "query"
