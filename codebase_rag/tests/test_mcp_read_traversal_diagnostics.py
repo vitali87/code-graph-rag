@@ -345,10 +345,12 @@ class TestDiagnosticsReviewEdgeCases:
         try:
             # Invalid base ref fails before any write -> healthy graph stays readable.
             bad_ref = await registry.check(base="no-such-ref", isolated=False)
-            assert isinstance(bad_ref, dict) and cs.DICT_KEY_ERROR in bad_ref
+            assert isinstance(bad_ref, dict)
+            assert cs.DICT_KEY_ERROR in bad_ref
             assert registry._graph_incomplete is False
             stats_ok = await registry.graph_stats()
-            assert isinstance(stats_ok, dict) and cs.DICT_KEY_ERROR not in stats_ok
+            assert isinstance(stats_ok, dict)
+            assert cs.DICT_KEY_ERROR not in stats_ok
 
             # Failure AFTER before_write fires -> marks incomplete and clears updater.
             registry._live_updater = GraphUpdater(
@@ -367,7 +369,8 @@ class TestDiagnosticsReviewEdgeCases:
 
             monkeypatch.setattr(structural_check, "run_check", fail_after_write)
             res = await registry.check(base="HEAD", isolated=False)
-            assert isinstance(res, dict) and cs.DICT_KEY_ERROR in res
+            assert isinstance(res, dict)
+            assert cs.DICT_KEY_ERROR in res
             assert registry._live_updater is None
             assert registry._graph_incomplete is True
             stats_blocked = await registry.graph_stats()
@@ -400,7 +403,8 @@ class TestDiagnosticsReviewEdgeCases:
         ingestor, registry, _project = _setup_registry(repo)
         try:
             res = await registry.search_text(pattern=r"def\s+greet", regex=True)
-            assert isinstance(res, dict) and cs.DICT_KEY_ERROR not in res
+            assert isinstance(res, dict)
+            assert cs.DICT_KEY_ERROR not in res
             assert len(res["matches"]) == 1
             assert not pwn_marker.exists()
         finally:
@@ -519,7 +523,8 @@ class TestDiagnosticsReviewEdgeCases:
             gloss_rows = await registry.run_cypher(
                 "MATCH (g:Gloss) RETURN g.qualified_name AS qn, g.body AS body"
             )
-            assert isinstance(gloss_rows, dict) and cs.DICT_KEY_ERROR not in gloss_rows
+            assert isinstance(gloss_rows, dict)
+            assert cs.DICT_KEY_ERROR not in gloss_rows
             assert gloss_rows["rows"] == []
 
             # Project-restricted collections and counts keep their rows,
@@ -528,17 +533,16 @@ class TestDiagnosticsReviewEdgeCases:
                 f"MATCH (f:Function) WHERE f.qualified_name STARTS WITH '{project}.' "
                 "RETURN collect(f.qualified_name) AS qns"
             )
-            assert isinstance(collected, dict) and cs.DICT_KEY_ERROR not in collected
+            assert isinstance(collected, dict)
+            assert cs.DICT_KEY_ERROR not in collected
             assert collected["rows"] == [{"qns": [f"{project}.a.a"]}]
 
             empty_collect = await registry.run_cypher(
                 f"MATCH (f:Interface) WHERE f.qualified_name STARTS WITH '{project}.' "
                 "RETURN collect(f.qualified_name) AS qns"
             )
-            assert (
-                isinstance(empty_collect, dict)
-                and cs.DICT_KEY_ERROR not in empty_collect
-            )
+            assert isinstance(empty_collect, dict)
+            assert cs.DICT_KEY_ERROR not in empty_collect
             assert empty_collect["rows"] == [{"qns": []}]
 
             # Workspace mode refuses run_cypher outright.
@@ -555,7 +559,8 @@ class TestDiagnosticsReviewEdgeCases:
             ws_refused = await ws_registry.run_cypher(
                 "MATCH (f:Function) RETURN f.qualified_name"
             )
-            assert isinstance(ws_refused, dict) and cs.DICT_KEY_ERROR in ws_refused
+            assert isinstance(ws_refused, dict)
+            assert cs.DICT_KEY_ERROR in ws_refused
             assert "workspace" in ws_refused[cs.DICT_KEY_ERROR].lower()
         finally:
             ingestor.__exit__(None, None, None)
@@ -583,7 +588,8 @@ class TestDiagnosticsReviewEdgeCases:
                 project_name=other_project,
             ).run()
             baseline = await registry.graph_stats()
-            assert isinstance(baseline, dict) and cs.DICT_KEY_ERROR not in baseline
+            assert isinstance(baseline, dict)
+            assert cs.DICT_KEY_ERROR not in baseline
             assert len(baseline["per_project"]) == 2
 
             # Simulate SQLite 3.40 throwing "VIEWs and/or subqueries nested too deep"
@@ -614,7 +620,8 @@ class TestDiagnosticsReviewEdgeCases:
             monkeypatch.setattr(conn._executor, "conn", sim)
             fallback = await registry.graph_stats()
             assert sim.triggered is True
-            assert isinstance(fallback, dict) and cs.DICT_KEY_ERROR not in fallback
+            assert isinstance(fallback, dict)
+            assert cs.DICT_KEY_ERROR not in fallback
             assert fallback["per_project"] == baseline["per_project"]
         finally:
             ingestor.__exit__(None, None, None)
@@ -661,7 +668,8 @@ class TestDiagnosticsReviewEdgeCases:
 
             # Dead code for `project` must not include `project.private` symbols.
             dead = await registry.dead_code(public_roots=False)
-            assert isinstance(dead, dict) and cs.DICT_KEY_ERROR not in dead
+            assert isinstance(dead, dict)
+            assert cs.DICT_KEY_ERROR not in dead
             dead_qns = [c["qualified_name"] for c in dead["candidates"]]
             assert f"{project}.mod._unused_alpha" in dead_qns
             assert not any(qn.startswith(f"{nested_project}.") for qn in dead_qns)
@@ -686,7 +694,8 @@ class TestDiagnosticsReviewEdgeCases:
             cypher_res = await registry.run_cypher(
                 "MATCH (f:Function) RETURN f.qualified_name AS qn"
             )
-            assert isinstance(cypher_res, dict) and cs.DICT_KEY_ERROR not in cypher_res
+            assert isinstance(cypher_res, dict)
+            assert cs.DICT_KEY_ERROR not in cypher_res
             returned_qns = [row["qn"] for row in cypher_res["rows"]]
             assert f"{project}.mod.entry" in returned_qns
             assert not any(qn.startswith(f"{nested_project}.") for qn in returned_qns)
@@ -694,7 +703,8 @@ class TestDiagnosticsReviewEdgeCases:
 
             # run_cypher refuses unattributable projections before executing.
             unscoped = await registry.run_cypher("MATCH (f:Function) RETURN f.name")
-            assert isinstance(unscoped, dict) and cs.DICT_KEY_ERROR in unscoped
+            assert isinstance(unscoped, dict)
+            assert cs.DICT_KEY_ERROR in unscoped
 
             # delete_gloss binds deletion to the validated target_qn.
             note = await registry.annotate(
@@ -732,10 +742,10 @@ class TestDiagnosticsReviewEdgeCases:
         finally:
             ingestor.__exit__(None, None, None)
 
-    def test_repo_search_caches_git_probe_and_blocks_symlink_swap(
+    def test_repo_search_caches_git_probe(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from codebase_rag.tools import regex_worker, repo_search
+        from codebase_rag.tools import repo_search
 
         repo = tmp_path / "proj"
         (repo / "a" / "b").mkdir(parents=True)
@@ -743,8 +753,6 @@ class TestDiagnosticsReviewEdgeCases:
             (repo / "a" / "b" / f"f{idx}.py").write_text(
                 f"VALUE = {idx}\n", encoding="utf-8"
             )
-        outside = tmp_path / "secret.txt"
-        outside.write_text("TOP_SECRET_CREDENTIAL\n", encoding="utf-8")
 
         calls = 0
         orig_probe = repo_search._git_reported_dirs
@@ -760,10 +768,19 @@ class TestDiagnosticsReviewEdgeCases:
         # Only probed once at search_dir (not once per file or per plain subdir).
         assert calls == 1
 
-        # Confined reader rejects symlink swaps (both literal and regex worker).
+    def test_repo_search_blocks_symlink_swap(self, tmp_path: Path) -> None:
+        from codebase_rag.tools import regex_worker
+
+        repo = tmp_path / "proj"
+        (repo / "a" / "b").mkdir(parents=True)
+        outside = tmp_path / "secret.txt"
+        outside.write_text("TOP_SECRET_CREDENTIAL\n", encoding="utf-8")
         link_file = repo / "a" / "b" / "f0.py"
-        link_file.unlink()
-        link_file.symlink_to(outside)
+        try:
+            link_file.symlink_to(outside)
+        except OSError:
+            pytest.skip("symlink creation unavailable on this platform")
+
         assert regex_worker.read_confined_text(repo.resolve(), "a/b/f0.py") is None
         worker_out = regex_worker.run(
             {
@@ -779,3 +796,206 @@ class TestDiagnosticsReviewEdgeCases:
         )
         assert worker_out["matches"] == []
         assert worker_out["files_searched"] == 0
+
+    async def test_find_path_fails_closed_when_project_list_read_fails(
+        self, tmp_path: Path
+    ) -> None:
+        from codebase_rag import graph_query
+
+        repo = tmp_path / "alpha"
+        repo.mkdir()
+        (repo / "m.py").write_text(
+            "def a():\n    return b()\n\ndef b():\n    return 1\n",
+            encoding="utf-8",
+        )
+        ingestor, _registry, project = _setup_registry(repo)
+        try:
+            orig_fetch = ingestor.fetch_all
+
+            def failing_projects(
+                query: str, params: dict[str, object] | None = None
+            ) -> list[dict[str, object]]:
+                if query == cq.CYPHER_LIST_PROJECTS:
+                    raise RuntimeError("project list backend error")
+                return orig_fetch(query, params)
+
+            res = graph_query.find_path(failing_projects, project, "a", "b")
+            assert res["found"] is False
+            assert "error" in res
+            assert "project list backend error" in res["error"]
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_check_in_workspace_uses_selected_member_root(
+        self, tmp_path: Path
+    ) -> None:
+        from codebase_rag.workspaces.models import WorkspaceConfig, WorkspaceRepo
+
+        alpha = tmp_path / "alpha"
+        alpha.mkdir()
+        (alpha / "a.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+        _init_git_repo(alpha)
+
+        beta = tmp_path / "beta"
+        beta.mkdir()
+        (beta / "b.py").write_text("def b():\n    return 2\n", encoding="utf-8")
+        _init_git_repo(beta)
+
+        ingestor, _reg_a, alpha_proj = _setup_registry(alpha)
+        beta_proj = derive_project_name(beta)
+        try:
+            parsers, queries = load_parsers()
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=beta,
+                parsers=parsers,
+                queries=queries,
+                project_name=beta_proj,
+            ).run()
+            ws = WorkspaceConfig(
+                name="multi",
+                repos=[
+                    WorkspaceRepo(path=str(alpha), project_name=alpha_proj),
+                    WorkspaceRepo(path=str(beta), project_name=beta_proj),
+                ],
+            )
+            ws_registry = MCPToolsRegistry(
+                project_root=str(alpha),
+                ingestor=ingestor,
+                cypher_gen=None,  # type: ignore[arg-type]
+                workspace=ws,
+            )
+            res = await ws_registry.check(project=beta_proj)
+            assert isinstance(res, dict)
+            assert cs.DICT_KEY_ERROR not in res, res
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_run_cypher_hardened_scoping_invariants(self, tmp_path: Path) -> None:
+        alpha = tmp_path / "alpha"
+        alpha.mkdir()
+        (alpha / "a.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+
+        beta = tmp_path / "beta"
+        beta.mkdir()
+        (beta / "b.py").write_text("def b():\n    return 2\n", encoding="utf-8")
+
+        nested = tmp_path / "alpha_private"
+        nested.mkdir()
+        (nested / "s.py").write_text("def s():\n    return 3\n", encoding="utf-8")
+
+        unindexed = tmp_path / "never_indexed"
+        unindexed.mkdir()
+
+        ingestor, registry, alpha_proj = _setup_registry(alpha)
+        beta_proj = derive_project_name(beta)
+        nested_proj = f"{alpha_proj}.private"
+        try:
+            parsers, queries = load_parsers()
+            for dir_path, proj_name in ((beta, beta_proj), (nested, nested_proj)):
+                GraphUpdater(
+                    ingestor=ingestor,
+                    repo_path=dir_path,
+                    parsers=parsers,
+                    queries=queries,
+                    project_name=proj_name,
+                ).run()
+            await registry.annotate(
+                target=f"{alpha_proj}.a.a",
+                body="alpha note",
+                kind="invariant",
+                project=alpha_proj,
+            )
+            await registry.annotate(
+                target=f"{beta_proj}.b.b",
+                body="beta secret note",
+                kind="invariant",
+                project=beta_proj,
+            )
+
+            # 1. Cross-entity Gloss projection without target_qn must not leak beta Gloss.
+            gloss_join = await registry.run_cypher(
+                "MATCH (f:Function), (g:Gloss) "
+                "RETURN f.qualified_name AS fqn, g.qualified_name AS gqn, g.body AS body"
+            )
+            assert isinstance(gloss_join, dict)
+            assert cs.DICT_KEY_ERROR not in gloss_join
+            assert gloss_join["rows"] == []
+
+            # 2. Gloss projection with target_qn keeps alpha's Gloss and drops beta's.
+            gloss_attr = await registry.run_cypher(
+                "MATCH (g:Gloss) "
+                "RETURN g.qualified_name AS gqn, g.target_qn AS tqn, g.body AS body"
+            )
+            assert isinstance(gloss_attr, dict)
+            assert cs.DICT_KEY_ERROR not in gloss_attr
+            assert [r["body"] for r in gloss_attr["rows"]] == ["alpha note"]
+
+            # 3. Unindexed default project must refuse instead of returning empty rows.
+            unindexed_reg = MCPToolsRegistry(
+                project_root=str(unindexed),
+                ingestor=ingestor,
+                cypher_gen=None,  # type: ignore[arg-type]
+            )
+            unindexed_res = await unindexed_reg.run_cypher(
+                "MATCH (f:Function) RETURN f.qualified_name AS qn"
+            )
+            assert isinstance(unindexed_res, dict)
+            assert cs.DICT_KEY_ERROR in unindexed_res
+
+            # 4. Multi-match unrestricted aggregate (Cartesian product) is refused.
+            cartesian = await registry.run_cypher(
+                f"MATCH (f:Function), (g:Function) "
+                f"WHERE f.qualified_name STARTS WITH '{alpha_proj}.' "
+                "RETURN count(f.qualified_name) AS n"
+            )
+            assert isinstance(cartesian, dict)
+            assert cs.DICT_KEY_ERROR in cartesian
+
+            anon_match = await registry.run_cypher(
+                f"MATCH (f:Function), (:Function) "
+                f"WHERE f.qualified_name STARTS WITH '{alpha_proj}.' "
+                "RETURN count(f.qualified_name) AS n"
+            )
+            assert isinstance(anon_match, dict)
+            assert cs.DICT_KEY_ERROR in anon_match
+
+            # 5. Grouped aggregate by f.qualified_name works with nested projects
+            #    and drops nested groups, while ungrouped aggregate is still refused.
+            grouped = await registry.run_cypher(
+                "MATCH (f:Function) "
+                "RETURN f.qualified_name AS qn, count(f.qualified_name) AS n"
+            )
+            assert isinstance(grouped, dict)
+            assert cs.DICT_KEY_ERROR not in grouped, grouped
+            grouped_qns = [r["qn"] for r in grouped["rows"]]
+            assert f"{alpha_proj}.a.a" in grouped_qns
+            assert not any(qn.startswith(f"{nested_proj}.") for qn in grouped_qns)
+
+            ungrouped_nested = await registry.run_cypher(
+                f"MATCH (f:Function) WHERE f.qualified_name STARTS WITH '{alpha_proj}.' "
+                "RETURN count(f.qualified_name) AS n"
+            )
+            assert isinstance(ungrouped_nested, dict)
+            assert cs.DICT_KEY_ERROR in ungrouped_nested
+
+            # 6. Cypher LIMIT in multi-project graph refuses unscoped pagination,
+            #    and allows pre-scoped pagination when no nested project exists.
+            unscoped_limit = await registry.run_cypher(
+                "MATCH (f:Function) RETURN f.qualified_name AS qn ORDER BY qn LIMIT 1",
+                project=beta_proj,
+            )
+            assert isinstance(unscoped_limit, dict)
+            assert cs.DICT_KEY_ERROR in unscoped_limit
+            assert "limit" in unscoped_limit[cs.DICT_KEY_ERROR].lower()
+
+            scoped_limit = await registry.run_cypher(
+                f"MATCH (f:Function) WHERE f.qualified_name STARTS WITH '{beta_proj}.' "
+                "RETURN f.qualified_name AS qn ORDER BY qn LIMIT 1",
+                project=beta_proj,
+            )
+            assert isinstance(scoped_limit, dict)
+            assert cs.DICT_KEY_ERROR not in scoped_limit, scoped_limit
+            assert [r["qn"] for r in scoped_limit["rows"]] == [f"{beta_proj}.b.b"]
+        finally:
+            ingestor.__exit__(None, None, None)

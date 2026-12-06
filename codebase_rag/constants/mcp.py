@@ -511,6 +511,9 @@ FIND_PATH_AMBIGUOUS = (
     "Target {target!r} is ambiguous ({candidates}); pass a qualified name."
 )
 FIND_PATH_BAD_RELS = "Unsupported relationship type(s): {invalid}. Allowed: {allowed}."
+FIND_PATH_PROJECT_LIST_FAILED = (
+    "Could not verify project ownership for {project!r}: {error}"
+)
 REPO_SEARCH_OUTSIDE_ROOT = "Directory {path!r} is outside the repository root"
 REPO_SEARCH_NOT_DIR = "Directory {path!r} does not exist or is not a directory"
 REPO_SEARCH_EMPTY_PATTERN = "Search pattern must not be empty"
@@ -534,6 +537,12 @@ MCP_CHECK_WRITE_READ_ONLY_REFUSED = (
 MCP_RUN_CYPHER_WORKSPACE_DISABLED = (
     "run_cypher is disabled under --workspace to preserve workspace isolation; "
     "use the workspace-scoped tools or query_code_graph"
+)
+MCP_RUN_CYPHER_PAGINATION_UNSCOPED = (
+    "Cypher SKIP/LIMIT runs before project scoping in a multi-project graph and "
+    "can hide rows for {project!r}; omit SKIP/LIMIT and use the `limit` parameter, "
+    "or restrict every matched entity with `<alias>.qualified_name STARTS WITH "
+    "'{project}.'`"
 )
 MCP_PROJECT_DELETED = "Successfully deleted project '{project_name}'."
 MCP_WIPE_CANCELLED = "Database wipe cancelled. Set confirm=true to proceed."

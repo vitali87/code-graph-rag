@@ -3793,15 +3793,15 @@ class MCPToolsRegistry:
         scoped, scope_error = self._workspace_scope(project)
         if scope_error is not None:
             return {cs.DICT_KEY_ERROR: scope_error}
-        root = Path(self.project_root).resolve()
-        name = scoped or derive_project_name(root)
+        name = scoped or derive_project_name(Path(self.project_root).resolve())
         if name not in self.ingestor.list_projects():
             return {cs.DICT_KEY_ERROR: cs.CHECK_NOT_INDEXED.format(project=name)}
         if refusal := self._incomplete_refusal(name, cs.MCPToolName.CHECK):
             return {cs.DICT_KEY_ERROR: refusal}
-        if graph_query.source_root_for(self.ingestor.fetch_all, name, root) is None:
+        verified_root = self._source_root_for(name)
+        if verified_root is None:
             return {cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=name)}
-        return root, name
+        return verified_root, name
 
     def _run_check_sync(self, base: str, isolated: bool, project: str | None) -> object:
         from codebase_rag.structural_check import CheckError, indexed_scope, run_check
@@ -4043,23 +4043,50 @@ class MCPToolsRegistry:
             returns_json=True,
         )
 
+    @staticmethod
+    def _cypher_scope_refusal(
+        query: str,
+        target: str,
+        nested_projects: tuple[str, ...],
+        has_other_projects: bool,
+    ) -> str | None:
+        from codebase_rag.tools.codebase_query import (
+            _return_clause,
+            _without_inert_text,
+            aggregate_is_grouped_by_all_matches,
+            every_matched_entity_restricted,
+            has_cypher_pagination,
+            requires_project_evidence,
+            unscopeable_message,
+        )
+
+        evidence = requires_project_evidence(query, target)
+        if not evidence:
+            return unscopeable_message(evidence, target)
+        if nested_projects:
+            projection = _return_clause(_without_inert_text(query))
+            has_agg = any(tok in projection for tok in cs.CYPHER_AGGREGATE_TOKENS)
+            if has_agg and not aggregate_is_grouped_by_all_matches(query):
+                return cs.MCP_RUN_CYPHER_NESTED_AGGREGATE_REFUSED.format(
+                    project=target, nested=", ".join(nested_projects)
+                )
+        if has_other_projects and has_cypher_pagination(query):
+            if nested_projects or not every_matched_entity_restricted(query, target):
+                return cs.MCP_RUN_CYPHER_PAGINATION_UNSCOPED.format(project=target)
+        return None
+
     def _validate_run_cypher_query(
         self,
         query: str,
         limit: int,
         target: str,
         nested_projects: tuple[str, ...],
+        has_other_projects: bool,
     ) -> str | None:
         from codebase_rag.services.llm import (
             _validate_call_procedures,
             _validate_cypher_read_only,
             _validate_no_unbounded_paths,
-        )
-        from codebase_rag.tools.codebase_query import (
-            _return_clause,
-            _without_inert_text,
-            requires_project_evidence,
-            unscopeable_message,
         )
 
         if not query:
@@ -4072,16 +4099,9 @@ class MCPToolsRegistry:
             _validate_call_procedures(query)
         except Exception as error:  # noqa: BLE001
             return str(error)
-        evidence = requires_project_evidence(query, target)
-        if not evidence:
-            return unscopeable_message(evidence, target)
-        if nested_projects:
-            projection = _return_clause(_without_inert_text(query))
-            if any(tok in projection for tok in cs.CYPHER_AGGREGATE_TOKENS):
-                return cs.MCP_RUN_CYPHER_NESTED_AGGREGATE_REFUSED.format(
-                    project=target, nested=", ".join(nested_projects)
-                )
-        return None
+        return self._cypher_scope_refusal(
+            query, target, nested_projects, has_other_projects
+        )
 
     def _run_cypher_sync(
         self, cypher: str, limit: int, project: str | None = None
@@ -4089,6 +4109,7 @@ class MCPToolsRegistry:
         from codebase_rag.tools.codebase_query import (
             _return_clause,
             _without_inert_text,
+            projected_entity_attribution,
             scope_rows_to_project,
         )
 
@@ -4096,11 +4117,20 @@ class MCPToolsRegistry:
             return {cs.DICT_KEY_ERROR: cs.MCP_RUN_CYPHER_WORKSPACE_DISABLED}
         known = list(self.ingestor.list_projects())
         target = project or derive_project_name(Path(self.project_root))
-        if project is not None and target not in known:
-            return {cs.DICT_KEY_ERROR: self._unknown_project_error(target, known)}
+        if target not in known:
+            err = (
+                self._unknown_project_error(target, known)
+                if project is not None
+                else self._root_not_indexed_error(
+                    target, known, cs.MCP_FIXED_ROOT_NOT_INDEXED
+                )
+            )
+            return {cs.DICT_KEY_ERROR: err}
         nested = tuple(p for p in known if p.startswith(f"{target}{cs.SEPARATOR_DOT}"))
         query = cypher.strip()
-        if err := self._validate_run_cypher_query(query, limit, target, nested):
+        if err := self._validate_run_cypher_query(
+            query, limit, target, nested, has_other_projects=len(known) > 1
+        ):
             return {cs.DICT_KEY_ERROR: err}
         if refusal := self._incomplete_refusal(target, cs.MCPToolName.RUN_CYPHER):
             return {cs.DICT_KEY_ERROR: refusal}
@@ -4115,11 +4145,13 @@ class MCPToolsRegistry:
         all_aggs = bool(terms) and all(
             any(tok in term for tok in cs.CYPHER_AGGREGATE_TOKENS) for term in terms
         )
+        entity_cols = projected_entity_attribution(query)
         scoped_rows = scope_rows_to_project(
             rows,
             target,
             known_projects=known,
             require_positive=not all_aggs,
+            entity_columns=entity_cols or None,
         )
         return {
             cs.KEY_PROJECT: target,

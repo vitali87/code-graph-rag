@@ -211,22 +211,11 @@ class TestReachRow(TypedDict):
     through: str
 
 
-def _owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]:
-    """Whether `project_name`, and not a longer-named registered project it
-    is a dotted prefix of, owns a qualified name (issue #1982).
-
-    Every read here is scoped by `STARTS WITH $project_prefix`, and `foo.`
-    selects `foo.bar`'s rows too. The owner is the LONGEST registered
-    project name the qn sits under, the way the updater and the gloss
-    repair decide it; the project list is read once per call, and a failed
-    read keeps the prefix rule rather than dropping every row.
-    """
+def _build_owner_check(
+    rows: list[ResultRow], project_name: str
+) -> Callable[[str], bool]:
     prefix = _prefix(project_name)
     names: set[str] = {project_name}
-    try:
-        rows = fetch_all(cq.CYPHER_LIST_PROJECTS, None)
-    except Exception:
-        rows = []
     for row in rows:
         name = row.get(cs.KEY_NAME)
         if isinstance(name, str) and name:
@@ -242,6 +231,29 @@ def _owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]
         return True
 
     return owns
+
+
+def _owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]:
+    """Whether `project_name`, and not a longer-named registered project it
+    is a dotted prefix of, owns a qualified name (issue #1982).
+
+    Every read here is scoped by `STARTS WITH $project_prefix`, and `foo.`
+    selects `foo.bar`'s rows too. The owner is the LONGEST registered
+    project name the qn sits under, the way the updater and the gloss
+    repair decide it; the project list is read once per call, and a failed
+    read keeps the prefix rule rather than dropping every row.
+    """
+    try:
+        rows = fetch_all(cq.CYPHER_LIST_PROJECTS, None)
+    except Exception:
+        rows = []
+    return _build_owner_check(rows, project_name)
+
+
+def _strict_owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]:
+    """Like `_owner_check`, but propagates project-list read failures."""
+    rows = fetch_all(cq.CYPHER_LIST_PROJECTS, None)
+    return _build_owner_check(rows, project_name)
 
 
 def _prefix(project_name: str) -> str:
@@ -1773,9 +1785,9 @@ def _bfs_shortest_path(
     sink_qn: str,
     depth_limit: int,
     allowed: frozenset[str],
+    owns: Callable[[str], bool],
 ) -> list[PathHop] | None:
     prefix = _prefix(project_name)
-    owns = _owner_check(fetch_all, project_name)
     visited = {source_qn}
     frontier = [source_qn]
     parents: dict[str, PathHop] = {}
@@ -1801,6 +1813,17 @@ def _bfs_shortest_path(
     return None
 
 
+def _path_error(source: str, sink: str, error: str) -> PathResult:
+    return PathResult(
+        found=False,
+        source=source,
+        sink=sink,
+        length=0,
+        hops=[],
+        error=error,
+    )
+
+
 def find_path(
     fetch_all: QueryFn,
     project_name: str,
@@ -1813,41 +1836,37 @@ def find_path(
     """Find the shortest deterministic directed path from `source` to `sink` (#3869)."""
     allowed, rel_err = _parse_path_rels(rel_types)
     if rel_err is not None or allowed is None:
-        return PathResult(
-            found=False,
-            source=source,
-            sink=sink,
-            length=0,
-            hops=[],
-            error=rel_err or "",
+        return _path_error(source, sink, rel_err or "")
+
+    try:
+        owns = _strict_owner_check(fetch_all, project_name)
+    except Exception as error:
+        return _path_error(
+            source,
+            sink,
+            cs.FIND_PATH_PROJECT_LIST_FAILED.format(project=project_name, error=error),
         )
 
     source_qn, src_err = _resolve_path_endpoint(fetch_all, project_name, source)
-    if src_err is not None or source_qn is None:
-        return PathResult(
-            found=False,
-            source=source,
-            sink=sink,
-            length=0,
-            hops=[],
-            error=src_err or "",
+    if src_err is not None or source_qn is None or not owns(source_qn):
+        return _path_error(
+            source,
+            sink,
+            src_err or cs.FIND_PATH_UNKNOWN.format(target=source, project=project_name),
         )
     sink_qn, sink_err = _resolve_path_endpoint(fetch_all, project_name, sink)
-    if sink_err is not None or sink_qn is None:
-        return PathResult(
-            found=False,
-            source=source_qn,
-            sink=sink,
-            length=0,
-            hops=[],
-            error=sink_err or "",
+    if sink_err is not None or sink_qn is None or not owns(sink_qn):
+        return _path_error(
+            source_qn,
+            sink,
+            sink_err or cs.FIND_PATH_UNKNOWN.format(target=sink, project=project_name),
         )
     if source_qn == sink_qn:
         return PathResult(found=True, source=source_qn, sink=sink_qn, length=0, hops=[])
 
     depth_limit = max(1, min(int(max_depth), _FIND_PATH_MAX_DEPTH))
     hops = _bfs_shortest_path(
-        fetch_all, project_name, source_qn, sink_qn, depth_limit, allowed
+        fetch_all, project_name, source_qn, sink_qn, depth_limit, allowed, owns
     )
     if hops is None:
         return PathResult(
