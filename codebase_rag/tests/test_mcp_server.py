@@ -1,5 +1,6 @@
 import contextlib
 import os
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -221,3 +222,108 @@ class TestServeStdioShutdown:
 
         mock_close.assert_called_once_with()
         mock_server.run.assert_awaited_once()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipes and PTYs only")
+class TestInterruptibleStdioStdin:
+    """Tests that stdio MCP server unblocks stdin on the first Ctrl-C (#3690)."""
+
+    def test_reads_lines_and_multibyte_utf8_until_eof(self) -> None:
+        import io
+
+        read_fd, write_fd = os.pipe()
+        wake_r, wake_w = os.pipe()
+        raw = srv._InterruptibleRawStdin(read_fd, False, wake_r, wake_w)
+        reader = srv._UnownedTextWrapper(
+            io.BufferedReader(raw), encoding="utf-8", errors="replace"
+        )
+        try:
+            os.write(write_fd, '{"a": "héllo"}\npartial'.encode())
+            os.close(write_fd)
+            assert reader.readline() == '{"a": "héllo"}\n'
+            assert reader.readline() == "partial"
+            assert reader.readline() == ""
+        finally:
+            reader.close()
+            raw.release()
+
+    def test_wake_unblocks_waiting_readline_thread(self) -> None:
+        import io
+        import threading
+
+        read_fd, write_fd = os.pipe()
+        wake_r, wake_w = os.pipe()
+        raw = srv._InterruptibleRawStdin(read_fd, False, wake_r, wake_w)
+        reader = srv._UnownedTextWrapper(
+            io.BufferedReader(raw), encoding="utf-8", errors="replace"
+        )
+        result: list[str] = []
+        done = threading.Event()
+
+        def worker() -> None:
+            result.append(reader.readline())
+            done.set()
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        try:
+            assert not done.wait(timeout=0.05)
+            raw.wake()
+            assert done.wait(timeout=2.0)
+            assert result == [""]
+        finally:
+            thread.join(timeout=2.0)
+            reader.close()
+            raw.release()
+            os.close(write_fd)
+
+    def test_stdio_server_exits_on_first_sigint_on_pty(self, tmp_path: Path) -> None:
+        import pty
+        import selectors
+        import signal
+        import subprocess
+        import time
+
+        repo = tmp_path / "empty"
+        repo.mkdir()
+        env = {
+            **os.environ,
+            "CGR_HOME": str(tmp_path / "cgr_home"),
+            "GRAPH_BACKEND": "sqlite",
+            "TARGET_REPO_PATH": str(repo),
+            "CGR_SKIP_EMBEDDINGS": "1",
+        }
+        master_fd, slave_fd = pty.openpty()
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "codebase_rag.cli", "mcp-server"],
+            stdin=slave_fd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        os.close(slave_fd)
+        try:
+            assert proc.stderr is not None
+            sel = selectors.DefaultSelector()
+            sel.register(proc.stderr, selectors.EVENT_READ)
+            seen = b""
+            deadline = time.monotonic() + 20.0
+            try:
+                while time.monotonic() < deadline and b"Server created" not in seen:
+                    if sel.select(timeout=0.2):
+                        chunk = os.read(proc.stderr.fileno(), 4096)
+                        if not chunk:
+                            break
+                        seen += chunk
+            finally:
+                sel.close()
+            assert b"Server created" in seen, seen.decode("utf-8", errors="replace")
+
+            proc.send_signal(signal.SIGINT)
+            rc = proc.wait(timeout=5.0)
+            assert rc == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5.0)
+            os.close(master_fd)
