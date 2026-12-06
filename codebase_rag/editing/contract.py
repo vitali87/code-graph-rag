@@ -58,6 +58,10 @@ class Expectation(NamedTuple):
     unmapped: tuple[str, ...] = ()
     # Whether sites resolved by guesswork may have been rewritten.
     heuristic_allowed: bool = False
+    # For `replace_symbol`: callers whose own `arity_findings` are checked
+    # (the replaced definition and its nested functions), ignoring unrelated
+    # pre-existing findings elsewhere in the file.
+    affected_callers: tuple[str, ...] = ()
 
 
 class Verdict(NamedTuple):
@@ -264,6 +268,13 @@ def _changed_site_fault(
     return f"{key} ({verdict})"
 
 
+def _in_affected_callers(caller: str, targets: tuple[str, ...]) -> bool:
+    return any(
+        caller == target or caller.startswith(f"{target}{cs.SEPARATOR_DOT}")
+        for target in targets
+    )
+
+
 def _check_sites_mapped(
     expectation: Expectation, delta: StructuralDelta, rewritten: set[str]
 ) -> list[str]:
@@ -287,11 +298,15 @@ def _check_sites_mapped(
         for site in change["sites"]:
             if fault := _changed_site_fault(site, unmapped, rewritten):
                 bad.append(fault)
-    if expectation.operation == cs.CONTRACT_OP_CHANGE_SIGNATURE:
-        for site in delta["arity_findings"]:
-            key = _call_key(site)
-            if key not in unmapped:
-                bad.append(f"{key} ({site['verdict']})")
+    for site in delta["arity_findings"]:
+        if (
+            expectation.operation == cs.CONTRACT_OP_REPLACE_SYMBOL
+            and not _in_affected_callers(site["caller"], expectation.affected_callers)
+        ):
+            continue
+        key = _call_key(site)
+        if key not in unmapped:
+            bad.append(f"{key} ({site['verdict']})")
     if bad:
         return [cs.CONTRACT_SITES_UNMAPPED.format(sites=", ".join(sorted(set(bad))))]
     return []

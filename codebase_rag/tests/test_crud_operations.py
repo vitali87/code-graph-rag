@@ -872,5 +872,19 @@ class TestCrudEdgeCasesFromReviews:
             )
             assert r_strict.applied is True
             assert "return x + 100" in (repo / "mixed.py").read_text(encoding="utf-8")
+
+            # Introducing a broken call INSIDE the replaced symbol itself MUST roll back.
+            r_broken_body = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.mixed.unrelated",
+                "def unrelated(x):\n    return takes_one(x, 2)\n",
+                strict=True,
+                reingest=updater.reingest,
+            )
+            assert r_broken_body.applied is False
+            assert r_broken_body.verdict is not None and not r_broken_body.verdict.ok
+            assert "return x + 100" in (repo / "mixed.py").read_text(encoding="utf-8")
         finally:
             ingestor.__exit__(None, None, None)

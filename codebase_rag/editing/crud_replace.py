@@ -166,6 +166,7 @@ class SymbolReplacer:
             no_dangling=True,
             no_new_cycle=True,
             no_new_duplicate=True,
+            affected_callers=(qn,),
         )
         if strict:
             enforced = _enforce(
