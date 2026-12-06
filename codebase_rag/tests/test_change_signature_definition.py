@@ -185,11 +185,11 @@ def test_a_definition_with_special_parameters_is_refused(
 
 
 def test_a_definition_in_an_unsupported_language_is_refused(temp_repo: Path) -> None:
-    # JavaScript is supported now (issue #1908, test_signature_javascript.py);
-    # Go is not yet.
+    # Python, JavaScript, TypeScript, Go and Rust are supported now (#1908);
+    # Lean is not yet (and its grammar ships in the base install).
     root = _project(
         temp_repo,
-        {"lib/tool.go": "package lib\n\nfunc helper(a int) int {\n\treturn a\n}\n"},
+        {"lib/tool.lean": "def helper (a : Nat) : Nat := a + 1\n"},
     )
     store, _updater = _index(root)
     with pytest.raises(SignatureRefused, match=r"does not support yet"):
