@@ -90,12 +90,119 @@ def _text(node: Node | None) -> str:
     return safe_decode_with_fallback(node).strip() if node is not None else ""
 
 
-def _node_span(node: Node | None) -> AnnotationSpan | None:
+_DECLARED_NAME_NODE_TYPES = frozenset(
+    {
+        "property_identifier",
+        "field_identifier",
+        "shorthand_property_identifier",
+    }
+)
+_DECLARED_NAME_FIELDS: dict[str, tuple[str, ...]] = {
+    "required_parameter": ("pattern", "name"),
+    "optional_parameter": ("pattern", "name"),
+    "rest_parameter": ("pattern", "name"),
+    "index_signature": ("name",),
+    "parameter_declaration": ("name",),
+    "parameter": ("pattern",),
+    "type_binding": ("name",),
+    "tuple_element": ("name",),
+    "type_parameter": ("name",),
+    "mapped_type_clause": ("name",),
+}
+_SCOPED_TYPE_PARAM_PARENTS = frozenset(
+    {"function_type", "construct_type", "call_signature", "method_signature"}
+)
+
+
+def _blank_bytes(buf: bytearray, base: int, target: Node | None) -> None:
+    if target is None:
+        return
+    start = max(0, target.start_byte - base)
+    end = min(len(buf), target.end_byte - base)
+    for i in range(start, end):
+        if buf[i] != 0x0A:
+            buf[i] = 0x20
+
+
+def _collect_infer_names(node: Node | None) -> set[str]:
     if node is None:
+        return set()
+    names: set[str] = set()
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if cur.type == "infer_type":
+            for child in cur.named_children:
+                if name := _text(child):
+                    names.add(name)
+            continue
+        stack.extend(cur.named_children)
+    return names
+
+
+def _child_shadowed_names(
+    cur: Node, child: Node, shadowed: frozenset[str]
+) -> frozenset[str]:
+    if cur.type in _SCOPED_TYPE_PARAM_PARENTS:
+        tp = cur.child_by_field_name("type_parameters")
+        if tp is not None:
+            extra = {
+                name
+                for param in tp.named_children
+                if param.type == "type_parameter"
+                and (name := _text(param.child_by_field_name(cs.FIELD_NAME)))
+            }
+            if extra:
+                return shadowed | extra
+    elif cur.type == "index_signature":
+        mapped = next(
+            (c for c in cur.named_children if c.type == "mapped_type_clause"), None
+        )
+        if mapped is not None and (
+            name := _text(mapped.child_by_field_name(cs.FIELD_NAME))
+        ):
+            return shadowed | {name}
+    elif cur.type == "conditional_type" and child == cur.child_by_field_name(
+        "consequence"
+    ):
+        extra = _collect_infer_names(cur.child_by_field_name("right"))
+        if extra:
+            return shadowed | extra
+    return shadowed
+
+
+def _mask_annotation_ast(node: Node) -> str:
+    """Decode `node` with non-type declared names blanked in place (byte-exact)."""
+    raw_bytes = node.text
+    if raw_bytes is None:
+        return safe_decode_with_fallback(node)
+    buf = bytearray(raw_bytes)
+    base = node.start_byte
+    stack: list[tuple[Node, frozenset[str]]] = [(node, frozenset())]
+    while stack:
+        cur, shadowed = stack.pop()
+        kind = cur.type
+        if kind in _DECLARED_NAME_NODE_TYPES or kind == "infer_type":
+            _blank_bytes(buf, base, cur)
+            continue
+        if kind == "type_identifier" and shadowed and _text(cur) in shadowed:
+            _blank_bytes(buf, base, cur)
+            continue
+        skip_ids: set[int] = set()
+        for field in _DECLARED_NAME_FIELDS.get(kind, ()):
+            if (target := cur.child_by_field_name(field)) is not None:
+                _blank_bytes(buf, base, target)
+                skip_ids.add(target.id)
+        for child in cur.named_children:
+            if child.id not in skip_ids:
+                stack.append((child, _child_shadowed_names(cur, child, shadowed)))
+    return buf.decode(cs.ENCODING_UTF8, errors="replace")
+
+
+def _node_span(node: Node | None) -> AnnotationSpan | None:
+    if node is None or not safe_decode_with_fallback(node).strip():
         return None
-    raw = safe_decode_with_fallback(node)
-    if not raw.strip():
-        return None
+    raw = _mask_annotation_ast(node)
     return (raw, node.start_point[0], node.start_point[1])
 
 

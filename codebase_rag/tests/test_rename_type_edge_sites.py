@@ -520,3 +520,70 @@ class TestMultiLanguageTypeEdgeSites:
         assert accepts_rows[0]["target"] == "proj.matcher.core.Match"
         assert isinstance(returns_rows[0]["line"], int)
         assert isinstance(accepts_rows[0]["line"], int)
+
+    def test_ts_and_go_declared_names_inside_annotations_are_not_renamed(
+        self, temp_repo: Path
+    ) -> None:
+        ts_src = (
+            "export class Store {\n"
+            "  id = 1;\n"
+            "}\n"
+            "export function keyOnly(x: { Store: number }): void {}\n"
+            "export function keyAndType<T>(\n"
+            "  a: { Store: Store; Store(): Store },\n"
+            "  b: (Store: Store) => void,\n"
+            "  c: [Store: Store],\n"
+            "  d: { [Store in keyof { k: 1 }]: Store },\n"
+            "  e: <Store>(x: Store) => Store,\n"
+            "  f: T extends infer Store ? Store : Store,\n"
+            "): Store {\n"
+            "  return c[0];\n"
+            "}\n"
+        )
+        store = _index_repo(temp_repo, {"store.ts": ts_src})
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.store.Store",
+            "Repository",
+        )
+        assert report.applied, report.message
+        updated = (temp_repo / "store.ts").read_text(encoding="utf-8")
+        assert "export class Repository {" in updated
+        assert "export function keyOnly(x: { Store: number }): void {}" in updated
+        assert "a: { Store: Repository; Store(): Repository }," in updated
+        assert "b: (Store: Repository) => void," in updated
+        assert "c: [Store: Repository]," in updated
+        assert "d: { [Store in keyof { k: 1 }]: Store }," in updated
+        assert "e: <Store>(x: Store) => Store," in updated
+        assert "f: T extends infer Store ? Store : Repository," in updated
+        assert "): Repository {" in updated
+
+    def test_go_struct_field_and_param_names_in_type_annotations_not_renamed(
+        self, temp_repo: Path
+    ) -> None:
+        go_src = (
+            "package demo\n\n"
+            "type Store struct {\n"
+            "\tID int\n"
+            "}\n\n"
+            "func Use(a struct { Store int; Item Store }, b func(Store int) Store) Store {\n"
+            "\treturn a.Item\n"
+            "}\n"
+        )
+        store = _index_repo(temp_repo, {"store.go": go_src})
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.store.Store",
+            "Repository",
+        )
+        assert report.applied, report.message
+        updated = (temp_repo / "store.go").read_text(encoding="utf-8")
+        assert "type Repository struct {" in updated
+        assert (
+            "func Use(a struct { Store int; Item Repository }, "
+            "b func(Store int) Repository) Repository {"
+        ) in updated
