@@ -1784,3 +1784,55 @@ def test_two_declared_nested_class_renames_are_both_reported(
             "path": "pkg/empty.py",
         },
     ]
+
+
+def test_delta_callers_of_uses_unwind_and_labelled_lookup() -> None:
+    from codebase_rag import cypher_queries as cq
+
+    query = cq.CYPHER_DELTA_CALLERS_OF
+    assert "UNWIND $qns AS qn" in query
+    assert "MATCH (b {qualified_name: qn})" in query
+    assert "b:Function" in query
+    assert "b:Method" in query
+    assert "b:Class" in query
+    assert "b.qualified_name IN $qns" not in query
+
+
+def test_delta_tests_reaching_walks_embedded_graph_multi_hop() -> None:
+    from codebase_rag.embedded_graph.connection import EmbeddedConnection
+    from codebase_rag.structural_delta import _tests_reaching
+
+    conn = EmbeddedConnection(":memory:")
+    cur = conn.cursor()
+    cur.execute(
+        "CREATE (:Project {name: 'app'}), (:Project {name: 'app.extra'}),"
+        " (leaf:Function {qualified_name: 'app.pkg.core.leaf', name: 'leaf', path: 'pkg/core.py', start_line: 1, end_line: 2}),"
+        " (mid:Method {qualified_name: 'app.pkg.svc.Svc.mid', name: 'mid', path: 'pkg/svc.py', start_line: 4, end_line: 6}),"
+        " (cls:Class {qualified_name: 'app.pkg.svc.Svc', name: 'Svc', path: 'pkg/svc.py', start_line: 1, end_line: 8}),"
+        " (t1:Function {qualified_name: 'app.tests.test_svc.test_flow', name: 'test_flow', path: 'tests/test_svc.py', start_line: 1, end_line: 4}),"
+        " (other:Function {qualified_name: 'app.extra.tests.test_x.test_other', name: 'test_other', path: 'tests/test_x.py', start_line: 1, end_line: 4}),"
+        " (mid)-[:CALLS]->(leaf),"
+        " (cls)-[:REFERENCES]->(mid),"
+        " (t1)-[:INSTANTIATES]->(cls),"
+        " (other)-[:CALLS]->(leaf)"
+    )
+
+    def fetch_all(query: str, params: dict | None = None) -> list[dict]:
+        cur.execute(query, params or {})
+        cols = [d.name for d in (cur.description or ())]
+        return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+
+    reached = _tests_reaching(
+        fetch_all,
+        "app",
+        ["app.pkg.core.leaf"],
+        longer_project_prefixes=("app.extra",),
+    )
+    assert reached == [
+        {
+            "qualified_name": "app.tests.test_svc.test_flow",
+            "path": "tests/test_svc.py",
+            "depth": 3,
+            "through": "app.pkg.svc.Svc",
+        }
+    ]
