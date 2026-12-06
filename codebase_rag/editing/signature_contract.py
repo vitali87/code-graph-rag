@@ -12,7 +12,12 @@ from loguru import logger
 from .. import constants as cs
 from ..graph_query import QueryFn
 from ..graph_updater import ReingestAborted
-from .contract import Reingest, change_signature_expectation, measure, verify
+from .contract import (
+    Reingest,
+    change_signature_expectation,
+    measure_transaction,
+    verify,
+)
 from .signature_spec import _CALL, SignatureReport
 from .transaction import TransactionConflict, undo_transaction
 
@@ -33,12 +38,13 @@ def enforce_contract(
 ) -> SignatureReport:
     """Measure an applied change and undo it when its postcondition fails."""
     try:
-        delta = measure(
+        delta = measure_transaction(
             fetch_all,
             project,
             repo_root,
             report.files,
             reingest,
+            report.transaction_id,
         )
     # The transaction has landed; a graph that cannot be measured is
     # reported, never raised past the committed edit.

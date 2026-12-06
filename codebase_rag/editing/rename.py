@@ -61,7 +61,14 @@ from ..utils.path_utils import (
     walk_eligible_files,
 )
 from ..utils.source_encoding import python_source_view
-from .contract import Reingest, Verdict, measure, rename_expectation, verify
+from .contract import (
+    Reingest,
+    RenameHints,
+    Verdict,
+    measure_transaction,
+    rename_expectation,
+    verify,
+)
 from .imports import (
     _JS_DECLARATIONS,
     ANY_MODULE,
@@ -3667,13 +3674,14 @@ class Renamer:
         assert self.reingest is not None
         try:
             pairs = self._declared_renames(report, new_name)
-            delta = measure(
+            delta = measure_transaction(
                 self.fetch_all,
                 self.project,
                 self.repo_root,
                 report.files,
                 self.reingest,
-                declared_renames=pairs,
+                report.transaction_id,
+                RenameHints(declared=pairs),
             )
         # The transaction has landed; a graph that cannot be measured is
         # reported, never raised past the committed edit.
