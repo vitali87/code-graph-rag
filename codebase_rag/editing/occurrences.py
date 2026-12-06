@@ -1119,7 +1119,7 @@ def _lua_local_assigned_fresh_table(token: Node) -> bool:
         or assign.parent.type != cs.TS_LUA_VARIABLE_DECLARATION
     ):
         return False
-    names = [c for c in var_list.named_children]
+    names = list(var_list.named_children)
     try:
         idx = names.index(token)
     except ValueError:
