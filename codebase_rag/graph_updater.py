@@ -8383,7 +8383,7 @@ class GraphUpdater:
             return True, False
         stored_names = {str(rel) for rel in stored}
         return (
-            not {rel.value for rel in cs.SUBTREE_STRUCTURE_RELS} <= stored_names,
+            not {rel.value for rel in cs.SUBTREE_STRUCTURE_RELS}.issubset(stored_names),
             False,
         )
 
