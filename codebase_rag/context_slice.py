@@ -25,8 +25,8 @@ from pathlib import Path
 from typing import NamedTuple, NotRequired, TypedDict
 
 from . import constants as cs
+from . import context_lexical, graph_query
 from . import cypher_queries as cq
-from . import graph_query
 from .graph_query import QueryFn, ReachIndex
 from .types_defs import ResultRow, SemanticSearchResult
 from .utils.path_utils import cached_resolve_posix
@@ -64,6 +64,8 @@ class Piece(TypedDict):
 class ContextSlice(TypedDict):
     target: str
     resolved: str | None
+    resolved_by: str | None
+    reason: str | None
     budget_tokens: int
     used_tokens: int
     pieces: list[Piece]
@@ -72,6 +74,8 @@ class ContextSlice(TypedDict):
     omitted: list[str]
     omitted_count: int
     truncated: bool
+    source_unavailable: bool
+    warning: str | None
     candidates: NotRequired[list[str]]
 
 
@@ -205,30 +209,76 @@ def _resolve_graph_name(
     return None, [], False
 
 
+class _Resolution(NamedTuple):
+    qn: str | None
+    scores: dict[str, float]
+    candidates: list[str]
+    resolved_by: str | None
+    reason: str | None
+
+
+def _resolve_graph_or_single(
+    fetch_all: QueryFn,
+    project: str,
+    target: str,
+    *,
+    is_free_text: bool,
+) -> _Resolution | None:
+    qn, candidates, suffix_ambiguous = _resolve_graph_name(fetch_all, project, target)
+    if qn is not None:
+        return _Resolution(qn, {}, candidates, cs.CONTEXT_RESOLVED_BY_NAME, None)
+    if (suffix_ambiguous or candidates) and (not is_free_text or "(" in target):
+        return _Resolution(None, {}, candidates, None, cs.CONTEXT_REASON_NO_MATCH)
+    if not is_free_text and cs.SEPARATOR_DOT in target:
+        return _Resolution(None, {}, [], None, cs.CONTEXT_REASON_NO_MATCH)
+    return None
+
+
 def _resolve_target_detail(
     fetch_all: QueryFn,
     project: str,
     target: str,
     search: Searcher | None,
-) -> tuple[str | None, dict[str, float], list[str]]:
+) -> _Resolution:
     if graph_query.parse_location(target) is not None or _LOCATION.match(target):
         rows = graph_query.resolve(fetch_all, project, target)
         rows = [r for r in rows if r["label"] in _DEFINITION_LABELS] or rows
         if rows:
-            return rows[0]["qualified_name"], {}, []
-    elif cs.SEPARATOR_DOT in target or " " not in target:
-        qn, candidates, suffix_ambiguous = _resolve_graph_name(
-            fetch_all, project, target
-        )
-        if qn is not None or suffix_ambiguous or (candidates and " " not in target):
-            return qn, {}, candidates
-    if search is not None:
-        results = search(target)
-        if results:
-            scores = {r["qualified_name"]: float(r["score"]) for r in results}
-            best = max(results, key=lambda r: r["score"])
-            return best["qualified_name"], scores, []
-    return None, {}, []
+            return _Resolution(
+                rows[0]["qualified_name"], {}, [], cs.CONTEXT_RESOLVED_BY_NAME, None
+            )
+        return _Resolution(None, {}, [], None, cs.CONTEXT_REASON_NO_MATCH)
+    stripped = target.strip()
+    is_free_text = " " in stripped
+    if not is_free_text or cs.SEPARATOR_DOT in stripped or "(" in stripped:
+        if (
+            resolved := _resolve_graph_or_single(
+                fetch_all, project, target, is_free_text=is_free_text
+            )
+        ) is not None:
+            return resolved
+    return _resolve_free_text(fetch_all, project, target, search)
+
+
+def _resolve_free_text(
+    fetch_all: QueryFn,
+    project: str,
+    target: str,
+    search: Searcher | None,
+) -> _Resolution:
+    embed_results = search(target) if search is not None else []
+    lexical_ranked, raw_names = context_lexical.lexical_search(
+        fetch_all, project, target
+    )
+    best_qn, scores, resolved_by = context_lexical.fuse_rrf(
+        embed_results, lexical_ranked, target, raw_names
+    )
+    if best_qn is not None:
+        return _Resolution(best_qn, scores, [], resolved_by, None)
+    reason = (
+        cs.CONTEXT_REASON_NO_EMBEDDING if search is None else cs.CONTEXT_REASON_NO_MATCH
+    )
+    return _Resolution(None, {}, [], None, reason)
 
 
 def resolve_target(
@@ -238,8 +288,8 @@ def resolve_target(
     search: Searcher | None,
 ) -> tuple[str | None, dict[str, float]]:
     """(qualified name, similarity by qualified name for free text)."""
-    qn, scores, _candidates = _resolve_target_detail(fetch_all, project, target, search)
-    return qn, scores
+    res = _resolve_target_detail(fetch_all, project, target, search)
+    return res.qn, res.scores
 
 
 # --- candidates -----------------------------------------------------------------
@@ -417,6 +467,8 @@ def _doc_pieces(
     path: str | None,
     name: str,
     repo_root: Path | None,
+    *,
+    indexed_root: Path | None = None,
 ) -> list[_Candidate]:
     if repo_root is None or not path:
         return []
@@ -424,8 +476,10 @@ def _doc_pieces(
     # POSIX-separated. Building the lookup key with `str(...resolve())` matched
     # on Linux and macOS and produced backslashes on Windows, so the query found
     # no doc sections there, no CONTEXT_WHY_DOC candidate was built, and the
-    # grouping raised KeyError. Use the same helper the writer uses.
-    absolute = cached_resolve_posix(repo_root / path)
+    # grouping raised KeyError. Use the same helper the writer uses, anchored at
+    # the indexed checkout so a sibling worktree still finds linked docs.
+    lookup_root = indexed_root if indexed_root is not None else repo_root
+    absolute = cached_resolve_posix(lookup_root / path)
     out: list[_Candidate] = []
     rows = fetch_all(
         cq.CYPHER_CONTEXT_DOC_SECTIONS,
@@ -531,7 +585,12 @@ class _Omitted:
             self.sample.append(f"{candidate.qualified_name} ({candidate.why})")
 
 
-def _fit(candidates: Iterable[_Candidate], budget: int) -> _Fitted:
+def _fit(
+    candidates: Iterable[_Candidate],
+    budget: int,
+    *,
+    allow_empty_source: bool = False,
+) -> _Fitted:
     pieces: list[Piece] = []
     omitted = _Omitted()
     used = 0
@@ -544,16 +603,25 @@ def _fit(candidates: Iterable[_Candidate], budget: int) -> _Fitted:
         seen.add(key)
         span = [candidate.span[0], candidate.span[1]]
         is_target = candidate.distance == 0 and not pieces
-        if (sized := _sized(candidate, span, budget - used, is_target)) is None:
+        if (
+            sized := _sized(
+                candidate,
+                span,
+                budget - used,
+                is_target,
+                allow_empty_source=allow_empty_source,
+            )
+        ) is None:
             omitted.add(candidate)
             continue
         source, tokens, trimmed = sized
         if trimmed:
             truncated = True
-        if not source:
-            # A target too big for even its first line returns nothing,
-            # since its neighbours alone would read as context for it
-            # (issue #3005). A candidate with no source to quote is skipped.
+        if not source and (not allow_empty_source or (is_target and trimmed)):
+            # A target too big for even its first line (or metadata in graph-only
+            # mode) returns nothing, since its neighbours alone would read as
+            # context for it (issue #3005). A candidate with no source to quote
+            # is skipped when source is expected.
             if trimmed:
                 omitted.add(candidate)
                 return _Fitted([], omitted.sample, omitted.count, 0, truncated)
@@ -573,7 +641,12 @@ def _fit(candidates: Iterable[_Candidate], budget: int) -> _Fitted:
 
 
 def _sized(
-    candidate: _Candidate, span: list[int], room: int, is_target: bool
+    candidate: _Candidate,
+    span: list[int],
+    room: int,
+    is_target: bool,
+    *,
+    allow_empty_source: bool = False,
 ) -> tuple[str, int, bool] | None:
     # (source, tokens, trimmed) of the candidate within `room` tokens, or
     # None when it does not fit. Its fields alone are a floor on what it
@@ -585,6 +658,10 @@ def _sized(
         return None
     source = candidate.source or (candidate.loader() if candidate.loader else "")
     if not source:
+        if allow_empty_source:
+            if floor <= room:
+                return "", floor, False
+            return ("", 0, True) if is_target else None
         return "", 0, False
     tokens = _piece_tokens(
         candidate.qualified_name, candidate.file, span, candidate.why, source
@@ -630,6 +707,19 @@ def _trim(
     return "\n".join(lines[:low]), cost(low)
 
 
+def _default_source_warning(
+    fetch_all: QueryFn, project: str, source_warning: str | None
+) -> str | None:
+    if source_warning is not None:
+        return source_warning
+    stored = graph_query.stored_root_for(fetch_all, project)
+    if stored:
+        return cs.CONTEXT_SOURCE_UNAVAILABLE_NO_ROOT.format(
+            project=project, stored_root=stored
+        )
+    return None
+
+
 def context(
     fetch_all: QueryFn,
     project: str,
@@ -637,58 +727,101 @@ def context(
     budget_tokens: int,
     repo_root: Path | None = None,
     search: Searcher | None = None,
+    *,
+    source_warning: str | None = None,
 ) -> ContextSlice:
     """The budgeted, graph-ranked slice around `target`."""
     budget = max(int(budget_tokens), 0)
-    qn, scores, candidates = _resolve_target_detail(fetch_all, project, target, search)
-    if qn is None:
+    res = _resolve_target_detail(fetch_all, project, target, search)
+    source_unavailable = repo_root is None
+    warning = (
+        _default_source_warning(fetch_all, project, source_warning)
+        if source_unavailable
+        else None
+    )
+    if res.qn is None:
         empty = ContextSlice(
             target=target,
             resolved=None,
+            resolved_by=None,
+            reason=res.reason,
             budget_tokens=budget,
             used_tokens=0,
             pieces=[],
             omitted=[],
             omitted_count=0,
             truncated=False,
+            source_unavailable=source_unavailable,
+            warning=warning,
         )
-        if candidates:
-            empty["candidates"] = candidates
+        if res.candidates:
+            empty["candidates"] = res.candidates
         return empty
+    qn = res.qn
     definition = graph_query.definition(fetch_all, project, qn, repo_root)
     if not definition["found"]:
         return ContextSlice(
             target=target,
             resolved=qn,
+            resolved_by=res.resolved_by,
+            reason=cs.CONTEXT_REASON_NO_MATCH,
             budget_tokens=budget,
             used_tokens=0,
             pieces=[],
             omitted=[],
             omitted_count=0,
             truncated=False,
+            source_unavailable=source_unavailable,
+            warning=warning,
         )
     hotness = _hotness(fetch_all, project, qn)
     name = definition["name"] or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+    target_piece = _target_piece(definition, repo_root)
+    if not source_unavailable and not target_piece.source:
+        source_unavailable = True
+        warning = warning or cs.CONTEXT_SOURCE_FILE_MISSING_WARNING.format(
+            path=definition["path"] or qn,
+            repo_path=repo_root.resolve() if repo_root is not None else "",
+            project=project,
+        )
+    stored_root = (
+        graph_query.stored_root_for(fetch_all, project)
+        if repo_root is not None
+        else None
+    )
+    indexed_root = Path(stored_root) if stored_root else repo_root
     candidates = [
-        _target_piece(definition, repo_root),
+        target_piece,
         *_caller_pieces(fetch_all, project, qn, repo_root, hotness),
         *_callee_pieces(fetch_all, project, qn, repo_root),
         *_type_pieces(fetch_all, project, qn, repo_root),
         *_test_pieces(fetch_all, project, qn, repo_root),
-        *_doc_pieces(fetch_all, project, definition["path"], name, repo_root),
+        *_doc_pieces(
+            fetch_all,
+            project,
+            definition["path"],
+            name,
+            repo_root,
+            indexed_root=indexed_root,
+        ),
     ]
-    if scores:
+    if res.scores:
         candidates = [
-            c._replace(similarity=scores.get(c.qualified_name, 0.0)) for c in candidates
+            c._replace(similarity=res.scores.get(c.qualified_name, 0.0))
+            for c in candidates
         ]
-    fitted = _fit(candidates, budget)
+    fitted = _fit(candidates, budget, allow_empty_source=source_unavailable)
     return ContextSlice(
         target=target,
         resolved=qn,
+        resolved_by=res.resolved_by,
+        reason=None,
         budget_tokens=budget,
         used_tokens=fitted.used,
         pieces=fitted.pieces,
         omitted=fitted.omitted,
         omitted_count=fitted.omitted_count,
         truncated=fitted.truncated,
+        source_unavailable=source_unavailable,
+        warning=warning,
     )

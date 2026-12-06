@@ -3313,6 +3313,14 @@ class MCPToolsRegistry:
         names = self.workspace.project_names()
         return names[0] if len(names) == 1 else None
 
+    def _candidate_root_for(self, project_name: str) -> Path:
+        candidate = Path(self.project_root)
+        if self.workspace is not None:
+            for repo in self.workspace.repos:
+                if repo.project_name == project_name:
+                    return repo.repo_path()
+        return candidate
+
     def _source_root_for(self, project_name: str) -> Path | None:
         # Source is read from disk only when the selected project was indexed
         # from this server's repository (its Project node's stored root):
@@ -3321,14 +3329,10 @@ class MCPToolsRegistry:
         # does not prove the root, so its span is answered without source.
         # A workspace names each repo's root, so its projects are answered
         # from their own checkouts under the same stored-root proof.
-        candidate = Path(self.project_root)
-        if self.workspace is not None:
-            for repo in self.workspace.repos:
-                if repo.project_name == project_name:
-                    candidate = repo.repo_path()
-                    break
         return graph_query.source_root_for(
-            self.ingestor.fetch_all, project_name, candidate
+            self.ingestor.fetch_all,
+            project_name,
+            self._candidate_root_for(project_name),
         )
 
     def _uncaptured_refusal[T](
@@ -3671,13 +3675,28 @@ class MCPToolsRegistry:
         def search(text: str) -> list[SemanticSearchResult]:
             return semantic_code_search(self.ingestor, text, project=project_name)
 
+        candidate_root = self._candidate_root_for(project_name)
+        source_root = graph_query.read_source_root_for(
+            self.ingestor.fetch_all, project_name, candidate_root
+        )
+        source_warning: str | None = None
+        if source_root is None and (
+            stored := graph_query.stored_root_for(self.ingestor.fetch_all, project_name)
+        ):
+            source_warning = cs.CONTEXT_SOURCE_UNAVAILABLE_WARNING.format(
+                repo_path=candidate_root.resolve(),
+                project=project_name,
+                stored_root=stored,
+            )
+
         return build_context(
             self.ingestor.fetch_all,
             project_name,
             target,
             budget_tokens,
-            self._source_root_for(project_name),
+            source_root,
             search=search if self._semantic_search_tool is not None else None,
+            source_warning=source_warning,
         )
 
     def _rename_tool(self) -> ToolMetadata:

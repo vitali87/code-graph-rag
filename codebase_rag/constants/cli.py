@@ -1425,6 +1425,22 @@ CONTEXT_WHY_ACCEPTS = "type it accepts"
 CONTEXT_WHY_TEST = "test reaching it at depth {depth} through {through}"
 CONTEXT_WHY_DOC = "documentation section whose file links to it"
 CONTEXT_UNRESOLVED = "Nothing in the graph matches {target}"
+CONTEXT_UNRESOLVED_REASON = "Nothing in the graph matches {target} (reason: {reason})"
+CONTEXT_RESOLVED_BY_NAME = "name"
+CONTEXT_RESOLVED_BY_EMBEDDING = "embedding"
+CONTEXT_RESOLVED_BY_LEXICAL = "lexical"
+CONTEXT_RESOLVED_BY_HYBRID = "hybrid"
+CONTEXT_REASON_NO_EMBEDDING = "no_embedding_search"
+CONTEXT_REASON_NO_MATCH = "no_match"
+CONTEXT_SOURCE_UNAVAILABLE_WARNING = (
+    "source not read: {repo_path} is not the indexed root of {project} ({stored_root})"
+)
+CONTEXT_SOURCE_UNAVAILABLE_NO_ROOT = (
+    "source not read: no local repository root matched {project} ({stored_root})"
+)
+CONTEXT_SOURCE_FILE_MISSING_WARNING = (
+    "source not read: {path} is missing or unreadable under {repo_path} for {project}"
+)
 CONTEXT_AMBIGUOUS = "Ambiguous target {target}; specify one of: {candidates}"
 CONTEXT_TARGET_OVER_BUDGET = (
     "The first line of {target} does not fit in {budget} tokens, so the slice "

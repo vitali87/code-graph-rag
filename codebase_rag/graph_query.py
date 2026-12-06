@@ -22,6 +22,8 @@ left out where the file cannot tell (issue #3162).
 from __future__ import annotations
 
 import difflib
+import os
+import subprocess
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import NamedTuple, NotRequired, TypedDict
@@ -662,6 +664,102 @@ def _resolve_location(
 
 
 # --- definition ---------------------------------------------------------------
+
+
+def stored_root_for(fetch_all: QueryFn, project_name: str) -> str | None:
+    """The stored repository root recorded on `project_name`'s Project node."""
+    return _stored_root(fetch_all, project_name)
+
+
+def _clean_git_env() -> dict[str, str]:
+    """Environment without Git repository-routing variables."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key not in cs.GIT_LOCATION_ENV_VARS
+    }
+
+
+def _git_repo_identity(
+    directory: Path, env: dict[str, str]
+) -> tuple[Path, str, str] | None:
+    """`(common_git_dir, repo_relative_prefix, head_commit)` for `directory`."""
+    if not directory.is_dir():
+        return None
+    try:
+        completed = subprocess.run(
+            [
+                cs.SHELL_CMD_GIT,
+                "rev-parse",
+                "--git-common-dir",
+                "--show-prefix",
+                "HEAD",
+            ],
+            cwd=directory,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode != 0:
+        return None
+    lines = completed.stdout.splitlines()
+    if len(lines) < 3 or not lines[0].strip() or not lines[2].strip():
+        return None
+    common_dir = (directory / lines[0].strip()).resolve()
+    prefix = lines[1]
+    head_commit = lines[2].strip()
+    return common_dir, prefix, head_commit
+
+
+def _git_clean_worktree(directory: Path, env: dict[str, str]) -> bool:
+    """True when tracked files in `directory` match its checked-out `HEAD`."""
+    try:
+        completed = subprocess.run(
+            [cs.SHELL_CMD_GIT, "status", "--porcelain", "--untracked-files=no"],
+            cwd=directory,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0 and not completed.stdout.strip()
+
+
+def read_source_root_for(
+    fetch_all: QueryFn, project_name: str, repo_root: Path
+) -> Path | None:
+    """`repo_root` for read-only excerpts: exact root or matching clean worktree (#3294).
+
+    Edit operations keep `source_root_for` (exact match only) so a write never
+    lands in a sibling checkout. Read-only context slices can read from a
+    sibling git worktree only when it shares the same common git directory,
+    prefix, and checked-out `HEAD` commit with clean tracked files so indexed
+    line spans remain valid.
+    """
+    stored = _stored_root(fetch_all, project_name)
+    if not stored:
+        return None
+    local = repo_root.resolve()
+    indexed = Path(stored).resolve()
+    if indexed == local:
+        return local
+    env = _clean_git_env()
+    local_id = _git_repo_identity(local, env)
+    if local_id is None:
+        return None
+    indexed_id = _git_repo_identity(indexed, env)
+    if indexed_id is None or local_id != indexed_id:
+        return None
+    if _git_clean_worktree(local, env) and _git_clean_worktree(indexed, env):
+        return local
+    return None
 
 
 def source_root_for(
