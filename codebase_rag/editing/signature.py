@@ -55,7 +55,9 @@ from .signature_bind import (
     _text,
 )
 from .signature_contract import enforce_contract
+from .signature_go import GO
 from .signature_js_bind import JAVASCRIPT
+from .signature_rust import RUST
 from .signature_spec import (
     _CALL,
     _DEFINITION,
@@ -76,6 +78,7 @@ from .signature_spec import (
     _Source,
     _Unmapped,
 )
+from .signature_ts import TYPESCRIPT
 from .sites import AMBIGUOUS, call_node_at, hierarchy
 from .transaction import EditTransaction
 
@@ -361,8 +364,12 @@ class SignatureChanger:
         if resolution in AMBIGUOUS and not allow_heuristic:
             raise _Unmapped(cs.SIGNATURE_SITE_GUESSED.format(resolution=resolution))
         # A call from another language reaches the definition through some
-        # binding layer this operation cannot read.
-        if get_language_for_extension(Path(path).suffix) != header.language:
+        # binding layer this operation cannot read. `.ts` and `.tsx` share one
+        # TypeScript dialect and commonly call across files.
+        site_language = get_language_for_extension(Path(path).suffix)
+        if site_language is None or not _same_dialect_family(
+            site_language, header.language
+        ):
             raise _Unmapped(cs.SIGNATURE_SITE_OTHER_LANGUAGE.format(path=path))
         dialect = _DIALECTS[header.language]
         try:
@@ -377,7 +384,7 @@ class SignatureChanger:
             if end_line is not None and end_col is not None
             else None
         )
-        root = self._parsers[header.language].parse(source).root_node
+        root = self._parsers[site_language].parse(source).root_node
         call = call_node_at(root, line, col, recorded_end)
         if call is None:
             raise _Unmapped(cs.SIGNATURE_SITE_NO_CALL)
@@ -584,6 +591,20 @@ def _imported_as(node: Node, source: bytes, alias: str) -> str | None:
     return None
 
 
+_TS_FAMILY = frozenset({cs.SupportedLanguage.TS, cs.SupportedLanguage.TSX})
+
+
+def _same_dialect_family(
+    site_language: cs.SupportedLanguage | None,
+    header_language: cs.SupportedLanguage,
+) -> bool:
+    if site_language is None:
+        return False
+    return site_language == header_language or (
+        site_language in _TS_FAMILY and header_language in _TS_FAMILY
+    )
+
+
 _DIALECTS: dict[cs.SupportedLanguage, SignatureDialect] = {
     cs.SupportedLanguage.PYTHON: SignatureDialect(
         find_definition=_find_definition,
@@ -598,6 +619,10 @@ _DIALECTS: dict[cs.SupportedLanguage, SignatureDialect] = {
         render_arguments=_render_arguments,
     ),
     cs.SupportedLanguage.JS: JAVASCRIPT,
+    cs.SupportedLanguage.TS: TYPESCRIPT,
+    cs.SupportedLanguage.TSX: TYPESCRIPT,
+    cs.SupportedLanguage.GO: GO,
+    cs.SupportedLanguage.RUST: RUST,
 }
 
 
