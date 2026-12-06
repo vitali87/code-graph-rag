@@ -288,3 +288,251 @@ export class Other {
     # No REFERENCES edge should target a `thing`; only the CALLS edge is correct.
     assert not _edge_to(cap, "thing", _REFERENCES)
     assert _edge_to(cap, "thing", _CALLS)
+
+
+def _index_stateful(
+    tmp_path: Path, files: dict[str, str]
+) -> tuple[Path, list[tuple[str, str, int | None, int | None, str | None]]]:
+    from evals.cgr_graph import _StatefulIngestor
+
+    root = tmp_path / PROJECT
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+    refs = [
+        (
+            str(edge[1]),
+            str(edge[4]),
+            props.get(cs.KEY_LINE) if isinstance(props.get(cs.KEY_LINE), int) else None,
+            props.get(cs.KEY_COL) if isinstance(props.get(cs.KEY_COL), int) else None,
+            str(props.get(cs.KEY_RESOLUTION))
+            if props.get(cs.KEY_RESOLUTION) is not None
+            else None,
+        )
+        for edge, props in store.edge_props.items()
+        if str(edge[2]) == _REFERENCES
+    ]
+    return root, refs
+
+
+def test_barrel_imported_accessor_pair_records_every_read_and_write_as_exact(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "core.ts": (
+            "export class Box {\n"
+            "  private _val = 0;\n"
+            "  constructor(v: number) { this._val = v; }\n"
+            "  get value(): number { return this._val; }\n"
+            "  set value(v: number) { this._val = v; }\n"
+            "  run(): number { return this.value; }\n"
+            "}\n"
+            "export function formatPrice(n: number, c: string): string {\n"
+            "  return `${n} ${c}`;\n"
+            "}\n"
+        ),
+        "barrel.ts": 'export * from "./core";\n',
+        "consumer.ts": (
+            'import { Box, formatPrice } from "./barrel";\n'
+            "export function checkout(n: number): string {\n"
+            "  const b = new Box(n);\n"
+            "  b.value = b.value + 1;\n"
+            '  return formatPrice(b.value, "USD");\n'
+            "}\n"
+            "export function bump(b: Box): void {\n"
+            "  b.value += 2;\n"
+            "  b.value++;\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    getter = f"{PROJECT}.core.Box.value"
+    setter = f"{PROJECT}.core.Box.value@5"
+    checkout = f"{PROJECT}.consumer.checkout"
+    bump = f"{PROJECT}.consumer.bump"
+    exact = cs.EdgeResolution.EXACT.value
+
+    assert (f"{PROJECT}.core.Box.run", getter, 6, 25, exact) in refs
+    assert (checkout, setter, 4, 2, exact) in refs
+    assert (checkout, getter, 4, 12, exact) in refs
+    assert (checkout, getter, 5, 21, exact) in refs
+    # Augmented assignment and update expression invoke both getter and setter.
+    assert (bump, getter, 8, 2, exact) in refs
+    assert (bump, setter, 8, 2, exact) in refs
+    assert (bump, getter, 9, 2, exact) in refs
+    assert (bump, setter, 9, 2, exact) in refs
+
+
+def test_setter_before_getter_and_write_only_setter_and_nested_lhs_reads(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "a.ts": (
+            "export class Flipped {\n"
+            "  private _n = 0;\n"
+            "  set count(v: number) { this._n = v; }\n"
+            "  get count(): number { return this._n; }\n"
+            "}\n"
+            "export class Sink {\n"
+            "  set out(v: number) {}\n"
+            "}\n"
+            "export class Holder {\n"
+            "  get inner(): { nested: number } { return { nested: 0 }; }\n"
+            "  get idx(): number { return 0; }\n"
+            "  work(arr: number[], xs: number[], o: { k: number }) {\n"
+            "    const f = new Flipped();\n"
+            "    f.count = f.count + 1;\n"
+            "    const s = new Sink();\n"
+            "    s.out = 1;\n"
+            "    for (s.out of xs) {}\n"
+            "    [s.out = 0] = xs;\n"
+            "    ({ k: s.out } = o);\n"
+            "    this.inner.nested = 1;\n"
+            "    arr[this.idx] = 2;\n"
+            "    let a = 0;\n"
+            "    [a = f.count] = xs;\n"
+            "    return a;\n"
+            "  }\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    work = f"{PROJECT}.a.Holder.work"
+    exact = cs.EdgeResolution.EXACT.value
+    # Flipped: setter is at line 3 (plain QN), getter is at line 4 (@4).
+    assert (work, f"{PROJECT}.a.Flipped.count", 14, 4, exact) in refs
+    assert (work, f"{PROJECT}.a.Flipped.count@4", 14, 14, exact) in refs
+    # Destructuring default value reads getter, not setter.
+    assert (work, f"{PROJECT}.a.Flipped.count@4", 23, 9, exact) in refs
+    # Write-only Sink.out records plain, for-of, array-default, and object-pattern writes.
+    sink_out = f"{PROJECT}.a.Sink.out"
+    assert (work, sink_out, 16, 4, exact) in refs
+    assert (work, sink_out, 17, 9, exact) in refs
+    assert (work, sink_out, 18, 5, exact) in refs
+    assert (work, sink_out, 19, 10, exact) in refs
+    # Nested reads on the LHS of an assignment invoke the getter, not a setter.
+    assert (work, f"{PROJECT}.a.Holder.inner", 20, 4, exact) in refs
+    assert (work, f"{PROJECT}.a.Holder.idx", 21, 8, exact) in refs
+
+
+def test_incremental_reingest_preserves_js_ts_setter_references(
+    tmp_path: Path,
+) -> None:
+    from evals.cgr_graph import _StatefulIngestor
+
+    root = tmp_path / PROJECT
+    root.mkdir()
+    (root / "box.ts").write_text(
+        "export class Box {\n"
+        "  get value(): number { return 0; }\n"
+        "  set value(v: number) {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "use.ts").write_text(
+        'import { Box } from "./box";\nexport function f(b: Box) { b.value = 1; }\n',
+        encoding="utf-8",
+    )
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+    # Re-ingest only `use.ts` in a fresh updater backed by the same store so
+    # `box.ts`'s setter mark must be rehydrated from the stored Method row.
+    (root / "use.ts").write_text(
+        'import { Box } from "./box";\nexport function f(b: Box) { b.value = 2; }\n',
+        encoding="utf-8",
+    )
+    updater2 = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater2.reingest(["use.ts"])
+    setter_edges = [
+        (edge, props)
+        for edge, props in store.edge_props.items()
+        if str(edge[1]) == f"{PROJECT}.use.f"
+        and str(edge[2]) == _REFERENCES
+        and str(edge[4]) == f"{PROJECT}.box.Box.value@3"
+    ]
+    assert len(setter_edges) == 1
+    assert setter_edges[0][1].get(cs.KEY_RESOLUTION) == cs.EdgeResolution.EXACT.value
+
+
+def test_function_registry_remove_entry_cleans_property_and_setter_names() -> None:
+    from codebase_rag.function_registry import FunctionRegistryTrie
+    from codebase_rag.types_defs import NodeType
+
+    registry = FunctionRegistryTrie()
+    registry["p.Box.value"] = NodeType.METHOD
+    registry.mark_setter("p.Box.value")
+    registry["p.Box.value@4"] = NodeType.METHOD
+    registry.mark_property("p.Box.value@4")
+    assert "value" in registry.property_names()
+    assert "value" in registry.setter_names()
+
+    del registry["p.Box.value@4"]
+    assert "value" not in registry.property_names()
+    assert "value" in registry.setter_names()
+
+    del registry["p.Box.value"]
+    assert "value" not in registry.setter_names()
+
+
+def test_arrow_and_param_shadowing_blocks_false_accessor_edges(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "box.ts": (
+            "export class Box {\n"
+            "  static get stat(): number { return 1; }\n"
+            "  get value(): number { return 2; }\n"
+            "}\n"
+            "export function run(items: unknown[], boxes: Box[]) {\n"
+            "  const b = new Box();\n"
+            "  const a = items.map((b) => (b as any).value);\n"
+            "  const c = items.map(b => b.value);\n"
+            "  const d = boxes.map((x: Box) => x.value);\n"
+            "  return [a, c, d, b.value];\n"
+            "}\n"
+            "export function shadowClass(Box: unknown) {\n"
+            "  return (Box as any).stat;\n"
+            "}\n"
+            "export function shadowClassBare(Box: any) {\n"
+            "  return Box.stat;\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    run_value_lines = sorted(
+        line
+        for caller, target, line, _col, _res in refs
+        if caller == f"{PROJECT}.box.run" and target == f"{PROJECT}.box.Box.value"
+    )
+    # Shadowed arrow parameters on lines 7 and 8 must not inherit outer `b: Box`.
+    assert run_value_lines == [9, 10]
+    # Shadowed parameter named `Box` must not resolve as static `Box.stat`.
+    assert all(
+        target != f"{PROJECT}.box.Box.stat"
+        for caller, target, _line, _col, _res in refs
+        if caller in (f"{PROJECT}.box.shadowClass", f"{PROJECT}.box.shadowClassBare")
+    )

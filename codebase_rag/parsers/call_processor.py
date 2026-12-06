@@ -6982,7 +6982,10 @@ class CallProcessor:
         # condition, or binary expression emitted nothing and dead-code flagged
         # it (TypeORM's JoinAttribute.relation, LoadMap.mainLoadMapItem).
         if language in _JS_TS_LANGUAGES and (
-            js_ts_prop_names := self._resolver.function_registry.property_names()
+            js_ts_prop_names := (
+                self._resolver.function_registry.property_names()
+                | self._resolver.function_registry.setter_names()
+            )
         ):
             self._ingest_js_ts_getter_reads(
                 caller_node,
@@ -13213,11 +13216,16 @@ class CallProcessor:
         # write on every index (issue #2438; #652 for the call form).
         if res_qn not in registry:
             return
-        # A Dart getter in argument position is a VALUE READ, not a tear-off:
-        # the getter-read pass owns those edges (with shadow handling), so
-        # emitting here would fabricate liveness for a local that hides the
-        # getter (issue #869).
+        # A Dart or JS/TS property accessor in expression/argument position is
+        # a property access, not a callback tear-off: the property-access pass
+        # owns those edges with read/write distinction and exact resolution
+        # (issues #869, #3888).
         if language == cs.SupportedLanguage.DART and registry.is_property(res_qn):
+            return
+        if language in _JS_TS_LANGUAGES and any(
+            registry.is_property(v) or registry.is_setter(v)
+            for v in registry.variants(res_qn)
+        ):
             return
         self._emit_callback_targets(
             source_spec, res_type, res_qn, rel_type, ensure_rel, module_qn, language
@@ -14692,38 +14700,54 @@ class CallProcessor:
         return recv_type
 
     @staticmethod
-    def _js_ts_member_is_write_target(node: Node) -> bool:
-        # True when a member read is the WRITE target of a plain assignment
-        # (`this.thing = v`, and destructuring forms `[this.thing] = a`,
-        # `({x: this.thing} = o)` where the member is nested in the left pattern
-        # but is not its direct `left` child); those invoke the SETTER, not the
-        # getter. An augmented assignment (`this.thing += 1`) reads first, so it
-        # is NOT a write target. The walk stops at the nearest assignment or at a
-        # function/class boundary so an outer assignment cannot misjudge a member
-        # that actually sits in a nested scope or on the right-hand side.
-        current = node.parent
+    def _js_ts_is_write_pattern_wrapper(parent: Node, child: Node) -> bool:
+        kind = parent.type
+        if kind in (
+            cs.TS_PARENTHESIZED_EXPRESSION,
+            cs.TS_ARRAY_PATTERN,
+            cs.TS_OBJECT_PATTERN,
+            cs.TS_REST_PATTERN,
+        ):
+            return True
+        if kind == cs.TS_PAIR_PATTERN:
+            return parent.child_by_field_name(cs.FIELD_VALUE) == child
+        if kind == cs.TS_ASSIGNMENT_PATTERN:
+            return parent.child_by_field_name(cs.FIELD_LEFT) == child
+        return False
+
+    @classmethod
+    def _js_ts_member_access_kind(cls, node: Node) -> tuple[bool, bool]:
+        """Return `(reads, writes)` for a JS/TS `member_expression` access.
+
+        Plain assignment targets (`this.thing = v`, `[this.thing] = a`,
+        `({x: this.thing} = o)`, `for (this.thing of xs)`) invoke the setter
+        only; augmented assignments (`this.thing += 1`) and update expressions
+        (`this.thing++`) invoke both getter and setter; nested reads inside a
+        larger LHS (`this.thing.nested = 1`, `arr[this.thing] = 1`) and all
+        other positions invoke the getter only (#984, #3888).
+        """
+        child, current = node, node.parent
         while current is not None:
             node_type = current.type
-            if node_type == cs.TS_JS_ASSIGNMENT_EXPRESSION:
-                left = current.child_by_field_name(cs.FIELD_LEFT)
-                return (
-                    left is not None
-                    and left.start_byte <= node.start_byte
-                    and node.end_byte <= left.end_byte
-                )
-            if (
-                node_type
-                in (
-                    cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
-                    cs.TS_METHOD_DEFINITION,
-                    cs.TS_ARROW_FUNCTION,
-                )
-                or node_type in _JS_THIS_REBINDING_FUNC_TYPES
-                or node_type in cs.JS_TS_CLASS_NODES
+            if node_type in (
+                cs.TS_JS_ASSIGNMENT_EXPRESSION,
+                cs.TS_JS_FOR_IN_STATEMENT,
             ):
-                return False
-            current = current.parent
-        return False
+                if current.child_by_field_name(cs.FIELD_LEFT) == child:
+                    return False, True
+                return True, False
+            if node_type == cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION:
+                if current.child_by_field_name(cs.FIELD_LEFT) == child:
+                    return True, True
+                return True, False
+            if node_type == cs.TS_JS_UPDATE_EXPRESSION:
+                if current.child_by_field_name(cs.TS_JS_FIELD_ARGUMENT) == child:
+                    return True, True
+                return True, False
+            if not cls._js_ts_is_write_pattern_wrapper(current, child):
+                return True, False
+            child, current = current, current.parent
+        return True, False
 
     @staticmethod
     def _js_this_binds_to_enclosing_class(read_node: Node) -> bool:
@@ -14763,9 +14787,13 @@ class CallProcessor:
         recv, cast_type = _peel_ts_getter_receiver(
             member_node.child_by_field_name(cs.FIELD_OBJECT)
         )
+        import_map = self._resolver.import_processor.import_mapping.get(module_qn, {})
         if cast_type is not None:
             return (
-                self._resolver._resolve_class_name(cast_type, module_qn)
+                self._resolver._resolve_class_qn_from_type(
+                    cast_type, import_map, module_qn
+                )
+                or None
                 if cast_type
                 else None
             )
@@ -14788,15 +14816,91 @@ class CallProcessor:
                 else None
             )
         if recv.type == cs.TS_IDENTIFIER and (recv_name := safe_decode_text(recv)):
-            # A typed local already stores its resolved class qn; a bare
-            # class-name receiver (a static getter read, `Box.thing`) resolves
-            # through the class registry. An unknown receiver (an untyped
-            # parameter) matches neither and yields None, so the name-global
-            # trie never fires and an unrelated same-named getter is not revived.
-            if (recv_type := (local_var_types or {}).get(recv_name)) is not None:
-                return recv_type
-            return self._resolver._resolve_class_name(recv_name, module_qn)
+            # A typed local may store either a resolved class qn or a barrel
+            # re-export qn; a bare class-name receiver (a static getter read,
+            # `Box.thing`) resolves through imports/re-exports and the class
+            # registry. An unknown receiver (an untyped parameter) matches
+            # neither and yields None, so the name-global trie never fires and
+            # an unrelated same-named getter is not revived.
+            recv_type = (local_var_types or {}).get(recv_name)
+            target_type = recv_type if recv_type is not None else recv_name
+            if not target_type:
+                return None
+            return (
+                self._resolver._resolve_class_qn_from_type(
+                    target_type, import_map, module_qn
+                )
+                or None
+            )
         return None
+
+    @classmethod
+    def _collect_js_ts_pattern_names(cls, node: Node | None, names: set[str]) -> None:
+        if node is None:
+            return
+        kind = node.type
+        if kind in (cs.TS_IDENTIFIER, cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN):
+            if text := safe_decode_text(node):
+                names.add(text)
+            return
+        if kind == cs.TS_PAIR_PATTERN:
+            cls._collect_js_ts_pattern_names(
+                node.child_by_field_name(cs.FIELD_VALUE), names
+            )
+            return
+        if kind in (cs.TS_ASSIGNMENT_PATTERN, cs.TS_OBJECT_ASSIGNMENT_PATTERN):
+            cls._collect_js_ts_pattern_names(
+                node.child_by_field_name(cs.FIELD_LEFT), names
+            )
+            return
+        if (pattern := node.child_by_field_name(cs.TS_FIELD_PATTERN)) is not None:
+            cls._collect_js_ts_pattern_names(pattern, names)
+            return
+        if kind in (cs.TS_ARRAY_PATTERN, cs.TS_OBJECT_PATTERN, cs.TS_REST_PATTERN):
+            for child in node.named_children:
+                cls._collect_js_ts_pattern_names(child, names)
+
+    @classmethod
+    def _js_ts_param_names(cls, callable_node: Node) -> set[str]:
+        """Identifier names bound by `callable_node`'s parameters."""
+        names: set[str] = set()
+        if (
+            single := callable_node.child_by_field_name(cs.FIELD_PARAMETER)
+        ) is not None:
+            cls._collect_js_ts_pattern_names(single, names)
+            return names
+        params = callable_node.child_by_field_name(cs.FIELD_PARAMETERS)
+        if params is None:
+            return names
+        for param in params.named_children:
+            cls._collect_js_ts_pattern_names(param, names)
+        return names
+
+    def _js_ts_annotated_class_params(
+        self,
+        callable_node: Node,
+        module_qn: str,
+    ) -> dict[str, str]:
+        """First-party class annotations on `callable_node`'s parameters.
+
+        Unannotated or non-class parameters map to `""` so they shadow any
+        outer typed local or same-named class rather than inheriting it.
+        """
+        typed: dict[str, str] = dict.fromkeys(
+            self._js_ts_param_names(callable_node), ""
+        )
+        params = js_ts_utils.annotated_parameter_types(callable_node)
+        if not params:
+            return typed
+        import_map = self._resolver.import_processor.import_mapping.get(module_qn, {})
+        registry = self._resolver.function_registry
+        for name, type_name in params:
+            class_qn = self._resolver._resolve_class_qn_from_type(
+                type_name, import_map, module_qn
+            )
+            if class_qn and registry.get(class_qn) == NodeType.CLASS:
+                typed[name] = class_qn
+        return typed
 
     @_site_scoped
     def _ingest_js_ts_getter_reads(
@@ -14810,22 +14914,24 @@ class CallProcessor:
         prop_names: set[str],
         caller_qn: str | None = None,
     ) -> None:
-        # Emit a REFERENCES edge (a read invokes the getter but is not a call, so
-        # the call graph stays invocation-only) for every member_expression whose
-        # property resolves to a getter ON THE RECEIVER'S OWN CLASS, wherever it
-        # appears in the body. The walk is position-agnostic, so a getter read
-        # inside a ternary, member chain (`loadMap.mainLoadMapItem.entity` visits
-        # the inner `loadMap.mainLoadMapItem`), or `if` condition links the same
-        # as a bare read. The candidate qn is built from the receiver's class and
-        # emitted only when it is a registered property, so a same-named data
-        # field, a same-named regular method, or a same-named getter on an
-        # unrelated class never fabricates an edge.
+        # Emit a REFERENCES edge (a read/write invokes the accessor but is not
+        # a call, so the call graph stays invocation-only) for every
+        # member_expression whose property resolves to a getter/setter ON THE
+        # RECEIVER'S OWN CLASS, wherever it appears in the body (#984, #3888).
+        # Every site is emitted (not deduplicated per caller) so multi-site
+        # operations like `rename` see every read and write occurrence.
         function_types = lang_config.function_node_types
         class_types = lang_config.class_node_types
-        seen: set[str] = set()
-        stack = list(caller_node.children)
+        base_types = {
+            **self._js_ts_annotated_class_params(caller_node, module_qn),
+            **(local_var_types or {}),
+        }
+        stack: list[tuple[Node, dict[str, str]]] = [
+            (child, base_types) for child in caller_node.children
+        ]
         while stack:
-            node = self._site_node = stack.pop()
+            node, var_types = stack.pop()
+            self._site_node = node
             node_type = node.type
             # A nested class or NON-arrow function owns its own reads (and
             # rebinds `this`), so it is processed as its own caller; do not
@@ -14836,18 +14942,39 @@ class CallProcessor:
                 node_type in function_types and node_type != cs.TS_ARROW_FUNCTION
             ) or node_type in class_types:
                 continue
+            if node_type == cs.TS_ARROW_FUNCTION and (
+                arrow_params := self._js_ts_annotated_class_params(node, module_qn)
+            ):
+                var_types = {**var_types, **arrow_params}
             if node_type == cs.TS_MEMBER_EXPRESSION:
                 self._emit_js_ts_getter_read(
                     node,
                     caller_spec,
                     caller_qn,
                     module_qn,
-                    local_var_types,
+                    var_types,
                     class_context,
                     prop_names,
-                    seen,
                 )
-            stack.extend(node.children)
+            stack.extend((child, var_types) for child in node.children)
+
+    def _emit_js_ts_accessor_targets(
+        self,
+        caller_spec: tuple[str, str, str],
+        caller_qn: str | None,
+        res_label: str,
+        targets: list[str],
+    ) -> None:
+        self._resolution = (
+            cs.EdgeResolution.OVERLOAD if len(targets) > 1 else cs.EdgeResolution.EXACT
+        )
+        for target_qn in targets:
+            if target_qn != caller_qn:
+                self._emit_rel(
+                    caller_spec,
+                    cs.RelationshipType.REFERENCES,
+                    (res_label, cs.KEY_QUALIFIED_NAME, target_qn),
+                )
 
     def _emit_js_ts_getter_read(
         self,
@@ -14858,35 +14985,37 @@ class CallProcessor:
         local_var_types: dict[str, str] | None,
         class_context: str | None,
         prop_names: set[str],
-        seen: set[str],
     ) -> None:
         registry = self._resolver.function_registry
         prop = node.child_by_field_name(cs.FIELD_PROPERTY)
-        if (
-            not self._js_ts_member_is_write_target(node)
-            and prop is not None
-            and (name := safe_decode_text(prop)) in prop_names
-            and (
-                class_qn := self._js_ts_getter_read_class_qn(
-                    node, class_context, local_var_types, module_qn
-                )
+        if prop is None or (name := safe_decode_text(prop)) not in prop_names:
+            return
+        class_qn = self._js_ts_getter_read_class_qn(
+            node, class_context, local_var_types, module_qn
+        )
+        if not class_qn:
+            return
+        # Resolve the accessor on the receiver's class OR an ancestor; emit
+        # only when the resolved target has getter/setter variants so a
+        # same-named data field or regular method never links.
+        resolved = self._resolver._try_resolve_method(class_qn, name)
+        if resolved is None:
+            return
+        res_label, res_qn = resolved
+        variants = registry.variants(res_qn)
+        getters = [v for v in variants if registry.is_property(v)]
+        setters = [v for v in variants if registry.is_setter(v)]
+        if not getters and not setters:
+            return
+        reads, writes = self._js_ts_member_access_kind(node)
+        if reads and getters:
+            self._emit_js_ts_accessor_targets(
+                caller_spec, caller_qn, res_label, getters
             )
-        ):
-            # Resolve the getter on the receiver's class OR an ancestor
-            # (an inherited getter still invokes real code); emit only
-            # when the resolved target is a registered property, so a
-            # same-named data field or regular method never links.
-            resolved = self._resolver._try_resolve_method(class_qn, name)
-            if resolved is not None and registry.is_property(resolved[1]):
-                res_label, res_qn = resolved
-                for target_qn in registry.variants(res_qn):
-                    if target_qn != caller_qn and target_qn not in seen:
-                        seen.add(target_qn)
-                        self._emit_rel(
-                            caller_spec,
-                            cs.RelationshipType.REFERENCES,
-                            (res_label, cs.KEY_QUALIFIED_NAME, target_qn),
-                        )
+        if writes and setters:
+            self._emit_js_ts_accessor_targets(
+                caller_spec, caller_qn, res_label, setters
+            )
 
     def _ancestor_function_name(
         self, function_node: Node, lang_config: LanguageSpec

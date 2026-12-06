@@ -2206,6 +2206,8 @@ def ingest_method(
     function_registry[method_qn] = NodeType.METHOD
     if is_property:
         function_registry.mark_property(method_qn)
+    if language in cs.JS_TS_LANGUAGES and cs.TS_SET_ACCESSOR_KEYWORD in modifiers:
+        function_registry.mark_setter(method_qn)
     if _is_abstract_member(decorators, method_node, language):
         function_registry.mark_abstract(method_qn)
     function_registry.mark_callable_params(

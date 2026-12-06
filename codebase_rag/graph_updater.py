@@ -5376,6 +5376,12 @@ class GraphUpdater:
         # @property defined elsewhere would otherwise drop.
         if row.get(cs.KEY_IS_PROPERTY):
             self.function_registry.mark_property(qn)
+        if _stored_language(
+            row.get(cs.KEY_PATH)
+        ) in cs.JS_TS_LANGUAGES and cs.TS_SET_ACCESSOR_KEYWORD in _stored_strings(
+            row.get(cs.KEY_MODIFIERS)
+        ):
+            self.function_registry.mark_setter(qn)
         # Restore the abstract mark of a member that never runs (a TS
         # `abstract` member, an @abstractmethod stub): without it, an untyped
         # call that sees it beside its one override reads as ambiguous after a
