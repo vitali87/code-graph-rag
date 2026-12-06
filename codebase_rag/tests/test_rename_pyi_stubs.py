@@ -677,3 +677,102 @@ def test_stub_capture_and_cross_fragment_string_refuse_and_wildcard_updates_all(
     assert "__all__ = ['assist']" in (root / "pkg/star_pub.pyi").read_text(
         encoding="utf-8"
     )
+
+
+def test_plain_typing_import_branch_isolation_and_wildcard_export_boundaries(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "pkg/__init__.py": "",
+        # Plain `import typing` + branch-local rebinding + class shadowing.
+        "pkg/mod.py": "class Widget:\n    pass\n",
+        "pkg/mod.pyi": (
+            "import sys\n"
+            "import typing\n"
+            "from typing import Literal as L, TypeAlias as TA\n\n"
+            "class Widget: ...\n"
+            'PlainLit = typing.Literal["Widget"]\n'
+            'PlainAlias: typing.TypeAlias = "Widget"\n'
+            'if sys.platform == "win32":\n'
+            "    L = list\n"
+            '    win_val: L["Widget"]\n'
+            "else:\n"
+            '    posix_val: L["Widget"]\n'
+            "class Box:\n"
+            "    class L[T]: ...\n"
+            '    peer: L["Widget"]\n'
+            "class Config:\n"
+            '    TA = typing.Literal["Widget"]\n'
+            '    tag: TA = "Widget"\n'
+        ),
+        # Wildcard import where core excludes `helper` from `__all__` and other exports it.
+        "pkg/ex_core.py": "def helper() -> None:\n    pass\n\ndef pub() -> None:\n    pass\n",
+        "pkg/ex_core.pyi": '__all__ = ["pub"]\ndef helper() -> None: ...\ndef pub() -> None: ...\n',
+        "pkg/ex_other.py": "def helper() -> None:\n    pass\n",
+        "pkg/ex_other.pyi": "def helper() -> None: ...\n",
+        "pkg/ex_bridge.py": "from .ex_core import *\nfrom .ex_other import *\n__all__ = ['helper']\n",
+        "pkg/ex_bridge.pyi": "from .ex_core import *\nfrom .ex_other import *\n__all__ = ['helper']\nx = helper\n",
+        "pkg/ex_down.py": "from .ex_bridge import helper\n",
+        "pkg/ex_down.pyi": "from .ex_bridge import helper\n",
+        # Competing wildcard where both core and other export `run`.
+        "pkg/cw_core.py": "def run() -> None:\n    pass\n",
+        "pkg/cw_core.pyi": "def run() -> None: ...\n",
+        "pkg/cw_other.py": "def run() -> None:\n    pass\n",
+        "pkg/cw_other.pyi": "def run() -> None: ...\n",
+        "pkg/cw_bridge.py": "from .cw_core import *\nfrom .cw_other import *\n__all__ = ['run']\n",
+        "pkg/cw_bridge.pyi": "from .cw_core import *\nfrom .cw_other import *\n__all__ = ['run']\n",
+    }
+    root, store, updater = _index(temp_repo, files)
+
+    mod_rep = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.mod.Widget",
+        "Gadget",
+        reingest=updater.reingest,
+    )
+    assert mod_rep.applied, mod_rep.message
+    mod_pyi = (root / "pkg/mod.pyi").read_text(encoding="utf-8")
+    assert 'PlainLit = typing.Literal["Widget"]' in mod_pyi
+    assert 'PlainAlias: typing.TypeAlias = "Gadget"' in mod_pyi
+    assert 'win_val: L["Gadget"]' in mod_pyi
+    assert 'posix_val: L["Widget"]' in mod_pyi
+    assert 'peer: L["Gadget"]' in mod_pyi
+    assert 'TA = typing.Literal["Widget"]' in mod_pyi
+    assert 'tag: TA = "Widget"' in mod_pyi
+
+    ex_rep = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.ex_core.helper",
+        "assist",
+        reingest=updater.reingest,
+    )
+    assert ex_rep.applied, ex_rep.message
+    assert "def assist() -> None: ..." in (root / "pkg/ex_core.pyi").read_text(
+        encoding="utf-8"
+    )
+    assert "__all__ = ['helper']\nx = helper\n" in (
+        root / "pkg/ex_bridge.pyi"
+    ).read_text(encoding="utf-8")
+    assert "from .ex_bridge import helper\n" in (root / "pkg/ex_down.pyi").read_text(
+        encoding="utf-8"
+    )
+
+    cw_rep = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.cw_core.run",
+        "execute",
+        reingest=updater.reingest,
+    )
+    assert cw_rep.applied, cw_rep.message
+    assert "def execute() -> None: ..." in (root / "pkg/cw_core.pyi").read_text(
+        encoding="utf-8"
+    )
+    assert "__all__ = ['run']\n" in (root / "pkg/cw_bridge.pyi").read_text(
+        encoding="utf-8"
+    )

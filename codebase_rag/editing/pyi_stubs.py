@@ -10,6 +10,7 @@ stubs, staging them in the same transaction so `edits undo` reverses them too.
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
@@ -291,10 +292,14 @@ def _record_typing_module_import(
     stmt: Node, literal: set[str], annotated: set[str], type_alias: set[str]
 ) -> None:
     for child in stmt.children_by_field_name(cs.FIELD_NAME):
-        if child.type != "aliased_import":
+        if child.type == "dotted_name":
+            mod = _node_text(child)
+            alias = mod
+        elif child.type == "aliased_import":
+            mod = _node_text(child.child_by_field_name(cs.FIELD_NAME))
+            alias = _node_text(child.child_by_field_name(cs.FIELD_ALIAS))
+        else:
             continue
-        mod = _node_text(child.child_by_field_name(cs.FIELD_NAME))
-        alias = _node_text(child.child_by_field_name(cs.FIELD_ALIAS))
         if mod in _TYPING_MODULES and alias:
             literal.add(f"{alias}.Literal")
             annotated.add(f"{alias}.Annotated")
@@ -325,43 +330,108 @@ def _record_typing_import(
                 bucket.add(alias)
 
 
-def _update_heads_for_stmt(stmt: Node, heads: _TypingHeads) -> _TypingHeads:
+def _all_head_roots(heads: _TypingHeads) -> set[str]:
+    return {
+        entry.split(cs.SEPARATOR_DOT, 1)[0]
+        for bucket in (heads.literal, heads.annotated, heads.type_alias)
+        for entry in bucket
+    }
+
+
+def _update_heads_for_stmt(
+    stmt: Node, heads: _TypingHeads
+) -> tuple[_TypingHeads, set[str]]:
+    """Return `(updated_heads, non_typing_bound_names)` after `stmt` executes."""
     stmt, _ = _unwrap_stmt(stmt)
     if stmt.type in ("import_statement", "import_from_statement"):
-        cleared = _unbind_head_names(heads, _import_bound_names(stmt))
+        bound = _import_bound_names(stmt)
+        cleared = _unbind_head_names(heads, bound)
         lit, ann, ta = (
             set(cleared.literal),
             set(cleared.annotated),
             set(cleared.type_alias),
         )
         _record_typing_import(stmt, lit, ann, ta)
-        return _TypingHeads(frozenset(lit), frozenset(ann), frozenset(ta))
+        updated = _TypingHeads(frozenset(lit), frozenset(ann), frozenset(ta))
+        return updated, bound - _all_head_roots(updated)
     if stmt.type in ("function_definition", "class_definition"):
         name = _node_text(stmt.child_by_field_name(cs.FIELD_NAME))
-        return _unbind_head_names(heads, (name,)) if name else heads
+        return (_unbind_head_names(heads, (name,)), {name}) if name else (heads, set())
+    if stmt.type == "type_alias_statement":
+        left = stmt.child_by_field_name("left")
+        name = _node_text(left).split("[", 1)[0].strip() if left is not None else ""
+        return (_unbind_head_names(heads, (name,)), {name}) if name else (heads, set())
     if stmt.type == "expression_statement" and stmt.named_children:
-        inner = stmt.named_children[0]
-        if inner.type == "assignment":
-            left = inner.child_by_field_name("left")
-            right = inner.child_by_field_name("right")
-            bound = _binding_names(left)
-            cleared = _unbind_head_names(heads, bound)
-            if left is not None and left.type == "identifier" and right is not None:
-                lhs, rhs = _node_text(left), _node_text(right)
-                lit, ann, ta = (
-                    set(cleared.literal),
-                    set(cleared.annotated),
-                    set(cleared.type_alias),
-                )
-                if rhs in heads.literal:
-                    lit.add(lhs)
-                elif rhs in heads.annotated:
-                    ann.add(lhs)
-                elif rhs in heads.type_alias:
-                    ta.add(lhs)
-                return _TypingHeads(frozenset(lit), frozenset(ann), frozenset(ta))
-            return cleared
-    return heads
+        return _update_heads_for_assignment(stmt.named_children[0], heads)
+    return heads, set()
+
+
+def _update_heads_for_assignment(
+    inner: Node, heads: _TypingHeads
+) -> tuple[_TypingHeads, set[str]]:
+    if inner.type != "assignment":
+        return heads, set()
+    left = inner.child_by_field_name("left")
+    right = inner.child_by_field_name("right")
+    bound = _binding_names(left)
+    cleared = _unbind_head_names(heads, bound)
+    if left is not None and left.type == "identifier" and right is not None:
+        lhs, rhs = _node_text(left), _node_text(right)
+        lit, ann, ta = (
+            set(cleared.literal),
+            set(cleared.annotated),
+            set(cleared.type_alias),
+        )
+        rebound_typing = False
+        if rhs in heads.literal:
+            lit.add(lhs)
+            rebound_typing = True
+        elif rhs in heads.annotated:
+            ann.add(lhs)
+            rebound_typing = True
+        elif rhs in heads.type_alias:
+            ta.add(lhs)
+            rebound_typing = True
+        updated = _TypingHeads(frozenset(lit), frozenset(ann), frozenset(ta))
+        return updated, set() if rebound_typing else bound
+    return cleared, bound
+
+
+def _join_head_bucket(
+    incoming: frozenset[str],
+    arms: list[frozenset[str]],
+    unbound_any: set[str],
+) -> frozenset[str]:
+    kept = set.intersection(*(set(bucket) for bucket in arms))
+    added = {
+        entry
+        for bucket in arms
+        for entry in (bucket - incoming)
+        if entry.split(cs.SEPARATOR_DOT, 1)[0] not in unbound_any
+    }
+    return frozenset(kept | added)
+
+
+def _join_branch_heads(
+    incoming: _TypingHeads, arms: list[tuple[_TypingHeads, set[str]]]
+) -> tuple[_TypingHeads, set[str]]:
+    if not arms:
+        return incoming, set()
+    unbound_any = set().union(*(unbound for _heads, unbound in arms))
+    return (
+        _TypingHeads(
+            literal=_join_head_bucket(
+                incoming.literal, [h.literal for h, _ in arms], unbound_any
+            ),
+            annotated=_join_head_bucket(
+                incoming.annotated, [h.annotated for h, _ in arms], unbound_any
+            ),
+            type_alias=_join_head_bucket(
+                incoming.type_alias, [h.type_alias for h, _ in arms], unbound_any
+            ),
+        ),
+        unbound_any,
+    )
 
 
 def _block_local_bindings(block: Node | None) -> set[str]:
@@ -420,6 +490,7 @@ class _RefCollector:
         self.refs: list[tuple[int, bool]] = []
         self.preserved: list[tuple[int, int]] = []
         self.issues: list[tuple[int, str]] = []
+        self._arm_unbound: set[str] = set()
 
     def _record_ref(self, byte_offset: int, *, in_string: bool) -> None:
         if self.new_name is not None and self.new_name in self.enclosing_bindings:
@@ -645,7 +716,7 @@ class _RefCollector:
             if not _scope_binds_name(body, self.name):
                 body_bindings = _block_local_bindings(body)
                 self.enclosing_bindings = self.enclosing_bindings | body_bindings
-                self._visit_scoped_block(body, pre_unbind=body_bindings)
+                self._visit_scoped_block(body)
         finally:
             self.heads, self.enclosing_bindings = saved_heads, saved_bindings
 
@@ -710,20 +781,96 @@ class _RefCollector:
         finally:
             self.heads, self.enclosing_bindings = saved_heads, saved_bindings
 
-    def _visit_scoped_block(
-        self, container: Node | None, *, pre_unbind: set[str] | None = None
-    ) -> None:
+    def _visit_scoped_block(self, container: Node | None) -> None:
         if container is None:
             return
-        if pre_unbind:
-            self.heads = _unbind_head_names(self.heads, pre_unbind)
         for child in container.named_children:
             stmt, _ = _unwrap_stmt(child)
             if stmt.type in ("import_statement", "import_from_statement"):
-                self.heads = _update_heads_for_stmt(stmt, self.heads)
+                self.heads, unbound = _update_heads_for_stmt(stmt, self.heads)
+                self._arm_unbound.update(unbound)
                 continue
             self.visit(child, in_type=False)
-            self.heads = _update_heads_for_stmt(stmt, self.heads)
+            self.heads, unbound = _update_heads_for_stmt(stmt, self.heads)
+            self._arm_unbound.update(unbound)
+
+    def _run_branch(
+        self, incoming: _TypingHeads, *nodes: Node | None
+    ) -> tuple[_TypingHeads, set[str]]:
+        self.heads = incoming
+        self._arm_unbound = set()
+        for node in nodes:
+            self.visit(node, in_type=False)
+        return self.heads, self._arm_unbound
+
+    def _visit_if_statement(self, node: Node) -> None:
+        incoming = self.heads
+        outer_unbound = self._arm_unbound
+        self.visit(node.child_by_field_name("condition"), in_type=False)
+        arms: list[tuple[_TypingHeads, set[str]]] = [
+            self._run_branch(incoming, node.child_by_field_name("consequence"))
+        ]
+        has_else = False
+        for alt in node.children_by_field_name("alternative"):
+            if alt.type == "elif_clause":
+                arms.append(
+                    self._run_branch(
+                        incoming,
+                        alt.child_by_field_name("condition"),
+                        alt.child_by_field_name("consequence"),
+                    )
+                )
+            elif alt.type == "else_clause":
+                has_else = True
+                arms.append(
+                    self._run_branch(incoming, alt.child_by_field_name(cs.FIELD_BODY))
+                )
+        if not has_else:
+            arms.append((incoming, set()))
+        self.heads, merged_unbound = _join_branch_heads(incoming, arms)
+        self._arm_unbound = outer_unbound | merged_unbound
+
+    def _visit_try_statement(self, node: Node) -> None:
+        incoming = self.heads
+        outer_unbound = self._arm_unbound
+        try_heads, try_unbound = self._run_branch(
+            incoming, node.child_by_field_name(cs.FIELD_BODY)
+        )
+        arms: list[tuple[_TypingHeads, set[str]]] = []
+        else_node: Node | None = None
+        finally_node: Node | None = None
+        for child in node.named_children:
+            if child.type in ("except_clause", "except_group_clause"):
+                arms.append(self._run_branch(incoming, *child.named_children))
+            elif child.type == "else_clause":
+                else_node = child
+            elif child.type == "finally_clause":
+                finally_node = child
+        if else_node is not None:
+            else_heads, else_unbound = self._run_branch(
+                try_heads, else_node.child_by_field_name(cs.FIELD_BODY)
+            )
+            arms.append((else_heads, try_unbound | else_unbound))
+        else:
+            arms.append((try_heads, try_unbound))
+        self.heads, merged_unbound = _join_branch_heads(incoming, arms)
+        self._arm_unbound = outer_unbound | merged_unbound
+        if finally_node is not None:
+            for child in finally_node.named_children:
+                self.visit(child, in_type=False)
+
+    def _visit_match_statement(self, node: Node) -> None:
+        incoming = self.heads
+        outer_unbound = self._arm_unbound
+        self.visit(node.child_by_field_name("subject"), in_type=False)
+        arms: list[tuple[_TypingHeads, set[str]]] = []
+        body = node.child_by_field_name(cs.FIELD_BODY)
+        if body is not None:
+            for clause in body.named_children:
+                if clause.type == "case_clause":
+                    arms.append(self._run_branch(incoming, *clause.named_children))
+        self.heads, merged_unbound = _join_branch_heads(incoming, arms)
+        self._arm_unbound = outer_unbound | merged_unbound
 
     def _visit_expr_node(self, node: Node, in_type: bool) -> bool:
         kind = node.type
@@ -750,7 +897,22 @@ class _RefCollector:
             return True
         return False
 
+    def _visit_branch_node(self, node: Node) -> bool:
+        kind = node.type
+        if kind == "if_statement":
+            self._visit_if_statement(node)
+            return True
+        if kind == "try_statement":
+            self._visit_try_statement(node)
+            return True
+        if kind == "match_statement":
+            self._visit_match_statement(node)
+            return True
+        return False
+
     def _visit_scope_node(self, node: Node) -> bool:
+        if self._visit_branch_node(node):
+            return True
         kind = node.type
         if kind in ("function_definition", "class_definition"):
             self._visit_func_or_class(node)
@@ -1021,28 +1183,257 @@ def _assignment_binds_local(stmt: Node, name: str) -> bool:
     return left is not None and name in _binding_names(left)
 
 
-def _has_competing_binding(
-    root: Node,
-    project: str,
-    rel_posix: str,
-    targets: set[str],
-    old_name: str,
+class _ReexportContext(NamedTuple):
+    repo_root: Path
+    project: str
+    member_qn: str
+    old_name: str
+    parser: Parser
+    new_name: str | None = None
+
+
+def _string_literal_value(node: Node) -> str | None:
+    if node.type not in ("string", "concatenated_string"):
+        return None
+    try:
+        val = ast.literal_eval(_node_text(node))
+    except (SyntaxError, ValueError):
+        return None
+    return val if isinstance(val, str) else None
+
+
+def _string_literals_from_seq(node: Node | None) -> list[str] | None:
+    if node is None or node.type not in ("list", "tuple"):
+        return None
+    out: list[str] = []
+    for child in node.named_children:
+        if child.type == "comment":
+            continue
+        val = _string_literal_value(child)
+        if val is None:
+            return None
+        out.append(val)
+    return out
+
+
+def _apply_all_call(inner: Node, names: set[str]) -> tuple[bool, bool]:
+    fn = inner.child_by_field_name("function")
+    if fn is None or fn.type != "attribute":
+        return False, True
+    if _node_text(fn.child_by_field_name("object")) != "__all__":
+        return False, True
+    method = _node_text(fn.child_by_field_name("attribute"))
+    arg_list = inner.child_by_field_name("arguments")
+    args = [
+        c
+        for c in (arg_list.named_children if arg_list is not None else ())
+        if c.type != "comment"
+    ]
+    if method == "append" and len(args) == 1:
+        val = _string_literal_value(args[0])
+        if val is None:
+            return True, False
+        names.add(val)
+        return True, True
+    if method == "extend" and len(args) == 1:
+        vals = _string_literals_from_seq(args[0])
+        if vals is None:
+            return True, False
+        names.update(vals)
+        return True, True
+    return True, False
+
+
+def _apply_all_assignment(
+    inner: Node, names: set[str], *, conditional: bool
+) -> tuple[bool, bool]:
+    left = inner.child_by_field_name("left")
+    if "__all__" not in _binding_names(left):
+        return False, True
+    if left is None or left.type != "identifier":
+        return True, False
+    vals = _string_literals_from_seq(inner.child_by_field_name("right"))
+    if vals is None:
+        return True, False
+    if not conditional:
+        names.clear()
+    names.update(vals)
+    return True, True
+
+
+def _apply_all_augmented(inner: Node, names: set[str]) -> tuple[bool, bool]:
+    if _node_text(inner.child_by_field_name("left")) != "__all__":
+        return False, True
+    vals = _string_literals_from_seq(inner.child_by_field_name("right"))
+    if vals is None:
+        return True, False
+    names.update(vals)
+    return True, True
+
+
+def _apply_all_stmt(
+    stmt: Node, names: set[str], *, conditional: bool
+) -> tuple[bool, bool]:
+    stmt, _ = _unwrap_stmt(stmt)
+    if stmt.type == "delete_statement":
+        deletes_all = any(
+            c.type == "identifier" and _node_text(c) == "__all__"
+            for c in stmt.named_children
+        )
+        return (True, False) if deletes_all else (False, True)
+    if stmt.type != "expression_statement" or not stmt.named_children:
+        return False, True
+    inner = stmt.named_children[0]
+    if inner.type == "assignment":
+        return _apply_all_assignment(inner, names, conditional=conditional)
+    if inner.type == "augmented_assignment":
+        return _apply_all_augmented(inner, names)
+    if inner.type == "call":
+        return _apply_all_call(inner, names)
+    return False, True
+
+
+def _iter_module_statements_with_cond(
+    container: Node, *, conditional: bool = False
+) -> Iterable[tuple[Node, bool]]:
+    for child in container.named_children:
+        if child.type == "block":
+            yield from _iter_module_statements_with_cond(child, conditional=conditional)
+        elif child.type in _CONTROL_CONTAINERS:
+            for branch in child.named_children:
+                if branch.type == "block" or branch.type in _CONTROL_CONTAINERS:
+                    yield from _iter_module_statements_with_cond(
+                        branch, conditional=True
+                    )
+        else:
+            yield child, conditional
+
+
+def _extract_static_all(root: Node) -> tuple[bool, frozenset[str] | None]:
+    """Return `(defines_all, static_names)` for top-level `__all__` in `root`."""
+    saw_all = False
+    names: set[str] = set()
+    for stmt, conditional in _iter_module_statements_with_cond(root):
+        touched, static_ok = _apply_all_stmt(stmt, names, conditional=conditional)
+        if not touched:
+            continue
+        saw_all = True
+        if not static_ok:
+            return True, None
+    return saw_all, (frozenset(names) if saw_all else None)
+
+
+def _sibling_pair(rel_path: str) -> tuple[str, str]:
+    posix = PurePosixPath(rel_path)
+    return posix.with_suffix(cs.EXT_PYI).as_posix(), posix.with_suffix(
+        cs.EXT_PY
+    ).as_posix()
+
+
+def _module_exports_via_wildcard(
+    repo_root: Path, rel_path: str, old_name: str, parser: Parser
 ) -> bool:
-    """Whether `root` also binds `old_name` from a local def, another module,
-    or a different imported symbol aliased to `old_name`."""
-    if _find_declarations_in_block(root, (old_name,)):
+    """Whether `from <module> import *` exports `old_name`."""
+    stub_rel, py_rel = _sibling_pair(rel_path)
+    for cand in (stub_rel, py_rel):
+        parsed = _parse_stub(repo_root, cand, parser)
+        if parsed is None:
+            continue
+        has_all, static_names = _extract_static_all(parsed.root)
+        if has_all:
+            return static_names is not None and old_name in static_names
+    return not old_name.startswith("_")
+
+
+def _module_qn_candidate_paths(
+    repo_root: Path, project: str, module_qn: str
+) -> list[str]:
+    prefix = f"{project}{cs.SEPARATOR_DOT}"
+    if not module_qn.startswith(prefix):
+        return []
+    sub = module_qn[len(prefix) :].replace(cs.SEPARATOR_DOT, "/")
+    candidates: list[str] = []
+    for root_prefix in ("", "src/"):
+        for suffix in (
+            cs.EXT_PYI,
+            cs.EXT_PY,
+            f"/__init__{cs.EXT_PYI}",
+            f"/__init__{cs.EXT_PY}",
+        ):
+            rel = f"{root_prefix}{sub}{suffix}"
+            if is_regular_file(repo_root / rel):
+                candidates.append(rel)
+    return candidates
+
+
+def _module_qn_exports_via_wildcard(
+    ctx: _ReexportContext,
+    module_qn: str,
+    seen: set[str] | None = None,
+) -> bool:
+    """Whether non-target project module `module_qn` exports `ctx.old_name` via `*`."""
+    visited = seen if seen is not None else set()
+    if module_qn in visited:
+        return False
+    visited.add(module_qn)
+    candidates = _module_qn_candidate_paths(ctx.repo_root, ctx.project, module_qn)
+    if not candidates:
+        return False
+    primary = candidates[0]
+    if not _module_exports_via_wildcard(
+        ctx.repo_root, primary, ctx.old_name, ctx.parser
+    ):
+        return False
+    parsed = _parse_stub(ctx.repo_root, primary, ctx.parser)
+    if parsed is None:
+        return False
+    has_all, static_names = _extract_static_all(parsed.root)
+    if has_all:
+        return static_names is not None and ctx.old_name in static_names
+    if _find_declarations_in_block(parsed.root, (ctx.old_name,)) or (
+        _has_competing_non_decl_binding(parsed.root, ctx.old_name)
+    ):
         return True
-    for raw_stmt in _iter_block_statements(root):
+    for raw_stmt in _iter_block_statements(parsed.root):
         stmt, _ = _unwrap_stmt(raw_stmt)
-        if _assignment_binds_local(stmt, old_name):
+        if stmt.type == "import_from_statement" and any(
+            c.type == "wildcard_import" for c in stmt.named_children
+        ):
+            nested = _resolve_import_from_module(
+                ctx.project, parsed.path, stmt.child_by_field_name("module_name")
+            )
+            if nested and _module_qn_exports_via_wildcard(ctx, nested, visited):
+                return True
+    return False
+
+
+def _has_competing_binding(
+    stub: _ParsedStub,
+    ctx: _ReexportContext,
+    targets: set[str],
+) -> bool:
+    """Whether `stub` also binds `old_name` from a local def, another module,
+    a different imported symbol aliased to `old_name`, or another wildcard import."""
+    if _find_declarations_in_block(stub.root, (ctx.old_name,)):
+        return True
+    for raw_stmt in _iter_block_statements(stub.root):
+        stmt, _ = _unwrap_stmt(raw_stmt)
+        if _assignment_binds_local(stmt, ctx.old_name):
             return True
-        if stmt.type == "import_statement" and _import_binds_local(stmt, old_name):
+        if stmt.type == "import_statement" and _import_binds_local(stmt, ctx.old_name):
             return True
         if stmt.type == "import_from_statement":
             resolved = _resolve_import_from_module(
-                project, rel_posix, stmt.child_by_field_name("module_name")
+                ctx.project, stub.path, stmt.child_by_field_name("module_name")
             )
-            if _import_binds_competing_local(stmt, old_name, resolved in targets):
+            if _import_binds_competing_local(stmt, ctx.old_name, resolved in targets):
+                return True
+            if (
+                resolved
+                and resolved not in targets
+                and any(c.type == "wildcard_import" for c in stmt.named_children)
+                and _module_qn_exports_via_wildcard(ctx, resolved)
+            ):
                 return True
     return False
 
@@ -1060,34 +1451,56 @@ def _target_module_qns(
     return qns
 
 
+def _append_preserved_bare_refs(
+    found: list[StubSite],
+    seen_pos: set[tuple[int, int]],
+    stub: _ParsedStub,
+    ctx: _ReexportContext,
+) -> None:
+    collector = _RefCollector(ctx.old_name, stub.view, ctx.parser)
+    collector.visit(stub.root)
+    for line, col, in_str in collector.resolved_refs():
+        if (line, col) in seen_pos or in_str:
+            continue
+        seen_pos.add((line, col))
+        found.append(
+            StubSite(
+                stub.path,
+                line,
+                col,
+                ctx.member_qn,
+                rebinds_local=False,
+                preserve_only=True,
+            )
+        )
+
+
 def _reexport_sites_in_stub(
     stub: _ParsedStub,
-    project: str,
+    ctx: _ReexportContext,
     targets: set[str],
-    member_qn: str,
-    old_name: str,
-    parser: Parser,
-    *,
-    new_name: str | None = None,
+    wildcard_targets: set[str],
 ) -> tuple[list[StubSite], bool, list[str]]:
     found: list[StubSite] = []
     rebinds_any = False
-    competing = _has_competing_binding(stub.root, project, stub.path, targets, old_name)
+    non_exporting_wildcard = False
+    competing = _has_competing_binding(stub, ctx, targets)
     for raw_stmt in _iter_block_statements(stub.root):
         stmt, _ = _unwrap_stmt(raw_stmt)
         if stmt.type != "import_from_statement":
             continue
         resolved = _resolve_import_from_module(
-            project, stub.path, stmt.child_by_field_name("module_name")
+            ctx.project, stub.path, stmt.child_by_field_name("module_name")
         )
         if resolved not in targets:
             continue
-        if not competing and any(
-            child.type == "wildcard_import" for child in stmt.named_children
-        ):
-            rebinds_any = True
+        if any(child.type == "wildcard_import" for child in stmt.named_children):
+            if not competing and resolved in wildcard_targets:
+                rebinds_any = True
+            elif resolved not in wildcard_targets:
+                non_exporting_wildcard = True
         for token, rebinds_local, preserve_only, keep_alias in _matching_import_tokens(
-            stmt, old_name, preserve_local=competing
+            stmt, ctx.old_name, preserve_local=competing
         ):
             rebinds_any = rebinds_any or rebinds_local
             found.append(
@@ -1095,26 +1508,28 @@ def _reexport_sites_in_stub(
                     stub.path,
                     token.start_point[0] + 1,
                     token.start_point[1],
-                    member_qn,
+                    ctx.member_qn,
                     rebinds_local=rebinds_local,
                     preserve_only=preserve_only,
                     keep_alias=keep_alias,
                 )
             )
     issues: list[str] = []
+    seen_pos = {(item.line, item.col) for item in found}
     if rebinds_any:
-        seen_pos = {(item.line, item.col) for item in found}
         issues.extend(
             _append_in_stub_refs(
                 found,
                 seen_pos,
                 stub,
-                old_name,
-                member_qn,
-                parser,
-                new_name=new_name,
+                ctx.old_name,
+                ctx.member_qn,
+                ctx.parser,
+                new_name=ctx.new_name,
             )
         )
+    elif non_exporting_wildcard:
+        _append_preserved_bare_refs(found, seen_pos, stub, ctx)
     return found, rebinds_any, issues
 
 
@@ -1134,6 +1549,38 @@ def _iter_skipped_stubs(repo_root: Path) -> Iterable[str]:
             yield rel_path_str
 
 
+def _expand_reexport_targets(
+    parsed: list[_ParsedStub],
+    ctx: _ReexportContext,
+    targets: set[str],
+    wildcard_targets: set[str],
+) -> set[str]:
+    reexporting_paths: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for stub in parsed:
+            if stub.path in reexporting_paths:
+                continue
+            _found, rebinds_any, _issues = _reexport_sites_in_stub(
+                stub, ctx, targets, wildcard_targets
+            )
+            if not rebinds_any:
+                continue
+            reexporting_paths.add(stub.path)
+            stub_qn = _stub_module_qn(ctx.project, stub.path)
+            stub_targets = _target_module_qns(ctx.project, stub_qn, stub.path)
+            before_t, before_w = len(targets), len(wildcard_targets)
+            targets.update(stub_targets)
+            if _module_exports_via_wildcard(
+                ctx.repo_root, stub.path, ctx.old_name, ctx.parser
+            ):
+                wildcard_targets.update(stub_targets)
+            if len(targets) > before_t or len(wildcard_targets) > before_w:
+                changed = True
+    return reexporting_paths
+
+
 def stub_reexport_sites(
     repo_root: Path,
     project: str,
@@ -1149,36 +1596,25 @@ def stub_reexport_sites(
     natural = qn_markers.strip_dup_marker(member_qn)
     if natural != f"{target_module_qn}{cs.SEPARATOR_DOT}{old_name}":
         return StubReexportScan([], set(), [])
+    ctx = _ReexportContext(repo_root, project, member_qn, old_name, parser, new_name)
     targets = _target_module_qns(project, target_module_qn, module_path)
+    wildcard_targets = (
+        set(targets)
+        if _module_exports_via_wildcard(repo_root, module_path, old_name, parser)
+        else set()
+    )
     parsed = [
         stub
         for rel_posix in _iter_skipped_stubs(repo_root)
         if (stub := _parse_stub(repo_root, rel_posix, parser)) is not None
     ]
-    reexporting_paths: set[str] = set()
-    changed = True
-    while changed:
-        changed = False
-        for stub in parsed:
-            if stub.path in reexporting_paths:
-                continue
-            _found, rebinds_any, _issues = _reexport_sites_in_stub(
-                stub, project, targets, member_qn, old_name, parser, new_name=new_name
-            )
-            if rebinds_any:
-                reexporting_paths.add(stub.path)
-                stub_qn = _stub_module_qn(project, stub.path)
-                before = len(targets)
-                targets.update(_target_module_qns(project, stub_qn, stub.path))
-                if len(targets) > before:
-                    changed = True
-
+    reexporting_paths = _expand_reexport_targets(parsed, ctx, targets, wildcard_targets)
     sites: list[StubSite] = []
     issues: list[str] = []
     seen_keys: set[tuple[str, int, int]] = set()
     for stub in parsed:
         found, _rebinds, stub_issues = _reexport_sites_in_stub(
-            stub, project, targets, member_qn, old_name, parser, new_name=new_name
+            stub, ctx, targets, wildcard_targets
         )
         issues.extend(stub_issues)
         for item in found:
