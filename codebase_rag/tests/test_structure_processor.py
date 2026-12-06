@@ -655,3 +655,69 @@ class TestStructureProcessorSlots:
         assert hasattr(processor, "project_name")
         assert hasattr(processor, "queries")
         assert hasattr(processor, "structural_elements")
+
+
+def test_scoped_identify_structure_rebinds_parent_to_retained_container_identity(
+    temp_repo: Path,
+    processor: StructureProcessor,
+    mock_ingestor: MagicMock,
+) -> None:
+    """A scoped `identify_structure(only=...)` must attach scoped rows to the
+    parent container's RETAINED identity when the parent is outside `only`."""
+    outer = temp_repo / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    (outer / "__init__.py").touch()
+    (inner / "__init__.py").touch()
+
+    processor.identify_structure()
+    assert processor.structural_elements[Path("outer")] == "test_project.outer"
+    assert (
+        processor.structural_elements[Path("outer/inner")] == "test_project.outer.inner"
+    )
+
+    # Both packages lose `__init__.py`, but only `outer/inner` is in scope.
+    (outer / "__init__.py").unlink()
+    (inner / "__init__.py").unlink()
+    mock_ingestor.reset_mock()
+
+    processor.identify_structure(only={"outer/inner"})
+
+    assert processor.structural_elements[Path("outer")] == "test_project.outer"
+    assert processor.structural_elements[Path("outer/inner")] is None
+    emitted_nodes = [
+        (call.args[0], call.args[1]["path"])
+        for call in mock_ingestor.ensure_node_batch.call_args_list
+    ]
+    assert emitted_nodes == [("Folder", "outer/inner")]
+    emitted_rels = [
+        (call.args[0], call.args[1], call.args[2])
+        for call in mock_ingestor.ensure_relationship_batch.call_args_list
+    ]
+    assert len(emitted_rels) == 1
+    start, rel_type, _end = emitted_rels[0]
+    assert start == ("Package", "qualified_name", "test_project.outer")
+    assert rel_type == "CONTAINS_FOLDER"
+
+    # Reverse direction: outer was a Folder, gains `__init__.py` out of scope,
+    # while `outer/inner` gains `__init__.py` in scope.
+    processor.identify_structure()
+    assert processor.structural_elements[Path("outer")] is None
+    (outer / "__init__.py").touch()
+    (inner / "__init__.py").touch()
+    mock_ingestor.reset_mock()
+
+    processor.identify_structure(only={"outer/inner"})
+
+    assert processor.structural_elements[Path("outer")] is None
+    assert (
+        processor.structural_elements[Path("outer/inner")] == "test_project.outer.inner"
+    )
+    emitted_rels = [
+        (call.args[0], call.args[1], call.args[2])
+        for call in mock_ingestor.ensure_relationship_batch.call_args_list
+    ]
+    assert len(emitted_rels) == 1
+    start, rel_type, _end = emitted_rels[0]
+    assert start == ("Folder", "absolute_path", outer.resolve().as_posix())
+    assert rel_type == "CONTAINS_PACKAGE"

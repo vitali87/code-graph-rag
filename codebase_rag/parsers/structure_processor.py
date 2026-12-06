@@ -5,10 +5,11 @@ from typing import NamedTuple
 
 from .. import constants as cs
 from .. import engine_frame
-from ..engine_frame import ContainedRow
+from ..engine_frame import ContainedRow, RelationshipRow
 from ..language_spec import LANGUAGE_SPECS
 from ..services import IngestorProtocol
-from ..types_defs import LanguageQueries
+from ..types_defs import LanguageQueries, NodeIdentifier
+from ..utils.path_utils import cached_resolve_posix
 
 
 class StructureSummary(NamedTuple):
@@ -108,6 +109,46 @@ class StructureProcessor:
             (key.as_posix(), qn) for key, qn in self.structural_elements.items()
         )
 
+    def _get_parent_identifier(
+        self, parent_rel_path: Path, parent_container_qn: str | None
+    ) -> NodeIdentifier:
+        if parent_rel_path == Path(cs.PATH_CURRENT_DIR):
+            return (cs.NodeLabel.PROJECT, cs.KEY_NAME, self.project_name)
+        if parent_container_qn:
+            return (cs.NodeLabel.PACKAGE, cs.KEY_QUALIFIED_NAME, parent_container_qn)
+        return (
+            cs.NodeLabel.FOLDER,
+            cs.KEY_ABSOLUTE_PATH,
+            cached_resolve_posix(self.repo_path / parent_rel_path),
+        )
+
+    def _rebind_scoped_row(
+        self, row: ContainedRow, kept_keys: set[str]
+    ) -> ContainedRow:
+        rel = _row_path(row)
+        if rel is None or rel == cs.PATH_CURRENT_DIR:
+            return row
+        parent_rel = Path(rel).parent
+        if (
+            parent_rel == Path(cs.PATH_CURRENT_DIR)
+            or parent_rel.as_posix() in kept_keys
+            or parent_rel not in self.structural_elements
+        ):
+            return row
+        start = self._get_parent_identifier(
+            parent_rel, self.structural_elements[parent_rel]
+        )
+        if start == row.relationship.start:
+            return row
+        return ContainedRow(
+            node=row.node,
+            relationship=RelationshipRow(
+                start=start,
+                rel_type=row.relationship.rel_type,
+                end=row.relationship.end,
+            ),
+        )
+
     def _write(self, row: ContainedRow) -> None:
         """Write a node, then the edge from what contains it."""
         self.ingestor.ensure_node_batch(row.node.label, dict(row.node.properties))
@@ -159,7 +200,11 @@ class StructureProcessor:
             self.frame_elements = tuple(
                 (key.as_posix(), qn) for key, qn in self.structural_elements.items()
             )
-            rows = [row for row in found.rows if _row_path(row) in kept_keys]
+            rows = [
+                self._rebind_scoped_row(row, kept_keys)
+                for row in found.rows
+                if _row_path(row) in kept_keys
+            ]
         if emit:
             for row in rows:
                 self._write(row)

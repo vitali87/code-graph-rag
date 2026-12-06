@@ -431,8 +431,7 @@ def _opens_for_reading(path: Path) -> bool:
 
 def _hash_file_with_bytes(filepath: Path) -> tuple[str, bytes] | None:
     try:
-        with open(filepath, "rb") as f:
-            data = f.read()
+        data = filepath.read_bytes()
     except OSError as e:
         logger.warning(ls.FILE_UNREADABLE, path=filepath, error=e)
         return None
@@ -8724,7 +8723,7 @@ class GraphUpdater:
             preexisting_paths,
         )
         scan = _FileScan()
-        self._apply_file_changes(scan, chosen, eligible_files)
+        self._apply_file_changes(scan, chosen, eligible_files, old_hashes)
         if scan.single_gone_key is not None:
             eligible_files = []
         self._restore_unreadable_flux_claims(scan.unreadable_keys)
@@ -8856,6 +8855,8 @@ class GraphUpdater:
         # captured and any subtree deleted, so a write that fails leaves the
         # graph as it was, and a failing parse still leaves the plan.
         deleted_keys = set(chosen.deleted) - scan.unreadable_keys
+        if scan.single_gone_key is not None:
+            deleted_keys.add(scan.single_gone_key)
         self._write_file_plan(
             eligible_files, scan, is_full_build, deleted_keys | deleted_set
         )
@@ -8869,6 +8870,13 @@ class GraphUpdater:
         }
 
         pre_parsed = self._pre_parse_changed_files(scan.changed_entries)
+        # Build the File rows for every changed file in the Rust frame
+        # (engine_frame.py) BEFORE deleting stale subtrees, so a failure here
+        # leaves the existing subtrees and inbound edges intact.
+        structure = self.factory.structure_processor
+        structure.settle_file_rows(
+            [filepath for filepath, _key, _new, _bytes in scan.changed_entries]
+        )
         self._flush_frontend_emission()
         # Every old subtree goes BEFORE any file of this run is parsed, not
         # one by one as each file is reached: a same-stem sibling parsed
@@ -8909,12 +8917,6 @@ class GraphUpdater:
             (*reindexed_keys, *deleted_before_parse, *added_keys),
         )
 
-        # Build the File rows for every changed file in the Rust frame
-        # (engine_frame.py), written as each file is processed.
-        structure = self.factory.structure_processor
-        structure.settle_file_rows(
-            [filepath for filepath, _key, _new, _bytes in scan.changed_entries]
-        )
         # The frame's module-name plan is compared on a run whose map starts
         # empty: one that reloaded Module rows from the graph, or kept an
         # earlier run's, also holds names no file of this run claimed
@@ -9088,34 +9090,105 @@ class GraphUpdater:
             self._graph_state_unknown = True
         return preexisting_paths
 
+    def _single_target_vanished(self, filepath: Path) -> bool:
+        if self._single_file is None or filepath != self._single_file:
+            return False
+        try:
+            os.lstat(filepath)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return False
+
+    def _record_unreadable_change(self, scan: _FileScan, path: Path, key: str) -> None:
+        scan.current_file_keys.discard(key)
+        scan.new_hashes.pop(key, None)
+        if self._single_target_vanished(path):
+            scan.single_gone_key = key
+            return
+        scan.unreadable_count += 1
+        scan.unreadable_keys.add(key)
+        if not _vanished(path):
+            scan.new_hashes[key] = cs.HASH_CACHE_UNREADABLE
+
+    def _out_of_snapshot_keys(
+        self,
+        chosen: engine_frame.FileChanges,
+        paths: Mapping[str, Path],
+        known_dirs: set[str],
+    ) -> tuple[set[str], bool]:
+        if self._single_file is not None:
+            return set(), False
+        deferred = {
+            key
+            for key in (*chosen.current, *chosen.unreadable)
+            if key not in paths
+            or (known_dirs and PurePosixPath(key).parent.as_posix() not in known_dirs)
+        }
+        mtimes_drifted = bool(deferred) or (
+            bool(known_dirs)
+            and chosen.mtimes is not None
+            and any(directory not in known_dirs for directory, _ in chosen.mtimes)
+        )
+        return deferred, mtimes_drifted
+
+    @staticmethod
+    def _drop_deferred_changes(
+        scan: _FileScan,
+        deferred: set[str],
+        old_hashes: FileHashCache,
+    ) -> None:
+        for key in deferred:
+            if key in old_hashes:
+                scan.new_hashes[key] = cs.HASH_CACHE_UNREADABLE
+            else:
+                scan.new_hashes.pop(key, None)
+
     def _apply_file_changes(
         self,
         scan: _FileScan,
         chosen: engine_frame.FileChanges,
         eligible_files: list[tuple[Path, str]],
+        old_hashes: FileHashCache,
     ) -> None:
         """Populate `scan`, folder times and watermark from the Rust frame's
         change detection (#3766)."""
         paths = {key: path for path, key in eligible_files}
+        known_dirs = {
+            rel.as_posix()
+            for rel in self.factory.structure_processor.structural_elements
+        }
+        deferred, mtimes_drifted = self._out_of_snapshot_keys(chosen, paths, known_dirs)
         scan.new_hashes = dict(chosen.hashes)
-        scan.unreadable_keys = set(chosen.unreadable)
-        scan.unreadable_count = len(chosen.unreadable)
-        scan.current_file_keys = set(chosen.current)
+        scan.unreadable_keys = set(chosen.unreadable) - deferred
+        scan.current_file_keys = set(chosen.current) - deferred
+        self._drop_deferred_changes(scan, deferred, old_hashes)
+        scan.unreadable_count = len(scan.unreadable_keys)
         scan.single_gone_key = chosen.gone
+        in_snapshot_changed = [
+            (key, is_new) for key, is_new in chosen.changed if key not in deferred
+        ]
+        scan.skipped_count = len(scan.current_file_keys) - len(in_snapshot_changed)
         changed = []
-        for key, is_new in chosen.changed:
+        for key, is_new in in_snapshot_changed:
             path = paths.get(key, self.repo_path / key)
             data = self._delombok_overlay.get(key)
             if data is None:
-                data = _read_bytes(path)
+                hashed = _hash_file_with_bytes(path)
+                if hashed is None:
+                    self._record_unreadable_change(scan, path, key)
+                    continue
+                scan.new_hashes[key], data = hashed
             if is_new:
                 logger.debug(ls.FILE_HASH_NEW, path=key)
             else:
                 logger.debug(ls.FILE_HASH_CHANGED, path=key)
             changed.append((path, key, is_new, data))
         scan.changed_entries = changed
-        scan.skipped_count = len(chosen.current) - len(chosen.changed)
-        if chosen.mtimes is not None:
+        if mtimes_drifted:
+            self._collected_dir_mtimes = {}
+        elif chosen.mtimes is not None:
             self._collected_dir_mtimes = dict(chosen.mtimes)
         self._pending_cache_observed_at = chosen.stamp
 

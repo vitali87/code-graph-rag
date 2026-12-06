@@ -237,3 +237,68 @@ def test_an_unreadable_but_present_target_is_not_treated_as_deleted(
     # but unchanged (bot review).
     assert before["module_a.py"] != cs.HASH_CACHE_UNREADABLE
     assert _cache(temp_repo).get("module_a.py") == cs.HASH_CACHE_UNREADABLE
+
+
+def test_a_single_file_under_unreadable_parent_is_not_deleted(
+    temp_repo: Path,
+) -> None:
+    """Permission denied on a single-file target's parent directory after
+    eligibility is checked is an unreadable error, not disappearance: existing
+    rows stay and the cache marks the target for retry."""
+    import pytest
+
+    from codebase_rag import engine_frame
+
+    pkg = temp_repo / "pkg"
+    pkg.mkdir()
+    target = pkg / "module_a.py"
+    target.write_text("def func_a():\n    return 1\n", encoding="utf-8")
+    (temp_repo / "module_b.py").write_text(
+        "def func_b():\n    return 2\n", encoding="utf-8"
+    )
+    store = _StatefulIngestor()
+    _create_graph_updater(temp_repo, store).run()
+    store.flush_all()
+
+    # Verify chmod 000 blocks stat on this host before mutating mid-run.
+    os.chmod(pkg, 0o000)
+    try:
+        try:
+            os.stat(target)
+        except PermissionError:
+            pass
+        else:
+            pytest.skip("mode bits do not block access on this host")
+    finally:
+        os.chmod(pkg, 0o755)
+
+    updater = _create_graph_updater(target, store)
+    real_changes = engine_frame.frame_changes
+
+    def _lock_parent_then_changes(
+        baseline: engine_frame.ChangeBaseline,
+        inputs: engine_frame.StateInputs,
+        single: tuple[Path, str | None] | None,
+        graph_paths: frozenset[str] | None,
+    ) -> engine_frame.FileChanges | None:
+        os.chmod(pkg, 0o000)
+        return real_changes(baseline, inputs, single, graph_paths)
+
+    try:
+        with (
+            patch.object(engine_frame, "frame_changes", _lock_parent_then_changes),
+            patch.object(store, "execute_write", wraps=store.execute_write) as spy,
+        ):
+            updater.run()
+        store.flush_all()
+    finally:
+        os.chmod(pkg, 0o755)
+
+    deletes = [
+        query
+        for query, _params in _writes(spy)
+        if query in (cs.CYPHER_DELETE_MODULE, cs.CYPHER_DELETE_FILE)
+    ]
+    assert not deletes, f"unreadable target under locked dir was deleted: {deletes}"
+    assert ("Function", "proj.pkg.module_a.func_a") in store.nodes
+    assert _cache(temp_repo).get("pkg/module_a.py") == cs.HASH_CACHE_UNREADABLE
