@@ -809,9 +809,21 @@ class TestCppChangeSignature:
                 "c_cases.c": (
                     "int retype_fn(int x);\n"
                     "int retype_fn(int x) { return x; }\n"
+                    "int diff_names(int size, int *n);\n"
+                    "int diff_names(int n, int *a) { return *a; }\n"
+                    "int unnamed_proto(int, int *n);\n"
+                    "int unnamed_proto(int n, int *a) { return *a; }\n"
+                    "enum { k = 4 };\n"
+                    "int vla_proto(int k, int *a);\n"
+                    "int vla_proto(int sz, int *a) { return *a; }\n"
                     "int dep_fn(int n, int *a) { return a[0]; }\n"
                     "int undep_fn(int n, int a[n]) { return a[0]; }\n"
                     "int c_pack(int a, int unused) { return a; }\n"
+                ),
+                "pub_cpp.cpp": "int pub_ov(int x) { return x; }\n",
+                "other_cpp.cpp": (
+                    "int pub_ov(int x);\n"
+                    "static int pub_ov(double d) { return (int)d; }\n"
                 ),
                 "pack_caller.cpp": (
                     'extern "C" int c_pack(int a, int unused);\n'
@@ -879,6 +891,73 @@ class TestCppChangeSignature:
         c_cases = (root / "c_cases.c").read_text(encoding="utf-8")
         assert "int retype_fn(long x);" in c_cases
         assert "int retype_fn(long x) { return x; }" in c_cases
+
+        # 3a2. Retyping preserves prototype parameter names (`size` vs `n`) so names never collide.
+        diff_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.c_cases.diff_names",
+            ["long n", "a"],
+            reingest=updater.reingest,
+        )
+        assert diff_rep.applied, diff_rep.message
+        c_cases = (root / "c_cases.c").read_text(encoding="utf-8")
+        assert "int diff_names(long size, int *n);" in c_cases
+        assert "int diff_names(long n, int *a) { return *a; }" in c_cases
+
+        # 3a3. Adding a param colliding with a prototype's own param name refuses.
+        with pytest.raises(SignatureRefused, match="declares `size` more than once"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.c_cases.diff_names",
+                ["n", "a", "int size"],
+                mapping={"size": "=0"},
+                dry_run=True,
+            )
+
+        # 3a3b. Retyping an unnamed prototype param keeps it unnamed so it cannot collide.
+        unnamed_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.c_cases.unnamed_proto",
+            ["long n", "a"],
+            reingest=updater.reingest,
+        )
+        assert unnamed_rep.applied, unnamed_rep.message
+        c_cases = (root / "c_cases.c").read_text(encoding="utf-8")
+        assert "int unnamed_proto(long, int *n);" in c_cases
+        assert "int unnamed_proto(long n, int *a) { return *a; }" in c_cases
+
+        # 3a3c. Reordering refuses when the rendered prototype introduces a VLA param dependency.
+        with pytest.raises(SignatureRefused, match="references `k`"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.c_cases.vla_proto",
+                ["int a[k]", "sz"],
+                dry_run=True,
+            )
+
+        # 3a4. C++ file with public `int pub_ov(int);` and unrelated `static int pub_ov(double)`
+        #      still updates the public declaration while leaving the private overload alone.
+        pub_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.pub_cpp.pub_ov",
+            ["x", "int y"],
+            mapping={"y": "=0"},
+            reingest=updater.reingest,
+        )
+        assert pub_rep.applied, pub_rep.message
+        other_cpp = (root / "other_cpp.cpp").read_text(encoding="utf-8")
+        assert "int pub_ov(int x, int y);" in other_cpp
+        assert "static int pub_ov(double d) { return (int)d; }" in other_cpp
 
         # 3b. Rendered VLA dependency `["int a[n]", "n"]` refuses; removing VLA `["int *a", "n"]` passes.
         with pytest.raises(SignatureRefused, match="references `n`"):

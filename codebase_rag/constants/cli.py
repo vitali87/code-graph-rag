@@ -1445,6 +1445,10 @@ SIGNATURE_C_PARAM_ORDER = (
     "Cannot reorder parameter `{name}` of {qn} before `{dep}`: `{name}` "
     "references `{dep}` in its declaration"
 )
+SIGNATURE_C_DUPLICATE_PROTO_PARAM = (
+    "Cannot change the signature of {qn}: prototype at {path}:{line} "
+    "declares `{name}` more than once"
+)
 SIGNATURE_DIALECT_OPERATOR = (
     "Cannot change the signature of {qn}: an operator overload has fixed arity"
 )

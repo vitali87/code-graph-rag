@@ -312,18 +312,22 @@ def refuse_param_order_dependencies(
     source: bytes,
 ) -> None:
     """Refuse rendered parameter lists where a declaration references a later parameter."""
-    entries: list[tuple[str, Node, frozenset[int]]] = []
+    entries: list[tuple[str | None, Node, frozenset[int]]] = []
     for child in pnode.named_children:
         pident = param_declarator_name(child)
         if pident is None:
-            continue
-        entries.append((_text(pident, source), child, frozenset({pident.id})))
-    names = [entry[0] for entry in entries]
+            entries.append((None, child, frozenset()))
+        else:
+            entries.append((_text(pident, source), child, frozenset({pident.id})))
     for idx, (name, child, skip) in enumerate(entries):
-        for later in names[idx + 1 :]:
-            if _has_identifier_skipping(child, later, _IDENT_TYPES, skip):
+        for later, _later_child, _later_skip in entries[idx + 1 :]:
+            if later is not None and _has_identifier_skipping(
+                child, later, _IDENT_TYPES, skip
+            ):
                 raise SignatureRefused(
-                    cs.SIGNATURE_C_PARAM_ORDER.format(name=name, dep=later, qn=qn)
+                    cs.SIGNATURE_C_PARAM_ORDER.format(
+                        name=name or _text(child, source), dep=later, qn=qn
+                    )
                 )
 
 

@@ -18,6 +18,7 @@ from .signature_c import (
     declarator_name_node,
     is_void_only_params,
     param_declarator_name,
+    refuse_param_order_dependencies,
     unwrap_function_declarator,
 )
 from .signature_spec import (
@@ -78,6 +79,7 @@ class _ProtoMatch(NamedTuple):
     source: bytes
     param_texts: tuple[str, ...]
     param_optional: tuple[bool, ...]
+    param_names: tuple[str | None, ...]
     is_file_local: bool
 
 
@@ -430,12 +432,18 @@ def _extract_proto_match(
     path: str, params: Node, source: bytes, *, is_file_local: bool
 ) -> _ProtoMatch:
     if is_void_only_params(params, source):
-        return _ProtoMatch(path, params, source, (), (), is_file_local)
+        return _ProtoMatch(path, params, source, (), (), (), is_file_local)
     texts = tuple(_text(c, source) for c in params.named_children)
     opts = tuple(
         c.type == "optional_parameter_declaration" for c in params.named_children
     )
-    return _ProtoMatch(path, params, source, texts, opts, is_file_local)
+    names = tuple(
+        _text(ident, source)
+        if (ident := param_declarator_name(c)) is not None
+        else None
+        for c in params.named_children
+    )
+    return _ProtoMatch(path, params, source, texts, opts, names, is_file_local)
 
 
 def _refuse_unsafe_proto(
@@ -468,7 +476,34 @@ def _node_matches_symbol(
     return func_decl, is_local
 
 
-def _file_declares_private(root: Node, source: bytes, identity: _DeclIdentity) -> bool:
+def _decl_matches_cpp_overload(
+    func_decl: Node,
+    source: bytes,
+    identity: _DeclIdentity,
+    *,
+    fail_closed: bool,
+) -> bool:
+    if _qualifiers_of(func_decl, source) != identity.qualifiers:
+        return False
+    params = func_decl.child_by_field_name(cs.FIELD_PARAMETERS)
+    decl_types = (
+        _normalized_param_types(params, source, is_cpp=True)
+        if params is not None
+        else None
+    )
+    if decl_types is None:
+        return fail_closed
+    return decl_types == identity.param_types
+
+
+def _file_declares_private(
+    root: Node,
+    source: bytes,
+    identity: _DeclIdentity,
+    *,
+    is_cpp: bool,
+    fail_closed: bool,
+) -> bool:
     """True when `root` declares a file-local (`static`/anon-ns) symbol matching `identity`."""
     stack: list[Node] = [root]
     while stack:
@@ -476,7 +511,10 @@ def _file_declares_private(root: Node, source: bytes, identity: _DeclIdentity) -
         if node.type in _DECL_TYPES or node.type == "function_definition":
             found = _node_matches_symbol(node, source, identity)
             if found is not None and found[1]:
-                return True
+                if not is_cpp or _decl_matches_cpp_overload(
+                    found[0], source, identity, fail_closed=fail_closed
+                ):
+                    return True
         stack.extend(reversed(node.named_children))
     return False
 
@@ -506,6 +544,8 @@ def _classify_decl_node(
     node: Node,
     source: bytes,
     target: _ScanTarget,
+    *,
+    skip_exact_match: bool = False,
 ) -> _ProtoMatch | None:
     matched = _matching_decl_params(path, node, source, target)
     if matched is None:
@@ -519,6 +559,8 @@ def _classify_decl_node(
         _check_cpp_collision(target, decl_types)
         return None
     if decl_types == target.identity.param_types:
+        if skip_exact_match:
+            return None
         return _extract_proto_match(path, params, source, is_file_local=is_local)
     if not target.is_cpp:
         _refuse_unsafe_proto(target.header, path, params, source)
@@ -543,9 +585,10 @@ def _check_cpp_collision(target: _ScanTarget, decl_types: tuple[str, ...]) -> No
 def _scan_file_decls(
     path: str, root: Node, source: bytes, target: _ScanTarget
 ) -> list[_ProtoMatch]:
-    if path not in target.tu_paths and _file_declares_private(
-        root, source, target.identity
-    ):
+    has_private = path not in target.tu_paths and _file_declares_private(
+        root, source, target.identity, is_cpp=target.is_cpp, fail_closed=False
+    )
+    if has_private and not target.is_cpp:
         # An `extern` redeclaration after a file-local `static` declaration in
         # another translation unit inherits internal linkage to that unit.
         return []
@@ -556,7 +599,11 @@ def _scan_file_decls(
         if node.type in _DECL_TYPES or (
             target.is_cpp and node.type == "function_definition"
         ):
-            if (found := _classify_decl_node(path, node, source, target)) is not None:
+            if (
+                found := _classify_decl_node(
+                    path, node, source, target, skip_exact_match=has_private
+                )
+            ) is not None:
                 matches.append(found)
         stack.extend(reversed(node.named_children))
     return matches
@@ -568,6 +615,8 @@ def _check_ambiguous_private_headers(
     identity: _DeclIdentity,
     plan: PrototypePlan,
     parser: Parser,
+    *,
+    is_cpp: bool,
 ) -> None:
     name_bytes = identity.name.encode(cs.ENCODING_UTF8)
     for rel_path in sorted(ambiguous):
@@ -578,7 +627,7 @@ def _check_ambiguous_private_headers(
         if name_bytes not in raw:
             continue
         root = parser.parse(raw).root_node
-        if _file_declares_private(root, raw, identity):
+        if _file_declares_private(root, raw, identity, is_cpp=is_cpp, fail_closed=True):
             raise SignatureRefused(
                 cs.SIGNATURE_C_PROTOTYPE_UNSAFE.format(
                     qn=header.qn,
@@ -599,7 +648,9 @@ def _find_prototypes(
     tu_paths, ambiguous = _translation_unit_paths(
         plan.repo_root, header.path, eligible, plan.patcher, parser
     )
-    _check_ambiguous_private_headers(ambiguous, header, identity, plan, parser)
+    _check_ambiguous_private_headers(
+        ambiguous, header, identity, plan, parser, is_cpp=is_cpp
+    )
     new_types = _new_param_types(plan.new, parser) if is_cpp else None
     target = _ScanTarget(header, identity, new_types, is_cpp, tu_paths)
     name_bytes = identity.name.encode(cs.ENCODING_UTF8)
@@ -629,6 +680,92 @@ def _find_prototypes(
     return found
 
 
+def _retarget_param_name(
+    param_text: str, proto_name: str | None, parser: Parser
+) -> str:
+    probed = _probe_func_params(f"({param_text})", parser)
+    if probed is None or len(probed[0].named_children) != 1:
+        return param_text
+    child = probed[0].named_children[0]
+    ident = param_declarator_name(child)
+    if ident is None:
+        return param_text
+    probe = probed[1]
+    if proto_name is not None:
+        if _text(ident, probe) == proto_name:
+            return param_text
+        candidate = (
+            probe[child.start_byte : ident.start_byte].decode(cs.ENCODING_UTF8)
+            + proto_name
+            + probe[ident.end_byte : child.end_byte].decode(cs.ENCODING_UTF8)
+        )
+    else:
+        prefix = (
+            probe[child.start_byte : ident.start_byte].decode(cs.ENCODING_UTF8).rstrip()
+        )
+        suffix = (
+            probe[ident.end_byte : child.end_byte].decode(cs.ENCODING_UTF8).lstrip()
+        )
+        if not suffix:
+            candidate = prefix
+        elif suffix.startswith("="):
+            candidate = f"{prefix} {suffix}"
+        else:
+            candidate = f"{prefix}{suffix}"
+    return (
+        candidate
+        if _probe_func_params(f"({candidate})", parser) is not None
+        else param_text
+    )
+
+
+def _render_proto_slot(
+    proto: _ProtoMatch,
+    spec: ParamSpec,
+    source: _Source | None,
+    plan: PrototypePlan,
+    parser: Parser,
+    *,
+    strip_defaults: bool,
+) -> tuple[str, bool]:
+    if source is not None and source.index is not None and spec.name in plan.carried:
+        text = proto.param_texts[source.index]
+        has_default = proto.param_optional[source.index]
+        if strip_defaults and has_default:
+            text = _strip_spec_default(
+                spec._replace(text=text, has_default=True), parser
+            )
+            has_default = False
+        return text, has_default
+    raw_text = _strip_spec_default(spec, parser) if strip_defaults else spec.text
+    if source is not None and source.index is not None:
+        raw_text = _retarget_param_name(
+            raw_text, proto.param_names[source.index], parser
+        )
+    return raw_text, False if strip_defaults else spec.has_default
+
+
+def _refuse_duplicate_proto_names(
+    qn: str, proto: _ProtoMatch, pnode: Node, source: bytes
+) -> None:
+    seen: set[str] = set()
+    for child in pnode.named_children:
+        ident = param_declarator_name(child)
+        if ident is None:
+            continue
+        name = _text(ident, source)
+        if name in seen:
+            raise SignatureRefused(
+                cs.SIGNATURE_C_DUPLICATE_PROTO_PARAM.format(
+                    qn=qn,
+                    path=proto.path,
+                    line=proto.params_node.start_point[0] + 1,
+                    name=name,
+                )
+            )
+        seen.add(name)
+
+
 def _render_proto_params(
     proto: _ProtoMatch,
     plan: PrototypePlan,
@@ -644,21 +781,9 @@ def _render_proto_params(
     parts: list[str] = []
     seen_default = False
     for spec, source in zip(plan.new, plan.sources, strict=True):
-        if (
-            source is not None
-            and source.index is not None
-            and spec.name in plan.carried
-        ):
-            text = proto.param_texts[source.index]
-            has_default = proto.param_optional[source.index]
-            if strip_defaults and has_default:
-                text = _strip_spec_default(
-                    spec._replace(text=text, has_default=True), parser
-                )
-                has_default = False
-        else:
-            text = _strip_spec_default(spec, parser) if strip_defaults else spec.text
-            has_default = False if strip_defaults else spec.has_default
+        text, has_default = _render_proto_slot(
+            proto, spec, source, plan, parser, strip_defaults=strip_defaults
+        )
         if is_cpp:
             if has_default:
                 seen_default = True
@@ -735,7 +860,8 @@ def _apply_header_prototypes(
         rendered = _render_proto_params(
             proto, plan, parser, is_cpp=is_cpp, strip_defaults=trailing_only
         )
-        if _probe_func_params(rendered, parser) is None:
+        probed = _probe_func_params(rendered, parser)
+        if probed is None:
             raise SignatureRefused(
                 cs.SIGNATURE_DIALECT_INVALID_HEADER.format(
                     qn=header.qn,
@@ -743,6 +869,8 @@ def _apply_header_prototypes(
                     text=rendered,
                 )
             )
+        _refuse_duplicate_proto_names(header.qn, proto, probed[0], probed[1])
+        refuse_param_order_dependencies(header.qn, probed[0], probed[1])
         edits.append(_Edit(proto.path, span, rendered))
         sites.append(
             SignatureSite(
