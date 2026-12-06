@@ -2472,9 +2472,17 @@ class Renamer:
                 if key in seen:
                     continue
                 seen.add(key)
+                if item.in_string:
+                    kind = cs.RENAME_SITE_KIND_STRING
+                elif item.keep_alias:
+                    kind = "stub_keep_alias"
+                elif item.rebinds_local:
+                    kind = "stub"
+                else:
+                    kind = "stub_alias"
                 planned.append(
                     RenameSite(
-                        "stub" if item.rebinds_local else "stub_alias",
+                        kind,
                         item.path,
                         item.line,
                         item.col,
@@ -3350,6 +3358,15 @@ class Renamer:
             done.add(key)
             if site.kind == cs.RENAME_SITE_KIND_STRING:
                 _replace_in_string(patcher, site, old_name, new_name)
+                continue
+            if site.kind == "stub_keep_alias":
+                patcher.replace_identifier_at(
+                    site.path,
+                    site.line,
+                    site.col,
+                    old_name,
+                    f"{new_name} as {old_name}",
+                )
                 continue
             patcher.replace_identifier_at(
                 site.path, site.line, site.col, old_name, new_name

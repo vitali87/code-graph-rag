@@ -397,3 +397,123 @@ def test_stub_in_file_references_and_shadowing(temp_repo: Path) -> None:
     assert "comp = [Gadget for _ in [1]]" in pyi
     assert "other.Widget" in pyi
     assert "fn(Widget=1)" in pyi
+
+
+def test_stub_quoted_forward_refs_pep695_type_params_and_latin1(
+    temp_repo: Path,
+) -> None:
+    root, store, updater = _index(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/widget.py": "class Widget:\n    pass\n",
+        },
+    )
+    stub_source = (
+        "# -*- coding: latin-1 -*-\n"
+        "from typing import Annotated, Literal, TypeAlias\n\n"
+        "class Widget:\n"
+        '    def clone(self) -> "Widget": ...\n\n'
+        'label: str = "é"; peer: Widget\n'
+        'note: str = "é"; quoted_peer: "Widget"\n'
+        'items: "list[Widget | None]"\n'
+        'nested: list["Widget"]\n'
+        'alias: TypeAlias = "Widget"\n'
+        'lit: Literal["Widget"]\n'
+        'ann: Annotated[Widget, "Widget"]\n'
+        'default_str: str = "Widget"\n'
+        'qualified_str: "other.Widget"\n\n'
+        "def identity[Widget](x: Widget) -> Widget: ...\n"
+        "def bounded[T: Widget](x: T) -> Widget: ...\n"
+        "class Box[Widget]:\n"
+        "    item: Widget\n"
+        "type Alias[Widget] = list[Widget]\n"
+        "type BoundAlias[T: Widget] = list[Widget]\n"
+    )
+    (root / "pkg/widget.pyi").write_bytes(stub_source.encode("latin-1"))
+
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.widget.Widget",
+        "Gadget",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    assert report.unplanned == ()
+
+    pyi = (root / "pkg/widget.pyi").read_bytes().decode("latin-1")
+    assert "class Gadget:" in pyi
+    assert 'def clone(self) -> "Gadget": ...' in pyi
+    assert 'label: str = "é"; peer: Gadget' in pyi
+    assert 'note: str = "é"; quoted_peer: "Gadget"' in pyi
+    assert 'items: "list[Gadget | None]"' in pyi
+    assert 'nested: list["Gadget"]' in pyi
+    assert 'alias: TypeAlias = "Gadget"' in pyi
+    assert 'lit: Literal["Widget"]' in pyi
+    assert 'ann: Annotated[Gadget, "Widget"]' in pyi
+    assert 'default_str: str = "Widget"' in pyi
+    assert 'qualified_str: "other.Widget"' in pyi
+    assert "def identity[Widget](x: Widget) -> Widget: ..." in pyi
+    assert "def bounded[T: Gadget](x: T) -> Gadget: ..." in pyi
+    assert "class Box[Widget]:\n    item: Widget" in pyi
+    assert "type Alias[Widget] = list[Widget]" in pyi
+    assert "type BoundAlias[T: Gadget] = list[Gadget]" in pyi
+
+
+def test_competing_unaliased_and_same_module_alias_preserve_local_binding(
+    temp_repo: Path,
+) -> None:
+    root, store, updater = _index(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/core.py": (
+                "def helper(x):\n    return x\n\ndef fallback(x):\n    return x\n"
+            ),
+            "pkg/core.pyi": (
+                "def helper(x: int) -> int: ...\ndef fallback(x: int) -> int: ...\n"
+            ),
+            "pkg/other.py": "def helper(x):\n    return x\n",
+            "pkg/unaliased_bridge.py": "from .other import helper\n",
+            "pkg/unaliased_bridge.pyi": (
+                "import sys\n"
+                "if sys.platform == 'win32':\n"
+                "    from .core import helper\n"
+                "else:\n"
+                "    from .other import helper as helper\n"
+                "__all__ = ['helper']\n"
+            ),
+            "pkg/same_mod_bridge.py": "from .core import fallback as helper\n",
+            "pkg/same_mod_bridge.pyi": (
+                "import sys\n"
+                "if sys.platform == 'win32':\n"
+                "    from .core import helper as helper\n"
+                "else:\n"
+                "    from .core import fallback as helper\n"
+                "__all__ = ['helper']\n"
+            ),
+        },
+    )
+
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.core.helper",
+        "assist",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    assert report.unplanned == ()
+
+    unaliased = (root / "pkg/unaliased_bridge.pyi").read_text(encoding="utf-8")
+    assert "from .core import assist as helper" in unaliased
+    assert "from .other import helper as helper" in unaliased
+    assert "__all__ = ['helper']" in unaliased
+
+    same_mod = (root / "pkg/same_mod_bridge.pyi").read_text(encoding="utf-8")
+    assert "from .core import assist as helper" in same_mod
+    assert "from .core import fallback as helper" in same_mod
+    assert "__all__ = ['helper']" in same_mod
