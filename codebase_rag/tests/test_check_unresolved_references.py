@@ -999,3 +999,234 @@ class TestUnresolvedReferencesReviewRegressions:
         assert [r["name"] for r in sl_refs] == ["gone"]
         assert sl_refs[0]["kind"] == cs.UnresolvedRefKind.IMPORT
         assert sl_refs[0]["finding"] is True
+
+    def test_python_scope_control_flow_source_roots_and_hint_upgrade(
+        self, temp_repo: Path
+    ) -> None:
+        store, updater = _index(
+            temp_repo,
+            {
+                "src/widget/__init__.py": "",
+                "src/widget/real.py": "def ok():\n    return 1\n",
+                "tc_lib.py": (
+                    "from typing import TYPE_CHECKING\n"
+                    "if TYPE_CHECKING:\n"
+                    "    def work():\n"
+                    "        return 1\n"
+                ),
+                "tc_caller.py": "import tc_lib\ndef go():\n    return tc_lib.work()\n",
+                "tc_all.py": (
+                    "from typing import TYPE_CHECKING\n"
+                    "def _run():\n"
+                    "    return 1\n"
+                    "if TYPE_CHECKING:\n"
+                    "    pass\n"
+                    "else:\n"
+                    '    __all__ = ["_run"]\n'
+                ),
+                "pkg/__init__.py": (
+                    "class api:\n    @staticmethod\n    def work():\n        return 1\n"
+                ),
+                "pkg/api.py": "def unrelated():\n    return 2\n",
+                "empty.py": "",
+                "real.py": "def work():\n    return 1\n",
+                "live.py": "def run():\n    return 1\n",
+                "dyn_hint.py": 'exec("def run(): pass")\nrun()\n',
+            },
+        )
+        delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                # 1. Comment-only edit on TYPE_CHECKING base/after symmetry -> no finding.
+                "tc_lib.py": (
+                    "# comment\n"
+                    "from typing import TYPE_CHECKING\n"
+                    "if TYPE_CHECKING:\n"
+                    "    def work():\n"
+                    "        return 1\n"
+                ),
+                "tc_caller.py": (
+                    "# comment\nimport tc_lib\ndef go():\n    return tc_lib.work()\n"
+                ),
+                # 2. Source-root broken and valid imports under src/.
+                "use_src.py": "import widget.missing\nimport widget.real\n",
+                # 3. __all__ in else of if TYPE_CHECKING.
+                "use_tc_all.py": "from tc_all import *\ndef go():\n    return _run()\n",
+                # 4. Package class shadows submodule of same name.
+                "use_pkg_cls.py": (
+                    "from pkg import api\ndef go():\n    return api.work()\n"
+                ),
+                # 5. Later stdlib import clears earlier first-party alias.
+                "rebind_stdlib.py": (
+                    "import empty as api\n"
+                    "import json as api\n"
+                    "def go():\n"
+                    "    return api.dumps({})\n"
+                ),
+                # 6. Both branches of if/else rebind alias to live.
+                "branch_join.py": (
+                    "import empty as api\n"
+                    "def go(flag):\n"
+                    "    if flag:\n"
+                    "        import live as api\n"
+                    "    else:\n"
+                    "        import live as api\n"
+                    "    return api.run()\n"
+                ),
+                # 7. try body binding flows into else branch.
+                "try_else.py": (
+                    "import empty as api\n"
+                    "def go():\n"
+                    "    try:\n"
+                    "        import real as api\n"
+                    "    except Exception:\n"
+                    "        raise\n"
+                    "    else:\n"
+                    "        return api.work()\n"
+                ),
+                # 8. Method body uses module runtime bindings; default uses class body.
+                "class_bindings.py": (
+                    "import empty as api\n"
+                    "class Service:\n"
+                    "    import real as api\n"
+                    "    def start(self, val=api.work()):\n"
+                    "        return api.run(), val\n"
+                    "import live as api\n"
+                ),
+                # 9. Removing exec upgrades old hint to definite finding.
+                "dyn_hint.py": "run()\n",
+            },
+        )
+        refs = delta["unresolved_references"]
+        summary = {(r["path"], r["kind"], r["name"], r["finding"]) for r in refs}
+        assert (
+            "use_src.py",
+            cs.UnresolvedRefKind.IMPORT,
+            "widget.missing",
+            True,
+        ) in summary
+        assert not any(r["name"] == "widget.real" for r in refs)
+        assert (
+            "dyn_hint.py",
+            cs.UnresolvedRefKind.UNKNOWN_NAME,
+            "run",
+            True,
+        ) in summary
+        clean_paths = {
+            "tc_lib.py",
+            "tc_caller.py",
+            "use_tc_all.py",
+            "use_pkg_cls.py",
+            "rebind_stdlib.py",
+            "branch_join.py",
+            "try_else.py",
+            "class_bindings.py",
+        }
+        assert not any(r["path"] in clean_paths for r in refs), refs
+
+    def test_js_star_identity_explicit_file_and_base_import_recheck(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.JS not in parsers:
+            pytest.skip("JS parser not available")
+        store, updater = _index(
+            temp_repo,
+            {
+                "base.mjs": "export function ok() { return 1; }\n",
+                "m1.mjs": 'export * from "./base.mjs";\n',
+                "m2.mjs": 'export * from "./base.mjs";\n',
+                "diamond.mjs": 'export * from "./m1.mjs";\nexport * from "./m2.mjs";\n',
+                "a.mjs": "export function run() { return 1; }\n",
+                "b.mjs": "export function run() { return 2; }\n",
+                "ambig.mjs": 'export * from "./a.mjs";\nexport * from "./b.mjs";\n',
+                "explicit.mjs": (
+                    'export * from "./a.mjs";\n'
+                    'export * from "./b.mjs";\n'
+                    'export { run } from "./a.mjs";\n'
+                ),
+                "worker.js/index.js": "export function work() { return 1; }\n",
+                "lib.mjs": "function run() { return 1; }\nexport { run };\n",
+                "use_lib.mjs": 'import { run } from "./lib.mjs";\nexport const x = run();\n',
+                "stale_idx.mjs": 'console.log("ready");\n',
+            },
+        )
+        delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "check_stars.mjs": (
+                    'import * as d from "./diamond.mjs";\n'
+                    'import * as amb from "./ambig.mjs";\n'
+                    'import * as ex from "./explicit.mjs";\n'
+                    "export function go() { return d.ok() + amb.run() + ex.run(); }\n"
+                ),
+                "bad_dir.mjs": 'import "./worker.js";\n',
+                # Drop export while keeping declaration + touch importer.
+                "lib.mjs": "function run() { return 1; }\n",
+                "use_lib.mjs": (
+                    'import { run } from "./lib.mjs";\n'
+                    "// touched\n"
+                    "export const x = run();\n"
+                ),
+            },
+        )
+        refs = delta["unresolved_references"]
+        summary = {(r["path"], r["kind"], r["name"], r["finding"]) for r in refs}
+        assert (
+            "check_stars.mjs",
+            cs.UnresolvedRefKind.MISSING_ATTRIBUTE,
+            "amb.run",
+            True,
+        ) in summary
+        assert not any(r["name"] in ("d.ok", "ex.run") for r in refs), refs
+        assert (
+            "bad_dir.mjs",
+            cs.UnresolvedRefKind.IMPORT,
+            "./worker.js",
+            True,
+        ) in summary
+        assert (
+            "use_lib.mjs",
+            cs.UnresolvedRefKind.IMPORT,
+            "run",
+            True,
+        ) in summary
+
+        # Simulate stale pre-indexed graph where `before` already holds the edited
+        # working tree while `base_source` holds the original commit text.
+        old_stale = (temp_repo / "stale_idx.mjs").read_bytes()
+        (temp_repo / "stale_idx.mjs").write_text(
+            'import { gone } from "./lib.mjs";\n', encoding="utf-8"
+        )
+        updater.reingest(["stale_idx.mjs"])
+
+        def _fetch(
+            query: str, params: Mapping[str, PropertyValue] | None = None
+        ) -> list[ResultRow]:
+            return store.fetch_all(query, dict(params) if params is not None else None)
+
+        def _base(rel: str) -> bytes | None:
+            if rel == "stale_idx.mjs":
+                return old_stale
+            p = temp_repo / rel
+            return p.read_bytes() if p.is_file() else None
+
+        stale_delta = sd.observe(
+            _fetch,
+            PROJECT,
+            ["stale_idx.mjs"],
+            lambda: updater.reingest(["stale_idx.mjs"]),
+            repo_root=temp_repo,
+            base_source=_base,
+        )
+        stale_refs = stale_delta["unresolved_references"]
+        assert any(
+            r["path"] == "stale_idx.mjs"
+            and r["kind"] == cs.UnresolvedRefKind.IMPORT
+            and r["name"] == "gone"
+            for r in stale_refs
+        ), stale_refs
