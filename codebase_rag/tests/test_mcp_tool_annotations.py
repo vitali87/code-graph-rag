@@ -45,6 +45,8 @@ WRITERS = frozenset(
         cs.MCPToolName.WRITE_FILE,
         cs.MCPToolName.STRUCTURAL_REPLACE,
         cs.MCPToolName.ANNOTATE,
+        cs.MCPToolName.DELETE_GLOSS,
+        cs.MCPToolName.CHECK,
     }
 )
 # The graph-driven edit operations, each called with arguments that would
@@ -68,6 +70,8 @@ EDIT_CALLS: list[tuple[cs.MCPToolName, dict[str, str | int | list[str]]]] = [
         },
     ),
     (cs.MCPToolName.INLINE, {"qualified_name": "proj.lib.helper"}),
+    (cs.MCPToolName.DELETE_GLOSS, {"qualified_name": "gloss:deadbeef"}),
+    (cs.MCPToolName.CHECK, {"base": "HEAD"}),
 ]
 
 
@@ -152,6 +156,7 @@ async def test_the_destructive_tools_say_so(repo: Path, no_llm: None) -> None:
     for name in (
         cs.MCPToolName.WIPE_DATABASE,
         cs.MCPToolName.DELETE_PROJECT,
+        cs.MCPToolName.DELETE_GLOSS,
         cs.MCPToolName.WRITE_FILE,
         cs.MCPToolName.STRUCTURAL_REPLACE,
         cs.MCPToolName.CHANGE_SIGNATURE,
