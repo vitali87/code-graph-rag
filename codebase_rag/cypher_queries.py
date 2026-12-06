@@ -1972,8 +1972,14 @@ WHERE NOT c.qualified_name STARTS WITH $project_prefix
 RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint,
        labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
        e.name AS url"""
-CYPHER_DELTA_CALLERS_OF = """MATCH (a)-[:CALLS|REFERENCES|INSTANTIATES]->(b)
-WHERE b.qualified_name IN $qns AND a.qualified_name STARTS WITH $project_prefix
+# Start each hop from indexed `(label, qualified_name)` point lookups on the
+# frontier (issue #2655, matching CYPHER_GRAPH_CALLERS_OF from #2597): matching
+# unlabelled `b` with `b.qualified_name IN $qns` forced a full scan per hop.
+CYPHER_DELTA_CALLERS_OF = f"""UNWIND $qns AS qn
+MATCH (b {{qualified_name: qn}})
+WHERE {_any_label("b", _GRAPH_DEFINITION_LABELS)}
+MATCH (a)-[:CALLS|REFERENCES|INSTANTIATES]->(b)
+WHERE a.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
           WHERE a.qualified_name <> longer_project
             AND NOT a.qualified_name STARTS WITH (longer_project + '.'))
