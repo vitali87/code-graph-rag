@@ -997,5 +997,27 @@ class TestDiagnosticsReviewEdgeCases:
             assert isinstance(scoped_limit, dict)
             assert cs.DICT_KEY_ERROR not in scoped_limit, scoped_limit
             assert [r["qn"] for r in scoped_limit["rows"]] == [f"{beta_proj}.b.b"]
+
+            # 7. OPTIONAL MATCH keeps rows whose optional entity is null,
+            #    while dropping matched nodes with null qn + non-null properties.
+            opt_res = await registry.run_cypher(
+                "MATCH (f:Function) "
+                "OPTIONAL MATCH (f)-[:CALLS]->(g:Function) "
+                "RETURN f.qualified_name AS fqn, g.qualified_name AS gqn"
+            )
+            assert isinstance(opt_res, dict)
+            assert cs.DICT_KEY_ERROR not in opt_res, opt_res
+            assert any(
+                r["fqn"] == f"{alpha_proj}.a.a" and r["gqn"] is None
+                for r in opt_res["rows"]
+            )
+
+            file_join = await registry.run_cypher(
+                "MATCH (f:Function), (p:File) "
+                "RETURN f.qualified_name AS fqn, p.qualified_name AS pqn, p.path AS path"
+            )
+            assert isinstance(file_join, dict)
+            assert cs.DICT_KEY_ERROR not in file_join, file_join
+            assert file_join["rows"] == []
         finally:
             ingestor.__exit__(None, None, None)

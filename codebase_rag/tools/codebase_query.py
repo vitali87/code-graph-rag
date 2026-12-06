@@ -154,13 +154,22 @@ _PLAIN_RETURN_TERM_RE = re.compile(
 _TARGET_QN_TOKEN = "TARGET_QN"
 
 
+@dataclass(frozen=True)
+class EntityAttribution:
+    """Columns projected for one entity in a plain RETURN clause."""
+
+    qn_column: str
+    target_qn_column: str | None = None
+    other_columns: tuple[str, ...] = ()
+
+
 def scope_rows_to_project(
     rows: list[ResultRow],
     project_name: str | None,
     known_projects: Sequence[str] | None = None,
     *,
     require_positive: bool = False,
-    entity_columns: Sequence[tuple[str, str | None]] | None = None,
+    entity_columns: Sequence[EntityAttribution] | None = None,
 ) -> list[ResultRow]:
     """`rows` restricted to one project, or unchanged when none is given.
 
@@ -201,7 +210,12 @@ def scope_rows_to_project(
             continue
         if entity_columns:
             if not _row_attributes_entities(
-                row, entity_columns, prefix, project_name, longest_projects
+                row,
+                entity_columns,
+                prefix,
+                project_name,
+                longest_projects,
+                require_positive=require_positive,
             ):
                 continue
         elif require_positive and (
@@ -640,8 +654,8 @@ def every_matched_entity_restricted(cypher_query: str, project_name: str) -> boo
 
 def projected_entity_attribution(
     cypher_query: str,
-) -> tuple[tuple[str, str | None], ...]:
-    """Return `(qn_col, target_qn_col)` for each plain entity projected in RETURN."""
+) -> tuple[EntityAttribution, ...]:
+    """Return attribution column metadata for each plain entity in RETURN."""
     executable = _without_inert_text(cypher_query)
     upper = executable.upper()
     marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
@@ -652,6 +666,7 @@ def projected_entity_attribution(
         raw_projection = raw_projection[: cut.start()]
     qn_cols: dict[str, str] = {}
     target_qn_cols: dict[str, str] = {}
+    other_cols: dict[str, list[str]] = {}
     for term in raw_projection.split(cs.CHAR_COMMA):
         term_upper = term.upper()
         if any(agg in term_upper for agg in cs.CYPHER_AGGREGATE_TOKENS):
@@ -667,7 +682,16 @@ def projected_entity_attribution(
             qn_cols[key] = col
         elif prop_upper == _TARGET_QN_TOKEN:
             target_qn_cols[key] = col
-    return tuple((col, target_qn_cols.get(ent)) for ent, col in qn_cols.items())
+        else:
+            other_cols.setdefault(key, []).append(col)
+    return tuple(
+        EntityAttribution(
+            qn_column=col,
+            target_qn_column=target_qn_cols.get(ent),
+            other_columns=tuple(other_cols.get(ent, ())),
+        )
+        for ent, col in qn_cols.items()
+    )
 
 
 def _entities_only_ever_aggregated(projection: str) -> set[str]:
@@ -973,44 +997,68 @@ def _contains_gloss_id(value: object) -> bool:
     return False
 
 
-def _entity_is_attributed(
+def _optional_entity_is_empty(row: ResultRow, entity: EntityAttribution) -> bool:
+    extra = (
+        (*entity.other_columns, entity.target_qn_column)
+        if entity.target_qn_column is not None
+        else entity.other_columns
+    )
+    for col in extra:
+        found, val = _lookup_row_column(row, col)
+        if found and val is not None:
+            return False
+    return True
+
+
+def _entity_attribution_status(
     row: ResultRow,
-    qn_col: str,
-    target_qn_col: str | None,
+    entity: EntityAttribution,
     prefix: str,
     project_name: str,
     longest_projects: tuple[str, ...],
-) -> bool:
-    found, qn_val = _lookup_row_column(row, qn_col)
+) -> int:
+    """1 = owned by project, 0 = unmatched optional null, -1 = unattributed."""
+    found, qn_val = _lookup_row_column(row, entity.qn_column)
     if not found:
-        return False
+        return -1
+    if qn_val is None:
+        return 0 if _optional_entity_is_empty(row, entity) else -1
     if _value_names_project(qn_val, prefix, project_name, longest_projects):
-        return True
+        return 1
     if (
         isinstance(qn_val, str)
         and qn_val.startswith(cs.GLOSS_ID_PREFIX)
-        and target_qn_col is not None
+        and entity.target_qn_column is not None
     ):
-        t_found, t_val = _lookup_row_column(row, target_qn_col)
-        return t_found and _value_names_project(
-            t_val, prefix, project_name, longest_projects
+        t_found, t_val = _lookup_row_column(row, entity.target_qn_column)
+        return (
+            1
+            if t_found
+            and _value_names_project(t_val, prefix, project_name, longest_projects)
+            else -1
         )
-    return False
+    return -1
 
 
 def _row_attributes_entities(
     row: ResultRow,
-    entity_columns: Sequence[tuple[str, str | None]],
+    entity_columns: Sequence[EntityAttribution],
     prefix: str,
     project_name: str,
     longest_projects: tuple[str, ...],
+    *,
+    require_positive: bool,
 ) -> bool:
-    return all(
-        _entity_is_attributed(
-            row, qn_col, target_qn_col, prefix, project_name, longest_projects
+    any_attributed = False
+    for entity in entity_columns:
+        status = _entity_attribution_status(
+            row, entity, prefix, project_name, longest_projects
         )
-        for qn_col, target_qn_col in entity_columns
-    )
+        if status < 0:
+            return False
+        if status > 0:
+            any_attributed = True
+    return any_attributed or not require_positive
 
 
 def _row_names_project(
