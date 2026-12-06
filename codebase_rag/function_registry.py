@@ -569,6 +569,19 @@ class FunctionRegistryTrie:
     def __setitem__(self, qualified_name: QualifiedName, func_type: NodeType) -> None:
         self.insert(qualified_name, func_type)
 
+    def _drop_indexed_mark(
+        self,
+        qualified_name: QualifiedName,
+        natural_simple: str,
+        marks: set[QualifiedName],
+        names: set[str],
+    ) -> None:
+        if qualified_name not in marks:
+            return
+        marks.discard(qualified_name)
+        if not any(self._natural_leaf(m) == natural_simple for m in marks):
+            names.discard(natural_simple)
+
     def __delitem__(self, qualified_name: QualifiedName) -> None:
         if qualified_name not in self._entries:
             return
@@ -592,17 +605,13 @@ class FunctionRegistryTrie:
         simple_name = qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
 
         natural_simple = self._natural_leaf(qualified_name)
-        if qualified_name in self._properties:
-            self._properties.discard(qualified_name)
-            if not any(
-                self._natural_leaf(p) == natural_simple for p in self._properties
-            ):
-                self._property_names.discard(natural_simple)
+        self._drop_indexed_mark(
+            qualified_name, natural_simple, self._properties, self._property_names
+        )
         self._statics.discard(qualified_name)
-        if qualified_name in self._setters:
-            self._setters.discard(qualified_name)
-            if not any(self._natural_leaf(s) == natural_simple for s in self._setters):
-                self._setter_names.discard(natural_simple)
+        self._drop_indexed_mark(
+            qualified_name, natural_simple, self._setters, self._setter_names
+        )
         self._object_members.discard(qualified_name)
         self._forget_object_binding(qualified_name)
         self._abstracts.discard(qualified_name)

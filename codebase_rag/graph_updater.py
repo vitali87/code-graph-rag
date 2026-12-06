@@ -5370,18 +5370,31 @@ class GraphUpdater:
             return
         self.function_registry.index_name(qn, name)
 
+    def _rehydrate_js_ts_modifiers(self, qn: str, row: ResultRow) -> None:
+        if _stored_language(row.get(cs.KEY_PATH)) not in cs.JS_TS_LANGUAGES:
+            return
+        stored_mods = _stored_strings(row.get(cs.KEY_MODIFIERS))
+        if cs.TS_SET_ACCESSOR_KEYWORD in stored_mods:
+            self.function_registry.mark_setter(qn)
+        if cs.TS_STATIC in stored_mods:
+            self.function_registry.mark_static(qn)
+
+    def _rehydrate_member_aliases(self, qn: str, row: ResultRow) -> None:
+        if not isinstance(aliases := row.get(cs.KEY_MEMBER_ALIASES), list):
+            return
+        owner_qn = qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
+        for alias in aliases:
+            self.function_registry.add_member_alias(
+                f"{owner_qn}{cs.SEPARATOR_DOT}{alias}", qn
+            )
+
     def _rehydrate_registry_marks(self, qn: str, row: ResultRow) -> None:
         # Restore the property-name set for unchanged files: property-dispatch
         # resolution (`obj.prop`) consults it, so a re-parsed file's call to a
         # @property defined elsewhere would otherwise drop.
         if row.get(cs.KEY_IS_PROPERTY):
             self.function_registry.mark_property(qn)
-        if _stored_language(row.get(cs.KEY_PATH)) in cs.JS_TS_LANGUAGES:
-            stored_mods = _stored_strings(row.get(cs.KEY_MODIFIERS))
-            if cs.TS_SET_ACCESSOR_KEYWORD in stored_mods:
-                self.function_registry.mark_setter(qn)
-            if cs.TS_STATIC in stored_mods:
-                self.function_registry.mark_static(qn)
+        self._rehydrate_js_ts_modifiers(qn, row)
         # Restore the abstract mark of a member that never runs (a TS
         # `abstract` member, an @abstractmethod stub): without it, an untyped
         # call that sees it beside its one override reads as ambiguous after a
@@ -5413,12 +5426,7 @@ class GraphUpdater:
         # Restore the class-body aliases of an unchanged method (`run =
         # _plain`), or a re-parsed file's `obj.run()` binds to nothing
         # (issue #2620).
-        if isinstance(aliases := row.get(cs.KEY_MEMBER_ALIASES), list):
-            owner_qn = qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
-            for alias in aliases:
-                self.function_registry.add_member_alias(
-                    f"{owner_qn}{cs.SEPARATOR_DOT}{alias}", qn
-                )
+        self._rehydrate_member_aliases(qn, row)
         # And the values an unchanged class body binds (`run = None`), or a
         # re-parsed file's `Sub().run()` reaches the base's `run` they hide.
         if isinstance(names := row.get(cs.KEY_NON_METHOD_MEMBERS), list):
