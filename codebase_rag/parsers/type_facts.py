@@ -573,25 +573,29 @@ def extract_type_facts(node: Node, language: cs.SupportedLanguage | None) -> Typ
 def recover_type_facts_at_line(
     root_node: Node,
     language: cs.SupportedLanguage,
-    start_line: int,
-    return_type: str | None,
-    param_types: list[str] | None,
+    fact: PendingTypeFact,
 ) -> TypeFacts | None:
     """Recover AST annotation spans for a requeued unchanged definition."""
-    if language not in _EXTRACTORS:
+    if language not in _EXTRACTORS or fact.start_line is None:
         return None
-    target_row = start_line - 1
+    target_row = fact.start_line - 1
+    matches: list[TypeFacts] = []
     stack = [root_node]
     while stack:
         cur = stack.pop()
         if cur.end_point[0] < target_row or cur.start_point[0] > target_row:
             continue
-        if cur.start_point[0] == target_row:
+        if cur.start_point[0] == target_row and (
+            fact.start_col is None or cur.start_point[1] == fact.start_col
+        ):
             facts = extract_type_facts(cur, language)
-            if facts.return_type == return_type and facts.param_types == param_types:
-                return facts
+            if (
+                facts.return_type == fact.return_type
+                and facts.param_types == fact.param_types
+            ):
+                matches.append(facts)
         stack.extend(reversed(cur.named_children))
-    return None
+    return matches[0] if len(matches) == 1 else None
 
 
 def type_facts_props(facts: TypeFacts) -> dict[str, str | list[str]]:

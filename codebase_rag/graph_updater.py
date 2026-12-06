@@ -3167,9 +3167,7 @@ class GraphUpdater:
         if entry is None:
             return None
         root_node, language = entry
-        return recover_type_facts_at_line(
-            root_node, language, fact.start_line, fact.return_type, fact.param_types
-        )
+        return recover_type_facts_at_line(root_node, language, fact)
 
     def _emit_deferred_type_edges(self) -> None:
         # Return/parameter annotations resolve against the complete registry
@@ -4837,7 +4835,8 @@ class GraphUpdater:
         param_types = row.get(cs.KEY_PARAM_TYPES)
         if not return_type and not param_types:
             return
-        start_line = row.get(cs.KEY_START_LINE)
+        start_line = _persisted_int(row.get(cs.KEY_START_LINE))
+        start_col = _persisted_int(row.get(cs.KEY_START_COL))
         self.factory.definition_processor.pending_type_facts.append(
             PendingTypeFact(
                 node_type.value,
@@ -4849,11 +4848,8 @@ class GraphUpdater:
                 else None,
                 path,
                 *self._resolved_targets_of(qn),
-                start_line=(
-                    start_line
-                    if isinstance(start_line, int) and not isinstance(start_line, bool)
-                    else None
-                ),
+                start_line=start_line,
+                start_col=start_col,
             )
         )
 

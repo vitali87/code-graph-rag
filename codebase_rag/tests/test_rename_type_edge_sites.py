@@ -1048,12 +1048,21 @@ class TestMultiLanguageTypeEdgeSites:
         )
         updater.run(force=True)
 
-        # Now add `Later` in `models.py` while leaving `consumer.py` untouched.
+        # Now add `Later` in `models.py` while leaving `consumer.py` untouched
+        # and run a fresh incremental sync so `consumer.py` is requeued from
+        # the graph rather than re-parsed.
         (temp_repo / "models.py").write_text(
             "class Existing:\n    pass\n\nclass Later:\n    pass\n",
             encoding="utf-8",
         )
-        updater.reingest(["models.py"])
+        sync_updater = GraphUpdater(
+            ingestor=store,
+            repo_path=temp_repo,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+        )
+        sync_updater.run(force=False)
 
         make_edges = sorted(
             (
@@ -1100,9 +1109,93 @@ class TestMultiLanguageTypeEdgeSites:
             "proj",
             "proj.models.Later",
             "Delayed",
-            reingest=updater.reingest,
+            reingest=sync_updater.reingest,
         )
         assert report.applied, report.message
         assert report.verdict is not None and report.verdict.ok
         updated = (temp_repo / "consumer.py").read_text(encoding="utf-8")
         assert "def make(a: Existing, b: Delayed) -> Existing | Delayed:" in updated
+
+    def test_requeued_same_line_methods_recover_distinct_sites(
+        self, temp_repo: Path
+    ) -> None:
+        (temp_repo / "Service.java").write_text(
+            "public class Service {\n"
+            "  Later a(Later x) { return x; } Later b(Later x) { return x; }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        store = _StatefulIngestor()
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=store,
+            repo_path=temp_repo,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+        )
+        updater.run(force=True)
+
+        # Now add `Later.java` while leaving `Service.java` unchanged and run a
+        # fresh incremental sync so both same-line methods are requeued.
+        (temp_repo / "Later.java").write_text(
+            "public class Later {}\n", encoding="utf-8"
+        )
+        sync_updater = GraphUpdater(
+            ingestor=store,
+            repo_path=temp_repo,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+        )
+        sync_updater.run(force=False)
+
+        svc_edges = sorted(
+            (src, rel, props.get(cs.KEY_LINE), props.get(cs.KEY_COL))
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if tgt == "proj.Later.Later"
+            and rel
+            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+        )
+        line2 = "  Later a(Later x) { return x; } Later b(Later x) { return x; }"
+        assert svc_edges == [
+            (
+                "proj.Service.Service.a(Later)",
+                cs.RelationshipType.ACCEPTS.value,
+                2,
+                line2.index("Later x)"),
+            ),
+            (
+                "proj.Service.Service.a(Later)",
+                cs.RelationshipType.RETURNS.value,
+                2,
+                line2.index("Later a("),
+            ),
+            (
+                "proj.Service.Service.b(Later)",
+                cs.RelationshipType.ACCEPTS.value,
+                2,
+                line2.rindex("Later x)"),
+            ),
+            (
+                "proj.Service.Service.b(Later)",
+                cs.RelationshipType.RETURNS.value,
+                2,
+                line2.index("Later b("),
+            ),
+        ], svc_edges
+
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.Later.Later",
+            "Delayed",
+            reingest=sync_updater.reingest,
+        )
+        assert report.applied, report.message
+        assert report.verdict is not None and report.verdict.ok
+        assert (
+            "  Delayed a(Delayed x) { return x; } Delayed b(Delayed x) { return x; }"
+            in (temp_repo / "Service.java").read_text(encoding="utf-8")
+        )
