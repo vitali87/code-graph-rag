@@ -1028,6 +1028,8 @@ class TestUnresolvedReferencesReviewRegressions:
                     "class api:\n    @staticmethod\n    def work():\n        return 1\n"
                 ),
                 "pkg/api.py": "def unrelated():\n    return 2\n",
+                "reexp_pkg/__init__.py": "from . import sub\n",
+                "reexp_pkg/sub.py": "def ok():\n    return 1\n",
                 "empty.py": "",
                 "real.py": "def work():\n    return 1\n",
                 "live.py": "def run():\n    return 1\n",
@@ -1097,6 +1099,19 @@ class TestUnresolvedReferencesReviewRegressions:
                 ),
                 # 9. Removing exec upgrades old hint to definite finding.
                 "dyn_hint.py": "run()\n",
+                # 10. Package re-exporting its own submodule keeps checking calls.
+                "use_reexp_sub.py": (
+                    "from reexp_pkg import sub\ndef go():\n    return sub.nope()\n"
+                ),
+                # 11. Walrus in def default replaces module alias for later functions.
+                "walrus_rebind.py": (
+                    "from types import SimpleNamespace\n"
+                    "import empty as a\n"
+                    "def setup(val=(a := SimpleNamespace(custom=lambda: 1))):\n"
+                    "    return val\n"
+                    "def use():\n"
+                    "    return a.custom()\n"
+                ),
             },
         )
         refs = delta["unresolved_references"]
@@ -1114,6 +1129,12 @@ class TestUnresolvedReferencesReviewRegressions:
             "run",
             True,
         ) in summary
+        assert (
+            "use_reexp_sub.py",
+            cs.UnresolvedRefKind.MISSING_ATTRIBUTE,
+            "sub.nope",
+            True,
+        ) in summary
         clean_paths = {
             "tc_lib.py",
             "tc_caller.py",
@@ -1123,6 +1144,7 @@ class TestUnresolvedReferencesReviewRegressions:
             "branch_join.py",
             "try_else.py",
             "class_bindings.py",
+            "walrus_rebind.py",
         }
         assert not any(r["path"] in clean_paths for r in refs), refs
 
@@ -1139,6 +1161,12 @@ class TestUnresolvedReferencesReviewRegressions:
                 "m1.mjs": 'export * from "./base.mjs";\n',
                 "m2.mjs": 'export * from "./base.mjs";\n',
                 "diamond.mjs": 'export * from "./m1.mjs";\nexport * from "./m2.mjs";\n',
+                "left_alias.mjs": 'import { ok } from "./base.mjs";\nexport { ok as aliased };\n',
+                "right_alias.mjs": 'export { ok as aliased } from "./base.mjs";\n',
+                "aliased_diamond.mjs": (
+                    'export * from "./left_alias.mjs";\n'
+                    'export * from "./right_alias.mjs";\n'
+                ),
                 "a.mjs": "export function run() { return 1; }\n",
                 "b.mjs": "export function run() { return 2; }\n",
                 "ambig.mjs": 'export * from "./a.mjs";\nexport * from "./b.mjs";\n',
@@ -1160,9 +1188,10 @@ class TestUnresolvedReferencesReviewRegressions:
             {
                 "check_stars.mjs": (
                     'import * as d from "./diamond.mjs";\n'
+                    'import * as ad from "./aliased_diamond.mjs";\n'
                     'import * as amb from "./ambig.mjs";\n'
                     'import * as ex from "./explicit.mjs";\n'
-                    "export function go() { return d.ok() + amb.run() + ex.run(); }\n"
+                    "export function go() { return d.ok() + ad.aliased() + amb.run() + ex.run(); }\n"
                 ),
                 "bad_dir.mjs": 'import "./worker.js";\n',
                 # Drop export while keeping declaration + touch importer.
@@ -1182,7 +1211,9 @@ class TestUnresolvedReferencesReviewRegressions:
             "amb.run",
             True,
         ) in summary
-        assert not any(r["name"] in ("d.ok", "ex.run") for r in refs), refs
+        assert not any(r["name"] in ("d.ok", "ad.aliased", "ex.run") for r in refs), (
+            refs
+        )
         assert (
             "bad_dir.mjs",
             cs.UnresolvedRefKind.IMPORT,

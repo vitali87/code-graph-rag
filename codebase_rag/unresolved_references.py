@@ -182,6 +182,7 @@ class _JsDirectExports(NamedTuple):
     named_reexports: tuple[tuple[str, str, str], ...] = ()
     namespace_exports: tuple[tuple[str, str], ...] = ()
     local_imports: tuple[tuple[str, str, str], ...] = ()
+    local_exports: tuple[tuple[str, str], ...] = ()
 
 
 class _JsModuleSurface(NamedTuple):
@@ -251,6 +252,8 @@ class _AnalyzerContext:
         "_js_direct_exports",
         "_js_surfaces",
         "_js_resolved_bindings",
+        "_py_pkg_aliases",
+        "_py_pkg_visiting",
         "_bindings_by_path",
     )
 
@@ -287,6 +290,8 @@ class _AnalyzerContext:
         self._js_resolved_bindings: dict[
             str, tuple[dict[str, tuple[str, str]], bool]
         ] = {}
+        self._py_pkg_aliases: dict[str, dict[str, tuple[str, str]]] = {}
+        self._py_pkg_visiting: set[str] = set()
         by_path: dict[str, list[ImportBinding]] = {}
         for binding in snapshot.bindings:
             by_path.setdefault(binding.importer_path, []).append(binding)
@@ -490,12 +495,16 @@ class _AnalyzerContext:
         star_targets: tuple[tuple[str, str], ...],
         bindings: dict[str, tuple[str, str]],
         visiting: frozenset[str],
-    ) -> bool:
+    ) -> tuple[bool, bool]:
         dynamic = False
+        hit_cycle = False
         star_origins: dict[str, set[tuple[str, str]]] = {}
         for _mod, target_path in star_targets:
-            sub_bindings, sub_dyn = self._js_surface_bindings(target_path, visiting)
+            sub_bindings, sub_dyn, sub_cycle = self._js_surface_bindings(
+                target_path, visiting
+            )
             dynamic = dynamic or sub_dyn
+            hit_cycle = hit_cycle or sub_cycle
             for name, origin in sub_bindings.items():
                 if name == cs.JS_DEFAULT_EXPORT_NAME or name in bindings:
                     continue
@@ -503,44 +512,55 @@ class _AnalyzerContext:
         for name, origins in star_origins.items():
             if len(origins) == 1:
                 bindings[name] = next(iter(origins))
-        return dynamic
+        return dynamic, hit_cycle
 
     def _js_surface_bindings(
         self, path: str, visiting: frozenset[str] = frozenset()
-    ) -> tuple[dict[str, tuple[str, str]], bool]:
+    ) -> tuple[dict[str, tuple[str, str]], bool, bool]:
         """Resolve each exported JS/TS name to its originating `(path, name)` binding."""
         if path in self._js_resolved_bindings:
-            return self._js_resolved_bindings[path]
+            cached, cached_dyn = self._js_resolved_bindings[path]
+            return cached, cached_dyn, False
         if path in visiting:
-            return {}, False
+            return {}, False, True
         next_visiting = visiting | {path}
         direct = self.js_direct_exports(path)
+        hit_cycle = False
         local_origin: dict[str, tuple[str, str]] = {}
         for local, orig, target_path in direct.local_imports:
-            sub_bindings, _ = self._js_surface_bindings(target_path, next_visiting)
+            sub_bindings, _, sub_cycle = self._js_surface_bindings(
+                target_path, next_visiting
+            )
+            hit_cycle = hit_cycle or sub_cycle
             local_origin[local] = sub_bindings.get(orig, (target_path, orig))
         bindings: dict[str, tuple[str, str]] = {
             name: local_origin.get(name, (path, name)) for name in direct.names
         }
+        for exported, local in direct.local_exports:
+            bindings[exported] = local_origin.get(local, (path, local))
         for exported, target_path in direct.namespace_exports:
             bindings[exported] = (target_path, cs.IMPORTED_NAME_WILDCARD)
         for exported, orig, target_path in direct.named_reexports:
-            sub_bindings, _ = self._js_surface_bindings(target_path, next_visiting)
+            sub_bindings, _, sub_cycle = self._js_surface_bindings(
+                target_path, next_visiting
+            )
+            hit_cycle = hit_cycle or sub_cycle
             bindings[exported] = sub_bindings.get(orig, (target_path, orig))
-        star_dyn = self._merge_js_star_targets(
+        star_dyn, star_cycle = self._merge_js_star_targets(
             direct.star_targets, bindings, next_visiting
         )
+        hit_cycle = hit_cycle or star_cycle
         dynamic = direct.dynamic or star_dyn
-        if not visiting:
+        if not hit_cycle or not visiting:
             self._js_resolved_bindings[path] = (bindings, dynamic)
-        return bindings, dynamic
+        return bindings, dynamic, hit_cycle
 
     def js_surface(self, module_qn: str, path: str) -> _JsModuleSurface:
         """Complete export surface preserving binding identity across `export *`."""
         _ = module_qn
         if path in self._js_surfaces:
             return self._js_surfaces[path]
-        bindings, dynamic = self._js_surface_bindings(path)
+        bindings, dynamic, _ = self._js_surface_bindings(path)
         surface = _JsModuleSurface(frozenset(bindings.keys()), dynamic)
         self._js_surfaces[path] = surface
         return surface
@@ -929,16 +949,32 @@ def _py_scope_has_dynamic(stmts: Sequence[ast.stmt]) -> bool:
 
 
 def _py_package_shadows_submodule(
-    base_path: str, name: str, ctx: _AnalyzerContext
+    base_qn: str,
+    base_path: str,
+    name: str,
+    sub_qn: str,
+    ctx: _AnalyzerContext,
 ) -> bool:
-    """True when `pkg/__init__.py` binds `name` itself or cannot be parsed cleanly."""
+    """True when `pkg/__init__.py` binds `name` to something other than `sub_qn`."""
     tree = ctx.py_ast(base_path)
     if tree is None:
         return True
     own, imported, stars = _py_module_names(tree)
     if name in own or _PY_MODULE_GETATTR in own or bool(stars):
         return True
-    return name in imported
+    if name not in imported:
+        return False
+    if base_path not in ctx._py_pkg_aliases:
+        if base_path in ctx._py_pkg_visiting:
+            return True
+        ctx._py_pkg_visiting.add(base_path)
+        try:
+            pkg_aliases, _ = _py_final_module_aliases(tree, base_qn, base_path, ctx)
+            ctx._py_pkg_aliases[base_path] = pkg_aliases
+        finally:
+            ctx._py_pkg_visiting.discard(base_path)
+    target = ctx._py_pkg_aliases[base_path].get(name)
+    return target is None or target[0] != sub_qn
 
 
 def _py_stmt_module_aliases(
@@ -986,7 +1022,13 @@ def _py_stmt_module_aliases(
             continue
         local = alias.asname or alias.name
         sub_qn = f"{base_qn}{cs.SEPARATOR_DOT}{alias.name}"
-        if base_path and _py_package_shadows_submodule(base_path, alias.name, ctx):
+        if (
+            base_path
+            and base_path != path
+            and _py_package_shadows_submodule(
+                base_qn, base_path, alias.name, sub_qn, ctx
+            )
+        ):
             continue
         sub_path = (
             ctx.py_submodule_path(base_qn, base_path, alias.name)
@@ -1053,7 +1095,10 @@ def _py_exec_module_aliases(
         elif isinstance(stmt, (ast.Try, ast.TryStar)):
             _py_exec_try_aliases(stmt, importer_qn, path, ctx, aliases, loaded_subs)
         elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            aliases.pop(stmt.name, None)
+            header_bound: set[str] = {stmt.name}
+            _py_def_header_walrus(stmt, header_bound)
+            for name in header_bound:
+                aliases.pop(name, None)
         else:
             for name in _py_stmt_bound_names(stmt):
                 aliases.pop(name, None)
@@ -1237,11 +1282,17 @@ class _PyFileWalker:
             return
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             self._walk_func(stmt, state)
-            state.aliases.pop(stmt.name, None)
+            header_bound: set[str] = {stmt.name}
+            _py_def_header_walrus(stmt, header_bound)
+            for name in header_bound:
+                state.aliases.pop(name, None)
             return
         if isinstance(stmt, ast.ClassDef):
             self._walk_class(stmt, state)
-            state.aliases.pop(stmt.name, None)
+            header_bound = {stmt.name}
+            _py_def_header_walrus(stmt, header_bound)
+            for name in header_bound:
+                state.aliases.pop(name, None)
             return
         if isinstance(stmt, (ast.Try, ast.TryStar)):
             self._walk_try(stmt, state)
@@ -1969,6 +2020,13 @@ def _collect_js_local_imports(
     return found
 
 
+class _JsExportDraft(NamedTuple):
+    names: set[str]
+    named_reexports: list[tuple[str, str, str]]
+    namespace_exports: list[tuple[str, str]]
+    local_exports: list[tuple[str, str]]
+
+
 def _parse_js_direct_exports(
     ctx: _AnalyzerContext,
     path: str,
@@ -1980,11 +2038,9 @@ def _parse_js_direct_exports(
     root = _js_parse(text, language)
     if root is None or is_commonjs_module(root):
         return _JsDirectExports(frozenset(), True, ())
-    names: set[str] = set()
+    draft = _JsExportDraft(set(), [], [], [])
     dynamic = False
     star_targets: list[tuple[str, str]] = []
-    named_reexports: list[tuple[str, str, str]] = []
-    namespace_exports: list[tuple[str, str]] = []
     local_imports: list[tuple[str, str, str]] = []
     reexports = {
         (b.line, b.col): (b.module, b.module_path)
@@ -1999,22 +2055,21 @@ def _parse_js_direct_exports(
             continue
         is_default = any(c.type == cs.JS_DEFAULT_EXPORT_NAME for c in stmt.children)
         if is_default:
-            names.add(cs.JS_DEFAULT_EXPORT_NAME)
+            draft.names.add(cs.JS_DEFAULT_EXPORT_NAME)
         elif decl := stmt.child_by_field_name(cs.FIELD_DECLARATION):
-            names.update(_js_decl_names(decl))
-        stmt_dyn, target = _collect_js_direct_clauses(
-            ctx, path, stmt, reexports, names, named_reexports, namespace_exports
-        )
+            draft.names.update(_js_decl_names(decl))
+        stmt_dyn, target = _collect_js_direct_clauses(ctx, path, stmt, reexports, draft)
         dynamic = dynamic or stmt_dyn
         if target is not None:
             star_targets.append(target)
     return _JsDirectExports(
-        frozenset(names),
+        frozenset(draft.names),
         dynamic,
         tuple(star_targets),
-        named_reexports=tuple(named_reexports),
-        namespace_exports=tuple(namespace_exports),
+        named_reexports=tuple(draft.named_reexports),
+        namespace_exports=tuple(draft.namespace_exports),
         local_imports=tuple(local_imports),
+        local_exports=tuple(draft.local_exports),
     )
 
 
@@ -2023,9 +2078,7 @@ def _collect_js_direct_clauses(
     path: str,
     stmt: Node,
     reexports: Mapping[tuple[int | None, int | None], tuple[str, str]],
-    names: set[str],
-    named_reexports: list[tuple[str, str, str]],
-    namespace_exports: list[tuple[str, str]],
+    draft: _JsExportDraft,
 ) -> tuple[bool, tuple[str, str] | None]:
     has_source = stmt.child_by_field_name(cs.FIELD_SOURCE) is not None
     reexport_target = (
@@ -2034,16 +2087,18 @@ def _collect_js_direct_clauses(
     for child in stmt.named_children:
         if child.type == cs.TS_EXPORT_CLAUSE:
             if reexport_target is not None:
-                _collect_js_named_reexports(child, reexport_target[1], named_reexports)
+                _collect_js_named_reexports(
+                    child, reexport_target[1], draft.named_reexports
+                )
             else:
-                _collect_js_export_specifiers(child, names)
+                _collect_js_local_export_specifiers(child, draft.local_exports)
         elif child.type == "namespace_export":
             for sub in child.named_children:
                 if sub.type == cs.TS_IDENTIFIER and (exported := _node_text(sub)):
                     if reexport_target is not None:
-                        namespace_exports.append((exported, reexport_target[1]))
+                        draft.namespace_exports.append((exported, reexport_target[1]))
                     else:
-                        names.add(exported)
+                        draft.names.add(exported)
     if not _is_js_star_reexport(stmt):
         return False, None
     return (True, None) if reexport_target is None else (False, reexport_target)
@@ -2059,12 +2114,14 @@ def _collect_js_named_reexports(
             out.append((alias or orig, orig, target_path))
 
 
-def _collect_js_export_specifiers(clause: Node, names: set[str]) -> None:
+def _collect_js_local_export_specifiers(
+    clause: Node, out: list[tuple[str, str]]
+) -> None:
     for spec in clause.named_children:
         alias = _node_text(spec.child_by_field_name(cs.FIELD_ALIAS))
         orig = _node_text(spec.child_by_field_name(cs.FIELD_NAME))
-        if exported := alias or orig:
-            names.add(exported)
+        if orig:
+            out.append((alias or orig, orig))
 
 
 def _is_js_star_reexport(stmt: Node) -> bool:
