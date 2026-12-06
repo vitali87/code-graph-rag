@@ -323,6 +323,7 @@ def _search_regex_subprocess(
             input=payload,
             capture_output=True,
             text=True,
+            encoding=cs.ENCODING_UTF8,
             cwd=tempfile.gettempdir(),
             timeout=REGEX_SEARCH_TIMEOUT_SECONDS,
             check=False,

@@ -435,6 +435,7 @@ class TestDiagnosticsReviewEdgeCases:
             input=payload,
             capture_output=True,
             text=True,
+            encoding=cs.ENCODING_UTF8,
             timeout=10,
             check=False,
             cwd=repo_root,
