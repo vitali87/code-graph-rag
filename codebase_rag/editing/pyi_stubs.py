@@ -259,6 +259,9 @@ class _TypingHeads(NamedTuple):
     literal: frozenset[str] = _LITERAL_HEADS
     annotated: frozenset[str] = _ANNOTATED_HEADS
     type_alias: frozenset[str] = _TYPE_ALIAS_ANNOS
+    ambiguous_literal: frozenset[str] = frozenset()
+    ambiguous_annotated: frozenset[str] = frozenset()
+    ambiguous_type_alias: frozenset[str] = frozenset()
 
 
 def _unbind_head_names(heads: _TypingHeads, names: Iterable[str]) -> _TypingHeads:
@@ -273,6 +276,11 @@ def _unbind_head_names(heads: _TypingHeads, names: Iterable[str]) -> _TypingHead
         literal=frozenset(e for e in heads.literal if _keep(e)),
         annotated=frozenset(e for e in heads.annotated if _keep(e)),
         type_alias=frozenset(e for e in heads.type_alias if _keep(e)),
+        ambiguous_literal=frozenset(e for e in heads.ambiguous_literal if _keep(e)),
+        ambiguous_annotated=frozenset(e for e in heads.ambiguous_annotated if _keep(e)),
+        ambiguous_type_alias=frozenset(
+            e for e in heads.ambiguous_type_alias if _keep(e)
+        ),
     )
 
 
@@ -352,7 +360,14 @@ def _update_heads_for_stmt(
             set(cleared.type_alias),
         )
         _record_typing_import(stmt, lit, ann, ta)
-        updated = _TypingHeads(frozenset(lit), frozenset(ann), frozenset(ta))
+        updated = _TypingHeads(
+            frozenset(lit),
+            frozenset(ann),
+            frozenset(ta),
+            cleared.ambiguous_literal,
+            cleared.ambiguous_annotated,
+            cleared.ambiguous_type_alias,
+        )
         return updated, bound - _all_head_roots(updated)
     if stmt.type in ("function_definition", "class_definition"):
         name = _node_text(stmt.child_by_field_name(cs.FIELD_NAME))
@@ -392,7 +407,14 @@ def _update_heads_for_assignment(
         elif rhs in heads.type_alias:
             ta.add(lhs)
             rebound_typing = True
-        updated = _TypingHeads(frozenset(lit), frozenset(ann), frozenset(ta))
+        updated = _TypingHeads(
+            frozenset(lit),
+            frozenset(ann),
+            frozenset(ta),
+            cleared.ambiguous_literal,
+            cleared.ambiguous_annotated,
+            cleared.ambiguous_type_alias,
+        )
         return updated, set() if rebound_typing else bound
     return cleared, bound
 
@@ -400,16 +422,19 @@ def _update_heads_for_assignment(
 def _join_head_bucket(
     incoming: frozenset[str],
     arms: list[frozenset[str]],
+    arm_ambiguous: list[frozenset[str]],
     unbound_any: set[str],
-) -> frozenset[str]:
+) -> tuple[frozenset[str], frozenset[str]]:
     kept = set.intersection(*(set(bucket) for bucket in arms))
+    in_any = set().union(*(set(bucket) for bucket in arms))
     added = {
         entry
-        for bucket in arms
-        for entry in (bucket - incoming)
+        for entry in (in_any - incoming)
         if entry.split(cs.SEPARATOR_DOT, 1)[0] not in unbound_any
     }
-    return frozenset(kept | added)
+    definite = kept | added
+    ambiguous = (in_any - definite) | set().union(*(set(a) for a in arm_ambiguous))
+    return frozenset(definite), frozenset(ambiguous - definite)
 
 
 def _join_branch_heads(
@@ -418,18 +443,26 @@ def _join_branch_heads(
     if not arms:
         return incoming, set()
     unbound_any = set().union(*(unbound for _heads, unbound in arms))
+    lit, amb_lit = _join_head_bucket(
+        incoming.literal,
+        [h.literal for h, _ in arms],
+        [h.ambiguous_literal for h, _ in arms],
+        unbound_any,
+    )
+    ann, amb_ann = _join_head_bucket(
+        incoming.annotated,
+        [h.annotated for h, _ in arms],
+        [h.ambiguous_annotated for h, _ in arms],
+        unbound_any,
+    )
+    ta, amb_ta = _join_head_bucket(
+        incoming.type_alias,
+        [h.type_alias for h, _ in arms],
+        [h.ambiguous_type_alias for h, _ in arms],
+        unbound_any,
+    )
     return (
-        _TypingHeads(
-            literal=_join_head_bucket(
-                incoming.literal, [h.literal for h, _ in arms], unbound_any
-            ),
-            annotated=_join_head_bucket(
-                incoming.annotated, [h.annotated for h, _ in arms], unbound_any
-            ),
-            type_alias=_join_head_bucket(
-                incoming.type_alias, [h.type_alias for h, _ in arms], unbound_any
-            ),
-        ),
+        _TypingHeads(lit, ann, ta, amb_lit, amb_ann, amb_ta),
         unbound_any,
     )
 
@@ -561,7 +594,7 @@ class _RefCollector:
                 bound_exprs.append(inner.named_children[1])
         return bound_names, bound_exprs
 
-    def _parse_quoted_type(self, content_bytes: bytes) -> list[int]:
+    def _parse_quoted_type(self, content_bytes: bytes, outer_byte: int) -> list[int]:
         wrapped = _STRING_TYPE_PREFIX + content_bytes + _STRING_TYPE_SUFFIX
         inner_root = self.parser.parse(wrapped).root_node
         if inner_root.has_error:
@@ -575,6 +608,10 @@ class _RefCollector:
             self.enclosing_bindings,
         )
         sub.visit(inner_root)
+        if sub.issues:
+            outer_line, _col = byte_to_line_col(self.view, outer_byte)
+            for _sub_line, detail in sub.issues:
+                self.issues.append((outer_line, detail))
         prefix_len = len(_STRING_TYPE_PREFIX)
         content_end = prefix_len + len(content_bytes)
         return [
@@ -587,7 +624,7 @@ class _RefCollector:
         content = _plain_string_content(node)
         if content is None or content.text is None:
             return
-        for rel_byte in self._parse_quoted_type(content.text):
+        for rel_byte in self._parse_quoted_type(content.text, content.start_byte):
             self._record_ref(content.start_byte + rel_byte, in_string=True)
 
     def _collect_concatenated_string_type(self, node: Node) -> None:
@@ -603,7 +640,7 @@ class _RefCollector:
             chunks.append(content.text)
             cursor = end
         name_len = len(self.name.encode(cs.ENCODING_UTF8))
-        for rel_start in self._parse_quoted_type(b"".join(chunks)):
+        for rel_start in self._parse_quoted_type(b"".join(chunks), node.start_byte):
             rel_end = rel_start + name_len
             hit = next(
                 (
@@ -659,6 +696,19 @@ class _RefCollector:
             return
         self.visit(node, in_type=False)
 
+    def _has_quoted_name_ref(self, *nodes: Node | None) -> bool:
+        probe = _RefCollector(
+            self.name,
+            self.view,
+            self.parser,
+            self.heads,
+            self.new_name,
+            self.enclosing_bindings,
+        )
+        for item in nodes:
+            probe.visit(item, in_type=True)
+        return any(in_str for _off, in_str in probe.refs) or bool(probe.issues)
+
     def _visit_generic_type(self, node: Node, in_type: bool) -> None:
         if not node.named_children:
             return
@@ -671,14 +721,46 @@ class _RefCollector:
         if head_text in self.heads.literal:
             self._visit_non_type_arg(args)
             return
+        if in_type and head_text in self.heads.ambiguous_literal:
+            if self._has_quoted_name_ref(args):
+                self.issues.append(
+                    (
+                        node.start_point[0] + 1,
+                        f"ambiguous typing alias `{head_text}` across conditional branches",
+                    )
+                )
+            self._visit_non_type_arg(args)
+            return
         if head_text in self.heads.annotated:
-            for idx, arg in enumerate(args.named_children):
-                if in_type and idx == 0:
-                    self.visit(arg, in_type=True)
-                else:
-                    self._visit_non_type_arg(arg)
+            self._visit_annotated_args(args.named_children, in_type, ambiguous=False)
+            return
+        if in_type and head_text in self.heads.ambiguous_annotated:
+            self._visit_annotated_args(
+                args.named_children, in_type, ambiguous=True, head_text=head_text
+            )
             return
         self.visit(args, in_type=in_type)
+
+    def _visit_annotated_args(
+        self,
+        items: list[Node],
+        in_type: bool,
+        *,
+        ambiguous: bool,
+        head_text: str = "",
+    ) -> None:
+        for idx, arg in enumerate(items):
+            if in_type and idx == 0:
+                self.visit(arg, in_type=True)
+                continue
+            if ambiguous and self._has_quoted_name_ref(arg):
+                self.issues.append(
+                    (
+                        arg.start_point[0] + 1,
+                        f"ambiguous typing alias `{head_text}` across conditional branches",
+                    )
+                )
+            self._visit_non_type_arg(arg)
 
     def _visit_subscript(self, node: Node, in_type: bool) -> None:
         head = node.child_by_field_name("value")
@@ -689,12 +771,24 @@ class _RefCollector:
             for sub in subs:
                 self._visit_non_type_arg(sub)
             return
+        if in_type and head_text in self.heads.ambiguous_literal:
+            if self._has_quoted_name_ref(*subs):
+                self.issues.append(
+                    (
+                        node.start_point[0] + 1,
+                        f"ambiguous typing alias `{head_text}` across conditional branches",
+                    )
+                )
+            for sub in subs:
+                self._visit_non_type_arg(sub)
+            return
         if head_text in self.heads.annotated:
-            for idx, sub in enumerate(subs):
-                if in_type and idx == 0:
-                    self.visit(sub, in_type=True)
-                else:
-                    self._visit_non_type_arg(sub)
+            self._visit_annotated_args(subs, in_type, ambiguous=False)
+            return
+        if in_type and head_text in self.heads.ambiguous_annotated:
+            self._visit_annotated_args(
+                subs, in_type, ambiguous=True, head_text=head_text
+            )
             return
         for sub in subs:
             self.visit(sub, in_type=in_type)
@@ -884,10 +978,19 @@ class _RefCollector:
             self._collect_target_expr(node.child_by_field_name("left"))
             ann = node.child_by_field_name("type")
             self.visit(ann, in_type=True)
-            self.visit(
-                node.child_by_field_name("right"),
-                in_type=_node_text(ann) in self.heads.type_alias,
-            )
+            ann_text = _node_text(ann)
+            right = node.child_by_field_name("right")
+            if (
+                ann_text in self.heads.ambiguous_type_alias
+                and self._has_quoted_name_ref(right)
+            ):
+                self.issues.append(
+                    (
+                        node.start_point[0] + 1,
+                        f"ambiguous typing alias `{ann_text}` across conditional branches",
+                    )
+                )
+            self.visit(right, in_type=ann_text in self.heads.type_alias)
             return True
         if kind == "generic_type":
             self._visit_generic_type(node, in_type)
@@ -1051,6 +1154,18 @@ def stub_declaration_sites(
         if not decls:
             unmatched.add(stub.path)
             continue
+        if new_name is not None and new_name != rel_parts[-1]:
+            colliding = _find_declarations_in_block(
+                stub.root, (*rel_parts[:-1], new_name)
+            ) or (
+                len(rel_parts) == 1
+                and _has_competing_non_decl_binding(stub.root, new_name)
+            )
+            if colliding:
+                issues.append(
+                    f"{stub.path}:{decls[0].start_point[0] + 1}: "
+                    f"replacement `{new_name}` collides with existing binding in stub"
+                )
         seen_pos: set[tuple[int, int]] = set()
         for name_node in decls:
             pos = (name_node.start_point[0] + 1, name_node.start_point[1])
@@ -1330,10 +1445,17 @@ def _sibling_pair(rel_path: str) -> tuple[str, str]:
     ).as_posix()
 
 
-def _module_exports_via_wildcard(
+class _ReexportSets(NamedTuple):
+    targets: set[str]
+    wildcard_targets: set[str]
+    unknown_wildcard_targets: set[str]
+    no_all_wildcard_targets: set[str]
+
+
+def _module_wildcard_status(
     repo_root: Path, rel_path: str, old_name: str, parser: Parser
-) -> bool:
-    """Whether `from <module> import *` exports `old_name`."""
+) -> tuple[str, bool]:
+    """Return `(status, has_explicit_all)` where status is `'yes' | 'no' | 'unknown'`."""
     stub_rel, py_rel = _sibling_pair(rel_path)
     for cand in (stub_rel, py_rel):
         parsed = _parse_stub(repo_root, cand, parser)
@@ -1341,8 +1463,24 @@ def _module_exports_via_wildcard(
             continue
         has_all, static_names = _extract_static_all(parsed.root)
         if has_all:
-            return static_names is not None and old_name in static_names
-    return not old_name.startswith("_")
+            if static_names is None:
+                return "unknown", True
+            return ("yes" if old_name in static_names else "no"), True
+    return ("no" if old_name.startswith("_") else "yes"), False
+
+
+def _record_wildcard_status(
+    sets: _ReexportSets,
+    qns: set[str],
+    status: str,
+    has_explicit_all: bool,
+) -> None:
+    if status == "yes":
+        sets.wildcard_targets.update(qns)
+        if not has_explicit_all:
+            sets.no_all_wildcard_targets.update(qns)
+    elif status == "unknown":
+        sets.unknown_wildcard_targets.update(qns)
 
 
 def _module_qn_candidate_paths(
@@ -1366,12 +1504,26 @@ def _module_qn_candidate_paths(
     return candidates
 
 
+def _iter_wildcard_import_modules(
+    root: Node, project: str, rel_path: str
+) -> Iterable[str]:
+    for raw_stmt in _iter_block_statements(root):
+        stmt, _ = _unwrap_stmt(raw_stmt)
+        if stmt.type == "import_from_statement" and any(
+            c.type == "wildcard_import" for c in stmt.named_children
+        ):
+            if nested := _resolve_import_from_module(
+                project, rel_path, stmt.child_by_field_name("module_name")
+            ):
+                yield nested
+
+
 def _module_qn_exports_via_wildcard(
     ctx: _ReexportContext,
     module_qn: str,
     seen: set[str] | None = None,
 ) -> bool:
-    """Whether non-target project module `module_qn` exports `ctx.old_name` via `*`."""
+    """Whether non-target project module `module_qn` may export `ctx.old_name` via `*`."""
     visited = seen if seen is not None else set()
     if module_qn in visited:
         return False
@@ -1380,31 +1532,27 @@ def _module_qn_exports_via_wildcard(
     if not candidates:
         return False
     primary = candidates[0]
-    if not _module_exports_via_wildcard(
+    status, _has_all = _module_wildcard_status(
         ctx.repo_root, primary, ctx.old_name, ctx.parser
-    ):
-        return False
+    )
+    if status != "yes":
+        return status == "unknown"
     parsed = _parse_stub(ctx.repo_root, primary, ctx.parser)
     if parsed is None:
         return False
     has_all, static_names = _extract_static_all(parsed.root)
     if has_all:
-        return static_names is not None and ctx.old_name in static_names
+        return static_names is None or ctx.old_name in static_names
     if _find_declarations_in_block(parsed.root, (ctx.old_name,)) or (
         _has_competing_non_decl_binding(parsed.root, ctx.old_name)
     ):
         return True
-    for raw_stmt in _iter_block_statements(parsed.root):
-        stmt, _ = _unwrap_stmt(raw_stmt)
-        if stmt.type == "import_from_statement" and any(
-            c.type == "wildcard_import" for c in stmt.named_children
-        ):
-            nested = _resolve_import_from_module(
-                ctx.project, parsed.path, stmt.child_by_field_name("module_name")
-            )
-            if nested and _module_qn_exports_via_wildcard(ctx, nested, visited):
-                return True
-    return False
+    return any(
+        _module_qn_exports_via_wildcard(ctx, nested, visited)
+        for nested in _iter_wildcard_import_modules(
+            parsed.root, ctx.project, parsed.path
+        )
+    )
 
 
 def _has_competing_binding(
@@ -1475,16 +1623,51 @@ def _append_preserved_bare_refs(
         )
 
 
+def _check_wildcard_reexport_stmt(
+    stmt: Node,
+    stub: _ParsedStub,
+    ctx: _ReexportContext,
+    resolved: str,
+    sets: _ReexportSets,
+    competing: bool,
+) -> tuple[bool, bool, str | None]:
+    """Return `(rebinds, known_non_exporting, refusal_issue)` for a wildcard import."""
+    line = stmt.start_point[0] + 1
+    if resolved in sets.unknown_wildcard_targets:
+        return (
+            False,
+            False,
+            f"{stub.path}:{line}: wildcard import from `{resolved}` has non-static "
+            f"`__all__`; cannot verify whether `{ctx.old_name}` is re-exported",
+        )
+    if resolved not in sets.wildcard_targets:
+        return False, True, None
+    if competing:
+        return False, False, None
+    if (
+        ctx.new_name is not None
+        and ctx.new_name.startswith("_")
+        and resolved in sets.no_all_wildcard_targets
+    ):
+        return (
+            True,
+            False,
+            f"{stub.path}:{line}: wildcard import from `{resolved}` will not "
+            f"re-export private replacement `{ctx.new_name}`",
+        )
+    return True, False, None
+
+
 def _reexport_sites_in_stub(
     stub: _ParsedStub,
     ctx: _ReexportContext,
-    targets: set[str],
-    wildcard_targets: set[str],
+    sets: _ReexportSets,
 ) -> tuple[list[StubSite], bool, list[str]]:
     found: list[StubSite] = []
+    issues: list[str] = []
     rebinds_any = False
     non_exporting_wildcard = False
-    competing = _has_competing_binding(stub, ctx, targets)
+    competing = _has_competing_binding(stub, ctx, sets.targets)
     for raw_stmt in _iter_block_statements(stub.root):
         stmt, _ = _unwrap_stmt(raw_stmt)
         if stmt.type != "import_from_statement":
@@ -1492,13 +1675,16 @@ def _reexport_sites_in_stub(
         resolved = _resolve_import_from_module(
             ctx.project, stub.path, stmt.child_by_field_name("module_name")
         )
-        if resolved not in targets:
+        if resolved not in sets.targets:
             continue
         if any(child.type == "wildcard_import" for child in stmt.named_children):
-            if not competing and resolved in wildcard_targets:
-                rebinds_any = True
-            elif resolved not in wildcard_targets:
-                non_exporting_wildcard = True
+            wc_rebinds, wc_excluded, wc_issue = _check_wildcard_reexport_stmt(
+                stmt, stub, ctx, resolved, sets, competing
+            )
+            rebinds_any = rebinds_any or wc_rebinds
+            non_exporting_wildcard = non_exporting_wildcard or wc_excluded
+            if wc_issue is not None:
+                issues.append(wc_issue)
         for token, rebinds_local, preserve_only, keep_alias in _matching_import_tokens(
             stmt, ctx.old_name, preserve_local=competing
         ):
@@ -1514,9 +1700,20 @@ def _reexport_sites_in_stub(
                     keep_alias=keep_alias,
                 )
             )
-    issues: list[str] = []
     seen_pos = {(item.line, item.col) for item in found}
     if rebinds_any:
+        if (
+            ctx.new_name is not None
+            and ctx.new_name != ctx.old_name
+            and (
+                _find_declarations_in_block(stub.root, (ctx.new_name,))
+                or _has_competing_non_decl_binding(stub.root, ctx.new_name)
+            )
+        ):
+            issues.append(
+                f"{stub.path}:1: replacement `{ctx.new_name}` collides with "
+                "existing binding in re-exporting stub"
+            )
         issues.extend(
             _append_in_stub_refs(
                 found,
@@ -1552,8 +1749,7 @@ def _iter_skipped_stubs(repo_root: Path) -> Iterable[str]:
 def _expand_reexport_targets(
     parsed: list[_ParsedStub],
     ctx: _ReexportContext,
-    targets: set[str],
-    wildcard_targets: set[str],
+    sets: _ReexportSets,
 ) -> set[str]:
     reexporting_paths: set[str] = set()
     changed = True
@@ -1562,21 +1758,28 @@ def _expand_reexport_targets(
         for stub in parsed:
             if stub.path in reexporting_paths:
                 continue
-            _found, rebinds_any, _issues = _reexport_sites_in_stub(
-                stub, ctx, targets, wildcard_targets
-            )
+            _found, rebinds_any, _issues = _reexport_sites_in_stub(stub, ctx, sets)
             if not rebinds_any:
                 continue
             reexporting_paths.add(stub.path)
             stub_qn = _stub_module_qn(ctx.project, stub.path)
             stub_targets = _target_module_qns(ctx.project, stub_qn, stub.path)
-            before_t, before_w = len(targets), len(wildcard_targets)
-            targets.update(stub_targets)
-            if _module_exports_via_wildcard(
+            before = (
+                len(sets.targets),
+                len(sets.wildcard_targets),
+                len(sets.unknown_wildcard_targets),
+            )
+            sets.targets.update(stub_targets)
+            status, has_all = _module_wildcard_status(
                 ctx.repo_root, stub.path, ctx.old_name, ctx.parser
-            ):
-                wildcard_targets.update(stub_targets)
-            if len(targets) > before_t or len(wildcard_targets) > before_w:
+            )
+            _record_wildcard_status(sets, stub_targets, status, has_all)
+            after = (
+                len(sets.targets),
+                len(sets.wildcard_targets),
+                len(sets.unknown_wildcard_targets),
+            )
+            if after != before:
                 changed = True
     return reexporting_paths
 
@@ -1597,25 +1800,21 @@ def stub_reexport_sites(
     if natural != f"{target_module_qn}{cs.SEPARATOR_DOT}{old_name}":
         return StubReexportScan([], set(), [])
     ctx = _ReexportContext(repo_root, project, member_qn, old_name, parser, new_name)
-    targets = _target_module_qns(project, target_module_qn, module_path)
-    wildcard_targets = (
-        set(targets)
-        if _module_exports_via_wildcard(repo_root, module_path, old_name, parser)
-        else set()
-    )
+    initial_targets = _target_module_qns(project, target_module_qn, module_path)
+    sets = _ReexportSets(initial_targets, set(), set(), set())
+    status, has_all = _module_wildcard_status(repo_root, module_path, old_name, parser)
+    _record_wildcard_status(sets, initial_targets, status, has_all)
     parsed = [
         stub
         for rel_posix in _iter_skipped_stubs(repo_root)
         if (stub := _parse_stub(repo_root, rel_posix, parser)) is not None
     ]
-    reexporting_paths = _expand_reexport_targets(parsed, ctx, targets, wildcard_targets)
+    reexporting_paths = _expand_reexport_targets(parsed, ctx, sets)
     sites: list[StubSite] = []
     issues: list[str] = []
     seen_keys: set[tuple[str, int, int]] = set()
     for stub in parsed:
-        found, _rebinds, stub_issues = _reexport_sites_in_stub(
-            stub, ctx, targets, wildcard_targets
-        )
+        found, _rebinds, stub_issues = _reexport_sites_in_stub(stub, ctx, sets)
         issues.extend(stub_issues)
         for item in found:
             key = (item.path, item.line, item.col)

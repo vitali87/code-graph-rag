@@ -2335,12 +2335,7 @@ class Renamer:
         ]
         self._stub_preserved: set[tuple[str, int, int]] = set()
         self._stub_reexport_all_paths: set[str] = set()
-        self._unmatched_stubs: set[str] = set()
-        sites.extend(
-            self._pyi_stub_sites(
-                qn, members, old_name, new_name, sites, allow_heuristic
-            )
-        )
+        sites.extend(self._pyi_stub_sites(qn, members, old_name, new_name, sites))
         self._refuse_unrewritable_sites(qn, members, old_name, sites, unlocatable)
         ambiguous = [
             s for s in sites if s.resolution in AMBIGUOUS or s.resolution == _CHAIN
@@ -2416,9 +2411,6 @@ class Renamer:
             for site, module in imports
         )
         doc_mentions = list(self._doc_mentions(old_name))
-        for stub_path in sorted(self._unmatched_stubs):
-            if stub_path not in doc_mentions:
-                doc_mentions.append(stub_path)
         return RenameReport(
             qualified_name=qn,
             old_name=old_name,
@@ -2448,7 +2440,6 @@ class Renamer:
         old_name: str,
         new_name: str,
         existing: list[RenameSite],
-        allow_heuristic: bool,
     ) -> list[RenameSite]:
         """Exact sites in skipped sibling `.pyi` stubs and cross-stub re-exports (#3333)."""
         py_parser = load_parsers()[0].get(cs.SupportedLanguage.PYTHON)
@@ -2457,6 +2448,7 @@ class Renamer:
         seen = {(s.path, s.line, s.col) for s in existing}
         planned: list[RenameSite] = []
         issues: list[str] = []
+        unmatched_stubs: set[str] = set()
         for member in members:
             module_qn, module_path = self._module_of(member)
             if (
@@ -2474,7 +2466,7 @@ class Renamer:
                 py_parser,
                 new_name=new_name,
             )
-            self._unmatched_stubs.update(decl_scan.unmatched)
+            unmatched_stubs.update(decl_scan.unmatched)
             issues.extend(decl_scan.issues)
             reexport_scan = stub_reexport_sites(
                 self.repo_root,
@@ -2520,12 +2512,12 @@ class Renamer:
                 [],
                 [],
             )
-        if self._unmatched_stubs and not allow_heuristic:
-            stub_list = ", ".join(sorted(self._unmatched_stubs))
+        if unmatched_stubs:
+            stub_list = ", ".join(sorted(unmatched_stubs))
             raise RenameRefused(
                 f"Refusing to rename {qn}: sibling stub(s) {stub_list} contain no "
-                f"matching declaration for `{old_name}`; review them or pass "
-                f"{self.heuristic_opt_in} to proceed without editing the stub",
+                f"matching declaration for `{old_name}`; update the stub manually "
+                "before renaming",
                 [],
                 [],
             )

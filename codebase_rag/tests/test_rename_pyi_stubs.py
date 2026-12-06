@@ -642,27 +642,18 @@ def test_stub_capture_and_cross_fragment_string_refuse_and_wildcard_updates_all(
             reingest=updater.reingest,
         )
 
-    # Unmatched sibling `__getattr__` stub refuses by default and reports under allow_heuristic.
-    with pytest.raises(RenameRefused, match="pkg/dyn.pyi"):
-        rename(
-            root,
-            store.fetch_all,
-            PROJECT,
-            f"{PROJECT}.pkg.dyn.helper",
-            "assist",
-            reingest=updater.reingest,
-        )
-    dyn_ok = rename(
-        root,
-        store.fetch_all,
-        PROJECT,
-        f"{PROJECT}.pkg.dyn.helper",
-        "assist",
-        allow_heuristic=True,
-        reingest=updater.reingest,
-    )
-    assert dyn_ok.applied, dyn_ok.message
-    assert "pkg/dyn.pyi" in dyn_ok.doc_mentions
+    # Unmatched sibling `__getattr__` stub refuses even with allow_heuristic=True.
+    for heuristic in (False, True):
+        with pytest.raises(RenameRefused, match="pkg/dyn.pyi"):
+            rename(
+                root,
+                store.fetch_all,
+                PROJECT,
+                f"{PROJECT}.pkg.dyn.helper",
+                "assist",
+                allow_heuristic=heuristic,
+                reingest=updater.reingest,
+            )
 
     # Wildcard re-export stub updates `__all__` cleanly.
     star_ok = rename(
@@ -776,3 +767,109 @@ def test_plain_typing_import_branch_isolation_and_wildcard_export_boundaries(
     assert "__all__ = ['run']\n" in (root / "pkg/cw_bridge.pyi").read_text(
         encoding="utf-8"
     )
+
+
+def test_stub_refusals_for_ambiguous_typing_dynamic_all_nested_concat_and_collisions(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "pkg/__init__.py": "",
+        # 1. Ambiguous typing alias across branches after conditional.
+        "pkg/amb.py": "class Widget:\n    pass\n",
+        "pkg/amb.pyi": (
+            "import sys\n"
+            "from typing import Literal as L\n"
+            "class Widget: ...\n"
+            'if sys.platform == "win32":\n'
+            "    L = list\n"
+            "else:\n"
+            "    from typing import Literal as L\n"
+            'value: L["Widget"]\n'
+        ),
+        # 2. Nested quoted concatenated string `ref: "list['Wid' 'get']"`.
+        "pkg/nested.py": "class Widget:\n    pass\n",
+        "pkg/nested.pyi": ("class Widget: ...\nref: \"list['Wid' 'get']\"\n"),
+        # 3. Dynamic `__all__ = ["Widget"] + []` with wildcard re-exporter refuses.
+        "pkg/dynall_core.py": 'class Widget:\n    pass\n\n__all__ = ["Widget"] + []\n',
+        "pkg/dynall_core.pyi": '__all__ = ["Widget"] + []\nclass Widget: ...\n',
+        "pkg/dynall_api.py": "from .dynall_core import *\n",
+        "pkg/dynall_api.pyi": "from .dynall_core import *\ndef get() -> Widget: ...\n",
+        # 4. Private replacement `_assist` through wildcard without `__all__` refuses.
+        "pkg/priv_core.py": "def helper() -> None:\n    pass\n",
+        "pkg/priv_core.pyi": "def helper() -> None: ...\n",
+        "pkg/priv_api.py": "from .priv_core import *\n__all__ = ['helper']\n",
+        "pkg/priv_api.pyi": "from .priv_core import *\n__all__ = ['helper']\n",
+        # 5. Stub-only declaration collision (`Widget` -> `Gadget` when `Gadget` exists only in `.pyi`).
+        "pkg/scol.py": "class Widget:\n    pass\n",
+        "pkg/scol.pyi": "class Widget: ...\nclass Gadget: ...\n",
+        # 6. Re-export stub collision (`from .rcol_core import Widget as Widget` + `class Gadget: ...`).
+        "pkg/rcol_core.py": "class Widget:\n    pass\n",
+        "pkg/rcol_core.pyi": "class Widget: ...\n",
+        "pkg/rcol_api.py": "from .rcol_core import Widget as Widget\n",
+        "pkg/rcol_api.pyi": (
+            "from .rcol_core import Widget as Widget\n"
+            "class Gadget: ...\n"
+            'def make() -> "Widget": ...\n'
+        ),
+    }
+    root, store, updater = _index(temp_repo, files)
+
+    with pytest.raises(RenameRefused, match="ambiguous typing alias"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.pkg.amb.Widget",
+            "Gadget",
+            reingest=updater.reingest,
+        )
+
+    with pytest.raises(RenameRefused, match="concatenated"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.pkg.nested.Widget",
+            "Gadget",
+            reingest=updater.reingest,
+        )
+
+    with pytest.raises(RenameRefused, match="non-static"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.pkg.dynall_core.Widget",
+            "Gadget",
+            reingest=updater.reingest,
+        )
+
+    with pytest.raises(RenameRefused, match="private replacement"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.pkg.priv_core.helper",
+            "_assist",
+            reingest=updater.reingest,
+        )
+
+    with pytest.raises(RenameRefused, match="collides"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.pkg.scol.Widget",
+            "Gadget",
+            reingest=updater.reingest,
+        )
+
+    with pytest.raises(RenameRefused, match="collides"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.pkg.rcol_core.Widget",
+            "Gadget",
+            reingest=updater.reingest,
+        )
