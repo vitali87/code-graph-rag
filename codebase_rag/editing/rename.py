@@ -61,7 +61,14 @@ from ..utils.path_utils import (
     walk_eligible_files,
 )
 from ..utils.source_encoding import python_source_view
-from .contract import Reingest, Verdict, measure, rename_expectation, verify
+from .contract import (
+    Reingest,
+    Verdict,
+    measure,
+    rename_expectation,
+    rewrite_signature_qn,
+    verify,
+)
 from .imports import (
     _JS_DECLARATIONS,
     ANY_MODULE,
@@ -3667,9 +3674,14 @@ class Renamer:
 
     def _declared_renames(
         self, report: RenameReport, new_name: str
-    ) -> list[tuple[str, str]]:
+    ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], frozenset[str]]:
         parents = reindexed_names((*report.hierarchy, *report.companions), new_name)
         pairs = list(parents)
+        sig_owners = frozenset(
+            site.owner
+            for site in report.sites
+            if "(" in site.owner and site.kind != "unlocatable"
+        )
         rows = self.fetch_all(
             cq.CYPHER_DELTA_DEFINITIONS,
             {
@@ -3681,6 +3693,7 @@ class Renamer:
         renamed = set(report.hierarchy)
         groups = {qn_markers.natural_qn(member) for member in renamed}
         left_behind: list[str] = []
+        sig_pairs: list[tuple[str, str]] = []
         for row in rows:
             qn = row.get(cs.KEY_QUALIFIED_NAME)
             if not isinstance(qn, str):
@@ -3690,25 +3703,30 @@ class Renamer:
                 left_behind.append(qn)
             if row.get(cs.KEY_AST_FINGERPRINT):
                 continue
+            if qn in sig_owners:
+                rewritten = rewrite_signature_qn(qn, parents)
+                if rewritten != qn:
+                    sig_pairs.append((qn, rewritten))
+                continue
             for old, new in parents:
                 if qn.startswith(old + cs.SEPARATOR_DOT):
                     pairs.append((qn, new + qn[len(old) :]))
         pairs += [(old, new) for old, new in reindexed_names(left_behind) if old != new]
-        return pairs
+        return pairs, sig_pairs, sig_owners
 
     def _enforce_contract(
         self, report: RenameReport, new_name: str, allow_heuristic: bool
     ) -> RenameReport:
         assert self.reingest is not None
         try:
-            pairs = self._declared_renames(report, new_name)
+            pairs, sig_pairs, sig_owners = self._declared_renames(report, new_name)
             delta = measure(
                 self.fetch_all,
                 self.project,
                 self.repo_root,
                 report.files,
                 self.reingest,
-                declared_renames=pairs,
+                declared_renames=[*pairs, *sig_pairs],
             )
         # The transaction has landed; a graph that cannot be measured is
         # reported, never raised past the committed edit.
@@ -3741,7 +3759,9 @@ class Renamer:
                 message=cs.RENAME_CONTRACT_UNMEASURED.format(error=error),
             )
         verdict = verify(
-            rename_expectation(pairs, allow_heuristic),
+            rename_expectation(
+                pairs, allow_heuristic, authorized_sig_owners=sig_owners
+            ),
             delta,
             rewritten=[
                 (f"{site.path}:{site.line}", site.resolution)

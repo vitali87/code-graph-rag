@@ -59,7 +59,12 @@ def _csharp_base_type_node(node: Node) -> Node | None:
             ident = find_child_by_type(node, cs.TS_CSHARP_IDENTIFIER)
             return ident if ident and ident.text else None
         case cs.TS_CSHARP_QUALIFIED_NAME:
-            return node if node.text else None
+            name_node = node.child_by_field_name(cs.FIELD_NAME)
+            return (
+                _csharp_base_type_node(name_node)
+                if name_node is not None
+                else (node if node.text else None)
+            )
         case cs.TS_CSHARP_PRIMARY_CONSTRUCTOR_BASE_TYPE:
             return next(
                 (
@@ -660,11 +665,7 @@ def parse_cpp_base_classes_with_sites(
                 parent_qn = cpp_utils.build_qualified_name(
                     class_node, module_qn, base_name
                 )
-                site_node = (
-                    base_child.child_by_field_name(cs.FIELD_NAME)
-                    if base_child.type == cs.TS_TEMPLATE_TYPE
-                    else base_child
-                ) or base_child
+                site_node = _cpp_base_site_node(base_child)
                 bases.append((written_name, parent_qn, _node_site(site_node)))
                 logger.debug(
                     logs.CLASS_CPP_INHERITANCE,
@@ -673,6 +674,17 @@ def parse_cpp_base_classes_with_sites(
                 )
 
     return bases
+
+
+def _cpp_base_site_node(node: Node) -> Node:
+    """Unwrap qualified C++ template bases (`ns::Base<T>`) to the base name token."""
+    cur = node
+    while cur.type in (cs.CppNodeType.QUALIFIED_IDENTIFIER, cs.TS_TEMPLATE_TYPE):
+        inner = cur.child_by_field_name(cs.FIELD_NAME)
+        if inner is None:
+            break
+        cur = inner
+    return cur
 
 
 def parse_cpp_base_classes(

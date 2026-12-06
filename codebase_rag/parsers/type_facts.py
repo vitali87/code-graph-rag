@@ -158,9 +158,14 @@ def _child_shadowed_names(
         mapped = next(
             (c for c in cur.named_children if c.type == "mapped_type_clause"), None
         )
-        if mapped is not None and (
-            name := _text(mapped.child_by_field_name(cs.FIELD_NAME))
+        if (
+            mapped is not None
+            and child != mapped
+            and (name := _text(mapped.child_by_field_name(cs.FIELD_NAME)))
         ):
+            return shadowed | {name}
+    elif cur.type == "mapped_type_clause" and child == cur.child_by_field_name("alias"):
+        if name := _text(cur.child_by_field_name(cs.FIELD_NAME)):
             return shadowed | {name}
     elif cur.type == "conditional_type" and child == cur.child_by_field_name(
         "consequence"
@@ -586,6 +591,9 @@ class TypeReferenceResolver:
     def has_imports(self, module_qn: str) -> bool:
         return module_qn in self._imports
 
+    def imports_for(self, module_qn: str) -> Mapping[str, str]:
+        return self._imports.get(module_qn, {})
+
     def _every_part(self, types: Mapping[str, None]) -> list[str]:
         # A reference to a partial type names every part, not one chosen
         # part. Which part comes first changes when a sync adds or drops one,
@@ -873,7 +881,34 @@ def _blank_regex_matches(pattern: re.Pattern[str], raw_text: str) -> str:
     )
 
 
-def _mask_non_type_spans(raw_text: str, path: str | None) -> str:
+_PY_SUBSCRIPT_HEAD_RE = re.compile(r"\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\[")
+_PY_TYPING_MODULES = frozenset({"typing", "typing_extensions"})
+_PY_LITERAL_TARGETS = frozenset({"typing.Literal", "typing_extensions.Literal"})
+_PY_ANNOTATED_TARGETS = frozenset({"typing.Annotated", "typing_extensions.Annotated"})
+
+
+def _python_special_subscript_heads(
+    imports: Mapping[str, str] | None,
+) -> tuple[frozenset[str], frozenset[str]]:
+    literal = {"Literal", "typing.Literal", "typing_extensions.Literal"}
+    annotated = {"Annotated", "typing.Annotated", "typing_extensions.Annotated"}
+    if imports:
+        for local, target in imports.items():
+            if target in _PY_LITERAL_TARGETS:
+                literal.add(local)
+            elif target in _PY_ANNOTATED_TARGETS:
+                annotated.add(local)
+            elif target in _PY_TYPING_MODULES:
+                literal.add(f"{local}.Literal")
+                annotated.add(f"{local}.Annotated")
+    return frozenset(literal), frozenset(annotated)
+
+
+def _mask_non_type_spans(
+    raw_text: str,
+    path: str | None,
+    imports: Mapping[str, str] | None = None,
+) -> str:
     """Blank literal values and annotation metadata while preserving offsets."""
     if path is not None:
         if path.endswith(_JS_TS_SUFFIXES):
@@ -882,11 +917,15 @@ def _mask_non_type_spans(raw_text: str, path: str | None) -> str:
             return _blank_regex_matches(_GO_STRING_LITERAL_RE, raw_text)
         if not path.endswith((cs.EXT_PY, cs.EXT_PYI)):
             return raw_text
+    literal_heads, annotated_heads = _python_special_subscript_heads(imports)
     chars = list(raw_text)
-    for match in _PY_SPECIAL_SUBSCRIPT_RE.finditer(raw_text):
+    for match in _PY_SUBSCRIPT_HEAD_RE.finditer(raw_text):
+        head = match.group(1)
+        if head not in literal_heads and head not in annotated_heads:
+            continue
         open_idx = match.end() - 1
         close_idx = _find_matching_bracket(raw_text, open_idx)
-        if match.group(1) == "Literal":
+        if head in literal_heads:
             _blank_span(chars, open_idx + 1, close_idx)
         else:
             comma = _first_top_level_comma(raw_text, open_idx + 1, close_idx)
@@ -906,7 +945,8 @@ def _resolve_span_sites(
 ) -> list[tuple[str, SiteSpan]]:
     raw_text, start_row, start_col = span
     is_csharp = path is not None and path.endswith(cs.EXT_CS)
-    searchable = _mask_non_type_spans(raw_text, path)
+    imports = resolver.imports_for(module_qn)
+    searchable = _mask_non_type_spans(raw_text, path, imports)
     found: list[tuple[str, SiteSpan]] = []
     for match in _TYPE_NAME_RE.finditer(searchable):
         name = match.group(0).replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
@@ -1010,6 +1050,38 @@ def _emit_returns(
     return len(targets)
 
 
+def _emit_accepts_sites(
+    fact: PendingTypeFact,
+    resolver: TypeReferenceResolver,
+    ingestor: IngestorProtocol,
+    source: tuple[str, str, str],
+    name_memo: _NameMemo,
+    requeued: bool,
+) -> int:
+    located: dict[tuple[str, SiteSpan], None] = {}
+    for span in fact.param_spans or ():
+        if span is None:
+            continue
+        for entry in _resolve_span_sites(
+            resolver,
+            name_memo,
+            span,
+            fact.module_qn,
+            fact.path,
+            fact.resolved_accepts,
+            requeued,
+        ):
+            located.setdefault(entry, None)
+    for target_qn, site in located:
+        ingestor.ensure_relationship_batch(
+            source,
+            cs.RelationshipType.ACCEPTS,
+            _target_spec(resolver, target_qn),
+            _site_props(site),
+        )
+    return len(located)
+
+
 def _emit_accepts(
     fact: PendingTypeFact,
     resolver: TypeReferenceResolver,
@@ -1020,28 +1092,9 @@ def _emit_accepts(
 ) -> int:
     requeued = resolver.is_unparsed(fact.qualified_name)
     if fact.param_spans is not None:
-        located: dict[tuple[str, SiteSpan], None] = {}
-        for span in fact.param_spans:
-            if span is None:
-                continue
-            for entry in _resolve_span_sites(
-                resolver,
-                name_memo,
-                span,
-                fact.module_qn,
-                fact.path,
-                fact.resolved_accepts,
-                requeued,
-            ):
-                located.setdefault(entry, None)
-        for target_qn, site in located:
-            ingestor.ensure_relationship_batch(
-                source,
-                cs.RelationshipType.ACCEPTS,
-                _target_spec(resolver, target_qn),
-                _site_props(site),
-            )
-        return len(located)
+        return _emit_accepts_sites(
+            fact, resolver, ingestor, source, name_memo, requeued
+        )
     accepted: dict[str, None] = {}
     for annotation in fact.param_types or ():
         if not annotation:

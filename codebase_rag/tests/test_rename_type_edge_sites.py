@@ -534,6 +534,7 @@ class TestMultiLanguageTypeEdgeSites:
             "  b: (Store: Store) => void,\n"
             "  c: [Store: Store],\n"
             "  d: { [Store in keyof { k: 1 }]: Store },\n"
+            "  g: { [Store in keyof Store]: number },\n"
             "  e: <Store>(x: Store) => Store,\n"
             "  f: T extends infer Store ? Store : Store,\n"
             "): Store {\n"
@@ -556,6 +557,7 @@ class TestMultiLanguageTypeEdgeSites:
         assert "b: (Store: Repository) => void," in updated
         assert "c: [Store: Repository]," in updated
         assert "d: { [Store in keyof { k: 1 }]: Store }," in updated
+        assert "g: { [Store in keyof Repository]: number }," in updated
         assert "e: <Store>(x: Store) => Store," in updated
         assert "f: T extends infer Store ? Store : Repository," in updated
         assert "): Repository {" in updated
@@ -570,6 +572,10 @@ class TestMultiLanguageTypeEdgeSites:
             "}\n\n"
             "func Use(a struct { Store int; Item Store }, b func(Store int) Store) Store {\n"
             "\treturn a.Item\n"
+            "}\n\n"
+            "func NamedResult() (Store int, ok Store) {\n"
+            "\tStore = 1\n"
+            "\treturn Store, ok\n"
             "}\n"
         )
         store = _index_repo(temp_repo, {"store.go": go_src})
@@ -587,3 +593,114 @@ class TestMultiLanguageTypeEdgeSites:
             "func Use(a struct { Store int; Item Repository }, "
             "b func(Store int) Repository) Repository {"
         ) in updated
+        assert "func NamedResult() (Store int, ok Repository) {" in updated
+        assert "\tStore = 1" in updated
+
+    def test_python_aliased_literal_and_annotated_preserve_metadata_strings(
+        self, temp_repo: Path
+    ) -> None:
+        py_src = (
+            "import typing as t\n"
+            "from typing import Annotated as A, Literal as L\n\n"
+            "class Store:\n"
+            "    pass\n\n"
+            'def use(a: L["Store"], b: t.Literal["Store"], c: A[Store, "Store"]) -> "Store":\n'
+            "    return Store()\n"
+        )
+        store = _index_repo(temp_repo, {"app.py": py_src})
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.app.Store",
+            "Repository",
+        )
+        assert report.applied, report.message
+        updated = (temp_repo / "app.py").read_text(encoding="utf-8")
+        assert (
+            'def use(a: L["Store"], b: t.Literal["Store"], c: A[Repository, "Store"]) -> "Repository":'
+            in updated
+        )
+
+    def test_csharp_bodyless_interface_method_and_qualified_generic_base_and_cpp_template_base(
+        self, temp_repo: Path
+    ) -> None:
+        cs_files = {
+            "Order.cs": (
+                "namespace Shop {\n"
+                "  public class Order {}\n"
+                "  public interface IConsumer {\n"
+                "    void Consume(Order value);\n"
+                "  }\n"
+                "}\n"
+            ),
+            "Bases.cs": (
+                "namespace N {\n  public class Base<T> {}\n}\n"
+                "namespace Other {\n  public class Base {}\n}\n"
+                "namespace App {\n  public class Child : N.Base<Other.Base> {}\n}\n"
+            ),
+            "bases.cpp": (
+                "namespace ns { template <typename T> struct Base {}; }\n"
+                "namespace other { struct Base {}; }\n"
+                "struct Child : ns::Base<other::Base> {};\n"
+            ),
+        }
+        for rel, content in cs_files.items():
+            (temp_repo / rel).write_text(content, encoding="utf-8")
+        store = _StatefulIngestor()
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=store,
+            repo_path=temp_repo,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+        )
+        updater.run(force=True)
+
+        # Bodyless C# interface method rename passes postcondition with reingest enabled.
+        order_report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.Order.Shop.Order",
+            "Purchase",
+            reingest=updater.reingest,
+        )
+        assert order_report.applied, order_report.message
+        assert order_report.verdict is not None and order_report.verdict.ok
+        order_src = (temp_repo / "Order.cs").read_text(encoding="utf-8")
+        assert "public class Purchase {}" in order_src
+        assert "void Consume(Purchase value);" in order_src
+
+        # Qualified generic C# base N.Base<Other.Base> records N.Base's identifier column, not Other.Base.
+        cs_inherits = [
+            props
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if rel == cs.RelationshipType.INHERITS.value
+            and src.endswith(".App.Child")
+            and tgt.endswith(".N.Base")
+        ]
+        assert len(cs_inherits) == 1, [
+            (src, tgt, props)
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if rel == cs.RelationshipType.INHERITS.value
+        ]
+        assert cs_inherits[0][cs.KEY_LINE] == 8
+        assert cs_inherits[0][cs.KEY_COL] == len("  public class Child : N.")
+
+        # Qualified C++ template base ns::Base<other::Base> records ns::Base's identifier, not other::Base.
+        cpp_inherits = [
+            props
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if rel == cs.RelationshipType.INHERITS.value
+            and src.endswith(".bases.Child")
+            and tgt.endswith(".ns.Base")
+        ]
+        assert len(cpp_inherits) == 1, [
+            (src, tgt, props)
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if rel == cs.RelationshipType.INHERITS.value
+        ]
+        assert cpp_inherits[0][cs.KEY_LINE] == 3
+        assert cpp_inherits[0][cs.KEY_COL] == len("struct Child : ns::")

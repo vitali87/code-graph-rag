@@ -328,7 +328,12 @@ def test_rename_allows_signature_type_carry_and_rejects_unrelated_sig_changes() 
         "new": "p.Ext.OrderExt.Doubled(Purchase",
         "path": "Ext.cs",
     }
-    for bad in (wrong_type, wrong_head, unbalanced):
+    unrelated_qualifier = {
+        "old": "p.Ext.Use(other.Order)",
+        "new": "p.Ext.Use(other.Purchase)",
+        "path": "Ext.cs",
+    }
+    for bad in (wrong_type, wrong_head, unbalanced, unrelated_qualifier):
         bad_verdict = verify(
             expectation,
             _delta(
@@ -341,6 +346,40 @@ def test_rename_allows_signature_type_carry_and_rejects_unrelated_sig_changes() 
             ),
         )
         assert not bad_verdict.ok, f"should reject {bad}"
+
+    # Matching qualifier passes; unauthorized owner fails when owners are scoped.
+    matching_qual = {
+        "old": "p.Ext.Use(Shop.Order)",
+        "new": "p.Ext.Use(Shop.Purchase)",
+        "path": "Ext.cs",
+    }
+    assert verify(
+        expectation,
+        _delta(
+            symbols={
+                "added": [],
+                "removed": [],
+                "renamed": [class_pair, matching_qual],
+                "changed": [],
+            }
+        ),
+    ).ok
+    scoped = rename_expectation(
+        [("p.Shop.Order", "p.Shop.Purchase")],
+        False,
+        authorized_sig_owners=["p.Ext.OrderExt.Doubled(Order)"],
+    )
+    assert not verify(
+        scoped,
+        _delta(
+            symbols={
+                "added": [],
+                "removed": [],
+                "renamed": [class_pair, matching_qual],
+                "changed": [],
+            }
+        ),
+    ).ok
 
 
 def test_move_allows_methods_carried_by_their_moved_class() -> None:

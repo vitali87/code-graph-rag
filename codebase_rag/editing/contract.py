@@ -59,6 +59,9 @@ class Expectation(NamedTuple):
     unmapped: tuple[str, ...] = ()
     # Whether sites resolved by guesswork may have been rewritten.
     heuristic_allowed: bool = False
+    # Overloaded method/function owners whose parameter-type sites this rename
+    # actually rewrote (`None` when unconstrained by the caller).
+    authorized_sig_owners: frozenset[str] | None = None
 
 
 class Verdict(NamedTuple):
@@ -78,12 +81,18 @@ _AMBIGUOUS = frozenset(
 
 
 def rename_expectation(
-    pairs: Iterable[tuple[str, str]], heuristic_allowed: bool
+    pairs: Iterable[tuple[str, str]],
+    heuristic_allowed: bool,
+    *,
+    authorized_sig_owners: Iterable[str] | None = None,
 ) -> Expectation:
     return Expectation(
         operation=cs.CONTRACT_OP_RENAME,
         renames=tuple(sorted(set(pairs))),
         heuristic_allowed=heuristic_allowed,
+        authorized_sig_owners=(
+            None if authorized_sig_owners is None else frozenset(authorized_sig_owners)
+        ),
     )
 
 
@@ -184,6 +193,7 @@ def _renumbered(pair: tuple[str, str], expected: tuple[tuple[str, str], ...]) ->
 
 
 _SIG_TOKEN = re.compile(r"\w+|\W+")
+_QUAL_SEPARATORS = frozenset({".", "::"})
 
 
 def _split_signature_qn(qn: str) -> tuple[str, str, str] | None:
@@ -203,26 +213,98 @@ def _split_signature_qn(qn: str) -> tuple[str, str, str] | None:
     return None
 
 
+def _qualifier_before(tokens: list[str], idx: int) -> tuple[str, ...]:
+    """Dotted/scoped qualifier segments directly preceding `tokens[idx]`."""
+    parts: list[str] = []
+    pos = idx - 1
+    while pos >= 1 and tokens[pos].strip() in _QUAL_SEPARATORS:
+        prev = tokens[pos - 1]
+        if not prev.isidentifier():
+            break
+        parts.append(prev)
+        pos -= 2
+    parts.reverse()
+    return tuple(parts)
+
+
+def _expected_type_qualifiers(
+    expected: Iterable[tuple[str, str]],
+) -> dict[tuple[str, str], list[tuple[str, ...]]]:
+    quals: dict[tuple[str, str], list[tuple[str, ...]]] = {}
+    for eo, en in expected:
+        old_parts = eo.split(cs.SEPARATOR_DOT)
+        new_parts = en.split(cs.SEPARATOR_DOT)
+        old_leaf, new_leaf = old_parts[-1], new_parts[-1]
+        if old_leaf and new_leaf and old_leaf != new_leaf:
+            quals.setdefault((old_leaf, new_leaf), []).append(tuple(old_parts[:-1]))
+    return quals
+
+
+def _qualifier_matches(
+    qual: tuple[str, ...], allowed_parents: list[tuple[str, ...]]
+) -> bool:
+    if not qual:
+        return True
+    width = len(qual)
+    return any(
+        len(parent) >= width and parent[-width:] == qual for parent in allowed_parents
+    )
+
+
+def rewrite_signature_qn(qn: str, expected: Iterable[tuple[str, str]]) -> str:
+    """Apply `expected` type renames to an overloaded signature QN's head and params."""
+    parts = _split_signature_qn(qn)
+    if parts is None:
+        return qn
+    head, sig, tail = parts
+    expected_list = tuple(expected)
+    for eo, en in expected_list:
+        if head == eo:
+            head = en
+            break
+        prefix = eo + cs.SEPARATOR_DOT
+        if head.startswith(prefix):
+            head = en + head[len(eo) :]
+            break
+    quals = _expected_type_qualifiers(expected_list)
+    by_old: dict[str, tuple[str, list[tuple[str, ...]]]] = {}
+    for (old_leaf, new_leaf), parents in quals.items():
+        if old_leaf not in by_old:
+            by_old[old_leaf] = (new_leaf, parents)
+    tokens = _SIG_TOKEN.findall(sig)
+    out = list(tokens)
+    for idx, tok in enumerate(tokens):
+        if (entry := by_old.get(tok)) is None:
+            continue
+        new_leaf, parents = entry
+        if _qualifier_matches(_qualifier_before(tokens, idx), parents):
+            out[idx] = new_leaf
+    return head + "".join(out) + tail
+
+
 def _signature_carries_rename(
-    old_sig: str, new_sig: str, leaf_renames: set[tuple[str, str]]
+    old_sig: str,
+    new_sig: str,
+    expected_quals: dict[tuple[str, str], list[tuple[str, ...]]],
 ) -> bool:
     old_tokens = _SIG_TOKEN.findall(old_sig)
     new_tokens = _SIG_TOKEN.findall(new_sig)
     if len(old_tokens) != len(new_tokens):
         return False
     changed = False
-    for old_tok, new_tok in zip(old_tokens, new_tokens, strict=True):
+    for idx, (old_tok, new_tok) in enumerate(zip(old_tokens, new_tokens, strict=True)):
         if old_tok == new_tok:
             continue
-        if (old_tok, new_tok) not in leaf_renames:
+        parents = expected_quals.get((old_tok, new_tok))
+        if parents is None or not _qualifier_matches(
+            _qualifier_before(old_tokens, idx), parents
+        ):
             return False
         changed = True
     return changed
 
 
-def _carried_by_signature_type(
-    pair: tuple[str, str], expected: tuple[tuple[str, str], ...]
-) -> bool:
+def _carried_by_signature_type(pair: tuple[str, str], expectation: Expectation) -> bool:
     """Is this rename only an overloaded method's parameter-type QN updating
     because one of its parameter types was renamed (issue #2651)?"""
     old_parts = _split_signature_qn(pair[0])
@@ -231,7 +313,14 @@ def _carried_by_signature_type(
         return False
     old_head, old_sig, old_tail = old_parts
     new_head, new_sig, new_tail = new_parts
-    if not _renumbered((old_head, new_head), expected):
+    if expectation.authorized_sig_owners is not None:
+        owner_qn = old_head + old_sig
+        if (
+            pair[0] not in expectation.authorized_sig_owners
+            and owner_qn not in expectation.authorized_sig_owners
+        ):
+            return False
+    if not _renumbered((old_head, new_head), expectation.renames):
         return False
     if old_tail != new_tail and not (
         old_tail.startswith(cs.SEPARATOR_DOT)
@@ -239,15 +328,9 @@ def _carried_by_signature_type(
         and _renumbered(("_" + old_tail, "_" + new_tail), ())
     ):
         return False
-    leaf_renames = {
-        (old_leaf, new_leaf)
-        for eo, en in expected
-        for old_leaf in (eo.rsplit(cs.SEPARATOR_DOT, 1)[-1],)
-        for new_leaf in (en.rsplit(cs.SEPARATOR_DOT, 1)[-1],)
-        if old_leaf and new_leaf and old_leaf != new_leaf
-    }
-    return bool(leaf_renames) and _signature_carries_rename(
-        old_sig, new_sig, leaf_renames
+    expected_quals = _expected_type_qualifiers(expectation.renames)
+    return bool(expected_quals) and _signature_carries_rename(
+        old_sig, new_sig, expected_quals
     )
 
 
@@ -276,7 +359,7 @@ def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str
         for pair in renamed - set(expectation.renames)
         if not _carried_by_ancestor(pair, expectation.renames)
         and not _renumbered(pair, expectation.renames)
-        and not _carried_by_signature_type(pair, expectation.renames)
+        and not _carried_by_signature_type(pair, expectation)
     )
     if expectation.no_unexpected_rename and unexpected_renames:
         failures.append(
