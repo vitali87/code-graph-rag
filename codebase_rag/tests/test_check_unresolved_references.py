@@ -1816,3 +1816,30 @@ class TestUnresolvedReferencesReviewRegressions:
             and r["finding"] is True
             for r in assign_delta["unresolved_references"]
         ), assign_delta["unresolved_references"]
+
+        # An unexported JS function in `before.definitions` was already broken
+        # in base: editing its body must not report the pre-existing consumer
+        # import as newly broken.
+        base_priv_js = b"function privRun() { return 1; }\n"
+        (temp_repo / "priv_lib.mjs").write_bytes(base_priv_js)
+        (temp_repo / "priv_use.mjs").write_text(
+            'import { privRun } from "./priv_lib.mjs";\nexport const x = privRun();\n',
+            encoding="utf-8",
+        )
+        updater.reingest(["priv_lib.mjs", "priv_use.mjs"])
+        (temp_repo / "priv_lib.mjs").write_text(
+            "function privRun() { return 2; }\n",
+            encoding="utf-8",
+        )
+        priv_js_delta = sd.observe(
+            store.fetch_all,
+            PROJECT,
+            ["priv_lib.mjs"],
+            lambda: updater.reingest(["priv_lib.mjs"]),
+            repo_root=temp_repo,
+            base_source=lambda rel: base_priv_js if rel == "priv_lib.mjs" else None,
+        )
+        assert not any(
+            r["path"] == "priv_use.mjs" and r["name"] == "privRun"
+            for r in priv_js_delta["unresolved_references"]
+        ), priv_js_delta["unresolved_references"]

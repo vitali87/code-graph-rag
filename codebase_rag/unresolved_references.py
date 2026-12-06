@@ -4228,13 +4228,18 @@ def _unchanged_importer_was_valid_before(
     before: Snapshot,
     before_ctx: _AnalyzerContext | None,
 ) -> bool:
+    if before_ctx is None:
+        return (
+            f"{binding.module}{cs.SEPARATOR_DOT}{binding.imported_name}"
+            in before.definitions
+        )
+    if _check_import_binding(binding, before_ctx) is not None:
+        return False
     if (
         f"{binding.module}{cs.SEPARATOR_DOT}{binding.imported_name}"
         in before.definitions
     ):
         return True
-    if before_ctx is None or _check_import_binding(binding, before_ctx) is not None:
-        return False
     # If base defines this exact name as a top-level graph node (def/class),
     # a graph indexed at base holds it in `before.definitions`; its absence
     # when the module is indexed in `before` means `before` already reflects
