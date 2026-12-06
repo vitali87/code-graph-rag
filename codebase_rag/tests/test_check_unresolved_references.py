@@ -930,3 +930,55 @@ class TestUnresolvedReferencesReviewRegressions:
         assert not any(
             r["name"] in ("a", "b", "c", "d", "item", "rx.renamed") for r in refs
         )
+
+    def test_dotted_ts_imports_edited_lines_conditional_all_and_loop_target_shadowing(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.TS not in parsers:
+            pytest.skip("TypeScript parser not available")
+        store, updater = _index(
+            temp_repo,
+            {
+                "app.config.ts": "export function load() { return 1; }\n",
+                "a.py": "def only_a():\n    return 1\n",
+                "cond_all.py": (
+                    "__all__ = []\n"
+                    "def foo():\n    return 1\n"
+                    "if True:\n"
+                    '    __all__.append("foo")\n'
+                ),
+                "edited.py": "def run():\n    return missing_fn(1)\n",
+            },
+        )
+        delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "use_cfg.ts": (
+                    'import * as config from "./app.config";\n'
+                    "export function start() { return config.load(); }\n"
+                ),
+                "edited.py": "def run():\n    return missing_fn(2)  # tweaked\n",
+                "use_cond_all.py": (
+                    "from cond_all import *\ndef go():\n    return foo()\n"
+                ),
+                "loop_shadow.py": (
+                    "def run(items, ctx):\n"
+                    "    import a\n"
+                    "    for a in items:\n"
+                    "        a.custom()\n"
+                    "    import a as b\n"
+                    "    with ctx() as b:\n"
+                    "        b.other()\n"
+                ),
+            },
+        )
+        refs = delta["unresolved_references"]
+        assert not any(r["path"] == "use_cfg.ts" for r in refs), refs
+        assert not any(r["path"] == "edited.py" for r in refs), refs
+        assert not any(r["path"] == "loop_shadow.py" for r in refs), refs
+        cond_refs = [r for r in refs if r["path"] == "use_cond_all.py"]
+        assert all(r["finding"] is False for r in cond_refs), cond_refs
+        assert not sd.has_findings(delta)

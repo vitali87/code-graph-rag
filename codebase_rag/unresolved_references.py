@@ -801,6 +801,13 @@ def _py_apply_dunder_all_call(
     return None, True
 
 
+def _py_stmt_references_dunder_all(stmt: ast.stmt) -> bool:
+    for node in ast.walk(stmt):
+        if isinstance(node, ast.Name) and node.id == _PY_DUNDER_ALL:
+            return True
+    return False
+
+
 def _py_extract_dunder_all(tree: ast.Module) -> tuple[frozenset[str] | None, bool]:
     """Parse a static module-level `__all__`, or flag dynamic mutation."""
     exports: list[str] | None = None
@@ -808,8 +815,7 @@ def _py_extract_dunder_all(tree: ast.Module) -> tuple[frozenset[str] | None, boo
         if isinstance(stmt, (ast.If, ast.Try, ast.TryStar)):
             if isinstance(stmt, ast.If) and _py_is_type_checking(stmt.test):
                 continue
-            inner_own, _, _ = _py_collect_bindings([stmt])
-            if _PY_DUNDER_ALL in inner_own:
+            if _py_stmt_references_dunder_all(stmt):
                 return None, True
             continue
         exports, dynamic = _py_apply_dunder_all_stmt(stmt, exports)
@@ -1080,14 +1086,30 @@ class _PyFileWalker:
         dynamic: bool,
         scope: str,
     ) -> None:
-        branches: list[Sequence[ast.stmt]] = [stmt.body, stmt.orelse, stmt.finalbody]
+        branches: list[tuple[Sequence[ast.stmt], set[str]]] = [
+            (stmt.body, set()),
+            (stmt.orelse, set()),
+            (stmt.finalbody, set()),
+        ]
         for handler in stmt.handlers:
             if handler.type is not None:
                 self._walk_expr(
                     handler.type, enclosing, aliases, loaded_subs, dynamic, scope
                 )
-            branches.append(handler.body)
-        self._walk_branches(branches, enclosing, aliases, loaded_subs, dynamic, scope)
+            dropped = {handler.name} if handler.name else set()
+            branches.append((handler.body, dropped))
+        rebound: set[str] = set()
+        for branch, dropped in branches:
+            branch_aliases = {k: v for k, v in aliases.items() if k not in dropped}
+            branch_subs = set(loaded_subs)
+            self.walk_block(
+                branch, enclosing, branch_aliases, branch_subs, dynamic, scope
+            )
+            own, _, _ = _py_collect_bindings(branch)
+            rebound.update(own | dropped)
+            loaded_subs.update(branch_subs)
+        for name in rebound:
+            aliases.pop(name, None)
 
     def _walk_simple_or_loop_stmt(
         self,
@@ -1098,12 +1120,66 @@ class _PyFileWalker:
         dynamic: bool,
         scope: str,
     ) -> None:
+        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+            self._walk_expr(stmt.iter, enclosing, aliases, loaded_subs, dynamic, scope)
+            for name in _py_target_names(stmt.target):
+                aliases.pop(name, None)
+            self._walk_branches(
+                (stmt.body, stmt.orelse),
+                enclosing,
+                aliases,
+                loaded_subs,
+                dynamic,
+                scope,
+            )
+            return
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            for item in stmt.items:
+                self._walk_expr(
+                    item.context_expr, enclosing, aliases, loaded_subs, dynamic, scope
+                )
+                if item.optional_vars is not None:
+                    for name in _py_target_names(item.optional_vars):
+                        aliases.pop(name, None)
+            self.walk_block(stmt.body, enclosing, aliases, loaded_subs, dynamic, scope)
+            return
+        if isinstance(stmt, ast.Match):
+            self._walk_match(stmt, enclosing, aliases, loaded_subs, dynamic, scope)
+            return
         for child in ast.iter_child_nodes(stmt):
             if isinstance(child, ast.stmt):
                 self._walk_stmt(child, enclosing, aliases, loaded_subs, dynamic, scope)
             else:
                 self._walk_expr(child, enclosing, aliases, loaded_subs, dynamic, scope)
         for name in _py_stmt_bound_names(stmt):
+            aliases.pop(name, None)
+
+    def _walk_match(
+        self,
+        stmt: ast.Match,
+        enclosing: frozenset[str],
+        aliases: dict[str, tuple[str, str]],
+        loaded_subs: set[tuple[str, str]],
+        dynamic: bool,
+        scope: str,
+    ) -> None:
+        self._walk_expr(stmt.subject, enclosing, aliases, loaded_subs, dynamic, scope)
+        rebound: set[str] = set()
+        for case in stmt.cases:
+            pat_names = set(_py_pattern_names(case.pattern))
+            case_aliases = {k: v for k, v in aliases.items() if k not in pat_names}
+            case_subs = set(loaded_subs)
+            if case.guard is not None:
+                self._walk_expr(
+                    case.guard, enclosing, case_aliases, case_subs, dynamic, scope
+                )
+            self.walk_block(
+                case.body, enclosing, case_aliases, case_subs, dynamic, scope
+            )
+            own, _, _ = _py_collect_bindings(case.body)
+            rebound.update(own | pat_names)
+            loaded_subs.update(case_subs)
+        for name in rebound:
             aliases.pop(name, None)
 
     def _walk_func(
@@ -1713,8 +1789,9 @@ def _js_relative_candidates(base: Path) -> list[Path]:
             candidates.append(base.with_suffix(f".d{ts_ext}"))
             if base.suffix == ".js":
                 candidates.append(base.with_suffix(".tsx"))
-    else:
-        candidates.extend(base.with_suffix(ext) for ext in _JS_RESOLVE_EXTS)
+    # Always try appending extensions even for dotted basenames like `./app.config`.
+    base_str = str(base)
+    candidates.extend(Path(f"{base_str}{ext}") for ext in _JS_RESOLVE_EXTS)
     candidates.extend(base / f"index{ext}" for ext in _JS_RESOLVE_EXTS)
     return candidates
 
@@ -1930,6 +2007,13 @@ def _js_unresolved_relative_imports(
     """Report broken relative JS/TS imports/re-exports that produced no graph edge."""
     if ctx.repo_root is None:
         return []
+    resolved_lines = {
+        b.line
+        for b in ctx._bindings_by_path.get(path, ())
+        if b.module_path
+        and b.line is not None
+        and (ctx.source_override is None or ctx.file_exists(b.module_path))
+    }
     found: list[_ScopedRef] = []
     for stmt in root.named_children:
         if stmt.type not in (cs.TS_IMPORT_STATEMENT, cs.TS_EXPORT_STATEMENT):
@@ -1939,6 +2023,8 @@ def _js_unresolved_relative_imports(
             continue
         spec = _node_text(source).strip("\"'`")
         if not spec.startswith("."):
+            continue
+        if stmt.start_point[0] + 1 in resolved_lines:
             continue
         if ctx.resolve_js_relative_path(path, spec) is not None:
             continue
@@ -2199,18 +2285,23 @@ def _analyze_js_ts_source(
 # --- Orchestration & before/after diffing -------------------------------------
 
 
-def _equal_line_map(old_text: str, new_text: str) -> dict[int, int]:
-    """Map 1-based new line -> 1-based old line for unchanged `"equal"` blocks."""
+def _line_correspondence(
+    old_text: str, new_text: str
+) -> tuple[dict[int, int], list[tuple[int, int, int, int]]]:
+    """Return `(equal_new_to_old_line, replace_hunks)` with 1-based inclusive spans."""
     old_lines = old_text.splitlines()
     new_lines = new_text.splitlines()
-    mapping: dict[int, int] = {}
-    for tag, i1, i2, j1, _j2 in SequenceMatcher(
+    equal_map: dict[int, int] = {}
+    replaces: list[tuple[int, int, int, int]] = []
+    for tag, i1, i2, j1, j2 in SequenceMatcher(
         None, old_lines, new_lines
     ).get_opcodes():
         if tag == "equal":
             for offset in range(i2 - i1):
-                mapping[j1 + offset + 1] = i1 + offset + 1
-    return mapping
+                equal_map[j1 + offset + 1] = i1 + offset + 1
+        elif tag == "replace":
+            replaces.append((i1 + 1, i2, j1 + 1, j2))
+    return equal_map, replaces
 
 
 def _subtract_by_correspondence(
@@ -2219,21 +2310,58 @@ def _subtract_by_correspondence(
     old_text: str,
     new_text: str,
 ) -> list[UnresolvedReference]:
-    """Drop after-edit refs whose unchanged line and scope already had the same ref."""
-    line_map = _equal_line_map(old_text, new_text)
-    preexisting = Counter(
+    """Drop after-edit refs already present in the same scope on matching lines
+    or within the corresponding `"replace"` hunk."""
+    equal_map, replaces = _line_correspondence(old_text, new_text)
+    preexisting_exact = Counter(
         (scope, r["line"], r["kind"], r["name"], r["target"])
         for scope, r in before_refs
     )
-    introduced: list[UnresolvedReference] = []
+    remaining_after: list[_ScopedRef] = []
     for scope, ref in after_refs:
-        if (old_line := line_map.get(ref["line"])) is not None:
+        if (old_line := equal_map.get(ref["line"])) is not None:
             key = (scope, old_line, ref["kind"], ref["name"], ref["target"])
-            if preexisting[key] > 0:
-                preexisting[key] -= 1
+            if preexisting_exact[key] > 0:
+                preexisting_exact[key] -= 1
+                continue
+        remaining_after.append(_ScopedRef(scope, ref))
+    if not remaining_after or not replaces:
+        return [ref for _scope, ref in remaining_after]
+    return _subtract_replace_hunks(remaining_after, preexisting_exact, replaces)
+
+
+def _subtract_replace_hunks(
+    remaining_after: list[_ScopedRef],
+    remaining_before: Counter[tuple[str, int, cs.UnresolvedRefKind, str, str | None]],
+    replaces: list[tuple[int, int, int, int]],
+) -> list[UnresolvedReference]:
+    hunk_budgets: list[Counter[tuple[str, cs.UnresolvedRefKind, str, str | None]]] = []
+    for old_start, old_end, _new_start, _new_end in replaces:
+        budget: Counter[tuple[str, cs.UnresolvedRefKind, str, str | None]] = Counter()
+        for (scope, old_line, kind, name, target), count in remaining_before.items():
+            if count > 0 and old_start <= old_line <= old_end:
+                budget[(scope, kind, name, target)] += count
+        hunk_budgets.append(budget)
+    introduced: list[UnresolvedReference] = []
+    for scope, ref in remaining_after:
+        hunk_idx = next(
+            (
+                idx
+                for idx, (_os, _oe, ns, ne) in enumerate(replaces)
+                if ns <= ref["line"] <= ne
+            ),
+            None,
+        )
+        if hunk_idx is not None:
+            rkey = (scope, ref["kind"], ref["name"], ref["target"])
+            if hunk_budgets[hunk_idx][rkey] > 0:
+                hunk_budgets[hunk_idx][rkey] -= 1
                 continue
         introduced.append(ref)
     return introduced
+
+
+type _LineCorr = tuple[dict[int, int], list[tuple[int, int, int, int]]]
 
 
 def _missing_import_refs(
@@ -2249,7 +2377,7 @@ def _missing_import_refs(
     before_by_line = Counter(
         (b.importer_path, b.line, b.module, b.imported_name) for b in before.bindings
     )
-    line_maps: dict[str, dict[int, int] | None] = {}
+    line_corrs: dict[str, _LineCorr | None] = {}
     found: list[UnresolvedReference] = []
     for binding in after.bindings:
         if binding.importer_path not in after.paths or binding.importer_path in skipped:
@@ -2259,7 +2387,7 @@ def _missing_import_refs(
         if binding.imported_name == cs.IMPORTED_NAME_WILDCARD:
             continue
         if _binding_was_preexisting(
-            binding, ctx, base_source, line_maps, before_by_line, before_counts
+            binding, ctx, base_source, line_corrs, before_by_line, before_counts
         ):
             continue
         ref = _check_import_binding(binding, ctx)
@@ -2268,33 +2396,56 @@ def _missing_import_refs(
     return found
 
 
+def _match_replace_binding(
+    binding: ImportBinding,
+    replaces: list[tuple[int, int, int, int]],
+    before_by_line: Counter[tuple[str, int | None, str, str]],
+) -> bool:
+    if binding.line is None:
+        return False
+    for old_start, old_end, new_start, new_end in replaces:
+        if not (new_start <= binding.line <= new_end):
+            continue
+        for old_line in range(old_start, old_end + 1):
+            key = (
+                binding.importer_path,
+                old_line,
+                binding.module,
+                binding.imported_name,
+            )
+            if before_by_line[key] > 0:
+                before_by_line[key] -= 1
+                return True
+    return False
+
+
 def _binding_was_preexisting(
     binding: ImportBinding,
     ctx: _AnalyzerContext,
     base_source: Callable[[str], bytes | None] | None,
-    line_maps: dict[str, dict[int, int] | None],
+    line_corrs: dict[str, _LineCorr | None],
     before_by_line: Counter[tuple[str, int | None, str, str]],
     before_counts: Counter[tuple[str, str, str]],
 ) -> bool:
     path = binding.importer_path
     if base_source is not None:
-        if path not in line_maps:
+        if path not in line_corrs:
             old_raw = base_source(path)
             new_text = ctx.read_text(path)
-            line_maps[path] = (
-                _equal_line_map(decode_source(old_raw, Path(path)), new_text)
+            line_corrs[path] = (
+                _line_correspondence(decode_source(old_raw, Path(path)), new_text)
                 if old_raw is not None and new_text is not None
                 else None
             )
-        lmap = line_maps[path]
-        if lmap is not None and binding.line is not None:
-            old_line = lmap.get(binding.line)
-            if old_line is not None:
+        corr = line_corrs[path]
+        if corr is not None and binding.line is not None:
+            equal_map, replaces = corr
+            if (old_line := equal_map.get(binding.line)) is not None:
                 key = (path, old_line, binding.module, binding.imported_name)
                 if before_by_line[key] > 0:
                     before_by_line[key] -= 1
                     return True
-            return False
+            return _match_replace_binding(binding, replaces, before_by_line)
     count_key = (path, binding.module, binding.imported_name)
     if before_counts[count_key] > 0:
         before_counts[count_key] -= 1
