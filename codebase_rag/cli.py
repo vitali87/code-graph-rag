@@ -15,7 +15,7 @@ from fnmatch import fnmatch
 from functools import partial, wraps
 from importlib.metadata import version as get_version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, TextIO
 
 import click
 import typer
@@ -3303,6 +3303,23 @@ def _require_project(choice: ProjectChoice) -> str:
     return choice.name
 
 
+def _exit_if_report_unwritable(output: Path | None) -> None:
+    # Before the scan, so a mistyped `-o` fails at once instead of after the
+    # analysis, where the exit status read as `--fail-on-found` and no report
+    # was left to look at (issue #3685). On stderr: stdout is the scan's
+    # report (issue #2642).
+    if output is not None and (problem := unwritable_output_reason(output)):
+        app_context.err_console.print(style(problem, cs.Color.RED))
+        raise typer.Exit(1)
+
+
+def _open_report_file(output: Path) -> TextIO:
+    # `unwritable_output_reason` accepts a path whose parent directories are
+    # missing on the promise that the writer creates them (issue #3685).
+    output.parent.mkdir(parents=True, exist_ok=True)
+    return output.open("w", encoding=cs.ENCODING_UTF8)
+
+
 def _dead_code_config(
     include_tests: bool,
     include_classes: bool,
@@ -3437,7 +3454,7 @@ def _save_dead_code_table(
     public_roots: bool,
     has_candidates: bool,
 ) -> None:
-    with output.open("w", encoding=cs.ENCODING_UTF8) as fh:
+    with _open_report_file(output) as fh:
         file_console = Console(file=fh)
         _print_report_table(file_console, table)
         if not has_candidates:
@@ -3457,7 +3474,8 @@ def _emit_dead_code(
     if output_format == cs.DeadCodeFormat.JSON:
         payload = json.dumps(candidates, indent=2)
         if output is not None:
-            output.write_text(payload, encoding=cs.ENCODING_UTF8)
+            with _open_report_file(output) as fh:
+                fh.write(payload)
             app_context.console.print(
                 style(
                     cs.CLI_DEADCODE_WRITTEN.format(count=len(candidates), path=output),
@@ -3583,6 +3601,7 @@ def dead_code(
     from .dead_code import collect_dead_code_with_coverage
 
     chosen = _scan_project_option(project, project_name)
+    _exit_if_report_unwritable(output)
     show_progress = (
         output_format == cs.DeadCodeFormat.TABLE
         and output is None
@@ -3801,7 +3820,8 @@ def _emit_duplicates_json(
     if output is None:
         typer.echo(payload)
         return
-    output.write_text(payload, encoding=cs.ENCODING_UTF8)
+    with _open_report_file(output) as fh:
+        fh.write(payload)
     _print_duplicates_written(len(groups), output)
 
 
@@ -3835,7 +3855,7 @@ def _print_duplicates_written(count: int, output: Path) -> None:
 def _write_duplicates_file(
     table: Table, notices: list[str], group_count: int, output: Path
 ) -> None:
-    with output.open("w", encoding=cs.ENCODING_UTF8) as fh:
+    with _open_report_file(output) as fh:
         file_console = Console(file=fh)
         _print_report_table(file_console, table)
         for notice in notices:
@@ -4008,6 +4028,7 @@ def duplicates(
     from .duplicates import collect_duplicates_with_coverage
 
     chosen = _scan_project_option(project, project_name)
+    _exit_if_report_unwritable(output)
     show_progress = (
         output_format == cs.DuplicatesFormat.TABLE
         and output is None
