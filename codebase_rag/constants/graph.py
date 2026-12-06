@@ -1585,6 +1585,14 @@ CYPHER_FOREIGN_MEMBER_PATHS = (
     "WHERE c.path IS NOT NULL AND NOT c.path IN $paths "
     "RETURN DISTINCT c.path AS path"
 )
+CYPHER_FOREIGN_MEMBER_PATHS_BY_PATH = (
+    f"MATCH (m) WHERE m.path IN $paths AND {_FILE_OWNED_LABEL_PREDICATE} "
+    "AND (m.qualified_name = $project_name "
+    "OR m.qualified_name STARTS WITH $project_prefix) "
+    f"MATCH (m)-[:{MODULE_SUBTREE_REL_PATTERN}*1..]->(c) "
+    "WHERE c.path IS NOT NULL AND NOT c.path IN $paths "
+    "RETURN DISTINCT c.path AS path"
+)
 # The other way round: the files whose module subtrees hold nodes declared at
 # $paths, such as the type a Go method in methods.go hangs off in types.go.
 # The re-parse delete of methods.go cannot reach those nodes, so its stale
@@ -1593,6 +1601,15 @@ CYPHER_MEMBER_OWNER_PATHS = (
     "MATCH (c) WHERE c.path IN $paths "
     f"MATCH (m:Module)-[:{MODULE_SUBTREE_REL_PATTERN}*1..]->(c) "
     "WHERE m.path IS NOT NULL AND NOT m.path IN $paths "
+    "AND (m.qualified_name = $project_name "
+    "OR m.qualified_name STARTS WITH $project_prefix) "
+    "RETURN DISTINCT m.path AS path"
+)
+CYPHER_MEMBER_OWNER_PATHS_BY_PATH = (
+    "MATCH (c) WHERE c.path IN $paths "
+    f"MATCH (m)-[:{MODULE_SUBTREE_REL_PATTERN}*1..]->(c) "
+    f"WHERE {_FILE_OWNED_LABEL_PREDICATE} "
+    "AND m.path IS NOT NULL AND NOT m.path IN $paths "
     "AND (m.qualified_name = $project_name "
     "OR m.qualified_name STARTS WITH $project_prefix) "
     "RETURN DISTINCT m.path AS path"

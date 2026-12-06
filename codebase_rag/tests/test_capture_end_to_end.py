@@ -270,3 +270,188 @@ def test_switching_from_structure_off_to_default_drops_removed_definitions(
 
     assert got == expected
     assert not any("repo.a.g" in line for line in got)
+
+
+def test_editing_cpp_header_with_defines_method_only_keeps_unchanged_cpp_calls(
+    tmp_path: Path,
+) -> None:
+    # Issue #3839 review: with `none,calls,DEFINES_METHOD`, `DEFINES` is off so
+    # `Class` is not linked from `Module`, while `Class -[:DEFINES_METHOD]->`
+    # still owns out-of-line C++ methods in `.cpp`. Editing the header deletes
+    # those methods via path-based delete, so foreign-member lookup must find
+    # the unchanged `.cpp` file from the header's Class too.
+    parsers, queries = load_parsers()
+    capture = resolve_capture(["none", "calls", "DEFINES_METHOD"])
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    hdr = repo / "widget.hpp"
+    cpp = repo / "widget.cpp"
+    helper = repo / "helper.cpp"
+    hdr.write_text("class Widget {\npublic:\n    void work();\n};\n", encoding="utf-8")
+    helper.write_text("void helper() {}\n", encoding="utf-8")
+    cpp.write_text(
+        '#include "widget.hpp"\nvoid helper();\nvoid Widget::work() { helper(); }\n',
+        encoding="utf-8",
+    )
+    state = tmp_path / "synced" / "state"
+    with _embedded_graph(tmp_path / "synced.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=capture,
+            state_dir=state,
+        ).run()
+        hdr.write_text(
+            "class Widget {\npublic:\n    void work();\n    void extra();\n};\n",
+            encoding="utf-8",
+        )
+        _bump_mtime(hdr, state)
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=capture,
+            state_dir=state,
+        ).run()
+        got = canonical(ingestor.export_graph_to_dict(), repo)
+    with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=capture,
+            state_dir=tmp_path / "fresh" / "state",
+        ).run()
+        expected = canonical(ingestor.export_graph_to_dict(), repo)
+
+    assert got == expected
+    assert any("CALLS" in line and "helper" in line for line in got)
+
+
+def test_preupgrade_project_without_captured_relationships_uses_path_cleanup(
+    tmp_path: Path,
+) -> None:
+    # Graphs indexed before `Project.captured_relationships` existed lack that
+    # property; switching to default capture must treat the absent value as
+    # unknown and still remove disconnected definitions from `none,calls`.
+    parsers, queries = load_parsers()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    a_py = repo / "a.py"
+    a_py.write_text(
+        "def g():\n    return 1\n\ndef f():\n    return g()\n", encoding="utf-8"
+    )
+    state = tmp_path / "synced" / "state"
+    with _embedded_graph(tmp_path / "synced.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture(["none", "calls"]),
+            state_dir=state,
+        ).run()
+        # Simulate a pre-upgrade Project node with no captured_relationships.
+        ingestor.execute_write(
+            "MATCH (p:Project {name: $project_name}) REMOVE p.captured_relationships",
+            {"project_name": repo.name},
+        )
+        a_py.write_text("def f():\n    return 2\n", encoding="utf-8")
+        _bump_mtime(a_py, state)
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=state,
+        ).run()
+        got = canonical(ingestor.export_graph_to_dict(), repo)
+    with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=tmp_path / "fresh" / "state",
+        ).run()
+        expected = canonical(ingestor.export_graph_to_dict(), repo)
+
+    assert got == expected
+    assert not any("repo.a.g" in line for line in got)
+
+
+def test_unreadable_file_during_structure_migration_still_cleans_up_on_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Issue #3839 review: switching from `none,calls` to default capture while
+    # `b.py` is unreadable must keep the incomplete capture marker on Project
+    # until `b.py` is migrated on retry, so removed definitions in `b.py` go.
+    from codebase_rag import graph_updater as gu
+
+    parsers, queries = load_parsers()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+    b_py = repo / "b.py"
+    b_py.write_text(
+        "def g():\n    return 2\n\ndef keep():\n    return g()\n", encoding="utf-8"
+    )
+    state = tmp_path / "synced" / "state"
+    with _embedded_graph(tmp_path / "synced.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture(["none", "calls"]),
+            state_dir=state,
+        ).run()
+
+        real_hash = gu._hash_file_with_bytes
+
+        def refuse_b(path: Path) -> tuple[str, bytes] | None:
+            if path == b_py:
+                return None
+            return real_hash(path)
+
+        monkeypatch.setattr(gu, "_hash_file_with_bytes", refuse_b)
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=state,
+        ).run()
+        monkeypatch.setattr(gu, "_hash_file_with_bytes", real_hash)
+
+        b_py.write_text("def keep():\n    return 3\n", encoding="utf-8")
+        _bump_mtime(b_py, state)
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=state,
+        ).run()
+        got = canonical(ingestor.export_graph_to_dict(), repo)
+    with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=tmp_path / "fresh" / "state",
+        ).run()
+        expected = canonical(ingestor.export_graph_to_dict(), repo)
+
+    assert got == expected
+    assert not any("repo.b.g" in line for line in got)
