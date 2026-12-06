@@ -423,3 +423,67 @@ def test_lua_later_or_block_scoped_local_shadow_does_not_block_earlier_stdlib_re
     assert "local builtin = string.format" in text
     assert "local after = string.format" in text
     assert "function Account:render()" in text
+
+
+def test_lua_global_env_table_dot_read_refuses_while_global_env_stdlib_passes(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / PROJECT
+    root.mkdir(parents=True)
+    src = (
+        "Account = {}\n"
+        'function Account:format() return "ok" end\n'
+        "local f = _G.Account.format\n"
+        "return Account, f\n"
+    )
+    (root / "account.lua").write_text(src, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+
+    with pytest.raises(RenameRefused, match="account.lua"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.account.Account:format",
+            "render",
+            dry_run=False,
+        )
+    assert (root / "account.lua").read_text(encoding="utf-8") == src
+
+    # `_G.string.format` still resolves to stdlib and does not block the rename.
+    safe_src = (
+        "Account = {}\n"
+        "local builtin = _G.string.format\n"
+        'function Account:format() return builtin("%s", "ok") end\n'
+        "return Account\n"
+    )
+    (root / "account.lua").write_text(safe_src, encoding="utf-8")
+    store2 = _StatefulIngestor()
+    updater2 = GraphUpdater(
+        ingestor=store2,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater2.run(force=True)
+    report = rename(
+        root,
+        store2.fetch_all,
+        PROJECT,
+        f"{PROJECT}.account.Account:format",
+        "render",
+        reingest=updater2.reingest,
+    )
+    assert report.applied, report.message
+    assert "local builtin = _G.string.format" in (root / "account.lua").read_text(
+        encoding="utf-8"
+    )

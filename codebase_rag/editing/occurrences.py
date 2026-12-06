@@ -1000,9 +1000,9 @@ _LUA_STDLIB_TABLES = frozenset(
         "utf8",
         "package",
         "bit32",
-        "_G",
     }
 )
+_LUA_GLOBAL_ENV = "_G"
 
 
 def _lua_enclosing_block_end(node: Node, size: int) -> int:
@@ -1074,7 +1074,14 @@ def _lua_has_binding(file: _File, name: str, at: int) -> bool:
 
 
 def _lua_unrelated_receiver(file: _File, receiver: Node) -> bool:
-    head = _text(receiver).split(cs.SEPARATOR_DOT, 1)[0].strip()
+    parts = [part.strip() for part in _text(receiver).split(cs.SEPARATOR_DOT)]
+    head = parts[0]
+    if (
+        head == _LUA_GLOBAL_ENV
+        and len(parts) > 1
+        and not _lua_has_binding(file, head, receiver.start_byte)
+    ):
+        head = parts[1]
     if head not in _LUA_STDLIB_TABLES:
         return False
     return head not in file.target.owners and not _lua_has_binding(
