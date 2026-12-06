@@ -849,6 +849,8 @@ class TestCppChangeSignature:
                     "template <typename T> struct TBox { T v; };\n"
                     "int tpl_ov(TBox<unsigned const int> b);\n"
                     "int tpl_ov(TBox<unsigned int> b) { return (int)b.v; }\n"
+                    "int ptr_ov(int * const *p);\n"
+                    "int ptr_ov(int ** const p) { return **p; }\n"
                     "int cmp_ov(long x) { return (int)x; }\n"
                     "int cmp_ov(decltype(1 < 2) const b) { return b ? 1 : 0; }\n"
                     "int drop_def(int count, int x = sizeof(count));\n"
@@ -1096,6 +1098,21 @@ class TestCppChangeSignature:
             "int tpl_ov(TBox<unsigned int> b, int extra) { return (int)b.v; }"
             in cpp_src
         )
+
+        # 4a0b. Nested pointer cv (`int * const *p`) is distinct from `int ** const p`.
+        ptr_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.cpp_cases.ptr_ov",
+            ["p", "int extra"],
+            mapping={"extra": "=0"},
+            reingest=updater.reingest,
+        )
+        assert ptr_rep.applied, ptr_rep.message
+        cpp_src = (root / "cpp_cases.cpp").read_text(encoding="utf-8")
+        assert "int ptr_ov(int * const *p);" in cpp_src
+        assert "int ptr_ov(int ** const p, int extra) { return **p; }" in cpp_src
 
         # 4a. C++ equivalent canonical type collision (`int` vs `signed int`) refuses.
         # 4a1. `decltype(1 < 2) const` strips top-level `const` despite `<` inside parens.

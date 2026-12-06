@@ -162,6 +162,20 @@ def _direct_cv_nodes(node: Node, source: bytes) -> list[Node]:
     ]
 
 
+def _top_level_param_pointer(decl: Node | None) -> Node | None:
+    """Return the parameter's own outermost pointer declarator (wrapping only the name)."""
+    cur = decl
+    while cur is not None and cur.type in (
+        "pointer_declarator",
+        "abstract_pointer_declarator",
+    ):
+        inner = cur.child_by_field_name("declarator")
+        if inner is None or inner.type == "identifier":
+            return cur
+        cur = inner
+    return None
+
+
 def _cpp_param_omissions(
     child: Node,
     decl: Node | None,
@@ -181,13 +195,10 @@ def _cpp_param_omissions(
     if type_node is not None and type_node.type == "sized_type_specifier":
         top_cv.extend(_direct_cv_nodes(type_node, source))
     omit.extend((c.start_byte, c.end_byte) for c in top_cv if c.end_byte <= end)
-    if decl is not None and decl.type in (
-        "pointer_declarator",
-        "abstract_pointer_declarator",
-    ):
+    if (top_ptr := _top_level_param_pointer(decl)) is not None:
         omit.extend(
             (c.start_byte, c.end_byte)
-            for c in _direct_cv_nodes(decl, source)
+            for c in _direct_cv_nodes(top_ptr, source)
             if c.end_byte <= end
         )
     return omit, top_cv
