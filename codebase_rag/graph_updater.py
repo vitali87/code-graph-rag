@@ -8734,7 +8734,9 @@ class GraphUpdater:
             preexisting_paths,
         )
         scan = _FileScan()
-        self._apply_file_changes(scan, chosen, eligible_files, old_hashes)
+        self._apply_file_changes(
+            scan, chosen, eligible_files, old_hashes, preexisting_paths
+        )
         if scan.single_gone_key is not None:
             eligible_files = []
         self._restore_unreadable_flux_claims(scan.unreadable_keys)
@@ -9149,9 +9151,14 @@ class GraphUpdater:
         scan: _FileScan,
         deferred: set[str],
         old_hashes: FileHashCache,
+        preexisting_paths: frozenset[str] | None,
     ) -> None:
         for key in deferred:
-            if key in old_hashes:
+            if (
+                key in old_hashes
+                or preexisting_paths is None
+                or key in preexisting_paths
+            ):
                 scan.new_hashes[key] = cs.HASH_CACHE_UNREADABLE
             else:
                 scan.new_hashes.pop(key, None)
@@ -9162,6 +9169,7 @@ class GraphUpdater:
         chosen: engine_frame.FileChanges,
         eligible_files: list[tuple[Path, str]],
         old_hashes: FileHashCache,
+        preexisting_paths: frozenset[str] | None = None,
     ) -> None:
         """Populate `scan`, folder times and watermark from the Rust frame's
         change detection (#3766)."""
@@ -9174,7 +9182,7 @@ class GraphUpdater:
         scan.new_hashes = dict(chosen.hashes)
         scan.unreadable_keys = set(chosen.unreadable) - deferred
         scan.current_file_keys = set(chosen.current) - deferred
-        self._drop_deferred_changes(scan, deferred, old_hashes)
+        self._drop_deferred_changes(scan, deferred, old_hashes, preexisting_paths)
         scan.unreadable_count = len(scan.unreadable_keys)
         scan.single_gone_key = chosen.gone
         in_snapshot_changed = [

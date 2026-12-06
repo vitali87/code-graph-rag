@@ -606,3 +606,55 @@ def test_late_directory_before_discovery_is_not_requeued_by_flux_siblings(
         label == "Folder" and str(uid).endswith("/late") for label, uid in store.nodes
     )
     assert _updater(root, store)._is_already_in_sync() is True
+
+
+def test_forced_rebuild_deferring_indexed_file_keeps_retry_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a forced rebuild (`old_hashes` empty), a file already present in the
+    graph that is absent during discovery and reappears before `require_changes`
+    must keep `HASH_CACHE_UNREADABLE` so the next sync deletes its old subtree
+    before indexing renamed definitions."""
+    import json
+
+    from codebase_rag import engine_frame
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    target = root / "a.py"
+    target.write_text("def old_fn():\n    return 1\n", encoding="utf-8")
+    (root / "b.py").write_text("def b():\n    return 2\n", encoding="utf-8")
+    store = _StatefulIngestor()
+    _updater(root, store).run(force=True)
+    project = next(uid for label, uid in store.nodes if label == "Project")
+    assert ("Function", f"{project}.a.old_fn") in store.nodes
+
+    target.unlink()
+    real_changes = engine_frame.require_changes
+    restored = False
+
+    def restore_before_changes(
+        baseline: engine_frame.ChangeBaseline,
+        inputs: engine_frame.StateInputs,
+        single: tuple[Path, str | None] | None,
+        graph_paths: frozenset[str] | None,
+    ) -> engine_frame.FileChanges:
+        nonlocal restored
+        if not restored:
+            restored = True
+            target.write_text("def new_fn():\n    return 3\n", encoding="utf-8")
+        return real_changes(baseline, inputs, single, graph_paths)
+
+    monkeypatch.setattr(engine_frame, "require_changes", restore_before_changes)
+    _updater(root, store).run(force=True)
+    monkeypatch.setattr(engine_frame, "require_changes", real_changes)
+
+    assert restored
+    cache = json.loads(state_file(root, cs.HASH_CACHE_FILENAME).read_text())
+    assert cache.get("a.py") == cs.HASH_CACHE_UNREADABLE
+
+    successor = _updater(root, store)
+    assert successor._is_already_in_sync() is False
+    successor.run()
+    assert ("Function", f"{project}.a.new_fn") in store.nodes
+    assert ("Function", f"{project}.a.old_fn") not in store.nodes
