@@ -545,3 +545,64 @@ def test_late_directory_created_before_change_walk_is_deferred_and_indexed_next_
         label == "Folder" and str(uid).endswith("/late") for label, uid in store.nodes
     )
     assert _updater(root, store)._is_already_in_sync() is True
+
+
+def test_late_directory_before_discovery_is_not_requeued_by_flux_siblings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory appearing after Pass 1 but before discovery must also stay
+    out of `eligible_files` / `eligible_by_key`, so `_flux_siblings` cannot
+    queue its files back into the run without a Folder node or saved hash."""
+    import json
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    target = root / "a.py"
+    target.write_text("def v1():\n    return 1\n", encoding="utf-8")
+    store = _StatefulIngestor()
+    _updater(root, store).run(force=True)
+    project = next(uid for label, uid in store.nodes if label == "Project")
+
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    target.write_text("def v2():\n    return 2\n", encoding="utf-8")
+    os.utime(target, (cache_mtime + 1, cache_mtime + 1))
+
+    real_collect = GraphUpdater._collect_eligible_files
+    created = False
+
+    def create_late_before_collect(self: GraphUpdater) -> list[tuple[Path, str]]:
+        nonlocal created
+        if not created:
+            created = True
+            late_dir = root / "late"
+            late_dir.mkdir()
+            (late_dir / "mod.py").write_text(
+                "def late_fn():\n    return 9\n", encoding="utf-8"
+            )
+            (late_dir / "mod.pyi").write_text(
+                "def late_fn() -> int: ...\n", encoding="utf-8"
+            )
+        return real_collect(self)
+
+    monkeypatch.setattr(
+        GraphUpdater, "_collect_eligible_files", create_late_before_collect
+    )
+    run2 = _updater(root, store)
+    run2.run()
+    monkeypatch.setattr(GraphUpdater, "_collect_eligible_files", real_collect)
+
+    assert created
+    assert ("Function", f"{project}.a.v2") in store.nodes
+    assert "late/mod.py" not in run2._reparsed_file_keys
+    assert ("Function", f"{project}.late.mod.late_fn") not in store.nodes
+    cache = json.loads(state_file(root, cs.HASH_CACHE_FILENAME).read_text())
+    assert "late/mod.py" not in cache
+
+    successor = _updater(root, store)
+    assert successor._is_already_in_sync() is False
+    successor.run()
+    assert ("Function", f"{project}.late.mod.late_fn") in store.nodes
+    assert any(
+        label == "Folder" and str(uid).endswith("/late") for label, uid in store.nodes
+    )
+    assert _updater(root, store)._is_already_in_sync() is True

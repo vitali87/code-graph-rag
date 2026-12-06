@@ -8707,6 +8707,17 @@ class GraphUpdater:
             self.factory.definition_processor.reset_interface_implementers()
 
         eligible_files = self._collect_eligible_files()
+        if self._single_file is None and (
+            known_dirs := {
+                rel.as_posix()
+                for rel in self.factory.structure_processor.structural_elements
+            }
+        ):
+            eligible_files = [
+                (fp, key)
+                for fp, key in eligible_files
+                if PurePosixPath(key).parent.as_posix() in known_dirs
+            ]
         frame_single: tuple[Path, str | None] | None = None
         if self._single_file is not None:
             target_key = eligible_files[0][1] if eligible_files else None
