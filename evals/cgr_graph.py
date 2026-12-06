@@ -468,6 +468,7 @@ class _StatefulIngestor:
         cs.KEY_IS_EXPORTED,
         cs.KEY_RUST_CFG_TEST_MODS,
         cs.KEY_RUST_UNGATED_MODS,
+        cs.KEY_NAMESPACE,
     )
     _DELTA_SITE_RELS = frozenset(
         {

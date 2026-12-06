@@ -1915,7 +1915,8 @@ _DELTA_DEFINITION_FIELDS = """RETURN labels(n)[0] AS label, n.qualified_name AS 
        n.ast_fingerprint AS ast_fingerprint,
        n.ast_fingerprint_nodes AS ast_fingerprint_nodes,
        n.ast_branch_fingerprints AS ast_branch_fingerprints,
-       n.decorators AS decorators, n.modifiers AS modifiers"""
+       n.decorators AS decorators, n.modifiers AS modifiers,
+       n.namespace AS namespace"""
 CYPHER_DELTA_DEFINITIONS = f"""MATCH (n)
 WHERE {_any_label("n", _DELTA_DEFINITION_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes

@@ -149,6 +149,7 @@ from .parsers.parameter_nodes import PendingParameterType
 from .parsers.py.ast_analyzer import clear_scope_facts
 from .parsers.rs import utils as rs_utils
 from .parsers.structure_processor import StructureProcessor
+from .parsers.type_facts import TypeFacts, recover_type_facts_at_line
 from .parsers.utils import (
     has_internal_linkage,
     mark_js_ts_module_private,
@@ -3154,6 +3155,22 @@ class GraphUpdater:
         self._ungroup_rehydrated_non_partials()
         return known_module_paths
 
+    def _recover_requeued_type_facts(self, fact: PendingTypeFact) -> TypeFacts | None:
+        """Recover AST annotation spans for a requeued unchanged definition."""
+        if fact.path is None or fact.start_line is None:
+            return None
+        module_paths = self.factory.definition_processor.module_qn_to_file_path
+        file_path = module_paths.get(fact.module_qn) or (self.repo_path / fact.path)
+        if self._imports_language(file_path) is None:
+            return None
+        entry = self.ast_cache.load(file_path)
+        if entry is None:
+            return None
+        root_node, language = entry
+        return recover_type_facts_at_line(
+            root_node, language, fact.start_line, fact.return_type, fact.param_types
+        )
+
     def _emit_deferred_type_edges(self) -> None:
         # Return/parameter annotations resolve against the complete registry
         # (issue #1527), after inbound restoration so restored located edges
@@ -3161,7 +3178,8 @@ class GraphUpdater:
         # rebuild their edges (issues #1892, #2651).
         self._keep_restored_type_targets()
         typed = self.factory.definition_processor.emit_type_edges(
-            self._restore_requeued_imports
+            self._restore_requeued_imports,
+            self._recover_requeued_type_facts,
         )
         if typed:
             logger.info(ls.TYPE_EDGES_EMITTED, count=typed)
@@ -4819,6 +4837,7 @@ class GraphUpdater:
         param_types = row.get(cs.KEY_PARAM_TYPES)
         if not return_type and not param_types:
             return
+        start_line = row.get(cs.KEY_START_LINE)
         self.factory.definition_processor.pending_type_facts.append(
             PendingTypeFact(
                 node_type.value,
@@ -4830,6 +4849,11 @@ class GraphUpdater:
                 else None,
                 path,
                 *self._resolved_targets_of(qn),
+                start_line=(
+                    start_line
+                    if isinstance(start_line, int) and not isinstance(start_line, bool)
+                    else None
+                ),
             )
         )
 

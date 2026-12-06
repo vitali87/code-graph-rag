@@ -865,3 +865,244 @@ class TestMultiLanguageTypeEdgeSites:
             and rel == cs.RelationshipType.ACCEPTS.value
         )
         assert py_accepts == [("local_lit", 11), ("meta_bracket", 14)], py_accepts
+
+    def test_csharp_global_namespace_scoping_and_signature_rewrite(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "Order.cs": (
+                "using Store = Other.Shop.Store;\n"
+                "public class Order {}\n"
+                "namespace Shop {\n"
+                "  public class Order {}\n"
+                "  public interface IConsumer {\n"
+                "    void Consume(Shop.Order a, global::Order b, global::Shop.Order c);\n"
+                "    void Missing(global::Shop.Store s, global::Store g);\n"
+                "  }\n"
+                "}\n"
+                "namespace Other.Shop {\n"
+                "  public class Store {}\n"
+                "}\n"
+            ),
+            "GlobalWidget.cs": "public class Widget {}\n",
+            "Shop/Widget.cs": (
+                "namespace Shop {\n"
+                "  public class Widget {}\n"
+                "  public interface IWidgetConsumer {\n"
+                "    void Use(global::Widget a, global::Shop.Widget b);\n"
+                "  }\n"
+                "}\n"
+            ),
+        }
+        for rel, content in files.items():
+            path = temp_repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        store = _StatefulIngestor()
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=store,
+            repo_path=temp_repo,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+        )
+        updater.run(force=True)
+
+        # `global::Shop.Store` and `global::Store` must never bind to
+        # `Other.Shop.Store` via suffix fallback or `using Store = ...`.
+        missing_accepts = [
+            tgt
+            for (_sl, src, rel, _tl, tgt, _site) in store.edge_props
+            if ".IConsumer.Missing(" in src and rel == cs.RelationshipType.ACCEPTS.value
+        ]
+        assert missing_accepts == [], missing_accepts
+
+        # Renaming Shop.Order must rewrite Shop.Order and global::Shop.Order
+        # while leaving global::Order untouched and passing contract verification.
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.Order.Shop.Order",
+            "Purchase",
+            reingest=updater.reingest,
+        )
+        assert report.applied, report.message
+        assert report.verdict is not None and report.verdict.ok
+        order_src = (temp_repo / "Order.cs").read_text(encoding="utf-8")
+        assert (
+            "void Consume(Shop.Purchase a, global::Order b, global::Shop.Purchase c);"
+            in order_src
+        )
+
+        # Directory-folded C# namespace (`Shop/Widget.cs` -> `proj.Shop.Widget.Widget`)
+        # still matches `global::Shop.Widget` and leaves `global::Widget` alone.
+        widget_report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.Shop.Widget.Widget",
+            "Gadget",
+            reingest=updater.reingest,
+        )
+        assert widget_report.applied, widget_report.message
+        assert widget_report.verdict is not None and widget_report.verdict.ok
+        widget_src = (temp_repo / "Shop" / "Widget.cs").read_text(encoding="utf-8")
+        assert "void Use(global::Widget a, global::Shop.Gadget b);" in widget_src
+
+    def test_python_quoted_type_param_spaced_literal_and_ts_template_interpolation(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "py_edge.py": (
+                "import typing as t\n\n"
+                "class Store:\n"
+                "    pass\n\n"
+                'def identity[Store](x: "Store") -> "Store":\n'
+                "    return x\n\n"
+                'def spaced(x: t . Literal["Store"], y: t . Annotated[Store, "Store"]) -> Store:\n'
+                "    return Store()\n"
+            ),
+            "ts_tmpl.ts": (
+                "export class Store {}\n"
+                'export function tmpl(a: `prefix-${Store}`, b: `Store-${Store}`, c: "Store"): `id-${Store}` {\n'
+                "  return `id-${a}` as unknown as `id-${Store}`;\n"
+                "}\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+
+        py_edges = sorted(
+            (src.rsplit(".", 1)[-1], rel, props.get(cs.KEY_LINE), props.get(cs.KEY_COL))
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if tgt == "proj.py_edge.Store"
+            and rel
+            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+        )
+        assert py_edges == [
+            (
+                "spaced",
+                cs.RelationshipType.ACCEPTS.value,
+                9,
+                len('def spaced(x: t . Literal["Store"], y: t . Annotated['),
+            ),
+            (
+                "spaced",
+                cs.RelationshipType.RETURNS.value,
+                9,
+                len(
+                    'def spaced(x: t . Literal["Store"], y: t . Annotated[Store, "Store"]) -> '
+                ),
+            ),
+        ], py_edges
+
+        ts_edges = sorted(
+            (rel, props.get(cs.KEY_LINE), props.get(cs.KEY_COL))
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if src == "proj.ts_tmpl.tmpl"
+            and tgt == "proj.ts_tmpl.Store"
+            and rel
+            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+        )
+        assert ts_edges == [
+            (
+                cs.RelationshipType.ACCEPTS.value,
+                2,
+                len("export function tmpl(a: `prefix-${"),
+            ),
+            (
+                cs.RelationshipType.ACCEPTS.value,
+                2,
+                len("export function tmpl(a: `prefix-${Store}`, b: `Store-${"),
+            ),
+            (
+                cs.RelationshipType.RETURNS.value,
+                2,
+                len(
+                    'export function tmpl(a: `prefix-${Store}`, b: `Store-${Store}`, c: "Store"): `id-${'
+                ),
+            ),
+        ], ts_edges
+
+    def test_requeued_unchanged_type_fact_recovers_sites_without_duplicates(
+        self, temp_repo: Path
+    ) -> None:
+        (temp_repo / "models.py").write_text(
+            "class Existing:\n    pass\n", encoding="utf-8"
+        )
+        (temp_repo / "consumer.py").write_text(
+            "from models import Existing, Later\n\n"
+            "def make(a: Existing, b: Later) -> Existing | Later:\n"
+            "    return a\n",
+            encoding="utf-8",
+        )
+        store = _StatefulIngestor()
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=store,
+            repo_path=temp_repo,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+        )
+        updater.run(force=True)
+
+        # Now add `Later` in `models.py` while leaving `consumer.py` untouched.
+        (temp_repo / "models.py").write_text(
+            "class Existing:\n    pass\n\nclass Later:\n    pass\n",
+            encoding="utf-8",
+        )
+        updater.reingest(["models.py"])
+
+        make_edges = sorted(
+            (
+                rel,
+                tgt,
+                props.get(cs.KEY_LINE),
+                props.get(cs.KEY_COL),
+            )
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if src == "proj.consumer.make"
+            and rel
+            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+        )
+        assert make_edges == [
+            (
+                cs.RelationshipType.ACCEPTS.value,
+                "proj.models.Existing",
+                3,
+                len("def make(a: "),
+            ),
+            (
+                cs.RelationshipType.ACCEPTS.value,
+                "proj.models.Later",
+                3,
+                len("def make(a: Existing, b: "),
+            ),
+            (
+                cs.RelationshipType.RETURNS.value,
+                "proj.models.Existing",
+                3,
+                len("def make(a: Existing, b: Later) -> "),
+            ),
+            (
+                cs.RelationshipType.RETURNS.value,
+                "proj.models.Later",
+                3,
+                len("def make(a: Existing, b: Later) -> Existing | "),
+            ),
+        ], make_edges
+
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.models.Later",
+            "Delayed",
+            reingest=updater.reingest,
+        )
+        assert report.applied, report.message
+        assert report.verdict is not None and report.verdict.ok
+        updated = (temp_repo / "consumer.py").read_text(encoding="utf-8")
+        assert "def make(a: Existing, b: Delayed) -> Existing | Delayed:" in updated

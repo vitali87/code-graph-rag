@@ -44,7 +44,11 @@ from .. import graph_query
 from ..config import load_ignore_patterns
 from ..function_registry import TYPE_SPACE_KINDS
 from ..graph_updater import ReingestAborted
-from ..language_spec import csharp_partial_key_from_graph, get_language_for_extension
+from ..language_spec import (
+    csharp_namespaced_from_graph,
+    csharp_partial_key_from_graph,
+    get_language_for_extension,
+)
 from ..parser_loader import load_parsers
 from ..parsers.go import utils as go_utils
 from ..parsers.go.builds import GoBuilds
@@ -3673,9 +3677,40 @@ class Renamer:
                 return False
         return True
 
+    def _expected_namespaces(
+        self, parents: list[tuple[str, str]], rows: list[ResultRow]
+    ) -> dict[str, str]:
+        row_by_qn = {
+            qn: row
+            for row in rows
+            if isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str)
+        }
+        namespaces: dict[str, str] = {}
+        for old, _new in parents:
+            row = row_by_qn.get(old)
+            path = row.get(cs.KEY_PATH) if row is not None else None
+            if isinstance(path, str) and path.endswith(cs.EXT_CS):
+                ns = row.get(cs.KEY_NAMESPACE) if row is not None else None
+                declared = csharp_namespaced_from_graph(
+                    old, path, self.project, ns if isinstance(ns, str) else None
+                )
+                if declared is not None:
+                    namespaces[old] = declared.rpartition(cs.SEPARATOR_DOT)[0]
+                    continue
+            mod_qn = self._module_of(old)[0]
+            if old.startswith(mod_qn + cs.SEPARATOR_DOT):
+                tail = old[len(mod_qn) + 1 :]
+                namespaces[old] = tail.rpartition(cs.SEPARATOR_DOT)[0]
+        return namespaces
+
     def _declared_renames(
         self, report: RenameReport, new_name: str
-    ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], frozenset[str]]:
+    ) -> tuple[
+        list[tuple[str, str]],
+        list[tuple[str, str]],
+        frozenset[str],
+        dict[str, str],
+    ]:
         parents = reindexed_names((*report.hierarchy, *report.companions), new_name)
         pairs = list(parents)
         sig_owners = frozenset(
@@ -3691,6 +3726,7 @@ class Renamer:
                 cs.CYPHER_PARAM_PATHS: list(report.files),
             },
         )
+        expected_namespaces = self._expected_namespaces(parents, rows)
         renamed = set(report.hierarchy)
         groups = {qn_markers.natural_qn(member) for member in renamed}
         left_behind: list[str] = []
@@ -3705,7 +3741,9 @@ class Renamer:
             if row.get(cs.KEY_AST_FINGERPRINT):
                 continue
             if qn in sig_owners:
-                rewritten = rewrite_signature_qn(qn, parents)
+                rewritten = rewrite_signature_qn(
+                    qn, parents, expected_namespaces=expected_namespaces
+                )
                 if rewritten != qn:
                     sig_pairs.append((qn, rewritten))
                 continue
@@ -3713,14 +3751,16 @@ class Renamer:
                 if qn.startswith(old + cs.SEPARATOR_DOT):
                     pairs.append((qn, new + qn[len(old) :]))
         pairs += [(old, new) for old, new in reindexed_names(left_behind) if old != new]
-        return pairs, sig_pairs, sig_owners
+        return pairs, sig_pairs, sig_owners, expected_namespaces
 
     def _enforce_contract(
         self, report: RenameReport, new_name: str, allow_heuristic: bool
     ) -> RenameReport:
         assert self.reingest is not None
         try:
-            pairs, sig_pairs, sig_owners = self._declared_renames(report, new_name)
+            pairs, sig_pairs, sig_owners, expected_namespaces = self._declared_renames(
+                report, new_name
+            )
             delta = measure(
                 self.fetch_all,
                 self.project,
@@ -3761,7 +3801,10 @@ class Renamer:
             )
         verdict = verify(
             rename_expectation(
-                pairs, allow_heuristic, authorized_sig_owners=sig_owners
+                pairs,
+                allow_heuristic,
+                authorized_sig_owners=sig_owners,
+                expected_namespaces=expected_namespaces,
             ),
             delta,
             rewritten=[

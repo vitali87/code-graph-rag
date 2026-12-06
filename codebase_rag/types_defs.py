@@ -1694,6 +1694,9 @@ class PendingTypeFact(NamedTuple):
     # facts requeued from stored graph properties without re-parsing.
     return_span: AnnotationSpan | None = None
     param_spans: tuple[AnnotationSpan | None, ...] | None = None
+    # 1-based declaration start line for recovering annotation spans when a
+    # requeued unchanged definition first resolves a newly added type (#2651).
+    start_line: int | None = None
 
 
 class DeferredImportEdge(NamedTuple):
