@@ -56,6 +56,16 @@ CYPHER_CONJUNCT_PATTERN = (
     r"(?:STARTS WITH|ENDS WITH|CONTAINS|=~|<>|=|<|>|<=|>=)\s*"
     r"(?:'[^']*'|\"[^\"]*\"|[A-Z0-9_.$]+)\s*$"
 )
+# A pure label predicate (`n:Function`, `n:Function:Method`) or a parenthesized
+# disjunction of pure label predicates (`(n:Function OR n:Method)`). Requiring
+# outer parentheses around any `OR` keeps top-level `OR` impossible, so an
+# accompanying project-prefix conjunct joined by `AND` still binds
+# unconditionally (issue #3890).
+_CYPHER_LABEL_PRED = r"[A-Z_][A-Z0-9_]*(?::[A-Z_][A-Z0-9_]*)+"
+CYPHER_LABEL_CONJUNCT_PATTERN = (
+    rf"^\s*(?:{_CYPHER_LABEL_PRED}"
+    rf"|\(\s*{_CYPHER_LABEL_PRED}(?:\s+OR\s+{_CYPHER_LABEL_PRED})*\s*\))\s*$"
+)
 CYPHER_CONJUNCTION_SEPARATOR = r"\bAND\b"
 CYPHER_WHERE_KEYWORD = "WHERE"
 # Constructs a SCOPED query may not use. Each defeats clause-level
