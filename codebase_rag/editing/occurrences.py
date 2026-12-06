@@ -1005,14 +1005,50 @@ _LUA_STDLIB_TABLES = frozenset(
 )
 
 
+def _lua_is_global_assignment(variable_list: Node) -> bool:
+    assignment = variable_list.parent
+    if assignment is None or assignment.type != cs.TS_LUA_ASSIGNMENT_STATEMENT:
+        return False
+    return (
+        assignment.parent is None
+        or assignment.parent.type != cs.TS_LUA_VARIABLE_DECLARATION
+    )
+
+
+def _lua_binding_span(token: Node, size: int) -> tuple[int, int] | None:
+    parent = token.parent
+    if parent is None:
+        return None
+    if parent.type == cs.TS_LUA_VARIABLE_LIST:
+        return (
+            (0, size)
+            if _lua_is_global_assignment(parent)
+            else _binding_span(token, size)
+        )
+    if (
+        parent.type == cs.TS_LUA_FOR_NUMERIC_CLAUSE
+        and _field(parent, token) == cs.FIELD_NAME
+    ) or _binds(token):
+        return _binding_span(token, size)
+    return None
+
+
+def _lua_has_binding(file: _File, name: str, at: int) -> bool:
+    size = len(file.source)
+    for token in file._names(frozenset({name})):
+        span = _lua_binding_span(token, size)
+        if span is not None and span[0] <= at < span[1]:
+            return True
+    return False
+
+
 def _lua_unrelated_receiver(file: _File, receiver: Node) -> bool:
     head = _text(receiver).split(cs.SEPARATOR_DOT, 1)[0].strip()
-    if head in _LUA_STDLIB_TABLES:
-        return True
-    bound = file._bound_at(head, receiver.start_byte)
-    if isinstance(bound, tuple) and bound:
-        return not _reaches(bound, file.modules.home) and not _possibly_project(bound)
-    return False
+    if head not in _LUA_STDLIB_TABLES:
+        return False
+    return head not in file.target.owners and not _lua_has_binding(
+        file, head, receiver.start_byte
+    )
 
 
 def _function_use(file: _File, token: Node, access: _Access) -> bool | None:

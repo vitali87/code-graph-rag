@@ -229,3 +229,152 @@ def test_lua_plain_function_and_stdlib_member_reads_are_not_blocked(
     assert "local builtin = string.format" in text
     assert "local function render(x)" in text
     assert "return render(1)" in text
+
+
+def test_lua_shadowed_stdlib_receiver_refuses_uncovered_dot_read(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / PROJECT
+    root.mkdir(parents=True)
+    src = (
+        "local string = {}\n"
+        'function string.fmt() return "ok" end\n'
+        "local f = string.fmt\n"
+        "return string\n"
+    )
+    (root / "custom.lua").write_text(src, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+
+    with pytest.raises(RenameRefused, match="custom.lua"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.custom.string.fmt",
+            "render",
+            dry_run=False,
+        )
+    assert (root / "custom.lua").read_text(encoding="utf-8") == src
+
+
+def test_lua_unshadowed_stdlib_read_does_not_block_table_method_rename(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / PROJECT
+    root.mkdir(parents=True)
+    (root / "account.lua").write_text(
+        "local Account = {}\n"
+        "local builtin = string.format\n"
+        'function Account:format() return builtin("%s", "ok") end\n'
+        "return Account\n",
+        encoding="utf-8",
+    )
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.account.Account:format",
+        "render",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    text = (root / "account.lua").read_text(encoding="utf-8")
+    assert "local builtin = string.format" in text
+    assert "function Account:render()" in text
+
+
+def test_lua_param_shadowing_stdlib_receiver_refuses_dot_read(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / PROJECT
+    root.mkdir(parents=True)
+    src = (
+        "local Account = {}\n"
+        'function Account:format() return "ok" end\n'
+        "local function grab(string)\n"
+        "  return string.format\n"
+        "end\n"
+        "return Account\n"
+    )
+    (root / "account.lua").write_text(src, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+
+    with pytest.raises(RenameRefused, match="account.lua"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.account.Account:format",
+            "render",
+            dry_run=False,
+        )
+    assert (root / "account.lua").read_text(encoding="utf-8") == src
+
+
+@pytest.mark.parametrize(
+    "shadow_stmt",
+    [
+        "local string = Account\n",
+        "local function bind() string = Account end\n",
+    ],
+)
+def test_lua_local_or_global_rebind_of_stdlib_receiver_refuses_dot_read(
+    temp_repo: Path, shadow_stmt: str
+) -> None:
+    root = temp_repo / PROJECT
+    root.mkdir(parents=True)
+    src = (
+        "local Account = {}\n"
+        'function Account:format() return "ok" end\n'
+        f"{shadow_stmt}"
+        "local f = string.format\n"
+        "return Account\n"
+    )
+    (root / "account.lua").write_text(src, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+
+    with pytest.raises(RenameRefused, match="account.lua"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.account.Account:format",
+            "render",
+            dry_run=False,
+        )
+    assert (root / "account.lua").read_text(encoding="utf-8") == src
