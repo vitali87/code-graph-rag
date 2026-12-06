@@ -454,7 +454,8 @@ class TestContextWorktreeAndGraphOnly:
             indexed_root=app_dir,
         )
         assert seen_paths == [cached_resolve_posix(app_dir / "pkg" / "text.py")]
-        assert len(docs) == 1 and "Use `slug`" in docs[0].source
+        assert len(docs) == 1
+        assert "Use `slug`" in docs[0].source
 
         # 5. Inherited GIT_DIR/GIT_WORK_TREE cannot fool worktree check on unrelated_dir.
         monkeypatch.setenv("GIT_DIR", str(app_dir / ".git"))

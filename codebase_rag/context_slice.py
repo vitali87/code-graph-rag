@@ -478,8 +478,11 @@ def _doc_pieces(
     # no doc sections there, no CONTEXT_WHY_DOC candidate was built, and the
     # grouping raised KeyError. Use the same helper the writer uses, anchored at
     # the indexed checkout so a sibling worktree still finds linked docs.
-    lookup_root = indexed_root if indexed_root is not None else repo_root
-    absolute = cached_resolve_posix(lookup_root / path)
+    absolute = (
+        cached_resolve_posix(indexed_root / path)
+        if indexed_root is not None
+        else cached_resolve_posix(repo_root / path)
+    )
     out: list[_Candidate] = []
     rows = fetch_all(
         cq.CYPHER_CONTEXT_DOC_SECTIONS,
@@ -585,6 +588,15 @@ class _Omitted:
             self.sample.append(f"{candidate.qualified_name} ({candidate.why})")
 
 
+def _should_skip_empty(
+    source: str,
+    allow_empty_source: bool,
+    is_target: bool,
+    trimmed: bool,
+) -> bool:
+    return not source and (not allow_empty_source or (is_target and trimmed))
+
+
 def _fit(
     candidates: Iterable[_Candidate],
     budget: int,
@@ -617,7 +629,7 @@ def _fit(
         source, tokens, trimmed = sized
         if trimmed:
             truncated = True
-        if not source and (not allow_empty_source or (is_target and trimmed)):
+        if _should_skip_empty(source, allow_empty_source, is_target, trimmed):
             # A target too big for even its first line (or metadata in graph-only
             # mode) returns nothing, since its neighbours alone would read as
             # context for it (issue #3005). A candidate with no source to quote

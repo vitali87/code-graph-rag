@@ -699,6 +699,8 @@ def _git_repo_identity(
             env=env,
             capture_output=True,
             text=True,
+            encoding=cs.ENCODING_UTF8,
+            errors=cs.DECODE_ERRORS_REPLACE,
             check=False,
             timeout=5,
         )
@@ -724,6 +726,8 @@ def _git_clean_worktree(directory: Path, env: dict[str, str]) -> bool:
             env=env,
             capture_output=True,
             text=True,
+            encoding=cs.ENCODING_UTF8,
+            errors=cs.DECODE_ERRORS_REPLACE,
             check=False,
             timeout=5,
         )

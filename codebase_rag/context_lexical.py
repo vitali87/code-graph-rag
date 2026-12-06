@@ -18,11 +18,11 @@ from . import cypher_queries as cq
 from . import graph_query
 from .graph_query import QueryFn
 from .path_filters import matches_test_path
-from .types_defs import SemanticSearchResult
+from .types_defs import ResultRow, SemanticSearchResult
 
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-_WORD_RE = re.compile(r"[A-Za-z0-9_]+")
-_RAW_IDENT_RE = re.compile(r"`([^`]+)`|([A-Za-z_][A-Za-z0-9_.]*)")
+_WORD_RE = re.compile(r"\w+", re.ASCII)
+_RAW_IDENT_RE = re.compile(r"`([^`]+)`|([A-Za-z_][\w.]*)", re.ASCII)
 _NAME_WEIGHT = 3
 _BM25_K1 = 1.5
 _BM25_B = 0.75
@@ -92,22 +92,11 @@ class _CandidateDoc(NamedTuple):
     length: int
 
 
-def _stem(word: str) -> str:
-    """Light inflection stripping so plural/verb forms match definition names."""
-    if len(word) <= 3:
-        return word
-    if word.endswith("ies") and len(word) > 4:
-        return word[:-3] + "y"
-    if word.endswith("ing") and len(word) > 5:
-        stem = word[:-3]
-        if len(stem) >= 3 and stem[-1] == stem[-2]:
-            return stem[:-1]
-        return stem
-    if word.endswith("ed") and len(word) > 4:
-        stem = word[:-2]
-        if len(stem) >= 3 and stem[-1] == stem[-2]:
-            return stem[:-1]
-        return stem
+def _strip_doubled_consonant(stem: str) -> str:
+    return stem[:-1] if len(stem) >= 3 and stem[-1] == stem[-2] else stem
+
+
+def _stem_plural(word: str) -> str:
     if word.endswith(("ses", "xes", "zes", "ches", "shes")) and len(word) > 4:
         return word[:-2]
     if word.endswith("es") and len(word) > 4:
@@ -117,20 +106,36 @@ def _stem(word: str) -> str:
     return word
 
 
+def _stem(word: str) -> str:
+    """Light inflection stripping so plural/verb forms match definition names."""
+    if len(word) <= 3:
+        return word
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    if word.endswith("ing") and len(word) > 5:
+        return _strip_doubled_consonant(word[:-3])
+    if word.endswith("ed") and len(word) > 4:
+        return _strip_doubled_consonant(word[:-2])
+    return _stem_plural(word)
+
+
+def _tokenize_camel_piece(piece: str, tokens: list[str]) -> None:
+    for part in _CAMEL_BOUNDARY.split(piece):
+        lower = part.lower()
+        if not lower or lower in _STOPWORDS:
+            continue
+        stemmed = _stem(lower)
+        if stemmed and stemmed not in _STOPWORDS:
+            tokens.append(stemmed)
+
+
 def tokenize_text(text: str) -> list[str]:
     """Split identifiers (camelCase, snake_case) and prose into stemmed tokens."""
     tokens: list[str] = []
     for raw in _WORD_RE.findall(text):
         for piece in raw.split("_"):
-            if not piece:
-                continue
-            for part in _CAMEL_BOUNDARY.split(piece):
-                lower = part.lower()
-                if not lower or lower in _STOPWORDS:
-                    continue
-                stemmed = _stem(lower)
-                if stemmed and stemmed not in _STOPWORDS:
-                    tokens.append(stemmed)
+            if piece:
+                _tokenize_camel_piece(piece, tokens)
     return tokens
 
 
@@ -181,6 +186,32 @@ def _raw_identifiers_for(qn: str, name: str, project: str) -> frozenset[str]:
     return frozenset(out)
 
 
+def _build_candidate_doc(qn: str, row: ResultRow, project: str) -> _CandidateDoc | None:
+    name = str(row.get(cs.KEY_NAME) or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1])
+    name_tokens = tokenize_text(f"{name} {_tail_segments(qn, project)}")
+    doc_raw = row.get(cs.KEY_DOCSTRING)
+    doc_tokens = (
+        tokenize_text(_first_paragraph(doc_raw))
+        if isinstance(doc_raw, str) and doc_raw.strip()
+        else []
+    )
+    counts: Counter[str] = Counter()
+    for tok in name_tokens:
+        counts[tok] += _NAME_WEIGHT
+    for tok in doc_tokens:
+        counts[tok] += 1
+    length = sum(counts.values())
+    if length == 0:
+        return None
+    return _CandidateDoc(
+        qualified_name=qn,
+        name=name,
+        raw_names=_raw_identifiers_for(qn, name, project),
+        term_counts=counts,
+        length=length,
+    )
+
+
 def _load_candidates(
     fetch_all: QueryFn, project: str, *, include_tests: bool = False
 ) -> list[_CandidateDoc]:
@@ -197,31 +228,8 @@ def _load_candidates(
         path = row.get(cs.KEY_PATH)
         if not include_tests and isinstance(path, str) and matches_test_path(path):
             continue
-        name = str(row.get(cs.KEY_NAME) or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1])
-        name_tokens = tokenize_text(f"{name} {_tail_segments(qn, project)}")
-        doc_raw = row.get(cs.KEY_DOCSTRING)
-        doc_tokens = (
-            tokenize_text(_first_paragraph(doc_raw))
-            if isinstance(doc_raw, str) and doc_raw.strip()
-            else []
-        )
-        counts: Counter[str] = Counter()
-        for tok in name_tokens:
-            counts[tok] += _NAME_WEIGHT
-        for tok in doc_tokens:
-            counts[tok] += 1
-        length = sum(counts.values())
-        if length == 0:
-            continue
-        docs.append(
-            _CandidateDoc(
-                qualified_name=qn,
-                name=name,
-                raw_names=_raw_identifiers_for(qn, name, project),
-                term_counts=counts,
-                length=length,
-            )
-        )
+        if (doc := _build_candidate_doc(qn, row, project)) is not None:
+            docs.append(doc)
     return docs
 
 
