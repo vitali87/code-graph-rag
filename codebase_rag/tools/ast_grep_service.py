@@ -18,9 +18,11 @@ from loguru import logger
 
 from .. import constants as cs
 from .. import logs as ls
+from .. import tool_errors as te
 from ..config import load_ignore_patterns
-from ..editing.transaction import TransactionConflict, repo_write_lock
+from ..editing.transaction import TransactionConflict, TransactionError, repo_write_lock
 from ..language_spec import get_language_for_extension
+from ..sensitive_paths import is_git_internal
 from ..types_defs import StructuralReplaceChange, StructuralSearchMatch
 from ..utils.path_utils import is_regular_file, is_symlink_entry, should_skip_path
 from ..utils.source_encoding import (
@@ -108,11 +110,19 @@ def _atomic_write_bytes(path: Path, content: bytes) -> None:
 
 
 def _verify_planned_unchanged(
+    project_root: Path,
     planned: list[tuple[Path, str, bytes, bytes]],
 ) -> None:
     for abs_path, rel, raw, _encoded in planned:
         if is_symlink_entry(abs_path) or not is_regular_file(abs_path):
             raise TransactionConflict(cs.EDIT_CONFLICT.format(path=rel))
+        resolved = abs_path.resolve()
+        if not resolved.is_relative_to(project_root):
+            raise TransactionError(
+                ls.FILE_OUTSIDE_ROOT.format(action=cs.FileAction.EDIT)
+            )
+        if is_git_internal(resolved, project_root):
+            raise TransactionError(te.GIT_INTERNAL_WRITE_REFUSED.format(path=rel))
         try:
             current = abs_path.read_bytes()
         except OSError as exc:
@@ -127,7 +137,7 @@ def _commit_planned_writes(
 ) -> None:
     """Verify every planned file still matches disk, then replace atomically."""
     with repo_write_lock(project_root):
-        _verify_planned_unchanged(planned)
+        _verify_planned_unchanged(project_root, planned)
         applied: list[tuple[Path, str, bytes]] = []
         try:
             for abs_path, rel, raw, encoded in planned:

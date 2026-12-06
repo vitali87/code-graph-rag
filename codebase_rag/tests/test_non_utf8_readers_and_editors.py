@@ -29,7 +29,7 @@ from loguru import logger
 from codebase_rag import constants as cs
 from codebase_rag.context_slice import context
 from codebase_rag.editing.rename import RenameRefused, rename
-from codebase_rag.editing.transaction import TransactionConflict
+from codebase_rag.editing.transaction import TransactionConflict, TransactionError
 from codebase_rag.graph_query import QueryFn, definition
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.mcp.tools import MCPToolsRegistry, _plain_function
@@ -775,3 +775,17 @@ class TestEncodingReviewRegressions:
         assert len(changes) == 1
         assert target.read_text(encoding="utf-8") == "x = new(1)\n"
         assert sibling.read_text(encoding="utf-8") == "unsaved editor backup\n"
+
+    def test_ast_grep_replace_refuses_git_internal_files_even_if_unignored(
+        self, tmp_path: Path
+    ) -> None:
+        hook_dir = tmp_path / ".git" / "hooks"
+        hook_dir.mkdir(parents=True)
+        hook = hook_dir / "pre_commit.py"
+        hook.write_text("x = old(1)\n", encoding="utf-8")
+        (tmp_path / ".cgrignore").write_text("!.git/hooks/*.py\n", encoding="utf-8")
+
+        svc = AstGrepService(str(tmp_path))
+        with pytest.raises(TransactionError, match=r"\.git"):
+            svc.replace("old($A)", "new($A)", language="python", dry_run=False)
+        assert hook.read_text(encoding="utf-8") == "x = old(1)\n"
