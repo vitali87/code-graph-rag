@@ -510,8 +510,13 @@ def renamed_qualified_name(member: str, new_name: str) -> str:
     head, signature = (
         (natural[:start], natural[start:]) if start >= 0 else (natural, "")
     )
-    owner = head.rsplit(cs.SEPARATOR_DOT, 1)[0]
-    return f"{owner}{cs.SEPARATOR_DOT}{new_name}{signature}{marker}"
+    dot = head.rfind(cs.SEPARATOR_DOT)
+    colon = head.rfind(cs.LUA_METHOD_SEPARATOR)
+    cut = max(dot, colon)
+    if cut < 0:
+        return f"{new_name}{signature}{marker}"
+    sep = cs.LUA_METHOD_SEPARATOR if colon > dot else cs.SEPARATOR_DOT
+    return f"{head[:cut]}{sep}{new_name}{signature}{marker}"
 
 
 def _marker_order(qn: str) -> tuple[int, int]:
@@ -870,8 +875,11 @@ def _declared_name(node: Node) -> Node | None:
                 return node.child_by_field_name(cs.FIELD_KEY)
             return None
     named = node.child_by_field_name(cs.FIELD_NAME)
-    if named is not None and named.type == cs.TS_DOT_INDEX_EXPRESSION:
-        return named.child_by_field_name(cs.FIELD_FIELD)
+    if named is not None:
+        if named.type == cs.TS_DOT_INDEX_EXPRESSION:
+            return named.child_by_field_name(cs.FIELD_FIELD)
+        if named.type == cs.TS_LUA_METHOD_INDEX_EXPRESSION:
+            return named.child_by_field_name(cs.TS_LUA_FIELD_METHOD)
     return None
 
 
@@ -904,7 +912,8 @@ def _definition_name_node(
     nodes: list[Node], start_line: int, end_line: int, name: str
 ) -> Node | None:
     """The name token among `nodes` that a definition spells: an object
-    pair's key, else a `name` field."""
+    pair's key, else a `name` field (unwrapping compound names like Lua
+    `Account:fmt` or `M.f` before searching nested body declarations)."""
     if (key := _pair_key_of(nodes, start_line, end_line, name)) is not None:
         return key
     for node in nodes:
@@ -912,6 +921,7 @@ def _definition_name_node(
             named := _spelling(
                 node.child_by_field_name(cs.FIELD_NAME), name, start_line
             )
+            or _spelling(_declared_name(node), name, start_line)
         ) is not None:
             return named
     return None
@@ -2996,7 +3006,12 @@ class Renamer:
         if language is None:
             return [], ()
         kind = _target_kind(label)
-        owners = _owners(hierarchy)
+        owners = (
+            _lua_table_owners(hierarchy, self.project, definition)
+            if language == cs.SupportedLanguage.LUA
+            and kind is cs.RenameTargetKind.FUNCTION
+            else _owners(hierarchy)
+        )
         owner_paths = frozenset(s.path for s in definitions)
         target = Target(
             old_name,
@@ -3276,45 +3291,48 @@ class Renamer:
         self._refuse_twin_bound_imports(report)
         patcher = Patcher(self.repo_root)
         done: set[tuple[str, int, int]] = set()
-        for site in report.sites:
-            key = (site.path, site.line, site.col)
-            if key in done or site.kind in ("unlocatable", "import"):
-                continue
-            done.add(key)
-            if site.kind == cs.RENAME_SITE_KIND_STRING:
-                _replace_in_string(patcher, site, old_name, new_name)
-                continue
-            patcher.replace_identifier_at(
-                site.path, site.line, site.col, old_name, new_name
+        try:
+            for site in report.sites:
+                key = (site.path, site.line, site.col)
+                if key in done or site.kind in ("unlocatable", "import"):
+                    continue
+                done.add(key)
+                if site.kind == cs.RENAME_SITE_KIND_STRING:
+                    _replace_in_string(patcher, site, old_name, new_name)
+                    continue
+                patcher.replace_identifier_at(
+                    site.path, site.line, site.col, old_name, new_name
+                )
+            rewriter = ImportRewriter(self.repo_root, patcher)
+            import_sites = [
+                site
+                for member in report.hierarchy
+                for site, _module in self._import_sites(member, old_name)
+            ]
+            rewriter.retarget(
+                import_sites,
+                SymbolMove(
+                    old_name, ANY_MODULE, ANY_MODULE, new_name=new_name, rebind=True
+                ),
             )
-        rewriter = ImportRewriter(self.repo_root, patcher)
-        import_sites = [
-            site
-            for member in report.hierarchy
-            for site, _module in self._import_sites(member, old_name)
-        ]
-        rewriter.retarget(
-            import_sites,
-            SymbolMove(
-                old_name, ANY_MODULE, ANY_MODULE, new_name=new_name, rebind=True
-            ),
-        )
-        # `__all__` entries live in the defining module and in any Python
-        # module re-exporting the name (a package `__init__`); only a
-        # module-level member can be listed there.
-        # Record HOW MANY entries each file had rewritten. The restoration
-        # check needs to know what this rename touched, not what the file
-        # contains: a whole-file existence question cannot answer a per-site
-        # one, and both earlier phrasings of that check failed for exactly
-        # that reason -- "does the old name appear anywhere" accepted a
-        # partial undo, and "does the new name appear anywhere" rejected a
-        # complete one when the new name was ALREADY exported before the
-        # rename ran (Greptile and CGR-3, PR #1547).
-        self._all_rewrites = {}
-        for path in sorted(self._all_paths(list(report.hierarchy), old_name)):
-            offsets = rewriter.rename_in_all(path, old_name, new_name)
-            if offsets:
-                self._all_rewrites[path] = offsets
+            # `__all__` entries live in the defining module and in any Python
+            # module re-exporting the name (a package `__init__`); only a
+            # module-level member can be listed there.
+            # Record HOW MANY entries each file had rewritten. The restoration
+            # check needs to know what this rename touched, not what the file
+            # contains: a whole-file existence question cannot answer a per-site
+            # one, and both earlier phrasings of that check failed for exactly
+            # that reason -- "does the old name appear anywhere" accepted a
+            # partial undo, and "does the new name appear anywhere" rejected a
+            # complete one when the new name was ALREADY exported before the
+            # rename ran (Greptile and CGR-3, PR #1547).
+            self._all_rewrites = {}
+            for path in sorted(self._all_paths(list(report.hierarchy), old_name)):
+                offsets = rewriter.rename_in_all(path, old_name, new_name)
+                if offsets:
+                    self._all_rewrites[path] = offsets
+        except PatcherError as error:
+            raise RenameRefused(str(error), [], []) from error
         tx = EditTransaction(self.repo_root, project=self.project)
         try:
             results = patcher.stage_into(tx)
@@ -3990,19 +4008,42 @@ def _target_kind(label: str | None) -> cs.RenameTargetKind:
             return cs.RenameTargetKind.TYPE
 
 
-def _owners(hierarchy: list[str]) -> frozenset[str]:
-    # The class segment of each member's name; a Java or C# signature may
-    # hold dots of its own (`put(Map.Entry)`), so it is cut off first.
+def _lua_table_owners(
+    hierarchy: list[str], project: str, definition_path: str
+) -> frozenset[str]:
+    """Table names owning a Lua table/colon function, empty for plain functions."""
+    rel_parts = Path(definition_path).with_suffix("").parts
+    module_qns = {cs.SEPARATOR_DOT.join((project, *rel_parts))}
+    if rel_parts and rel_parts[-1] == "init":
+        module_qns.add(cs.SEPARATOR_DOT.join((project, *rel_parts[:-1])))
     owners: set[str] = set()
     for member in hierarchy:
-        segments = member.partition(cs.CHAR_PAREN_OPEN)[0].split(cs.SEPARATOR_DOT)
-        if len(segments) > 1:
-            owners.add(segments[-2])
+        owner_qn = _owner_class(member)
+        if not owner_qn:
+            continue
+        if cs.LUA_METHOD_SEPARATOR not in member and owner_qn in module_qns:
+            continue
+        owners.add(owner_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1])
+    return frozenset(owners)
+
+
+def _owners(hierarchy: list[str]) -> frozenset[str]:
+    # The class/table segment of each member's name; a Java or C# signature may
+    # hold dots of its own (`put(Map.Entry)`), and Lua colon methods separate
+    # the table with `:`, so `_owner_class` extracts the owner first.
+    owners: set[str] = set()
+    for member in hierarchy:
+        if owner := _owner_class(member):
+            owners.add(owner.rsplit(cs.SEPARATOR_DOT, 1)[-1])
     return frozenset(owners)
 
 
 def _owner_class(member: str) -> str:
-    return member.partition(cs.CHAR_PAREN_OPEN)[0].rpartition(cs.SEPARATOR_DOT)[0]
+    head = member.partition(cs.CHAR_PAREN_OPEN)[0]
+    dot = head.rfind(cs.SEPARATOR_DOT)
+    colon = head.rfind(cs.LUA_METHOD_SEPARATOR)
+    cut = max(dot, colon)
+    return head[:cut] if cut >= 0 else ""
 
 
 def _statement(site: ImportSite) -> _Span:

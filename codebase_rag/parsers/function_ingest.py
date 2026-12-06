@@ -94,8 +94,17 @@ def _name_start_point(func_node: Node) -> tuple[int, int]:
     span key sits at the `func` keyword; the name can even sit on a LATER
     line (a multiline receiver), so both coordinates persist and the
     incremental rehydration rebuilds the alias exactly (issue #1240).
+    Lua `function T:m()` and `function T.f()` put the compound index
+    expression in `name`; unwrap its method/field token (issue #3065).
     """
     name_node = func_node.child_by_field_name(cs.FIELD_NAME)
+    if name_node is not None:
+        if name_node.type == cs.TS_LUA_METHOD_INDEX_EXPRESSION:
+            name_node = (
+                name_node.child_by_field_name(cs.TS_LUA_FIELD_METHOD) or name_node
+            )
+        elif name_node.type == cs.TS_DOT_INDEX_EXPRESSION:
+            name_node = name_node.child_by_field_name(cs.FIELD_FIELD) or name_node
     anchor = name_node if name_node is not None else func_node
     return anchor.start_point[0] + 1, anchor.start_point[1]
 
@@ -805,6 +814,11 @@ class FunctionIngestMixin:
             and func_name.endswith(cs.JS_COMPUTED_NAME_SUFFIX)
             else func_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         )
+        if (
+            language == cs.SupportedLanguage.LUA
+            and cs.LUA_METHOD_SEPARATOR in simple_name
+        ):
+            simple_name = simple_name.rsplit(cs.LUA_METHOD_SEPARATOR, 1)[-1]
 
         is_exported = export_detection.is_exported(func_node, simple_name, language)
         return FunctionResolution(
