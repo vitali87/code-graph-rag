@@ -488,3 +488,71 @@ def test_lua_global_env_table_dot_read_refuses_while_global_env_stdlib_passes(
     assert "local builtin = _G.string.format" in (root / "account.lua").read_text(
         encoding="utf-8"
     )
+
+
+def test_lua_global_env_stdlib_write_retains_refusal_evidence(tmp_path: Path) -> None:
+    src = (
+        "local Account = {}\n"
+        'function Account:format() return "ok" end\n'
+        "_G.string = Account\n"
+        "local f = _G.string.format\n"
+        "return Account, f\n"
+    )
+    root = tmp_path / PROJECT
+    root.mkdir()
+    (root / "account.lua").write_text(src, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+    with pytest.raises(RenameRefused):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.account.Account:format",
+            "render",
+            dry_run=False,
+        )
+    assert (root / "account.lua").read_text(encoding="utf-8") == src
+
+
+def test_lua_colon_method_with_nested_same_named_function_renames_outer_method(
+    tmp_path: Path,
+) -> None:
+    src = (
+        "local Account = {}\n"
+        "function Account:fmt()\n"
+        '  local function fmt() return "nested" end\n'
+        "  return fmt()\n"
+        "end\n"
+        "return Account\n"
+    )
+    root = tmp_path / PROJECT
+    root.mkdir()
+    (root / "account.lua").write_text(src, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.account.Account:fmt",
+        "render",
+    )
+    assert report.applied, report.message
+    updated = (root / "account.lua").read_text(encoding="utf-8")
+    assert "function Account:render()" in updated
+    assert '  local function fmt() return "nested" end' in updated

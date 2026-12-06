@@ -912,7 +912,8 @@ def _definition_name_node(
     nodes: list[Node], start_line: int, end_line: int, name: str
 ) -> Node | None:
     """The name token among `nodes` that a definition spells: an object
-    pair's key, else a `name` field."""
+    pair's key, else a `name` field (unwrapping compound names like Lua
+    `Account:fmt` or `M.f` before searching nested body declarations)."""
     if (key := _pair_key_of(nodes, start_line, end_line, name)) is not None:
         return key
     for node in nodes:
@@ -920,6 +921,7 @@ def _definition_name_node(
             named := _spelling(
                 node.child_by_field_name(cs.FIELD_NAME), name, start_line
             )
+            or _spelling(_declared_name(node), name, start_line)
         ) is not None:
             return named
     return None

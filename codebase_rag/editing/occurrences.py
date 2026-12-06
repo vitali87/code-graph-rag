@@ -1048,9 +1048,37 @@ def _lua_variable_list_span(
     return None
 
 
+def _lua_global_table_write(token: Node) -> bool:
+    """Whether `token` is the field written on `_G.<name>`."""
+    parent = token.parent
+    if (
+        parent is None
+        or parent.type != cs.TS_DOT_INDEX_EXPRESSION
+        or _field(parent, token) != cs.FIELD_FIELD
+    ):
+        return False
+    table = parent.child_by_field_name(cs.TS_LUA_FIELD_TABLE)
+    if table is None or _text(table) != _LUA_GLOBAL_ENV:
+        return False
+    holder = parent.parent
+    if holder is None:
+        return False
+    if holder.type == cs.TS_LUA_VARIABLE_LIST:
+        return (
+            holder.parent is not None
+            and holder.parent.type == cs.TS_LUA_ASSIGNMENT_STATEMENT
+        )
+    return (
+        holder.type == cs.TS_LUA_FUNCTION_DECLARATION
+        and _field(holder, parent) == cs.FIELD_NAME
+    )
+
+
 def _lua_binding_span(
     token: Node, size: int, *, global_only: bool = False
 ) -> tuple[int, int] | None:
+    if _lua_global_table_write(token):
+        return 0, size
     parent = token.parent
     if parent is None:
         return None
