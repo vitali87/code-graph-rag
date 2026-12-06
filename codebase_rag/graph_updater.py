@@ -2155,10 +2155,10 @@ class GraphUpdater:
         # qn -> relationship type -> the types its RETURNS / ACCEPTS reach,
         # read once per incremental rehydration (issue #3007).
         self._resolved_type_targets: dict[str, dict[str, set[str]]] = {}
-        # Same mapping for inbound RETURNS / ACCEPTS captured before deleting
-        # re-parsed files, so requeued type facts do not emit duplicate
+        # Same mapping for inbound RETURNS / ACCEPTS actually restored by
+        # `_restore_inbound_edges`, so requeued type facts do not emit duplicate
         # site-less edges beside the restored located ones (issue #2651).
-        self._captured_type_targets: dict[str, dict[str, set[str]]] = {}
+        self._restored_type_targets: dict[str, dict[str, set[str]]] = {}
         if repo_path.is_file():
             resolved = repo_path.resolve()
             self._single_file = resolved
@@ -3152,15 +3152,19 @@ class GraphUpdater:
         if linked:
             logger.info("Resolved {} deferred containment parents", linked)
         self._ungroup_rehydrated_non_partials()
+        return known_module_paths
+
+    def _emit_deferred_type_edges(self) -> None:
         # Return/parameter annotations resolve against the complete registry
-        # (issue #1527), so a type defined in a later file still gets its edge.
-        self._keep_restorable_type_targets()
+        # (issue #1527), after inbound restoration so restored located edges
+        # suppress duplicate site-less emissions while un-restored facts still
+        # rebuild their edges (issues #1892, #2651).
+        self._keep_restored_type_targets()
         typed = self.factory.definition_processor.emit_type_edges(
             self._restore_requeued_imports
         )
         if typed:
             logger.info(ls.TYPE_EDGES_EMITTED, count=typed)
-        return known_module_paths
 
     def _restore_reached_import_state(self, carried: Sequence[ResultRow] = ()) -> None:
         """Parse the imports of the unchanged modules re-parsed files reach.
@@ -3928,6 +3932,7 @@ class GraphUpdater:
             # their targets' subtrees are already gone, so it restores them
             # on the way out, Go receiver methods included.
             self._restore_pending_inbound_edges()
+        self._emit_deferred_type_edges()
 
         logger.info(ls.FOUND_FUNCTIONS, count=len(self.function_registry))
         # The resolver memoises name -> qn answers and module languages
@@ -4836,20 +4841,22 @@ class GraphUpdater:
             frozenset(by_rel.get(cs.RelationshipType.ACCEPTS.value, ())),
         )
 
-    def _keep_restorable_type_targets(self) -> None:
+    def _keep_restored_type_targets(self) -> None:
         # An unchanged file's RETURNS/ACCEPTS edge into a re-parsed file was
-        # captured with its site properties before delete and will be restored
-        # by `_restore_inbound_edges` whenever the target still exists. Mark
-        # those restorable targets as already resolved on requeued facts so
+        # just restored with its site properties by `_restore_inbound_edges`.
+        # Mark those actually-restored targets as resolved on requeued facts so
         # `emit_type_edges` does not emit a duplicate site-less edge beside the
-        # restored located one (issue #2651).
-        if not self._captured_type_targets:
+        # restored located one, while keeping the fact fallback live whenever
+        # restore did not run or skipped an edge (issues #1892, #2651).
+        restored = self._restored_type_targets
+        self._restored_type_targets = {}
+        if not restored:
             return
         pending = self.factory.definition_processor.pending_type_facts
         for index, fact in enumerate(pending):
             if fact.return_span is not None or fact.param_spans is not None:
                 continue
-            by_rel = self._captured_type_targets.get(fact.qualified_name)
+            by_rel = restored.get(fact.qualified_name)
             if not by_rel:
                 continue
             kept_returns = {
@@ -7480,11 +7487,10 @@ class GraphUpdater:
         # deleted. Restoring the exact edges avoids re-resolving the callers,
         # whose resolution would diverge from a clean index (cgr resolution is
         # context-sensitive).
-        self._captured_type_targets = {}
         if not reindexed_keys or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
-            rows = self.ingestor.fetch_all(
+            return self.ingestor.fetch_all(
                 cs.CYPHER_INBOUND_EDGES,
                 {
                     cs.CYPHER_PARAM_PATHS: reindexed_keys,
@@ -7507,24 +7513,6 @@ class GraphUpdater:
                 raise
             logger.warning(ls.INBOUND_CAPTURE_FAILED)
             return []
-        for row in rows:
-            rel = row.get(cs.KEY_REL)
-            caller_qn = row.get(cs.KEY_CALLER_QN)
-            target_qn = row.get(cs.KEY_TARGET_QN)
-            if (
-                isinstance(rel, str)
-                and rel
-                in (
-                    cs.RelationshipType.ACCEPTS.value,
-                    cs.RelationshipType.RETURNS.value,
-                )
-                and isinstance(caller_qn, str)
-                and isinstance(target_qn, str)
-            ):
-                self._captured_type_targets.setdefault(caller_qn, {}).setdefault(
-                    rel, set()
-                ).add(target_qn)
-        return rows
 
     def _capture_trace_edges(self, keys: Iterable[str]) -> list[CapturedTraceEdge]:
         # Read before the subtrees go, as the inbound edges are: a runtime
@@ -7644,7 +7632,7 @@ class GraphUpdater:
     def _restore_inbound_edges(self, captured: list[ResultRow]) -> None:
         # Re-emit each captured inbound edge whose target still exists after the
         # re-index (see `_restorable_edge` for what is dropped).
-        self._captured_type_targets = {}
+        self._restored_type_targets = {}
         if not captured:
             return
         restored = 0
@@ -7672,6 +7660,13 @@ class GraphUpdater:
                 if isinstance(props, dict) and props
                 else None,
             )
+            if rel in (
+                cs.RelationshipType.ACCEPTS.value,
+                cs.RelationshipType.RETURNS.value,
+            ):
+                self._restored_type_targets.setdefault(caller_spec[2], {}).setdefault(
+                    rel, set()
+                ).add(target_spec[2])
             restored += 1
         if restored:
             logger.info(ls.INCREMENTAL_REBUILD_INBOUND, count=restored)
@@ -12156,6 +12151,7 @@ class GraphUpdater:
         # cleanup but never settle one owed from elsewhere.
         self._record_exposes_cleanup(cleared_by_this_run=False)
         self._restore_inbound_edges(captured)
+        self._emit_deferred_type_edges()
         if isinstance(self.ingestor, QueryProtocol):
             self.ingestor.execute_write(cs.CYPHER_DELETE_ORPHAN_EXTERNAL_MODULES)
         # Flush FIRST: the re-parsed definitions are still buffered in the

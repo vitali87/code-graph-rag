@@ -31,3 +31,12 @@ replaced_by = [
 ]
 reason = "Checked that a re-ingest whose cache backdate failed removed the cache and logged why. The cache is now published atomically, so a failed publish leaves the previous cache whole and correctly stamped: the first replacement checks the same removal and messages where that cache owes a skipped EXPOSES cleanup, the second that it is kept otherwise."
 pull_request = 3733
+
+[[removed]]
+test = "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_named_by_a_parameter_refuses_and_writes_nothing"
+replaced_by = [
+    "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_named_by_a_parameter_renames_every_part_and_parameter",
+    "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_with_siteless_parameter_edge_still_refuses",
+]
+reason = "Checked that renaming a C# partial class named by a parameter refused because ACCEPTS edges carried no source site. With ACCEPTS site properties (#2651), the first replacement verifies renaming either part updates every part and parameter annotation cleanly, and the second preserves the refusal check when an ACCEPTS edge lacks site properties."
+pull_request = 3885

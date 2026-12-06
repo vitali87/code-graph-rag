@@ -15,6 +15,7 @@ must introduce no duplicate group and leave every file parsing.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
@@ -182,6 +183,74 @@ def _renumbered(pair: tuple[str, str], expected: tuple[tuple[str, str], ...]) ->
     return _renumbered((old_parent, new_parent), expected)
 
 
+_SIG_TOKEN = re.compile(r"\w+|\W+")
+
+
+def _split_signature_qn(qn: str) -> tuple[str, str, str] | None:
+    """Split `<head>(<param_types>)<tail>` around the first balanced paren group."""
+    start = qn.find("(")
+    if start == -1:
+        return None
+    depth = 0
+    for idx in range(start, len(qn)):
+        ch = qn[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return qn[:start], qn[start : idx + 1], qn[idx + 1 :]
+    return None
+
+
+def _signature_carries_rename(
+    old_sig: str, new_sig: str, leaf_renames: set[tuple[str, str]]
+) -> bool:
+    old_tokens = _SIG_TOKEN.findall(old_sig)
+    new_tokens = _SIG_TOKEN.findall(new_sig)
+    if len(old_tokens) != len(new_tokens):
+        return False
+    changed = False
+    for old_tok, new_tok in zip(old_tokens, new_tokens, strict=True):
+        if old_tok == new_tok:
+            continue
+        if (old_tok, new_tok) not in leaf_renames:
+            return False
+        changed = True
+    return changed
+
+
+def _carried_by_signature_type(
+    pair: tuple[str, str], expected: tuple[tuple[str, str], ...]
+) -> bool:
+    """Is this rename only an overloaded method's parameter-type QN updating
+    because one of its parameter types was renamed (issue #2651)?"""
+    old_parts = _split_signature_qn(pair[0])
+    new_parts = _split_signature_qn(pair[1])
+    if old_parts is None or new_parts is None:
+        return False
+    old_head, old_sig, old_tail = old_parts
+    new_head, new_sig, new_tail = new_parts
+    if not _renumbered((old_head, new_head), expected):
+        return False
+    if old_tail != new_tail and not (
+        old_tail.startswith(cs.SEPARATOR_DOT)
+        and new_tail.startswith(cs.SEPARATOR_DOT)
+        and _renumbered(("_" + old_tail, "_" + new_tail), ())
+    ):
+        return False
+    leaf_renames = {
+        (old_leaf, new_leaf)
+        for eo, en in expected
+        for old_leaf in (eo.rsplit(cs.SEPARATOR_DOT, 1)[-1],)
+        for new_leaf in (en.rsplit(cs.SEPARATOR_DOT, 1)[-1],)
+        if old_leaf and new_leaf and old_leaf != new_leaf
+    }
+    return bool(leaf_renames) and _signature_carries_rename(
+        old_sig, new_sig, leaf_renames
+    )
+
+
 def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str]:
     failures: list[str] = []
     symbols = delta["symbols"]
@@ -207,6 +276,7 @@ def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str
         for pair in renamed - set(expectation.renames)
         if not _carried_by_ancestor(pair, expectation.renames)
         and not _renumbered(pair, expectation.renames)
+        and not _carried_by_signature_type(pair, expectation.renames)
     )
     if expectation.no_unexpected_rename and unexpected_renames:
         failures.append(
