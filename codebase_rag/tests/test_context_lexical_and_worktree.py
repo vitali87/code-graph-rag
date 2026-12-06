@@ -134,6 +134,43 @@ class TestContextLexicalAndHybrid:
         assert unmatched["resolved"] is None
         assert unmatched["reason"] == cs.CONTEXT_REASON_NO_EMBEDDING
 
+        # Unmatched free-text when an embedding searcher was queried reports no_match.
+        unmatched_with_search = context(
+            fetch, PROJECT, "quantum flux capacitor", 1000, root, search=lambda _q: []
+        )
+        assert unmatched_with_search["resolved"] is None
+        assert unmatched_with_search["reason"] == cs.CONTEXT_REASON_NO_MATCH
+
+    def test_signatured_method_name_with_spaces_resolves_by_name(
+        self, temp_repo: Path
+    ) -> None:
+        root, store = _index(
+            temp_repo,
+            {
+                "Svc.cs": (
+                    "public class Svc {\n  public int Find(string a, int b) => b;\n}\n"
+                )
+            },
+        )
+        called = False
+
+        def fail_if_called(_q: str) -> list[SemanticSearchResult]:
+            nonlocal called
+            called = True
+            return []
+
+        sig_slice = context(
+            _as_query(store),
+            PROJECT,
+            f"{PROJECT}.Svc.Svc.Find(string, int)",
+            1000,
+            root,
+            search=fail_if_called,
+        )
+        assert sig_slice["resolved"] == f"{PROJECT}.Svc.Svc.Find(string, int)"
+        assert sig_slice["resolved_by"] == cs.CONTEXT_RESOLVED_BY_NAME
+        assert not called
+
     def test_hybrid_rrf_prefers_exact_identifier_over_embedding_paraphrase(
         self, temp_repo: Path
     ) -> None:

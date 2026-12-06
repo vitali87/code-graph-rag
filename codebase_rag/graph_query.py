@@ -681,8 +681,9 @@ def _git_repo_identity(directory: Path) -> tuple[Path, str] | None:
             capture_output=True,
             text=True,
             check=False,
+            timeout=5,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return None
     if completed.returncode != 0:
         return None

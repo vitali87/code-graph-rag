@@ -217,6 +217,30 @@ class _Resolution(NamedTuple):
     reason: str | None
 
 
+def _resolve_graph_or_single(
+    fetch_all: QueryFn,
+    project: str,
+    target: str,
+    search: Searcher | None,
+    *,
+    is_free_text: bool,
+) -> _Resolution | None:
+    qn, candidates, suffix_ambiguous = _resolve_graph_name(fetch_all, project, target)
+    if qn is not None:
+        return _Resolution(qn, {}, candidates, cs.CONTEXT_RESOLVED_BY_NAME, None)
+    if (suffix_ambiguous or candidates) and (not is_free_text or "(" in target):
+        return _Resolution(None, {}, candidates, None, cs.CONTEXT_REASON_NO_MATCH)
+    if is_free_text:
+        return None
+    if cs.SEPARATOR_DOT in target:
+        return _Resolution(None, {}, [], None, cs.CONTEXT_REASON_NO_MATCH)
+    if search is not None and (results := search(target)):
+        scores = {r["qualified_name"]: float(r["score"]) for r in results}
+        best = max(results, key=lambda r: r["score"])["qualified_name"]
+        return _Resolution(best, scores, [], cs.CONTEXT_RESOLVED_BY_EMBEDDING, None)
+    return _Resolution(None, {}, [], None, cs.CONTEXT_REASON_NO_MATCH)
+
+
 def _resolve_target_detail(
     fetch_all: QueryFn,
     project: str,
@@ -231,20 +255,15 @@ def _resolve_target_detail(
                 rows[0]["qualified_name"], {}, [], cs.CONTEXT_RESOLVED_BY_NAME, None
             )
         return _Resolution(None, {}, [], None, cs.CONTEXT_REASON_NO_MATCH)
-    is_free_text = " " in target.strip()
-    if not is_free_text:
-        qn, candidates, suffix_ambiguous = _resolve_graph_name(
-            fetch_all, project, target
-        )
-        if qn is not None:
-            return _Resolution(qn, {}, candidates, cs.CONTEXT_RESOLVED_BY_NAME, None)
-        if suffix_ambiguous or candidates or cs.SEPARATOR_DOT in target:
-            return _Resolution(None, {}, candidates, None, cs.CONTEXT_REASON_NO_MATCH)
-        if search is not None and (results := search(target)):
-            scores = {r["qualified_name"]: float(r["score"]) for r in results}
-            best = max(results, key=lambda r: r["score"])["qualified_name"]
-            return _Resolution(best, scores, [], cs.CONTEXT_RESOLVED_BY_EMBEDDING, None)
-        return _Resolution(None, {}, [], None, cs.CONTEXT_REASON_NO_MATCH)
+    stripped = target.strip()
+    is_free_text = " " in stripped
+    if not is_free_text or cs.SEPARATOR_DOT in stripped or "(" in stripped:
+        if (
+            resolved := _resolve_graph_or_single(
+                fetch_all, project, target, search, is_free_text=is_free_text
+            )
+        ) is not None:
+            return resolved
     return _resolve_free_text(fetch_all, project, target, search)
 
 
@@ -264,9 +283,7 @@ def _resolve_free_text(
     if best_qn is not None:
         return _Resolution(best_qn, scores, [], resolved_by, None)
     reason = (
-        cs.CONTEXT_REASON_NO_EMBEDDING
-        if search is None or not embed_results
-        else cs.CONTEXT_REASON_NO_MATCH
+        cs.CONTEXT_REASON_NO_EMBEDDING if search is None else cs.CONTEXT_REASON_NO_MATCH
     )
     return _Resolution(None, {}, [], None, reason)
 
