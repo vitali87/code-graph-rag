@@ -593,3 +593,38 @@ def test_lua_local_g_parameter_write_does_not_block_stdlib_exemption(
     updated = (root / "account.lua").read_text(encoding="utf-8")
     assert "function Account:render()" in updated
     assert "local builtin = string.format" in updated
+
+
+def test_lua_local_g_alias_of_global_env_retains_refusal_evidence(
+    tmp_path: Path,
+) -> None:
+    src = (
+        "local _G = _G\n"
+        "local Account = {}\n"
+        'function Account:format() return "ok" end\n'
+        "_G.string = Account\n"
+        "local f = string.format\n"
+        "return Account, f\n"
+    )
+    root = tmp_path / PROJECT
+    root.mkdir()
+    (root / "account.lua").write_text(src, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+    with pytest.raises(RenameRefused):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.account.Account:format",
+            "render",
+            dry_run=False,
+        )
+    assert (root / "account.lua").read_text(encoding="utf-8") == src

@@ -1106,6 +1106,71 @@ def _lua_binding_span(
     return None
 
 
+def _lua_local_assigned_fresh_table(token: Node) -> bool:
+    """Whether `token` is `local <name> = { ... }` with a literal table value."""
+    var_list = token.parent
+    if var_list is None or var_list.type != cs.TS_LUA_VARIABLE_LIST:
+        return False
+    assign = var_list.parent
+    if (
+        assign is None
+        or assign.type != cs.TS_LUA_ASSIGNMENT_STATEMENT
+        or assign.parent is None
+        or assign.parent.type != cs.TS_LUA_VARIABLE_DECLARATION
+    ):
+        return False
+    names = [c for c in var_list.named_children]
+    try:
+        idx = names.index(token)
+    except ValueError:
+        return False
+    expr_list = next(
+        (c for c in assign.named_children if c.type == cs.TS_LUA_EXPRESSION_LIST),
+        None,
+    )
+    if expr_list is None or idx >= len(expr_list.named_children):
+        return False
+    return expr_list.named_children[idx].type == cs.TS_LUA_TABLE_CONSTRUCTOR
+
+
+def _lua_global_env_shadowed_by_fresh_local(file: _File, at: int) -> bool:
+    """Whether `_G` at `at` is strictly bound to a fresh local table or parameter
+    rather than the real global table (or an alias like `local _G = _G`)."""
+    size = len(file.source)
+    innermost: tuple[tuple[int, int], Node] | None = None
+    reassigned_spans: list[tuple[int, int]] = []
+    for tok in file._names(frozenset({_LUA_GLOBAL_ENV})):
+        parent = tok.parent
+        if (
+            parent is not None
+            and parent.type == cs.TS_LUA_VARIABLE_LIST
+            and parent.parent is not None
+            and parent.parent.type == cs.TS_LUA_ASSIGNMENT_STATEMENT
+            and (
+                parent.parent.parent is None
+                or parent.parent.parent.type != cs.TS_LUA_VARIABLE_DECLARATION
+            )
+        ):
+            reassigned_spans.append((tok.start_byte, tok.end_byte))
+            continue
+        span = _lua_binding_span(tok, size, global_only=False)
+        if span is None or not (span[0] <= at < span[1]):
+            continue
+        if innermost is None or (span[1] - span[0]) < (
+            innermost[0][1] - innermost[0][0]
+        ):
+            innermost = (span, tok)
+    if innermost is None:
+        return False
+    span, binding_tok = innermost
+    if any(span[0] <= pos < span[1] for pos, _end in reassigned_spans):
+        return False
+    parent = binding_tok.parent
+    if parent is not None and parent.type == cs.TS_LUA_PARAMETERS:
+        return True
+    return _lua_local_assigned_fresh_table(binding_tok)
+
+
 def _lua_has_binding(
     file: _File, name: str, at: int, *, global_only: bool = False
 ) -> bool:
@@ -1114,7 +1179,7 @@ def _lua_has_binding(
         if (
             name != _LUA_GLOBAL_ENV
             and _lua_global_table_write(token)
-            and not _lua_has_binding(file, _LUA_GLOBAL_ENV, token.start_byte)
+            and not _lua_global_env_shadowed_by_fresh_local(file, token.start_byte)
         ):
             return True
         span = _lua_binding_span(token, size, global_only=global_only)
