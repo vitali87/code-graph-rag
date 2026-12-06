@@ -755,13 +755,18 @@ def _first_top_level_comma(text: str, start: int, end: int) -> int | None:
     return None
 
 
-def _mask_non_type_spans(raw_text: str, is_python: bool) -> str:
+_JS_TS_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+
+
+def _mask_non_type_spans(raw_text: str, path: str | None) -> str:
     """Blank literal values and annotation metadata while preserving offsets."""
-    if not is_python:
+    if path is not None and path.endswith(_JS_TS_SUFFIXES):
         return _STRING_LITERAL_RE.sub(
             lambda m: "".join("\n" if c == "\n" else " " for c in m.group(0)),
             raw_text,
         )
+    if path is not None and not path.endswith((cs.EXT_PY, cs.EXT_PYI)):
+        return raw_text
     chars = list(raw_text)
     for match in _PY_SPECIAL_SUBSCRIPT_RE.finditer(raw_text):
         open_idx = match.end() - 1
@@ -786,8 +791,7 @@ def _resolve_span_sites(
 ) -> list[tuple[str, SiteSpan]]:
     raw_text, start_row, start_col = span
     is_csharp = path is not None and path.endswith(cs.EXT_CS)
-    is_python = path is None or path.endswith((cs.EXT_PY, cs.EXT_PYI))
-    searchable = _mask_non_type_spans(raw_text, is_python)
+    searchable = _mask_non_type_spans(raw_text, path)
     found: list[tuple[str, SiteSpan]] = []
     for match in _TYPE_NAME_RE.finditer(searchable):
         name = match.group(0).replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)

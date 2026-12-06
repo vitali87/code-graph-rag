@@ -396,3 +396,34 @@ class TestMultiLanguageTypeEdgeSites:
         assert '-> "Repository":' in text
         assert 'Annotated["Repository", "Store"]' in text
         assert '-> Annotated[Repository, "Store"]:' in text
+
+    def test_rust_lifetime_marks_do_not_hide_type_sites(self, temp_repo: Path) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.RUST not in parsers:
+            pytest.skip("Rust parser not available")
+        files = {
+            "src/lib.rs": (
+                "pub struct Store<'a> {\n"
+                "    pub data: &'a str,\n"
+                "}\n\n"
+                "pub fn inspect<'a, 'b>(s: &'a Store<'b>) -> &'a Store<'b> {\n"
+                "    s\n"
+                "}\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.src.lib.Store",
+            "Repository",
+            dry_run=False,
+        )
+        assert report.applied
+        text = (temp_repo / "src" / "lib.rs").read_text(encoding="utf-8")
+        assert "pub struct Repository<'a>" in text
+        assert (
+            "pub fn inspect<'a, 'b>(s: &'a Repository<'b>) -> &'a Repository<'b>"
+            in text
+        )
