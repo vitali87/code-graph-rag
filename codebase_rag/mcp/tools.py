@@ -442,6 +442,29 @@ def _ranked_section(report: "RootCauseReport") -> dict:
     }
 
 
+def _apply_prefix_map(raw_path: str, path_prefix_map: dict[str, str] | None) -> str:
+    """Apply longest-matching prefix rewrite from `path_prefix_map`."""
+    if not path_prefix_map:
+        return raw_path
+    normalised = raw_path.replace("\\", "/")
+    rules = sorted(
+        (
+            (k.replace("\\", "/").rstrip("/"), v)
+            for k, v in path_prefix_map.items()
+            if k
+        ),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+    for src, dst in rules:
+        if normalised == src:
+            return dst
+        if normalised.startswith(f"{src}/"):
+            tail = normalised[len(src) + 1 :]
+            return str(Path(dst) / tail)
+    return raw_path
+
+
 class MCPToolsRegistry:
     # Class-level default so the read guard cannot raise AttributeError on a
     # registry built through `__new__`. Tests construct it that way in a
@@ -990,6 +1013,25 @@ class MCPToolsRegistry:
                 handler=self.semantic_search,
                 returns_json=False,
             )
+            # Companion to semantic_search (#2758): its node_id comes from
+            # semantic_search results, so only advertise it when semantic
+            # search is available.
+            self._tools[cs.MCPToolName.GET_FUNCTION_SOURCE] = ToolMetadata(
+                name=cs.MCPToolName.GET_FUNCTION_SOURCE,
+                description=td.MCP_TOOLS[cs.MCPToolName.GET_FUNCTION_SOURCE],
+                input_schema=MCPInputSchema(
+                    type=cs.MCPSchemaType.OBJECT,
+                    properties={
+                        cs.MCPParamName.NODE_ID: MCPInputSchemaProperty(
+                            type=cs.MCPSchemaType.INTEGER,
+                            description=td.MCP_PARAM_NODE_ID,
+                        )
+                    },
+                    required=[cs.MCPParamName.NODE_ID],
+                ),
+                handler=self.get_function_source,
+                returns_json=False,
+            )
 
         if self._structural_available:
             self._tools[cs.MCPToolName.STRUCTURAL_SEARCH] = ToolMetadata(
@@ -1042,10 +1084,7 @@ class MCPToolsRegistry:
                 returns_json=False,
             )
 
-        # Unconditional: both read the graph only. get_function_source lives in
-        # semantic_search.py but touches none of the embedding machinery, so
-        # gating it on the semantic extra would hide a graph-only tool behind
-        # a dependency it never uses.
+        # Unconditional: reads the graph only without embedding dependencies.
         self._tools[cs.MCPToolName.FIND_DUPLICATE_CODE] = ToolMetadata(
             name=cs.MCPToolName.FIND_DUPLICATE_CODE,
             description=td.MCP_TOOLS[cs.MCPToolName.FIND_DUPLICATE_CODE],
@@ -1075,22 +1114,6 @@ class MCPToolsRegistry:
                 required=[],
             ),
             handler=self.find_duplicate_code,
-            returns_json=False,
-        )
-        self._tools[cs.MCPToolName.GET_FUNCTION_SOURCE] = ToolMetadata(
-            name=cs.MCPToolName.GET_FUNCTION_SOURCE,
-            description=td.MCP_TOOLS[cs.MCPToolName.GET_FUNCTION_SOURCE],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.NODE_ID: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.INTEGER,
-                        description=td.MCP_PARAM_NODE_ID,
-                    )
-                },
-                required=[cs.MCPParamName.NODE_ID],
-            ),
-            handler=self.get_function_source,
             returns_json=False,
         )
 
@@ -1125,6 +1148,10 @@ class MCPToolsRegistry:
                         type=cs.MCPSchemaType.STRING,
                         description=td.MCP_PARAM_SINK_QN,
                     ),
+                    cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.STRING,
+                        description=self._project_default_description(),
+                    ),
                 },
                 required=[cs.MCPParamName.SOURCE_QN, cs.MCPParamName.SINK_QN],
             ),
@@ -1145,6 +1172,10 @@ class MCPToolsRegistry:
                     additionalProperties={
                         cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING
                     },
+                ),
+                cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
+                    type=cs.MCPSchemaType.STRING,
+                    description=self._project_default_description(),
                 ),
             },
             required=[cs.MCPParamName.TRACEBACK_TEXT],
@@ -1365,12 +1396,17 @@ class MCPToolsRegistry:
         self._rag_agent = value
 
     async def flow_verdict(
-        self, source_qualified_name: str, sink_qualified_name: str
+        self,
+        source_qualified_name: str,
+        sink_qualified_name: str,
+        project: str | None = None,
     ) -> dict:
         from codebase_rag.flow_verdict import flow_reachability_verdict
 
-        project, workspace_refusal = self._fixed_root_project()
-        if project is None:
+        resolved_project, workspace_refusal = self._resolve_flow_project(
+            source_qualified_name, sink_qualified_name, project
+        )
+        if resolved_project is None:
             return {cs.DICT_KEY_ERROR: workspace_refusal}
         # The edge scan and coverage read must see one consistent graph:
         # index/update handlers hold this lock while they delete and
@@ -1379,15 +1415,19 @@ class MCPToolsRegistry:
         # the check and the read leaves an approved read running against the
         # partial graph (Greptile, PR #1547).
         async with self._ingestor_lock:
-            if refusal := await _run_in_thread(self._unindexed_refusal, project):
+            if refusal := await _run_in_thread(
+                self._unindexed_refusal, resolved_project, project is not None
+            ):
                 return {cs.DICT_KEY_ERROR: refusal}
             if refusal := await _run_in_thread(
-                self._incomplete_refusal, project, cs.MCPToolName.FLOW_VERDICT
+                self._incomplete_refusal,
+                resolved_project,
+                cs.MCPToolName.FLOW_VERDICT,
             ):
                 return {cs.DICT_KEY_ERROR: refusal}
             if refusal := await _run_in_thread(
                 self._flow_endpoint_refusal,
-                project,
+                resolved_project,
                 source_qualified_name,
                 sink_qualified_name,
             ):
@@ -1395,7 +1435,7 @@ class MCPToolsRegistry:
             result = await _run_in_thread(
                 flow_reachability_verdict,
                 self.ingestor.fetch_all,
-                project,
+                resolved_project,
                 source_qualified_name,
                 sink_qualified_name,
             )
@@ -1408,25 +1448,34 @@ class MCPToolsRegistry:
         }
 
     async def explain_traceback(
-        self, traceback_text: str, path_prefix_map: dict[str, str] | None = None
+        self,
+        traceback_text: str,
+        path_prefix_map: dict[str, str] | None = None,
+        project: str | None = None,
     ) -> dict:
         from codebase_rag.crash_correlation import explain_traceback
 
-        project, workspace_refusal = self._fixed_root_project()
-        if project is None:
+        resolved_project, checkout_root, workspace_refusal = (
+            self._resolve_traceback_project(traceback_text, path_prefix_map, project)
+        )
+        if resolved_project is None or checkout_root is None:
             return {cs.DICT_KEY_ERROR: workspace_refusal}
         async with self._ingestor_lock:
-            if refusal := await _run_in_thread(self._unindexed_refusal, project):
+            if refusal := await _run_in_thread(
+                self._unindexed_refusal, resolved_project, project is not None
+            ):
                 return {cs.DICT_KEY_ERROR: refusal}
             if refusal := await _run_in_thread(
-                self._incomplete_refusal, project, cs.MCPToolName.EXPLAIN_TRACEBACK
+                self._incomplete_refusal,
+                resolved_project,
+                cs.MCPToolName.EXPLAIN_TRACEBACK,
             ):
                 return {cs.DICT_KEY_ERROR: refusal}
             report = await _run_in_thread(
                 explain_traceback,
                 self.ingestor.fetch_all,
-                project,
-                Path(self.project_root),
+                resolved_project,
+                checkout_root,
                 traceback_text,
                 path_prefix_map,
             )
@@ -1437,25 +1486,34 @@ class MCPToolsRegistry:
         }
 
     async def rank_root_causes(
-        self, traceback_text: str, path_prefix_map: dict[str, str] | None = None
+        self,
+        traceback_text: str,
+        path_prefix_map: dict[str, str] | None = None,
+        project: str | None = None,
     ) -> dict:
         from codebase_rag.crash_correlation import rank_root_causes
 
-        project, workspace_refusal = self._fixed_root_project()
-        if project is None:
+        resolved_project, checkout_root, workspace_refusal = (
+            self._resolve_traceback_project(traceback_text, path_prefix_map, project)
+        )
+        if resolved_project is None or checkout_root is None:
             return {cs.DICT_KEY_ERROR: workspace_refusal}
         async with self._ingestor_lock:
-            if refusal := await _run_in_thread(self._unindexed_refusal, project):
+            if refusal := await _run_in_thread(
+                self._unindexed_refusal, resolved_project, project is not None
+            ):
                 return {cs.DICT_KEY_ERROR: refusal}
             if refusal := await _run_in_thread(
-                self._incomplete_refusal, project, cs.MCPToolName.RANK_ROOT_CAUSES
+                self._incomplete_refusal,
+                resolved_project,
+                cs.MCPToolName.RANK_ROOT_CAUSES,
             ):
                 return {cs.DICT_KEY_ERROR: refusal}
             report = await _run_in_thread(
                 rank_root_causes,
                 self.ingestor.fetch_all,
-                project,
-                Path(self.project_root),
+                resolved_project,
+                checkout_root,
                 traceback_text,
                 path_prefix_map,
             )
@@ -3255,6 +3313,98 @@ class MCPToolsRegistry:
             )
         return default, None
 
+    def _workspace_repo_root(self, project_name: str) -> Path:
+        if self.workspace is not None:
+            for repo in self.workspace.repos:
+                if repo.project_name == project_name:
+                    return repo.repo_path()
+        return Path(self.project_root)
+
+    def _match_workspace_repo_for_path(
+        self, raw_path: str, path_prefix_map: dict[str, str] | None
+    ) -> tuple[str, Path] | None:
+        assert self.workspace is not None
+        candidate_str = _apply_prefix_map(raw_path, path_prefix_map)
+        try:
+            candidate = Path(candidate_str).resolve()
+        except OSError:
+            return None
+        matches: list[tuple[int, str, Path]] = []
+        for repo in self.workspace.repos:
+            repo_root = repo.repo_path().resolve()
+            if candidate.is_relative_to(repo_root):
+                matches.append((len(repo_root.parts), repo.project_name, repo_root))
+        if not matches:
+            return None
+        _depth, proj, root = max(matches, key=lambda item: item[0])
+        return proj, root
+
+    def _infer_workspace_traceback_repo(
+        self, traceback_text: str, path_prefix_map: dict[str, str] | None
+    ) -> tuple[str, Path] | None:
+        from codebase_rag.crash_correlation import _every_frame, parse_python_traceback
+
+        if self.workspace is None:
+            return None
+        parsed = parse_python_traceback(traceback_text)
+        found: dict[str, Path] = {}
+        for frame in _every_frame(parsed):
+            matched = self._match_workspace_repo_for_path(frame.path, path_prefix_map)
+            if matched is not None:
+                found[matched[0]] = matched[1]
+        if len(found) == 1:
+            return next(iter(found.items()))
+        return None
+
+    def _resolve_traceback_project(
+        self,
+        traceback_text: str,
+        path_prefix_map: dict[str, str] | None,
+        project: str | None,
+    ) -> tuple[str, Path, None] | tuple[None, None, str]:
+        """Resolve `(project, checkout_root, error)` for traceback tools (#3009)."""
+        if project is not None:
+            if self.workspace is not None:
+                scoped, refusal = self._workspace_scope(project)
+                if scoped is None:
+                    return None, None, refusal or ""
+                return scoped, self._workspace_repo_root(scoped), None
+            return project, Path(self.project_root), None
+        if inferred := self._infer_workspace_traceback_repo(
+            traceback_text, path_prefix_map
+        ):
+            return inferred[0], inferred[1], None
+        default, refusal = self._fixed_root_project()
+        if default is None:
+            return None, None, refusal or ""
+        return default, self._workspace_repo_root(default), None
+
+    def _resolve_flow_project(
+        self,
+        source_qualified_name: str,
+        sink_qualified_name: str,
+        project: str | None,
+    ) -> tuple[str, None] | tuple[None, str]:
+        """Resolve `(project, error)` for `flow_verdict` (#3009)."""
+        if project is not None:
+            if self.workspace is not None:
+                scoped, refusal = self._workspace_scope(project)
+                if scoped is None:
+                    return None, refusal or ""
+                return scoped, None
+            return project, None
+        if self.workspace is not None:
+            names = sorted(self.workspace.project_names(), key=len, reverse=True)
+            matched: set[str] = set()
+            for endpoint in (source_qualified_name, sink_qualified_name):
+                for candidate in names:
+                    if endpoint.startswith(f"{candidate}{cs.SEPARATOR_DOT}"):
+                        matched.add(candidate)
+                        break
+            if len(matched) == 1:
+                return next(iter(matched)), None
+        return self._fixed_root_project()
+
     def _fixed_root_project(self) -> tuple[str, None] | tuple[None, str]:
         """(project, refusal) for a handler that takes no `project` argument.
 
@@ -3278,7 +3428,7 @@ class MCPToolsRegistry:
             known=cs.SEPARATOR_COMMA_SPACE.join(names),
         )
 
-    def _unindexed_refusal(self, project: str) -> str | None:
+    def _unindexed_refusal(self, project: str, explicit: bool = False) -> str | None:
         """Why a fixed-root handler must not read `project`, or None.
 
         `_fixed_root_project` derives the name without asking the graph. A
@@ -3292,7 +3442,7 @@ class MCPToolsRegistry:
         known = self.ingestor.list_projects()
         if project in known:
             return None
-        if self.workspace is not None:
+        if self.workspace is not None or explicit:
             return self._unknown_project_error(project, known)
         return self._root_not_indexed_error(
             project, known, cs.MCP_FIXED_ROOT_NOT_INDEXED

@@ -35,11 +35,12 @@ def temp_project_root(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def mcp_registry(temp_project_root: Path) -> MCPToolsRegistry:
-    return MCPToolsRegistry(
-        project_root=str(temp_project_root),
-        ingestor=MagicMock(),
-        cypher_gen=MagicMock(),
-    )
+    with patch("codebase_rag.mcp.tools.has_semantic_dependencies", return_value=True):
+        return MCPToolsRegistry(
+            project_root=str(temp_project_root),
+            ingestor=MagicMock(),
+            cypher_gen=MagicMock(),
+        )
 
 
 def _schema(registry: MCPToolsRegistry, name: str) -> object | None:

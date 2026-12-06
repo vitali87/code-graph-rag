@@ -109,7 +109,8 @@ def _node_id(qualified_name: str) -> int:
 
 
 async def _call(name: str, arguments: dict[str, object]) -> CallToolResult:
-    server, ingestor = mcp_server.create_server()
+    with patch("codebase_rag.mcp.tools.has_semantic_dependencies", return_value=True):
+        server, ingestor = mcp_server.create_server()
     with ingestor:
         async with Client(server, mode="legacy") as client:
             return await client.call_tool(name, arguments)
