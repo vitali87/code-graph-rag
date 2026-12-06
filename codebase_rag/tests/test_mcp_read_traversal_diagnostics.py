@@ -1,0 +1,261 @@
+"""Tests for MCP read, traversal, diagnostics, and Gloss deletion tools (#3869)."""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.config import settings
+from codebase_rag.graph_dialects import DIALECT_SQLITE
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.mcp.tools import MCPToolsRegistry
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.utils.path_utils import derive_project_name
+
+pytestmark = [pytest.mark.anyio]
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_sqlite_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "1")
+    monkeypatch.setattr(settings, "SKIP_EMBEDDINGS", True)
+    monkeypatch.setattr(settings, "GRAPH_BACKEND", DIALECT_SQLITE)
+    monkeypatch.setattr(settings, "CGR_HOME", tmp_path / "cgr_home")
+    monkeypatch.setenv("CGR_HOME", str(tmp_path / "cgr_home"))
+    monkeypatch.setattr(settings, "SQLITE_GRAPH_PATH", tmp_path / "graph.db")
+    monkeypatch.setenv("SQLITE_GRAPH_PATH", str(tmp_path / "graph.db"))
+    yield
+
+
+def _setup_registry(repo: Path) -> tuple[MemgraphIngestor, MCPToolsRegistry, str]:
+    parsers, queries = load_parsers()
+    project = derive_project_name(repo)
+    ingestor = MemgraphIngestor(host="localhost", port=7687)
+    ingestor.__enter__()
+    GraphUpdater(
+        ingestor=ingestor,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        project_name=project,
+    ).run()
+    registry = MCPToolsRegistry(
+        project_root=str(repo),
+        ingestor=ingestor,
+        cypher_gen=None,
+    )
+    return ingestor, registry, project
+
+
+class TestDeadCodeStatsAndPath:
+    async def test_dead_code_graph_stats_and_find_path(self, tmp_path: Path) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "app.py").write_text(
+            "def main() -> int:\n"
+            "    return mid()\n\n\n"
+            "def mid() -> int:\n"
+            "    return leaf()\n\n\n"
+            "def leaf() -> int:\n"
+            "    return 42\n\n\n"
+            "def _never_called() -> int:\n"
+            "    return 0\n",
+            encoding="utf-8",
+        )
+        ingestor, registry, project = _setup_registry(repo)
+        try:
+            dc = await registry.dead_code(public_roots=False)
+            assert isinstance(dc, dict)
+            qns = [c[cs.KEY_QUALIFIED_NAME] for c in dc["candidates"]]
+            assert f"{project}.app._never_called" in qns
+            assert f"{project}.app.leaf" not in qns
+
+            stats = await registry.graph_stats(project=project)
+            assert isinstance(stats, dict)
+            assert stats["total_nodes"] > 0
+            assert stats["total_relationships"] > 0
+            assert stats["scope"] == [project]
+
+            all_stats = await registry.graph_stats()
+            assert isinstance(all_stats, dict)
+            assert all_stats["total_nodes"] >= stats["total_nodes"]
+
+            path_res = await registry.find_path("main", "leaf")
+            assert isinstance(path_res, dict)
+            assert path_res["found"] is True
+            assert path_res["length"] == 2
+            assert path_res["hops"][0]["source"] == f"{project}.app.main"
+            assert path_res["hops"][0]["target"] == f"{project}.app.mid"
+            assert path_res["hops"][1]["target"] == f"{project}.app.leaf"
+
+            no_path = await registry.find_path("leaf", "main")
+            assert isinstance(no_path, dict)
+            assert no_path["found"] is False
+
+            bad_rel = await registry.find_path("main", "leaf", rel_types=["BOGUS"])
+            assert isinstance(bad_rel, dict)
+            assert cs.DICT_KEY_ERROR in bad_rel
+        finally:
+            ingestor.__exit__(None, None, None)
+
+
+class TestRunCypher:
+    async def test_run_cypher_reads_and_refuses_writes_and_unbounded(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "lib.py").write_text("def ping():\n    return 1\n", encoding="utf-8")
+        ingestor, registry, project = _setup_registry(repo)
+        try:
+            res = await registry.run_cypher(
+                "MATCH (f:Function) RETURN f.qualified_name AS qn"
+            )
+            assert isinstance(res, dict)
+            assert cs.DICT_KEY_ERROR not in res
+            assert any(r["qn"] == f"{project}.lib.ping" for r in res["rows"])
+
+            write_res = await registry.run_cypher(
+                "CREATE (n:Function {qualified_name: 'evil'}) RETURN n"
+            )
+            assert isinstance(write_res, dict)
+            assert cs.DICT_KEY_ERROR in write_res
+
+            unbounded = await registry.run_cypher(
+                "MATCH (a)-[:CALLS*]->(b) RETURN a.qualified_name"
+            )
+            assert isinstance(unbounded, dict)
+            assert cs.DICT_KEY_ERROR in unbounded
+
+            empty = await registry.run_cypher("   ")
+            assert isinstance(empty, dict)
+            assert cs.DICT_KEY_ERROR in empty
+        finally:
+            ingestor.__exit__(None, None, None)
+
+
+class TestFindFilesAndSearchText:
+    async def test_find_files_and_search_text_respect_ignores_and_secrets(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        (repo / "src").mkdir(parents=True)
+        (repo / ".git").mkdir()
+        (repo / ".git" / "config").write_text("token = secret\n", encoding="utf-8")
+        (repo / ".env").write_text("TOKEN=secret\n", encoding="utf-8")
+        (repo / ".gitignore").write_text("ignored_dir/\n", encoding="utf-8")
+        (repo / "ignored_dir").mkdir()
+        (repo / "ignored_dir" / "skip.py").write_text("TOKEN = 1\n", encoding="utf-8")
+        (repo / "src" / "alpha.py").write_text(
+            "def compute_token():\n    return 'abc'\n", encoding="utf-8"
+        )
+        (repo / "src" / "bin.dat").write_bytes(b"\x00\x01TOKEN\x02")
+
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            found = await registry.find_files(pattern="**/*.py")
+            assert isinstance(found, dict)
+            assert "src/alpha.py" in found["files"]
+            assert "ignored_dir/skip.py" not in found["files"]
+            assert ".env" not in found["files"]
+
+            searched = await registry.search_text(pattern="token", case_sensitive=False)
+            assert isinstance(searched, dict)
+            paths = [m["path"] for m in searched["matches"]]
+            assert paths == ["src/alpha.py"]
+            assert searched["matches"][0]["line"] == 1
+
+            regex_res = await registry.search_text(
+                pattern=r"def\s+compute_\w+", regex=True, file_glob="*.py"
+            )
+            assert isinstance(regex_res, dict)
+            assert len(regex_res["matches"]) == 1
+
+            bad_regex = await registry.search_text(pattern="[unclosed", regex=True)
+            assert isinstance(bad_regex, dict)
+            assert cs.DICT_KEY_ERROR in bad_regex
+
+            git_refused = await registry.find_files(directory=".git")
+            assert isinstance(git_refused, dict)
+            assert cs.DICT_KEY_ERROR in git_refused
+
+            outside_refused = await registry.search_text(pattern="x", directory="..")
+            assert isinstance(outside_refused, dict)
+            assert cs.DICT_KEY_ERROR in outside_refused
+        finally:
+            ingestor.__exit__(None, None, None)
+
+
+class TestGlossCrudAndCheck:
+    async def test_delete_gloss_and_isolated_check(self, tmp_path: Path) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "lib.py").write_text(
+            "def helper(x: int) -> int:\n    return x + 1\n", encoding="utf-8"
+        )
+        (repo / "app.py").write_text(
+            "from lib import helper\n\ndef run() -> int:\n    return helper(1)\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "config", "user.email", "test@example.com"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "Test"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-m", "init"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+
+        ingestor, registry, project = _setup_registry(repo)
+        try:
+            note = await registry.annotate(
+                target=f"{project}.lib.helper",
+                body="Must stay pure because callers cache it.",
+                kind="invariant",
+            )
+            assert isinstance(note, dict)
+            gloss_qn = note[cs.KEY_QUALIFIED_NAME]
+
+            deleted = await registry.delete_gloss(qualified_name=gloss_qn)
+            assert isinstance(deleted, dict)
+            assert deleted["deleted"] is True
+
+            missing = await registry.delete_gloss(qualified_name=gloss_qn)
+            assert isinstance(missing, dict)
+            assert cs.DICT_KEY_ERROR in missing
+
+            # Break caller in working tree and verify `check` detects it.
+            (repo / "lib.py").write_text(
+                "def helper(x: int, y: int) -> int:\n    return x + y\n",
+                encoding="utf-8",
+            )
+            delta = await registry.check(base="HEAD", isolated=True)
+            assert isinstance(delta, dict)
+            assert cs.DICT_KEY_ERROR not in delta
+            assert delta["signature_changes"]
+        finally:
+            ingestor.__exit__(None, None, None)

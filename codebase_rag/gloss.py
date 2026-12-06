@@ -94,6 +94,12 @@ class GlossesResult(TypedDict):
     orphaned: NotRequired[list[GlossRow]]
 
 
+class DeleteGlossResult(TypedDict):
+    deleted: bool
+    qualified_name: str
+    target_qn: str
+
+
 def _prefix(project_name: str) -> str:
     return f"{project_name}{cs.SEPARATOR_DOT}"
 
@@ -521,3 +527,40 @@ def glosses_for(
         if orphaned:
             result[cs.KEY_ORPHANED] = orphaned
     return result
+
+
+def delete_gloss(
+    fetch_all: QueryFn,
+    execute_write: WriteFn,
+    project_name: str,
+    qualified_name: str,
+    nested_projects: tuple[str, ...] = (),
+) -> DeleteGlossResult | GlossRefusal:
+    """Delete one Gloss node by `qualified_name`, scoped to `project_name` (#3869)."""
+    stored = fetch_all(cq.CYPHER_GLOSS_READ, {cs.KEY_QN: qualified_name})
+    if not stored:
+        return GlossRefusal(
+            error=cs.MCP_GLOSS_NOT_FOUND.format(qualified_name=qualified_name)
+        )
+    target_qn = str(stored[0].get(cs.KEY_TARGET_QN) or "")
+    prefix = _prefix(project_name)
+    in_nested = any(
+        target_qn == nested or target_qn.startswith(_prefix(nested))
+        for nested in nested_projects
+    )
+    if (target_qn != project_name and not target_qn.startswith(prefix)) or in_nested:
+        return GlossRefusal(
+            error=cs.MCP_GLOSS_WRONG_PROJECT.format(
+                qualified_name=qualified_name, project=project_name
+            )
+        )
+    execute_write(cq.CYPHER_GLOSS_DELETE, {cs.KEY_QN: qualified_name})
+    if fetch_all(cq.CYPHER_GLOSS_READ, {cs.KEY_QN: qualified_name}):
+        return GlossRefusal(
+            error=cs.MCP_GLOSS_NOT_DELETED.format(qualified_name=qualified_name)
+        )
+    return DeleteGlossResult(
+        deleted=True,
+        qualified_name=qualified_name,
+        target_qn=target_qn,
+    )
