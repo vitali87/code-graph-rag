@@ -287,10 +287,11 @@ def _check_sites_mapped(
         for site in change["sites"]:
             if fault := _changed_site_fault(site, unmapped, rewritten):
                 bad.append(fault)
-    for site in delta["arity_findings"]:
-        key = _call_key(site)
-        if key not in unmapped:
-            bad.append(f"{key} ({site['verdict']})")
+    if expectation.operation == cs.CONTRACT_OP_CHANGE_SIGNATURE:
+        for site in delta["arity_findings"]:
+            key = _call_key(site)
+            if key not in unmapped:
+                bad.append(f"{key} ({site['verdict']})")
     if bad:
         return [cs.CONTRACT_SITES_UNMAPPED.format(sites=", ".join(sorted(set(bad))))]
     return []

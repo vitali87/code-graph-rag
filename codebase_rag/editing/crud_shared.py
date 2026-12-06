@@ -257,10 +257,18 @@ _TOP_LEVEL_IMPORT_TYPES = _IMPORT_TYPES | frozenset(
 )
 
 
+def _is_top_level_import(node: Node) -> bool:
+    if node.type in _TOP_LEVEL_IMPORT_TYPES:
+        return True
+    if node.type in _VAR_DECL_NODE_TYPES and node.text:
+        return b"require(" in node.text
+    return False
+
+
 def _top_level_import_texts(root: Node) -> set[str]:
     texts: set[str] = set()
     for child in root.children:
-        if child.type in _TOP_LEVEL_IMPORT_TYPES and child.text:
+        if _is_top_level_import(child) and child.text:
             texts.add(child.text.decode(cs.ENCODING_UTF8, errors="replace").strip())
     return texts
 

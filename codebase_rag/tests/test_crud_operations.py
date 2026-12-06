@@ -829,3 +829,48 @@ class TestCrudEdgeCasesFromReviews:
             assert "def target(x):" in (repo / "lib.py").read_text(encoding="utf-8")
         finally:
             ingestor.__exit__(None, None, None)
+
+    def test_commonjs_require_not_duplicated_and_strict_body_edit_ignores_unrelated_arity(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "cjs.js").write_text(
+            "const fs = require('fs');\n\nfunction a() { return 1; }\n",
+            encoding="utf-8",
+        )
+        (repo / "mixed.py").write_text(
+            "def takes_one(a):\n    return a\n\n\n"
+            "def preexisting_bad():\n    return takes_one(1, 2)\n\n\n"
+            "def unrelated(x):\n    return x + 1\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            r_cjs = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "cjs.js",
+                "function b() { return fs.existsSync('.'); }",
+                imports=["const fs = require('fs');"],
+                reingest=updater.reingest,
+            )
+            assert r_cjs.applied is True
+            assert (repo / "cjs.js").read_text(encoding="utf-8").count(
+                "const fs = require('fs');"
+            ) == 1
+
+            r_strict = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.mixed.unrelated",
+                "def unrelated(x):\n    return x + 100\n",
+                strict=True,
+                reingest=updater.reingest,
+            )
+            assert r_strict.applied is True
+            assert "return x + 100" in (repo / "mixed.py").read_text(encoding="utf-8")
+        finally:
+            ingestor.__exit__(None, None, None)
