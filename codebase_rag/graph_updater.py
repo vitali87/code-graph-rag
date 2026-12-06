@@ -10820,6 +10820,15 @@ class GraphUpdater:
             # cache removed, a single-file run then a project run left
             # `module_b.py` undeleted after an edit.
             merged_hashes = {**pristine_hashes, **new_hashes}
+            if self._capture_lacks_subtree_edges():
+                # A single-file run leaves the project's parser fingerprint at
+                # the previous capture, so a later full-capture sync would skip
+                # this file on hash match while stamping Project complete.
+                # Marking it unreadable forces that sync to re-parse and
+                # restore its structure edges before clearing migration state.
+                merged_hashes.update(
+                    dict.fromkeys(self._reparsed_file_keys, cs.HASH_CACHE_UNREADABLE)
+                )
             if single_gone_key is not None:
                 # The deleted target must leave the cache too, or the next
                 # project run reads it as indexed and never reconciles the

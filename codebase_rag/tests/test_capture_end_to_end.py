@@ -515,3 +515,82 @@ def test_full_rebuild_uses_path_cleanup_when_prior_capture_read_fails(
 
     assert got == expected
     assert not any("repo.a.g" in line for line in got)
+
+
+def test_single_file_without_structure_is_reparsed_before_project_stamps_complete(
+    tmp_path: Path,
+) -> None:
+    # Issue #3839 review: a single-file run under `none,calls` writes a file
+    # without DEFINES edges while leaving the project's parser fingerprint at
+    # default capture. A subsequent default project sync (editing another file)
+    # must still re-parse that file to restore its DEFINES edges before
+    # stamping Project.captured_relationships complete, so later edits to it
+    # drop removed definitions cleanly.
+    parsers, queries = load_parsers()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    a_py = repo / "a.py"
+    b_py = repo / "b.py"
+    a_py.write_text(
+        "def g():\n    return 1\n\ndef f():\n    return g()\n", encoding="utf-8"
+    )
+    b_py.write_text("def b():\n    return 1\n", encoding="utf-8")
+    state = tmp_path / "synced" / "state"
+    with _embedded_graph(tmp_path / "synced.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=state,
+        ).run()
+
+        a_py.write_text(
+            "def g():\n    return 10\n\ndef f():\n    return g()\n", encoding="utf-8"
+        )
+        _bump_mtime(a_py, state)
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=a_py,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture(["none", "calls"]),
+            state_dir=state,
+        ).run()
+
+        b_py.write_text("def b():\n    return 2\n", encoding="utf-8")
+        _bump_mtime(b_py, state)
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=state,
+        ).run()
+
+        a_py.write_text("def f():\n    return 3\n", encoding="utf-8")
+        _bump_mtime(a_py, state)
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=state,
+        ).run()
+        got = canonical(ingestor.export_graph_to_dict(), repo)
+    with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=tmp_path / "fresh" / "state",
+        ).run()
+        expected = canonical(ingestor.export_graph_to_dict(), repo)
+
+    assert got == expected
+    assert not any("repo.a.g" in line for line in got)
