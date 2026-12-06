@@ -270,6 +270,38 @@ def _arg_value_node(arg: Node) -> Node | None:
     return exprs[0] if len(exprs) == 1 else None
 
 
+def _validate_arg_value(child: Node, source: bytes) -> Node:
+    if (
+        child.type in _FORBIDDEN_ARG_TYPES
+        or child.type != "argument"
+        or _arg_has_ref_modifier(child)
+    ):
+        raise _Unmapped(cs.SIGNATURE_SITE_UNREADABLE.format(text=_text(child, source)))
+    value = _arg_value_node(child)
+    if value is None:
+        raise _Unmapped(cs.SIGNATURE_SITE_UNREADABLE.format(text=_text(child, source)))
+    return value
+
+
+def _bind_positional_slot(
+    child: Node,
+    source: bytes,
+    position: int,
+    out_of_order_named: bool,
+    old: Sequence[ParamSpec],
+    bound: Mapping[int, _Binding],
+) -> int:
+    if out_of_order_named:
+        raise _Unmapped(cs.SIGNATURE_SITE_UNREADABLE.format(text=_text(child, source)))
+    if position >= len(old):
+        raise _Unmapped(
+            cs.SIGNATURE_SITE_TOO_MANY.format(given=position + 1, declared=len(old))
+        )
+    if position in bound:
+        raise _Unmapped(cs.SIGNATURE_SITE_DUPLICATE.format(name=old[position].name))
+    return position
+
+
 def _bind_arguments(
     args: Node, source: bytes, old: Sequence[ParamSpec]
 ) -> dict[int, _Binding]:
@@ -277,41 +309,16 @@ def _bind_arguments(
     bound: dict[int, _Binding] = {}
     out_of_order_named = False
     for position, child in enumerate(args.named_children):
-        if child.type in _FORBIDDEN_ARG_TYPES or child.type != "argument":
-            raise _Unmapped(
-                cs.SIGNATURE_SITE_UNREADABLE.format(text=_text(child, source))
-            )
-        if _arg_has_ref_modifier(child):
-            raise _Unmapped(
-                cs.SIGNATURE_SITE_UNREADABLE.format(text=_text(child, source))
-            )
-        value = _arg_value_node(child)
-        if value is None:
-            raise _Unmapped(
-                cs.SIGNATURE_SITE_UNREADABLE.format(text=_text(child, source))
-            )
+        value = _validate_arg_value(child, source)
         name_node = child.child_by_field_name(cs.FIELD_NAME)
         if name_node is not None:
             target = _bind_named_slot(name_node, source, by_name, bound)
-            if target != position:
-                out_of_order_named = True
+            out_of_order_named = out_of_order_named or target != position
             is_named = True
         else:
-            if out_of_order_named:
-                raise _Unmapped(
-                    cs.SIGNATURE_SITE_UNREADABLE.format(text=_text(child, source))
-                )
-            if position >= len(old):
-                raise _Unmapped(
-                    cs.SIGNATURE_SITE_TOO_MANY.format(
-                        given=position + 1, declared=len(old)
-                    )
-                )
-            if position in bound:
-                raise _Unmapped(
-                    cs.SIGNATURE_SITE_DUPLICATE.format(name=old[position].name)
-                )
-            target = position
+            target = _bind_positional_slot(
+                child, source, position, out_of_order_named, old, bound
+            )
             is_named = False
         bound[target] = _Binding(
             _text(value, source),
@@ -338,6 +345,27 @@ def _bind_named_slot(
     return slot
 
 
+def _format_rendered_args(
+    new: Sequence[ParamSpec],
+    values: Sequence[tuple[str, _Binding | None] | None],
+) -> list[str]:
+    parts: list[str] = []
+    skipped_any = False
+    for spec, found in zip(new[: len(values)], values, strict=True):
+        if found is None:
+            if not spec.has_default:
+                raise _Unmapped(cs.SIGNATURE_SITE_NO_VALUE.format(name=spec.name))
+            skipped_any = True
+            continue
+        text, origin = found
+        if skipped_any or (origin is not None and origin.keyword):
+            parts.append(f"{spec.name}: {text}")
+            skipped_any = True
+        else:
+            parts.append(text)
+    return parts
+
+
 def _render_arguments(
     new: Sequence[ParamSpec],
     sources: Sequence[_Source | None],
@@ -358,20 +386,7 @@ def _render_arguments(
         )
     while values and values[-1] is None:
         values.pop()
-    parts: list[str] = []
-    skipped_any = False
-    for spec, found in zip(new[: len(values)], values, strict=True):
-        if found is None:
-            if not spec.has_default:
-                raise _Unmapped(cs.SIGNATURE_SITE_NO_VALUE.format(name=spec.name))
-            skipped_any = True
-            continue
-        text, origin = found
-        if skipped_any or (origin is not None and origin.keyword):
-            parts.append(f"{spec.name}: {text}")
-            skipped_any = True
-        else:
-            parts.append(text)
+    parts = _format_rendered_args(new, values)
     return f"({cs.SEPARATOR_COMMA_SPACE.join(parts)})"
 
 

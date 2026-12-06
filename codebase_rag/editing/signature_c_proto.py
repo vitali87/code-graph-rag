@@ -887,6 +887,20 @@ def _render_proto_slot(
     return raw_text, False if ctx.strip_defaults else spec.has_default
 
 
+def _proto_param_has_conflict_ref(
+    child: Node,
+    seen: set[str],
+    dropped_names: frozenset[str],
+    skip: frozenset[int],
+) -> bool:
+    return any(
+        has_identifier_skipping(child, prev, _TYPE_IDENT_TYPES, skip) for prev in seen
+    ) or any(
+        has_identifier_skipping(child, dropped, _IDENT_TYPES, skip)
+        for dropped in dropped_names
+    )
+
+
 def _refuse_proto_param_conflicts(
     header: _Header,
     proto: _ProtoMatch,
@@ -907,16 +921,8 @@ def _refuse_proto_param_conflicts(
     for child in pnode.named_children:
         ident = param_declarator_name(child)
         skip = frozenset({ident.id}) if ident is not None else frozenset()
-        for prev in seen:
-            if has_identifier_skipping(child, prev, _TYPE_IDENT_TYPES, skip):
-                _refuse_unsafe_proto(
-                    header, proto.path, proto.params_node, proto.source
-                )
-        for dropped in dropped_names:
-            if has_identifier_skipping(child, dropped, _IDENT_TYPES, skip):
-                _refuse_unsafe_proto(
-                    header, proto.path, proto.params_node, proto.source
-                )
+        if _proto_param_has_conflict_ref(child, seen, dropped_names, skip):
+            _refuse_unsafe_proto(header, proto.path, proto.params_node, proto.source)
         if ident is None:
             continue
         name = _text(ident, source)
@@ -988,6 +994,40 @@ def _strip_defaults_on_def(
             return
 
 
+def _prepare_cpp_default_protos(
+    header: _Header,
+    plan: PrototypePlan,
+    found: list[_ProtoMatch],
+    parser: Parser,
+    edits: list[_Edit],
+) -> bool:
+    if header.language != cs.SupportedLanguage.CPP:
+        return False
+    requested_default = any(
+        spec.has_default and spec.name not in plan.carried for spec in plan.new
+    )
+    if not requested_default:
+        return False
+    if len(found) > 1:
+        raise SignatureRefused(
+            cs.SIGNATURE_CPP_MULTIPLE_DEFAULT_PROTOS.format(qn=header.qn)
+        )
+    trailing_only = (
+        header.function.type == "function_definition"
+        and found[0].path == header.path
+        and found[0].params_node.start_byte > header.function.start_byte
+    )
+    if trailing_only:
+        if any(found[0].param_optional):
+            raise SignatureRefused(
+                cs.SIGNATURE_CPP_MULTIPLE_DEFAULT_PROTOS.format(qn=header.qn)
+            )
+        return True
+    if header.function.type == "function_definition":
+        _strip_defaults_on_def(header, plan, parser, edits)
+    return False
+
+
 def _apply_header_prototypes(
     header: _Header,
     plan: PrototypePlan,
@@ -1000,30 +1040,7 @@ def _apply_header_prototypes(
     found = _find_prototypes(header, plan, parser, is_cpp)
     if not found:
         return
-    requested_default = is_cpp and any(
-        spec.has_default and spec.name not in plan.carried for spec in plan.new
-    )
-    trailing_only = (
-        requested_default
-        and len(found) == 1
-        and header.function.type == "function_definition"
-        and found[0].path == header.path
-        and found[0].params_node.start_byte > header.function.start_byte
-    )
-    if requested_default and len(found) > 1:
-        raise SignatureRefused(
-            cs.SIGNATURE_CPP_MULTIPLE_DEFAULT_PROTOS.format(qn=header.qn)
-        )
-    if trailing_only and any(found[0].param_optional):
-        raise SignatureRefused(
-            cs.SIGNATURE_CPP_MULTIPLE_DEFAULT_PROTOS.format(qn=header.qn)
-        )
-    if (
-        requested_default
-        and not trailing_only
-        and header.function.type == "function_definition"
-    ):
-        _strip_defaults_on_def(header, plan, parser, edits)
+    trailing_only = _prepare_cpp_default_protos(header, plan, found, parser, edits)
     for proto in found:
         span = (proto.params_node.start_byte, proto.params_node.end_byte)
         key = (proto.path, span[0], span[1])

@@ -515,7 +515,8 @@ class TestCppChangeSignature:
             reingest=updater.reingest,
         )
         assert fwd_report.applied, fwd_report.message
-        assert fwd_report.verdict is not None and fwd_report.verdict.ok
+        assert fwd_report.verdict is not None
+        assert fwd_report.verdict.ok
         api_c = (root / "api.c").read_text(encoding="utf-8")
         assert "int fwd(int a, int scale);" in api_c
         assert "int fwd(int a, int scale) { return a; }" in api_c
@@ -536,7 +537,8 @@ class TestCppChangeSignature:
             reingest=updater.reingest,
         )
         assert sum_report.applied, sum_report.message
-        assert sum_report.verdict is not None and sum_report.verdict.ok
+        assert sum_report.verdict is not None
+        assert sum_report.verdict.ok
         assert "int sum_vals(int, int, int bias);" in (root / "api.h").read_text(
             encoding="utf-8"
         )
@@ -572,7 +574,8 @@ class TestCppChangeSignature:
             reingest=updater.reingest,
         )
         assert scale_report.applied, scale_report.message
-        assert scale_report.verdict is not None and scale_report.verdict.ok
+        assert scale_report.verdict is not None
+        assert scale_report.verdict.ok
         mul_report = change_signature(
             root,
             fetch,
@@ -583,7 +586,8 @@ class TestCppChangeSignature:
             reingest=updater.reingest,
         )
         assert mul_report.applied, mul_report.message
-        assert mul_report.verdict is not None and mul_report.verdict.ok
+        assert mul_report.verdict is not None
+        assert mul_report.verdict.ok
         box_hpp = (root / "box.hpp").read_text(encoding="utf-8")
         box_cpp = (root / "box.cpp").read_text(encoding="utf-8")
         assert "int scale(int a, int b, int extra = 1);" in box_hpp
@@ -605,7 +609,8 @@ class TestCppChangeSignature:
             reingest=updater.reingest,
         )
         assert inc_report.applied, inc_report.message
-        assert inc_report.verdict is not None and inc_report.verdict.ok
+        assert inc_report.verdict is not None
+        assert inc_report.verdict.ok
         assert "static int inc_fn(int x, int bias);" in (
             root / "inc_utils.h"
         ).read_text(encoding="utf-8")
@@ -648,7 +653,8 @@ class TestCppChangeSignature:
             reingest=updater.reingest,
         )
         assert cs_named.applied, cs_named.message
-        assert cs_named.verdict is not None and cs_named.verdict.ok
+        assert cs_named.verdict is not None
+        assert cs_named.verdict.ok
         calc_cs = (root / "Calc.cs").read_text(encoding="utf-8")
         assert "M(a: 1, b: 2, flag: true)" in calc_cs
 
@@ -662,7 +668,8 @@ class TestCppChangeSignature:
             reingest=updater.reingest,
         )
         assert cs_drop.applied, cs_drop.message
-        assert cs_drop.verdict is not None and cs_drop.verdict.ok
+        assert cs_drop.verdict is not None
+        assert cs_drop.verdict.ok
         calc_cs = (root / "Calc.cs").read_text(encoding="utf-8")
         assert "public int DropAll() => 42;" in calc_cs
         assert "DropAll()" in calc_cs
@@ -751,7 +758,8 @@ class TestCppChangeSignature:
             reingest=updater.reingest,
         )
         assert struct_report.applied, struct_report.message
-        assert struct_report.verdict is not None and struct_report.verdict.ok
+        assert struct_report.verdict is not None
+        assert struct_report.verdict.ok
         assert "public int Show(T? x) => 1;" in (root / "Advanced.cs").read_text(
             encoding="utf-8"
         )
@@ -767,7 +775,8 @@ class TestCppChangeSignature:
             reingest=updater.reingest,
         )
         assert explicit_report.applied, explicit_report.message
-        assert explicit_report.verdict is not None and explicit_report.verdict.ok
+        assert explicit_report.verdict is not None
+        assert explicit_report.verdict.ok
         adv = (root / "Advanced.cs").read_text(encoding="utf-8")
         assert 'void IFoo.Run(int x, string tag = "") {}' in adv
 
@@ -1300,7 +1309,8 @@ class TestCppChangeSignature:
             reingest=fresh.reingest,
         )
         assert report.applied, report.message
-        assert report.verdict is not None and report.verdict.ok, report.verdict
+        assert report.verdict is not None
+        assert report.verdict.ok, report.verdict
         assert "int scale(int a, int b, int extra);" in (root / "box.hpp").read_text(
             encoding="utf-8"
         )

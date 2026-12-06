@@ -123,6 +123,16 @@ def params_node(func_node: Node) -> Node | None:
     return decl.child_by_field_name(cs.FIELD_PARAMETERS) if decl is not None else None
 
 
+def _matches_c_decl(node: Node, wanted: bytes, start: int, end: int) -> bool:
+    if node.type not in ("function_definition", "declaration", "field_declaration"):
+        return False
+    if not (start <= node.start_point[0] + 1 <= end):
+        return False
+    decl = unwrap_function_declarator(node)
+    ident = declarator_name_node(decl) if decl is not None else None
+    return ident is not None and ident.text == wanted
+
+
 def find_c_definition(root: Node, name: str, start: int, end: int) -> Node | None:
     """Find a C/C++ `function_definition` (or declaration fallback) named `name`."""
     wanted = name.encode(cs.ENCODING_UTF8)
@@ -130,17 +140,11 @@ def find_c_definition(root: Node, name: str, start: int, end: int) -> Node | Non
     stack: list[Node] = [root]
     while stack:
         node = stack.pop()
-        if (
-            node.type in ("function_definition", "declaration", "field_declaration")
-            and start <= node.start_point[0] + 1 <= end
-        ):
-            decl = unwrap_function_declarator(node)
-            ident = declarator_name_node(decl) if decl is not None else None
-            if ident is not None and ident.text == wanted:
-                if node.type == "function_definition":
-                    return node
-                if fallback is None:
-                    fallback = node
+        if _matches_c_decl(node, wanted, start, end):
+            if node.type == "function_definition":
+                return node
+            if fallback is None:
+                fallback = node
         if node.start_point[0] < end and node.end_point[0] >= start - 1:
             stack.extend(reversed(node.children))
     return fallback

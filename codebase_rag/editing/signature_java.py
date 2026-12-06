@@ -446,6 +446,43 @@ def _retype_call_arg_types(
     return tuple(arg_types) if any_retyped else None
 
 
+def _check_java_sibling_collision(
+    header: _Header,
+    parent_qn: str,
+    method_name: str,
+    sibling: Node,
+    target_erased: tuple[str, ...],
+    call_arg_types: tuple[str, ...] | None,
+) -> None:
+    if sibling.type != "method_declaration" or sibling.id == header.function.id:
+        return
+    info = java_utils.extract_method_info(sibling)
+    if info.get(cs.FIELD_NAME) != method_name:
+        return
+    sib_raw = info.get(cs.KEY_PARAMETERS, [])
+    sib_params = (
+        [p for p in sib_raw if isinstance(p, str)] if isinstance(sib_raw, list) else []
+    )
+    sib_scopes = _type_var_scopes(sibling, header.source)
+    sib_erased = tuple(_erase_java_type(p, sib_scopes) for p in sib_params)
+    sig = f"({','.join(sib_params)})" if sib_params else cs.EMPTY_PARENS
+    sibling_qn = f"{parent_qn}{cs.SEPARATOR_DOT}{method_name}{sig}"
+    if sib_erased == target_erased:
+        raise SignatureRefused(
+            cs.SIGNATURE_OVERLOAD_COLLISION.format(qn=header.qn, target=sibling_qn)
+        )
+    if call_arg_types is not None and (
+        _sibling_could_capture_calls(call_arg_types, sib_erased)
+        or _sibling_could_capture_calls(sib_erased, target_erased)
+        or _sibling_could_capture_calls(target_erased, sib_erased)
+    ):
+        raise SignatureRefused(
+            cs.SIGNATURE_JAVA_RETYPE_OVERLOAD_AMBIGUOUS.format(
+                qn=header.qn, sibling=sibling_qn
+            )
+        )
+
+
 def _check_erasure_collision(
     header: _Header,
     parent_qn: str,
@@ -460,35 +497,9 @@ def _check_erasure_collision(
     target_erased = tuple(_erase_java_type(p, target_scopes) for p in new_param_types)
     call_arg_types = _retype_call_arg_types(header, probed, target_scopes)
     for sibling in container.named_children:
-        if sibling.type != "method_declaration" or sibling.id == header.function.id:
-            continue
-        info = java_utils.extract_method_info(sibling)
-        if info.get(cs.FIELD_NAME) != method_name:
-            continue
-        sib_raw = info.get(cs.KEY_PARAMETERS, [])
-        sib_params = (
-            [p for p in sib_raw if isinstance(p, str)]
-            if isinstance(sib_raw, list)
-            else []
+        _check_java_sibling_collision(
+            header, parent_qn, method_name, sibling, target_erased, call_arg_types
         )
-        sib_scopes = _type_var_scopes(sibling, header.source)
-        sib_erased = tuple(_erase_java_type(p, sib_scopes) for p in sib_params)
-        sig = f"({','.join(sib_params)})" if sib_params else cs.EMPTY_PARENS
-        sibling_qn = f"{parent_qn}{cs.SEPARATOR_DOT}{method_name}{sig}"
-        if sib_erased == target_erased:
-            raise SignatureRefused(
-                cs.SIGNATURE_OVERLOAD_COLLISION.format(qn=header.qn, target=sibling_qn)
-            )
-        if call_arg_types is not None and (
-            _sibling_could_capture_calls(call_arg_types, sib_erased)
-            or _sibling_could_capture_calls(sib_erased, target_erased)
-            or _sibling_could_capture_calls(target_erased, sib_erased)
-        ):
-            raise SignatureRefused(
-                cs.SIGNATURE_JAVA_RETYPE_OVERLOAD_AMBIGUOUS.format(
-                    qn=header.qn, sibling=sibling_qn
-                )
-            )
 
 
 def _new_qn(header: _Header, params_text: str) -> str:
