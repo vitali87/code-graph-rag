@@ -58,7 +58,8 @@ def _normalize_python_cookie(cookie: str) -> str:
 
 def _coding_cookie(source: bytes) -> str | None:
     """The encoding a PEP 263 declaration names, as the file spells it."""
-    first, _, rest = source.partition(b"\n")
+    normalized = source.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    first, _, rest = normalized.partition(b"\n")
     if match := _CODING_COOKIE.match(first):
         return match.group(1).decode(cs.ENCODING_ASCII)
     # Line 2 is a declaration only under a line 1 that holds no code: a

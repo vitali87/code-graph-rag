@@ -43,6 +43,7 @@ from codebase_rag.tools.file_reader import FileReader
 from codebase_rag.tools.structural_editor import create_structural_editor_tool
 from codebase_rag.tools.structural_search import create_structural_search_tool
 from codebase_rag.types_defs import PropertyValue, ResultRow
+from codebase_rag.utils.source_encoding import decode_python_source, source_codec
 from codebase_rag.utils.source_extraction import (
     extract_source_lines,
     read_source_lines,
@@ -1116,4 +1117,16 @@ class TestEncodingReviewRegressions:
         assert b"def helper(x: int) -> int:" in dst_raw
         assert "from dst_mod import helper" in (tmp_path / "src_mod.py").read_text(
             encoding="utf-8"
+        )
+
+    def test_cr_only_blank_first_line_coding_cookie_decodes_latin1(
+        self, tmp_path: Path
+    ) -> None:
+        raw = b"\r# -*- coding: latin-1 -*-\rVALUE = 'caf\xe9'\r"
+        target = tmp_path / "cr_only.py"
+        target.write_bytes(raw)
+        assert source_codec(target) == "latin-1"
+        assert (
+            decode_python_source(raw, target)
+            == "\r# -*- coding: latin-1 -*-\rVALUE = 'café'\r"
         )
