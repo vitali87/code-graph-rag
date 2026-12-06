@@ -7835,6 +7835,34 @@ class CallProcessor:
         if not resolved:
             self._ingest_unresolved_call(ctx, call_node, call_name)
 
+    def _record_multi_view_candidate(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        var_types: dict[str, str],
+        targets: tuple[dict[tuple[str, str], str], dict[tuple[str, str], str]],
+    ) -> bool:
+        """Record one receiver-type view's targets; True when the view stayed unresolved."""
+        resolved, callable_fields = targets
+        callee = self._resolve_call_callee(ctx, call_node, call_name, var_types)
+        if callee is not None:
+            verdict = self._resolver.last_resolution
+            prev = resolved.get(callee)
+            if prev is None or prev == cs.EdgeResolution.EXACT:
+                resolved[callee] = verdict
+            return False
+        field_targets, used_fallback = self._resolve_callable_field_targets(
+            call_name, var_types
+        )
+        verdict = (
+            cs.EdgeResolution.HEURISTIC if used_fallback else cs.EdgeResolution.EXACT
+        )
+        for target in field_targets:
+            if target not in callable_fields or verdict == cs.EdgeResolution.EXACT:
+                callable_fields[target] = verdict
+        return used_fallback or not field_targets
+
     def _ingest_python_multi_view_call(
         self,
         ctx: _CallScanContext,
@@ -7848,28 +7876,12 @@ class CallProcessor:
         multi-target or incomplete dispatch as `overload` rather than `exact`."""
         resolved: dict[tuple[str, str], str] = {}
         callable_fields: dict[tuple[str, str], str] = {}
-        unresolved = 0
-        for var_types in views:
-            callee = self._resolve_call_callee(ctx, call_node, call_name, var_types)
-            if callee is not None:
-                verdict = self._resolver.last_resolution
-                prev = resolved.get(callee)
-                if prev is None or prev == cs.EdgeResolution.EXACT:
-                    resolved[callee] = verdict
-                continue
-            field_targets, used_fallback = self._resolve_callable_field_targets(
-                call_name, var_types
+        unresolved = sum(
+            self._record_multi_view_candidate(
+                ctx, call_node, call_name, var_types, (resolved, callable_fields)
             )
-            if used_fallback or not field_targets:
-                unresolved += 1
-            verdict = (
-                cs.EdgeResolution.HEURISTIC
-                if used_fallback
-                else cs.EdgeResolution.EXACT
-            )
-            for target in field_targets:
-                if target not in callable_fields or verdict == cs.EdgeResolution.EXACT:
-                    callable_fields[target] = verdict
+            for var_types in views
+        )
         total_targets = len(resolved) + len(callable_fields)
         if total_targets == 0:
             self._ingest_unresolved_call(ctx, call_node, call_name)
@@ -8015,6 +8027,26 @@ class CallProcessor:
             ctx.py_param_types = engine.annotated_parameter_types(ctx.caller_node)
         return ctx.py_param_types.get(name)
 
+    def _binding_type(
+        self,
+        ctx: _CallScanContext,
+        binding: Binding,
+        name: str,
+        flat: dict[str, str],
+    ) -> str | None:
+        if binding.kind == BindingKind.ENTRY:
+            return self._caller_param_type(ctx, name)
+        if binding.kind == BindingKind.ASSIGN and binding.value is not None:
+            engine = self._resolver.type_inference.python_type_inference
+            return engine.expression_type(binding.value, ctx.module_qn, flat)
+        return None
+
+    @staticmethod
+    def _append_union_members(types: list[str], type_str: str) -> None:
+        for member in python_union_members(type_str):
+            if member not in types:
+                types.append(member)
+
     def _flow_call_views(
         self,
         ctx: _CallScanContext,
@@ -8031,26 +8063,17 @@ class CallProcessor:
         types: list[str] = []
         has_unknown = False
         flat = {k: v for k, v in var_types.items() if k != name}
-        engine = self._resolver.type_inference.python_type_inference
         for binding in sorted(bindings, key=lambda b: b.site):
-            bound: str | None = None
-            if binding.kind == BindingKind.ENTRY:
-                bound = self._caller_param_type(ctx, name)
-            elif binding.kind == BindingKind.ASSIGN and binding.value is not None:
-                bound = engine.expression_type(binding.value, ctx.module_qn, flat)
+            bound = self._binding_type(ctx, binding, name, flat)
             if not bound:
                 has_unknown = True
                 continue
-            for member in python_union_members(bound):
-                if member not in types:
-                    types.append(member)
+            self._append_union_members(types, bound)
         if not types:
             return (), False
         if has_unknown and (fallback := var_types.get(name)):
-            for member in python_union_members(fallback):
-                if member not in types:
-                    types.append(member)
-        if not has_unknown and len(types) == 1 and types == [var_types.get(name)]:
+            self._append_union_members(types, fallback)
+        if not has_unknown and types == [var_types.get(name)]:
             return (), False
         return tuple({**flat, name: t} for t in types), has_unknown
 
