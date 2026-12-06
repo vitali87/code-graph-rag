@@ -384,6 +384,15 @@ def _plan_import_rewrites(
     return sorted(rewritten_files), sorted(set(unrewritable))
 
 
+def _js_require_spec_node(node: Node) -> Node | None:
+    fn = node.child_by_field_name("function")
+    args = node.child_by_field_name("arguments")
+    if fn is None or fn.text != b"require" or args is None or not args.named_children:
+        return None
+    first = args.named_children[0]
+    return first if first.type == "string" and first.text else None
+
+
 def _rebase_js_moved_imports(
     raw: bytes, root: Node, src_rel: str, dst_rel: str
 ) -> bytes:
@@ -399,12 +408,8 @@ def _rebase_js_moved_imports(
                 _queue_js_rebase(source_node, src_dir, dst_rel, edits)
             continue
         if node.type == "call_expression":
-            fn = node.child_by_field_name("function")
-            args = node.child_by_field_name("arguments")
-            if fn and fn.text == b"require" and args and args.named_children:
-                first = args.named_children[0]
-                if first.type == "string" and first.text:
-                    _queue_js_rebase(first, src_dir, dst_rel, edits)
+            if (req_spec := _js_require_spec_node(node)) is not None:
+                _queue_js_rebase(req_spec, src_dir, dst_rel, edits)
             continue
         stack.extend(reversed(node.children))
     return apply_span_edits(raw, edits) if edits else raw

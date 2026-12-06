@@ -5039,6 +5039,19 @@ class MCPToolsRegistry:
             return None
         return None
 
+    def _sync_undone_files(
+        self, root: Path, name: str, restored_sorted: list[str]
+    ) -> tuple[sd.StructuralDelta | None, bool, str | None]:
+        if not restored_sorted:
+            return None, False, None
+        sync_error = self._validate_undo_graph_target(root, name)
+        delta: sd.StructuralDelta | None = None
+        if sync_error is None:
+            delta, sync_error = self._observe_delta_sync(
+                restored_sorted, project_name=name
+            )
+        return delta, delta is not None and sync_error is None, sync_error
+
     def _edits_undo_sync(self, count: int, project: str | None) -> object:
         from codebase_rag.editing.transaction import (
             TransactionConflict,
@@ -5065,6 +5078,7 @@ class MCPToolsRegistry:
         error_msg: str | None = None
         graph_synced = False
         delta: sd.StructuralDelta | None = None
+        restored_sorted: list[str] = []
         try:
             for outcome in undo_steps(root, count):
                 undone.append(
@@ -5083,16 +5097,11 @@ class MCPToolsRegistry:
             error_msg = str(error)
         finally:
             restored_sorted = sorted(restored)
-            if restored_sorted:
-                sync_error = self._validate_undo_graph_target(root, name)
-                if sync_error is None:
-                    delta, sync_error = self._observe_delta_sync(
-                        restored_sorted, project_name=name
-                    )
-                graph_synced = delta is not None and sync_error is None
-                if sync_error is not None and error_msg is None:
-                    error_msg = sync_error
-
+            delta, graph_synced, sync_error = self._sync_undone_files(
+                root, name, restored_sorted
+            )
+            if sync_error is not None and error_msg is None:
+                error_msg = sync_error
         payload = {
             cs.KEY_UNDONE: undone,
             cs.KEY_RESTORED_FILES: restored_sorted,

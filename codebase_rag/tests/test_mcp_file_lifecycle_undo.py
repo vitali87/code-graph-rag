@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -26,9 +25,7 @@ def anyio_backend() -> str:
 
 
 @pytest.fixture(autouse=True)
-def _isolated_sqlite_env(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[None]:
+def _isolated_sqlite_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "1")
     monkeypatch.setattr(settings, "SKIP_EMBEDDINGS", True)
     monkeypatch.setattr(settings, "GRAPH_BACKEND", DIALECT_SQLITE)
@@ -36,7 +33,6 @@ def _isolated_sqlite_env(
     monkeypatch.setenv("CGR_HOME", str(tmp_path / "cgr_home"))
     monkeypatch.setattr(settings, "SQLITE_GRAPH_PATH", tmp_path / "graph.db")
     monkeypatch.setenv("SQLITE_GRAPH_PATH", str(tmp_path / "graph.db"))
-    yield
 
 
 def _setup_registry(repo: Path) -> tuple[MemgraphIngestor, MCPToolsRegistry, str]:
