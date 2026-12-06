@@ -17,18 +17,21 @@ from ..utils.path_utils import base_module_qn
 from .contract import Expectation, Reingest
 from .crud_shared import (
     CLASS_CONTAINER_LABELS,
+    CrudEnforcementContext,
     class_insertion_edit,
     defined_names_in_snippet,
     detect_newline,
+    enforce_crud,
     find_definition_node,
     import_insertion_edit,
+    indexed_module_qn,
     parse_source,
     reindent_block,
     validate_repo_path,
 )
 from .crud_types import AddSymbolReport, CrudRefused
-from .extract_transaction import _commit, _enforce
-from .patcher import Patcher, SpanEdit
+from .extract_transaction import _commit
+from .patcher import Patcher, SpanEdit, apply_span_edits
 from .transaction import EditTransaction
 
 
@@ -56,12 +59,19 @@ class SymbolAdder:
         self.reingest = reingest
         self._parsers = dict(load_parsers()[0])
 
-    def _resolve_graph_target(self, target: str) -> tuple[str, DefinitionRow] | None:
+    def _resolve_exact_graph_target(
+        self, target: str
+    ) -> tuple[str, DefinitionRow] | None:
         definition = graph_query.definition(
             self.fetch_all, self.project, target, self.repo_root
         )
         if definition["found"] and definition["path"]:
             return target, definition
+        return None
+
+    def _resolve_fuzzy_graph_target(
+        self, target: str
+    ) -> tuple[str, DefinitionRow] | None:
         matches = graph_query.resolve(self.fetch_all, self.project, target)
         if len(matches) == 1:
             resolved_qn = matches[0]["qualified_name"]
@@ -90,31 +100,41 @@ class SymbolAdder:
             definition["start_line"] or 1,
             definition["end_line"] or 1,
             name,
+            start_col=definition["start_col"],
         )
         if node is None:
             raise CrudRefused(cs.CRUD_NO_CLASS_BODY.format(qn=qn, path=path))
         return _TargetPlan(path, qn, True, node, False)
 
+    def _plan_graph_container(
+        self, target: str, qn: str, definition: DefinitionRow, patcher: Patcher
+    ) -> _TargetPlan:
+        path = validate_repo_path(self.repo_root, definition["path"] or "")
+        label = str(definition["label"] or "")
+        if label in CLASS_CONTAINER_LABELS:
+            return self._plan_class_target(qn, definition, path, patcher)
+        if label == cs.NodeLabel.MODULE.value:
+            return _TargetPlan(path, qn, False, None, False)
+        raise CrudRefused(
+            cs.CRUD_TARGET_NOT_CONTAINER.format(target=target, label=label)
+        )
+
     def _resolve_target(self, target: str, patcher: Patcher) -> _TargetPlan:
+        # Exact graph container QNs (including extension-disambiguated modules like
+        # `project.util.py`) always take precedence over suffix-based path inference.
+        if exact := self._resolve_exact_graph_target(target):
+            return self._plan_graph_container(target, exact[0], exact[1], patcher)
         if get_language_for_extension(Path(target).suffix) is None:
-            resolved = self._resolve_graph_target(target)
-            if resolved is not None:
-                qn, definition = resolved
-                path = validate_repo_path(self.repo_root, definition["path"] or "")
-                label = str(definition["label"] or "")
-                if label in CLASS_CONTAINER_LABELS:
-                    return self._plan_class_target(qn, definition, path, patcher)
-                if label == cs.NodeLabel.MODULE.value:
-                    return _TargetPlan(path, qn, False, None, False)
-                raise CrudRefused(
-                    cs.CRUD_TARGET_NOT_CONTAINER.format(target=target, label=label)
+            if resolved := self._resolve_fuzzy_graph_target(target):
+                return self._plan_graph_container(
+                    target, resolved[0], resolved[1], patcher
                 )
 
         # Match a repo-relative file path (existing or new).
         rel = validate_repo_path(self.repo_root, target)
         full = self.repo_root / rel
         if full.is_file():
-            module_qn = base_module_qn(Path(rel), self.project)
+            module_qn = indexed_module_qn(self.fetch_all, self.project, rel)
             return _TargetPlan(rel, module_qn, False, None, False)
         if Path(rel).suffix:
             # Verify grammar exists before creating a new source file.
@@ -128,6 +148,8 @@ class SymbolAdder:
     def _check_collisions(
         self, target: str, scope_qn: str, names: list[str]
     ) -> list[str]:
+        if not names:
+            raise CrudRefused(cs.CRUD_NO_DEFINITION_IN_SOURCE)
         expected_qns: list[str] = []
         colliding: list[str] = []
         for name in names:
@@ -148,12 +170,18 @@ class SymbolAdder:
         snippet: str,
         imports: Sequence[str],
     ) -> tuple[bytes, bool]:
-        header = "\n".join(line.strip() for line in imports if line.strip())
-        body = reindent_block(snippet, "", "\n")
-        content = f"{header}\n\n\n{body}\n" if header else f"{body}\n"
-        raw = content.encode(cs.ENCODING_UTF8)
-        language, root = parse_source(path, raw, self._parsers)
-        _ = language
+        language, _ = parse_source(path, b"", self._parsers)
+        body = reindent_block(
+            snippet, "", "\n", language=language, parsers=self._parsers
+        )
+        raw = f"{body}\n".encode(cs.ENCODING_UTF8)
+        _, root = parse_source(path, raw, self._parsers)
+        if imp_edit := import_insertion_edit(raw, root, imports, "\n"):
+            # Separate newly inserted imports cleanly from the following declaration.
+            extra = b"\n" if not raw[imp_edit.end :].startswith(b"\n") else b""
+            padded = SpanEdit(imp_edit.start, imp_edit.end, imp_edit.text + extra)
+            raw = apply_span_edits(raw, [padded])
+            _, root = parse_source(path, raw, self._parsers)
         return raw, not root.has_error
 
     def _plan_existing(
@@ -176,11 +204,21 @@ class SymbolAdder:
         if plan.is_class and plan.class_node is not None:
             edits.append(
                 class_insertion_edit(
-                    source, language, plan.class_node, snippet, newline
+                    source,
+                    language,
+                    plan.class_node,
+                    snippet,
+                    newline,
+                    parsers=self._parsers,
                 )
             )
         else:
-            block = reindent_block(snippet, "", newline) + newline
+            block = (
+                reindent_block(
+                    snippet, "", newline, language=language, parsers=self._parsers
+                )
+                + newline
+            )
             if source.strip():
                 sep = newline * 2 if source.endswith(b"\n") else newline * 3
                 if source.endswith(b"\n\n") or source.endswith(b"\r\n\r\n"):
@@ -218,7 +256,7 @@ class SymbolAdder:
             )
             return early, expected_qns, (), "", "", ""
         tx = EditTransaction(self.repo_root)
-        tx.stage(plan.path, raw)
+        tx.stage(plan.path, raw, expected_before=None)
         if dry_run:
             diff = tx.diff()
             tx.rollback()
@@ -309,6 +347,7 @@ class SymbolAdder:
         expectation = Expectation(
             operation=cs.CONTRACT_OP_ADD_SYMBOL,
             added=tuple(expected_qns),
+            require_added=True,
             symbol_count_unchanged=False,
             caller_count_unchanged=False,
             no_unexpected_rename=True,
@@ -316,28 +355,32 @@ class SymbolAdder:
             no_new_cycle=True,
             no_new_duplicate=not allow_duplicates,
         )
-        enforced = _enforce(
-            report.files,
-            report.transaction_id,
-            report.message,
-            expectation,
-            self.fetch_all,
-            self.project,
-            self.repo_root,
-            reingest,
-            cs.CRUD_ADD_CONTRACT_FAILED,
+        enforced = enforce_crud(
+            CrudEnforcementContext(
+                files=report.files,
+                transaction_id=report.transaction_id,
+                message=report.message,
+                expectation=expectation,
+                fetch_all=self.fetch_all,
+                project=self.project,
+                repo_root=self.repo_root,
+                reingest=reingest,
+                failure_template=cs.CRUD_ADD_CONTRACT_FAILED,
+                strict=True,
+            )
         )
-        actual_added = (
+        measured_added = (
             tuple(enforced.verdict.delta["symbols"]["added"])
             if enforced.verdict and enforced.verdict.delta
-            else tuple(expected_qns)
+            else ()
         )
         return report._replace(
             applied=enforced.applied,
-            added_symbols=actual_added or tuple(expected_qns),
+            added_symbols=measured_added,
             message=enforced.message,
             verdict=enforced.verdict,
             graph_incomplete=enforced.graph_incomplete,
+            rollback_failed=enforced.rollback_failed,
         )
 
     def _run(

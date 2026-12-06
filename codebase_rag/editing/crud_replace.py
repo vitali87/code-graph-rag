@@ -5,17 +5,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from loguru import logger
-
 from .. import constants as cs
 from .. import graph_query
 from ..graph_query import QueryFn
-from ..graph_updater import ReingestAborted
 from ..parser_loader import load_parsers
-from .contract import Expectation, Reingest, measure, verify
+from .contract import Expectation, Reingest
 from .crud_shared import (
     EDITABLE_LABELS,
+    CrudEnforcementContext,
     detect_newline,
+    enforce_crud,
     find_definition_node,
     import_insertion_edit,
     line_indent,
@@ -25,7 +24,7 @@ from .crud_shared import (
     validate_repo_path,
 )
 from .crud_types import CrudRefused, ReplaceSymbolReport
-from .extract_transaction import _commit, _enforce
+from .extract_transaction import _commit
 from .patcher import Patcher
 from .transaction import EditTransaction
 
@@ -48,7 +47,7 @@ class SymbolReplacer:
 
     def _plan(
         self, qn: str, new_source: str, imports: Sequence[str]
-    ) -> tuple[str, Patcher]:
+    ) -> tuple[str, Patcher, tuple[str, int, int]]:
         if not new_source.strip():
             raise CrudRefused(cs.CRUD_EMPTY_SOURCE)
         definition = graph_query.definition(
@@ -71,6 +70,7 @@ class SymbolReplacer:
             definition["start_line"] or 1,
             definition["end_line"] or 1,
             name,
+            start_col=definition["start_col"],
         )
         if node is None:
             raise CrudRefused(cs.EDIT_NO_DEFINITION.format(qn=qn, path=path))
@@ -80,26 +80,38 @@ class SymbolReplacer:
         line_start = file_bytes.rfind(b"\n", 0, outer.start_byte) + 1
         shares_prefix = bool(file_bytes[line_start : outer.start_byte].strip())
         replace_start = outer.start_byte if shares_prefix else line_start
-        formatted = reindent_block(new_source, indent, newline)
+        formatted = reindent_block(
+            new_source, indent, newline, language=language, parsers=self._parsers
+        )
         if shares_prefix:
             formatted = formatted.lstrip(" \t")
         replacement = formatted.encode(cs.ENCODING_UTF8)
-        if imp_edit := import_insertion_edit(file_bytes, root, imports, newline):
+        orig_start_line = file_bytes[:replace_start].count(b"\n") + 1
+        line_shift = 0
+        if imp_edit := import_insertion_edit(
+            file_bytes, root, imports, newline, before_byte=replace_start
+        ):
             if imp_edit.end < replace_start or imp_edit.start >= outer.end_byte:
                 patcher.replace_span(
                     path, (imp_edit.start, imp_edit.end), imp_edit.text
                 )
+                if imp_edit.end < replace_start:
+                    line_shift = imp_edit.text.count(b"\n") - file_bytes[
+                        imp_edit.start : imp_edit.end
+                    ].count(b"\n")
             elif imp_edit.start == imp_edit.end == replace_start:
-                replacement = (
-                    imp_edit.text + newline.encode(cs.ENCODING_UTF8) + replacement
-                )
+                prefix_bytes = imp_edit.text + newline.encode(cs.ENCODING_UTF8)
+                line_shift = prefix_bytes.count(b"\n")
+                replacement = prefix_bytes + replacement
         patcher.replace_span(path, (replace_start, outer.end_byte), replacement)
-        return path, patcher
+        new_start_line = orig_start_line + line_shift
+        new_end_line = new_start_line + formatted.count("\n")
+        return path, patcher, (path, new_start_line, new_end_line)
 
     def preview(
         self, qn: str, source: str, imports: Sequence[str] = ()
     ) -> ReplaceSymbolReport:
-        path, patcher = self._plan(qn, source, imports)
+        path, patcher, _span = self._plan(qn, source, imports)
         tx = EditTransaction(self.repo_root)
         results = patcher.stage_into(tx)
         broken = [k for k, r in results.items() if r.parses is False]
@@ -133,7 +145,9 @@ class SymbolReplacer:
         *,
         strict: bool = False,
     ) -> ReplaceSymbolReport:
-        path, patcher = self._plan(qn, source, imports)
+        if strict and self.reingest is None:
+            raise CrudRefused(cs.CRUD_STRICT_REQUIRES_REINGEST)
+        path, patcher, affected_span = self._plan(qn, source, imports)
         outcome, broken = _commit(patcher, self.repo_root, None)
         if broken or outcome is None:
             return ReplaceSymbolReport(
@@ -164,50 +178,30 @@ class SymbolReplacer:
             caller_count_unchanged=False,
             no_unexpected_rename=False,
             no_dangling=True,
+            no_dangling_importers=True,
             no_new_cycle=True,
             no_new_duplicate=True,
             affected_callers=(qn,),
+            affected_span=affected_span,
         )
-        if strict:
-            enforced = _enforce(
-                outcome.files,
-                outcome.transaction_id,
-                outcome.message,
-                expectation,
-                self.fetch_all,
-                self.project,
-                self.repo_root,
-                reingest,
-                cs.CRUD_REPLACE_CONTRACT_FAILED,
+        enforced = enforce_crud(
+            CrudEnforcementContext(
+                files=outcome.files,
+                transaction_id=outcome.transaction_id,
+                message=outcome.message,
+                expectation=expectation,
+                fetch_all=self.fetch_all,
+                project=self.project,
+                repo_root=self.repo_root,
+                reingest=reingest,
+                failure_template=cs.CRUD_REPLACE_CONTRACT_FAILED,
+                strict=strict,
             )
-            return report._replace(
-                applied=enforced.applied,
-                message=enforced.message,
-                verdict=enforced.verdict,
-                graph_incomplete=enforced.graph_incomplete,
-            )
-        return self._attach_verdict(
-            report, outcome.files, outcome.message, expectation, reingest
         )
-
-    def _attach_verdict(
-        self,
-        report: ReplaceSymbolReport,
-        files: tuple[str, ...],
-        message: str,
-        expectation: Expectation,
-        reingest: Reingest,
-    ) -> ReplaceSymbolReport:
-        try:
-            delta = measure(
-                self.fetch_all, self.project, self.repo_root, files, reingest
-            )
-        except Exception as error:  # noqa: BLE001
-            unmeasured = cs.EDIT_CONTRACT_UNMEASURED.format(error=error)
-            logger.warning(unmeasured)
-            return report._replace(
-                message=unmeasured,
-                graph_incomplete=not isinstance(error, ValueError | ReingestAborted),
-            )
-        verdict = verify(expectation, delta)
-        return report._replace(message=message, verdict=verdict)
+        return report._replace(
+            applied=enforced.applied,
+            message=enforced.message,
+            verdict=enforced.verdict,
+            graph_incomplete=enforced.graph_incomplete,
+            rollback_failed=enforced.rollback_failed,
+        )

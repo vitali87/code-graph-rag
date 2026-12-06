@@ -41,7 +41,10 @@ def _fast_sqlite_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
 
 
 def _index_repo(
-    repo: Path, db_path: Path
+    repo: Path,
+    db_path: Path,
+    *,
+    exclude_paths: frozenset[str] | None = None,
 ) -> tuple[MemgraphIngestor, GraphUpdater, str]:
     settings.SQLITE_GRAPH_PATH = db_path
     parsers, queries = load_parsers()
@@ -54,6 +57,7 @@ def _index_repo(
         parsers=parsers,
         queries=queries,
         project_name=project,
+        exclude_paths=exclude_paths,
     )
     updater.run()
     return ingestor, updater, project
@@ -201,17 +205,33 @@ class TestAddSymbol:
             assert graph_query.definition(
                 ingestor.fetch_all, project, f"{project}.pkg.fresh.compute", repo
             )["found"]
+        finally:
+            ingestor.__exit__(None, None, None)
 
+    def test_add_symbol_creates_new_go_file_with_imports_after_package(
+        self, tmp_path: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.GO not in parsers:
+            pytest.skip("Go tree-sitter grammar unavailable")
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "main.py").write_text("def root():\n    return 0\n", encoding="utf-8")
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
             go_report = add_symbol(
                 repo,
                 ingestor.fetch_all,
                 project,
                 "calc.go",
                 "package calc\n\nfunc Double(n int) int {\n\treturn n * 2\n}\n",
+                imports=['import "fmt"'],
                 reingest=updater.reingest,
             )
             assert go_report.applied is True
-            assert (repo / "calc.go").is_file()
+            go_text = (repo / "calc.go").read_text(encoding="utf-8")
+            assert go_text.index("package calc") < go_text.index('import "fmt"')
+            assert go_text.index('import "fmt"') < go_text.index("func Double")
         finally:
             ingestor.__exit__(None, None, None)
 
@@ -904,5 +924,476 @@ class TestCrudEdgeCasesFromReviews:
             assert "def unrelated(x):" in (repo / "mixed.py").read_text(
                 encoding="utf-8"
             )
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_strict_replace_catches_invalid_decorator_and_dangling_importer(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "lib.py").write_text(
+            "def deco(fn):\n    return fn\n\ndef target(x):\n    return x\n",
+            encoding="utf-8",
+        )
+        (repo / "entry.py").write_text(
+            "from lib import target\n\n__all__ = ['target']\n", encoding="utf-8"
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            # strict=True without reingest must refuse before writing.
+            with pytest.raises(CrudRefused, match="re-ingest"):
+                replace_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    f"{project}.lib.target",
+                    "def target(x):\n    return x + 1\n",
+                    strict=True,
+                )
+
+            # Invalid decorator call on replaced definition must fail strict=True.
+            bad_deco = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.lib.target",
+                "@deco(1, 2)\ndef target(x):\n    return x\n",
+                strict=True,
+                reingest=updater.reingest,
+            )
+            assert bad_deco.applied is False
+            assert bad_deco.verdict is not None and not bad_deco.verdict.ok
+            assert "@deco" not in (repo / "lib.py").read_text(encoding="utf-8")
+
+            # Renaming via replace_symbol(strict=True) with dangling re-export fails.
+            dangling = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.lib.target",
+                "def renamed_target(x):\n    return x\n",
+                strict=True,
+                reingest=updater.reingest,
+            )
+            assert dangling.applied is False
+            assert dangling.verdict is not None and not dangling.verdict.ok
+            assert any("dangling importers" in f for f in dangling.verdict.failures)
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_add_symbol_collision_with_disambiguated_module_and_no_def_refused(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "util.py").write_text("def helper():\n    return 1\n", encoding="utf-8")
+        (repo / "util.js").write_text(
+            "function jsHelper() { return 2; }\n", encoding="utf-8"
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            # Comment-only snippet has no definition -> refused.
+            with pytest.raises(CrudRefused, match="no supported symbol"):
+                add_symbol(repo, ingestor.fetch_all, project, "util.py", "# comment")
+
+            # Exact disambiguated module QN targets util.py rather than creating a file.
+            added = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.util.py",
+                "def extra():\n    return 3\n",
+                reingest=updater.reingest,
+            )
+            assert added.applied is True
+            assert added.path == "util.py"
+            assert not (repo / f"{project}.util.py").exists()
+
+            # Path-based collision check uses the indexed disambiguated module QN.
+            with pytest.raises(CrudRefused, match="already defines helper"):
+                add_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    "util.py",
+                    "def helper():\n    return 99\n",
+                    dry_run=True,
+                )
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_add_symbol_rolls_back_when_file_excluded_from_graph(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "main.py").write_text("def root():\n    return 0\n", encoding="utf-8")
+        ingestor, updater, project = _index_repo(
+            repo,
+            tmp_path / "graph.db",
+            exclude_paths=frozenset({"ignored.py"}),
+        )
+        try:
+            report = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "ignored.py",
+                "def extra():\n    return 1\n",
+                reingest=updater.reingest,
+            )
+            assert report.applied is False
+            assert report.verdict is not None and not report.verdict.ok
+            assert not (repo / "ignored.py").exists()
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_replace_preserves_multiline_string_inserts_early_import_and_rejects_stale_source(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "mod.py").write_text(
+            "def early(x):\n    return x\n\n"
+            "import os\n\n"
+            "class Box:\n"
+            "    def show(self):\n"
+            "        return 'old'\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            # Import needed at definition time must be placed BEFORE `def early`.
+            r_imp = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.mod.early",
+                "def early(x=math.pi):\n    return x\n",
+                imports=["import math"],
+                reingest=updater.reingest,
+            )
+            assert r_imp.applied is True
+            text = (repo / "mod.py").read_text(encoding="utf-8")
+            assert text.index("import math") < text.index("def early(x=math.pi):")
+
+            # Multiline triple-quoted string content and whitespace lines survive reindent.
+            r_str = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.mod.Box.show",
+                'def show(self):\n    return """line1\nline2\n   \nline3"""\n',
+                reingest=updater.reingest,
+            )
+            assert r_str.applied is True
+            ns: dict[str, object] = {}
+            exec((repo / "mod.py").read_text(encoding="utf-8"), ns)
+            box_cls = ns["Box"]
+            assert callable(box_cls)
+            assert box_cls().show() == "line1\nline2\n   \nline3"  # type: ignore[attr-defined]
+
+            # If source no longer defines `early` on those lines, refuse instead of editing `keep`.
+            updated = (
+                (repo / "mod.py")
+                .read_text(encoding="utf-8")
+                .replace("def early(", "def keep(")
+            )
+            (repo / "mod.py").write_text(updated, encoding="utf-8")
+            with pytest.raises(CrudRefused):
+                replace_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    f"{project}.mod.early",
+                    "def early():\n    return 0\n",
+                    dry_run=True,
+                )
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_same_line_js_methods_selected_by_column(self, tmp_path: Path) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.JS not in parsers:
+            pytest.skip("JavaScript tree-sitter grammar unavailable")
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "pair.js").write_text(
+            "class A { run() { return 1; } } class B { run() { return 2; } }\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            r = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.pair.A.run",
+                "run() { return 10; }",
+                reingest=updater.reingest,
+            )
+            assert r.applied is True
+            text = (repo / "pair.js").read_text(encoding="utf-8")
+            assert "class A { run() { return 10; } }" in text
+            assert "class B { run() { return 2; } }" in text
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_delete_reexport_docstring_all_string_literal_and_capture_gap(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "lib.py").write_text(
+            '"""Example: __all__ = ["obsolete"]"""\n\n'
+            '__all__ = ["obsolete", "keep"]\n\n'
+            "def obsolete():\n    return 1\n\n"
+            "def keep():\n    return 2\n",
+            encoding="utf-8",
+        )
+        (repo / "api.py").write_text(
+            'from lib import obsolete\n\n__all__ = ["obsolete"]\n', encoding="utf-8"
+        )
+        (repo / "consumer.py").write_text(
+            'from lib import obsolete\n\nLABEL = "obsolete"\n', encoding="utf-8"
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            # Explicit re-export in non-__init__.py api.py must block safe delete.
+            with pytest.raises(CrudRefused) as exc_info:
+                delete_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    f"{project}.lib.obsolete",
+                    reingest=updater.reingest,
+                )
+            assert any(u["path"] == "api.py" for u in exc_info.value.usages)
+
+            # Remove re-export from api.py and re-index; consumer.py still has string "obsolete".
+            (repo / "api.py").write_text("X = 1\n", encoding="utf-8")
+            updater.reingest(["api.py"])
+            deleted = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.lib.obsolete",
+                reingest=updater.reingest,
+            )
+            assert deleted.applied is True
+            lib_text = (repo / "lib.py").read_text(encoding="utf-8")
+            # Docstring must stay intact; real __all__ must be cleaned.
+            assert '"""Example: __all__ = ["obsolete"]"""' in lib_text
+            assert '__all__ = ["keep"]' in lib_text
+            # Unused import in consumer.py must be removed despite string literal "obsolete".
+            consumer_text = (repo / "consumer.py").read_text(encoding="utf-8")
+            assert "from lib import obsolete" not in consumer_text
+            assert 'LABEL = "obsolete"' in consumer_text
+
+            # Capture gap (omitted CALLS) must refuse safe delete unless force=True.
+            ingestor.execute_write(
+                "MATCH (p:Project {name: $name}) "
+                "SET p.captured_relationships = ['DEFINES', 'IMPORTS']",
+                {"name": project},
+            )
+            with pytest.raises(CrudRefused, match="omitted usage relationships"):
+                delete_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    f"{project}.lib.keep",
+                    dry_run=True,
+                )
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_transaction_refuses_stale_baseline_and_enforcer_reports_aborted_or_conflicted_rollback(
+        self, tmp_path: Path
+    ) -> None:
+        from codebase_rag.editing.patcher import Patcher
+        from codebase_rag.editing.transaction import (
+            EditTransaction,
+            TransactionConflict,
+        )
+        from codebase_rag.graph_updater import ReingestAborted
+
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "mod.py").write_text("def target(x):\n    return x\n", encoding="utf-8")
+        (repo / "caller.py").write_text(
+            "from mod import target\n\ndef run():\n    return target(1)\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            # Staging a patch whose file changed on disk since planning raises TransactionConflict.
+            patcher = Patcher(repo)
+            _ = patcher.source("mod.py")
+            patcher.replace_span("mod.py", (0, 3), "def")
+            (repo / "mod.py").write_text(
+                "def target(x):\n    return x + 1  # concurrent\n", encoding="utf-8"
+            )
+            tx = EditTransaction(repo)
+            with pytest.raises(TransactionConflict):
+                patcher.stage_into(tx)
+            tx.rollback()
+
+            # Staging a new file when another process already created it raises TransactionConflict.
+            (repo / "raced.py").write_text("X = 1\n", encoding="utf-8")
+            tx2 = EditTransaction(repo)
+            with pytest.raises(TransactionConflict):
+                tx2.stage("raced.py", b"Y = 2\n", expected_before=None)
+            tx2.rollback()
+            (repo / "raced.py").unlink()
+            (repo / "mod.py").write_text(
+                "def target(x):\n    return x\n", encoding="utf-8"
+            )
+
+            # Aborted reingest in strict mode rolls back files cleanly.
+            def aborting_reingest(_paths: list[str]) -> object:
+                raise ReingestAborted("sync refused")
+
+            aborted = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.mod.target",
+                "def target(x):\n    return x + 5\n",
+                strict=True,
+                reingest=aborting_reingest,  # type: ignore[arg-type]
+            )
+            assert aborted.applied is False
+            assert aborted.rollback_failed is False
+            assert "return x\n" in (repo / "mod.py").read_text(encoding="utf-8")
+
+            # Aborted reingest in advisory mode marks graph_incomplete=True.
+            adv_aborted = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.mod.target",
+                "def target(x):\n    return x + 5\n",
+                strict=False,
+                reingest=aborting_reingest,  # type: ignore[arg-type]
+            )
+            assert adv_aborted.applied is True
+            assert adv_aborted.graph_incomplete is True
+            (repo / "mod.py").write_text(
+                "def target(x):\n    return x\n", encoding="utf-8"
+            )
+            updater.reingest(["mod.py"])
+
+            # When rollback conflicts (file edited externally during reingest), applied stays True
+            # and rollback_failed is True.
+            def reingest_then_conflict(paths: list[str]) -> object:
+                res = updater.reingest(paths)
+                (repo / "mod.py").write_text(
+                    "def target(x, y):\n    return x + y  # external edit\n",
+                    encoding="utf-8",
+                )
+                return res
+
+            conflicted = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.mod.target",
+                "def target(x, y):\n    return x + y\n",
+                strict=True,
+                reingest=reingest_then_conflict,  # type: ignore[arg-type]
+            )
+            assert conflicted.applied is True
+            assert conflicted.rollback_failed is True
+            assert conflicted.transaction_id != ""
+            assert conflicted.verdict is not None and not conflicted.verdict.ok
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    @pytest.mark.anyio
+    async def test_mcp_delete_preview_incomplete_and_marker_error_propagation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from contextlib import contextmanager
+
+        from codebase_rag import sync_lock
+        from codebase_rag.mcp.tools import MCPToolsRegistry
+
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "mod.py").write_text(
+            "def dead():\n    return 1\n\ndef alive():\n    return 2\n",
+            encoding="utf-8",
+        )
+        ingestor, _updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            registry = MCPToolsRegistry(
+                project_root=str(repo),
+                ingestor=ingestor,
+                cypher_gen=None,  # type: ignore[arg-type]
+            )
+            # Incomplete graph must refuse delete_symbol even for dry_run=True.
+            registry._graph_incomplete = True
+            registry._incomplete_project = project
+            preview_refused = await registry.delete_symbol(
+                qualified_name=f"{project}.mod.dead", dry_run=True
+            )
+            assert isinstance(preview_refused, dict)
+            assert cs.DICT_KEY_ERROR in preview_refused
+            registry._graph_incomplete = False
+            registry._incomplete_project = None
+
+            # Verify delete_symbol apply acquires repo_sync_lock(..., wait=True).
+            lock_calls: list[bool] = []
+            orig_lock = sync_lock.repo_sync_lock
+
+            @contextmanager
+            def tracking_lock(root: Path, proj: str, *, wait: bool = False):
+                lock_calls.append(wait)
+                with orig_lock(root, proj, wait=wait):
+                    yield
+
+            monkeypatch.setattr(sync_lock, "repo_sync_lock", tracking_lock)
+
+            # Failed marker clear after successful CRUD reingest propagates error
+            # while keeping applied=True and transaction_id.
+            monkeypatch.setattr(
+                registry,
+                "_require_marker_cleared",
+                lambda _proj: "marker clear failed",
+            )
+            applied = await registry.delete_symbol(
+                qualified_name=f"{project}.mod.dead", dry_run=False
+            )
+            assert isinstance(applied, dict)
+            assert applied["applied"] is True
+            assert applied["transaction_id"] != ""
+            assert applied[cs.DICT_KEY_ERROR] == "marker clear failed"
+            # Outer MCP lock + nested reingest lock both held with wait=True.
+            assert lock_calls and all(lock_calls) and len(lock_calls) >= 2
+
+            # Cold hydration that purged legacy structure (>0) must NOT clear marker.
+            cleared_projects: list[str] = []
+            monkeypatch.setattr(
+                registry,
+                "_require_marker_cleared",
+                lambda proj: cleared_projects.append(proj) or None,
+            )
+
+            def fake_guarded(
+                _proj: str,
+                _clear_errors: list[str] | None = None,
+                purged: list[int | None] | None = None,
+            ):
+                registry._live_updater = _updater
+                if purged is not None:
+                    purged.append(3)
+                return lambda _paths: None  # type: ignore[return-value]
+
+            registry._live_updater = None
+            monkeypatch.setattr(registry, "_guarded_rename_reingest", fake_guarded)
+            _reingest, release = registry._signature_reingest(project)
+            release(False)
+            assert cleared_projects == []
         finally:
             ingestor.__exit__(None, None, None)

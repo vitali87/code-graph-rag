@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 from tree_sitter import Node
 
@@ -14,32 +14,48 @@ from .. import graph_query
 from ..graph_query import QueryFn
 from ..parser_loader import load_parsers
 from ..types_defs import ResultValue
-from ..utils.path_utils import base_module_qn
 from .contract import Expectation, Reingest
 from .crud_shared import (
     EDITABLE_LABELS,
+    CrudEnforcementContext,
     detect_newline,
+    enforce_crud,
     find_definition_node,
+    indexed_module_qn,
     line_indent,
     outer_definition_node,
     parse_source,
     validate_repo_path,
 )
 from .crud_types import CrudRefused, DeleteSymbolReport, SymbolUsage
-from .extract_transaction import _commit, _enforce
+from .extract_transaction import _commit
+from .imports import ImportSite
 from .inline_operation import (
+    _IDENTIFIERS,
+    _NON_READ_FIELDS,
     _import_site,
-    _names,
+    _read_field,
     _statement_at,
     _statement_cut,
     _statement_text,
+    _text,
+    _walk,
     _without_entry,
 )
 from .move import _cut_span
 from .patcher import Patcher, SpanEdit, apply_span_edits, line_col_to_byte
 from .transaction import EditTransaction
 
-_ALL_ENTRY_PATTERN = r"""(?P<prefix>,\s*)?['"]{name}['"](?P<suffix>\s*,)?"""
+_DELETE_REQUIRED_RELS = frozenset(
+    {
+        cs.RelationshipType.CALLS,
+        cs.RelationshipType.REFERENCES,
+        cs.RelationshipType.IMPORTS,
+        cs.RelationshipType.OVERRIDES,
+        cs.RelationshipType.INHERITS,
+        cs.RelationshipType.IMPLEMENTS,
+    }
+)
 
 
 def _is_inside_deleted(owner: str, qn: str) -> bool:
@@ -54,7 +70,96 @@ def _to_str(value: ResultValue | None) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _identifier_uses(root: Node, name: str) -> bool:
+    """Whether `name` still appears as a code identifier (excluding plain strings)."""
+    for n in _walk(root):
+        if (
+            n.type in _IDENTIFIERS or n.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER
+        ) and _text(n) == name:
+            if _read_field(n) not in _NON_READ_FIELDS:
+                return True
+    return False
+
+
+def _py_dunder_all_containers(root: Node) -> list[Node]:
+    """Top-level list/tuple RHS nodes of real `__all__ = [...]` / `(...)` assignments."""
+    containers: list[Node] = []
+    for child in root.named_children:
+        if child.type != cs.TS_EXPRESSION_STATEMENT:
+            continue
+        assign = next(
+            (sub for sub in child.named_children if sub.type == "assignment"), None
+        )
+        if assign is None:
+            continue
+        left = assign.child_by_field_name(cs.FIELD_LEFT)
+        right = assign.child_by_field_name(cs.FIELD_RIGHT)
+        if (
+            left is not None
+            and left.type == cs.TS_IDENTIFIER
+            and left.text == b"__all__"
+            and right is not None
+            and right.type in ("list", "tuple")
+        ):
+            containers.append(right)
+    return containers
+
+
+def _py_string_literal_value(node: Node) -> str | None:
+    if node.type != cs.TS_STRING or not node.text:
+        return None
+    raw = node.text.decode(cs.ENCODING_UTF8, errors="replace").strip()
+    if raw.startswith(("'''", '"""')) and len(raw) >= 6:
+        return raw[3:-3]
+    if len(raw) >= 2 and raw[0] in ("'", '"') and raw[-1] == raw[0]:
+        return raw[1:-1]
+    return None
+
+
+def _py_dunder_all_names(root: Node) -> set[str]:
+    names: set[str] = set()
+    for container in _py_dunder_all_containers(root):
+        for elem in container.named_children:
+            if (val := _py_string_literal_value(elem)) is not None:
+                names.add(val)
+    return names
+
+
+def _js_reexports_name(root: Node, local: str, statement: str) -> bool:
+    stripped = statement.lstrip()
+    if stripped.startswith("export "):
+        return True
+    for node in root.named_children:
+        if node.type != "export_statement":
+            continue
+        if _identifier_uses(node, local):
+            return True
+    return False
+
+
+def _format_updated_all_container(
+    source: bytes, container: Node, kept_nodes: list[Node]
+) -> SpanEdit:
+    opener = b"[" if container.type == "list" else b"("
+    closer = b"]" if container.type == "list" else b")"
+    if not kept_nodes:
+        return SpanEdit(container.start_byte, container.end_byte, opener + closer)
+    items = [source[n.start_byte : n.end_byte] for n in kept_nodes]
+    body = b", ".join(items)
+    if container.type == "tuple" and len(items) == 1:
+        body += b","
+    return SpanEdit(container.start_byte, container.end_byte, opener + body + closer)
+
+
 UsageRecorder = Callable[[SymbolUsage], None]
+
+
+class _DeleteTarget(NamedTuple):
+    qn: str
+    label: str
+    path: str
+    name: str
+    is_module_level: bool
 
 
 class SymbolDeleter:
@@ -91,13 +196,36 @@ class SymbolDeleter:
                 targets.append((child_qn, str(child_def["label"])))
         return targets
 
-    def _add_reexport_usages(self, path: str, name: str, record: UsageRecorder) -> None:
-        module_qn = base_module_qn(Path(path), self.project)
+    def _is_explicit_reexport(
+        self, patcher: Patcher, imp_path: str, local: str, statement: str
+    ) -> bool:
+        if Path(imp_path).name == cs.INIT_PY:
+            return True
+        try:
+            imp_source = patcher.source(imp_path)
+            language, imp_root = parse_source(imp_path, imp_source, self._parsers)
+        except Exception:  # noqa: BLE001
+            return False
+        if language == cs.SupportedLanguage.PYTHON:
+            return local in _py_dunder_all_names(imp_root)
+        if language in cs.JS_TS_LANGUAGES:
+            return _js_reexports_name(imp_root, local, statement)
+        return False
+
+    def _add_reexport_usages(
+        self, patcher: Patcher, path: str, name: str, record: UsageRecorder
+    ) -> None:
+        module_qn = indexed_module_qn(self.fetch_all, self.project, path)
         for row in graph_query.importers(self.fetch_all, self.project, module_qn):
             site = _import_site(row, name)
             if site is None or site.path == path:
                 continue
-            if Path(site.path).name != cs.INIT_PY:
+            local = site.alias or name
+            try:
+                statement = _statement_text(patcher.source(site.path), site)
+            except Exception:  # noqa: BLE001
+                statement = ""
+            if not self._is_explicit_reexport(patcher, site.path, local, statement):
                 continue
             record(
                 SymbolUsage(
@@ -112,10 +240,12 @@ class SymbolDeleter:
 
     def _collect_usages(
         self,
+        patcher: Patcher,
         qn: str,
         label: str,
         path: str,
         name: str,
+        *,
         is_module_level: bool,
     ) -> list[SymbolUsage]:
         project_prefix = f"{self.project}{cs.SEPARATOR_DOT}"
@@ -141,7 +271,7 @@ class SymbolDeleter:
             self._add_edge_usages(target_qn, target_label, project_prefix, record)
             self._add_hierarchy_usages(target_qn, target_label, record)
         if is_module_level:
-            self._add_reexport_usages(path, name, record)
+            self._add_reexport_usages(patcher, path, name, record)
         return usages
 
     def _add_caller_usages(self, target_qn: str, record: UsageRecorder) -> None:
@@ -236,72 +366,91 @@ class SymbolDeleter:
         ]
         return len(siblings) == 0
 
-    def _remove_from_py_all(self, source: bytes, name: str) -> list[SpanEdit]:
-        """Remove `name` from a simple `__all__ = [...]` or `(...)` literal in Python."""
-        text = source.decode(cs.ENCODING_UTF8, errors="replace")
-        match = re.search(r"__all__\s*=\s*([\[\(])([^\]\)]*)[\]\)]", text)
-        if match is None:
-            return []
-        opener = match.group(1)
-        inner_start, inner_end = match.span(2)
-        inner = text[inner_start:inner_end]
-        entry = re.search(_ALL_ENTRY_PATTERN.format(name=re.escape(name)), inner)
-        if entry is None:
-            return []
-        if entry.group("prefix") and entry.group("suffix"):
-            new_inner = inner[: entry.start()] + "," + inner[entry.end() :]
-        else:
-            new_inner = inner[: entry.start()] + inner[entry.end() :]
-        if opener == "(" and new_inner.strip() and "," not in new_inner:
-            new_inner = new_inner.rstrip() + ","
-        start_b = len(text[:inner_start].encode(cs.ENCODING_UTF8))
-        end_b = len(text[:inner_end].encode(cs.ENCODING_UTF8))
-        return [SpanEdit(start_b, end_b, new_inner.encode(cs.ENCODING_UTF8))]
+    def _remove_from_py_all(
+        self, source: bytes, root: Node, name: str
+    ) -> list[SpanEdit]:
+        """Remove `name` from module-level `__all__` AST assignments (never docstrings)."""
+        edits: list[SpanEdit] = []
+        for container in _py_dunder_all_containers(root):
+            children = list(container.named_children)
+            kept = [c for c in children if _py_string_literal_value(c) != name]
+            if len(kept) == len(children):
+                continue
+            edits.append(_format_updated_all_container(source, container, kept))
+        return edits
 
-    def _clean_importers(self, patcher: Patcher, path: str, name: str) -> list[str]:
-        module = base_module_qn(Path(path), self.project)
+    def _plan_single_importer_clean(
+        self, patcher: Patcher, site: ImportSite, local: str
+    ) -> SpanEdit | None:
+        imp_source = patcher.source(site.path)
+        start = line_col_to_byte(imp_source, site.line, site.col)
+        end = line_col_to_byte(imp_source, site.end_line, site.end_col)
+        statement = imp_source[start:end].decode(cs.ENCODING_UTF8, errors="replace")
+        if self._is_explicit_reexport(patcher, site.path, local, statement):
+            return None
+        replacement = _without_entry(statement, local)
+        if replacement == statement:
+            return None
+        if replacement is None:
+            _, imp_root = parse_source(site.path, imp_source, self._parsers)
+            stmt_node = _statement_at(imp_root, start, end)
+            if stmt_node is None:
+                return None
+            cut_start, cut_end = _statement_cut(imp_source, stmt_node)
+            edit = SpanEdit(cut_start, cut_end, b"")
+        else:
+            edit = SpanEdit(start, end, replacement.encode(cs.ENCODING_UTF8))
+        after = apply_span_edits(imp_source, [edit])
+        _, after_root = parse_source(site.path, after, self._parsers)
+        if _identifier_uses(after_root, local):
+            return None
+        return edit
+
+    def _clean_importers(
+        self, patcher: Patcher, qn: str, path: str, name: str, *, force: bool
+    ) -> list[str]:
+        module = indexed_module_qn(self.fetch_all, self.project, path)
         cleaned: list[str] = []
+        unremovable: list[SymbolUsage] = []
         for row in graph_query.importers(self.fetch_all, self.project, module):
             site = _import_site(row, name)
             if site is None or site.path == path:
                 continue
             local = site.alias or name
-            if Path(site.path).name == cs.INIT_PY:
-                continue
-            imp_source = patcher.source(site.path)
-            statement = _statement_text(imp_source, site)
-            replacement = _without_entry(statement, local)
-            if replacement == statement:
-                continue
-            start = line_col_to_byte(imp_source, site.line, site.col)
-            end = line_col_to_byte(imp_source, site.end_line, site.end_col)
-            if replacement is None:
-                _, imp_root = parse_source(site.path, imp_source, self._parsers)
-                stmt_node = _statement_at(imp_root, start, end)
-                if stmt_node is None:
-                    continue
-                cut_start, cut_end = _statement_cut(imp_source, stmt_node)
-                edit = SpanEdit(cut_start, cut_end, b"")
-            else:
-                edit = SpanEdit(start, end, replacement.encode(cs.ENCODING_UTF8))
-            after = apply_span_edits(imp_source, [edit])
-            _, after_root = parse_source(site.path, after, self._parsers)
-            if _names(after_root, local):
+            edit = self._plan_single_importer_clean(patcher, site, local)
+            if edit is None:
+                if not force:
+                    unremovable.append(
+                        SymbolUsage(
+                            kind=cs.RelationshipType.IMPORTS.value,
+                            owner=row["module"],
+                            path=site.path,
+                            line=site.line,
+                            col=site.col,
+                            resolution=cs.EdgeResolution.EXACT.value,
+                        )
+                    )
                 continue
             patcher.replace_span(site.path, (edit.start, edit.end), edit.text)
             cleaned.append(site.path)
+        if unremovable and not force:
+            sites = ", ".join(f"{u['path']}:{u['line']}" for u in unremovable)
+            raise CrudRefused(
+                cs.CRUD_DELETE_IMPORTER_UNREMOVABLE.format(qn=qn, sites=sites),
+                usages=unremovable,
+            )
         return sorted(set(cleaned))
 
     def _queue_deletion_edits(
         self,
         patcher: Patcher,
-        path: str,
+        target: _DeleteTarget,
         node: Node,
-        name: str,
-        is_module_level: bool,
+        *,
+        force: bool,
     ) -> list[str]:
-        source = patcher.source(path)
-        language, _ = parse_source(path, source, self._parsers)
+        source = patcher.source(target.path)
+        language, root = parse_source(target.path, source, self._parsers)
         outer = outer_definition_node(node)
         cut = _cut_span(source, node)
         # Never cut past the definition onto code shared with an enclosing
@@ -314,22 +463,42 @@ class SymbolDeleter:
         if self._needs_python_pass(language, outer):
             indent = line_indent(source, outer.start_byte)
             newline = detect_newline(source)
-            patcher.replace_span(path, (cut.start, cut.end), f"{indent}pass{newline}")
+            patcher.replace_span(
+                target.path, (cut.start, cut.end), f"{indent}pass{newline}"
+            )
         else:
-            patcher.replace_span(path, (cut.start, cut.end), "")
-        if not is_module_level:
+            patcher.replace_span(target.path, (cut.start, cut.end), "")
+        if not target.is_module_level:
             return []
         if language == cs.SupportedLanguage.PYTHON:
-            for all_edit in self._remove_from_py_all(source, name):
+            for all_edit in self._remove_from_py_all(source, root, target.name):
                 if all_edit.end <= cut.start or all_edit.start >= cut.end:
                     patcher.replace_span(
-                        path, (all_edit.start, all_edit.end), all_edit.text
+                        target.path, (all_edit.start, all_edit.end), all_edit.text
                     )
-        return self._clean_importers(patcher, path, name)
+        return self._clean_importers(
+            patcher, target.qn, target.path, target.name, force=force
+        )
+
+    def _check_capture_coverage(self, force: bool) -> None:
+        if force:
+            return
+        gap = graph_query.capture_gap(
+            self.fetch_all, self.project, _DELETE_REQUIRED_RELS
+        )
+        if gap is not None:
+            raise CrudRefused(
+                cs.CRUD_DELETE_CAPTURE_INCOMPLETE.format(
+                    project=self.project,
+                    groups=", ".join(gap["groups"]),
+                    relationships=", ".join(gap["relationships"]),
+                )
+            )
 
     def _plan(
         self, qn: str, force: bool
     ) -> tuple[str, list[SymbolUsage], list[str], Patcher]:
+        self._check_capture_coverage(force)
         definition = graph_query.definition(
             self.fetch_all, self.project, qn, self.repo_root
         )
@@ -342,15 +511,17 @@ class SymbolDeleter:
         name = (definition["name"] or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]).split(
             "(", maxsplit=1
         )[0]
-        module_qn = base_module_qn(Path(path), self.project)
+        module_qn = indexed_module_qn(self.fetch_all, self.project, path)
         is_module_level = qn == f"{module_qn}{cs.SEPARATOR_DOT}{name}"
-        usages = self._collect_usages(qn, label, path, name, is_module_level)
+        patcher = Patcher(self.repo_root, parsers=self._parsers)
+        usages = self._collect_usages(
+            patcher, qn, label, path, name, is_module_level=is_module_level
+        )
         if usages and not force:
             raise CrudRefused(
                 cs.CRUD_DELETE_HAS_USAGES.format(qn=qn, count=len(usages)),
                 usages=usages,
             )
-        patcher = Patcher(self.repo_root, parsers=self._parsers)
         source = patcher.source(path)
         language, root = parse_source(path, source, self._parsers)
         node = find_definition_node(
@@ -360,12 +531,12 @@ class SymbolDeleter:
             definition["start_line"] or 1,
             definition["end_line"] or 1,
             name,
+            start_col=definition["start_col"],
         )
         if node is None:
             raise CrudRefused(cs.EDIT_NO_DEFINITION.format(qn=qn, path=path))
-        removed_imports = self._queue_deletion_edits(
-            patcher, path, node, name, is_module_level
-        )
+        target = _DeleteTarget(qn, label, path, name, is_module_level)
+        removed_imports = self._queue_deletion_edits(patcher, target, node, force=force)
         return path, usages, removed_imports, patcher
 
     def preview(self, qn: str, force: bool = False) -> DeleteSymbolReport:
@@ -439,21 +610,25 @@ class SymbolDeleter:
                 no_new_cycle=True,
                 no_new_duplicate=True,
             )
-            enforced = _enforce(
-                outcome.files,
-                outcome.transaction_id,
-                outcome.message,
-                expectation,
-                self.fetch_all,
-                self.project,
-                self.repo_root,
-                reingest,
-                cs.CRUD_DELETE_CONTRACT_FAILED,
+            enforced = enforce_crud(
+                CrudEnforcementContext(
+                    files=outcome.files,
+                    transaction_id=outcome.transaction_id,
+                    message=outcome.message,
+                    expectation=expectation,
+                    fetch_all=self.fetch_all,
+                    project=self.project,
+                    repo_root=self.repo_root,
+                    reingest=reingest,
+                    failure_template=cs.CRUD_DELETE_CONTRACT_FAILED,
+                    strict=True,
+                )
             )
             report = report._replace(
                 applied=enforced.applied,
                 message=enforced.message,
                 verdict=enforced.verdict,
                 graph_incomplete=enforced.graph_incomplete,
+                rollback_failed=enforced.rollback_failed,
             )
         return report

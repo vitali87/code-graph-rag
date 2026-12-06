@@ -37,6 +37,7 @@ class AddSymbolReport(NamedTuple):
     message: str
     verdict: Verdict | None = None
     graph_incomplete: bool = False
+    rollback_failed: bool = False
 
 
 class ReplaceSymbolReport(NamedTuple):
@@ -49,6 +50,7 @@ class ReplaceSymbolReport(NamedTuple):
     message: str
     verdict: Verdict | None = None
     graph_incomplete: bool = False
+    rollback_failed: bool = False
 
 
 class DeleteSymbolReport(NamedTuple):
@@ -63,3 +65,4 @@ class DeleteSymbolReport(NamedTuple):
     message: str
     verdict: Verdict | None = None
     graph_incomplete: bool = False
+    rollback_failed: bool = False

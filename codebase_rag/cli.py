@@ -2557,6 +2557,9 @@ def _emit_edit_report(
     if marker_error is not None:
         typer.echo(marker_error, err=True)
         raise typer.Exit(code=1)
+    if getattr(report, "rollback_failed", False):
+        typer.echo(report.message, err=True)
+        raise typer.Exit(code=1)
     if not report.applied and not dry_run:
         raise typer.Exit(code=1)
 

@@ -62,6 +62,14 @@ class Expectation(NamedTuple):
     # (the replaced definition and its nested functions), ignoring unrelated
     # pre-existing findings elsewhere in the file.
     affected_callers: tuple[str, ...] = ()
+    # For `replace_symbol`: `(path, start_line, end_line)` of the replaced
+    # definition (including decorators) so module-level decorator call-site
+    # findings inside the span are enforced under `strict=True`.
+    affected_span: tuple[str, int, int] | None = None
+    # When True, every qualified name in `added` must appear in `delta["symbols"]["added"]`.
+    require_added: bool = False
+    # When True, any entry in `delta["dangling_importers"]` fails the contract.
+    no_dangling_importers: bool = False
 
 
 class Verdict(NamedTuple):
@@ -220,6 +228,18 @@ def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str
         )
     unexpected_added = sorted(set(symbols["added"]) - set(expectation.added))
     unexpected_removed = sorted(set(symbols["removed"]) - set(expectation.removed))
+    if expectation.require_added and expectation.added:
+        measured_added = set(symbols["added"])
+        measured_stripped = {qn.split("(", maxsplit=1)[0] for qn in measured_added}
+        missing_added = sorted(
+            qn
+            for qn in expectation.added
+            if qn not in measured_added and qn not in measured_stripped
+        )
+        if missing_added:
+            failures.append(
+                cs.CONTRACT_ADDED_MISSING.format(names=", ".join(missing_added))
+            )
     if expectation.symbol_count_unchanged and (unexpected_added or unexpected_removed):
         failures.append(
             cs.CONTRACT_SYMBOLS_MOVED.format(
@@ -243,6 +263,12 @@ def _check_callers(expectation: Expectation, delta: StructuralDelta) -> list[str
         failures.append(
             cs.CONTRACT_DANGLING.format(
                 sites=", ".join(_dangling_key(d) for d in delta["dangling_callers"])
+            )
+        )
+    if expectation.no_dangling_importers and delta["dangling_importers"]:
+        failures.append(
+            cs.CONTRACT_DANGLING_IMPORTERS.format(
+                sites=", ".join(_dangling_key(d) for d in delta["dangling_importers"])
             )
         )
     return failures
@@ -296,6 +322,21 @@ def _replace_affected_callers(
     )
 
 
+def _in_affected_span(
+    site: Mapping[str, object], span: tuple[str, int, int] | None
+) -> bool:
+    if span is None:
+        return False
+    path, start_line, end_line = span
+    line = site.get(cs.KEY_LINE)
+    return (
+        site.get(cs.KEY_PATH) == path
+        and isinstance(line, int)
+        and not isinstance(line, bool)
+        and start_line <= line <= end_line
+    )
+
+
 def _check_sites_mapped(
     expectation: Expectation, delta: StructuralDelta, rewritten: set[str]
 ) -> list[str]:
@@ -328,6 +369,7 @@ def _check_sites_mapped(
         if (
             expectation.operation == cs.CONTRACT_OP_REPLACE_SYMBOL
             and not _in_affected_callers(site["caller"], affected_callers)
+            and not _in_affected_span(site, expectation.affected_span)
         ):
             continue
         key = _call_key(site)

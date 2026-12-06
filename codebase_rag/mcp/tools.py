@@ -4124,6 +4124,76 @@ class MCPToolsRegistry:
             ),
         )
 
+    def _run_crud_op(
+        self,
+        project_name: str,
+        dry_run: bool,
+        runner: Callable[
+            [Path, Callable[[list[str]], ReingestReport] | None],
+            AddSymbolReport | ReplaceSymbolReport | DeleteSymbolReport,
+        ],
+        *,
+        tool_name: cs.MCPToolName | None = None,
+        hold_sync_lock: bool = False,
+        include_usages: bool = False,
+    ) -> object:
+        from contextlib import ExitStack
+
+        from codebase_rag.editing.crud import CrudRefused
+        from codebase_rag.sync_lock import SyncLockError, repo_sync_lock
+
+        root = graph_query.source_root_for(
+            self.ingestor.fetch_all, project_name, Path(self.project_root)
+        )
+        if root is None:
+            return {
+                cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
+            }
+        held = ExitStack()
+        if hold_sync_lock and not dry_run:
+            try:
+                held.enter_context(repo_sync_lock(root, project_name, wait=True))
+            except SyncLockError as lock_err:
+                return {cs.DICT_KEY_ERROR: str(lock_err)}
+        with held:
+            if tool_name is not None and (
+                refusal_msg := self._incomplete_refusal(project_name, tool_name)
+            ):
+                return {cs.DICT_KEY_ERROR: refusal_msg}
+            clear_errors: list[str] = []
+            reingest, release = (
+                (None, None)
+                if dry_run
+                else self._signature_reingest(project_name, clear_errors)
+            )
+            edits_remain: bool | None = False if dry_run else None
+            release_err: str | None = None
+            refusal: CrudRefused | None = None
+            report: (
+                AddSymbolReport | ReplaceSymbolReport | DeleteSymbolReport | None
+            ) = None
+            try:
+                report = runner(root, reingest)
+                edits_remain = report.applied
+            except CrudRefused as refused:
+                refusal = refused
+                edits_remain = False
+            finally:
+                if release is not None:
+                    release_err = release(edits_remain)
+        marker_error = release_err or (clear_errors[-1] if clear_errors else None)
+        if refusal is not None:
+            err_text = " ".join(part for part in (str(refusal), marker_error) if part)
+            if include_usages:
+                return {
+                    cs.DICT_KEY_ERROR: err_text,
+                    cs.KEY_USAGES: list(refusal.usages),
+                }
+            return {cs.DICT_KEY_ERROR: err_text}
+        if report is None:
+            return {cs.DICT_KEY_ERROR: marker_error or cs.MCP_REINGEST_UNAVAILABLE}
+        return self._edit_payload(project_name, report, marker_error=marker_error)
+
     def _run_add_symbol(
         self,
         project_name: str,
@@ -4133,20 +4203,12 @@ class MCPToolsRegistry:
         allow_duplicates: bool,
         dry_run: bool,
     ) -> object:
-        from codebase_rag.editing.crud import CrudRefused, add_symbol
+        from codebase_rag.editing.crud import add_symbol
 
-        root = graph_query.source_root_for(
-            self.ingestor.fetch_all, project_name, Path(self.project_root)
-        )
-        if root is None:
-            return {
-                cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
-            }
-        reingest, release = (
-            (None, None) if dry_run else self._signature_reingest(project_name)
-        )
-        try:
-            report = add_symbol(
+        return self._run_crud_op(
+            project_name,
+            dry_run,
+            lambda root, reingest: add_symbol(
                 root,
                 self.ingestor.fetch_all,
                 project_name,
@@ -4156,13 +4218,8 @@ class MCPToolsRegistry:
                 allow_duplicates=allow_duplicates,
                 dry_run=dry_run,
                 reingest=reingest,
-            )
-        except CrudRefused as refused:
-            return {cs.DICT_KEY_ERROR: str(refused)}
-        finally:
-            if release is not None:
-                release()
-        return self._edit_payload(project_name, report)
+            ),
+        )
 
     async def replace_symbol(
         self,
@@ -4190,20 +4247,12 @@ class MCPToolsRegistry:
         strict: bool,
         dry_run: bool,
     ) -> object:
-        from codebase_rag.editing.crud import CrudRefused, replace_symbol
+        from codebase_rag.editing.crud import replace_symbol
 
-        root = graph_query.source_root_for(
-            self.ingestor.fetch_all, project_name, Path(self.project_root)
-        )
-        if root is None:
-            return {
-                cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
-            }
-        reingest, release = (
-            (None, None) if dry_run else self._signature_reingest(project_name)
-        )
-        try:
-            report = replace_symbol(
+        return self._run_crud_op(
+            project_name,
+            dry_run,
+            lambda root, reingest: replace_symbol(
                 root,
                 self.ingestor.fetch_all,
                 project_name,
@@ -4213,13 +4262,8 @@ class MCPToolsRegistry:
                 strict=strict,
                 dry_run=dry_run,
                 reingest=reingest,
-            )
-        except CrudRefused as refused:
-            return {cs.DICT_KEY_ERROR: str(refused)}
-        finally:
-            if release is not None:
-                release()
-        return self._edit_payload(project_name, report)
+            ),
+        )
 
     async def delete_symbol(
         self,
@@ -4241,20 +4285,12 @@ class MCPToolsRegistry:
         force: bool,
         dry_run: bool,
     ) -> object:
-        from codebase_rag.editing.crud import CrudRefused, delete_symbol
+        from codebase_rag.editing.crud import delete_symbol
 
-        root = graph_query.source_root_for(
-            self.ingestor.fetch_all, project_name, Path(self.project_root)
-        )
-        if root is None:
-            return {
-                cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
-            }
-        reingest, release = (
-            (None, None) if dry_run else self._signature_reingest(project_name)
-        )
-        try:
-            report = delete_symbol(
+        return self._run_crud_op(
+            project_name,
+            dry_run,
+            lambda root, reingest: delete_symbol(
                 root,
                 self.ingestor.fetch_all,
                 project_name,
@@ -4262,16 +4298,11 @@ class MCPToolsRegistry:
                 force=force,
                 dry_run=dry_run,
                 reingest=reingest,
-            )
-        except CrudRefused as refused:
-            return {
-                cs.DICT_KEY_ERROR: str(refused),
-                cs.KEY_USAGES: list(refused.usages),
-            }
-        finally:
-            if release is not None:
-                release()
-        return self._edit_payload(project_name, report)
+            ),
+            tool_name=cs.MCPToolName.DELETE_SYMBOL,
+            hold_sync_lock=True,
+            include_usages=True,
+        )
 
     def _edit_payload(
         self,
@@ -4283,6 +4314,8 @@ class MCPToolsRegistry:
             | ReplaceSymbolReport
             | DeleteSymbolReport
         ),
+        *,
+        marker_error: str | None = None,
     ) -> object:
         """An extract or inline report as JSON, recording a partial graph.
 
@@ -4291,12 +4324,15 @@ class MCPToolsRegistry:
         """
         payload = dict(report._asdict())
         payload[cs.KEY_VERDICT] = report.verdict._asdict() if report.verdict else None
+        payload_error = marker_error
         if report.graph_incomplete:
             self._live_updater = None
             self._invalidate_graph_for(project_name)
-            marker_error = self._require_marker(project_name, writing=True)
-            if marker_error is not None:
-                payload[cs.DICT_KEY_ERROR] = marker_error
+            payload_error = (
+                self._require_marker(project_name, writing=True) or payload_error
+            )
+        if payload_error is not None:
+            payload[cs.DICT_KEY_ERROR] = payload_error
         return payload
 
     async def rename(
@@ -4654,34 +4690,49 @@ class MCPToolsRegistry:
         )
 
     def _signature_reingest(
-        self, project_name: str
-    ) -> tuple[Callable[[list[str]], ReingestReport] | None, Callable[[], None]]:
-        """The guarded re-ingest callback for an applied signature change, and
-        a release to run once the change returns.
+        self,
+        project_name: str,
+        clear_errors: list[str] | None = None,
+    ) -> tuple[
+        Callable[[list[str]], ReingestReport] | None,
+        Callable[..., str | None],
+    ]:
+        """The guarded re-ingest callback for an applied edit, and a release to
+        run once the edit returns.
 
         Built before planning, as for `rename`, so a graph left partial by an
-        earlier run refuses the change before any file is written. Hydrating
+        earlier run refuses the edit before any file is written. Hydrating
         a cold updater marks the project mid-update, and only the callback
-        clears that mark; a change refused before it re-ingests (a bad
+        clears that mark; an edit refused before it re-ingests (a bad
         parameter list, an unmapped hierarchy) would otherwise leave the
         project marked and every later read refusing. The release clears the
-        mark this call made when the callback never ran. A retained updater
-        marks nothing up front, so there is nothing to release.
+        mark this call made only when the callback never ran, hydration purged
+        zero legacy Folder/File structure, and no edit remains on disk.
         """
         before = self._live_updater
-        guarded = self._guarded_rename_reingest(project_name)
+        hydration_purged: list[int | None] = []
+        guarded = self._guarded_rename_reingest(
+            project_name, clear_errors, hydration_purged
+        )
         hydrated = guarded is not None and self._live_updater is not before
         ran = False
 
         def reingest(paths: list[str]) -> ReingestReport:
             nonlocal ran
             ran = True
-            assert guarded is not None
+            if guarded is None:
+                raise RuntimeError(cs.MCP_REINGEST_UNAVAILABLE)
             return guarded(paths)
 
-        def release() -> None:
-            if hydrated and not ran:
-                self._require_marker_cleared(project_name)
+        def release(edits_remain: bool | None = False) -> str | None:
+            if (
+                hydrated
+                and not ran
+                and hydration_purged == [0]
+                and edits_remain is False
+            ):
+                return self._require_marker_cleared(project_name)
+            return None
 
         return (reingest if guarded is not None else None), release
 

@@ -2,19 +2,29 @@
 
 from __future__ import annotations
 
-import textwrap
+import io
+import tokenize
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
+from loguru import logger
 from tree_sitter import Node, Parser
 
 from .. import constants as cs
+from .. import cypher_queries as cq
+from .. import graph_query
+from ..graph_query import QueryFn
+from ..graph_updater import ReingestAborted
 from ..language_spec import get_language_for_extension
 from ..sensitive_paths import is_git_internal, is_sensitive_path
+from ..utils.path_utils import base_module_qn
+from .contract import Expectation, Reingest, Verdict, measure, verify
 from .crud_types import CrudRefused
-from .move import _IMPORT_TYPES, _WRAPPERS, _definition_at, _import_block_end
+from .move import _IMPORT_TYPES, _WRAPPERS, _definition_at, _line_end, _prologue_end
 from .patcher import SpanEdit
 from .rename import _name_token
+from .transaction import TransactionConflict, undo_transaction
 
 EDITABLE_LABELS = frozenset(
     {
@@ -62,6 +72,8 @@ _DEFINITION_NODE_TYPES = frozenset(
     }
 )
 
+_PACKAGE_PROLOGUE_TYPES = frozenset({"package_clause", "package_declaration"})
+_LITERAL_NODE_SUBSTRINGS = ("string", "template_string", "raw_string")
 _INDENT_FALLBACK = "    "
 _BRACE_CLOSE = b"}"
 
@@ -77,11 +89,91 @@ def line_indent(source: bytes, byte_offset: int) -> str:
     return decoded[: len(decoded) - len(decoded.lstrip(" \t"))]
 
 
-def reindent_block(text: str, indent: str, newline: str) -> str:
+def _python_literal_continuation_lines(text: str) -> set[int]:
+    """0-based line indices inside multiline Python string literals (after line 0)."""
+    lines: set[int] = set()
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(text).readline)
+        for tok in tokens:
+            if tok.type != tokenize.STRING:
+                continue
+            start_line = tok.start[0] - 1
+            end_line = tok.end[0] - 1
+            if end_line > start_line:
+                lines.update(range(start_line + 1, end_line + 1))
+    except (tokenize.TokenError, IndentationError):
+        pass
+    return lines
+
+
+def _ts_literal_continuation_lines(
+    text: str,
+    language: cs.SupportedLanguage | None,
+    parsers: Mapping[cs.SupportedLanguage, Parser] | None,
+) -> set[int]:
+    if language is None or parsers is None:
+        return set()
+    parser = parsers.get(language)
+    if parser is None:
+        return set()
+    root = parser.parse(text.encode(cs.ENCODING_UTF8)).root_node
+    lines: set[int] = set()
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if any(sub in node.type for sub in _LITERAL_NODE_SUBSTRINGS):
+            start_line = node.start_point[0]
+            end_line = node.end_point[0]
+            if end_line > start_line:
+                lines.update(range(start_line + 1, end_line + 1))
+            continue
+        stack.extend(node.children)
+    return lines
+
+
+def _common_code_indent(lines: list[str], protected: set[int]) -> str:
+    indents: list[str] = []
+    for idx, line in enumerate(lines):
+        if idx in protected or not line.strip():
+            continue
+        indents.append(line[: len(line) - len(line.lstrip(" \t"))])
+    if not indents:
+        return ""
+    shortest = min(indents, key=len)
+    for idx, ch in enumerate(shortest):
+        if any(other[idx] != ch for other in indents):
+            return shortest[:idx]
+    return shortest
+
+
+def reindent_block(
+    text: str,
+    indent: str,
+    newline: str,
+    *,
+    language: cs.SupportedLanguage | None = None,
+    parsers: Mapping[cs.SupportedLanguage, Parser] | None = None,
+) -> str:
+    """Reindent `text` to `indent` without mutating multiline literal content."""
     normalised = text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
-    dedented = textwrap.dedent(normalised)
-    lines = [f"{indent}{line}" if line.strip() else "" for line in dedented.split("\n")]
-    return newline.join(lines)
+    if language == cs.SupportedLanguage.PYTHON:
+        protected = _python_literal_continuation_lines(normalised)
+    elif language is not None and parsers is not None:
+        protected = _ts_literal_continuation_lines(normalised, language, parsers)
+    else:
+        protected = _python_literal_continuation_lines(normalised)
+    raw_lines = normalised.split("\n")
+    common = _common_code_indent(raw_lines, protected)
+    strip_len = len(common)
+    out: list[str] = []
+    for idx, line in enumerate(raw_lines):
+        if idx in protected:
+            out.append(line)
+        elif line.strip():
+            out.append(f"{indent}{line[strip_len:]}")
+        else:
+            out.append("")
+    return newline.join(out)
 
 
 def validate_repo_path(repo_root: Path, rel_path: str) -> str:
@@ -101,6 +193,21 @@ def validate_repo_path(repo_root: Path, rel_path: str) -> str:
     return posix
 
 
+def indexed_module_qn(fetch_all: QueryFn, project_name: str, rel_path: str) -> str:
+    """Return the indexed Module qn for `rel_path`, falling back to `base_module_qn`."""
+    prefix = f"{project_name}{cs.SEPARATOR_DOT}"
+    owns = graph_query._owner_check(fetch_all, project_name)
+    rows = fetch_all(
+        cq.CYPHER_GRAPH_LOCATION_FILES,
+        {cs.KEY_PROJECT_PREFIX: prefix, cs.CYPHER_PARAM_PATHS: [rel_path]},
+    )
+    for row in rows:
+        qn = row.get(cs.KEY_QUALIFIED_NAME)
+        if isinstance(qn, str) and qn and owns(qn):
+            return qn
+    return base_module_qn(Path(rel_path), project_name)
+
+
 def parse_source(
     path: str, source: bytes, parsers: Mapping[cs.SupportedLanguage, Parser]
 ) -> tuple[cs.SupportedLanguage, Node]:
@@ -111,6 +218,11 @@ def parse_source(
     return language, parser.parse(source).root_node
 
 
+def _node_matches_identity(node: Node, bare: str) -> bool:
+    extracted = _extract_name_from_node(node)
+    return extracted is not None and extracted == bare
+
+
 def find_definition_node(
     root: Node,
     source: bytes,
@@ -118,17 +230,29 @@ def find_definition_node(
     start_line: int,
     end_line: int,
     name: str,
+    *,
+    start_col: int | None = None,
 ) -> Node | None:
     bare = name.split("(", maxsplit=1)[0]
-    token = _name_token(source, language, start_line, end_line, bare)
+    token = _name_token(
+        source, language, start_line, end_line, bare, start_col=start_col
+    )
     if token is not None and (node := _definition_at(root, *token)) is not None:
-        return node
-    return _node_by_line_span(root, start_line, end_line)
+        if _node_matches_identity(node, bare):
+            return node
+    return _node_by_line_span(root, start_line, end_line, bare, start_col)
 
 
-def _node_by_line_span(root: Node, start_line: int, end_line: int) -> Node | None:
+def _node_by_line_span(
+    root: Node,
+    start_line: int,
+    end_line: int,
+    bare: str,
+    start_col: int | None,
+) -> Node | None:
     target_start = start_line - 1
     target_end = end_line - 1
+    matches: list[Node] = []
     stack = [root]
     while stack:
         node = stack.pop()
@@ -136,11 +260,25 @@ def _node_by_line_span(root: Node, start_line: int, end_line: int) -> Node | Non
             node.type in _DEFINITION_NODE_TYPES
             and node.start_point[0] == target_start
             and node.end_point[0] == target_end
+            and _node_matches_identity(node, bare)
         ):
-            return node
+            matches.append(node)
         if node.start_point[0] <= target_start and node.end_point[0] >= target_end:
             stack.extend(reversed(node.children))
-    return None
+    if not matches:
+        return None
+    if start_col is not None:
+        col_matches = [
+            m
+            for m in matches
+            if m.start_point[1] == start_col
+            or outer_definition_node(m).start_point[1] == start_col
+        ]
+        if len(col_matches) == 1:
+            return col_matches[0]
+        if len(col_matches) > 1:
+            return None
+    return matches[0] if len(matches) == 1 else None
 
 
 def outer_definition_node(node: Node) -> Node:
@@ -176,9 +314,16 @@ _BRACE_CLASS_LANGUAGES = frozenset(
 )
 
 
-def _wrap_snippet_for_class(snippet: str, language: cs.SupportedLanguage) -> str:
+def _wrap_snippet_for_class(
+    snippet: str,
+    language: cs.SupportedLanguage,
+    parsers: Mapping[cs.SupportedLanguage, Parser] | None = None,
+) -> str:
     if language == cs.SupportedLanguage.PYTHON:
-        return f"class _Probe:\n{reindent_block(snippet, _INDENT_FALLBACK, '\n')}\n"
+        indented = reindent_block(
+            snippet, _INDENT_FALLBACK, "\n", language=language, parsers=parsers
+        )
+        return f"class _Probe:\n{indented}\n"
     if language in _BRACE_CLASS_LANGUAGES:
         return f"class _Probe {{\n{snippet}\n}}\n"
     return snippet
@@ -233,7 +378,9 @@ def defined_names_in_snippet(
     parser = parsers.get(language)
     if parser is None:
         return []
-    sample = _wrap_snippet_for_class(snippet, language) if inside_class else snippet
+    sample = (
+        _wrap_snippet_for_class(snippet, language, parsers) if inside_class else snippet
+    )
     root = parser.parse(sample.encode(cs.ENCODING_UTF8)).root_node
     container = _first_class_body(root) if inside_class else root
     names: list[str] = []
@@ -273,8 +420,29 @@ def _top_level_import_texts(root: Node) -> set[str]:
     return texts
 
 
+def _import_anchor(source: bytes, root: Node, before_byte: int | None = None) -> int:
+    prologue = _prologue_end(source, root)
+    for child in root.children:
+        if child.type in _PACKAGE_PROLOGUE_TYPES and (
+            before_byte is None or child.end_byte <= before_byte
+        ):
+            prologue = max(prologue, _line_end(source, child))
+    last_import = 0
+    for child in root.children:
+        if before_byte is not None and child.end_byte > before_byte:
+            break
+        if _is_top_level_import(child):
+            last_import = _line_end(source, child)
+    return last_import or prologue
+
+
 def import_insertion_edit(
-    source: bytes, root: Node, imports: Sequence[str], newline: str
+    source: bytes,
+    root: Node,
+    imports: Sequence[str],
+    newline: str,
+    *,
+    before_byte: int | None = None,
 ) -> SpanEdit | None:
     cleaned = [line.strip() for line in imports if line.strip()]
     if not cleaned:
@@ -283,7 +451,7 @@ def import_insertion_edit(
     missing = [line for line in cleaned if line not in existing]
     if not missing:
         return None
-    at = _import_block_end(source, root)
+    at = _import_anchor(source, root, before_byte=before_byte)
     payload = newline.join(missing) + newline
     if at > 0 and not source[:at].endswith(b"\n"):
         payload = newline + payload
@@ -303,10 +471,21 @@ def class_member_indent(source: bytes, class_node: Node, body: Node) -> str:
 
 
 def _python_class_insertion_edit(
-    source: bytes, class_node: Node, body: Node, snippet: str, newline: str
+    source: bytes,
+    class_node: Node,
+    body: Node,
+    snippet: str,
+    newline: str,
+    parsers: Mapping[cs.SupportedLanguage, Parser] | None = None,
 ) -> SpanEdit:
     indent = class_member_indent(source, class_node, body)
-    formatted = reindent_block(snippet, indent, newline)
+    formatted = reindent_block(
+        snippet,
+        indent,
+        newline,
+        language=cs.SupportedLanguage.PYTHON,
+        parsers=parsers,
+    )
     stmts = [c for c in body.named_children if c.type != cs.TS_COMMENT]
     if len(stmts) == 1 and stmts[0].type == "pass_statement":
         line_start = source.rfind(b"\n", 0, stmts[0].start_byte) + 1
@@ -331,15 +510,21 @@ def class_insertion_edit(
     class_node: Node,
     snippet: str,
     newline: str,
+    *,
+    parsers: Mapping[cs.SupportedLanguage, Parser] | None = None,
 ) -> SpanEdit:
     """Build the `SpanEdit` that inserts `snippet` as a member of `class_node`."""
     body = class_node.child_by_field_name(cs.FIELD_BODY)
     if body is None:
         raise CrudRefused(cs.CRUD_NO_CLASS_BODY.format(qn="", path=""))
     if language == cs.SupportedLanguage.PYTHON:
-        return _python_class_insertion_edit(source, class_node, body, snippet, newline)
+        return _python_class_insertion_edit(
+            source, class_node, body, snippet, newline, parsers
+        )
     indent = class_member_indent(source, class_node, body)
-    formatted = reindent_block(snippet, indent, newline)
+    formatted = reindent_block(
+        snippet, indent, newline, language=language, parsers=parsers
+    )
     close_brace = source.rfind(_BRACE_CLOSE, body.start_byte, body.end_byte)
     if close_brace < 0:
         raise CrudRefused(cs.CRUD_NO_CLASS_BODY.format(qn="", path=""))
@@ -357,3 +542,107 @@ def class_insertion_edit(
     return SpanEdit(
         line_start, line_start, (prefix + formatted + newline).encode(cs.ENCODING_UTF8)
     )
+
+
+class CrudEnforced(NamedTuple):
+    """Postcondition outcome for a CRUD operation."""
+
+    applied: bool
+    message: str
+    verdict: Verdict | None
+    graph_incomplete: bool = False
+    rollback_failed: bool = False
+
+
+class CrudEnforcementContext(NamedTuple):
+    """Inputs for verifying and (when strict) rolling back a committed CRUD edit."""
+
+    files: tuple[str, ...]
+    transaction_id: str
+    message: str
+    expectation: Expectation
+    fetch_all: QueryFn
+    project: str
+    repo_root: Path
+    reingest: Reingest
+    failure_template: str
+    strict: bool = True
+
+
+def _try_undo_crud(repo_root: Path, transaction_id: str) -> str | None:
+    """Attempt to undo `transaction_id`; return error text on failure, else None."""
+    try:
+        outcome = undo_transaction(repo_root, transaction_id)
+    except TransactionConflict as conflict:
+        logger.warning(str(conflict))
+        return str(conflict)
+    return None if outcome.applied else outcome.message
+
+
+def _handle_unmeasured_crud(
+    ctx: CrudEnforcementContext, error: Exception
+) -> CrudEnforced:
+    pre_write = isinstance(error, ValueError | ReingestAborted)
+    if not ctx.strict:
+        unmeasured = cs.EDIT_CONTRACT_UNMEASURED.format(error=error)
+        logger.warning(unmeasured)
+        # Disk changed while the graph was not updated: signal recovery.
+        return CrudEnforced(True, unmeasured, None, graph_incomplete=True)
+    undo_err = _try_undo_crud(ctx.repo_root, ctx.transaction_id)
+    if undo_err is not None:
+        msg = cs.CRUD_UNMEASURED_ROLLBACK_REFUSED.format(
+            error=error, rollback_error=undo_err
+        )
+        logger.warning(msg)
+        return CrudEnforced(
+            True, msg, None, graph_incomplete=True, rollback_failed=True
+        )
+    if pre_write:
+        # Files were restored to match the untouched graph.
+        return CrudEnforced(
+            False,
+            cs.CRUD_UNMEASURED_ROLLED_BACK.format(error=error),
+            None,
+            graph_incomplete=False,
+        )
+    try:
+        ctx.reingest(list(ctx.files))
+    except Exception as reingest_err:  # noqa: BLE001
+        msg = cs.EDIT_ROLLBACK_UNMEASURED.format(reasons=str(error), error=reingest_err)
+        logger.warning(msg)
+        return CrudEnforced(False, msg, None, graph_incomplete=True)
+    return CrudEnforced(
+        False,
+        cs.CRUD_UNMEASURED_ROLLED_BACK.format(error=error),
+        None,
+        graph_incomplete=False,
+    )
+
+
+def enforce_crud(ctx: CrudEnforcementContext) -> CrudEnforced:
+    """Measure and enforce (or advisably attach) the postcondition for a CRUD edit."""
+    try:
+        delta = measure(
+            ctx.fetch_all, ctx.project, ctx.repo_root, ctx.files, ctx.reingest
+        )
+    except Exception as error:  # noqa: BLE001
+        return _handle_unmeasured_crud(ctx, error)
+    verdict = verify(ctx.expectation, delta)
+    if verdict.ok or not ctx.strict:
+        return CrudEnforced(True, ctx.message, verdict)
+    reasons = "; ".join(verdict.failures)
+    undo_err = _try_undo_crud(ctx.repo_root, ctx.transaction_id)
+    if undo_err is not None:
+        return CrudEnforced(
+            True,
+            cs.EDIT_ROLLBACK_REFUSED.format(reasons=reasons, error=undo_err),
+            verdict,
+            rollback_failed=True,
+        )
+    try:
+        ctx.reingest(list(ctx.files))
+    except Exception as error:  # noqa: BLE001
+        unmeasured = cs.EDIT_ROLLBACK_UNMEASURED.format(reasons=reasons, error=error)
+        logger.warning(unmeasured)
+        return CrudEnforced(False, unmeasured, verdict, graph_incomplete=True)
+    return CrudEnforced(False, ctx.failure_template.format(reasons=reasons), verdict)

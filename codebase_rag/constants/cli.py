@@ -1495,6 +1495,25 @@ EXTRACT_STALE_CLOSURE = (
 )
 # Symbol CRUD edit operations (issue #3867).
 CRUD_EMPTY_SOURCE = "Replacement or new symbol source must not be empty"
+CRUD_NO_DEFINITION_IN_SOURCE = "Source contains no supported symbol definition to add"
+CRUD_STRICT_REQUIRES_REINGEST = (
+    "strict=True requires a re-ingest callback to verify postconditions before writing"
+)
+CRUD_DELETE_CAPTURE_INCOMPLETE = (
+    "Refusing safe delete in {project!r}: index omitted usage relationships "
+    "({relationships}; re-index with {groups}) or pass force"
+)
+CRUD_DELETE_IMPORTER_UNREMOVABLE = (
+    "Refusing to delete {qn}: importer(s) could not be cleaned safely ({sites}); "
+    "pass force to delete anyway"
+)
+CRUD_UNMEASURED_ROLLED_BACK = (
+    "Edit rolled back because re-ingest could not measure the graph ({error})"
+)
+CRUD_UNMEASURED_ROLLBACK_REFUSED = (
+    "Edit remains on disk because re-ingest failed ({error}) and rollback was "
+    "refused ({rollback_error}); rebuild the graph and check the working tree"
+)
 CRUD_TARGET_UNKNOWN = (
     "No module, class, or file matches {target!r} in project {project!r}"
 )
@@ -1680,6 +1699,8 @@ DELTA_DECLARATION_LINE_START_PATTERN = rb"(?m)^[^\w\n]*"
 # `string_literal`, `template_string`, ...).
 DELTA_NON_CODE_NODE_WORDS = ("comment", "string")
 CONTRACT_DANGLING = "dangling callers: {sites}"
+CONTRACT_DANGLING_IMPORTERS = "dangling importers: {sites}"
+CONTRACT_ADDED_MISSING = "expected added symbol(s) missing from graph: {names}"
 # A dangling caller's `line_from` when its line is the base ref's: the call
 # could not be moved to where it is in the working tree (issue #3171).
 DANGLING_LINE_FROM_BASE = "base"
