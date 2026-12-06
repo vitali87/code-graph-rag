@@ -1084,3 +1084,36 @@ class TestEncodingReviewRegressions:
             svc.replace("old($A)", "new($A)", language="python", dry_run=False)
         assert first.read_text(encoding="utf-8") == "x = old(1)\n"
         assert second.read_bytes() == concurrent_b
+
+    def test_move_into_latin1_python_module_preserves_encoding(
+        self, tmp_path: Path
+    ) -> None:
+        from codebase_rag.editing.move import Mover
+
+        files = {
+            "src_mod.py": (
+                b"def helper(x: int) -> int:\n"
+                b"    return x * 2\n\n"
+                b"def caller(n: int) -> int:\n"
+                b"    return helper(n) + 1\n"
+            ),
+            "dst_mod.py": (
+                b"# -*- coding: latin-1 -*-\n"
+                b'def precio() -> str:\n    return "caf\xe9"\n'
+            ),
+        }
+        store = _index_stateful(tmp_path, files, "mvlat")
+        mover = Mover(tmp_path, _as_query_fn(store), "mvlat")
+
+        preview, _, _ = mover.plan("mvlat.src_mod.helper", "mvlat.dst_mod")
+        assert "café" in preview.diff
+        assert "cafÃ©" not in preview.diff
+
+        report = mover.apply("mvlat.src_mod.helper", "mvlat.dst_mod")
+        assert report.applied, report.message
+        dst_raw = (tmp_path / "dst_mod.py").read_bytes()
+        assert b'"caf\xe9"' in dst_raw
+        assert b"def helper(x: int) -> int:" in dst_raw
+        assert "from dst_mod import helper" in (tmp_path / "src_mod.py").read_text(
+            encoding="utf-8"
+        )

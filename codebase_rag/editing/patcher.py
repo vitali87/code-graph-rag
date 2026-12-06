@@ -411,6 +411,7 @@ class Patcher:
         self._parsers = parsers
         self._overlay = overlay or {}
         self._sources: dict[str, bytes] = {}
+        self._raw_sources: dict[str, bytes] = {}
         # A Python file declaring a non-UTF-8 encoding is patched in the
         # UTF-8 view its graph columns address and re-encoded on apply.
         self._codecs: dict[str, str] = {}
@@ -452,8 +453,16 @@ class Patcher:
                 raise PatcherError(str(error)) from error
             if codec is not None:
                 self._codecs[key] = codec
+            self._raw_sources[key] = raw
             self._sources[key] = view
         return self._sources[key]
+
+    def raw_source(self, file: str | Path) -> bytes:
+        """The exact on-disk (or overlay) bytes read before UTF-8 decoding."""
+        key = self._relative(file)
+        if key not in self._raw_sources:
+            self.source(file)
+        return self._raw_sources[key]
 
     def _encoded(self, key: str, content: bytes) -> bytes:
         # Written back in the encoding the file declares: as UTF-8, a
