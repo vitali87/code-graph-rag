@@ -3313,6 +3313,17 @@ class Renamer:
                     old_name, ANY_MODULE, ANY_MODULE, new_name=new_name, rebind=True
                 ),
             )
+            # `__all__` entries live in the defining module and in any Python
+            # module re-exporting the name (a package `__init__`); only a
+            # module-level member can be listed there.
+            # Record HOW MANY entries each file had rewritten. The restoration
+            # check needs to know what this rename touched, not what the file
+            # contains: a whole-file existence question cannot answer a per-site
+            # one, and both earlier phrasings of that check failed for exactly
+            # that reason -- "does the old name appear anywhere" accepted a
+            # partial undo, and "does the new name appear anywhere" rejected a
+            # complete one when the new name was ALREADY exported before the
+            # rename ran (Greptile and CGR-3, PR #1547).
             self._all_rewrites = {}
             for path in sorted(self._all_paths(list(report.hierarchy), old_name)):
                 offsets = rewriter.rename_in_all(path, old_name, new_name)
@@ -3320,7 +3331,7 @@ class Renamer:
                     self._all_rewrites[path] = offsets
         except PatcherError as error:
             raise RenameRefused(str(error), [], []) from error
-        tx = EditTransaction(self.repo_root)
+        tx = EditTransaction(self.repo_root, project=self.project)
         try:
             results = patcher.stage_into(tx)
         except PatcherError as error:
