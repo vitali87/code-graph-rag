@@ -435,7 +435,9 @@ class TestLegacyNonUtf8Readers:
         retest_c = tmp_path / "retest.c"
         retest_c.write_bytes(_RETEST_C)
         uni_py = tmp_path / "uni.py"
-        uni_py.write_text("def helper():\n    return 'café'\n", encoding="utf-8")
+        uni_py.write_text(
+            "def helper():\n    return 'café'\n", encoding="utf-8", newline="\n"
+        )
 
         assert extract_source_lines(legacy_c, 2, 2) == "int helper(void) { return 1; }"
         java_src = extract_source_lines(legacy_java, 5, 5)
@@ -742,8 +744,8 @@ class TestEncodingReviewRegressions:
     ) -> None:
         first = tmp_path / "a.py"
         second = tmp_path / "b.py"
-        first.write_text("x = old(1)\n", encoding="utf-8")
-        second.write_text("y = old(2)\n", encoding="utf-8")
+        first.write_text("x = old(1)\n", encoding="utf-8", newline="\n")
+        second.write_text("y = old(2)\n", encoding="utf-8", newline="\n")
 
         svc = AstGrepService(str(tmp_path))
         original_read = AstGrepService._read_with_codec
@@ -977,8 +979,8 @@ class TestEncodingReviewRegressions:
 
         first = tmp_path / "a.py"
         second = tmp_path / "b.py"
-        first.write_text("x = old(1)\n", encoding="utf-8")
-        second.write_text("y = old(2)\n", encoding="utf-8")
+        first.write_text("x = old(1)\n", encoding="utf-8", newline="\n")
+        second.write_text("y = old(2)\n", encoding="utf-8", newline="\n")
 
         real_atomic = ags._atomic_write_bytes
         concurrent_save = b"x = concurrent_editor_save(1)\n"
@@ -1068,8 +1070,8 @@ class TestEncodingReviewRegressions:
 
         first = tmp_path / "a.py"
         second = tmp_path / "b.py"
-        first.write_text("x = old(1)\n", encoding="utf-8")
-        second.write_text("y = old(2)\n", encoding="utf-8")
+        first.write_text("x = old(1)\n", encoding="utf-8", newline="\n")
+        second.write_text("y = old(2)\n", encoding="utf-8", newline="\n")
 
         real_atomic = ags._atomic_write_bytes
         concurrent_b = b"y = saved_externally(2)\n"
