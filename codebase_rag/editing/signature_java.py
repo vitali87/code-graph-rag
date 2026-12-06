@@ -266,7 +266,17 @@ def _render_arguments(
     return render_positional_arguments(new, sources, bound, skipped_token=None)
 
 
-def _erase_java_type(type_text: str) -> str:
+_JAVA_TYPE_PARAM_OWNERS = frozenset(
+    {
+        "class_declaration",
+        "interface_declaration",
+        "record_declaration",
+        "method_declaration",
+    }
+)
+
+
+def _strip_java_generics(type_text: str) -> str:
     """Erase generic `<...>` arguments from a Java parameter type."""
     out: list[str] = []
     depth = 0
@@ -280,6 +290,64 @@ def _erase_java_type(type_text: str) -> str:
     return "".join(out).strip()
 
 
+def _own_type_var_bounds(node: Node, source: bytes) -> dict[str, str]:
+    bounds: dict[str, str] = {}
+    for child in node.named_children:
+        if child.type != "type_parameters":
+            continue
+        for param in child.named_children:
+            if param.type != "type_parameter":
+                continue
+            ident = next(
+                (c for c in param.named_children if c.type == "type_identifier"),
+                None,
+            )
+            if ident is None:
+                continue
+            bound_node = next(
+                (c for c in param.named_children if c.type == "type_bound"), None
+            )
+            leftmost = (
+                _text(bound_node.named_children[0], source)
+                if bound_node is not None and bound_node.named_children
+                else "Object"
+            )
+            bounds[_text(ident, source)] = leftmost
+    return bounds
+
+
+def _type_var_bounds(node: Node, source: bytes) -> dict[str, str]:
+    """Map every type variable in scope at `node` to its leftmost bound."""
+    owners: list[Node] = []
+    cur: Node | None = node
+    while cur is not None:
+        if cur.type in _JAVA_TYPE_PARAM_OWNERS:
+            owners.append(cur)
+        cur = cur.parent
+    bounds: dict[str, str] = {}
+    for owner in reversed(owners):
+        bounds.update(_own_type_var_bounds(owner, source))
+    return bounds
+
+
+def _erase_java_type(type_text: str, bounds: Mapping[str, str]) -> str:
+    """Erase generic arguments and replace in-scope type variables by their bound."""
+    stripped = _strip_java_generics(type_text)
+    suffix = ""
+    base = stripped
+    if base.endswith("..."):
+        suffix = "..."
+        base = base[:-3].strip()
+    while base.endswith("[]"):
+        suffix = "[]" + suffix
+        base = base[:-2].strip()
+    seen: set[str] = set()
+    while base in bounds and base not in seen:
+        seen.add(base)
+        base = _strip_java_generics(bounds[base])
+    return base + suffix
+
+
 def _check_erasure_collision(
     header: _Header,
     parent_qn: str,
@@ -289,7 +357,8 @@ def _check_erasure_collision(
     container = header.function.parent
     if container is None:
         return
-    target_erased = tuple(_erase_java_type(p) for p in new_param_types)
+    target_bounds = _type_var_bounds(header.function, header.source)
+    target_erased = tuple(_erase_java_type(p, target_bounds) for p in new_param_types)
     for sibling in container.named_children:
         if sibling.type != "method_declaration" or sibling.id == header.function.id:
             continue
@@ -302,7 +371,8 @@ def _check_erasure_collision(
             if isinstance(sib_raw, list)
             else []
         )
-        if tuple(_erase_java_type(p) for p in sib_params) == target_erased:
+        sib_bounds = _type_var_bounds(sibling, header.source)
+        if tuple(_erase_java_type(p, sib_bounds) for p in sib_params) == target_erased:
             sig = f"({','.join(sib_params)})" if sib_params else cs.EMPTY_PARENS
             raise SignatureRefused(
                 cs.SIGNATURE_OVERLOAD_COLLISION.format(

@@ -28,7 +28,7 @@ from .signature_spec import (
 
 _IDENT_TYPES = frozenset({"identifier"})
 _ADDED_IDENT_TYPES = frozenset({"identifier", "type_identifier", "field_identifier"})
-_FORBIDDEN_ARGS = frozenset({"comment"})
+_FORBIDDEN_ARGS = frozenset({"comment", "parameter_pack_expansion"})
 _INERT = frozenset(
     {
         "identifier",
@@ -307,33 +307,24 @@ def function_uses_outside_dropped(
 
 
 def refuse_param_order_dependencies(
-    headers: Sequence[_Header],
-    new: Sequence[ParamSpec],
+    qn: str,
+    pnode: Node,
+    source: bytes,
 ) -> None:
-    """Refuse reorders where a parameter declaration references a later parameter."""
-    new_names = [spec.name for spec in new]
-    for header in headers:
-        pnode = params_node(header.function)
-        if pnode is None:
+    """Refuse rendered parameter lists where a declaration references a later parameter."""
+    entries: list[tuple[str, Node, frozenset[int]]] = []
+    for child in pnode.named_children:
+        pident = param_declarator_name(child)
+        if pident is None:
             continue
-        by_name: dict[str, Node] = {}
-        for child in pnode.named_children:
-            pident = param_declarator_name(child)
-            if pident is not None:
-                by_name[_text(pident, header.source)] = child
-        for idx, name in enumerate(new_names):
-            child = by_name.get(name)
-            if child is None:
-                continue
-            pident = param_declarator_name(child)
-            skip = frozenset({pident.id}) if pident is not None else frozenset()
-            for later in new_names[idx + 1 :]:
-                if _has_identifier_skipping(child, later, _IDENT_TYPES, skip):
-                    raise SignatureRefused(
-                        cs.SIGNATURE_C_PARAM_ORDER.format(
-                            name=name, dep=later, qn=header.qn
-                        )
-                    )
+        entries.append((_text(pident, source), child, frozenset({pident.id})))
+    names = [entry[0] for entry in entries]
+    for idx, (name, child, skip) in enumerate(entries):
+        for later in names[idx + 1 :]:
+            if _has_identifier_skipping(child, later, _IDENT_TYPES, skip):
+                raise SignatureRefused(
+                    cs.SIGNATURE_C_PARAM_ORDER.format(name=name, dep=later, qn=qn)
+                )
 
 
 def _refuse_body_conflicts(
@@ -356,7 +347,6 @@ def _refuse_body_conflicts(
             header, name, dropped, _ADDED_IDENT_TYPES
         ),
     )
-    refuse_param_order_dependencies(headers, new)
 
 
 def _definition_edits(
@@ -371,12 +361,14 @@ def _definition_edits(
         params = "(void)"
     else:
         params = format_header_params(header, new, carried)
-    if _probe_params(params) is None:
+    probed = _probe_params(params)
+    if probed is None:
         raise SignatureRefused(
             cs.SIGNATURE_DIALECT_INVALID_HEADER.format(
                 qn=header.qn, language="C", text=params
             )
         )
+    refuse_param_order_dependencies(header.qn, probed[0], probed[1])
     return [_Edit(header.path, header.span, params)]
 
 

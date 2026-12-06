@@ -786,6 +786,188 @@ class TestCppChangeSignature:
         adv = (root / "Advanced.cs").read_text(encoding="utf-8")
         assert "F(P, Q) + F(2, 1)" in adv
 
+    def test_c_cpp_linkage_ambiguous_include_defaults_retype_and_java_typevar_erasure(
+        self, temp_repo: Path
+    ) -> None:
+        _require_language(cs.SupportedLanguage.C)
+        _require_language(cs.SupportedLanguage.CPP)
+        _require_language(cs.SupportedLanguage.JAVA)
+        root, store, updater = _index(
+            temp_repo,
+            {
+                # 1. Inherited internal linkage (`static` then `extern` in another TU).
+                "main_ext.c": "int ext_fn(int x) { return x; }\n",
+                "other_ext.c": (
+                    "static int ext_fn(int x) { return x + 1; }\n"
+                    "extern int ext_fn(int x);\n"
+                ),
+                # 2. Ambiguous angle-bracket `#include <dup.h>` with two private headers.
+                "dup.h": "static int amb_fn(int x);\n",
+                "include/dup.h": "static int amb_fn(int x);\n",
+                "src/ambig.c": ("#include <dup.h>\nint amb_fn(int x) { return x; }\n"),
+                # 3. C retype updates prototype too + rendered VLA dependency checks + C++ pack call.
+                "c_cases.c": (
+                    "int retype_fn(int x);\n"
+                    "int retype_fn(int x) { return x; }\n"
+                    "int dep_fn(int n, int *a) { return a[0]; }\n"
+                    "int undep_fn(int n, int a[n]) { return a[0]; }\n"
+                    "int c_pack(int a, int unused) { return a; }\n"
+                ),
+                "pack_caller.cpp": (
+                    'extern "C" int c_pack(int a, int unused);\n'
+                    "template <typename... Args>\n"
+                    "int call_pack(Args... xs) { return c_pack(xs...); }\n"
+                ),
+                # 4. C++ equivalent overload types, changed default owner, and trailing decl visibility.
+                "cpp_cases.cpp": (
+                    "int ov(long x) { return (int)x; }\n"
+                    "int ov(signed int x) { return x; }\n"
+                    "int def_fn(int x = 1);\n"
+                    "int def_fn(int x) { return x; }\n"
+                    "int after_fn(int x) { return x; }\n"
+                    "int use_after() { return after_fn(1); }\n"
+                    "int after_fn(int x);\n"
+                ),
+                # 5. Java generic type-variable bound erasure collision.
+                "Bounds.java": (
+                    "public class Bounds {\n"
+                    "    public void m(int x) {}\n"
+                    "    public <T extends Number> void m(T x) {}\n"
+                    "}\n"
+                ),
+            },
+        )
+        fetch = _fetch(store)
+
+        # 1. `other_ext.c`'s `extern int ext_fn(int x);` inherits internal linkage and stays untouched.
+        ext_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.main_ext.ext_fn",
+            ["x", "int y"],
+            mapping={"y": "=0"},
+            reingest=updater.reingest,
+        )
+        assert ext_rep.applied, ext_rep.message
+        assert "extern int ext_fn(int x);" in (root / "other_ext.c").read_text(
+            encoding="utf-8"
+        )
+
+        # 2. Ambiguous `<dup.h>` private header refuses instead of guessing root `dup.h`.
+        with pytest.raises(SignatureRefused, match="ambiguous include"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.src.ambig.amb_fn",
+                ["x", "int y"],
+                mapping={"y": "=1"},
+                dry_run=True,
+            )
+
+        # 3a. C explicit retype `["long x"]` updates BOTH prototype and definition.
+        retype_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.c_cases.retype_fn",
+            ["long x"],
+            reingest=updater.reingest,
+        )
+        assert retype_rep.applied, retype_rep.message
+        c_cases = (root / "c_cases.c").read_text(encoding="utf-8")
+        assert "int retype_fn(long x);" in c_cases
+        assert "int retype_fn(long x) { return x; }" in c_cases
+
+        # 3b. Rendered VLA dependency `["int a[n]", "n"]` refuses; removing VLA `["int *a", "n"]` passes.
+        with pytest.raises(SignatureRefused, match="references `n`"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.c_cases.dep_fn",
+                ["int a[n]", "n"],
+                dry_run=True,
+            )
+        undep_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.c_cases.undep_fn",
+            ["int *a", "n"],
+            reingest=updater.reingest,
+        )
+        assert undep_rep.applied, undep_rep.message
+        assert "int undep_fn(int *a, int n)" in (root / "c_cases.c").read_text(
+            encoding="utf-8"
+        )
+
+        # 3c. C++ pack expansion call `c_pack(xs...)` to C function is reported unmapped.
+        pack_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.c_cases.c_pack",
+            ["a"],
+            dry_run=True,
+        )
+        assert len(pack_rep.unmapped) == 1
+
+        # 4a. C++ equivalent canonical type collision (`int` vs `signed int`) refuses.
+        with pytest.raises(
+            SignatureRefused, match="already has that parameter signature"
+        ):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.cpp_cases.ov",
+                ["int x"],
+                dry_run=True,
+            )
+
+        # 4b. C++ changed default `["int x = 2"]` keeps single owner on prototype, strips definition.
+        def_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.cpp_cases.def_fn",
+            ["int x = 2"],
+            reingest=updater.reingest,
+        )
+        assert def_rep.applied, def_rep.message
+        cpp_src = (root / "cpp_cases.cpp").read_text(encoding="utf-8")
+        assert "int def_fn(int x = 2);" in cpp_src
+        assert "int def_fn(int x) { return x; }" in cpp_src
+
+        # 4c. C++ trailing redeclaration keeps new default on earlier definition (visible to `use_after`).
+        after_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.cpp_cases.after_fn",
+            ["x", "int extra = 0"],
+            reingest=updater.reingest,
+        )
+        assert after_rep.applied, after_rep.message
+        cpp_src = (root / "cpp_cases.cpp").read_text(encoding="utf-8")
+        assert "int after_fn(int x, int extra = 0) { return x; }" in cpp_src
+        assert "int after_fn(int x, int extra);" in cpp_src
+
+        # 5. Java generic type-variable bound erasure (`T extends Number` vs `Number`) refuses.
+        with pytest.raises(
+            SignatureRefused, match="already has that parameter signature"
+        ):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.Bounds.Bounds.m(int)",
+                ["Number x"],
+                dry_run=True,
+            )
+
 
 def test_change_signature_descriptions_document_language_forms_and_limits() -> None:
     """Issue #3671: tool and parameter descriptions match accepted syntax and limits."""

@@ -221,7 +221,6 @@ def _refuse_body_conflicts(
             header, name, dropped, _ADDED_IDENT_TYPES
         ),
     )
-    refuse_param_order_dependencies(headers, new)
 
 
 def _definition_edits(
@@ -236,12 +235,14 @@ def _definition_edits(
         params = "(void)"
     else:
         params = format_header_params(header, new, carried)
-    if _probe_params(params) is None:
+    probed = _probe_params(params)
+    if probed is None:
         raise SignatureRefused(
             cs.SIGNATURE_DIALECT_INVALID_HEADER.format(
                 qn=header.qn, language="C++", text=params
             )
         )
+    refuse_param_order_dependencies(header.qn, probed[0], probed[1])
     return [_Edit(header.path, header.span, params)]
 
 

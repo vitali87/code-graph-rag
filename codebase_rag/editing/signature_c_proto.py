@@ -50,8 +50,26 @@ _C_CPP_EXTENSIONS = frozenset(
 _DECL_TYPES = frozenset({"declaration", "field_declaration"})
 _PARAM_TYPES = frozenset({"parameter_declaration", "optional_parameter_declaration"})
 _QUAL_TYPES = frozenset({"type_qualifier", "ref_qualifier"})
+_CV_TOKENS = frozenset({"const", "volatile"})
 _SEP_WS = re.compile(r"\s*([*&\[\]<>,]|::)\s*")
 _DEFINITION = "definition"
+_CPP_INT_CANONICAL: dict[tuple[str, ...], str] = {
+    ("signed",): "int",
+    ("int", "signed"): "int",
+    ("unsigned",): "unsigned int",
+    ("int", "short"): "short",
+    ("short", "signed"): "short",
+    ("int", "short", "signed"): "short",
+    ("int", "short", "unsigned"): "unsigned short",
+    ("int", "long"): "long",
+    ("long", "signed"): "long",
+    ("int", "long", "signed"): "long",
+    ("int", "long", "unsigned"): "unsigned long",
+    ("int", "long", "long"): "long long",
+    ("long", "long", "signed"): "long long",
+    ("int", "long", "long", "signed"): "long long",
+    ("int", "long", "long", "unsigned"): "unsigned long long",
+}
 
 
 class _ProtoMatch(NamedTuple):
@@ -83,20 +101,9 @@ class PrototypePlan(NamedTuple):
     repo_root: Path
     new: Sequence[ParamSpec]
     sources: Sequence[_Source | None]
+    carried: set[str]
     parsers: dict[cs.SupportedLanguage, Parser]
     patcher: Patcher
-
-
-def _strip_param_default(child: Node, source: bytes) -> str:
-    raw = source[child.start_byte : child.end_byte]
-    if child.type == "optional_parameter_declaration":
-        default_node = child.child_by_field_name("default_value")
-        if default_node is not None:
-            prefix = source[child.start_byte : default_node.start_byte]
-            eq_idx = prefix.rfind(b"=")
-            if eq_idx >= 0:
-                raw = prefix[:eq_idx]
-    return raw.decode(cs.ENCODING_UTF8, errors="replace").strip()
 
 
 def _param_end_before_default(child: Node, source: bytes) -> int:
@@ -110,7 +117,40 @@ def _param_end_before_default(child: Node, source: bytes) -> int:
     return child.start_byte + eq_idx if eq_idx >= 0 else child.end_byte
 
 
-def _normalized_param_type(child: Node, source: bytes) -> str:
+def _strip_param_default(child: Node, source: bytes) -> str:
+    end = _param_end_before_default(child, source)
+    return (
+        source[child.start_byte : end]
+        .decode(cs.ENCODING_UTF8, errors="replace")
+        .strip()
+    )
+
+
+def _canonical_cpp_base(base: str) -> str:
+    words = base.split()
+    key = tuple(sorted(words))
+    return _CPP_INT_CANONICAL.get(key, base)
+
+
+def _canonical_cpp_type(type_str: str) -> str:
+    """Canonicalize equivalent C++ parameter types for overload comparison."""
+    suffix = ""
+    core = type_str.strip()
+    while core and core[-1] in "*&":
+        suffix = core[-1] + suffix
+        core = core[:-1].strip()
+    words = core.split()
+    cv = [w for w in words if w in _CV_TOKENS]
+    non_cv = [w for w in words if w not in _CV_TOKENS]
+    base = _canonical_cpp_base(" ".join(non_cv))
+    if not suffix and "[" not in base:
+        # Top-level cv-qualifiers on by-value parameters do not affect C++ overload type.
+        return base
+    prefix = f"{' '.join(sorted(set(cv)))} " if cv else ""
+    return f"{prefix}{base}{suffix}"
+
+
+def _normalized_param_type(child: Node, source: bytes, *, is_cpp: bool) -> str:
     end = _param_end_before_default(child, source)
     ident = param_declarator_name(child)
     if (
@@ -126,10 +166,13 @@ def _normalized_param_type(child: Node, source: bytes) -> str:
     else:
         raw = source[child.start_byte : end]
     collapsed = " ".join(raw.decode(cs.ENCODING_UTF8, errors="replace").split())
-    return _SEP_WS.sub(r"\1", collapsed).strip()
+    norm = _SEP_WS.sub(r"\1", collapsed).strip()
+    return _canonical_cpp_type(norm) if is_cpp else norm
 
 
-def _normalized_param_types(params: Node, source: bytes) -> tuple[str, ...] | None:
+def _normalized_param_types(
+    params: Node, source: bytes, *, is_cpp: bool
+) -> tuple[str, ...] | None:
     if params.has_error:
         return None
     if is_void_only_params(params, source):
@@ -138,7 +181,7 @@ def _normalized_param_types(params: Node, source: bytes) -> tuple[str, ...] | No
     for child in params.named_children:
         if child.type not in _PARAM_TYPES:
             return None
-        types.append(_normalized_param_type(child, source))
+        types.append(_normalized_param_type(child, source, is_cpp=is_cpp))
     return tuple(types)
 
 
@@ -205,7 +248,7 @@ def _is_file_local_node(
     )
 
 
-def _identity_of(header: _Header) -> _DeclIdentity | None:
+def _identity_of(header: _Header, *, is_cpp: bool) -> _DeclIdentity | None:
     func_decl = unwrap_function_declarator(header.function)
     if func_decl is None:
         return None
@@ -213,7 +256,7 @@ def _identity_of(header: _Header) -> _DeclIdentity | None:
     params = func_decl.child_by_field_name(cs.FIELD_PARAMETERS)
     if ident is None or params is None:
         return None
-    param_types = _normalized_param_types(params, header.source)
+    param_types = _normalized_param_types(params, header.source, is_cpp=is_cpp)
     if param_types is None:
         return None
     anc_scope, in_anon_ns, in_class = _ancestor_scope(header.function, header.source)
@@ -242,25 +285,38 @@ def _eligible_c_cpp_paths(repo_root: Path, header_path: str) -> set[str]:
 
 
 def _resolve_include(
-    repo_root: Path, current_path: str, target: str, eligible: set[str]
-) -> str | None:
+    repo_root: Path,
+    current_path: str,
+    target: str,
+    is_quoted: bool,
+    eligible: set[str],
+) -> tuple[str | None, tuple[str, ...]]:
     norm = target.replace("\\", "/")
     root_resolved = repo_root.resolve()
-    for base in ((repo_root / current_path).parent, repo_root):
+    if is_quoted:
         try:
-            rel = (base / norm).resolve().relative_to(root_resolved).as_posix()
+            rel = (
+                ((repo_root / current_path).parent / norm)
+                .resolve()
+                .relative_to(root_resolved)
+                .as_posix()
+            )
         except (OSError, ValueError):
-            continue
+            rel = ""
         if rel in eligible:
-            return rel
+            return rel, ()
     suffix = f"/{norm}"
-    matches = [p for p in eligible if p == norm or p.endswith(suffix)]
-    return matches[0] if len(matches) == 1 else None
+    matches = sorted(p for p in eligible if p == norm or p.endswith(suffix))
+    if len(matches) == 1:
+        return matches[0], ()
+    if len(matches) > 1:
+        return None, tuple(matches)
+    return None, ()
 
 
-def _include_targets_in_ast(root: Node, source: bytes) -> list[str]:
-    """Header paths from real `preproc_include` AST nodes (ignores comments/strings)."""
-    targets: list[str] = []
+def _include_targets_in_ast(root: Node, source: bytes) -> list[tuple[str, bool]]:
+    """`(path, is_quoted)` from real `preproc_include` AST nodes."""
+    targets: list[tuple[str, bool]] = []
     stack: list[Node] = [root]
     while stack:
         node = stack.pop()
@@ -269,7 +325,7 @@ def _include_targets_in_ast(root: Node, source: bytes) -> list[str]:
             if path_node is not None:
                 raw_path = _text(path_node, source).strip()
                 if len(raw_path) >= 2 and raw_path[0] in ('"', "<"):
-                    targets.append(raw_path[1:-1])
+                    targets.append((raw_path[1:-1], raw_path[0] == '"'))
             continue
         stack.extend(reversed(node.named_children))
     return targets
@@ -281,9 +337,10 @@ def _translation_unit_paths(
     eligible: set[str],
     patcher: Patcher,
     parser: Parser,
-) -> frozenset[str]:
-    """`header_path` plus every repo-local header it transitively `#include`s."""
+) -> tuple[frozenset[str], frozenset[str]]:
+    """`(tu_paths, ambiguous_include_candidates)` for `header_path`."""
     tu: set[str] = {header_path}
+    ambiguous: set[str] = set()
     queue: list[str] = [header_path]
     while queue:
         cur = queue.pop()
@@ -294,12 +351,14 @@ def _translation_unit_paths(
         if b"include" not in raw:
             continue
         root = parser.parse(raw).root_node
-        for inc in _include_targets_in_ast(root, raw):
-            resolved = _resolve_include(repo_root, cur, inc, eligible)
-            if resolved is not None and resolved not in tu:
+        for inc, is_quoted in _include_targets_in_ast(root, raw):
+            resolved, multi = _resolve_include(repo_root, cur, inc, is_quoted, eligible)
+            if multi:
+                ambiguous.update(multi)
+            elif resolved is not None and resolved not in tu:
                 tu.add(resolved)
                 queue.append(resolved)
-    return frozenset(tu)
+    return frozenset(tu), frozenset(ambiguous)
 
 
 def _other_includer_of(
@@ -311,7 +370,7 @@ def _other_includer_of(
 ) -> str | None:
     """First file outside `own_tu` that transitively includes `shared_header`, or None."""
     for other in sorted(eligible - own_tu):
-        other_tu = _translation_unit_paths(
+        other_tu, _amb = _translation_unit_paths(
             plan.repo_root, other, eligible, plan.patcher, parser
         )
         if shared_header in other_tu:
@@ -344,7 +403,11 @@ def _new_param_types(
         return ()
     rendered = f"({cs.SEPARATOR_COMMA_SPACE.join(spec.text for spec in new)})"
     probed = _probe_func_params(rendered, parser)
-    return _normalized_param_types(probed[0], probed[1]) if probed is not None else None
+    return (
+        _normalized_param_types(probed[0], probed[1], is_cpp=True)
+        if probed is not None
+        else None
+    )
 
 
 def _strip_spec_default(spec: ParamSpec, parser: Parser) -> str:
@@ -388,22 +451,45 @@ def _refuse_unsafe_proto(
     )
 
 
+def _node_matches_symbol(
+    node: Node, source: bytes, identity: _DeclIdentity
+) -> tuple[Node, bool] | None:
+    func_decl = unwrap_function_declarator(node)
+    if func_decl is None:
+        return None
+    ident = declarator_name_node(func_decl)
+    if ident is None or _text(ident, source) != identity.name:
+        return None
+    anc_scope, in_anon_ns, in_class = _ancestor_scope(node, source)
+    decl_scope = _declarator_scope(func_decl, source)
+    if (*anc_scope, *decl_scope) != identity.scope:
+        return None
+    is_local = _is_file_local_node(node, source, in_anon_ns, in_class, decl_scope)
+    return func_decl, is_local
+
+
+def _file_declares_private(root: Node, source: bytes, identity: _DeclIdentity) -> bool:
+    """True when `root` declares a file-local (`static`/anon-ns) symbol matching `identity`."""
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        if node.type in _DECL_TYPES or node.type == "function_definition":
+            found = _node_matches_symbol(node, source, identity)
+            if found is not None and found[1]:
+                return True
+        stack.extend(reversed(node.named_children))
+    return False
+
+
 def _matching_decl_params(
     path: str, node: Node, source: bytes, target: _ScanTarget
 ) -> tuple[Node, bool] | None:
     if _same_node(path, node, target.header):
         return None
-    func_decl = unwrap_function_declarator(node)
-    if func_decl is None:
+    found = _node_matches_symbol(node, source, target.identity)
+    if found is None:
         return None
-    ident = declarator_name_node(func_decl)
-    if ident is None or _text(ident, source) != target.identity.name:
-        return None
-    anc_scope, in_anon_ns, in_class = _ancestor_scope(node, source)
-    decl_scope = _declarator_scope(func_decl, source)
-    if (*anc_scope, *decl_scope) != target.identity.scope:
-        return None
-    is_local = _is_file_local_node(node, source, in_anon_ns, in_class, decl_scope)
+    func_decl, is_local = found
     if path not in target.tu_paths and is_local:
         return None
     if (
@@ -425,7 +511,7 @@ def _classify_decl_node(
     if matched is None:
         return None
     params, is_local = matched
-    decl_types = _normalized_param_types(params, source)
+    decl_types = _normalized_param_types(params, source, is_cpp=target.is_cpp)
     if decl_types is None:
         _refuse_unsafe_proto(target.header, path, params, source)
         return None
@@ -457,6 +543,12 @@ def _check_cpp_collision(target: _ScanTarget, decl_types: tuple[str, ...]) -> No
 def _scan_file_decls(
     path: str, root: Node, source: bytes, target: _ScanTarget
 ) -> list[_ProtoMatch]:
+    if path not in target.tu_paths and _file_declares_private(
+        root, source, target.identity
+    ):
+        # An `extern` redeclaration after a file-local `static` declaration in
+        # another translation unit inherits internal linkage to that unit.
+        return []
     matches: list[_ProtoMatch] = []
     stack: list[Node] = [root]
     while stack:
@@ -470,16 +562,44 @@ def _scan_file_decls(
     return matches
 
 
+def _check_ambiguous_private_headers(
+    ambiguous: frozenset[str],
+    header: _Header,
+    identity: _DeclIdentity,
+    plan: PrototypePlan,
+    parser: Parser,
+) -> None:
+    name_bytes = identity.name.encode(cs.ENCODING_UTF8)
+    for rel_path in sorted(ambiguous):
+        try:
+            raw = plan.patcher.source(rel_path)
+        except PatcherError:
+            continue
+        if name_bytes not in raw:
+            continue
+        root = parser.parse(raw).root_node
+        if _file_declares_private(root, raw, identity):
+            raise SignatureRefused(
+                cs.SIGNATURE_C_PROTOTYPE_UNSAFE.format(
+                    qn=header.qn,
+                    path=rel_path,
+                    line=1,
+                    text=f"ambiguous include for private declaration `{identity.name}`",
+                )
+            )
+
+
 def _find_prototypes(
     header: _Header, plan: PrototypePlan, parser: Parser, is_cpp: bool
 ) -> list[_ProtoMatch]:
-    identity = _identity_of(header)
+    identity = _identity_of(header, is_cpp=is_cpp)
     if identity is None:
         return []
     eligible = _eligible_c_cpp_paths(plan.repo_root, header.path)
-    tu_paths = _translation_unit_paths(
+    tu_paths, ambiguous = _translation_unit_paths(
         plan.repo_root, header.path, eligible, plan.patcher, parser
     )
+    _check_ambiguous_private_headers(ambiguous, header, identity, plan, parser)
     new_types = _new_param_types(plan.new, parser) if is_cpp else None
     target = _ScanTarget(header, identity, new_types, is_cpp, tu_paths)
     name_bytes = identity.name.encode(cs.ENCODING_UTF8)
@@ -511,23 +631,34 @@ def _find_prototypes(
 
 def _render_proto_params(
     proto: _ProtoMatch,
-    new: Sequence[ParamSpec],
-    sources: Sequence[_Source | None],
+    plan: PrototypePlan,
+    parser: Parser,
+    *,
     is_cpp: bool,
+    strip_defaults: bool = False,
 ) -> str:
-    if not new:
+    if not plan.new:
         return (
             "(void)" if is_void_only_params(proto.params_node, proto.source) else "()"
         )
     parts: list[str] = []
     seen_default = False
-    for spec, source in zip(new, sources, strict=True):
-        if source is not None and source.index is not None:
+    for spec, source in zip(plan.new, plan.sources, strict=True):
+        if (
+            source is not None
+            and source.index is not None
+            and spec.name in plan.carried
+        ):
             text = proto.param_texts[source.index]
             has_default = proto.param_optional[source.index]
+            if strip_defaults and has_default:
+                text = _strip_spec_default(
+                    spec._replace(text=text, has_default=True), parser
+                )
+                has_default = False
         else:
-            text = spec.text
-            has_default = spec.has_default
+            text = _strip_spec_default(spec, parser) if strip_defaults else spec.text
+            has_default = False if strip_defaults else spec.has_default
         if is_cpp:
             if has_default:
                 seen_default = True
@@ -539,7 +670,7 @@ def _render_proto_params(
     return f"({cs.SEPARATOR_COMMA_SPACE.join(parts)})"
 
 
-def _strip_added_defaults_on_def(
+def _strip_defaults_on_def(
     header: _Header,
     plan: PrototypePlan,
     parser: Parser,
@@ -548,9 +679,9 @@ def _strip_added_defaults_on_def(
     own = {p.name: p for p in header.params}
     parts = [
         own[spec.name].text
-        if source is not None and source.index is not None and spec.name in own
+        if spec.name in plan.carried and spec.name in own
         else _strip_spec_default(spec, parser)
-        for spec, source in zip(plan.new, plan.sources, strict=True)
+        for spec in plan.new
     ]
     def_text = f"({cs.SEPARATOR_COMMA_SPACE.join(parts)})"
     for idx, edit in enumerate(edits):
@@ -571,23 +702,39 @@ def _apply_header_prototypes(
     found = _find_prototypes(header, plan, parser, is_cpp)
     if not found:
         return
-    added_default = is_cpp and any(
-        spec.has_default and (src is None or src.index is None)
-        for spec, src in zip(plan.new, plan.sources, strict=True)
+    requested_default = is_cpp and any(
+        spec.has_default and spec.name not in plan.carried for spec in plan.new
     )
-    if added_default and len(found) > 1:
+    trailing_only = (
+        requested_default
+        and len(found) == 1
+        and header.function.type == "function_definition"
+        and found[0].path == header.path
+        and found[0].params_node.start_byte > header.function.start_byte
+    )
+    if requested_default and len(found) > 1:
         raise SignatureRefused(
             cs.SIGNATURE_CPP_MULTIPLE_DEFAULT_PROTOS.format(qn=header.qn)
         )
-    if added_default and header.function.type == "function_definition":
-        _strip_added_defaults_on_def(header, plan, parser, edits)
+    if trailing_only and any(found[0].param_optional):
+        raise SignatureRefused(
+            cs.SIGNATURE_CPP_MULTIPLE_DEFAULT_PROTOS.format(qn=header.qn)
+        )
+    if (
+        requested_default
+        and not trailing_only
+        and header.function.type == "function_definition"
+    ):
+        _strip_defaults_on_def(header, plan, parser, edits)
     for proto in found:
         span = (proto.params_node.start_byte, proto.params_node.end_byte)
         key = (proto.path, span[0], span[1])
         if key in seen_spans:
             continue
         seen_spans.add(key)
-        rendered = _render_proto_params(proto, plan.new, plan.sources, is_cpp)
+        rendered = _render_proto_params(
+            proto, plan, parser, is_cpp=is_cpp, strip_defaults=trailing_only
+        )
         if _probe_func_params(rendered, parser) is None:
             raise SignatureRefused(
                 cs.SIGNATURE_DIALECT_INVALID_HEADER.format(

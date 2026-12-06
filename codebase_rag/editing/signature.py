@@ -206,7 +206,9 @@ class SignatureChanger:
             )
         apply_c_cpp_prototype_edits(
             headers,
-            PrototypePlan(self.repo_root, new, sources, self._parsers, patcher),
+            PrototypePlan(
+                self.repo_root, new, sources, carried, self._parsers, patcher
+            ),
             edits,
             sites,
         )
