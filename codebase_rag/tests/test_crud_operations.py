@@ -1682,3 +1682,109 @@ class TestCrudEdgeCasesFromReviews:
             assert f"{project}.same_fam.jsFunc" in r_js.added_symbols
         finally:
             ingestor.__exit__(None, None, None)
+
+    @pytest.mark.asyncio
+    async def test_greptile_round4_overloads_js_require_dmts_and_repair(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsers, _ = load_parsers()
+        if (
+            cs.SupportedLanguage.JS not in parsers
+            or cs.SupportedLanguage.TS not in parsers
+        ):
+            pytest.skip("JS/TS tree-sitter grammars unavailable")
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "ov.py").write_text(
+            "from typing import overload\n\ndef seed():\n    return 0\n",
+            encoding="utf-8",
+        )
+        (repo / "cjs_late.js").write_text(
+            'function early() { return 1; }\n\nconst fs = require("fs");\n\n'
+            'function later() { return fs.existsSync("."); }\n',
+            encoding="utf-8",
+        )
+        (repo / "decl_pair.d.mts").write_text(
+            "export interface FromMts { a: number; }\n", encoding="utf-8"
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            # 1. Valid Python @overload stubs + implementation must not be refused.
+            ov_added = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "ov.py",
+                "@overload\ndef parse(x: int) -> int: ...\n\n"
+                "@overload\ndef parse(x: str) -> str: ...\n\n"
+                "def parse(x: int | str) -> int | str:\n    return x\n",
+                reingest=updater.reingest,
+            )
+            assert ov_added.applied is True
+            assert f"{project}.ov.parse" in ov_added.added_symbols
+
+            # 2. Replacing JS function before `const fs = require("fs");` must not duplicate it.
+            js_rep = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.cjs_late.early",
+                'function early() { return fs.existsSync("."); }',
+                imports=['const fs = require("fs");'],
+                reingest=updater.reingest,
+            )
+            assert js_rep.applied is True
+            assert (repo / "cjs_late.js").read_text(encoding="utf-8").count(
+                'const fs = require("fs");'
+            ) == 1
+
+            # 3. Adding `decl_pair.d.ts` beside indexed `decl_pair.d.mts` predicts `.ts`.
+            dts_added = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "decl_pair.d.ts",
+                "export interface FromTs { x: number; }\n",
+                reingest=updater.reingest,
+            )
+            assert dts_added.applied is True
+            assert f"{project}.decl_pair.ts.FromTs" in dts_added.added_symbols
+
+            # 4. Mutating re-ingest failure followed by successful rollback re-ingest
+            #    must clear both the durable marker and in-process `_graph_incomplete`.
+            registry = MCPToolsRegistry(
+                project_root=str(repo),
+                ingestor=ingestor,
+                cypher_gen=MagicMock(),
+            )
+            registry._live_updater = updater
+            orig_reingest = updater.reingest
+            call_count = 0
+
+            def fail_mutating_then_succeed(paths: list[str], **kwargs):
+                nonlocal call_count
+                call_count += 1
+                if call_count == 1:
+                    before_write = kwargs.get("before_write")
+                    if before_write is not None:
+                        before_write()
+                    raise RuntimeError("simulated mid-write failure")
+                return orig_reingest(paths, **kwargs)
+
+            monkeypatch.setattr(updater, "reingest", fail_mutating_then_succeed)
+            monkeypatch.setattr(registry, "_reingest_mutated", lambda _u, _e: True)
+            rolled = await registry.replace_symbol(
+                qualified_name=f"{project}.ov.seed",
+                source="def seed():\n    return 99\n",
+                strict=True,
+            )
+            assert isinstance(rolled, dict)
+            assert rolled["applied"] is False
+            assert rolled["graph_incomplete"] is False
+            assert call_count == 2
+            assert registry._graph_incomplete is False
+            assert (
+                registry._incomplete_refusal(project, cs.MCPToolName.ADD_SYMBOL) is None
+            )
+        finally:
+            ingestor.__exit__(None, None, None)

@@ -285,7 +285,13 @@ def _resolve_sibling_module_qn(
     if decl := declaration_extension(full.name):
         if any(_is_ts_js_implementation(Path(p).name) for p in impl_siblings):
             return f"{base_qn}{cs.SEPARATOR_DOT}{decl.lstrip(cs.SEPARATOR_DOT)}", False
-        return base_qn, False
+        decl_names = sorted([full.name, *(Path(p).name for p in decl_siblings)])
+        if decl_names[0] == full.name:
+            return base_qn, any(siblings[p] == base_qn for p in decl_siblings)
+        return (
+            f"{base_qn}{cs.SEPARATOR_DOT}{full.suffix.lstrip(cs.SEPARATOR_DOT)}",
+            False,
+        )
     yields_decl = _is_ts_js_implementation(full.name) and any(
         siblings[p] == base_qn for p in decl_siblings
     )
@@ -493,6 +499,61 @@ def _extract_var_declarator_names(node: Node) -> list[str]:
     return names
 
 
+def _snippet_definition_role(
+    child: Node, target: Node, name: str, language: cs.SupportedLanguage
+) -> str:
+    """Classify a top-level snippet definition as primary, overload, setter, or deleter."""
+    if (
+        language == cs.SupportedLanguage.PYTHON
+        and child.type == cs.TS_PY_DECORATED_DEFINITION
+    ):
+        for piece in child.named_children:
+            if piece.type != cs.TS_PY_DECORATOR or not piece.text:
+                continue
+            dec = (
+                piece.text.decode(cs.ENCODING_UTF8, errors="replace")
+                .lstrip("@")
+                .strip()
+            )
+            if dec == "overload" or dec.endswith(".overload"):
+                return "overload"
+            if dec == f"{name}.setter":
+                return "setter"
+            if dec == f"{name}.deleter":
+                return "deleter"
+    if language in (
+        cs.SupportedLanguage.TS,
+        cs.SupportedLanguage.TSX,
+    ) and target.type in ("function_signature", "method_signature"):
+        return "overload"
+    return "primary"
+
+
+def _record_snippet_definition(
+    name: str,
+    role: str,
+    names: list[str],
+    primary_seen: set[str],
+    overload_order: list[str],
+    seen_accessors: set[tuple[str, str]],
+) -> None:
+    if role == "overload":
+        if name not in overload_order:
+            overload_order.append(name)
+        return
+    if role in ("setter", "deleter"):
+        if (name, role) in seen_accessors:
+            names.append(name)
+            return
+        seen_accessors.add((name, role))
+        if name not in primary_seen:
+            names.append(name)
+            primary_seen.add(name)
+        return
+    names.append(name)
+    primary_seen.add(name)
+
+
 def defined_names_in_snippet(
     snippet: str,
     language: cs.SupportedLanguage,
@@ -509,14 +570,23 @@ def defined_names_in_snippet(
     root = parser.parse(sample.encode(cs.ENCODING_UTF8)).root_node
     container = _first_class_body(root) if inside_class else root
     names: list[str] = []
+    primary_seen: set[str] = set()
+    overload_order: list[str] = []
+    seen_accessors: set[tuple[str, str]] = set()
     for child in container.named_children:
         target = _unwrap_definition_node(child)
         if target.type in _DEFINITION_NODE_TYPES and (
             name := _extract_name_from_node(target)
         ):
-            names.append(name)
+            role = _snippet_definition_role(child, target, name, language)
+            _record_snippet_definition(
+                name, role, names, primary_seen, overload_order, seen_accessors
+            )
         elif target.type in _VAR_DECL_NODE_TYPES:
-            names.extend(_extract_var_declarator_names(target))
+            for vname in _extract_var_declarator_names(target):
+                names.append(vname)
+                primary_seen.add(vname)
+    names.extend(name for name in overload_order if name not in primary_seen)
     return names
 
 
@@ -570,11 +640,17 @@ def import_insertion_edit(
     newline: str,
     *,
     before_byte: int | None = None,
+    language: cs.SupportedLanguage | None = None,
 ) -> SpanEdit | None:
     cleaned = [line.strip() for line in imports if line.strip()]
     if not cleaned:
         return None
-    existing = _top_level_import_texts(root, before_byte=before_byte)
+    # Only Python executes top-level imports sequentially where a later import
+    # is out of scope for earlier definitions while repeating it is legal. In
+    # JS/TS (`const x = require(...)` / `import`), Go, Rust, etc., duplicating
+    # an existing top-level binding breaks module loading or compilation.
+    dedup_before = before_byte if language == cs.SupportedLanguage.PYTHON else None
+    existing = _top_level_import_texts(root, before_byte=dedup_before)
     missing = [line for line in cleaned if line not in existing]
     if not missing:
         return None

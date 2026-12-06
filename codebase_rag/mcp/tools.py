@@ -4748,14 +4748,17 @@ class MCPToolsRegistry:
         hydrated = guarded is not None and self._live_updater is not before
         ran = False
         succeeded = False
+        last_succeeded = False
 
         def reingest(paths: list[str]) -> ReingestReport:
-            nonlocal ran, succeeded
+            nonlocal ran, succeeded, last_succeeded
             ran = True
+            last_succeeded = False
             if guarded is None:
                 raise RuntimeError(cs.MCP_REINGEST_UNAVAILABLE)
             report = guarded(paths)
             succeeded = True
+            last_succeeded = True
             return report
 
         def release(
@@ -4769,6 +4772,8 @@ class MCPToolsRegistry:
                 return None
             if not defer_clear or graph_incomplete is not False:
                 return None
+            if last_succeeded:
+                return self._require_marker_cleared(project_name)
             if self._graph_incomplete and self._incomplete_project in (
                 None,
                 project_name,

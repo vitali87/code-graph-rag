@@ -89,7 +89,12 @@ class SymbolReplacer:
         orig_start_line = file_bytes[:replace_start].count(b"\n") + 1
         line_shift = 0
         if imp_edit := import_insertion_edit(
-            file_bytes, root, imports, newline, before_byte=replace_start
+            file_bytes,
+            root,
+            imports,
+            newline,
+            before_byte=replace_start,
+            language=language,
         ):
             if imp_edit.end < replace_start or imp_edit.start >= outer.end_byte:
                 patcher.replace_span(
