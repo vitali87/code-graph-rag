@@ -1199,3 +1199,206 @@ class TestMultiLanguageTypeEdgeSites:
             "  Delayed a(Delayed x) { return x; } Delayed b(Delayed x) { return x; }"
             in (temp_repo / "Service.java").read_text(encoding="utf-8")
         )
+
+    def test_csharp_dotted_global_ns_mixed_overload_and_spaced_global_alias(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "DottedGlobal.cs": (
+                "namespace global.Shop {\n"
+                "  public class Ticket {}\n"
+                "}\n"
+                "public interface IDotted {\n"
+                "  void Use(global.Shop.Ticket t);\n"
+                "}\n"
+            ),
+            "MixedOverload.cs": (
+                "public class Order {}\n"
+                "namespace Shop {\n"
+                "  public class Order {}\n"
+                "}\n"
+                "public interface IMixed {\n"
+                "  void M(Shop.Order a, Order b);\n"
+                "}\n"
+            ),
+            "SpacedAndArity.cs": (
+                "public class Box {}\n"
+                "namespace Shop {\n"
+                "  public class Store {}\n"
+                "}\n"
+                "namespace Other.Shop {\n"
+                "  public class Store {}\n"
+                "}\n"
+                "public interface IStoreUser {\n"
+                "  void Spaced(global :: Shop . Store a);\n"
+                "  void GenericMissing(global::Box<int> x);\n"
+                "}\n"
+            ),
+        }
+        for rel, content in files.items():
+            (temp_repo / rel).write_text(content, encoding="utf-8")
+        store = _StatefulIngestor()
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=store,
+            repo_path=temp_repo,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+        )
+        updater.run(force=True)
+
+        # `global::Box<int>` must NOT hijack non-generic `class Box`.
+        generic_missing = [
+            tgt
+            for (_sl, src, rel, _tl, tgt, _site) in store.edge_props
+            if ".IStoreUser.GenericMissing(" in src
+            and rel == cs.RelationshipType.ACCEPTS.value
+        ]
+        assert generic_missing == [], generic_missing
+
+        # `global :: Shop . Store` must resolve ONLY to `Shop.Store`, not `Other.Shop.Store`.
+        spaced_targets = [
+            tgt
+            for (_sl, src, rel, _tl, tgt, _site) in store.edge_props
+            if ".IStoreUser.Spaced(" in src and rel == cs.RelationshipType.ACCEPTS.value
+        ]
+        assert spaced_targets == ["proj.SpacedAndArity.Shop.Store"], spaced_targets
+
+        # Renaming `global.Shop.Ticket` must not treat `global.` as `global::`.
+        dotted_report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.DottedGlobal.global.Shop.Ticket",
+            "Pass",
+            reingest=updater.reingest,
+        )
+        assert dotted_report.applied, dotted_report.message
+        assert dotted_report.verdict is not None and dotted_report.verdict.ok
+        assert "void Use(global.Shop.Pass t);" in (
+            temp_repo / "DottedGlobal.cs"
+        ).read_text(encoding="utf-8")
+
+        # Renaming `Shop.Order` must update only `Shop.Order` in `M(Shop.Order, Order)`
+        # without rewriting bare `Order` or tripping the edit contract.
+        mixed_report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.MixedOverload.Shop.Order",
+            "Purchase",
+            reingest=updater.reingest,
+        )
+        assert mixed_report.applied, mixed_report.message
+        assert mixed_report.verdict is not None and mixed_report.verdict.ok
+        assert "void M(Shop.Purchase a, Order b);" in (
+            temp_repo / "MixedOverload.cs"
+        ).read_text(encoding="utf-8")
+
+        # Renaming `Shop.Store` rewrites `global :: Shop . Store` cleanly.
+        spaced_report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.SpacedAndArity.Shop.Store",
+            "Vault",
+            reingest=updater.reingest,
+        )
+        assert spaced_report.applied, spaced_report.message
+        assert spaced_report.verdict is not None and spaced_report.verdict.ok
+        assert "void Spaced(global :: Shop . Vault a);" in (
+            temp_repo / "SpacedAndArity.cs"
+        ).read_text(encoding="utf-8")
+
+    def test_incremental_sync_kind_change_and_csharp_global_partial_arity(
+        self, temp_repo: Path
+    ) -> None:
+        (temp_repo / "store.ts").write_text(
+            "export interface Store { id: number; }\n", encoding="utf-8"
+        )
+        (temp_repo / "consumer.ts").write_text(
+            "import { Store } from './store';\n"
+            "export function take(value: Store): Store {\n"
+            "  return value;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (temp_repo / "StoreA.cs").write_text(
+            "namespace Shop {\n"
+            "  public partial class Store {}\n"
+            "  public partial class Store<T> {}\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (temp_repo / "Consumer.cs").write_text(
+            "public class Consumer {\n"
+            "  public (global::Shop.Store, global::Shop.Store<int>) Both(\n"
+            "    global::Shop.Store a,\n"
+            "    global::Shop.Store<int> b\n"
+            "  ) => (a, b);\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        store = _StatefulIngestor()
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=store,
+            repo_path=temp_repo,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+        )
+        updater.run(force=True)
+
+        # Change TS `interface Store` -> `class Store` at the same QN and add a
+        # second C# partial part of generic `Shop.Store<T>` while leaving both
+        # consumers untouched across a fresh incremental sync.
+        (temp_repo / "store.ts").write_text(
+            "export class Store { id: number = 0; }\n", encoding="utf-8"
+        )
+        (temp_repo / "StoreB.cs").write_text(
+            "namespace Shop {\n  public partial class Store<T> {}\n}\n",
+            encoding="utf-8",
+        )
+        sync_updater = GraphUpdater(
+            ingestor=store,
+            repo_path=temp_repo,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+        )
+        sync_updater.run(force=False)
+
+        # TS consumer must hold located ACCEPTS/RETURNS edges targeting `(Class, Store)`.
+        ts_edges = sorted(
+            (tl, rel, props.get(cs.KEY_LINE))
+            for (_sl, src, rel, tl, tgt, _site), props in store.edge_props.items()
+            if src == "proj.consumer.take"
+            and tgt == "proj.store.Store"
+            and rel
+            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+        )
+        assert ts_edges == [
+            (cs.NodeLabel.CLASS.value, cs.RelationshipType.ACCEPTS.value, 2),
+            (cs.NodeLabel.CLASS.value, cs.RelationshipType.RETURNS.value, 2),
+        ], ts_edges
+
+        # C# StoreB.cs partial `Store<T>` must ONLY receive edge sites from
+        # `global::Shop.Store<int>` (lines 2 & 4), NOT from bare `global::Shop.Store` (line 3).
+        store_b_lines = sorted(
+            (rel, props.get(cs.KEY_LINE), props.get(cs.KEY_COL))
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if ".Consumer.Both(" in src
+            and tgt == "proj.StoreB.Shop.Store"
+            and rel
+            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+        )
+        assert store_b_lines == [
+            (cs.RelationshipType.ACCEPTS.value, 4, len("    ")),
+            (
+                cs.RelationshipType.RETURNS.value,
+                2,
+                len("  public (global::Shop.Store, "),
+            ),
+        ], store_b_lines

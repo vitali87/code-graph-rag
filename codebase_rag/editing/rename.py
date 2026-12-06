@@ -45,14 +45,17 @@ from ..config import load_ignore_patterns
 from ..function_registry import TYPE_SPACE_KINDS
 from ..graph_updater import ReingestAborted
 from ..language_spec import (
+    LANGUAGE_SPECS,
     csharp_namespaced_from_graph,
     csharp_partial_key_from_graph,
     get_language_for_extension,
 )
 from ..parser_loader import load_parsers
+from ..parsers.csharp import utils as csharp_utils
 from ..parsers.go import utils as go_utils
 from ..parsers.go.builds import GoBuilds
 from ..parsers.go.module_paths import read_package_clause
+from ..parsers.java import utils as java_utils
 from ..parsers.js_ts.overloads import overload_signatures
 from ..parsers.py.overloads import overload_stub_names
 from ..types_defs import PropertyParams, ResultRow
@@ -72,6 +75,7 @@ from .contract import (
     measure,
     rename_expectation,
     rewrite_signature_qn,
+    rewrite_signature_qn_from_params,
     verify,
 )
 from .imports import (
@@ -3703,6 +3707,106 @@ class Renamer:
                 namespaces[old] = tail.rpartition(cs.SEPARATOR_DOT)[0]
         return namespaces
 
+    def _parse_patched_file(
+        self,
+        path: str,
+        parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None],
+    ) -> tuple[Node, cs.SupportedLanguage] | None:
+        if path not in parsed_files:
+            lang = get_language_for_extension(Path(path).suffix)
+            parser = load_parsers()[0].get(lang) if lang is not None else None
+            if lang is None or parser is None:
+                parsed_files[path] = None
+            else:
+                try:
+                    raw = (self.repo_root / path).read_bytes()
+                except OSError:
+                    parsed_files[path] = None
+                else:
+                    parsed_files[path] = (parser.parse(raw).root_node, lang)
+        return parsed_files[path]
+
+    @staticmethod
+    def _sig_params_on_node(
+        cur: Node,
+        lang: cs.SupportedLanguage,
+        allowed_names: set[str] | None,
+    ) -> list[str] | None:
+        if lang == cs.SupportedLanguage.CSHARP:
+            if cur.type not in LANGUAGE_SPECS[lang].function_node_types:
+                return None
+            name, params = csharp_utils.extract_method_signature(cur)
+        elif lang == cs.SupportedLanguage.JAVA:
+            info = java_utils.extract_method_info(cur)
+            name, params = info[cs.FIELD_NAME], info[cs.FIELD_PARAMETERS]
+        else:
+            return None
+        if not name or not params:
+            return None
+        if allowed_names is not None and name not in allowed_names:
+            return None
+        return params
+
+    def _patched_sig_candidates(
+        self,
+        row: ResultRow,
+        parents: list[tuple[str, str]],
+        parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None],
+    ) -> list[list[str]]:
+        path = row.get(cs.KEY_PATH)
+        start_line = row.get(cs.KEY_START_LINE)
+        if not isinstance(path, str) or not isinstance(start_line, int):
+            return []
+        entry = self._parse_patched_file(path, parsed_files)
+        if entry is None:
+            return []
+        root, lang = entry
+        old_name = row.get(cs.KEY_NAME)
+        allowed_names: set[str] | None = None
+        if isinstance(old_name, str):
+            allowed_names = {old_name} | {
+                en.rpartition(cs.SEPARATOR_DOT)[2]
+                for eo, en in parents
+                if eo.rpartition(cs.SEPARATOR_DOT)[2] == old_name
+            }
+        target_row = start_line - 1
+        matches: list[list[str]] = []
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            if cur.end_point[0] < target_row or cur.start_point[0] > target_row:
+                continue
+            if cur.start_point[0] == target_row:
+                params = self._sig_params_on_node(cur, lang, allowed_names)
+                if params is not None:
+                    matches.append(params)
+            stack.extend(reversed(cur.named_children))
+        return matches
+
+    def _rewrite_sig_owner(
+        self,
+        qn: str,
+        row: ResultRow,
+        parents: list[tuple[str, str]],
+        expected_namespaces: dict[str, str],
+        parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None],
+    ) -> str:
+        candidates = {
+            derived
+            for params in self._patched_sig_candidates(row, parents, parsed_files)
+            if (
+                derived := rewrite_signature_qn_from_params(
+                    qn, parents, params, expected_namespaces=expected_namespaces
+                )
+            )
+            is not None
+        }
+        if len(candidates) == 1:
+            return next(iter(candidates))
+        return rewrite_signature_qn(
+            qn, parents, expected_namespaces=expected_namespaces
+        )
+
     def _declared_renames(
         self, report: RenameReport, new_name: str
     ) -> tuple[
@@ -3731,6 +3835,7 @@ class Renamer:
         groups = {qn_markers.natural_qn(member) for member in renamed}
         left_behind: list[str] = []
         sig_pairs: list[tuple[str, str]] = []
+        parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None] = {}
         for row in rows:
             qn = row.get(cs.KEY_QUALIFIED_NAME)
             if not isinstance(qn, str):
@@ -3741,8 +3846,8 @@ class Renamer:
             if row.get(cs.KEY_AST_FINGERPRINT):
                 continue
             if qn in sig_owners:
-                rewritten = rewrite_signature_qn(
-                    qn, parents, expected_namespaces=expected_namespaces
+                rewritten = self._rewrite_sig_owner(
+                    qn, row, parents, expected_namespaces, parsed_files
                 )
                 if rewritten != qn:
                     sig_pairs.append((qn, rewritten))

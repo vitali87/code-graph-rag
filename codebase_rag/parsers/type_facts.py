@@ -46,6 +46,9 @@ from .utils import safe_decode_with_fallback
 # identifier start is any word character but a digit, so a Unicode class
 # name (`class Δ`) is a candidate exactly as an ASCII one is.
 _TYPE_NAME_RE = re.compile(r"[^\W\d]\w*(?:(?:\.|::)[^\W\d]\w*)*")
+# C# permits whitespace around `::` and `.` (e.g. `global :: Shop . Store`).
+_CSHARP_TYPE_NAME_RE = re.compile(r"[^\W\d]\w*(?:\s*(?:\.|::)\s*[^\W\d]\w*)*")
+_CSHARP_SEP_WS_RE = re.compile(r"\s*(::|\.)\s*")
 
 # A Rust path from the crate root. The registry keys modules by their file
 # path under the project (`proj.src.model.Item`), never by `crate`, so the
@@ -623,11 +626,14 @@ def type_reference_names(annotation: str) -> list[str]:
 
 
 def _normalize_type_ref_name(raw: str, *, is_csharp: bool) -> str:
-    if is_csharp and raw.startswith(_CSHARP_GLOBAL_ROOT):
-        rest = raw[len(_CSHARP_GLOBAL_ROOT) :].replace(
-            cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT
-        )
-        return f"{_CSHARP_GLOBAL_ROOT}{rest}"
+    if is_csharp:
+        compact = _CSHARP_SEP_WS_RE.sub(r"\1", raw)
+        if compact.startswith(_CSHARP_GLOBAL_ROOT):
+            rest = compact[len(_CSHARP_GLOBAL_ROOT) :].replace(
+                cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT
+            )
+            return f"{_CSHARP_GLOBAL_ROOT}{rest}"
+        return compact.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
     return raw.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
 
 
@@ -638,7 +644,7 @@ def csharp_type_reference_names(annotation: str) -> list[tuple[str, int]]:
     and `int` 0: `PB` and `PB<T>` are two types (issue #2579).
     """
     seen: dict[tuple[str, int], None] = {}
-    for match in _TYPE_NAME_RE.finditer(annotation):
+    for match in _CSHARP_TYPE_NAME_RE.finditer(annotation):
         name = _normalize_type_ref_name(match.group(0), is_csharp=True)
         arity = csharp_utils.type_argument_count(annotation[match.end() :])
         seen.setdefault((name, arity), None)
@@ -682,6 +688,8 @@ def _resolved_by(
     name: str,
     resolved_targets: frozenset[str],
     csharp_class_namespaced: Mapping[str, str] | None = None,
+    csharp_arity: Mapping[str, int] | None = None,
+    arity: int | None = None,
 ) -> list[str]:
     # The targets a name was already bound to through its file's imports at
     # the last parse; see PendingTypeFact.resolved_returns (issue #3007). A
@@ -689,7 +697,7 @@ def _resolved_by(
     # it; a qualified `crate::later::Match` is bound only by a target it
     # spells the tail of, never by an edge to `matcher::Match`. A C#
     # `global::` path is bound only by a target whose exact global-namespace
-    # form equals what follows `global::`.
+    # form (and written generic arity, when known) equals what follows `global::`.
     if name.startswith(_CSHARP_GLOBAL_ROOT):
         if not csharp_class_namespaced:
             return []
@@ -698,6 +706,11 @@ def _resolved_by(
             target
             for target in resolved_targets
             if csharp_class_namespaced.get(target) == target_ns
+            and (
+                arity is None
+                or (csharp_arity.get(target, 0) if csharp_arity is not None else 0)
+                == arity
+            )
         ]
     tail = name.removeprefix(_RUST_CRATE_ROOT)
     return [
@@ -871,8 +884,12 @@ class TypeReferenceResolver:
         `arity` is a C# reference's written type-argument count: `PB` and
         `PB<T>` are two types (issue #2579), so a declaration of that arity
         is looked for first. None of that arity is no reason to drop the name,
-        so the search then runs as for any other language.
+        so the search then runs as for any other language — except for a
+        C# `global::` reference, which is exact at the written arity so an
+        external `global::Store<T>` never hijacks a local non-generic `Store`.
         """
+        if name.startswith(_CSHARP_GLOBAL_ROOT):
+            return self._resolve_csharp_global(name[len(_CSHARP_GLOBAL_ROOT) :], arity)
         if arity is not None:
             found = self._resolve(name, module_qn, arity)
             if found is not None:
@@ -944,7 +961,13 @@ class TypeReferenceResolver:
         requeued: bool = False,
     ) -> list[str]:
         found: dict[str, None] = {}
-        if bound := _resolved_by(name, resolved_targets, self._csharp_class_namespaced):
+        if bound := _resolved_by(
+            name,
+            resolved_targets,
+            self._csharp_class_namespaced,
+            self._csharp_arity,
+            arity,
+        ):
             # The binding stands, but a partial type's parts come and go
             # with their files: `_every_part` names the ones there are now.
             found.update(
@@ -1212,7 +1235,8 @@ def _resolve_span_sites(
     )
     searchable = _mask_non_type_spans(raw_text, path, resolver, module_qn, imports)
     found: list[tuple[str, SiteSpan]] = []
-    for match in _TYPE_NAME_RE.finditer(searchable):
+    pattern = _CSHARP_TYPE_NAME_RE if is_csharp else _TYPE_NAME_RE
+    for match in pattern.finditer(searchable):
         name = _normalize_type_ref_name(match.group(0), is_csharp=is_csharp)
         arity = (
             csharp_utils.type_argument_count(raw_text[match.end() :])

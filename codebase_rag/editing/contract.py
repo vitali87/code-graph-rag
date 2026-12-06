@@ -238,15 +238,20 @@ def has_signature_qn(qn: str) -> bool:
 def _qualifier_before(tokens: list[str], idx: int) -> tuple[bool, tuple[str, ...]]:
     """`(is_global, qualifier_segments)` directly preceding `tokens[idx]`."""
     parts: list[str] = []
+    seps: list[str] = []
     pos = idx - 1
-    while pos >= 1 and tokens[pos].strip() in _QUAL_SEPARATORS:
+    while pos >= 1 and (sep := tokens[pos].strip()) in _QUAL_SEPARATORS:
         prev = tokens[pos - 1]
         if not prev.isidentifier():
             break
         parts.append(prev)
+        seps.append(sep)
         pos -= 2
     parts.reverse()
-    is_global = bool(parts and parts[0] == "global")
+    seps.reverse()
+    is_global = bool(
+        parts and parts[0] == "global" and seps[0] == cs.SEPARATOR_DOUBLE_COLON
+    )
     if is_global:
         parts.pop(0)
     return is_global, tuple(parts)
@@ -309,6 +314,48 @@ def _qualifier_matches(
     )
 
 
+def _rewrite_sig_head(head: str, expected_list: tuple[tuple[str, str], ...]) -> str:
+    for eo, en in expected_list:
+        if head == eo:
+            return en
+        prefix = eo + cs.SEPARATOR_DOT
+        if head.startswith(prefix):
+            return en + head[len(eo) :]
+    return head
+
+
+def rewrite_signature_qn_from_params(
+    qn: str,
+    expected: Iterable[tuple[str, str]],
+    after_params: Iterable[str],
+    *,
+    expected_namespaces: Mapping[str, str] | None = None,
+) -> str | None:
+    """Rewrite an overloaded signature QN from its patched declared parameter types.
+
+    When a method mixes distinct types sharing a leaf name (e.g.
+    `void M(Shop.Order a, Order b)`), the patched parameter list tells which
+    slots actually changed so unpatched `Order` stays `Order`. Returns `None`
+    when `after_params` does not carry an authorized rename of `qn`.
+    """
+    parts = _split_signature_qn(qn)
+    if parts is None:
+        return None
+    head, old_sig, tail = parts
+    expected_list = tuple(expected)
+    new_head = _rewrite_sig_head(head, expected_list)
+    new_sig = (
+        f"{cs.CHAR_PAREN_OPEN}"
+        f"{cs.SEPARATOR_COMMA_SPACE.join(after_params)}"
+        f"{cs.CHAR_PAREN_CLOSE}"
+    )
+    if new_sig != old_sig:
+        quals = _expected_type_qualifiers(expected_list, expected_namespaces)
+        if not quals or not _signature_carries_rename(old_sig, new_sig, quals):
+            return None
+    return new_head + new_sig + tail
+
+
 def rewrite_signature_qn(
     qn: str,
     expected: Iterable[tuple[str, str]],
@@ -321,14 +368,7 @@ def rewrite_signature_qn(
         return qn
     head, sig, tail = parts
     expected_list = tuple(expected)
-    for eo, en in expected_list:
-        if head == eo:
-            head = en
-            break
-        prefix = eo + cs.SEPARATOR_DOT
-        if head.startswith(prefix):
-            head = en + head[len(eo) :]
-            break
+    head = _rewrite_sig_head(head, expected_list)
     quals = _expected_type_qualifiers(expected_list, expected_namespaces)
     by_old: dict[str, tuple[str, list[_QualifierParent]]] = {}
     for (old_leaf, new_leaf), parents in quals.items():

@@ -7661,6 +7661,17 @@ class GraphUpdater:
             if edge is None:
                 continue
             caller_spec, rel, target_spec = edge
+            is_type_rel = rel in (
+                cs.RelationshipType.ACCEPTS.value,
+                cs.RelationshipType.RETURNS.value,
+            )
+            if is_type_rel:
+                # If a type changed kind at the same QN (e.g. Interface -> Class),
+                # the old-label MATCH would write nothing; skip restoring and let
+                # `_emit_deferred_type_edges` rebuild the edge against the new node.
+                current_kind = self.function_registry.type_kind(target_spec[2])
+                if current_kind is None or str(current_kind) != target_spec[0]:
+                    continue
             # The edge's own properties (its site, issue #1522) come back with
             # it: per-site edges are keyed by them, so a bare re-emission
             # would land beside the original instead of restoring it.
@@ -7680,10 +7691,7 @@ class GraphUpdater:
                 if isinstance(props, dict) and props
                 else None,
             )
-            if rel in (
-                cs.RelationshipType.ACCEPTS.value,
-                cs.RelationshipType.RETURNS.value,
-            ):
+            if is_type_rel:
                 self._restored_type_targets.setdefault(caller_spec[2], {}).setdefault(
                     rel, set()
                 ).add(target_spec[2])
