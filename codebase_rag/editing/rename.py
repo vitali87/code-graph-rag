@@ -572,13 +572,24 @@ def _marker_col(qn: str) -> int | None:
     return int(col) if col.isdigit() else None
 
 
-def _js_ts_method_first_line(node: Node) -> int:
-    first = node.start_point[0] + 1
+def _js_ts_method_first_pos(node: Node) -> tuple[int, int]:
+    first = (node.start_point[0] + 1, node.start_point[1])
     sibling = node.prev_named_sibling
     while sibling is not None and sibling.type == cs.TS_DECORATOR:
-        first = sibling.start_point[0] + 1
+        first = (sibling.start_point[0] + 1, sibling.start_point[1])
         sibling = sibling.prev_named_sibling
     return first
+
+
+def _js_ts_method_first_line(node: Node) -> int:
+    return _js_ts_method_first_pos(node)[0]
+
+
+def _js_ts_method_matches_col(node: Node, col: int) -> bool:
+    if node.start_point[1] == col or _js_ts_method_first_pos(node)[1] == col:
+        return True
+    name_node = node.child_by_field_name(cs.FIELD_NAME)
+    return name_node is not None and name_node.start_point[1] == col
 
 
 def _js_ts_method_kind_and_static(node: Node) -> tuple[str | None, bool]:
@@ -620,7 +631,10 @@ def _js_ts_accessor_info(
         return None, False
     chosen = matches[0]
     if col is not None and len(matches) > 1:
-        chosen = next((m for m in matches if m.start_point[1] == col), matches[0])
+        chosen = next(
+            (m for m in matches if _js_ts_method_matches_col(m, col)),
+            matches[0],
+        )
     return _js_ts_method_kind_and_static(chosen)
 
 
@@ -1587,6 +1601,14 @@ class Renamer:
             self.fetch_all, self.project, qn, self.repo_root, self._property_accessors
         )
 
+    def _js_ts_method_col(self, qn: str, known_col: int | None = None) -> int | None:
+        if known_col is not None:
+            return known_col
+        col = graph_query.definition(self.fetch_all, self.project, qn, None)[
+            "start_col"
+        ]
+        return col if col is not None else _marker_col(qn)
+
     def _js_ts_property_accessors(
         self,
         qn: str,
@@ -1594,6 +1616,7 @@ class Renamer:
         name: str,
         language: cs.SupportedLanguage,
         own_line: int,
+        own_col: int | None = None,
     ) -> list[str]:
         """The paired `get`/`set` accessor(s) of a concrete JS/TS class property (#2457)."""
         try:
@@ -1602,7 +1625,7 @@ class Renamer:
             return []
         root = self._parsed(source, language)
         own_kind, own_static = _js_ts_accessor_info(
-            root, own_line, name, col=_marker_col(qn)
+            root, own_line, name, col=self._js_ts_method_col(qn, own_col)
         )
         if own_kind is None:
             return []
@@ -1614,7 +1637,12 @@ class Renamer:
             other: (kind, line)
             for other, line in twins.items()
             for kind, is_static in [
-                _js_ts_accessor_info(root, line, name, col=_marker_col(other))
+                _js_ts_accessor_info(
+                    root,
+                    line,
+                    name,
+                    col=self._js_ts_method_col(other, own_col if other == qn else None),
+                )
             ]
             if is_static == own_static
         }
@@ -1653,7 +1681,12 @@ class Renamer:
         language = get_language_for_extension(Path(path).suffix)
         if language in cs.JS_TS_LANGUAGES:
             return self._js_ts_property_accessors(
-                qn, path, name, language, _def_line(definition)
+                qn,
+                path,
+                name,
+                language,
+                _def_line(definition),
+                definition["start_col"],
             )
         if language != cs.SupportedLanguage.PYTHON:
             return []

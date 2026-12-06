@@ -1027,3 +1027,27 @@ def test_concrete_ts_decorated_and_read_accessor_pair_renames_cleanly(
     assert (root / "dec.ts").read_text(encoding="utf-8") == source.replace(
         "value", "amount"
     )
+
+
+def test_ts_same_line_get_and_set_accessors_rename_as_unit(tmp_path: Path) -> None:
+    source = (
+        "export class Box { get value(): number { return 1; } set value(v: number) {} }\n"
+        "export function read(b: Box): number { return b.value; }\n"
+    )
+    root = tmp_path / PROJECT
+    store, updater = _index(root, {"inline.ts": source})
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.inline.Box.value",
+        "amount",
+        allow_heuristic=True,
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    assert report.verdict is not None
+    assert report.verdict.ok
+    assert (root / "inline.ts").read_text(encoding="utf-8") == source.replace(
+        "value", "amount"
+    )
