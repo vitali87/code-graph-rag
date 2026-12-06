@@ -44,11 +44,18 @@ from .. import graph_query
 from ..config import load_ignore_patterns
 from ..function_registry import TYPE_SPACE_KINDS
 from ..graph_updater import ReingestAborted
-from ..language_spec import csharp_partial_key_from_graph, get_language_for_extension
+from ..language_spec import (
+    LANGUAGE_SPECS,
+    csharp_namespaced_from_graph,
+    csharp_partial_key_from_graph,
+    get_language_for_extension,
+)
 from ..parser_loader import load_parsers
+from ..parsers.csharp import utils as csharp_utils
 from ..parsers.go import utils as go_utils
 from ..parsers.go.builds import GoBuilds
 from ..parsers.go.module_paths import read_package_clause
+from ..parsers.java import utils as java_utils
 from ..parsers.js_ts.overloads import overload_signatures
 from ..parsers.py.overloads import overload_stub_names
 from ..types_defs import PropertyParams, ResultRow
@@ -61,7 +68,16 @@ from ..utils.path_utils import (
     walk_eligible_files,
 )
 from ..utils.source_encoding import python_source_view
-from .contract import Reingest, Verdict, measure, rename_expectation, verify
+from .contract import (
+    Reingest,
+    Verdict,
+    has_signature_qn,
+    measure,
+    rename_expectation,
+    rewrite_signature_qn,
+    rewrite_signature_qn_from_params,
+    verify,
+)
 from .imports import (
     _JS_DECLARATIONS,
     ANY_MODULE,
@@ -1115,6 +1131,20 @@ def _chain_links(
     return sorted(found)
 
 
+def _is_inside_python_string(source: bytes, line: int, col: int, old_name: str) -> bool:
+    tree = _python_tree(source)
+    if tree is None:
+        return False
+    start = line_col_to_byte(source, line, col)
+    end = start + len(old_name.encode(cs.ENCODING_UTF8))
+    node = tree.descendant_for_byte_range(start, end)
+    while node is not None:
+        if node.type == cs.TS_PY_STRING:
+            return True
+        node = node.parent
+    return False
+
+
 def _replace_in_string(
     patcher: Patcher, site: RenameSite, old_name: str, new_name: str
 ) -> None:
@@ -1868,13 +1898,22 @@ class Renamer:
         for row in rows:
             if not owns(str(row.get(cs.KEY_QUALIFIED_NAME) or "")):
                 continue
-            if not isinstance(row.get("path"), str) or not isinstance(
-                row.get("line"), int
-            ):
+            path = row.get("path")
+            if not isinstance(path, str) or not isinstance(row.get("line"), int):
+                # Go interface satisfaction is structural (implicit): the
+                # implementing struct never spells the interface name in source,
+                # so there is no token to rewrite there.
+                if (
+                    row.get(cs.KEY_REL_TYPE) == cs.RelationshipType.IMPLEMENTS.value
+                    and isinstance(path, str)
+                    and get_language_for_extension(Path(path).suffix)
+                    == cs.SupportedLanguage.GO
+                ):
+                    continue
                 sites.append(
                     RenameSite(
                         "unlocatable",
-                        str(row.get("path") or ""),
+                        str(path or ""),
                         0,
                         0,
                         str(row.get("qualified_name") or ""),
@@ -2160,7 +2199,19 @@ class Renamer:
                 resolution_text=resolution_text,
             )
             return
-        sites.append(RenameSite(kind, path, token[0], token[1], owner, resolution_text))
+        site_kind = kind
+        if (
+            kind == "reference"
+            and row.get(cs.KEY_REL_TYPE)
+            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+            and get_language_for_extension(Path(path).suffix)
+            == cs.SupportedLanguage.PYTHON
+            and _is_inside_python_string(source, token[0], token[1], old_name)
+        ):
+            site_kind = cs.RENAME_SITE_KIND_STRING
+        sites.append(
+            RenameSite(site_kind, path, token[0], token[1], owner, resolution_text)
+        )
         _add_jsx_closing_site(sites, kind, path, source, token, owner, resolution_text)
         if kind == "call":
             sites.extend(
@@ -3630,11 +3681,145 @@ class Renamer:
                 return False
         return True
 
+    def _expected_namespaces(
+        self, parents: list[tuple[str, str]], rows: list[ResultRow]
+    ) -> dict[str, str]:
+        row_by_qn = {
+            qn: row
+            for row in rows
+            if isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str)
+        }
+        namespaces: dict[str, str] = {}
+        for old, _new in parents:
+            row = row_by_qn.get(old)
+            path = row.get(cs.KEY_PATH) if row is not None else None
+            if isinstance(path, str) and path.endswith(cs.EXT_CS):
+                ns = row.get(cs.KEY_NAMESPACE) if row is not None else None
+                declared = csharp_namespaced_from_graph(
+                    old, path, self.project, ns if isinstance(ns, str) else None
+                )
+                if declared is not None:
+                    namespaces[old] = declared.rpartition(cs.SEPARATOR_DOT)[0]
+                    continue
+            mod_qn = self._module_of(old)[0]
+            if old.startswith(mod_qn + cs.SEPARATOR_DOT):
+                tail = old[len(mod_qn) + 1 :]
+                namespaces[old] = tail.rpartition(cs.SEPARATOR_DOT)[0]
+        return namespaces
+
+    def _parse_patched_file(
+        self,
+        path: str,
+        parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None],
+    ) -> tuple[Node, cs.SupportedLanguage] | None:
+        if path not in parsed_files:
+            lang = get_language_for_extension(Path(path).suffix)
+            parser = load_parsers()[0].get(lang) if lang is not None else None
+            if lang is None or parser is None:
+                parsed_files[path] = None
+            else:
+                try:
+                    raw = (self.repo_root / path).read_bytes()
+                except OSError:
+                    parsed_files[path] = None
+                else:
+                    parsed_files[path] = (parser.parse(raw).root_node, lang)
+        return parsed_files[path]
+
+    @staticmethod
+    def _sig_params_on_node(
+        cur: Node,
+        lang: cs.SupportedLanguage,
+        allowed_names: set[str] | None,
+    ) -> list[str] | None:
+        if lang == cs.SupportedLanguage.CSHARP:
+            if cur.type not in LANGUAGE_SPECS[lang].function_node_types:
+                return None
+            name, params = csharp_utils.extract_method_signature(cur)
+        elif lang == cs.SupportedLanguage.JAVA:
+            info = java_utils.extract_method_info(cur)
+            name, params = info[cs.FIELD_NAME], info[cs.FIELD_PARAMETERS]
+        else:
+            return None
+        if not name or not params:
+            return None
+        if allowed_names is not None and name not in allowed_names:
+            return None
+        return params
+
+    def _patched_sig_candidates(
+        self,
+        qn: str,
+        row: ResultRow,
+        ctx: _SigRewriteContext,
+    ) -> list[list[str]]:
+        path = row.get(cs.KEY_PATH)
+        start_line = row.get(cs.KEY_START_LINE)
+        if not isinstance(path, str) or not isinstance(start_line, int):
+            return []
+        entry = self._parse_patched_file(path, ctx.parsed_files)
+        if entry is None:
+            return []
+        root, lang = entry
+        allowed_names = _declared_owner_names(row, ctx.parents)
+        owner_pts = ctx.owner_points.get(qn, ())
+        target_row = start_line - 1
+        matches: list[list[str]] = []
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            if cur.end_point[0] < target_row or cur.start_point[0] > target_row:
+                continue
+            if cur.start_point[0] == target_row and (
+                not owner_pts
+                or all(cur.start_point <= pt < cur.end_point for pt in owner_pts)
+            ):
+                params = self._sig_params_on_node(cur, lang, allowed_names)
+                if params is not None:
+                    matches.append(params)
+            stack.extend(reversed(cur.named_children))
+        return matches
+
+    def _rewrite_sig_owner(
+        self,
+        qn: str,
+        row: ResultRow,
+        ctx: _SigRewriteContext,
+    ) -> str:
+        candidates = {
+            derived
+            for params in self._patched_sig_candidates(qn, row, ctx)
+            if (
+                derived := rewrite_signature_qn_from_params(
+                    qn,
+                    ctx.parents,
+                    params,
+                    expected_namespaces=ctx.expected_namespaces,
+                )
+            )
+            is not None
+        }
+        if len(candidates) == 1:
+            return next(iter(candidates))
+        return rewrite_signature_qn(
+            qn, ctx.parents, expected_namespaces=ctx.expected_namespaces
+        )
+
     def _declared_renames(
         self, report: RenameReport, new_name: str
-    ) -> list[tuple[str, str]]:
+    ) -> tuple[
+        list[tuple[str, str]],
+        list[tuple[str, str]],
+        frozenset[str],
+        dict[str, str],
+    ]:
         parents = reindexed_names((*report.hierarchy, *report.companions), new_name)
         pairs = list(parents)
+        sig_owners = frozenset(
+            site.owner
+            for site in report.sites
+            if has_signature_qn(site.owner) and site.kind != "unlocatable"
+        )
         rows = self.fetch_all(
             cq.CYPHER_DELTA_DEFINITIONS,
             {
@@ -3643,9 +3828,17 @@ class Renamer:
                 cs.CYPHER_PARAM_PATHS: list(report.files),
             },
         )
+        expected_namespaces = self._expected_namespaces(parents, rows)
+        sig_ctx = _SigRewriteContext(
+            parents=parents,
+            expected_namespaces=expected_namespaces,
+            owner_points=_owner_patched_points(report, new_name),
+            parsed_files={},
+        )
         renamed = set(report.hierarchy)
         groups = {qn_markers.natural_qn(member) for member in renamed}
         left_behind: list[str] = []
+        sig_pairs: list[tuple[str, str]] = []
         for row in rows:
             qn = row.get(cs.KEY_QUALIFIED_NAME)
             if not isinstance(qn, str):
@@ -3655,25 +3848,32 @@ class Renamer:
                 left_behind.append(qn)
             if row.get(cs.KEY_AST_FINGERPRINT):
                 continue
+            if qn in sig_owners:
+                rewritten = self._rewrite_sig_owner(qn, row, sig_ctx)
+                if rewritten != qn:
+                    sig_pairs.append((qn, rewritten))
+                continue
             for old, new in parents:
                 if qn.startswith(old + cs.SEPARATOR_DOT):
                     pairs.append((qn, new + qn[len(old) :]))
         pairs += [(old, new) for old, new in reindexed_names(left_behind) if old != new]
-        return pairs
+        return pairs, sig_pairs, sig_owners, expected_namespaces
 
     def _enforce_contract(
         self, report: RenameReport, new_name: str, allow_heuristic: bool
     ) -> RenameReport:
         assert self.reingest is not None
         try:
-            pairs = self._declared_renames(report, new_name)
+            pairs, sig_pairs, sig_owners, expected_namespaces = self._declared_renames(
+                report, new_name
+            )
             delta = measure(
                 self.fetch_all,
                 self.project,
                 self.repo_root,
                 report.files,
                 self.reingest,
-                declared_renames=pairs,
+                declared_renames=[*pairs, *sig_pairs],
             )
         # The transaction has landed; a graph that cannot be measured is
         # reported, never raised past the committed edit.
@@ -3706,7 +3906,12 @@ class Renamer:
                 message=cs.RENAME_CONTRACT_UNMEASURED.format(error=error),
             )
         verdict = verify(
-            rename_expectation(pairs, allow_heuristic),
+            rename_expectation(
+                pairs,
+                allow_heuristic,
+                authorized_sig_owners=sig_owners,
+                expected_namespaces=expected_namespaces,
+            ),
             delta,
             rewritten=[
                 (f"{site.path}:{site.line}", site.resolution)
@@ -3977,6 +4182,53 @@ def _stubs_of(repo_root: Path, path: str) -> set[str]:
         for stub in candidates
         if implementation in python_stub_implementations(stub)
         and (repo_root / stub).is_file()
+    }
+
+
+class _SigRewriteContext(NamedTuple):
+    parents: list[tuple[str, str]]
+    expected_namespaces: dict[str, str]
+    owner_points: dict[str, list[tuple[int, int]]]
+    parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None]
+
+
+def _owner_patched_points(
+    report: RenameReport, new_name: str
+) -> dict[str, list[tuple[int, int]]]:
+    """Post-patch `(row, byte_col)` positions for each owner's rewritten sites."""
+    delta = len(new_name.encode(cs.ENCODING_UTF8)) - len(
+        report.old_name.encode(cs.ENCODING_UTF8)
+    )
+    by_line: dict[tuple[str, int], set[int]] = {}
+    owner_sites: dict[str, list[tuple[str, int, int]]] = {}
+    for site in report.sites:
+        if site.kind in ("unlocatable", "import") or site.line <= 0:
+            continue
+        by_line.setdefault((site.path, site.line), set()).add(site.col)
+        owner_sites.setdefault(site.owner, []).append((site.path, site.line, site.col))
+    sorted_cols = {key: sorted(cols) for key, cols in by_line.items()}
+    points: dict[str, list[tuple[int, int]]] = {}
+    for owner, sites in owner_sites.items():
+        points[owner] = [
+            (
+                line - 1,
+                col + sum(1 for c in sorted_cols[(path, line)] if c < col) * delta,
+            )
+            for path, line, col in sites
+        ]
+    return points
+
+
+def _declared_owner_names(
+    row: ResultRow, parents: list[tuple[str, str]]
+) -> set[str] | None:
+    old_name = row.get(cs.KEY_NAME)
+    if not isinstance(old_name, str):
+        return None
+    return {old_name} | {
+        en.rpartition(cs.SEPARATOR_DOT)[2]
+        for eo, en in parents
+        if eo.rpartition(cs.SEPARATOR_DOT)[2] == old_name
     }
 
 
