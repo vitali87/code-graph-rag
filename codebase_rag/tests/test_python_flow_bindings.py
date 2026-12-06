@@ -611,3 +611,23 @@ class TestUnionAndMultiTargetResolution:
         assert res[("cases.with_callbacks", "cases.on_second")] == {
             cs.EdgeResolution.OVERLOAD.value
         }
+
+    def test_callable_field_fallback_for_unrelated_union_member_is_not_exact(
+        self, tmp_path: Path
+    ) -> None:
+        source = (
+            "def on_first() -> None:\n    pass\n\n"
+            "class FirstCfg:\n"
+            "    def __init__(self, handler) -> None:\n"
+            "        self.handler = handler\n\n"
+            "class DynamicCfg:\n"
+            "    pass\n\n"
+            "def seed() -> FirstCfg:\n"
+            "    return FirstCfg(on_first)\n\n"
+            "def run(cfg: FirstCfg | DynamicCfg) -> None:\n"
+            "    cfg.handler()\n"
+        )
+        res = _call_resolutions(tmp_path, {"fallback.py": source})
+        assert res[("fallback.run", "fallback.on_first")] == {
+            cs.EdgeResolution.OVERLOAD.value
+        }

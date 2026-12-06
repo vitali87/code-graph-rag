@@ -7805,7 +7805,7 @@ class CallProcessor:
         call_node: Node,
         call_name: str,
         resolved: dict[tuple[str, str], str],
-        callable_fields: dict[tuple[str, str], None],
+        callable_fields: dict[tuple[str, str], str],
         ambiguous: bool,
     ) -> None:
         for callee, verdict in resolved.items():
@@ -7818,11 +7818,13 @@ class CallProcessor:
         if not callable_fields:
             return
         prev_resolution = self._resolution
-        self._resolution = (
-            cs.EdgeResolution.OVERLOAD if ambiguous else cs.EdgeResolution.EXACT
-        )
         try:
-            for target_type, target_qn in callable_fields:
+            for (target_type, target_qn), verdict in callable_fields.items():
+                self._resolution = (
+                    cs.EdgeResolution.OVERLOAD
+                    if ambiguous and verdict == cs.EdgeResolution.EXACT
+                    else verdict
+                )
                 ctx.ensure_rel(
                     ctx.caller_spec,
                     cs.RelationshipType.CALLS,
@@ -7845,7 +7847,7 @@ class CallProcessor:
         """Resolve a Python call across candidate receiver types, marking
         multi-target or incomplete dispatch as `overload` rather than `exact`."""
         resolved: dict[tuple[str, str], str] = {}
-        callable_fields: dict[tuple[str, str], None] = {}
+        callable_fields: dict[tuple[str, str], str] = {}
         unresolved = 0
         for var_types in views:
             callee = self._resolve_call_callee(ctx, call_node, call_name, var_types)
@@ -7855,11 +7857,19 @@ class CallProcessor:
                 if prev is None or prev == cs.EdgeResolution.EXACT:
                     resolved[callee] = verdict
                 continue
-            field_targets = self._resolve_callable_field_targets(call_name, var_types)
-            if field_targets:
-                callable_fields.update(dict.fromkeys(field_targets))
-            else:
+            field_targets, used_fallback = self._resolve_callable_field_targets(
+                call_name, var_types
+            )
+            if used_fallback or not field_targets:
                 unresolved += 1
+            verdict = (
+                cs.EdgeResolution.HEURISTIC
+                if used_fallback
+                else cs.EdgeResolution.EXACT
+            )
+            for target in field_targets:
+                if target not in callable_fields or verdict == cs.EdgeResolution.EXACT:
+                    callable_fields[target] = verdict
         total_targets = len(resolved) + len(callable_fields)
         if total_targets == 0:
             self._ingest_unresolved_call(ctx, call_node, call_name)
@@ -13931,16 +13941,18 @@ class CallProcessor:
 
     def _resolve_callable_field_targets(
         self, call_name: str, local_var_types: dict[str, str] | None
-    ) -> list[tuple[str, str]]:
+    ) -> tuple[list[tuple[str, str]], bool]:
         recv, sep, field = call_name.rpartition(cs.SEPARATOR_DOT)
         if not sep:
-            return []
+            return [], False
         recv_type = local_var_types.get(recv) if local_var_types else None
-        targets = self._resolver.callable_field_targets(field, recv_type)
+        targets, used_fallback = self._resolver.callable_field_targets_with_provenance(
+            field, recv_type
+        )
         if not targets:
-            return []
+            return [], False
         registry = self._resolver.function_registry
-        return [(registry[qn], qn) for qn in targets if qn in registry]
+        return [(registry[qn], qn) for qn in targets if qn in registry], used_fallback
 
     def _ingest_callable_field_calls(
         self,
@@ -13949,9 +13961,10 @@ class CallProcessor:
         local_var_types: dict[str, str] | None,
         ensure_rel,
     ) -> None:
-        for target_type, target_qn in self._resolve_callable_field_targets(
+        targets, _used_fallback = self._resolve_callable_field_targets(
             call_name, local_var_types
-        ):
+        )
+        for target_type, target_qn in targets:
             ensure_rel(
                 caller_spec,
                 cs.RelationshipType.CALLS,
