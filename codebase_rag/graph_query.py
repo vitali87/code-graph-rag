@@ -500,7 +500,7 @@ def _matches_suffix(qn: str, target: str, natural: set[str]) -> bool:
     dot_target = f"{cs.SEPARATOR_DOT}{target}"
     if qn.endswith(dot_target) or qn in natural:
         return True
-    if "(" in target:
+    if cs.SEPARATOR_DOT not in target or "(" in target:
         return False
     stripped = strip_param_list(qn)
     return stripped == target or stripped.endswith(dot_target)

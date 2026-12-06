@@ -222,3 +222,29 @@ class TestCSharpDottedResolveAndContext:
         # Exact full qualified name with spaces also resolves.
         exact = context(store.fetch_all, "csresolve", spaced["resolved"], 1000, root)
         assert exact["resolved"] == spaced["resolved"]
+
+    def test_bare_name_does_not_promote_signature_qn_into_suffix_tier(
+        self, tmp_path: Path
+    ) -> None:
+        root, store = _index_files(
+            tmp_path,
+            "csbare",
+            {
+                "Alpha.cs": (
+                    "namespace App {\n"
+                    "    public class Alpha {\n"
+                    "        public int Low(int x) => 1;\n"
+                    "    }\n"
+                    "}\n"
+                ),
+                "beta.py": "def Low():\n    return 2\n",
+            },
+        )
+        exact, suffix, by_name = graph_query.resolve_name_tiers(
+            store.fetch_all, "csbare", "Low"
+        )
+        assert exact == []
+        assert [s["qualified_name"] for s in suffix] == ["csbare.beta.Low"]
+        assert any(s["qualified_name"].endswith(".Alpha.Low(int)") for s in by_name)
+        slice_ = context(store.fetch_all, "csbare", "Low", 1000, root)
+        assert slice_["resolved"] == "csbare.beta.Low"
