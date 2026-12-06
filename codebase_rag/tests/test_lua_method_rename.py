@@ -93,7 +93,8 @@ def test_lua_colon_method_and_table_function_rename_with_contract(
         reingest=updater.reingest,
     )
     assert fmt_report.applied, fmt_report.message
-    assert fmt_report.verdict is not None and fmt_report.verdict.ok
+    assert fmt_report.verdict is not None
+    assert fmt_report.verdict.ok
     account_text = (root / "lib/account.lua").read_text(encoding="utf-8")
     assert "function Account:format()" in account_text
     assert "return self:format()" in account_text
@@ -108,7 +109,8 @@ def test_lua_colon_method_and_table_function_rename_with_contract(
         reingest=updater.reingest,
     )
     assert dep_report.applied, dep_report.message
-    assert dep_report.verdict is not None and dep_report.verdict.ok
+    assert dep_report.verdict is not None
+    assert dep_report.verdict.ok
     assert "function Account:credit(v)" in (root / "lib/account.lua").read_text(
         encoding="utf-8"
     )
@@ -126,7 +128,8 @@ def test_lua_colon_method_and_table_function_rename_with_contract(
         reingest=updater.reingest,
     )
     assert new_report.applied, new_report.message
-    assert new_report.verdict is not None and new_report.verdict.ok
+    assert new_report.verdict is not None
+    assert new_report.verdict.ok
     assert "function Account.create(balance)" in (root / "lib/account.lua").read_text(
         encoding="utf-8"
     )
