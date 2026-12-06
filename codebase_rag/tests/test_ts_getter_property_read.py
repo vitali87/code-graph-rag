@@ -757,3 +757,109 @@ def test_hidden_constructor_does_not_link_and_new_beats_interface_annotation(
         if target == box_get
     ]
     assert got == [(iface_fn, 11, exact)]
+
+
+def test_module_class_expression_and_for_loop_and_destructuring_and_type_params(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "expr.ts": (
+            "const Box = class {\n"
+            "  get value(): number { return 1; }\n"
+            "  set value(v: number) {}\n"
+            "};\n"
+            "const b = new Box();\n"
+            "export function readModuleClassExpr(): number {\n"
+            "  return b.value + 1;\n"
+            "}\n"
+            "export function loopShadows(ctors: Array<new () => { value: number }>) {\n"
+            "  for (const Box of ctors) {\n"
+            "    const x = new Box();\n"
+            "    void (x.value + 1);\n"
+            "  }\n"
+            "  for (let Box = ctors[0]; Box; Box = ctors[1]) {\n"
+            "    const y = new Box();\n"
+            "    void (y.value + 1);\n"
+            "  }\n"
+            "}\n"
+            "export function typeParamShadow<Box extends { value: number }>(input: Box) {\n"
+            "  const x: Box = input;\n"
+            "  const y = input;\n"
+            "  x.value = 1;\n"
+            "  y.value = 2;\n"
+            "  (input as Box).value = 3;\n"
+            "}\n"
+            "export function destructuredBindings(box: { item: { value: number } }) {\n"
+            "  const { part } = new Box() as unknown as { part: { value: number } };\n"
+            "  part.value = 1;\n"
+            "  const { item }: Box = box as unknown as Box;\n"
+            "  item.value = 2;\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    box_get = f"{PROJECT}.expr.Box.value"
+    box_set = f"{PROJECT}.expr.Box.value@3"
+    exact = cs.EdgeResolution.EXACT.value
+
+    got = [
+        (caller, target, line, res)
+        for caller, target, line, _col, res in refs
+        if target in (box_get, box_set)
+    ]
+    assert got == [(f"{PROJECT}.expr.readModuleClassExpr", box_get, 7, exact)]
+
+
+def test_receiver_reassignment_tracks_reaching_class_and_invalidates_uncertain(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "reassign.ts": (
+            "export class A {\n"
+            "  private _v = 0;\n"
+            "  get value(): number { return this._v; }\n"
+            "  set value(v: number) { this._v = v; }\n"
+            "}\n"
+            "export class B {\n"
+            "  private _v = 0;\n"
+            "  get value(): number { return this._v; }\n"
+            "  set value(v: number) { this._v = v; }\n"
+            "}\n"
+            "declare function unknownBox(): { value: number };\n"
+            "export function sequential(flag: boolean): void {\n"
+            "  let box: A | B = new A();\n"
+            "  box.value = 1;\n"
+            "  box = new B();\n"
+            "  box.value = 2;\n"
+            "  box = unknownBox() as unknown as A | B;\n"
+            "  box.value = 3;\n"
+            "  let cond: A | B = new A();\n"
+            "  if (flag) {\n"
+            "    cond = new B();\n"
+            "    cond.value = 4;\n"
+            "  }\n"
+            "  cond.value = 5;\n"
+            "  let deferred: A | B;\n"
+            "  if (flag) {\n"
+            "    deferred = new B();\n"
+            "  }\n"
+            "  deferred!.value = 6;\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    a_set = f"{PROJECT}.reassign.A.value@4"
+    b_set = f"{PROJECT}.reassign.B.value@9"
+    seq = f"{PROJECT}.reassign.sequential"
+    exact = cs.EdgeResolution.EXACT.value
+
+    got = sorted(
+        (target, line, res)
+        for caller, target, line, _col, res in refs
+        if caller == seq and target in (a_set, b_set)
+    )
+    assert got == [
+        (a_set, 14, exact),
+        (b_set, 16, exact),
+        (b_set, 22, exact),
+    ]
