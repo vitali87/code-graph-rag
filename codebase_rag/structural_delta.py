@@ -941,6 +941,16 @@ def _caller_module(caller_path: str, snap: Snapshot) -> str | None:
     return None
 
 
+def _caller_imports_whole_barrel(
+    caller_path: str, reexporters: frozenset[str], snap: Snapshot
+) -> bool:
+    caller_mod = _caller_module(caller_path, snap)
+    if caller_mod is None:
+        return False
+    imported_barrels = snap.imports.get(caller_mod, frozenset()) & reexporters
+    return any((caller_mod, mod, "") in snap.imported for mod in imported_barrels)
+
+
 def _collect_barrel_names(
     caller_path: str,
     callee_name: str,
@@ -955,20 +965,18 @@ def _collect_barrel_names(
     the spelling set incomplete.
     """
     reexporters = _reexport_modules(callee_mod, snap.imports)
-    caller_mod = _caller_module(caller_path, snap)
-    if caller_mod is not None:
-        imported_barrels = snap.imports.get(caller_mod, frozenset()) & reexporters
-        if any((caller_mod, mod, "") in snap.imported for mod in imported_barrels):
-            return False
+    if _caller_imports_whole_barrel(caller_path, reexporters, snap):
+        return False
     for b in snap.bindings:
         if b.importer_path != caller_path or b.module == callee_mod:
             continue
         if b.imported_name == cs.IMPORTED_NAME_WILDCARD:
             return False
-        if b.module in reexporters or b.imported_name == callee_name:
-            if not b.bound or b.imported_name == cs.TS_EXPORT_DEFAULT:
-                return False
-            names.add(b.bound)
+        if b.module not in reexporters and b.imported_name != callee_name:
+            continue
+        if not b.bound or b.imported_name == cs.TS_EXPORT_DEFAULT:
+            return False
+        names.add(b.bound)
     return True
 
 
@@ -1029,6 +1037,28 @@ def _node_str(node: Node | None) -> str:
     return node.text.decode(cs.ENCODING_UTF8, errors="replace")
 
 
+def _record_import_node_alias(cur: Node, names: set[str]) -> bool:
+    """Record an alias introduced by `cur` into `names`, or False if untracked."""
+    kind = cur.type
+    if kind in ("wildcard_import", "namespace_import"):
+        return False
+    if kind == "import_clause" and any(
+        child.type == "identifier" for child in cur.named_children
+    ):
+        return False
+    if kind in ("aliased_import", "import_specifier"):
+        imported = _node_str(cur.child_by_field_name(cs.FIELD_NAME))
+        alias = _node_str(cur.child_by_field_name(cs.FIELD_ALIAS))
+        if imported in names and alias:
+            names.add(alias)
+    elif kind == "use_as_clause" and len(cur.named_children) >= 2:
+        path_leaf = _node_str(cur.named_children[0]).rsplit("::", 1)[-1]
+        alias = _node_str(cur.named_children[1])
+        if path_leaf in names and alias:
+            names.add(alias)
+    return True
+
+
 def _collect_import_stmt_aliases(stmt: Node, names: set[str]) -> bool:
     """Inspect a parsed import statement for aliases of `names` or untracked forms.
 
@@ -1037,23 +1067,8 @@ def _collect_import_stmt_aliases(stmt: Node, names: set[str]) -> bool:
     stack = [stmt]
     while stack:
         cur = stack.pop()
-        kind = cur.type
-        if kind in ("wildcard_import", "namespace_import"):
+        if not _record_import_node_alias(cur, names):
             return False
-        if kind == "import_clause" and any(
-            child.type == "identifier" for child in cur.named_children
-        ):
-            return False
-        if kind in ("aliased_import", "import_specifier"):
-            imported = _node_str(cur.child_by_field_name(cs.FIELD_NAME))
-            alias = _node_str(cur.child_by_field_name(cs.FIELD_ALIAS))
-            if imported in names and alias:
-                names.add(alias)
-        elif kind == "use_as_clause" and len(cur.named_children) >= 2:
-            path_leaf = _node_str(cur.named_children[0]).rsplit("::", 1)[-1]
-            alias = _node_str(cur.named_children[1])
-            if path_leaf in names and alias:
-                names.add(alias)
         stack.extend(cur.named_children)
     return True
 
@@ -1069,6 +1084,14 @@ def _collect_deleted_module_import_aliases(root: Node, names: set[str]) -> bool:
             continue
         stack.extend(cur.named_children)
     return True
+
+
+def _strictly_encloses(node: Node, c_start: int, c_end: int) -> bool:
+    n_start = node.start_point[0] + 1
+    n_end = node.end_point[0] + 1
+    return (
+        n_start <= c_start and n_end >= c_end and (n_start < c_start or n_end > c_end)
+    )
 
 
 def _has_enclosing_scope_ref(
@@ -1088,16 +1111,8 @@ def _has_enclosing_scope_ref(
         kind = cur.type
         if kind in _IMPORT_STMT_TYPES or kind == "comment":
             continue
-        if kind in func_types:
-            n_start = cur.start_point[0] + 1
-            n_end = cur.end_point[0] + 1
-            strictly_enclosing = (
-                n_start <= c_start
-                and n_end >= c_end
-                and (n_start < c_start or n_end > c_end)
-            )
-            if not strictly_enclosing:
-                continue
+        if kind in func_types and not _strictly_encloses(cur, c_start, c_end):
+            continue
         if kind in _IDENT_NODE_TYPES:
             line = cur.start_point[0] + 1
             if not (c_start <= line <= c_end) and _node_str(cur) in names:
@@ -1241,6 +1256,29 @@ def _gone_for_callers(
     return fails
 
 
+def _caller_dropped_call(
+    site: CallSite,
+    callee: Definition,
+    held: dict[str, set[_Position]],
+    before: Snapshot,
+    after: Snapshot,
+    tree: _WorkingTree | None,
+) -> bool:
+    names = _callable_names_in_caller(site, callee, held, before, after, tree)
+    return names is not None and not _still_names(site, names, after, tree)
+
+
+def _caller_rebound_or_removed(
+    site: CallSite,
+    new_name: str | None,
+    after: Snapshot,
+    after_pairs: set[tuple[str, str]],
+) -> bool:
+    return (new_name is not None and (site.caller, new_name) in after_pairs) or (
+        site.caller not in after.definitions
+    )
+
+
 def _dangling(
     before: Snapshot,
     after: Snapshot,
@@ -1260,24 +1298,13 @@ def _dangling(
     for site in before.sites:
         if not dangles(site.callee):
             continue
-        callee = before.definitions[site.callee]
-        # Only a caller the edit touched is in the after-snapshot to read.
+        new_name = renamed_to.get(site.callee)
         if site.caller_path in after.paths:
             tree = _working_tree(trees, repo_root, site.caller_path)
-            if (
-                names := _callable_names_in_caller(
-                    site, callee, held, before, after, tree
-                )
-            ) is not None and not _still_names(site, names, after, tree):
+            if _caller_dropped_call(
+                site, before.definitions[site.callee], held, before, after, tree
+            ) or _caller_rebound_or_removed(site, new_name, after, after_pairs):
                 continue
-        new_name = renamed_to.get(site.callee)
-        # A caller re-parsed in this pass that now binds to the renamed
-        # symbol was updated; every other caller still names what is gone.
-        if site.caller_path in after.paths and (
-            (new_name is not None and (site.caller, new_name) in after_pairs)
-            or site.caller not in after.definitions
-        ):
-            continue
         key = (site.caller, site.callee, site.line, site.col)
         if key in seen:
             continue
