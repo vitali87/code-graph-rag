@@ -925,3 +925,40 @@ def test_private_helper_omitted_from_public_only_stub_renames_cleanly(
     pub_py = (root / "pkg/pub.py").read_text(encoding="utf-8")
     assert "def _advance(self) -> int:" in pub_py
     assert "return self._advance()" in pub_py
+
+    # If the stub DOES bind `_helper` via an annotated assignment (not `def`),
+    # it is NOT omitted and must refuse rather than leaving the stale stub binding.
+    bound_files = {
+        "pkg/__init__.py": "",
+        "pkg/ann.py": (
+            "def _helper(x: int) -> int:\n    return x\n\n"
+            "class Svc:\n    def _step(self) -> int:\n        return 1\n"
+        ),
+        "pkg/ann.pyi": (
+            "from typing import Callable\n"
+            "_helper: Callable[[int], int]\n"
+            "class Svc:\n"
+            "    _step: Callable[[], int]\n"
+        ),
+    }
+    sub = temp_repo / "ann_sub"
+    sub.mkdir()
+    root2, store2, updater2 = _index(sub, bound_files)
+    with pytest.raises(RenameRefused, match="pkg/ann.pyi"):
+        rename(
+            root2,
+            store2.fetch_all,
+            PROJECT,
+            f"{PROJECT}.pkg.ann._helper",
+            "_assist",
+            reingest=updater2.reingest,
+        )
+    with pytest.raises(RenameRefused, match="pkg/ann.pyi"):
+        rename(
+            root2,
+            store2.fetch_all,
+            PROJECT,
+            f"{PROJECT}.pkg.ann.Svc._step",
+            "_advance",
+            reingest=updater2.reingest,
+        )

@@ -1128,6 +1128,39 @@ def _append_in_stub_refs(
     return [f"{stub.path}:{line}: {detail}" for line, detail in collector.issues]
 
 
+def _block_has_non_decl_binding(container: Node, name: str) -> bool:
+    """Whether `container` binds `name` via assignment, annotation, import, or type alias."""
+    if _has_competing_non_decl_binding(container, name):
+        return True
+    for raw_stmt in _iter_block_statements(container):
+        stmt, _ = _unwrap_stmt(raw_stmt)
+        if stmt.type == "type_alias_statement":
+            left = stmt.child_by_field_name("left")
+            lhs = _node_text(left).split("[", 1)[0].strip() if left is not None else ""
+            if lhs == name:
+                return True
+    return False
+
+
+def _scope_has_non_decl_binding(container: Node, rel_parts: tuple[str, ...]) -> bool:
+    """Whether the target scope for `rel_parts` binds `rel_parts[-1]` non-def/class."""
+    if not rel_parts:
+        return False
+    head, tail = rel_parts[0], rel_parts[1:]
+    if not tail:
+        return _block_has_non_decl_binding(container, head)
+    for raw_stmt in _iter_block_statements(container):
+        stmt, _ = _unwrap_stmt(raw_stmt)
+        if stmt.type != "class_definition":
+            continue
+        name_node = stmt.child_by_field_name(cs.FIELD_NAME)
+        body = stmt.child_by_field_name(cs.FIELD_BODY)
+        if _node_text(name_node) == head and body is not None:
+            if _scope_has_non_decl_binding(body, tail):
+                return True
+    return False
+
+
 def _is_private_name(name: str) -> bool:
     return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
 
@@ -1136,7 +1169,12 @@ def _stub_intentionally_omits(root: Node, rel_parts: tuple[str, ...]) -> bool:
     """Whether `root` is a public-only stub that intentionally omits `rel_parts`."""
     if _find_declarations_in_block(root, (*rel_parts[:-1], "__getattr__")):
         return False
+    if _scope_has_non_decl_binding(root, rel_parts):
+        return False
     if len(rel_parts) > 1 and not _find_declarations_in_block(root, rel_parts[:-1]):
+        for idx in range(1, len(rel_parts)):
+            if _scope_has_non_decl_binding(root, rel_parts[:idx]):
+                return False
         return any(_is_private_name(part) for part in rel_parts[:-1])
     leaf = rel_parts[-1]
     if len(rel_parts) == 1:
