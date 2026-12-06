@@ -598,6 +598,8 @@ def test_class_field_initializers_emit_accessor_references_without_duplicates(
             "  mine = this.own;\n"
             "  called = id(Box.value);\n"
             "  static shared = Box.value;\n"
+            "  read = () => this.own;\n"
+            "  static lazy = () => Box.value;\n"
             "}\n"
         ),
     }
@@ -605,6 +607,8 @@ def test_class_field_initializers_emit_accessor_references_without_duplicates(
     box_get = f"{PROJECT}.fields.Box.value"
     own_get = f"{PROJECT}.fields.View.own"
     view_cls = f"{PROJECT}.fields.View"
+    view_read = f"{PROJECT}.fields.View.read"
+    view_lazy = f"{PROJECT}.fields.View.lazy"
     mod = f"{PROJECT}.fields"
     exact = cs.EdgeResolution.EXACT.value
 
@@ -618,6 +622,7 @@ def test_class_field_initializers_emit_accessor_references_without_duplicates(
             (view_cls, 7, exact),
             (view_cls, 9, exact),
             (mod, 10, exact),
+            (view_lazy, 12, exact),
         ]
     )
     own_refs = [
@@ -625,4 +630,9 @@ def test_class_field_initializers_emit_accessor_references_without_duplicates(
         for caller, target, line, _col, res in refs
         if target == own_get
     ]
-    assert own_refs == [(view_cls, 8, exact)]
+    assert sorted(own_refs) == sorted(
+        [
+            (view_cls, 8, exact),
+            (view_read, 11, exact),
+        ]
+    )

@@ -15000,19 +15000,21 @@ class CallProcessor:
             node, var_types = stack.pop()
             self._site_node = node
             node_type = node.type
-            # A nested class or NON-arrow function owns its own reads (and
-            # rebinds `this`), so it is processed as its own caller; do not
-            # descend. An arrow is transparent (it captures the enclosing `this`
-            # and shares the outer locals), so descend into it or getter reads in
-            # `.map`/`.find`/`.forEach` callbacks are missed.
+            # A nested class, NON-arrow function, or name-bound arrow (`read =
+            # () => ...`, `const f = () => ...`) owns its own reads (and gets
+            # its own caller pass), so do not descend. An anonymous callback
+            # arrow is transparent (it captures the enclosing `this` and shares
+            # outer locals), so descend into it or getter reads in `.map`/
+            # `.find`/`.forEach` callbacks are missed.
             if (
                 node_type in function_types and node_type != cs.TS_ARROW_FUNCTION
             ) or node_type in class_types:
                 continue
-            if node_type == cs.TS_ARROW_FUNCTION and (
-                arrow_params := self._js_ts_annotated_class_params(node, module_qn)
-            ):
-                var_types = {**var_types, **arrow_params}
+            if node_type == cs.TS_ARROW_FUNCTION:
+                if self._js_ts_arrow_binding_name(node):
+                    continue
+                if arrow_params := self._js_ts_annotated_class_params(node, module_qn):
+                    var_types = {**var_types, **arrow_params}
             if node_type == cs.TS_MEMBER_EXPRESSION:
                 self._emit_js_ts_getter_read(
                     node,
