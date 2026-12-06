@@ -63,7 +63,8 @@ def test_rust_reorders_and_adds_param_preserving_turbofish_and_contract(
         reingest=updater.reingest,
     )
     assert report.applied, report.message
-    assert report.verdict is not None and report.verdict.ok
+    assert report.verdict is not None
+    assert report.verdict.ok
     text = (root / "src/lib.rs").read_text(encoding="utf-8")
     assert "pub fn add(b: i32, scale: i32, a: i32) -> i32 {" in text
     assert "add(2, 10, x)" in text
@@ -202,7 +203,8 @@ def test_rust_catches_format_macro_captures_and_rewrites_turbofish_method_calls(
         reingest=_updater.reingest,
     )
     assert report.applied, report.message
-    assert report.verdict is not None and report.verdict.ok
+    assert report.verdict is not None
+    assert report.verdict.ok
     assert len(report.unmapped) == 1
     text = (root / "src/fmt_and_turbo.rs").read_text(encoding="utf-8")
     assert "b.run::<u32>(4, 1)" in text
@@ -258,7 +260,8 @@ def test_rust_refuses_const_generic_collision_and_keeps_mut_param_with_ufcs_rein
         reingest=updater.reingest,
     )
     assert report.applied, report.message
-    assert report.verdict is not None and report.verdict.ok
+    assert report.verdict is not None
+    assert report.verdict.ok
     svc_text = (root / "src/svc.rs").read_text(encoding="utf-8")
     assert "pub fn run(&mut self, mut x: i32, bonus: i32) -> i32" in svc_text
     assert "s.run(4, 1) + Svc::run(s, 4)" in svc_text

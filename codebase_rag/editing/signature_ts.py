@@ -359,7 +359,6 @@ def _definition_edits_for(
     header: _Header,
     new: Sequence[ParamSpec],
     carried: set[str],
-    renamed: Sequence[tuple[str, str]],
 ) -> list[_Edit]:
     _refuse_dropped_defaults(header, new)
     params = format_header_params(header, new, carried)
@@ -403,8 +402,8 @@ def _make_ts_dialect(language: cs.SupportedLanguage) -> SignatureDialect:
         parse_new_param=lambda text, old: _parse_new_param_for(language, text, old),
         check_literal=lambda spec, literal: _check_literal_for(language, spec, literal),
         refuse_body_conflicts=_refuse_body_conflicts,
-        definition_edits=lambda header, new, carried, renamed: _definition_edits_for(
-            language, header, new, carried, renamed
+        definition_edits=lambda header, new, carried, _renamed: _definition_edits_for(
+            language, header, new, carried
         ),
         site_arguments=_site_arguments,
         bind_arguments=_bind_arguments,

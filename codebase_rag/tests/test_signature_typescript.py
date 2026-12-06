@@ -73,7 +73,8 @@ def test_ts_adds_typed_param_across_ts_and_tsx_callers_with_contract(
         reingest=updater.reingest,
     )
     assert report.applied, report.message
-    assert report.verdict is not None and report.verdict.ok
+    assert report.verdict is not None
+    assert report.verdict.ok
     util_text = (root / "lib/util.ts").read_text(encoding="utf-8")
     assert (
         "export function greet(name: string, prefix: string = '>', count: number = 1): string {"

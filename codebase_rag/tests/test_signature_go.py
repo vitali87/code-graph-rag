@@ -61,7 +61,8 @@ def test_go_reorders_grouped_params_and_adds_literal_with_contract(
         reingest=updater.reingest,
     )
     assert report.applied, report.message
-    assert report.verdict is not None and report.verdict.ok
+    assert report.verdict is not None
+    assert report.verdict.ok
     assert "func Add(b int, scale int, a int) int {" in (
         root / "pkg/math.go"
     ).read_text(encoding="utf-8")
