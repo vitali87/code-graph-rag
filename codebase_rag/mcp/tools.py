@@ -5001,6 +5001,35 @@ class MCPToolsRegistry:
         async with self._ingestor_lock:
             return await _run_in_thread(self._edits_undo_sync, count, project)
 
+    def _validate_undo_graph_target(self, root: Path, name: str) -> str | None:
+        """Confirm `name` is indexed and belongs to `root` before syncing it."""
+        try:
+            projects = self.ingestor.list_projects()
+        except Exception as error:  # noqa: BLE001
+            return str(error)
+        if name not in projects:
+            return cs.CHECK_NOT_INDEXED.format(project=name)
+        try:
+            source_root = graph_query.source_root_for(
+                self.ingestor.fetch_all, name, root
+            )
+        except Exception as error:  # noqa: BLE001
+            return str(error)
+        if source_root is None:
+            return cs.RENAME_WRONG_ROOT.format(project=name)
+        return None
+
+    def _undo_target_belongs_elsewhere(self, root: Path, name: str) -> str | None:
+        """Refuse up front only when the graph confirms `name` belongs to another checkout."""
+        try:
+            if name not in self.ingestor.list_projects():
+                return None
+            if graph_query.source_root_for(self.ingestor.fetch_all, name, root) is None:
+                return cs.RENAME_WRONG_ROOT.format(project=name)
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
     def _edits_undo_sync(self, count: int, project: str | None) -> object:
         from codebase_rag.editing.transaction import (
             TransactionConflict,
@@ -5009,12 +5038,19 @@ class MCPToolsRegistry:
         )
 
         # Undo operates on disk history, never on graph answers: an incomplete
-        # graph or backend outage must NOT prevent reversing a broken edit.
+        # graph or backend outage must NOT prevent reversing a broken edit,
+        # while a project proven to belong to another checkout is refused.
         scoped, scope_error = self._workspace_scope(project)
         if scope_error is not None:
             return {cs.DICT_KEY_ERROR: scope_error}
         root = Path(self.project_root).resolve()
         name = scoped or derive_project_name(root)
+        if (
+            project is not None
+            and (wrong_root := self._undo_target_belongs_elsewhere(root, name))
+            is not None
+        ):
+            return {cs.DICT_KEY_ERROR: wrong_root}
         undone = []
         restored: set[str] = set()
         error_msg: str | None = None
@@ -5039,9 +5075,11 @@ class MCPToolsRegistry:
         finally:
             restored_sorted = sorted(restored)
             if restored_sorted:
-                delta, sync_error = self._observe_delta_sync(
-                    restored_sorted, project_name=name
-                )
+                sync_error = self._validate_undo_graph_target(root, name)
+                if sync_error is None:
+                    delta, sync_error = self._observe_delta_sync(
+                        restored_sorted, project_name=name
+                    )
                 graph_synced = delta is not None and sync_error is None
                 if sync_error is not None and error_msg is None:
                     error_msg = sync_error

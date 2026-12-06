@@ -482,3 +482,37 @@ class TestFileLifecycleReviewEdgeCases:
             assert cs.DICT_KEY_ERROR in undone
         finally:
             ingestor.__exit__(None, None, None)
+
+    async def test_edits_undo_refuses_other_checkout_project_without_mutating_it(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "a.py").write_text("def local_fn(): return 1\n", encoding="utf-8")
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "a.py").write_text("def other_fn(): return 2\n", encoding="utf-8")
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            parsers, queries = load_parsers()
+            other_project = derive_project_name(other)
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=other,
+                parsers=parsers,
+                queries=queries,
+                project_name=other_project,
+            ).run()
+            await registry.write_file("a.py", "def local_fn(): return 99\n")
+
+            refused = await registry.edits_undo(count=1, project=other_project)
+            assert isinstance(refused, dict) and cs.DICT_KEY_ERROR in refused
+            assert "return 99" in (repo / "a.py").read_text(encoding="utf-8")
+            assert graph_query.definition(
+                ingestor.fetch_all, other_project, f"{other_project}.a.other_fn", other
+            )["found"]
+            assert not graph_query.definition(
+                ingestor.fetch_all, other_project, f"{other_project}.a.local_fn", other
+            )["found"]
+        finally:
+            ingestor.__exit__(None, None, None)
