@@ -32,7 +32,8 @@ from .patcher import Patcher, SpanEdit, apply_span_edits, line_col_to_byte
 from .transaction import EditTransaction, _mode_of
 
 _PY_AS_CLAUSE = re.compile(r"\s+as\s+\w+")
-_JS_EXTENSIONS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
+_JS_RUNTIME_EXTENSIONS = (".js", ".mjs", ".cjs", ".jsx")
+_TS_SOURCE_EXTENSIONS = (".ts", ".tsx")
 _JS_TS_EXT_RE = re.compile(r"\.(?:ts|tsx|js|jsx|mjs|cjs)$")
 
 
@@ -278,10 +279,16 @@ def _relative_js_path(importer_path: str, target_path: str) -> str:
 
 def _js_specifier_for(importer_path: str, target_path: str, old_spec: str) -> str:
     old_suffix = Path(old_spec).suffix
-    if old_suffix in _JS_EXTENSIONS:
+    dst_suffix = Path(target_path).suffix
+    if old_suffix in _JS_RUNTIME_EXTENSIONS:
         raw = _relative_js_path(importer_path, target_path)
         stripped = _JS_TS_EXT_RE.sub("", raw)
-        return f"{stripped}{old_suffix}"
+        suffix = dst_suffix if dst_suffix in _JS_RUNTIME_EXTENSIONS else old_suffix
+        return f"{stripped}{suffix}"
+    if old_suffix in _TS_SOURCE_EXTENSIONS:
+        raw = _relative_js_path(importer_path, target_path)
+        stripped = _JS_TS_EXT_RE.sub("", raw)
+        return f"{stripped}{dst_suffix}" if dst_suffix else stripped
     if old_spec == "./index" or old_spec.endswith("/index"):
         raw = _relative_js_path(importer_path, target_path)
         return _JS_TS_EXT_RE.sub("", raw)

@@ -576,5 +576,16 @@ class TestFileLifecycleReviewEdgeCases:
             assert moved_into["applied"] is True
             text2 = (repo / "shared" / "helper.js").read_text(encoding="utf-8")
             assert 'from "./index.js"' in text2
+
+            # Explicit TS/JS suffix tracks destination extension when it changes.
+            from codebase_rag.editing.file_ops import _js_specifier_for
+
+            assert _js_specifier_for("app.ts", "util.tsx", "./util.ts") == "./util.tsx"
+            assert _js_specifier_for("app.js", "fresh.js", "./old.ts") == "./fresh.js"
+            assert (
+                _js_specifier_for("app.ts", "lib/util.ts", "./util.js")
+                == "./lib/util.js"
+            )
+            assert _js_specifier_for("app.js", "fresh.mjs", "./old.js") == "./fresh.mjs"
         finally:
             ingestor.__exit__(None, None, None)
