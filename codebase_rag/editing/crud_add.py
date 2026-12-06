@@ -153,6 +153,18 @@ class SymbolAdder:
     ) -> list[str]:
         if not names:
             raise CrudRefused(cs.CRUD_NO_DEFINITION_IN_SOURCE)
+        seen: set[str] = set()
+        duplicate_in_snippet: list[str] = []
+        for name in names:
+            if name in seen and name not in duplicate_in_snippet:
+                duplicate_in_snippet.append(name)
+            seen.add(name)
+        if duplicate_in_snippet:
+            raise CrudRefused(
+                cs.CRUD_NAME_COLLISION.format(
+                    target=target, names=", ".join(duplicate_in_snippet)
+                )
+            )
         expected_qns: list[str] = []
         colliding: list[str] = []
         for name in names:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
@@ -109,11 +110,11 @@ def _py_string_literal_value(node: Node) -> str | None:
     if node.type != cs.TS_STRING or not node.text:
         return None
     raw = node.text.decode(cs.ENCODING_UTF8, errors="replace").strip()
-    if raw.startswith(("'''", '"""')) and len(raw) >= 6:
-        return raw[3:-3]
-    if len(raw) >= 2 and raw[0] in ("'", '"') and raw[-1] == raw[0]:
-        return raw[1:-1]
-    return None
+    try:
+        decoded = ast.literal_eval(raw)
+    except (SyntaxError, ValueError):
+        return None
+    return decoded if isinstance(decoded, str) else None
 
 
 def _py_dunder_all_names(root: Node) -> set[str]:
@@ -137,7 +138,13 @@ def _js_reexports_name(root: Node, local: str, statement: str) -> bool:
     return False
 
 
-def _delete_all_item_span(source: bytes, container: Node, elem: Node) -> SpanEdit:
+def _delete_all_item_span(
+    source: bytes,
+    container: Node,
+    elem: Node,
+    *,
+    preserve_preceding_comma: bool = False,
+) -> SpanEdit:
     """Compute an in-place byte span deleting `elem` while keeping comments intact."""
     start, end = elem.start_byte, elem.end_byte
     # Consume a trailing comma (and horizontal space after it on the same line).
@@ -148,7 +155,7 @@ def _delete_all_item_span(source: bytes, container: Node, elem: Node) -> SpanEdi
         end = tail + 1
         while end < container.end_byte and source[end : end + 1] in (b" ", b"\t"):
             end += 1
-    else:
+    elif not preserve_preceding_comma:
         # No trailing comma: consume a preceding comma if one sits before `elem`.
         head = start
         while head > container.start_byte and source[head - 1 : head] in (
@@ -179,13 +186,20 @@ def _delete_all_item_span(source: bytes, container: Node, elem: Node) -> SpanEdi
 def _edits_for_all_with_comments(
     source: bytes, container: Node, removed: list[Node], kept: list[Node]
 ) -> list[SpanEdit]:
-    edits = [_delete_all_item_span(source, container, elem) for elem in removed]
-    if container.type == "tuple" and len(kept) == 1:
+    single_tuple = container.type == "tuple" and len(kept) == 1
+    edits = [
+        _delete_all_item_span(
+            source, container, elem, preserve_preceding_comma=single_tuple
+        )
+        for elem in removed
+    ]
+    if single_tuple:
         sole = kept[0]
         pos = sole.end_byte
         while pos < container.end_byte and source[pos : pos + 1] in (b" ", b"\t"):
             pos += 1
-        if pos >= container.end_byte or source[pos : pos + 1] != b",":
+        comma_removed = any(e.start <= pos < e.end for e in edits)
+        if pos >= container.end_byte or source[pos : pos + 1] != b"," or comma_removed:
             edits.append(SpanEdit(sole.end_byte, sole.end_byte, b","))
     return edits
 

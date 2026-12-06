@@ -4124,17 +4124,35 @@ class MCPToolsRegistry:
             ),
         )
 
+    def _format_crud_result(
+        self,
+        project_name: str,
+        report: AddSymbolReport | ReplaceSymbolReport | DeleteSymbolReport | None,
+        refusal: Exception | None,
+        marker_error: str | None,
+        *,
+        include_usages: bool,
+    ) -> object:
+        if refusal is not None:
+            err_text = " ".join(part for part in (str(refusal), marker_error) if part)
+            if include_usages:
+                usages = getattr(refusal, "usages", ())
+                return {cs.DICT_KEY_ERROR: err_text, cs.KEY_USAGES: list(usages)}
+            return {cs.DICT_KEY_ERROR: err_text}
+        if report is None:
+            return {cs.DICT_KEY_ERROR: marker_error or cs.MCP_REINGEST_UNAVAILABLE}
+        return self._edit_payload(project_name, report, marker_error=marker_error)
+
     def _run_crud_op(
         self,
         project_name: str,
+        tool_name: cs.MCPToolName,
         dry_run: bool,
         runner: Callable[
             [Path, Callable[[list[str]], ReingestReport] | None],
             AddSymbolReport | ReplaceSymbolReport | DeleteSymbolReport,
         ],
         *,
-        tool_name: cs.MCPToolName | None = None,
-        hold_sync_lock: bool = False,
         include_usages: bool = False,
     ) -> object:
         from contextlib import ExitStack
@@ -4150,23 +4168,24 @@ class MCPToolsRegistry:
                 cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
             }
         held = ExitStack()
-        if hold_sync_lock and not dry_run:
+        if not dry_run:
             try:
                 held.enter_context(repo_sync_lock(root, project_name, wait=True))
             except SyncLockError as lock_err:
                 return {cs.DICT_KEY_ERROR: str(lock_err)}
         with held:
-            if tool_name is not None and (
-                refusal_msg := self._incomplete_refusal(project_name, tool_name)
-            ):
+            if refusal_msg := self._incomplete_refusal(project_name, tool_name):
                 return {cs.DICT_KEY_ERROR: refusal_msg}
             clear_errors: list[str] = []
             reingest, release = (
                 (None, None)
                 if dry_run
-                else self._signature_reingest(project_name, clear_errors)
+                else self._signature_reingest(
+                    project_name, clear_errors, defer_clear=True
+                )
             )
             edits_remain: bool | None = False if dry_run else None
+            graph_incomplete: bool | None = False if dry_run else None
             release_err: str | None = None
             refusal: CrudRefused | None = None
             report: (
@@ -4175,24 +4194,24 @@ class MCPToolsRegistry:
             try:
                 report = runner(root, reingest)
                 edits_remain = report.applied
+                graph_incomplete = report.graph_incomplete
             except CrudRefused as refused:
                 refusal = refused
                 edits_remain = False
+                graph_incomplete = False
             finally:
                 if release is not None:
-                    release_err = release(edits_remain)
+                    release_err = release(
+                        edits_remain, graph_incomplete=graph_incomplete
+                    )
         marker_error = release_err or (clear_errors[-1] if clear_errors else None)
-        if refusal is not None:
-            err_text = " ".join(part for part in (str(refusal), marker_error) if part)
-            if include_usages:
-                return {
-                    cs.DICT_KEY_ERROR: err_text,
-                    cs.KEY_USAGES: list(refusal.usages),
-                }
-            return {cs.DICT_KEY_ERROR: err_text}
-        if report is None:
-            return {cs.DICT_KEY_ERROR: marker_error or cs.MCP_REINGEST_UNAVAILABLE}
-        return self._edit_payload(project_name, report, marker_error=marker_error)
+        return self._format_crud_result(
+            project_name,
+            report,
+            refusal,
+            marker_error,
+            include_usages=include_usages,
+        )
 
     def _run_add_symbol(
         self,
@@ -4207,6 +4226,7 @@ class MCPToolsRegistry:
 
         return self._run_crud_op(
             project_name,
+            cs.MCPToolName.ADD_SYMBOL,
             dry_run,
             lambda root, reingest: add_symbol(
                 root,
@@ -4251,6 +4271,7 @@ class MCPToolsRegistry:
 
         return self._run_crud_op(
             project_name,
+            cs.MCPToolName.REPLACE_SYMBOL,
             dry_run,
             lambda root, reingest: replace_symbol(
                 root,
@@ -4289,6 +4310,7 @@ class MCPToolsRegistry:
 
         return self._run_crud_op(
             project_name,
+            cs.MCPToolName.DELETE_SYMBOL,
             dry_run,
             lambda root, reingest: delete_symbol(
                 root,
@@ -4299,8 +4321,6 @@ class MCPToolsRegistry:
                 dry_run=dry_run,
                 reingest=reingest,
             ),
-            tool_name=cs.MCPToolName.DELETE_SYMBOL,
-            hold_sync_lock=True,
             include_usages=True,
         )
 
@@ -4420,6 +4440,8 @@ class MCPToolsRegistry:
         project_name: str,
         clear_errors: list[str] | None = None,
         purged: list[int | None] | None = None,
+        *,
+        defer_clear: bool = False,
     ) -> Callable[[list[str]], ReingestReport] | None:
         """The rename's re-ingest callback, behind the incomplete-run marker.
 
@@ -4478,7 +4500,7 @@ class MCPToolsRegistry:
                     self._live_updater = None
                     self._invalidate_graph_for(project_name)
                     self._flag_from_failed_clear = None
-                else:
+                elif not defer_clear:
                     # Nothing was written, so the marker this call created is
                     # a lie about a run that changed nothing: leaving it up
                     # would refuse every later run for a failure already
@@ -4488,7 +4510,8 @@ class MCPToolsRegistry:
                     # lifetime, which was worse than the leak it replaced.
                     record_clear()
                 raise
-            record_clear()
+            if not defer_clear:
+                record_clear()
             return report
 
         def record_clear() -> None:
@@ -4693,6 +4716,8 @@ class MCPToolsRegistry:
         self,
         project_name: str,
         clear_errors: list[str] | None = None,
+        *,
+        defer_clear: bool = False,
     ) -> tuple[
         Callable[[list[str]], ReingestReport] | None,
         Callable[..., str | None],
@@ -4707,32 +4732,51 @@ class MCPToolsRegistry:
         parameter list, an unmapped hierarchy) would otherwise leave the
         project marked and every later read refusing. The release clears the
         mark this call made only when the callback never ran, hydration purged
-        zero legacy Folder/File structure, and no edit remains on disk.
+        zero legacy Folder/File structure, and no edit remains on disk. When
+        `defer_clear` is set, the callback keeps `:IncompleteRun` down across
+        any postcondition rollback re-ingest and `release` clears it once the
+        final outcome settles with `graph_incomplete=False`.
         """
         before = self._live_updater
         hydration_purged: list[int | None] = []
         guarded = self._guarded_rename_reingest(
-            project_name, clear_errors, hydration_purged
+            project_name,
+            clear_errors,
+            hydration_purged,
+            defer_clear=defer_clear,
         )
         hydrated = guarded is not None and self._live_updater is not before
         ran = False
+        succeeded = False
 
         def reingest(paths: list[str]) -> ReingestReport:
-            nonlocal ran
+            nonlocal ran, succeeded
             ran = True
             if guarded is None:
                 raise RuntimeError(cs.MCP_REINGEST_UNAVAILABLE)
-            return guarded(paths)
+            report = guarded(paths)
+            succeeded = True
+            return report
 
-        def release(edits_remain: bool | None = False) -> str | None:
-            if (
-                hydrated
-                and not ran
-                and hydration_purged == [0]
-                and edits_remain is False
+        def release(
+            edits_remain: bool | None = False,
+            *,
+            graph_incomplete: bool | None = None,
+        ) -> str | None:
+            if not ran:
+                if hydrated and hydration_purged == [0] and edits_remain is False:
+                    return self._require_marker_cleared(project_name)
+                return None
+            if not defer_clear or graph_incomplete is not False:
+                return None
+            if self._graph_incomplete and self._incomplete_project in (
+                None,
+                project_name,
             ):
-                return self._require_marker_cleared(project_name)
-            return None
+                return None
+            if hydrated and hydration_purged != [0] and not succeeded:
+                return None
+            return self._require_marker_cleared(project_name)
 
         return (reingest if guarded is not None else None), release
 

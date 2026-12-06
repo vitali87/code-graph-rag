@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from typer.testing import CliRunner
@@ -1384,7 +1386,10 @@ class TestCrudEdgeCasesFromReviews:
                 _proj: str,
                 _clear_errors: list[str] | None = None,
                 purged: list[int | None] | None = None,
+                *,
+                defer_clear: bool = False,
             ):
+                _ = defer_clear
                 registry._live_updater = _updater
                 if purged is not None:
                     purged.append(3)
@@ -1448,5 +1453,170 @@ class TestCrudEdgeCasesFromReviews:
             assert '"keep"' in text
             assert "# keep this comment" in text
             compile(text, "exports.py", "exec")
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_round3_crud_regressions(self, tmp_path: Path) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "early.py").write_text(
+            "def first():\n    return 1\n\nimport math\n\ndef second():\n    return math.sqrt(4)\n",
+            encoding="utf-8",
+        )
+        (repo / "tup.py").write_text(
+            "__all__ = (\n"
+            '    "keep",  # stays\n'
+            '    u"drop"  # removed without trailing comma\n'
+            ")\n\n"
+            "def keep():\n    return 1\n\n"
+            "def drop():\n    return 2\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            # 1. Duplicate symbol names inside a single add_symbol snippet are refused.
+            with pytest.raises(CrudRefused, match="already defines dup"):
+                add_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    "early.py",
+                    "def dup():\n    return 1\n\ndef dup():\n    return 2\n",
+                    dry_run=True,
+                )
+
+            # 2. Imports appearing AFTER the replaced definition are not treated as in scope.
+            replaced = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.early.first",
+                "def first():\n    return math.sqrt(9)\n",
+                imports=["import math"],
+                reingest=updater.reingest,
+            )
+            assert replaced.applied is True
+            early_text = (repo / "early.py").read_text(encoding="utf-8")
+            assert early_text.index("import math") < early_text.index("def first")
+
+            # 3. Commented 2-element tuple `__all__` with prefixed `u"drop"` keeps trailing comma.
+            deleted = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.tup.drop",
+                reingest=updater.reingest,
+            )
+            assert deleted.applied is True
+            tup_text = (repo / "tup.py").read_text(encoding="utf-8")
+            tree = ast.parse(tup_text)
+            all_assign = next(
+                node
+                for node in tree.body
+                if isinstance(node, ast.Assign)
+                and any(
+                    isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
+                )
+            )
+            evaluated = ast.literal_eval(all_assign.value)
+            assert evaluated == ("keep",)
+            assert isinstance(evaluated, tuple)
+
+            # 4. Non-ReingestAborted ValueError during strict reingest still runs rollback reingest.
+            calls: list[list[str]] = []
+
+            def flaky_reingest(paths: list[str]):
+                calls.append(list(paths))
+                if len(calls) == 1:
+                    raise ValueError("mid-write graph error")
+                return updater.reingest(paths)
+
+            rolled = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.tup.keep",
+                "def keep():\n    return 99\n",
+                strict=True,
+                reingest=flaky_reingest,
+            )
+            assert rolled.applied is False
+            assert rolled.graph_incomplete is False
+            assert len(calls) == 2
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    @pytest.mark.asyncio
+    async def test_mcp_add_replace_sync_lock_and_deferred_marker_clear(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from contextlib import contextmanager
+
+        from codebase_rag import sync_lock
+        from codebase_rag.mcp.tools import MCPToolsRegistry
+
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "lib.py").write_text(
+            "def target(x):\n    return x + 1\n", encoding="utf-8"
+        )
+        (repo / "caller.py").write_text(
+            "from lib import target\n\ndef run():\n    return target(1)\n",
+            encoding="utf-8",
+        )
+        ingestor, _updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            registry = MCPToolsRegistry(
+                project_root=str(repo),
+                ingestor=ingestor,
+                cypher_gen=MagicMock(),
+            )
+            lock_calls: list[bool] = []
+            orig_lock = sync_lock.repo_sync_lock
+
+            @contextmanager
+            def tracking_lock(root: Path, proj: str, *, wait: bool = False):
+                lock_calls.append(wait)
+                with orig_lock(root, proj, wait=wait):
+                    yield
+
+            monkeypatch.setattr(sync_lock, "repo_sync_lock", tracking_lock)
+
+            # add_symbol acquires repo_sync_lock(wait=True).
+            added = await registry.add_symbol(
+                target="lib.py",
+                source="def extra():\n    return 7\n",
+            )
+            assert isinstance(added, dict)
+            assert added["applied"] is True
+            assert len(lock_calls) >= 2 and all(lock_calls)
+
+            # Strict replace_symbol rollback keeps :IncompleteRun down between
+            # initial re-ingest and rollback re-ingest, clearing only once at the end.
+            events: list[str] = []
+            orig_reingest = registry._live_updater.reingest  # type: ignore[union-attr]
+            orig_clear = registry._require_marker_cleared
+
+            def spy_reingest(paths: list[str], **kwargs):
+                events.append("reingest")
+                return orig_reingest(paths, **kwargs)
+
+            def spy_clear(proj: str) -> str | None:
+                events.append("clear")
+                return orig_clear(proj)
+
+            monkeypatch.setattr(registry._live_updater, "reingest", spy_reingest)
+            monkeypatch.setattr(registry, "_require_marker_cleared", spy_clear)
+
+            lock_calls.clear()
+            rolled = await registry.replace_symbol(
+                qualified_name=f"{project}.lib.target",
+                source="def target(x, y):\n    return x + y\n",
+                strict=True,
+            )
+            assert isinstance(rolled, dict)
+            assert rolled["applied"] is False
+            assert len(lock_calls) >= 2 and all(lock_calls)
+            assert events == ["reingest", "reingest", "clear"]
         finally:
             ingestor.__exit__(None, None, None)

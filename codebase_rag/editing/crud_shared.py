@@ -450,9 +450,11 @@ def _is_top_level_import(node: Node) -> bool:
     return False
 
 
-def _top_level_import_texts(root: Node) -> set[str]:
+def _top_level_import_texts(root: Node, *, before_byte: int | None = None) -> set[str]:
     texts: set[str] = set()
     for child in root.children:
+        if before_byte is not None and child.end_byte > before_byte:
+            break
         if _is_top_level_import(child) and child.text:
             texts.add(child.text.decode(cs.ENCODING_UTF8, errors="replace").strip())
     return texts
@@ -485,7 +487,7 @@ def import_insertion_edit(
     cleaned = [line.strip() for line in imports if line.strip()]
     if not cleaned:
         return None
-    existing = _top_level_import_texts(root)
+    existing = _top_level_import_texts(root, before_byte=before_byte)
     missing = [line for line in cleaned if line not in existing]
     if not missing:
         return None
@@ -620,7 +622,7 @@ def _try_undo_crud(repo_root: Path, transaction_id: str) -> str | None:
 def _handle_unmeasured_crud(
     ctx: CrudEnforcementContext, error: Exception
 ) -> CrudEnforced:
-    pre_write = isinstance(error, ValueError | ReingestAborted)
+    pre_write = isinstance(error, ReingestAborted)
     if not ctx.strict:
         unmeasured = cs.EDIT_CONTRACT_UNMEASURED.format(error=error)
         logger.warning(unmeasured)
