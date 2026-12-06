@@ -733,7 +733,10 @@ HELP_DEADCODE_CLASSES = (
     "types used only by annotations or dynamic lookups."
 )
 HELP_DEADCODE_FORMAT = "Report format: table or json."
-HELP_DEADCODE_OUTPUT = "Write the report to this file instead of stdout."
+HELP_DEADCODE_OUTPUT = (
+    "Write the report to this file instead of stdout, creating its directory "
+    "if missing."
+)
 HELP_DEADCODE_ENDPOINT_ROOTS = (
     "Treat a decorator-routed handler (FastAPI, Flask) as reachable by its "
     "route decorator alone (default). With --no-endpoint-roots, such a "
@@ -777,7 +780,10 @@ HELP_DUPLICATES_EXCLUDE = (
     "ones) so the shell cannot expand it first. Repeatable."
 )
 HELP_DUPLICATES_FORMAT = "Report format: table or json."
-HELP_DUPLICATES_OUTPUT = "Write the report to this file instead of stdout."
+HELP_DUPLICATES_OUTPUT = (
+    "Write the report to this file instead of stdout, creating its directory "
+    "if missing."
+)
 HELP_DUPLICATES_FAIL_ON_FOUND = (
     "Exit with status 1 when any duplicate is found. Useful in CI."
 )
