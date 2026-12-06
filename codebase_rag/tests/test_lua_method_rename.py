@@ -458,12 +458,13 @@ def test_lua_global_env_table_dot_read_refuses_while_global_env_stdlib_passes(
         )
     assert (root / "account.lua").read_text(encoding="utf-8") == src
 
-    # `_G.string.format` still resolves to stdlib and does not block the rename.
+    # `_G.string.format` still resolves to stdlib even when a local `string` exists.
     safe_src = (
         "Account = {}\n"
+        "local string = {}\n"
         "local builtin = _G.string.format\n"
         'function Account:format() return builtin("%s", "ok") end\n'
-        "return Account\n"
+        "return Account, string\n"
     )
     (root / "account.lua").write_text(safe_src, encoding="utf-8")
     store2 = _StatefulIngestor()

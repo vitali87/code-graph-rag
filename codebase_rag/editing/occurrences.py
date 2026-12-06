@@ -1024,28 +1024,51 @@ def _lua_enclosing_block_end(node: Node, size: int) -> int:
     return ancestor.end_byte
 
 
-def _lua_variable_list_span(var_list: Node, size: int) -> tuple[int, int] | None:
+def _lua_variable_list_span(
+    var_list: Node, size: int, *, global_only: bool = False
+) -> tuple[int, int] | None:
     holder = var_list.parent
     if holder is None:
         return None
-    if holder.type == cs.TS_LUA_VARIABLE_DECLARATION:
-        return holder.end_byte, _lua_enclosing_block_end(holder, size)
     if holder.type == cs.TS_LUA_ASSIGNMENT_STATEMENT:
         decl = holder.parent
         if decl is not None and decl.type == cs.TS_LUA_VARIABLE_DECLARATION:
-            return decl.end_byte, _lua_enclosing_block_end(decl, size)
+            return (
+                None
+                if global_only
+                else (decl.end_byte, _lua_enclosing_block_end(decl, size))
+            )
         return 0, size
+    if global_only:
+        return None
+    if holder.type == cs.TS_LUA_VARIABLE_DECLARATION:
+        return holder.end_byte, _lua_enclosing_block_end(holder, size)
     if holder.type == cs.TS_LUA_FOR_GENERIC_CLAUSE and holder.parent is not None:
         return holder.end_byte, holder.parent.end_byte
     return None
 
 
-def _lua_binding_span(token: Node, size: int) -> tuple[int, int] | None:
+def _lua_binding_span(
+    token: Node, size: int, *, global_only: bool = False
+) -> tuple[int, int] | None:
     parent = token.parent
     if parent is None:
         return None
     if parent.type == cs.TS_LUA_VARIABLE_LIST:
-        return _lua_variable_list_span(parent, size)
+        return _lua_variable_list_span(parent, size, global_only=global_only)
+    if (
+        parent.type == cs.TS_LUA_FUNCTION_DECLARATION
+        and _field(parent, token) == cs.FIELD_NAME
+    ):
+        if any(child.type == cs.TS_LUA_LOCAL_KEYWORD for child in parent.children):
+            return (
+                None
+                if global_only
+                else (parent.start_byte, _lua_enclosing_block_end(parent, size))
+            )
+        return 0, size
+    if global_only:
+        return None
     if (
         parent.type == cs.TS_LUA_FOR_NUMERIC_CLAUSE
         and _field(parent, token) == cs.FIELD_NAME
@@ -1054,20 +1077,15 @@ def _lua_binding_span(token: Node, size: int) -> tuple[int, int] | None:
         return parent.end_byte, parent.parent.end_byte
     if parent.type == cs.TS_LUA_PARAMETERS and parent.parent is not None:
         return parent.end_byte, parent.parent.end_byte
-    if (
-        parent.type == cs.TS_LUA_FUNCTION_DECLARATION
-        and _field(parent, token) == cs.FIELD_NAME
-    ):
-        if any(child.type == cs.TS_LUA_LOCAL_KEYWORD for child in parent.children):
-            return parent.start_byte, _lua_enclosing_block_end(parent, size)
-        return 0, size
     return None
 
 
-def _lua_has_binding(file: _File, name: str, at: int) -> bool:
+def _lua_has_binding(
+    file: _File, name: str, at: int, *, global_only: bool = False
+) -> bool:
     size = len(file.source)
     for token in file._names(frozenset({name})):
-        span = _lua_binding_span(token, size)
+        span = _lua_binding_span(token, size, global_only=global_only)
         if span is not None and span[0] <= at < span[1]:
             return True
     return False
@@ -1076,16 +1094,17 @@ def _lua_has_binding(file: _File, name: str, at: int) -> bool:
 def _lua_unrelated_receiver(file: _File, receiver: Node) -> bool:
     parts = [part.strip() for part in _text(receiver).split(cs.SEPARATOR_DOT)]
     head = parts[0]
-    if (
+    from_global_env = (
         head == _LUA_GLOBAL_ENV
         and len(parts) > 1
         and not _lua_has_binding(file, head, receiver.start_byte)
-    ):
+    )
+    if from_global_env:
         head = parts[1]
     if head not in _LUA_STDLIB_TABLES:
         return False
     return head not in file.target.owners and not _lua_has_binding(
-        file, head, receiver.start_byte
+        file, head, receiver.start_byte, global_only=from_global_env
     )
 
 
