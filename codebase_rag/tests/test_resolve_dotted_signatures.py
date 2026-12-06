@@ -79,7 +79,8 @@ class TestJavaDottedResolveAndContext:
         assert rows[1]["qualified_name"].endswith(".Alpha.low()")
 
         one = graph_query.resolve_one(store.fetch_all, "jresolve", "Beta.low")
-        assert isinstance(one, list) and len(one) == 1
+        assert isinstance(one, list)
+        assert len(one) == 1
         assert one[0].endswith(".Beta.low()")
 
         slice_ = context(store.fetch_all, "jresolve", "Beta.low", 1000, root)
@@ -134,7 +135,8 @@ class TestJavaDottedResolveAndContext:
         exact_overload = graph_query.resolve_one(
             store.fetch_all, "jover", "Beta.low(int)"
         )
-        assert isinstance(exact_overload, list) and len(exact_overload) == 1
+        assert isinstance(exact_overload, list)
+        assert len(exact_overload) == 1
         assert exact_overload[0].endswith(".Beta.low(int)")
 
         # Context resolves overloaded methods on the same class without false ambiguity.
