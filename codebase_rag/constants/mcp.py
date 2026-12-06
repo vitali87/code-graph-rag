@@ -38,6 +38,10 @@ class MCPToolName(StrEnum):
     SURGICAL_REPLACE_CODE = "surgical_replace_code"
     READ_FILE = "read_file"
     WRITE_FILE = "write_file"
+    DELETE_FILE = "delete_file"
+    MOVE_FILE = "move_file"
+    EDITS_SHOW = "edits_show"
+    EDITS_UNDO = "edits_undo"
     LIST_DIRECTORY = "list_directory"
     SEMANTIC_SEARCH = "semantic_search"
     STRUCTURAL_SEARCH = "structural_search"
@@ -77,6 +81,7 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.GET_CODE_SNIPPET,
         MCPToolName.READ_FILE,
         MCPToolName.LIST_DIRECTORY,
+        MCPToolName.EDITS_SHOW,
         MCPToolName.SEMANTIC_SEARCH,
         MCPToolName.STRUCTURAL_SEARCH,
         MCPToolName.FIND_DUPLICATE_CODE,
@@ -103,6 +108,9 @@ MCP_DESTRUCTIVE_TOOLS = frozenset(
         MCPToolName.INLINE,
         MCPToolName.SURGICAL_REPLACE_CODE,
         MCPToolName.WRITE_FILE,
+        MCPToolName.DELETE_FILE,
+        MCPToolName.MOVE_FILE,
+        MCPToolName.EDITS_UNDO,
         MCPToolName.STRUCTURAL_REPLACE,
     }
 )
@@ -211,6 +219,13 @@ class MCPParamName(StrEnum):
     START_LINE = "start_line"
     END_LINE = "end_line"
     BUDGET_TOKENS = "budget_tokens"
+    FORCE = "force"
+    SOURCE_PATH = "source_path"
+    DEST_PATH = "dest_path"
+    OVERWRITE = "overwrite"
+    REWRITE_IMPORTS = "rewrite_imports"
+    COUNT = "count"
+    INCLUDE_DIFF = "include_diff"
 
 
 # MCP server constants

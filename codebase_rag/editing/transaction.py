@@ -541,6 +541,24 @@ def record_transaction(
     _save_history(repo_root, entries)
 
 
+def record_file_mutation(
+    repo_root: Path,
+    rel_path: str,
+    before: bytes | None,
+    after: bytes | None,
+    mode: int | None = None,
+) -> str | None:
+    """Append an already-applied single-file write to edit history for undo (#3868)."""
+    if before == after:
+        return None
+    root = repo_root.resolve()
+    tx_id = uuid.uuid4().hex[: cs.EDIT_TRANSACTION_ID_LENGTH]
+    staged = (StagedFile(rel_path, before, after, mode),)
+    with _repo_lock(root):
+        record_transaction(root, tx_id, staged, VerificationResult(True))
+    return tx_id
+
+
 def entry_files(entry: dict) -> list[StagedFile]:
     return [
         StagedFile(

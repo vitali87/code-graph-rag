@@ -542,9 +542,61 @@ MCP_READ_FILE = (
 )
 
 MCP_WRITE_FILE = (
-    "Write content to a file, creating it if it doesn't exist."
+    "Write content to a file, creating it if it doesn't exist. "
+    "Recorded in edit history so it can be reversed with `edits_undo`."
     + _MCP_DELTA_NOTE
     + _MCP_PARSE_NOTE
+)
+
+MCP_DELETE_FILE = (
+    "Safely delete a file in the repository inside one undoable transaction. "
+    "When the project is indexed, inspects live IMPORTS and CALLS edges into "
+    "the file and refuses with the structured `usages` list unless `force` is "
+    "true. Refuses paths outside the repository root, under `.git`, or "
+    "matching sensitive-path rules. Re-ingests the deletion into the graph and "
+    "returns the structural delta alongside `transaction_id`. Set `dry_run` to "
+    "preview without deleting."
+)
+
+MCP_MOVE_FILE = (
+    "Atomically move or rename a file inside the repository in one undoable "
+    "transaction. Creates destination parent directories as needed, refuses "
+    "to overwrite an existing destination unless `overwrite` is true, "
+    "optionally retargets Python and JS/TS imports referencing the moved "
+    "module (default `rewrite_imports=true`) behind a parse gate, re-ingests "
+    "the moved and rewritten files into the graph, and returns the structural "
+    "delta alongside `transaction_id`. Set `dry_run` to preview."
+)
+
+MCP_EDITS_SHOW = (
+    "List the most recent recorded edit transactions for this repository, "
+    "newest first, with transaction IDs, timestamps, touched files, and "
+    "verification status. Set `include_diff` to true to include each "
+    "transaction's unified diff."
+)
+
+MCP_EDITS_UNDO = (
+    "Reverse the last `count` recorded edit transactions for this repository, "
+    "newest first, stopping at the first file that changed on disk since it "
+    "was edited. Re-ingests every restored or removed file into the graph so "
+    "subsequent graph queries immediately see the reverted state."
+)
+
+MCP_PARAM_FORCE_FILE = (
+    "Delete even when live importers or callers reference this file (default false)."
+)
+MCP_PARAM_SOURCE_PATH = "Repo-relative path of the existing file to move or rename."
+MCP_PARAM_DEST_PATH = "Repo-relative destination path for the moved file."
+MCP_PARAM_OVERWRITE = (
+    "Overwrite the destination file if it already exists (default false)."
+)
+MCP_PARAM_REWRITE_IMPORTS = (
+    "Automatically retarget Python and JS/TS imports pointing at the moved "
+    "module (default true)."
+)
+MCP_PARAM_EDITS_COUNT = "How many recent transactions to show or undo (minimum 1)."
+MCP_PARAM_INCLUDE_DIFF = (
+    "Include each transaction's unified diff in the output (default false)."
 )
 
 MCP_LIST_DIRECTORY = "List contents of a directory in the project."
@@ -774,6 +826,10 @@ MCP_TOOLS: dict[MCPToolName, str] = {
     MCPToolName.SURGICAL_REPLACE_CODE: MCP_SURGICAL_REPLACE_CODE,
     MCPToolName.READ_FILE: MCP_READ_FILE,
     MCPToolName.WRITE_FILE: MCP_WRITE_FILE,
+    MCPToolName.DELETE_FILE: MCP_DELETE_FILE,
+    MCPToolName.MOVE_FILE: MCP_MOVE_FILE,
+    MCPToolName.EDITS_SHOW: MCP_EDITS_SHOW,
+    MCPToolName.EDITS_UNDO: MCP_EDITS_UNDO,
     MCPToolName.LIST_DIRECTORY: MCP_LIST_DIRECTORY,
     MCPToolName.SEMANTIC_SEARCH: MCP_SEMANTIC_SEARCH,
     MCPToolName.STRUCTURAL_SEARCH: MCP_STRUCTURAL_SEARCH,
