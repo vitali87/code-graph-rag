@@ -194,6 +194,22 @@ def _renumbered(pair: tuple[str, str], expected: tuple[tuple[str, str], ...]) ->
     return _renumbered((old_parent, new_parent), expected)
 
 
+def _missing_expected_added(
+    expectation: Expectation,
+    delta_added: Iterable[str],
+    verified_added: Iterable[str],
+) -> list[str]:
+    if not expectation.require_added or not expectation.added:
+        return []
+    measured_added = set(delta_added) | set(verified_added)
+    measured_stripped = {qn.split("(", maxsplit=1)[0] for qn in measured_added}
+    return sorted(
+        qn
+        for qn in expectation.added
+        if qn not in measured_added and qn not in measured_stripped
+    )
+
+
 def _check_symbols(
     expectation: Expectation,
     delta: StructuralDelta,
@@ -232,18 +248,12 @@ def _check_symbols(
         )
     unexpected_added = sorted(set(symbols["added"]) - set(expectation.added))
     unexpected_removed = sorted(set(symbols["removed"]) - set(expectation.removed))
-    if expectation.require_added and expectation.added:
-        measured_added = set(symbols["added"]) | set(verified_added)
-        measured_stripped = {qn.split("(", maxsplit=1)[0] for qn in measured_added}
-        missing_added = sorted(
-            qn
-            for qn in expectation.added
-            if qn not in measured_added and qn not in measured_stripped
+    if missing_added := _missing_expected_added(
+        expectation, symbols["added"], verified_added
+    ):
+        failures.append(
+            cs.CONTRACT_ADDED_MISSING.format(names=", ".join(missing_added))
         )
-        if missing_added:
-            failures.append(
-                cs.CONTRACT_ADDED_MISSING.format(names=", ".join(missing_added))
-            )
     if expectation.symbol_count_unchanged and (unexpected_added or unexpected_removed):
         failures.append(
             cs.CONTRACT_SYMBOLS_MOVED.format(

@@ -586,6 +586,22 @@ def _python_overload_stub_bytes(
     return prefix_bytes, _overload_stubs(combined)
 
 
+def _py_decorated_snippet_role(
+    child: Node, name: str, overload_stubs: frozenset[int], prefix_bytes: int
+) -> str:
+    if (prefix_bytes + child.start_byte) in overload_stubs:
+        return "overload"
+    for piece in child.named_children:
+        if piece.type != cs.TS_PY_DECORATOR or not piece.text:
+            continue
+        dec = piece.text.decode(cs.ENCODING_UTF8, errors="replace").lstrip("@").strip()
+        if dec == f"{name}.setter":
+            return "setter"
+        if dec == f"{name}.deleter":
+            return "deleter"
+    return "primary"
+
+
 def _snippet_definition_role(
     child: Node,
     target: Node,
@@ -599,20 +615,7 @@ def _snippet_definition_role(
         language == cs.SupportedLanguage.PYTHON
         and child.type == cs.TS_PY_DECORATED_DEFINITION
     ):
-        if (prefix_bytes + child.start_byte) in overload_stubs:
-            return "overload"
-        for piece in child.named_children:
-            if piece.type != cs.TS_PY_DECORATOR or not piece.text:
-                continue
-            dec = (
-                piece.text.decode(cs.ENCODING_UTF8, errors="replace")
-                .lstrip("@")
-                .strip()
-            )
-            if dec == f"{name}.setter":
-                return "setter"
-            if dec == f"{name}.deleter":
-                return "deleter"
+        return _py_decorated_snippet_role(child, name, overload_stubs, prefix_bytes)
     if language in (
         cs.SupportedLanguage.TS,
         cs.SupportedLanguage.TSX,
@@ -796,6 +799,22 @@ def _js_field_is_static(node: Node) -> bool:
     return any(child.type == "static" for child in node.children)
 
 
+def _js_eager_children(cur: Node) -> list[Node]:
+    if cur.type in _JS_LAZY_BODY_OWNERS:
+        body = cur.child_by_field_name(cs.FIELD_BODY)
+        params = cur.child_by_field_name(cs.FIELD_PARAMETERS)
+        skip = {n.id for n in (body, params) if n is not None}
+        return [c for c in cur.named_children if c.id not in skip]
+    if cur.type in (
+        "field_definition",
+        "public_field_definition",
+    ) and not _js_field_is_static(cur):
+        val = cur.child_by_field_name(cs.FIELD_VALUE)
+        skip_id = val.id if val is not None else -1
+        return [c for c in cur.named_children if c.id != skip_id]
+    return list(cur.named_children)
+
+
 def _js_snippet_uses_eagerly(
     new_source: str,
     names: set[str],
@@ -808,23 +827,13 @@ def _js_snippet_uses_eagerly(
     stack = [root]
     while stack:
         cur = stack.pop()
-        if cur.type == cs.TS_IDENTIFIER and cur.text:
-            if cur.text.decode(cs.ENCODING_UTF8, errors="replace") in names:
-                return True
-        if cur.type in _JS_LAZY_BODY_OWNERS:
-            body = cur.child_by_field_name(cs.FIELD_BODY)
-            params = cur.child_by_field_name(cs.FIELD_PARAMETERS)
-            skip = {n.id for n in (body, params) if n is not None}
-            stack.extend(c for c in cur.named_children if c.id not in skip)
-            continue
-        if cur.type in ("field_definition", "public_field_definition") and not (
-            _js_field_is_static(cur)
+        if (
+            cur.type == cs.TS_IDENTIFIER
+            and cur.text
+            and cur.text.decode(cs.ENCODING_UTF8, errors="replace") in names
         ):
-            val = cur.child_by_field_name(cs.FIELD_VALUE)
-            skip_id = val.id if val is not None else -1
-            stack.extend(c for c in cur.named_children if c.id != skip_id)
-            continue
-        stack.extend(cur.named_children)
+            return True
+        stack.extend(_js_eager_children(cur))
     return False
 
 

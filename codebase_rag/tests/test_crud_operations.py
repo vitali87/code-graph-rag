@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import json
-from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -31,7 +30,7 @@ from codebase_rag.utils.path_utils import derive_project_name
 
 
 @pytest.fixture(autouse=True)
-def _fast_sqlite_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _fast_sqlite_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "1")
     monkeypatch.setattr(settings, "SKIP_EMBEDDINGS", True)
     monkeypatch.setattr(settings, "GRAPH_BACKEND", DIALECT_SQLITE)
@@ -39,7 +38,6 @@ def _fast_sqlite_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
     monkeypatch.setenv("CGR_HOME", str(tmp_path / "cgr_home"))
     monkeypatch.setattr(settings, "SQLITE_GRAPH_PATH", tmp_path / "graph.db")
     monkeypatch.setenv("SQLITE_GRAPH_PATH", str(tmp_path / "graph.db"))
-    yield
 
 
 def _index_repo(
@@ -929,9 +927,8 @@ class TestCrudEdgeCasesFromReviews:
                 reingest=updater.reingest,
             )
             assert r_renamed_broken.applied is False
-            assert (
-                r_renamed_broken.verdict is not None and not r_renamed_broken.verdict.ok
-            )
+            assert r_renamed_broken.verdict is not None
+            assert not r_renamed_broken.verdict.ok
             assert "def unrelated(x):" in (repo / "mixed.py").read_text(
                 encoding="utf-8"
             )
@@ -1913,7 +1910,8 @@ class TestCrudEdgeCasesFromReviews:
             assert del_tuple.applied is True, del_tuple.message
             tuple_src = (repo / "exports_tuple.py").read_text(encoding="utf-8")
             assert ",," not in tuple_src
-            assert '"keep"' in tuple_src and '"drop"' not in tuple_src
+            assert '"keep"' in tuple_src
+            assert '"drop"' not in tuple_src
 
             # 5a. Safe eager CJS require moves above `class Early extends Base {}`.
             moved = replace_symbol(

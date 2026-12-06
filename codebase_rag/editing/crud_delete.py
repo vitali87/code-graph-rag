@@ -138,6 +138,35 @@ def _js_reexports_name(root: Node, local: str, statement: str) -> bool:
     return False
 
 
+def _preceding_comma_start(source: bytes, container: Node, start: int) -> int:
+    head = start
+    while head > container.start_byte and source[head - 1 : head] in (
+        b" ",
+        b"\t",
+        b"\r",
+        b"\n",
+    ):
+        head -= 1
+    if head > container.start_byte and source[head - 1 : head] == b",":
+        return head - 1
+    return start
+
+
+def _expand_to_empty_line(
+    source: bytes, container: Node, start: int, end: int
+) -> tuple[int, int]:
+    line_start = source.rfind(b"\n", 0, start) + 1
+    line_end = source.find(b"\n", end)
+    if (
+        line_end >= 0
+        and line_start > container.start_byte
+        and not source[line_start:start].strip()
+        and not source[end:line_end].strip()
+    ):
+        return line_start, line_end + 1
+    return start, end
+
+
 def _delete_all_item_span(
     source: bytes,
     container: Node,
@@ -156,30 +185,8 @@ def _delete_all_item_span(
         while end < container.end_byte and source[end : end + 1] in (b" ", b"\t"):
             end += 1
     elif not preserve_preceding_comma:
-        # No trailing comma: consume a preceding comma if one sits before `elem`.
-        head = start
-        while head > container.start_byte and source[head - 1 : head] in (
-            b" ",
-            b"\t",
-            b"\r",
-            b"\n",
-        ):
-            head -= 1
-        if head > container.start_byte and source[head - 1 : head] == b",":
-            start = head - 1
-    # If the whole line only held this entry (no other element or comment), drop it.
-    line_start = source.rfind(b"\n", 0, start) + 1
-    line_end = source.find(b"\n", end)
-    if line_end >= 0:
-        before_on_line = source[line_start:start]
-        after_on_line = source[end:line_end]
-        if (
-            line_start > container.start_byte
-            and not before_on_line.strip()
-            and not after_on_line.strip()
-        ):
-            start = line_start
-            end = line_end + 1
+        start = _preceding_comma_start(source, container, start)
+    start, end = _expand_to_empty_line(source, container, start, end)
     return SpanEdit(start, end, b"")
 
 
@@ -421,6 +428,19 @@ class SymbolDeleter:
         ]
         return len(siblings) == 0
 
+    @staticmethod
+    def _format_clean_all_container(
+        source: bytes, container: Node, kept: list[Node]
+    ) -> bytes:
+        opener = b"[" if container.type == "list" else b"("
+        closer = b"]" if container.type == "list" else b")"
+        if not kept:
+            return opener + closer
+        body = b", ".join(source[n.start_byte : n.end_byte] for n in kept)
+        if container.type == "tuple" and len(kept) == 1:
+            body += b","
+        return opener + body + closer
+
     def _remove_from_py_all(
         self, source: bytes, root: Node, name: str
     ) -> list[SpanEdit]:
@@ -439,15 +459,7 @@ class SymbolDeleter:
                     _edits_for_all_with_comments(source, container, removed, kept)
                 )
             else:
-                opener = b"[" if container.type == "list" else b"("
-                closer = b"]" if container.type == "list" else b")"
-                if not kept:
-                    payload = opener + closer
-                else:
-                    body = b", ".join(source[n.start_byte : n.end_byte] for n in kept)
-                    if container.type == "tuple" and len(kept) == 1:
-                        body += b","
-                    payload = opener + body + closer
+                payload = self._format_clean_all_container(source, container, kept)
                 edits.append(
                     SpanEdit(container.start_byte, container.end_byte, payload)
                 )

@@ -26,7 +26,7 @@ from .crud_shared import (
 )
 from .crud_types import CrudRefused, ReplaceSymbolReport
 from .extract_transaction import _commit
-from .patcher import Patcher
+from .patcher import Patcher, SpanEdit
 from .transaction import EditTransaction
 
 
@@ -45,6 +45,33 @@ class SymbolReplacer:
         self.project = project_name
         self.reingest = reingest
         self._parsers = dict(load_parsers()[0])
+
+    @staticmethod
+    def _apply_replace_import_edits(
+        patcher: Patcher,
+        path: str,
+        file_bytes: bytes,
+        imp_edits: Sequence[SpanEdit],
+        replace_span: tuple[int, int],
+        newline: str,
+    ) -> tuple[bytes, int]:
+        replace_start, outer_end = replace_span
+        prefix = b""
+        line_shift = 0
+        for imp_edit in imp_edits:
+            if imp_edit.end < replace_start or imp_edit.start >= outer_end:
+                patcher.replace_span(
+                    path, (imp_edit.start, imp_edit.end), imp_edit.text
+                )
+                if imp_edit.end < replace_start:
+                    line_shift += imp_edit.text.count(b"\n") - file_bytes[
+                        imp_edit.start : imp_edit.end
+                    ].count(b"\n")
+            elif imp_edit.start == imp_edit.end == replace_start:
+                prefix_bytes = imp_edit.text + newline.encode(cs.ENCODING_UTF8)
+                line_shift += prefix_bytes.count(b"\n")
+                prefix = prefix_bytes + prefix
+        return prefix, line_shift
 
     def _plan(
         self, qn: str, new_source: str, imports: Sequence[str]
@@ -88,7 +115,6 @@ class SymbolReplacer:
             formatted = formatted.lstrip(" \t")
         replacement = formatted.encode(cs.ENCODING_UTF8)
         orig_start_line = file_bytes[:replace_start].count(b"\n") + 1
-        line_shift = 0
         imp_edits = import_insertion_edits(
             file_bytes,
             root,
@@ -104,20 +130,17 @@ class SymbolReplacer:
                 parsers=self._parsers,
             ),
         )
-        for imp_edit in imp_edits:
-            if imp_edit.end < replace_start or imp_edit.start >= outer.end_byte:
-                patcher.replace_span(
-                    path, (imp_edit.start, imp_edit.end), imp_edit.text
-                )
-                if imp_edit.end < replace_start:
-                    line_shift += imp_edit.text.count(b"\n") - file_bytes[
-                        imp_edit.start : imp_edit.end
-                    ].count(b"\n")
-            elif imp_edit.start == imp_edit.end == replace_start:
-                prefix_bytes = imp_edit.text + newline.encode(cs.ENCODING_UTF8)
-                line_shift += prefix_bytes.count(b"\n")
-                replacement = prefix_bytes + replacement
-        patcher.replace_span(path, (replace_start, outer.end_byte), replacement)
+        prefix, line_shift = self._apply_replace_import_edits(
+            patcher,
+            path,
+            file_bytes,
+            imp_edits,
+            (replace_start, outer.end_byte),
+            newline,
+        )
+        patcher.replace_span(
+            path, (replace_start, outer.end_byte), prefix + replacement
+        )
         new_start_line = orig_start_line + line_shift
         new_end_line = new_start_line + formatted.count("\n")
         return path, patcher, (path, new_start_line, new_end_line)
