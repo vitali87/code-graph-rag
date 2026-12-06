@@ -3749,26 +3749,20 @@ class Renamer:
 
     def _patched_sig_candidates(
         self,
+        qn: str,
         row: ResultRow,
-        parents: list[tuple[str, str]],
-        parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None],
+        ctx: _SigRewriteContext,
     ) -> list[list[str]]:
         path = row.get(cs.KEY_PATH)
         start_line = row.get(cs.KEY_START_LINE)
         if not isinstance(path, str) or not isinstance(start_line, int):
             return []
-        entry = self._parse_patched_file(path, parsed_files)
+        entry = self._parse_patched_file(path, ctx.parsed_files)
         if entry is None:
             return []
         root, lang = entry
-        old_name = row.get(cs.KEY_NAME)
-        allowed_names: set[str] | None = None
-        if isinstance(old_name, str):
-            allowed_names = {old_name} | {
-                en.rpartition(cs.SEPARATOR_DOT)[2]
-                for eo, en in parents
-                if eo.rpartition(cs.SEPARATOR_DOT)[2] == old_name
-            }
+        allowed_names = _declared_owner_names(row, ctx.parents)
+        owner_pts = ctx.owner_points.get(qn, ())
         target_row = start_line - 1
         matches: list[list[str]] = []
         stack = [root]
@@ -3776,7 +3770,10 @@ class Renamer:
             cur = stack.pop()
             if cur.end_point[0] < target_row or cur.start_point[0] > target_row:
                 continue
-            if cur.start_point[0] == target_row:
+            if cur.start_point[0] == target_row and (
+                not owner_pts
+                or all(cur.start_point <= pt < cur.end_point for pt in owner_pts)
+            ):
                 params = self._sig_params_on_node(cur, lang, allowed_names)
                 if params is not None:
                     matches.append(params)
@@ -3787,16 +3784,17 @@ class Renamer:
         self,
         qn: str,
         row: ResultRow,
-        parents: list[tuple[str, str]],
-        expected_namespaces: dict[str, str],
-        parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None],
+        ctx: _SigRewriteContext,
     ) -> str:
         candidates = {
             derived
-            for params in self._patched_sig_candidates(row, parents, parsed_files)
+            for params in self._patched_sig_candidates(qn, row, ctx)
             if (
                 derived := rewrite_signature_qn_from_params(
-                    qn, parents, params, expected_namespaces=expected_namespaces
+                    qn,
+                    ctx.parents,
+                    params,
+                    expected_namespaces=ctx.expected_namespaces,
                 )
             )
             is not None
@@ -3804,7 +3802,7 @@ class Renamer:
         if len(candidates) == 1:
             return next(iter(candidates))
         return rewrite_signature_qn(
-            qn, parents, expected_namespaces=expected_namespaces
+            qn, ctx.parents, expected_namespaces=ctx.expected_namespaces
         )
 
     def _declared_renames(
@@ -3831,11 +3829,16 @@ class Renamer:
             },
         )
         expected_namespaces = self._expected_namespaces(parents, rows)
+        sig_ctx = _SigRewriteContext(
+            parents=parents,
+            expected_namespaces=expected_namespaces,
+            owner_points=_owner_patched_points(report, new_name),
+            parsed_files={},
+        )
         renamed = set(report.hierarchy)
         groups = {qn_markers.natural_qn(member) for member in renamed}
         left_behind: list[str] = []
         sig_pairs: list[tuple[str, str]] = []
-        parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None] = {}
         for row in rows:
             qn = row.get(cs.KEY_QUALIFIED_NAME)
             if not isinstance(qn, str):
@@ -3846,9 +3849,7 @@ class Renamer:
             if row.get(cs.KEY_AST_FINGERPRINT):
                 continue
             if qn in sig_owners:
-                rewritten = self._rewrite_sig_owner(
-                    qn, row, parents, expected_namespaces, parsed_files
-                )
+                rewritten = self._rewrite_sig_owner(qn, row, sig_ctx)
                 if rewritten != qn:
                     sig_pairs.append((qn, rewritten))
                 continue
@@ -4181,6 +4182,53 @@ def _stubs_of(repo_root: Path, path: str) -> set[str]:
         for stub in candidates
         if implementation in python_stub_implementations(stub)
         and (repo_root / stub).is_file()
+    }
+
+
+class _SigRewriteContext(NamedTuple):
+    parents: list[tuple[str, str]]
+    expected_namespaces: dict[str, str]
+    owner_points: dict[str, list[tuple[int, int]]]
+    parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None]
+
+
+def _owner_patched_points(
+    report: RenameReport, new_name: str
+) -> dict[str, list[tuple[int, int]]]:
+    """Post-patch `(row, byte_col)` positions for each owner's rewritten sites."""
+    delta = len(new_name.encode(cs.ENCODING_UTF8)) - len(
+        report.old_name.encode(cs.ENCODING_UTF8)
+    )
+    by_line: dict[tuple[str, int], set[int]] = {}
+    owner_sites: dict[str, list[tuple[str, int, int]]] = {}
+    for site in report.sites:
+        if site.kind in ("unlocatable", "import") or site.line <= 0:
+            continue
+        by_line.setdefault((site.path, site.line), set()).add(site.col)
+        owner_sites.setdefault(site.owner, []).append((site.path, site.line, site.col))
+    sorted_cols = {key: sorted(cols) for key, cols in by_line.items()}
+    points: dict[str, list[tuple[int, int]]] = {}
+    for owner, sites in owner_sites.items():
+        points[owner] = [
+            (
+                line - 1,
+                col + sum(1 for c in sorted_cols[(path, line)] if c < col) * delta,
+            )
+            for path, line, col in sites
+        ]
+    return points
+
+
+def _declared_owner_names(
+    row: ResultRow, parents: list[tuple[str, str]]
+) -> set[str] | None:
+    old_name = row.get(cs.KEY_NAME)
+    if not isinstance(old_name, str):
+        return None
+    return {old_name} | {
+        en.rpartition(cs.SEPARATOR_DOT)[2]
+        for eo, en in parents
+        if eo.rpartition(cs.SEPARATOR_DOT)[2] == old_name
     }
 
 

@@ -1214,11 +1214,13 @@ class TestMultiLanguageTypeEdgeSites:
             ),
             "MixedOverload.cs": (
                 "public class Order {}\n"
+                "public class Purchase {}\n"
                 "namespace Shop {\n"
                 "  public class Order {}\n"
                 "}\n"
                 "public interface IMixed {\n"
-                "  void M(Shop.Order a, Order b);\n"
+                "  void M(Shop.Order a, Order b); void M(Shop.Order a, Purchase b);\n"
+                "  Shop.Order R(Order b);\n"
                 "}\n"
             ),
             "SpacedAndArity.cs": (
@@ -1292,9 +1294,12 @@ class TestMultiLanguageTypeEdgeSites:
         )
         assert mixed_report.applied, mixed_report.message
         assert mixed_report.verdict is not None and mixed_report.verdict.ok
-        assert "void M(Shop.Purchase a, Order b);" in (
-            temp_repo / "MixedOverload.cs"
-        ).read_text(encoding="utf-8")
+        mixed_src = (temp_repo / "MixedOverload.cs").read_text(encoding="utf-8")
+        assert (
+            "void M(Shop.Purchase a, Order b); void M(Shop.Purchase a, Purchase b);"
+            in mixed_src
+        )
+        assert "Shop.Purchase R(Order b);" in mixed_src
 
         # Renaming `Shop.Store` rewrites `global :: Shop . Store` cleanly.
         spaced_report = rename(
