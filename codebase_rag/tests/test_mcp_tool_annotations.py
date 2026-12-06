@@ -41,6 +41,9 @@ WRITERS = frozenset(
         cs.MCPToolName.MOVE,
         cs.MCPToolName.EXTRACT,
         cs.MCPToolName.INLINE,
+        cs.MCPToolName.ADD_SYMBOL,
+        cs.MCPToolName.REPLACE_SYMBOL,
+        cs.MCPToolName.DELETE_SYMBOL,
         cs.MCPToolName.SURGICAL_REPLACE_CODE,
         cs.MCPToolName.WRITE_FILE,
         cs.MCPToolName.STRUCTURAL_REPLACE,
@@ -68,6 +71,18 @@ EDIT_CALLS: list[tuple[cs.MCPToolName, dict[str, str | int | list[str]]]] = [
         },
     ),
     (cs.MCPToolName.INLINE, {"qualified_name": "proj.lib.helper"}),
+    (
+        cs.MCPToolName.ADD_SYMBOL,
+        {"target": "lib.py", "source": "def extra():\n    return 1\n"},
+    ),
+    (
+        cs.MCPToolName.REPLACE_SYMBOL,
+        {
+            "qualified_name": "proj.lib.helper",
+            "source": "def helper(a):\n    return a + 1\n",
+        },
+    ),
+    (cs.MCPToolName.DELETE_SYMBOL, {"qualified_name": "proj.lib.helper"}),
 ]
 
 
@@ -158,6 +173,9 @@ async def test_the_destructive_tools_say_so(repo: Path, no_llm: None) -> None:
         cs.MCPToolName.MOVE,
         cs.MCPToolName.EXTRACT,
         cs.MCPToolName.INLINE,
+        cs.MCPToolName.ADD_SYMBOL,
+        cs.MCPToolName.REPLACE_SYMBOL,
+        cs.MCPToolName.DELETE_SYMBOL,
     ):
         annotations = tools[name].annotations
         assert annotations is not None

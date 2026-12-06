@@ -1,0 +1,643 @@
+"""Tests for graph-native symbol CRUD operations: add_symbol, replace_symbol, delete_symbol (#3867)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from codebase_rag import constants as cs
+from codebase_rag import graph_query
+from codebase_rag.cli import app
+from codebase_rag.config import settings
+from codebase_rag.editing.crud import (
+    CrudRefused,
+    add_symbol,
+    delete_symbol,
+    replace_symbol,
+)
+from codebase_rag.editing.transaction import undo_last
+from codebase_rag.graph_dialects import DIALECT_SQLITE
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.mcp.tools import MCPToolsRegistry
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.utils.path_utils import derive_project_name
+
+
+@pytest.fixture(autouse=True)
+def _fast_sqlite_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "1")
+    monkeypatch.setattr(settings, "SKIP_EMBEDDINGS", True)
+    monkeypatch.setattr(settings, "GRAPH_BACKEND", DIALECT_SQLITE)
+    monkeypatch.setattr(settings, "CGR_HOME", tmp_path / "cgr_home")
+    monkeypatch.setenv("CGR_HOME", str(tmp_path / "cgr_home"))
+    monkeypatch.setattr(settings, "SQLITE_GRAPH_PATH", tmp_path / "graph.db")
+    monkeypatch.setenv("SQLITE_GRAPH_PATH", str(tmp_path / "graph.db"))
+    yield
+
+
+def _index_repo(
+    repo: Path, db_path: Path
+) -> tuple[MemgraphIngestor, GraphUpdater, str]:
+    settings.SQLITE_GRAPH_PATH = db_path
+    parsers, queries = load_parsers()
+    project = derive_project_name(repo)
+    ingestor = MemgraphIngestor(host="localhost", port=7687)
+    ingestor.__enter__()
+    updater = GraphUpdater(
+        ingestor=ingestor,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        project_name=project,
+    )
+    updater.run()
+    return ingestor, updater, project
+
+
+class TestAddSymbol:
+    def test_add_function_to_existing_python_module(self, tmp_path: Path) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "util.py").write_text(
+            "def existing(x: int) -> int:\n    return x + 1\n", encoding="utf-8"
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            report = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.util",
+                "def triple(n: int) -> int:\n    return n * 3\n",
+                imports=["import math"],
+                reingest=updater.reingest,
+            )
+            assert report.applied is True
+            assert report.transaction_id
+            assert report.verdict is not None and report.verdict.ok
+            text = (repo / "util.py").read_text(encoding="utf-8")
+            assert "import math\n" in text
+            assert "def triple(n: int) -> int:" in text
+            defn = graph_query.definition(
+                ingestor.fetch_all, project, f"{project}.util.triple", repo
+            )
+            assert defn["found"] is True
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_add_method_to_python_class_and_empty_pass_class(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "svc.py").write_text(
+            "class Service:\n"
+            "    def start(self) -> int:\n"
+            "        return 1\n\n\n"
+            "class Empty:\n"
+            "    pass\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            r1 = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "Service",
+                "def stop(self) -> int:\n    return 0\n",
+                reingest=updater.reingest,
+            )
+            assert r1.applied is True
+            assert r1.verdict is not None and r1.verdict.ok
+            assert graph_query.definition(
+                ingestor.fetch_all, project, f"{project}.svc.Service.stop", repo
+            )["found"]
+
+            r2 = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.svc.Empty",
+                "def ping(self) -> bool:\n    return True\n",
+                reingest=updater.reingest,
+            )
+            assert r2.applied is True
+            content = (repo / "svc.py").read_text(encoding="utf-8")
+            assert "    pass" not in content
+            assert "    def ping(self) -> bool:\n        return True\n" in content
+            assert graph_query.definition(
+                ingestor.fetch_all, project, f"{project}.svc.Empty.ping", repo
+            )["found"]
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_add_method_to_ts_single_and_multiline_class(self, tmp_path: Path) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "box.ts").write_text(
+            "export class Box {}\n\n"
+            "export class Multi {\n"
+            "  first(): number {\n"
+            "    return 1;\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            r1 = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.box.Box",
+                "size(): number {\n  return 0;\n}",
+                reingest=updater.reingest,
+            )
+            assert r1.applied is True
+            assert graph_query.definition(
+                ingestor.fetch_all, project, f"{project}.box.Box.size", repo
+            )["found"]
+
+            r2 = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.box.Multi",
+                "second(): number {\n  return 2;\n}",
+                reingest=updater.reingest,
+            )
+            assert r2.applied is True
+            assert graph_query.definition(
+                ingestor.fetch_all, project, f"{project}.box.Multi.second", repo
+            )["found"]
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_add_function_creates_new_file_and_supports_go(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "main.py").write_text("def root():\n    return 0\n", encoding="utf-8")
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            report = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "pkg/fresh.py",
+                "def compute(x: int) -> float:\n    return math.sqrt(x)\n",
+                imports=["import math"],
+                reingest=updater.reingest,
+            )
+            assert report.applied is True
+            assert (repo / "pkg/fresh.py").is_file()
+            assert graph_query.definition(
+                ingestor.fetch_all, project, f"{project}.pkg.fresh.compute", repo
+            )["found"]
+
+            go_report = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "calc.go",
+                "package calc\n\nfunc Double(n int) int {\n\treturn n * 2\n}\n",
+                reingest=updater.reingest,
+            )
+            assert go_report.applied is True
+            assert (repo / "calc.go").is_file()
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_add_symbol_refusals_and_dry_run(self, tmp_path: Path) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "mod.py").write_text("def alpha(x):\n    return x\n", encoding="utf-8")
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            with pytest.raises(CrudRefused, match="already defines alpha"):
+                add_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    f"{project}.mod",
+                    "def alpha(x):\n    return x + 1\n",
+                    reingest=updater.reingest,
+                )
+
+            with pytest.raises(CrudRefused, match="empty"):
+                add_symbol(repo, ingestor.fetch_all, project, "mod.py", "   ")
+
+            with pytest.raises(CrudRefused, match="outside"):
+                add_symbol(
+                    repo, ingestor.fetch_all, project, "../escape.py", "def x(): pass"
+                )
+
+            with pytest.raises(CrudRefused, match="sensitive|restricted"):
+                add_symbol(repo, ingestor.fetch_all, project, ".env", "SECRET=1")
+
+            with pytest.raises(CrudRefused, match="requires a class"):
+                add_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    f"{project}.mod.alpha",
+                    "def nested(): pass",
+                )
+
+            broken = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "mod.py",
+                "def broken(:\n    pass\n",
+                reingest=updater.reingest,
+            )
+            assert broken.applied is False
+            assert "parse" in broken.message.lower()
+            assert "broken" not in (repo / "mod.py").read_text(encoding="utf-8")
+
+            preview = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "mod.py",
+                "def beta():\n    return 2\n",
+                dry_run=True,
+                reingest=updater.reingest,
+            )
+            assert preview.applied is False
+            assert "+def beta():" in preview.diff
+            assert "beta" not in (repo / "mod.py").read_text(encoding="utf-8")
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_add_symbol_rolls_back_duplicate_unless_allowed(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        long_body = (
+            "def original(items):\n"
+            "    total = 0\n"
+            "    for item in items:\n"
+            "        if item > 10:\n"
+            "            total += item * 2\n"
+            "        elif item > 0:\n"
+            "            total += item\n"
+            "        else:\n"
+            "            total -= 1\n"
+            "    return total\n"
+        )
+        (repo / "calc.py").write_text(long_body, encoding="utf-8")
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            clone = long_body.replace("def original(", "def clone(")
+            rolled_back = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "calc.py",
+                clone,
+                allow_duplicates=False,
+                reingest=updater.reingest,
+            )
+            assert rolled_back.applied is False
+            assert rolled_back.verdict is not None and not rolled_back.verdict.ok
+            assert "def clone" not in (repo / "calc.py").read_text(encoding="utf-8")
+
+            allowed = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "calc.py",
+                clone,
+                allow_duplicates=True,
+                reingest=updater.reingest,
+            )
+            assert allowed.applied is True
+            assert "def clone" in (repo / "calc.py").read_text(encoding="utf-8")
+        finally:
+            ingestor.__exit__(None, None, None)
+
+
+class TestReplaceSymbol:
+    def test_replace_function_at_byte_zero_with_imports_and_method_reindent(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "calc.py").write_text(
+            "def area(r: float) -> float:\n"
+            "    return 3.14 * r * r\n\n\n"
+            "class Calc:\n"
+            "    def scale(self, v: int) -> int:\n"
+            "        return v * 2\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            r1 = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.calc.area",
+                "def area(r: float) -> float:\n    return math.pi * r * r\n",
+                imports=["import math"],
+                reingest=updater.reingest,
+            )
+            assert r1.applied is True
+            assert r1.verdict is not None and r1.verdict.ok
+            content = (repo / "calc.py").read_text(encoding="utf-8")
+            assert content.startswith("import math\n")
+            assert "math.pi * r * r" in content
+
+            r2 = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.calc.Calc.scale",
+                "def scale(self, v: int) -> int:\n    return v * 10\n",
+                reingest=updater.reingest,
+            )
+            assert r2.applied is True
+            content2 = (repo / "calc.py").read_text(encoding="utf-8")
+            assert (
+                "    def scale(self, v: int) -> int:\n        return v * 10\n"
+                in content2
+            )
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_replace_symbol_parse_gate_and_strict_rollback(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "lib.py").write_text(
+            "def target(x):\n    return x + 1\n", encoding="utf-8"
+        )
+        (repo / "app.py").write_text(
+            "from lib import target\n\ndef run():\n    return target(5)\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            bad_syntax = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.lib.target",
+                "def target(:\n    return 0\n",
+                reingest=updater.reingest,
+            )
+            assert bad_syntax.applied is False
+            assert "parse" in bad_syntax.message.lower()
+
+            # Renaming inside replace_symbol leaves app.run dangling -> strict rolls back.
+            rolled = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.lib.target",
+                "def renamed_away(x):\n    return x + 2\n",
+                strict=True,
+                reingest=updater.reingest,
+            )
+            assert rolled.applied is False
+            assert rolled.verdict is not None and not rolled.verdict.ok
+            assert "def target(x):" in (repo / "lib.py").read_text(encoding="utf-8")
+        finally:
+            ingestor.__exit__(None, None, None)
+
+
+class TestDeleteSymbol:
+    def test_delete_unused_function_cleans_all_and_imports_and_supports_undo(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "lib.py").write_text(
+            '__all__ = ("keep", "obsolete")\n\n'
+            "def keep() -> int:\n"
+            "    return 1\n\n\n"
+            "def obsolete() -> int:\n"
+            "    return 2\n",
+            encoding="utf-8",
+        )
+        (repo / "consumer.py").write_text(
+            "from lib import keep, obsolete\n\ndef run() -> int:\n    return keep()\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            report = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.lib.obsolete",
+                reingest=updater.reingest,
+            )
+            assert report.applied is True
+            assert report.verdict is not None and report.verdict.ok
+            assert "consumer.py" in report.removed_imports
+            lib_text = (repo / "lib.py").read_text(encoding="utf-8")
+            assert "def obsolete" not in lib_text
+            assert '__all__ = ("keep",)' in lib_text
+            assert "obsolete" not in (repo / "consumer.py").read_text(encoding="utf-8")
+            assert not graph_query.definition(
+                ingestor.fetch_all, project, f"{project}.lib.obsolete", repo
+            )["found"]
+
+            # Undo restores both lib.py and consumer.py cleanly.
+            undone = undo_last(repo)
+            assert undone and undone[0].applied is True
+            assert "def obsolete" in (repo / "lib.py").read_text(encoding="utf-8")
+            assert "obsolete" in (repo / "consumer.py").read_text(encoding="utf-8")
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_delete_sole_python_class_method_leaves_pass(self, tmp_path: Path) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "box.py").write_text(
+            "class Box:\n    def only_method(self) -> int:\n        return 1\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            report = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.box.Box.only_method",
+                reingest=updater.reingest,
+            )
+            assert report.applied is True
+            assert "    pass\n" in (repo / "box.py").read_text(encoding="utf-8")
+            assert graph_query.definition(
+                ingestor.fetch_all, project, f"{project}.box.Box", repo
+            )["found"]
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_delete_refuses_when_used_and_force_overrides(self, tmp_path: Path) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "lib.py").write_text(
+            "class Base:\n    def ping(self) -> int:\n        return 1\n\n\n"
+            "def used() -> int:\n    return 42\n",
+            encoding="utf-8",
+        )
+        (repo / "app.py").write_text(
+            "from lib import Base, used\n\n"
+            "class Child(Base):\n    pass\n\n\n"
+            "def main() -> int:\n    return used()\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            with pytest.raises(CrudRefused) as exc_info:
+                delete_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    f"{project}.lib.used",
+                    reingest=updater.reingest,
+                )
+            assert exc_info.value.usages
+            assert any(
+                u["owner"] == f"{project}.app.main" for u in exc_info.value.usages
+            )
+
+            with pytest.raises(CrudRefused) as class_exc:
+                delete_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    f"{project}.lib.Base",
+                    reingest=updater.reingest,
+                )
+            assert class_exc.value.usages
+
+            forced = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.lib.used",
+                force=True,
+                reingest=updater.reingest,
+            )
+            assert forced.applied is True
+            assert forced.usages
+            assert "def used" not in (repo / "lib.py").read_text(encoding="utf-8")
+        finally:
+            ingestor.__exit__(None, None, None)
+
+
+class TestCrudCliAndMcp:
+    def test_cli_crud_round_trip(self, tmp_path: Path) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "mod.py").write_text(
+            "def keep() -> int:\n    return 1\n", encoding="utf-8"
+        )
+        db_path = settings.graph_db_file
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        ingestor, _updater, project = _index_repo(repo, db_path)
+        ingestor.__exit__(None, None, None)
+
+        runner = CliRunner()
+        added = runner.invoke(
+            app,
+            [
+                "add-symbol",
+                f"{project}.mod",
+                "--source",
+                "def extra() -> int:\n    return 9\n",
+                "--repo-path",
+                str(repo),
+            ],
+        )
+        assert added.exit_code == 0, added.output
+        added_json = json.loads(added.stdout)
+        assert added_json["applied"] is True
+
+        replaced = runner.invoke(
+            app,
+            [
+                "replace-symbol",
+                f"{project}.mod.extra",
+                "--source",
+                "def extra() -> int:\n    return 10\n",
+                "--repo-path",
+                str(repo),
+            ],
+        )
+        assert replaced.exit_code == 0, replaced.output
+        assert "return 10" in (repo / "mod.py").read_text(encoding="utf-8")
+
+        deleted = runner.invoke(
+            app,
+            [
+                "delete-symbol",
+                f"{project}.mod.extra",
+                "--repo-path",
+                str(repo),
+            ],
+        )
+        assert deleted.exit_code == 0, deleted.output
+        assert "def extra" not in (repo / "mod.py").read_text(encoding="utf-8")
+
+    @pytest.mark.anyio
+    async def test_mcp_crud_round_trip(self, tmp_path: Path) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "mod.py").write_text(
+            "def keep() -> int:\n    return 1\n", encoding="utf-8"
+        )
+        (repo / "caller.py").write_text(
+            "from mod import keep\n\ndef entry() -> int:\n    return keep()\n",
+            encoding="utf-8",
+        )
+        ingestor, _updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            registry = MCPToolsRegistry(
+                project_root=str(repo),
+                ingestor=ingestor,
+                cypher_gen=None,
+            )
+            add_res = await registry.add_symbol(
+                target=f"{project}.mod",
+                source="def created() -> int:\n    return 7\n",
+            )
+            assert isinstance(add_res, dict)
+            assert add_res["applied"] is True
+
+            rep_res = await registry.replace_symbol(
+                qualified_name=f"{project}.mod.created",
+                source="def created() -> int:\n    return 8\n",
+            )
+            assert isinstance(rep_res, dict)
+            assert rep_res["applied"] is True
+
+            refused_del = await registry.delete_symbol(
+                qualified_name=f"{project}.mod.keep",
+            )
+            assert isinstance(refused_del, dict)
+            assert cs.DICT_KEY_ERROR in refused_del
+            assert refused_del[cs.KEY_USAGES]
+
+            del_res = await registry.delete_symbol(
+                qualified_name=f"{project}.mod.created",
+            )
+            assert isinstance(del_res, dict)
+            assert del_res["applied"] is True
+        finally:
+            ingestor.__exit__(None, None, None)

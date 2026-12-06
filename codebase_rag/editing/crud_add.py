@@ -1,0 +1,395 @@
+"""Graph-native symbol creation: `add_symbol` (issue #3867)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+from typing import NamedTuple
+
+from tree_sitter import Node
+
+from .. import constants as cs
+from .. import graph_query
+from ..graph_query import DefinitionRow, QueryFn
+from ..language_spec import get_language_for_extension
+from ..parser_loader import load_parsers
+from ..utils.path_utils import base_module_qn
+from .contract import Expectation, Reingest
+from .crud_shared import (
+    CLASS_CONTAINER_LABELS,
+    class_insertion_edit,
+    defined_names_in_snippet,
+    detect_newline,
+    find_definition_node,
+    import_insertion_edit,
+    parse_source,
+    reindent_block,
+    validate_repo_path,
+)
+from .crud_types import AddSymbolReport, CrudRefused
+from .extract_transaction import _commit, _enforce
+from .patcher import Patcher, SpanEdit
+from .transaction import EditTransaction
+
+
+class _TargetPlan(NamedTuple):
+    path: str
+    scope_qn: str
+    is_class: bool
+    class_node: Node | None
+    is_new_file: bool
+
+
+class SymbolAdder:
+    """Plan and apply transactional insertion of a new symbol into a module or class."""
+
+    def __init__(
+        self,
+        repo_root: Path,
+        fetch_all: QueryFn,
+        project_name: str,
+        reingest: Reingest | None = None,
+    ) -> None:
+        self.repo_root = repo_root.resolve()
+        self.fetch_all = fetch_all
+        self.project = project_name
+        self.reingest = reingest
+        self._parsers = dict(load_parsers()[0])
+
+    def _resolve_graph_target(self, target: str) -> tuple[str, DefinitionRow] | None:
+        definition = graph_query.definition(
+            self.fetch_all, self.project, target, self.repo_root
+        )
+        if definition["found"] and definition["path"]:
+            return target, definition
+        matches = graph_query.resolve(self.fetch_all, self.project, target)
+        if len(matches) == 1:
+            resolved_qn = matches[0]["qualified_name"]
+            resolved_def = graph_query.definition(
+                self.fetch_all, self.project, resolved_qn, self.repo_root
+            )
+            if resolved_def["found"] and resolved_def["path"]:
+                return resolved_qn, resolved_def
+        if len(matches) > 1:
+            candidates = ", ".join(m["qualified_name"] for m in matches[:5])
+            raise CrudRefused(
+                cs.CRUD_TARGET_AMBIGUOUS.format(target=target, candidates=candidates)
+            )
+        return None
+
+    def _plan_class_target(
+        self, qn: str, definition: DefinitionRow, path: str, patcher: Patcher
+    ) -> _TargetPlan:
+        source = patcher.source(path)
+        language, root = parse_source(path, source, self._parsers)
+        name = definition["name"] or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+        node = find_definition_node(
+            root,
+            source,
+            language,
+            definition["start_line"] or 1,
+            definition["end_line"] or 1,
+            name,
+        )
+        if node is None:
+            raise CrudRefused(cs.CRUD_NO_CLASS_BODY.format(qn=qn, path=path))
+        return _TargetPlan(path, qn, True, node, False)
+
+    def _resolve_target(self, target: str, patcher: Patcher) -> _TargetPlan:
+        if get_language_for_extension(Path(target).suffix) is None:
+            resolved = self._resolve_graph_target(target)
+            if resolved is not None:
+                qn, definition = resolved
+                path = validate_repo_path(self.repo_root, definition["path"] or "")
+                label = str(definition["label"] or "")
+                if label in CLASS_CONTAINER_LABELS:
+                    return self._plan_class_target(qn, definition, path, patcher)
+                if label == cs.NodeLabel.MODULE.value:
+                    return _TargetPlan(path, qn, False, None, False)
+                raise CrudRefused(
+                    cs.CRUD_TARGET_NOT_CONTAINER.format(target=target, label=label)
+                )
+
+        # Match a repo-relative file path (existing or new).
+        rel = validate_repo_path(self.repo_root, target)
+        full = self.repo_root / rel
+        if full.is_file():
+            module_qn = base_module_qn(Path(rel), self.project)
+            return _TargetPlan(rel, module_qn, False, None, False)
+        if Path(rel).suffix:
+            # Verify grammar exists before creating a new source file.
+            parse_source(rel, b"", self._parsers)
+            module_qn = base_module_qn(Path(rel), self.project)
+            return _TargetPlan(rel, module_qn, False, None, True)
+        raise CrudRefused(
+            cs.CRUD_TARGET_UNKNOWN.format(target=target, project=self.project)
+        )
+
+    def _check_collisions(
+        self, target: str, scope_qn: str, names: list[str]
+    ) -> list[str]:
+        expected_qns: list[str] = []
+        colliding: list[str] = []
+        for name in names:
+            qn = f"{scope_qn}{cs.SEPARATOR_DOT}{name}"
+            expected_qns.append(qn)
+            existing = graph_query.definition(self.fetch_all, self.project, qn, None)
+            if existing["found"]:
+                colliding.append(name)
+        if colliding:
+            raise CrudRefused(
+                cs.CRUD_NAME_COLLISION.format(target=target, names=", ".join(colliding))
+            )
+        return expected_qns
+
+    def _stage_new_file(
+        self,
+        path: str,
+        snippet: str,
+        imports: Sequence[str],
+    ) -> tuple[bytes, bool]:
+        header = "\n".join(line.strip() for line in imports if line.strip())
+        body = reindent_block(snippet, "", "\n")
+        content = f"{header}\n\n\n{body}\n" if header else f"{body}\n"
+        raw = content.encode(cs.ENCODING_UTF8)
+        language, root = parse_source(path, raw, self._parsers)
+        _ = language
+        return raw, not root.has_error
+
+    def _plan_existing(
+        self,
+        plan: _TargetPlan,
+        snippet: str,
+        imports: Sequence[str],
+        patcher: Patcher,
+    ) -> list[str]:
+        source = patcher.source(plan.path)
+        language, root = parse_source(plan.path, source, self._parsers)
+        names = defined_names_in_snippet(
+            snippet, language, self._parsers, inside_class=plan.is_class
+        )
+        expected_qns = self._check_collisions(plan.scope_qn, plan.scope_qn, names)
+        newline = detect_newline(source)
+        edits: list[SpanEdit] = []
+        if imp_edit := import_insertion_edit(source, root, imports, newline):
+            edits.append(imp_edit)
+        if plan.is_class and plan.class_node is not None:
+            edits.append(
+                class_insertion_edit(
+                    source, language, plan.class_node, snippet, newline
+                )
+            )
+        else:
+            block = reindent_block(snippet, "", newline) + newline
+            if source.strip():
+                sep = newline * 2 if source.endswith(b"\n") else newline * 3
+                if source.endswith(b"\n\n") or source.endswith(b"\r\n\r\n"):
+                    sep = newline
+                block = sep + block
+            edits.append(
+                SpanEdit(len(source), len(source), block.encode(cs.ENCODING_UTF8))
+            )
+        for edit in edits:
+            patcher.replace_span(plan.path, (edit.start, edit.end), edit.text)
+        return expected_qns
+
+    def _run_new_file(
+        self,
+        target: str,
+        plan: _TargetPlan,
+        source: str,
+        imports: Sequence[str],
+        dry_run: bool,
+    ) -> tuple[AddSymbolReport | None, list[str], tuple[str, ...], str, str, str]:
+        language, _ = parse_source(plan.path, b"", self._parsers)
+        names = defined_names_in_snippet(source, language, self._parsers)
+        expected_qns = self._check_collisions(target, plan.scope_qn, names)
+        raw, parses = self._stage_new_file(plan.path, source, imports)
+        if not parses:
+            early = AddSymbolReport(
+                target=target,
+                path=plan.path,
+                added_symbols=tuple(expected_qns),
+                applied=False,
+                transaction_id="",
+                files=(plan.path,),
+                diff="",
+                message=cs.CRUD_ADD_PARSE_FAILED.format(files=plan.path),
+            )
+            return early, expected_qns, (), "", "", ""
+        tx = EditTransaction(self.repo_root)
+        tx.stage(plan.path, raw)
+        if dry_run:
+            diff = tx.diff()
+            tx.rollback()
+            early = AddSymbolReport(
+                target=target,
+                path=plan.path,
+                added_symbols=tuple(expected_qns),
+                applied=False,
+                transaction_id="",
+                files=(plan.path,),
+                diff=diff,
+                message=cs.CRUD_ADD_PLANNED.format(path=plan.path),
+            )
+            return early, expected_qns, (), "", "", ""
+        outcome = tx.commit()
+        return (
+            None,
+            expected_qns,
+            outcome.files,
+            outcome.transaction_id,
+            outcome.diff,
+            outcome.message,
+        )
+
+    def _run_existing(
+        self,
+        target: str,
+        plan: _TargetPlan,
+        source: str,
+        imports: Sequence[str],
+        patcher: Patcher,
+        dry_run: bool,
+    ) -> tuple[AddSymbolReport | None, list[str], tuple[str, ...], str, str, str]:
+        expected_qns = self._plan_existing(plan, source, imports, patcher)
+        if dry_run:
+            tx = EditTransaction(self.repo_root)
+            results = patcher.stage_into(tx)
+            broken = [k for k, r in results.items() if r.parses is False]
+            diff = tx.diff()
+            tx.rollback()
+            msg = (
+                cs.CRUD_ADD_PARSE_FAILED.format(files=", ".join(broken))
+                if broken
+                else cs.CRUD_ADD_PLANNED.format(path=plan.path)
+            )
+            early = AddSymbolReport(
+                target=target,
+                path=plan.path,
+                added_symbols=tuple(expected_qns),
+                applied=False,
+                transaction_id="",
+                files=(plan.path,),
+                diff=diff,
+                message=msg,
+            )
+            return early, expected_qns, (), "", "", ""
+        outcome, broken = _commit(patcher, self.repo_root, None)
+        if broken or outcome is None:
+            early = AddSymbolReport(
+                target=target,
+                path=plan.path,
+                added_symbols=tuple(expected_qns),
+                applied=False,
+                transaction_id="",
+                files=(plan.path,),
+                diff="",
+                message=cs.CRUD_ADD_PARSE_FAILED.format(
+                    files=", ".join(broken) or plan.path
+                ),
+            )
+            return early, expected_qns, (), "", "", ""
+        return (
+            None,
+            expected_qns,
+            outcome.files,
+            outcome.transaction_id,
+            outcome.diff,
+            outcome.message,
+        )
+
+    def _enforce_add(
+        self,
+        report: AddSymbolReport,
+        expected_qns: list[str],
+        allow_duplicates: bool,
+        reingest: Reingest,
+    ) -> AddSymbolReport:
+        expectation = Expectation(
+            operation=cs.CONTRACT_OP_ADD_SYMBOL,
+            added=tuple(expected_qns),
+            symbol_count_unchanged=False,
+            caller_count_unchanged=False,
+            no_unexpected_rename=True,
+            no_dangling=True,
+            no_new_cycle=True,
+            no_new_duplicate=not allow_duplicates,
+        )
+        enforced = _enforce(
+            report.files,
+            report.transaction_id,
+            report.message,
+            expectation,
+            self.fetch_all,
+            self.project,
+            self.repo_root,
+            reingest,
+            cs.CRUD_ADD_CONTRACT_FAILED,
+        )
+        actual_added = (
+            tuple(enforced.verdict.delta["symbols"]["added"])
+            if enforced.verdict and enforced.verdict.delta
+            else tuple(expected_qns)
+        )
+        return report._replace(
+            applied=enforced.applied,
+            added_symbols=actual_added or tuple(expected_qns),
+            message=enforced.message,
+            verdict=enforced.verdict,
+            graph_incomplete=enforced.graph_incomplete,
+        )
+
+    def _run(
+        self,
+        target: str,
+        source: str,
+        imports: Sequence[str],
+        allow_duplicates: bool,
+        dry_run: bool,
+    ) -> AddSymbolReport:
+        if not source.strip():
+            raise CrudRefused(cs.CRUD_EMPTY_SOURCE)
+        patcher = Patcher(self.repo_root, parsers=self._parsers)
+        plan = self._resolve_target(target, patcher)
+        if plan.is_new_file:
+            early, expected_qns, files, tx_id, diff, msg = self._run_new_file(
+                target, plan, source, imports, dry_run
+            )
+        else:
+            early, expected_qns, files, tx_id, diff, msg = self._run_existing(
+                target, plan, source, imports, patcher, dry_run
+            )
+        if early is not None:
+            return early
+        report = AddSymbolReport(
+            target=target,
+            path=plan.path,
+            added_symbols=tuple(expected_qns),
+            applied=bool(files),
+            transaction_id=tx_id,
+            files=files,
+            diff=diff,
+            message=msg,
+        )
+        if report.applied and (reingest := self.reingest) is not None:
+            return self._enforce_add(report, expected_qns, allow_duplicates, reingest)
+        return report
+
+    def preview(
+        self,
+        target: str,
+        source: str,
+        imports: Sequence[str] = (),
+        allow_duplicates: bool = False,
+    ) -> AddSymbolReport:
+        return self._run(target, source, imports, allow_duplicates, dry_run=True)
+
+    def apply(
+        self,
+        target: str,
+        source: str,
+        imports: Sequence[str] = (),
+        allow_duplicates: bool = False,
+    ) -> AddSymbolReport:
+        return self._run(target, source, imports, allow_duplicates, dry_run=False)

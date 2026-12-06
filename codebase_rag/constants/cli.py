@@ -1493,6 +1493,49 @@ EXTRACT_STALE_CLOSURE = (
     "A function defined in the span reads `{name}`, which later code rebinds; "
     "moved out, it would keep reading the old value"
 )
+# Symbol CRUD edit operations (issue #3867).
+CRUD_EMPTY_SOURCE = "Replacement or new symbol source must not be empty"
+CRUD_TARGET_UNKNOWN = (
+    "No module, class, or file matches {target!r} in project {project!r}"
+)
+CRUD_TARGET_AMBIGUOUS = (
+    "Target {target!r} matches multiple definitions ({candidates}); "
+    "pass a qualified name to disambiguate"
+)
+CRUD_TARGET_NOT_CONTAINER = "{target!r} is a {label}; add_symbol requires a class, interface, enum, module, or file path"
+CRUD_TARGET_OUTSIDE_ROOT = "Target path {path!r} is outside the repository root"
+CRUD_TARGET_RESTRICTED = "Refusing to edit restricted or sensitive path {path!r}"
+CRUD_UNSUPPORTED_EXTENSION = "No parser grammar for {path!r}; unsupported source file"
+CRUD_NOT_EDITABLE = (
+    "{qn} is a {label}, which cannot be replaced or deleted as a symbol definition"
+)
+CRUD_NAME_COLLISION = "Target {target!r} already defines {names}; use replace_symbol to update an existing definition"
+CRUD_NO_CLASS_BODY = "Could not locate body of container {qn} in {path}"
+CRUD_ADD_PLANNED = "Add symbol into {path}"
+CRUD_ADD_PARSE_FAILED = "Add symbol rolled back: {files} would no longer parse"
+CRUD_ADD_CONTRACT_FAILED = "Add symbol rolled back, postcondition failed: {reasons}"
+CRUD_REPLACE_PLANNED = "Replace {qn} in {path}"
+CRUD_REPLACE_PARSE_FAILED = "Replace symbol rolled back: {files} would no longer parse"
+CRUD_REPLACE_CONTRACT_FAILED = (
+    "Replace symbol rolled back, postcondition failed: {reasons}"
+)
+CRUD_DELETE_PLANNED = "Delete {qn} from {path}"
+CRUD_DELETE_HAS_USAGES = (
+    "Refusing to delete {qn}: {count} live usage(s) remain; pass force to delete anyway"
+)
+CRUD_DELETE_PARSE_FAILED = "Delete symbol rolled back: {files} would no longer parse"
+CRUD_DELETE_CONTRACT_FAILED = (
+    "Delete symbol rolled back, postcondition failed: {reasons}"
+)
+KEY_USAGES = "usages"
+KEY_REMOVED_IMPORTS = "removed_imports"
+KEY_ADDED_SYMBOLS = "added_symbols"
+CLI_ERR_CRUD_SOURCE_REQUIRED = (
+    "Error: pass either --source or --source-file to supply the symbol source."
+)
+CLI_ERR_CRUD_SOURCE_BOTH = (
+    "Error: pass only one of --source or --source-file, not both."
+)
 EDIT_ROLLBACK_REFUSED = (
     "Edit failed its postcondition ({reasons}) and was not rolled back "
     "({error}); its files may remain modified; check the working tree"
@@ -1612,6 +1655,9 @@ CONTRACT_OP_CHANGE_SIGNATURE = "change_signature"
 CONTRACT_OP_MOVE = "move"
 CONTRACT_OP_EXTRACT = "extract"
 CONTRACT_OP_INLINE = "inline"
+CONTRACT_OP_ADD_SYMBOL = "add_symbol"
+CONTRACT_OP_REPLACE_SYMBOL = "replace_symbol"
+CONTRACT_OP_DELETE_SYMBOL = "delete_symbol"
 CONTRACT_RENAME_MISSING = "{old} was not renamed to {new}"
 CONTRACT_RENAME_UNEXPECTED = "unexpected rename: {pairs}"
 CONTRACT_SYMBOLS_MOVED = "symbol set changed: added {added}; removed {removed}"

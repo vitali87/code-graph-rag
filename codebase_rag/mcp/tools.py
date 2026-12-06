@@ -21,6 +21,11 @@ from codebase_rag import logs as lg
 from codebase_rag import structural_delta as sd
 from codebase_rag import tool_errors as te
 from codebase_rag.config import load_ignore_patterns, settings
+from codebase_rag.editing.crud_types import (
+    AddSymbolReport,
+    DeleteSymbolReport,
+    ReplaceSymbolReport,
+)
 from codebase_rag.editing.extract_types import ExtractReport, InlineReport
 from codebase_rag.gloss_anchor import ParsedSource, SourceReader, parse_source
 from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
@@ -178,6 +183,11 @@ _NOT_GRAPH_READERS = frozenset(
         # held to the postcondition contract (Copilot, PR #2061).
         cs.MCPToolName.EXTRACT,
         cs.MCPToolName.INLINE,
+        # Graph-native symbol CRUD edits run their own scoped re-ingest and
+        # postcondition check, matching MOVE/EXTRACT/INLINE (#3867).
+        cs.MCPToolName.ADD_SYMBOL,
+        cs.MCPToolName.REPLACE_SYMBOL,
+        cs.MCPToolName.DELETE_SYMBOL,
         cs.MCPToolName.SURGICAL_REPLACE_CODE,
         cs.MCPToolName.READ_FILE,
         cs.MCPToolName.WRITE_FILE,
@@ -829,6 +839,9 @@ class MCPToolsRegistry:
             cs.MCPToolName.MOVE: self._move_tool(),
             cs.MCPToolName.EXTRACT: self._extract_tool(),
             cs.MCPToolName.INLINE: self._inline_tool(),
+            cs.MCPToolName.ADD_SYMBOL: self._add_symbol_tool(),
+            cs.MCPToolName.REPLACE_SYMBOL: self._replace_symbol_tool(),
+            cs.MCPToolName.DELETE_SYMBOL: self._delete_symbol_tool(),
             cs.MCPToolName.CONTEXT: self._context_tool(),
             cs.MCPToolName.QUERY_CODE_GRAPH: ToolMetadata(
                 name=cs.MCPToolName.QUERY_CODE_GRAPH,
@@ -3988,8 +4001,288 @@ class MCPToolsRegistry:
                 release()
         return self._edit_payload(project_name, report)
 
+    def _add_symbol_tool(self) -> ToolMetadata:
+        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
+            return MCPInputSchemaProperty(type=kind, description=description)
+
+        return ToolMetadata(
+            name=cs.MCPToolName.ADD_SYMBOL,
+            description=td.MCP_TOOLS[cs.MCPToolName.ADD_SYMBOL],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.TARGET: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_ADD_TARGET
+                    ),
+                    cs.MCPParamName.SOURCE: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_CRUD_SOURCE
+                    ),
+                    cs.MCPParamName.IMPORTS: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.ARRAY,
+                        description=td.MCP_PARAM_CRUD_IMPORTS,
+                        items={cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING},
+                    ),
+                    cs.MCPParamName.ALLOW_DUPLICATES: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_ALLOW_DUPLICATES
+                    ),
+                    cs.MCPParamName.DRY_RUN: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
+                    ),
+                    cs.MCPParamName.PROJECT: prop(
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
+                    ),
+                },
+                required=[cs.MCPParamName.TARGET, cs.MCPParamName.SOURCE],
+            ),
+            handler=self.add_symbol,
+            returns_json=True,
+        )
+
+    def _replace_symbol_tool(self) -> ToolMetadata:
+        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
+            return MCPInputSchemaProperty(type=kind, description=description)
+
+        return ToolMetadata(
+            name=cs.MCPToolName.REPLACE_SYMBOL,
+            description=td.MCP_TOOLS[cs.MCPToolName.REPLACE_SYMBOL],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.QUALIFIED_NAME: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_QUALIFIED_NAME
+                    ),
+                    cs.MCPParamName.SOURCE: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_CRUD_SOURCE
+                    ),
+                    cs.MCPParamName.IMPORTS: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.ARRAY,
+                        description=td.MCP_PARAM_CRUD_IMPORTS,
+                        items={cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING},
+                    ),
+                    cs.MCPParamName.STRICT: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_STRICT
+                    ),
+                    cs.MCPParamName.DRY_RUN: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
+                    ),
+                    cs.MCPParamName.PROJECT: prop(
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
+                    ),
+                },
+                required=[cs.MCPParamName.QUALIFIED_NAME, cs.MCPParamName.SOURCE],
+            ),
+            handler=self.replace_symbol,
+            returns_json=True,
+        )
+
+    def _delete_symbol_tool(self) -> ToolMetadata:
+        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
+            return MCPInputSchemaProperty(type=kind, description=description)
+
+        return ToolMetadata(
+            name=cs.MCPToolName.DELETE_SYMBOL,
+            description=td.MCP_TOOLS[cs.MCPToolName.DELETE_SYMBOL],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.QUALIFIED_NAME: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_QUALIFIED_NAME
+                    ),
+                    cs.MCPParamName.FORCE: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_FORCE
+                    ),
+                    cs.MCPParamName.DRY_RUN: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
+                    ),
+                    cs.MCPParamName.PROJECT: prop(
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
+                    ),
+                },
+                required=[cs.MCPParamName.QUALIFIED_NAME],
+            ),
+            handler=self.delete_symbol,
+            returns_json=True,
+        )
+
+    async def add_symbol(
+        self,
+        target: str,
+        source: str,
+        imports: list[str] | None = None,
+        allow_duplicates: bool = False,
+        dry_run: bool = False,
+        project: str | None = None,
+    ) -> object:
+        return await self._graph_query(
+            cs.MCPToolName.ADD_SYMBOL,
+            project,
+            lambda name: self._run_add_symbol(
+                name, target, source, imports or [], allow_duplicates, dry_run
+            ),
+        )
+
+    def _run_add_symbol(
+        self,
+        project_name: str,
+        target: str,
+        source: str,
+        imports: list[str],
+        allow_duplicates: bool,
+        dry_run: bool,
+    ) -> object:
+        from codebase_rag.editing.crud import CrudRefused, add_symbol
+
+        root = graph_query.source_root_for(
+            self.ingestor.fetch_all, project_name, Path(self.project_root)
+        )
+        if root is None:
+            return {
+                cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
+            }
+        reingest, release = (
+            (None, None) if dry_run else self._signature_reingest(project_name)
+        )
+        try:
+            report = add_symbol(
+                root,
+                self.ingestor.fetch_all,
+                project_name,
+                target,
+                source,
+                imports=imports,
+                allow_duplicates=allow_duplicates,
+                dry_run=dry_run,
+                reingest=reingest,
+            )
+        except CrudRefused as refused:
+            return {cs.DICT_KEY_ERROR: str(refused)}
+        finally:
+            if release is not None:
+                release()
+        return self._edit_payload(project_name, report)
+
+    async def replace_symbol(
+        self,
+        qualified_name: str,
+        source: str,
+        imports: list[str] | None = None,
+        strict: bool = False,
+        dry_run: bool = False,
+        project: str | None = None,
+    ) -> object:
+        return await self._graph_query(
+            cs.MCPToolName.REPLACE_SYMBOL,
+            project,
+            lambda name: self._run_replace_symbol(
+                name, qualified_name, source, imports or [], strict, dry_run
+            ),
+        )
+
+    def _run_replace_symbol(
+        self,
+        project_name: str,
+        qualified_name: str,
+        source: str,
+        imports: list[str],
+        strict: bool,
+        dry_run: bool,
+    ) -> object:
+        from codebase_rag.editing.crud import CrudRefused, replace_symbol
+
+        root = graph_query.source_root_for(
+            self.ingestor.fetch_all, project_name, Path(self.project_root)
+        )
+        if root is None:
+            return {
+                cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
+            }
+        reingest, release = (
+            (None, None) if dry_run else self._signature_reingest(project_name)
+        )
+        try:
+            report = replace_symbol(
+                root,
+                self.ingestor.fetch_all,
+                project_name,
+                qualified_name,
+                source,
+                imports=imports,
+                strict=strict,
+                dry_run=dry_run,
+                reingest=reingest,
+            )
+        except CrudRefused as refused:
+            return {cs.DICT_KEY_ERROR: str(refused)}
+        finally:
+            if release is not None:
+                release()
+        return self._edit_payload(project_name, report)
+
+    async def delete_symbol(
+        self,
+        qualified_name: str,
+        force: bool = False,
+        dry_run: bool = False,
+        project: str | None = None,
+    ) -> object:
+        return await self._graph_query(
+            cs.MCPToolName.DELETE_SYMBOL,
+            project,
+            lambda name: self._run_delete_symbol(name, qualified_name, force, dry_run),
+        )
+
+    def _run_delete_symbol(
+        self,
+        project_name: str,
+        qualified_name: str,
+        force: bool,
+        dry_run: bool,
+    ) -> object:
+        from codebase_rag.editing.crud import CrudRefused, delete_symbol
+
+        root = graph_query.source_root_for(
+            self.ingestor.fetch_all, project_name, Path(self.project_root)
+        )
+        if root is None:
+            return {
+                cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
+            }
+        reingest, release = (
+            (None, None) if dry_run else self._signature_reingest(project_name)
+        )
+        try:
+            report = delete_symbol(
+                root,
+                self.ingestor.fetch_all,
+                project_name,
+                qualified_name,
+                force=force,
+                dry_run=dry_run,
+                reingest=reingest,
+            )
+        except CrudRefused as refused:
+            return {
+                cs.DICT_KEY_ERROR: str(refused),
+                cs.KEY_USAGES: list(refused.usages),
+            }
+        finally:
+            if release is not None:
+                release()
+        return self._edit_payload(project_name, report)
+
     def _edit_payload(
-        self, project_name: str, report: ExtractReport | InlineReport
+        self,
+        project_name: str,
+        report: (
+            ExtractReport
+            | InlineReport
+            | AddSymbolReport
+            | ReplaceSymbolReport
+            | DeleteSymbolReport
+        ),
     ) -> object:
         """An extract or inline report as JSON, recording a partial graph.
 

@@ -50,6 +50,11 @@ from .cli_runtime import app_context, connect_memgraph, dim, style
 from .config import load_ignore_patterns, settings, settings_errors
 from .console_marks import status_mark
 from .editing.cli import cli as edits_cli
+from .editing.crud_types import (
+    AddSymbolReport,
+    DeleteSymbolReport,
+    ReplaceSymbolReport,
+)
 from .editing.extract_types import ExtractReport, InlineReport
 from .editor_links import (
     EditorTemplateError,
@@ -2536,7 +2541,13 @@ def move_command(
 
 
 def _emit_edit_report(
-    report: ExtractReport | InlineReport,
+    report: (
+        ExtractReport
+        | InlineReport
+        | AddSymbolReport
+        | ReplaceSymbolReport
+        | DeleteSymbolReport
+    ),
     dry_run: bool,
     marker_error: str | None = None,
 ) -> None:
@@ -2677,6 +2688,254 @@ def inline_command(
                     reingest=reingest,
                 )
             except InlineRefused as refused:
+                typer.echo(str(refused), err=True)
+                raise typer.Exit(code=1) from refused
+            marker_error = (
+                _mark_edit_partial(marker, name) if report.graph_incomplete else None
+            )
+    _emit_edit_report(report, dry_run, marker_error)
+
+
+def _read_crud_source(source: str | None, source_file: Path | None) -> str:
+    if source is not None and source_file is not None:
+        typer.echo(cs.CLI_ERR_CRUD_SOURCE_BOTH, err=True)
+        raise typer.Exit(code=2)
+    if source_file is not None:
+        return source_file.read_text(encoding=cs.ENCODING_UTF8)
+    if source is not None:
+        return sys.stdin.read() if source == "-" else source
+    typer.echo(cs.CLI_ERR_CRUD_SOURCE_REQUIRED, err=True)
+    raise typer.Exit(code=2)
+
+
+@app.command(
+    name=ch.CLICommandName.ADD_SYMBOL,
+    help=ch.CMD_ADD_SYMBOL,
+    short_help=ch.CMD_ADD_SYMBOL,
+    epilog=ch.EXAMPLES_ADD_SYMBOL,
+    rich_help_panel=ch.PANEL_USE,
+)
+# Typer turns each parameter into one flag of the command (python:S107 accepted).
+def add_symbol_command(
+    target: str = typer.Argument(..., help=ch.HELP_ADD_TARGET),  # NOSONAR
+    source: str | None = typer.Option(None, "--source", "-s", help=ch.HELP_CRUD_SOURCE),
+    source_file: Path | None = typer.Option(
+        None,
+        "--source-file",
+        "-f",
+        exists=True,
+        dir_okay=False,
+        help=ch.HELP_CRUD_SOURCE_FILE,
+    ),
+    imports: list[str] = typer.Option([], "--import", "-i", help=ch.HELP_CRUD_IMPORT),
+    allow_duplicates: bool = typer.Option(
+        False, "--allow-duplicates", help=ch.HELP_ADD_ALLOW_DUPLICATES
+    ),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    project: str | None = typer.Option(None, "--project", help=ch.HELP_GRAPH_PROJECT),
+    dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
+) -> None:
+    from .editing.crud import CrudRefused, add_symbol
+    from .graph_cli import _project_and_fetch
+    from .graph_query import source_root_for
+
+    code = _read_crud_source(source, source_file)
+    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
+    with ingestor:
+        if source_root_for(fetch_all, name, repo_path) is None:
+            typer.echo(
+                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        parsers, queries = load_parsers()
+        from .graph_updater import GraphUpdater
+
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_path.resolve(),
+            parsers=parsers,
+            queries=queries,
+            project_name=name,
+        )
+        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
+            reingest,
+            marker,
+        ):
+            try:
+                report = add_symbol(
+                    repo_path.resolve(),
+                    fetch_all,
+                    name,
+                    target,
+                    code,
+                    imports=imports,
+                    allow_duplicates=allow_duplicates,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                )
+            except CrudRefused as refused:
+                typer.echo(str(refused), err=True)
+                raise typer.Exit(code=1) from refused
+            marker_error = (
+                _mark_edit_partial(marker, name) if report.graph_incomplete else None
+            )
+    _emit_edit_report(report, dry_run, marker_error)
+
+
+@app.command(
+    name=ch.CLICommandName.REPLACE_SYMBOL,
+    help=ch.CMD_REPLACE_SYMBOL,
+    short_help=ch.CMD_REPLACE_SYMBOL,
+    epilog=ch.EXAMPLES_REPLACE_SYMBOL,
+    rich_help_panel=ch.PANEL_USE,
+)
+# Typer turns each parameter into one flag of the command (python:S107 accepted).
+def replace_symbol_command(
+    qualified_name: str = typer.Argument(..., help=ch.HELP_REPLACE_QN),  # NOSONAR
+    source: str | None = typer.Option(None, "--source", "-s", help=ch.HELP_CRUD_SOURCE),
+    source_file: Path | None = typer.Option(
+        None,
+        "--source-file",
+        "-f",
+        exists=True,
+        dir_okay=False,
+        help=ch.HELP_CRUD_SOURCE_FILE,
+    ),
+    imports: list[str] = typer.Option([], "--import", "-i", help=ch.HELP_CRUD_IMPORT),
+    strict: bool = typer.Option(False, "--strict", help=ch.HELP_REPLACE_STRICT),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    project: str | None = typer.Option(None, "--project", help=ch.HELP_GRAPH_PROJECT),
+    dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
+) -> None:
+    from .editing.crud import CrudRefused, replace_symbol
+    from .graph_cli import _project_and_fetch
+    from .graph_query import source_root_for
+
+    code = _read_crud_source(source, source_file)
+    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
+    with ingestor:
+        if source_root_for(fetch_all, name, repo_path) is None:
+            typer.echo(
+                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        parsers, queries = load_parsers()
+        from .graph_updater import GraphUpdater
+
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_path.resolve(),
+            parsers=parsers,
+            queries=queries,
+            project_name=name,
+        )
+        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
+            reingest,
+            marker,
+        ):
+            try:
+                report = replace_symbol(
+                    repo_path.resolve(),
+                    fetch_all,
+                    name,
+                    qualified_name,
+                    code,
+                    imports=imports,
+                    strict=strict,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                )
+            except CrudRefused as refused:
+                typer.echo(str(refused), err=True)
+                raise typer.Exit(code=1) from refused
+            marker_error = (
+                _mark_edit_partial(marker, name) if report.graph_incomplete else None
+            )
+    _emit_edit_report(report, dry_run, marker_error)
+
+
+@app.command(
+    name=ch.CLICommandName.DELETE_SYMBOL,
+    help=ch.CMD_DELETE_SYMBOL,
+    short_help=ch.CMD_DELETE_SYMBOL,
+    epilog=ch.EXAMPLES_DELETE_SYMBOL,
+    rich_help_panel=ch.PANEL_USE,
+)
+def delete_symbol_command(
+    qualified_name: str = typer.Argument(..., help=ch.HELP_DELETE_QN),
+    force: bool = typer.Option(False, "--force", help=ch.HELP_DELETE_FORCE),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    project: str | None = typer.Option(None, "--project", help=ch.HELP_GRAPH_PROJECT),
+    dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
+) -> None:
+    from .editing.crud import CrudRefused, delete_symbol
+    from .graph_cli import _project_and_fetch
+    from .graph_query import source_root_for
+
+    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
+    with ingestor:
+        if source_root_for(fetch_all, name, repo_path) is None:
+            typer.echo(
+                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        parsers, queries = load_parsers()
+        from .graph_updater import GraphUpdater
+
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_path.resolve(),
+            parsers=parsers,
+            queries=queries,
+            project_name=name,
+        )
+        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
+            reingest,
+            marker,
+        ):
+            try:
+                report = delete_symbol(
+                    repo_path.resolve(),
+                    fetch_all,
+                    name,
+                    qualified_name,
+                    force=force,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                )
+            except CrudRefused as refused:
+                error_body = (
+                    {
+                        cs.DICT_KEY_ERROR: str(refused),
+                        cs.KEY_USAGES: list(refused.usages),
+                    }
+                    if refused.usages
+                    else {cs.DICT_KEY_ERROR: str(refused)}
+                )
+                typer.echo(
+                    json.dumps(error_body, indent=cs.MCP_JSON_INDENT, sort_keys=True)
+                )
                 typer.echo(str(refused), err=True)
                 raise typer.Exit(code=1) from refused
             marker_error = (
