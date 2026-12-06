@@ -14991,17 +14991,24 @@ class CallProcessor:
         module_qn: str,
         caller_local_types: dict[str, str] | None,
         outer_names: set[str],
+        visible_names: set[str],
     ) -> str:
-        if (type_node := decl.child_by_field_name("type")) is not None:
-            raw = (safe_decode_text(type_node) or "").lstrip(":").strip()
-            return self._js_ts_resolve_class_type_name(raw, module_qn)
+        # Concrete `new Ctor(...)` takes precedence over interface/supertype
+        # annotations, unless `Ctor` is shadowed by a visible local/parameter.
         val = decl.child_by_field_name(cs.FIELD_VALUE)
         if val is not None and val.type == cs.TS_NEW_EXPRESSION:
             ctor = val.child_by_field_name(cs.FIELD_CONSTRUCTOR)
-            if ctor is not None:
-                return self._js_ts_resolve_class_type_name(
-                    (safe_decode_text(ctor) or "").strip(), module_qn
-                )
+            ctor_text = (
+                (safe_decode_text(ctor) or "").strip() if ctor is not None else ""
+            )
+            ctor_root = ctor_text.split(cs.SEPARATOR_DOT, 1)[0]
+            if ctor_text and ctor_root not in visible_names:
+                if cls_qn := self._js_ts_resolve_class_type_name(ctor_text, module_qn):
+                    return cls_qn
+        if (type_node := decl.child_by_field_name("type")) is not None:
+            raw = (safe_decode_text(type_node) or "").lstrip(":").strip()
+            if cls_qn := self._js_ts_resolve_class_type_name(raw, module_qn):
+                return cls_qn
         if (
             caller_local_types
             and name in caller_local_types
@@ -15010,12 +15017,37 @@ class CallProcessor:
             return caller_local_types[name]
         return ""
 
+    def _js_ts_block_bound_names(self, block: Node) -> set[str]:
+        bound: set[str] = set()
+        for child in block.named_children:
+            stmt = (
+                child.child_by_field_name("declaration")
+                if child.type == "export_statement"
+                else child
+            )
+            if stmt is None:
+                continue
+            if stmt.type in ("lexical_declaration", "variable_declaration"):
+                for decl in stmt.named_children:
+                    if decl.type == "variable_declarator":
+                        self._collect_js_ts_pattern_names(
+                            decl.child_by_field_name(cs.FIELD_NAME), bound
+                        )
+            elif stmt.type in (
+                "function_declaration",
+                "generator_function_declaration",
+            ) or (stmt.type == "class_declaration" and block.type != "program"):
+                if nm := self._get_node_name(stmt):
+                    bound.add(nm)
+        return bound
+
     def _js_ts_var_decl_shadows(
         self,
         stmt: Node,
         module_qn: str,
         caller_local_types: dict[str, str] | None,
         outer: set[str],
+        visible: set[str],
         shadows: dict[str, str],
     ) -> None:
         for decl in stmt.named_children:
@@ -15028,7 +15060,7 @@ class CallProcessor:
             for nm in names:
                 shadows[nm] = (
                     self._js_ts_declarator_type(
-                        decl, nm, module_qn, caller_local_types, outer
+                        decl, nm, module_qn, caller_local_types, outer, visible
                     )
                     if len(names) == 1
                     else ""
@@ -15040,10 +15072,12 @@ class CallProcessor:
         module_qn: str,
         caller_local_types: dict[str, str] | None = None,
         outer_names: set[str] | None = None,
+        visible_names: set[str] | None = None,
     ) -> dict[str, str]:
         """Class types or shadowing `""` entries for declarations directly in `block`."""
         shadows: dict[str, str] = {}
         outer = outer_names or set()
+        visible = (visible_names or set()) | self._js_ts_block_bound_names(block)
         for child in block.named_children:
             stmt = (
                 child.child_by_field_name("declaration")
@@ -15054,7 +15088,7 @@ class CallProcessor:
                 continue
             if stmt.type in ("lexical_declaration", "variable_declaration"):
                 self._js_ts_var_decl_shadows(
-                    stmt, module_qn, caller_local_types, outer, shadows
+                    stmt, module_qn, caller_local_types, outer, visible, shadows
                 )
             elif stmt.type in (
                 "function_declaration",
@@ -15089,7 +15123,11 @@ class CallProcessor:
             if anc.type in function_types:
                 inherited.update(self._js_ts_annotated_class_params(anc, module_qn))
             elif anc.type in ("statement_block", "program"):
-                inherited.update(self._js_ts_block_local_shadows(anc, module_qn))
+                inherited.update(
+                    self._js_ts_block_local_shadows(
+                        anc, module_qn, visible_names=set(inherited)
+                    )
+                )
             elif anc.type == "catch_clause":
                 inherited.update(self._js_ts_catch_shadows(anc))
         return inherited
@@ -15106,7 +15144,7 @@ class CallProcessor:
         node_type = node.type
         if node_type == "statement_block":
             if shadows := self._js_ts_block_local_shadows(
-                node, module_qn, local_var_types, outer_names
+                node, module_qn, local_var_types, outer_names, set(var_types)
             ):
                 return {**var_types, **shadows}, cur_class_ctx
         elif node_type == "catch_clause":

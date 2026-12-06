@@ -725,3 +725,35 @@ def test_nameless_callbacks_and_named_arrows_capture_class_params_with_shadowing
     updated = (sub / "box.ts").read_text(encoding="utf-8")
     assert "return items.map(function () { return box.amount; });" in updated
     assert "const read = () => b.amount + 1;" in updated
+
+
+def test_hidden_constructor_does_not_link_and_new_beats_interface_annotation(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "ctors.ts": (
+            "export interface Shape { readonly value: number; }\n"
+            "export class Box implements Shape {\n"
+            "  get value(): number { return 1; }\n"
+            "}\n"
+            "export function hiddenCtor(Box: new () => { value: number }): number {\n"
+            "  const b = new Box();\n"
+            "  return b.value + 1;\n"
+            "}\n"
+            "export function interfaceAnnotated(): number {\n"
+            "  const b: Shape = new Box();\n"
+            "  return b.value + 1;\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    box_get = f"{PROJECT}.ctors.Box.value"
+    iface_fn = f"{PROJECT}.ctors.interfaceAnnotated"
+    exact = cs.EdgeResolution.EXACT.value
+
+    got = [
+        (caller, line, res)
+        for caller, target, line, _col, res in refs
+        if target == box_get
+    ]
+    assert got == [(iface_fn, 11, exact)]
