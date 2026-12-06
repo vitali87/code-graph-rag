@@ -3889,7 +3889,7 @@ class MCPToolsRegistry:
             if target not in projects:
                 return {
                     cs.DICT_KEY_ERROR: te.MCP_PROJECT_NOT_FOUND.format(
-                        project_name=target, projects=projects
+                        project_name=target, projects=self._nameable(projects)
                     )
                 }
             requested = [target]

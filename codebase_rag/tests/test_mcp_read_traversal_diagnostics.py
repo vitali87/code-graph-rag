@@ -1037,5 +1037,35 @@ class TestDiagnosticsReviewEdgeCases:
             assert isinstance(opt_file_collect, dict)
             assert cs.DICT_KEY_ERROR not in opt_file_collect, opt_file_collect
             assert opt_file_collect["rows"] == []
+
+            # 8. Case-colliding aliases (`f` vs `F`) are refused for grouped aggregates.
+            case_collide = await registry.run_cypher(
+                "MATCH (f:Function), (F:Gloss) "
+                "RETURN f.qualified_name AS qn, collect(F.body) AS bodies"
+            )
+            assert isinstance(case_collide, dict)
+            assert cs.DICT_KEY_ERROR in case_collide
+
+            # 9. `graph_stats` not-found error filters out unserved workspace projects.
+            from codebase_rag.workspaces.models import WorkspaceConfig, WorkspaceRepo
+
+            ws = WorkspaceConfig(
+                name="only_alpha",
+                repos=[
+                    WorkspaceRepo(path=str(alpha), project_name=alpha_proj),
+                    WorkspaceRepo(path=str(unindexed), project_name="unindexed_member"),
+                ],
+            )
+            ws_registry = MCPToolsRegistry(
+                project_root=str(alpha),
+                ingestor=ingestor,
+                cypher_gen=None,  # type: ignore[arg-type]
+                workspace=ws,
+            )
+            missing_stats = await ws_registry.graph_stats(project="unindexed_member")
+            assert isinstance(missing_stats, dict)
+            assert cs.DICT_KEY_ERROR in missing_stats
+            assert beta_proj not in missing_stats[cs.DICT_KEY_ERROR]
+            assert nested_proj not in missing_stats[cs.DICT_KEY_ERROR]
         finally:
             ingestor.__exit__(None, None, None)

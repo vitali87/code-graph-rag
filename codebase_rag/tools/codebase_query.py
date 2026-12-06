@@ -143,8 +143,18 @@ _PROJECT_NAME_RE = re.compile(
     rf".+{cs.PROJECT_NAME_DIGEST_MARKER}[0-9a-f]{{{cs.PROJECT_NAME_DIGEST_LEN}}}"
 )
 
-_NODE_ALIAS_RE = re.compile(r"^\s*([A-Z_][A-Z0-9_]*)\b")
-_MATCH_CLAUSE_SPLIT_RE = re.compile(r"\b(OPTIONAL\s+MATCH|MATCH|WHERE)\b")
+_NODE_ALIAS_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\b")
+_MATCH_CLAUSE_SPLIT_RE = re.compile(
+    r"\b(OPTIONAL\s+MATCH|MATCH|WHERE)\b", re.IGNORECASE
+)
+_AGGREGATED_READ_CI_RE = re.compile(
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\(\s*(?:DISTINCT\s+)?"
+    r"([A-Za-z_][A-Za-z0-9_]*)(?:\.[A-Za-z_][A-Za-z0-9_]*)?\s*\)",
+    re.IGNORECASE,
+)
+_PROPERTY_READ_CI_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\b"
+)
 _PAGINATION_RE = re.compile(r"\b(?:SKIP|LIMIT)\b", re.IGNORECASE)
 _POST_RETURN_CI_RE = re.compile(_POST_RETURN_RE.pattern, re.IGNORECASE)
 _PLAIN_RETURN_TERM_RE = re.compile(
@@ -519,16 +529,33 @@ def _every_aggregate_operand_is_bindable(projection: str) -> bool:
     return True
 
 
-def _plain_qn_aliases(projection: str) -> set[str]:
-    """Aliases projected as `<alias>.qualified_name` outside any aggregate."""
+def _raw_return_clause(executable: str) -> str:
+    """Case-preserving text of the final RETURN clause, post-RETURN clauses stripped."""
+    upper = executable.upper()
+    marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
+    if marker < 0:
+        return ""
+    raw = executable[marker + len(cs.CYPHER_RETURN_KEYWORD) :]
+    if cut := _POST_RETURN_CI_RE.search(raw):
+        raw = raw[: cut.start()]
+    return raw
+
+
+def _plain_qn_aliases_exact(raw_projection: str) -> set[str]:
+    """Case-sensitive aliases projected as `<alias>.qualified_name` outside aggregates."""
     plain: set[str] = set()
-    for term in projection.split(cs.CHAR_COMMA):
-        if any(agg in term for agg in cs.CYPHER_AGGREGATE_TOKENS):
+    for term in raw_projection.split(cs.CHAR_COMMA):
+        if any(agg in term.upper() for agg in cs.CYPHER_AGGREGATE_TOKENS):
             continue
-        for entity, prop in _PROPERTY_READ_RE.findall(term):
-            if prop == cs.CYPHER_QUALIFIED_NAME_TOKEN:
+        for entity, prop in _PROPERTY_READ_CI_RE.findall(term):
+            if prop.upper() == cs.CYPHER_QUALIFIED_NAME_TOKEN:
                 plain.add(entity)
     return plain
+
+
+def _has_case_colliding_aliases(aliases: set[str]) -> bool:
+    """True when distinct Cypher aliases fold to the same uppercase identifier."""
+    return len({alias.upper() for alias in aliases}) != len(aliases)
 
 
 def _strip_nested_delimiters(
@@ -559,9 +586,12 @@ def _aggregate_restriction_refusal(
     aliases_to_restrict = set(aggregated_only)
     if any(agg in projection for agg in cs.CYPHER_AGGREGATE_TOKENS):
         matched_aliases, has_anonymous = _match_node_aliases(executable)
-        if has_anonymous:
+        if has_anonymous or _has_case_colliding_aliases(matched_aliases):
             return ProjectEvidence(cs.ScopeRefusal.UNBOUND_AGGREGATE)
-        aliases_to_restrict |= matched_aliases - _plain_qn_aliases(projection)
+        plain_exact = _plain_qn_aliases_exact(_raw_return_clause(executable))
+        aliases_to_restrict |= {
+            alias.upper() for alias in matched_aliases - plain_exact
+        }
     if unrestricted := _unrestricted_aliases(
         restrictable, project_name, aliases_to_restrict
     ):
@@ -614,16 +644,16 @@ def _scan_match_node_patterns(clause: str) -> tuple[set[str], bool]:
 def _match_node_aliases_split(
     executable: str,
 ) -> tuple[set[str], set[str], bool]:
-    """Return `(mandatory_aliases, optional_aliases, has_anonymous)`."""
+    """Return case-sensitive `(mandatory_aliases, optional_aliases, has_anonymous)`."""
     upper = executable.upper()
     marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
-    pre_return = upper if marker < 0 else upper[:marker]
+    pre_return = executable if marker < 0 else executable[:marker]
     parts = _MATCH_CLAUSE_SPLIT_RE.split(pre_return)
     mandatory: set[str] = set()
     optional: set[str] = set()
     has_anonymous = False
     for idx in range(1, len(parts) - 1, 2):
-        keyword = parts[idx]
+        keyword = parts[idx].upper()
         if keyword == "WHERE":
             continue
         clause_aliases, clause_anon = _scan_match_node_patterns(parts[idx + 1])
@@ -650,29 +680,28 @@ def has_cypher_pagination(cypher_query: str) -> bool:
 def aggregate_is_grouped_by_all_matches(cypher_query: str) -> bool:
     """Whether every matched node in an aggregate query is a plain qn grouping key."""
     executable = _without_inert_text(cypher_query)
-    projection = _return_clause(executable)
     matched, has_anon = _match_node_aliases(executable)
-    if has_anon or not matched:
+    if has_anon or not matched or _has_case_colliding_aliases(matched):
         return False
-    return matched.issubset(_plain_qn_aliases(projection))
+    return matched.issubset(_plain_qn_aliases_exact(_raw_return_clause(executable)))
 
 
 def every_matched_entity_restricted(cypher_query: str, project_name: str) -> bool:
     """Whether every matched node pattern is proven restricted to `project_name`."""
     executable = _without_inert_text(cypher_query)
     matched, has_anon = _match_node_aliases(executable)
-    if has_anon or not matched:
+    if has_anon or not matched or _has_case_colliding_aliases(matched):
         return False
     restrictable = _without_comments(cypher_query)
-    return not _unrestricted_aliases(restrictable, project_name, matched)
+    return not _unrestricted_aliases(
+        restrictable, project_name, {alias.upper() for alias in matched}
+    )
 
 
-def _record_aggregate_columns(
-    term: str, term_upper: str, other_cols: dict[str, list[str]]
-) -> None:
+def _record_aggregate_columns(term: str, other_cols: dict[str, list[str]]) -> None:
     alias_match = _TERM_ALIAS_RE.search(term)
     col = alias_match.group(1) if alias_match is not None else term.strip()
-    for ent in _AGGREGATED_READ_RE.findall(term_upper):
+    for ent in _AGGREGATED_READ_CI_RE.findall(term):
         other_cols.setdefault(ent, []).append(col)
 
 
@@ -681,36 +710,30 @@ def projected_entity_attribution(
 ) -> tuple[EntityAttribution, ...]:
     """Return attribution column metadata for each plain entity in RETURN."""
     executable = _without_inert_text(cypher_query)
-    upper = executable.upper()
-    marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
-    if marker < 0:
+    raw_projection = _raw_return_clause(executable)
+    if not raw_projection:
         return ()
     mandatory, optional, _ = _match_node_aliases_split(executable)
     optional_only = optional - mandatory
-    raw_projection = executable[marker + len(cs.CYPHER_RETURN_KEYWORD) :]
-    if cut := _POST_RETURN_CI_RE.search(raw_projection):
-        raw_projection = raw_projection[: cut.start()]
     qn_cols: dict[str, str] = {}
     target_qn_cols: dict[str, str] = {}
     other_cols: dict[str, list[str]] = {}
     for term in raw_projection.split(cs.CHAR_COMMA):
-        term_upper = term.upper()
-        if any(agg in term_upper for agg in cs.CYPHER_AGGREGATE_TOKENS):
-            _record_aggregate_columns(term, term_upper, other_cols)
+        if any(agg in term.upper() for agg in cs.CYPHER_AGGREGATE_TOKENS):
+            _record_aggregate_columns(term, other_cols)
             continue
         match = _PLAIN_RETURN_TERM_RE.match(term)
         if match is None:
             continue
         entity, prop, alias = match.group(1), match.group(2), match.group(3)
         col = alias or f"{entity}.{prop}"
-        key = entity.upper()
         prop_upper = prop.upper()
         if prop_upper == cs.CYPHER_QUALIFIED_NAME_TOKEN:
-            qn_cols[key] = col
+            qn_cols[entity] = col
         elif prop_upper == _TARGET_QN_TOKEN:
-            target_qn_cols[key] = col
+            target_qn_cols[entity] = col
         else:
-            other_cols.setdefault(key, []).append(col)
+            other_cols.setdefault(entity, []).append(col)
     return tuple(
         EntityAttribution(
             qn_column=col,
