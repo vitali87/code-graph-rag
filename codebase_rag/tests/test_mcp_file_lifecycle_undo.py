@@ -516,3 +516,65 @@ class TestFileLifecycleReviewEdgeCases:
             )["found"]
         finally:
             ingestor.__exit__(None, None, None)
+
+    async def test_move_preserves_indentation_on_split_python_import(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        (repo / "pkg").mkdir(parents=True)
+        (repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+        (repo / "pkg" / "old.py").write_text("X = 1\n", encoding="utf-8")
+        (repo / "pkg" / "other.py").write_text("Y = 2\n", encoding="utf-8")
+        (repo / "consumer.py").write_text(
+            "from typing import TYPE_CHECKING\n\n"
+            "if TYPE_CHECKING:\n"
+            "    from pkg import old, other\n",
+            encoding="utf-8",
+        )
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            moved = await registry.move_file("pkg/old.py", "moved/fresh.py")
+            assert isinstance(moved, dict)
+            assert moved["applied"] is True
+            text = (repo / "consumer.py").read_text(encoding="utf-8")
+            assert (
+                "if TYPE_CHECKING:\n"
+                "    from pkg import other\n"
+                "    from moved import fresh as old\n"
+            ) in text
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_move_js_preserves_explicit_index_js_specifier(
+        self, tmp_path: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.JS not in parsers:
+            pytest.skip("JavaScript tree-sitter grammar unavailable")
+        repo = tmp_path / "proj"
+        (repo / "shared").mkdir(parents=True)
+        (repo / "a").mkdir()
+        (repo / "shared" / "index.js").write_text(
+            "export const SHARED = 1;\n", encoding="utf-8"
+        )
+        (repo / "a" / "helper.js").write_text(
+            'import { SHARED } from "../shared/index.js";\n'
+            "export function useShared() { return SHARED; }\n",
+            encoding="utf-8",
+        )
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            moved = await registry.move_file("a/helper.js", "b/helper.js")
+            assert isinstance(moved, dict)
+            assert moved["applied"] is True
+            text = (repo / "b" / "helper.js").read_text(encoding="utf-8")
+            assert 'from "../shared/index.js"' in text
+            assert "../shared.js" not in text
+
+            moved_into = await registry.move_file("b/helper.js", "shared/helper.js")
+            assert isinstance(moved_into, dict)
+            assert moved_into["applied"] is True
+            text2 = (repo / "shared" / "helper.js").read_text(encoding="utf-8")
+            assert 'from "./index.js"' in text2
+        finally:
+            ingestor.__exit__(None, None, None)

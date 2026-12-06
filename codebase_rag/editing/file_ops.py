@@ -32,7 +32,8 @@ from .patcher import Patcher, SpanEdit, apply_span_edits, line_col_to_byte
 from .transaction import EditTransaction, _mode_of
 
 _PY_AS_CLAUSE = re.compile(r"\s+as\s+\w+")
-_JS_EXTENSIONS = (".js", ".mjs", ".cjs", ".jsx")
+_JS_EXTENSIONS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
+_JS_TS_EXT_RE = re.compile(r"\.(?:ts|tsx|js|jsx|mjs|cjs)$")
 
 
 class FileUsage(TypedDict):
@@ -189,7 +190,7 @@ def _rewrite_py_from_parent(
     old_leaf: str,
     new_mod: str,
     *,
-    shares_line: bool = False,
+    line_prefix: str = "",
 ) -> str | None:
     """Rewrite `from pkg import old [as alias]` while keeping local bindings."""
     lead, module, mid, raw_names = parsed
@@ -210,13 +211,16 @@ def _rewrite_py_from_parent(
         if new_parent:
             moved_stmts.append(f"{lead}{new_parent}{mid}{new_leaf}{alias_tail}")
         else:
-            indent = _indent_of(lead)
-            moved_stmts.append(f"{indent}import {new_leaf}{alias_tail}")
+            lead_indent = _indent_of(lead)
+            moved_stmts.append(f"{lead_indent}import {new_leaf}{alias_tail}")
+    shares_line = bool(line_prefix.strip())
     # Splitting a single-line compound statement (`if TYPE_CHECKING: from pkg import a, b`)
     # across newlines would drop the second statement outside the condition.
     if shares_line and (kept or len(moved_stmts) > 1):
         return None
-    indent = _indent_of(statement.splitlines()[0])
+    indent = ("" if shares_line else line_prefix) or _indent_of(
+        statement.splitlines()[0]
+    )
     if not kept:
         return (
             f"\n{indent}".join(
@@ -235,7 +239,7 @@ def _rewrite_py_module_import(
     old_mod: str,
     new_mod: str,
     *,
-    shares_line: bool = False,
+    line_prefix: str = "",
 ) -> str | None:
     if parsed := _match_py_from(statement):
         lead, module, mid, names = parsed
@@ -249,7 +253,7 @@ def _rewrite_py_module_import(
                 parsed,
                 old_leaf,
                 new_mod,
-                shares_line=shares_line,
+                line_prefix=line_prefix,
             )
         return None
     if (m := _PY_IMPORT.match(statement)) and m.group("module") == old_mod:
@@ -264,11 +268,24 @@ def _rewrite_py_module_import(
     return None
 
 
-def _preserve_js_suffix(old_spec: str, new_spec: str) -> str:
+def _relative_js_path(importer_path: str, target_path: str) -> str:
+    importer_dir = posixpath.dirname(importer_path) or "."
+    rel = posixpath.relpath(target_path, importer_dir)
+    if rel in {".", ".."} or rel.startswith("../"):
+        return rel
+    return f"./{rel}"
+
+
+def _js_specifier_for(importer_path: str, target_path: str, old_spec: str) -> str:
     old_suffix = Path(old_spec).suffix
-    if old_suffix in _JS_EXTENSIONS and not new_spec.endswith(old_suffix):
-        return f"{new_spec}{old_suffix}"
-    return new_spec
+    if old_suffix in _JS_EXTENSIONS:
+        raw = _relative_js_path(importer_path, target_path)
+        stripped = _JS_TS_EXT_RE.sub("", raw)
+        return f"{stripped}{old_suffix}"
+    if old_spec == "./index" or old_spec.endswith("/index"):
+        raw = _relative_js_path(importer_path, target_path)
+        return _JS_TS_EXT_RE.sub("", raw)
+    return _relative_specifier(importer_path, target_path)
 
 
 def _rewrite_js_module_import(
@@ -281,9 +298,7 @@ def _rewrite_js_module_import(
     old_spec = spec_match.group("spec")
     if not old_spec.startswith("."):
         return None
-    new_spec = _preserve_js_suffix(
-        old_spec, _relative_specifier(importer_path, dest_path)
-    )
+    new_spec = _js_specifier_for(importer_path, dest_path, old_spec)
     quote = spec_match.group("q")
     return (
         statement[: spec_match.start()]
@@ -300,11 +315,11 @@ def _rewrite_import_statement(
     new_dotted: str,
     dest_path: str,
     *,
-    shares_line: bool = False,
+    line_prefix: str = "",
 ) -> str | None:
     if language == cs.SupportedLanguage.PYTHON:
         return _rewrite_py_module_import(
-            statement, importer_path, old_dotted, new_dotted, shares_line=shares_line
+            statement, importer_path, old_dotted, new_dotted, line_prefix=line_prefix
         )
     if language in cs.JS_TS_LANGUAGES:
         return _rewrite_js_module_import(statement, importer_path, dest_path)
@@ -342,7 +357,7 @@ def _plan_import_rewrites(
         start = line_col_to_byte(raw, line, col)
         end = line_col_to_byte(raw, end_line, end_col)
         line_start = raw.rfind(b"\n", 0, start) + 1
-        shares_line = bool(raw[line_start:start].strip())
+        line_prefix = raw[line_start:start].decode(cs.ENCODING_UTF8, errors="replace")
         statement = raw[start:end].decode(cs.ENCODING_UTF8, errors="replace")
         language = get_language_for_extension(Path(imp_path).suffix)
         updated = _rewrite_import_statement(
@@ -352,7 +367,7 @@ def _plan_import_rewrites(
             old_dotted,
             new_dotted,
             dst_rel,
-            shares_line=shares_line,
+            line_prefix=line_prefix,
         )
         if updated is None:
             unrewritable.append(f"{imp_path}:{line}")
@@ -401,7 +416,7 @@ def _queue_js_rebase(
     )
     if joined.startswith(".."):
         return
-    new_spec = _preserve_js_suffix(old_spec, _relative_specifier(dst_rel, joined))
+    new_spec = _js_specifier_for(dst_rel, joined, old_spec)
     if new_spec != old_spec:
         quote = m.group("q")
         edits.append(
