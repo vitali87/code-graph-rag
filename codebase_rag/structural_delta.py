@@ -4725,7 +4725,13 @@ def structural_delta(
         else [],
         parse_errors=[],
         unresolved_references=_unresolved_references(
-            before, after, symbols, after_bindings, repo_root, base_source
+            before,
+            after,
+            symbols,
+            after_bindings,
+            repo_root,
+            base_source,
+            skipped=frozenset(report.skipped) if report else frozenset(),
         ),
         call_sites=SiteCounts(
             before=_inbound_calls(before), after=_inbound_calls(after)

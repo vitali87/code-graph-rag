@@ -392,3 +392,541 @@ class TestUnresolvedReferencesEdgeCases:
         )
         assert delta["parse_errors"]
         assert delta["unresolved_references"] == []
+
+
+class TestUnresolvedReferencesReviewRegressions:
+    def test_js_var_hoisting_eval_scope_param_defaults_and_default_export(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if (
+            cs.SupportedLanguage.JS not in parsers
+            or cs.SupportedLanguage.TS not in parsers
+        ):
+            pytest.skip("JS/TS parsers not available")
+        store, updater = _index(
+            temp_repo,
+            {
+                "lib.js": "export default function work() { return 1; }\n",
+                "a.mjs": 'export function work() { return 1; }\nexport * from "./b.mjs";\n',
+                "b.mjs": 'export * from "./a.mjs";\n',
+            },
+        )
+        delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "hoist.js": (
+                    "function run() {\n"
+                    "  if (true) { var callback = () => 1; }\n"
+                    "  return callback();\n"
+                    "}\n"
+                    "function blockBad() {\n"
+                    "  if (true) { let inner = () => 1; }\n"
+                    "  return inner();\n"
+                    "}\n"
+                ),
+                "eval_scope.js": (
+                    "function run(code) {\n"
+                    "  eval(code);\n"
+                    "  return dynamic_helper();\n"
+                    "}\n"
+                    "function clean() {\n"
+                    "  return truly_missing();\n"
+                    "}\n"
+                ),
+                "defaults.ts": (
+                    "export function ok(a = () => 1, b = a()) { return b; }\n"
+                    "export function bad(value = missing_helper()) { return value; }\n"
+                ),
+                "bad_default.js": (
+                    'import { work } from "./lib.js";\n'
+                    "export function run() { return work(); }\n"
+                ),
+                "ok_default.js": (
+                    'import work from "./lib.js";\n'
+                    "export function run() { return work(); }\n"
+                ),
+                "cyclic_use.mjs": (
+                    'import * as a from "./a.mjs";\n'
+                    'import * as b from "./b.mjs";\n'
+                    "export function run() { return a.work() + b.work() + b.nope(); }\n"
+                ),
+                "missing_rel.ts": (
+                    'import { start } from "./missing.js";\n'
+                    'import { ext } from "third-party-pkg";\n'
+                    "export function run() { return start() + ext(); }\n"
+                ),
+            },
+        )
+        refs = delta["unresolved_references"]
+        summary = [(r["path"], r["kind"], r["name"], r["finding"]) for r in refs]
+        assert ("hoist.js", cs.UnresolvedRefKind.UNKNOWN_NAME, "inner", True) in summary
+        assert not any(r["name"] == "callback" for r in refs)
+        assert (
+            "eval_scope.js",
+            cs.UnresolvedRefKind.UNKNOWN_NAME,
+            "dynamic_helper",
+            False,
+        ) in summary
+        assert (
+            "eval_scope.js",
+            cs.UnresolvedRefKind.UNKNOWN_NAME,
+            "truly_missing",
+            True,
+        ) in summary
+        assert (
+            "defaults.ts",
+            cs.UnresolvedRefKind.UNKNOWN_NAME,
+            "missing_helper",
+            True,
+        ) in summary
+        assert (
+            "bad_default.js",
+            cs.UnresolvedRefKind.IMPORT,
+            "work",
+            True,
+        ) in summary
+        assert not any(r["path"] == "ok_default.js" for r in refs)
+        assert (
+            "cyclic_use.mjs",
+            cs.UnresolvedRefKind.MISSING_ATTRIBUTE,
+            "b.nope",
+            True,
+        ) in summary
+        assert not any(r["name"] in ("a.work", "b.work") for r in refs)
+        assert (
+            "missing_rel.ts",
+            cs.UnresolvedRefKind.IMPORT,
+            "start",
+            True,
+        ) in summary
+        assert not any(r["name"] == "ext" for r in refs)
+
+    def test_python_rebound_alias_local_import_walrus_type_checking_dunder_all_and_missing_mod(
+        self, temp_repo: Path
+    ) -> None:
+        store, updater = _index(
+            temp_repo,
+            {
+                "a.py": "def helper():\n    return 1\n",
+                "lib.py": "def build():\n    return 1\n",
+                "pkg/__init__.py": "",
+                "pkg/sub.py": "def ok():\n    return 1\n",
+                "exported.py": (
+                    '__all__ = ["_run"]\n'
+                    "def _run():\n    return 1\n"
+                    "def hidden():\n    return 2\n"
+                ),
+            },
+        )
+        delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "rebind.py": (
+                    "from types import SimpleNamespace\n"
+                    "import a\n"
+                    "a = SimpleNamespace(custom=lambda: 1)\n"
+                    "a.custom()\n"
+                ),
+                "local_imp.py": (
+                    "def run():\n"
+                    "    import lib\n"
+                    "    return lib.missing()\n"
+                    "def shadowed(lib):\n"
+                    "    return lib.custom()\n"
+                ),
+                "walrus_default.py": (
+                    "def run(value=(helper := print)):\n    return helper(value)\n"
+                ),
+                "tc_bad.py": (
+                    "from typing import TYPE_CHECKING\n"
+                    "if TYPE_CHECKING:\n"
+                    "    from lib import build\n"
+                    "def run():\n"
+                    "    return build()\n"
+                ),
+                "tc_else.py": (
+                    "from typing import TYPE_CHECKING\n"
+                    "if TYPE_CHECKING:\n"
+                    "    from lib import build\n"
+                    "else:\n"
+                    "    from lib import build\n"
+                    "def run():\n"
+                    "    return build()\n"
+                ),
+                "unloaded_sub.py": ("import pkg\ndef run():\n    return pkg.sub()\n"),
+                "loaded_sub.py": ("import pkg.sub\ndef run():\n    return pkg.sub()\n"),
+                "star_all.py": (
+                    "from exported import *\ndef go():\n    return _run() + hidden()\n"
+                ),
+                "missing_mod.py": (
+                    "from pkg.missing import run\ndef go():\n    return run()\n"
+                ),
+            },
+        )
+        refs = delta["unresolved_references"]
+        summary = [(r["path"], r["kind"], r["name"], r["finding"]) for r in refs]
+        assert not any(r["path"] == "rebind.py" for r in refs)
+        assert (
+            "local_imp.py",
+            cs.UnresolvedRefKind.MISSING_ATTRIBUTE,
+            "lib.missing",
+            True,
+        ) in summary
+        assert not any(r["name"] == "lib.custom" for r in refs)
+        assert not any(r["path"] == "walrus_default.py" for r in refs)
+        assert (
+            "tc_bad.py",
+            cs.UnresolvedRefKind.UNKNOWN_NAME,
+            "build",
+            True,
+        ) in summary
+        assert not any(r["path"] == "tc_else.py" for r in refs)
+        assert (
+            "unloaded_sub.py",
+            cs.UnresolvedRefKind.MISSING_ATTRIBUTE,
+            "pkg.sub",
+            False,
+        ) in summary
+        assert not any(r["path"] == "loaded_sub.py" for r in refs)
+        assert (
+            "star_all.py",
+            cs.UnresolvedRefKind.UNKNOWN_NAME,
+            "hidden",
+            True,
+        ) in summary
+        assert not any(r["name"] == "_run" for r in refs)
+        assert (
+            "missing_mod.py",
+            cs.UnresolvedRefKind.IMPORT,
+            "run",
+            True,
+        ) in summary
+
+    def test_base_snapshot_bindings_and_surfaces_catch_newly_broken_calls(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.JS not in parsers:
+            pytest.skip("JS parser not available")
+        store, updater = _index(
+            temp_repo,
+            {
+                "a.py": "helper = print\n",
+                "consumer.py": "import a\ndef use():\n    return a.helper('hi')\n",
+                "empty.js": "export const other = 1;\n",
+                "u.js": "const ns = { work() {} };\nns.work();\n",
+            },
+        )
+        delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "a.py": "x = 1\n",
+                "consumer.py": "import a\ndef use():\n    # touched\n    return a.helper('hi')\n",
+                "u.js": (
+                    'import * as ns from "./empty.js";\n'
+                    "export function start() { return ns.work(); }\n"
+                ),
+            },
+        )
+        summary = [
+            (r["path"], r["kind"], r["name"], r["finding"])
+            for r in delta["unresolved_references"]
+        ]
+        assert (
+            "consumer.py",
+            cs.UnresolvedRefKind.MISSING_ATTRIBUTE,
+            "a.helper",
+            True,
+        ) in summary
+        assert (
+            "u.js",
+            cs.UnresolvedRefKind.MISSING_ATTRIBUTE,
+            "ns.work",
+            True,
+        ) in summary
+
+    def test_site_correspondence_for_duplicate_calls_and_imports(
+        self, temp_repo: Path
+    ) -> None:
+        store, updater = _index(
+            temp_repo,
+            {
+                "helpers.py": "def ok():\n    return 1\n",
+                "dup_calls.py": "def old():\n    return missing_fn()\n",
+                "dup_imports.py": (
+                    "def first():\n    from helpers import gone\n    return gone()\n"
+                ),
+            },
+        )
+        # Insert new broken function above old broken function: reports line 2 (new), not old.
+        delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "dup_calls.py": (
+                    "def new():\n"
+                    "    return missing_fn()\n\n"
+                    "def old():\n"
+                    "    return missing_fn()\n"
+                ),
+                "dup_imports.py": (
+                    "def first():\n"
+                    "    from helpers import gone\n"
+                    "    return gone()\n\n"
+                    "def second():\n"
+                    "    from helpers import gone\n"
+                    "    return gone()\n"
+                ),
+            },
+        )
+        call_refs = [
+            r for r in delta["unresolved_references"] if r["path"] == "dup_calls.py"
+        ]
+        assert len(call_refs) == 1
+        assert call_refs[0]["line"] == 2
+        assert call_refs[0]["name"] == "missing_fn"
+
+        imp_refs = [
+            r for r in delta["unresolved_references"] if r["path"] == "dup_imports.py"
+        ]
+        assert len(imp_refs) == 1
+        assert imp_refs[0]["line"] == 6
+        assert imp_refs[0]["name"] == "gone"
+
+        # Deleting old() and replacing with new() still reports new()'s call.
+        replaced = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "dup_calls.py": "def brand_new():\n    return missing_fn()\n",
+            },
+        )
+        rep_refs = [
+            r for r in replaced["unresolved_references"] if r["path"] == "dup_calls.py"
+        ]
+        assert len(rep_refs) == 1
+        assert rep_refs[0]["name"] == "missing_fn"
+
+    def test_skipped_paths_deffree_scripts_and_editing_contract_baseline(
+        self, temp_repo: Path
+    ) -> None:
+        from codebase_rag.editing.contract import measure_transaction
+        from codebase_rag.editing.transaction import EditTransaction
+
+        store, updater = _index(
+            temp_repo,
+            {
+                "script.py": "missing_fn()\n",
+                "mod.py": (
+                    "def existing():\n"
+                    "    return 1\n\n"
+                    "def old_broken():\n"
+                    "    return preexisting_missing()\n"
+                ),
+            },
+        )
+        # Existing def-free script edited with a comment WITHOUT base_source stays quiet.
+        (temp_repo / "script.py").write_text("# note\nmissing_fn()\n", encoding="utf-8")
+
+        def _fetch(
+            query: str, params: Mapping[str, PropertyValue] | None = None
+        ) -> list[ResultRow]:
+            return store.fetch_all(query, dict(params) if params is not None else None)
+
+        no_base = sd.observe(
+            _fetch,
+            PROJECT,
+            ["script.py"],
+            lambda: updater.reingest(["script.py"]),
+            repo_root=temp_repo,
+        )
+        assert no_base["unresolved_references"] == []
+
+        # Excluded path reported in `report.skipped` produces no unresolved refs.
+        from codebase_rag.config import load_ignore_patterns
+
+        (temp_repo / ".cgrignore").write_text("ignored.py\n", encoding="utf-8")
+        (temp_repo / "ignored.py").write_text("missing_ignored()\n", encoding="utf-8")
+        scope = load_ignore_patterns(temp_repo)
+        parsers, queries = load_parsers()
+        ign_updater = GraphUpdater(
+            ingestor=store,
+            repo_path=temp_repo,
+            parsers=parsers,
+            queries=queries,
+            project_name=PROJECT,
+            exclude_paths=scope.exclude,
+            unignore_paths=scope.unignore,
+        )
+        skipped_delta = sd.observe(
+            _fetch,
+            PROJECT,
+            ["ignored.py"],
+            lambda: ign_updater.reingest(["ignored.py"]),
+            repo_root=temp_repo,
+            base_source=lambda _p: None,
+        )
+        assert skipped_delta["unresolved_references"] == []
+
+        # Editing contract `measure_transaction` supplies pre-edit bytes so adding
+        # `newly_missing()` into an existing function is caught without flagging
+        # `preexisting_missing()`.
+        tx = EditTransaction(temp_repo)
+        tx.stage(
+            "mod.py",
+            (
+                "def existing():\n"
+                "    return newly_missing()\n\n"
+                "def old_broken():\n"
+                "    return preexisting_missing()\n"
+            ),
+        )
+        outcome = tx.commit()
+        assert outcome.applied
+        measured = measure_transaction(
+            _fetch,
+            PROJECT,
+            temp_repo,
+            outcome.files,
+            updater.reingest,
+            outcome.transaction_id,
+        )
+        names = [r["name"] for r in measured["unresolved_references"]]
+        assert names == ["newly_missing"]
+
+    def test_python_and_js_scope_constructs_and_dunder_all_variants(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.JS not in parsers:
+            pytest.skip("JS parser not available")
+        store, updater = _index(
+            temp_repo,
+            {
+                "pkg/__init__.py": "",
+                "pkg/sub.py": "def ok():\n    return 1\n",
+                "ns/leaf.py": "def leaf_fn():\n    return 1\n",
+                "all_ext.py": (
+                    '__all__: list[str] = ["a"]\n'
+                    '__all__ += ["b"]\n'
+                    '__all__.append("c")\n'
+                    '__all__.extend(["d"])\n'
+                    "def a(): return 1\n"
+                    "def b(): return 2\n"
+                    "def c(): return 3\n"
+                    "def d(): return 4\n"
+                    "def hidden(): return 5\n"
+                ),
+                "all_dyn.py": (
+                    "__all__ = []\n__all__.append(str(1))\ndef hidden(): return 1\n"
+                ),
+                "reexp_src.js": "export function orig() { return 1; }\n",
+                "reexp.js": (
+                    'export { orig as renamed } from "./reexp_src.js";\n'
+                    'export * as ns_exp from "./reexp_src.js";\n'
+                ),
+            },
+        )
+        delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "py_constructs.py": (
+                    "from typing import TYPE_CHECKING\n"
+                    "import pkg.missing_mod\n"
+                    "from ns import leaf, missing_ns\n"
+                    "from all_ext import *\n"
+                    "if not TYPE_CHECKING:\n"
+                    "    def rt_fn():\n"
+                    "        return 1\n"
+                    "class Base:\n"
+                    "    pass\n"
+                    "class Child(Base):\n"
+                    "    val = rt_fn()\n"
+                    "    def method(self, items):\n"
+                    "        d = {k: v for k, v in items if k}\n"
+                    "        try:\n"
+                    "            with open('x') as fh:\n"
+                    "                for item in fh:\n"
+                    "                    match item:\n"
+                    "                        case [head, *tail] if head:\n"
+                    "                            pass\n"
+                    "                        case {'k': mapped, **rest}:\n"
+                    "                            pass\n"
+                    "        except ValueError as err:\n"
+                    "            str(err)\n"
+                    "        return a() + b() + c() + d() + hidden() + leaf.leaf_fn()\n"
+                ),
+                "py_dyn_all.py": (
+                    "from all_dyn import *\ndef go():\n    return maybe_present()\n"
+                ),
+                "js_constructs.js": (
+                    'import * as rx from "./reexp.js";\n'
+                    'import "./no_such_side_effect.js";\n'
+                    "function run(obj, xs) {\n"
+                    "  for (var item of xs) { item(); }\n"
+                    "  for (let i = 0; i < 1; i++) { i(); }\n"
+                    "  try { rx.renamed(); rx.ns_exp(); } catch (err) { err(); }\n"
+                    "  with (obj) { dyn_with(); }\n"
+                    "  return item() + rx.missing_exp();\n"
+                    "}\n"
+                ),
+            },
+        )
+        refs = delta["unresolved_references"]
+        summary = [(r["path"], r["kind"], r["name"], r["finding"]) for r in refs]
+        assert (
+            "py_constructs.py",
+            cs.UnresolvedRefKind.IMPORT,
+            "pkg.missing_mod",
+            True,
+        ) in summary
+        assert (
+            "py_constructs.py",
+            cs.UnresolvedRefKind.IMPORT,
+            "missing_ns",
+            True,
+        ) in summary
+        assert (
+            "py_constructs.py",
+            cs.UnresolvedRefKind.UNKNOWN_NAME,
+            "hidden",
+            True,
+        ) in summary
+        assert (
+            "py_dyn_all.py",
+            cs.UnresolvedRefKind.UNKNOWN_NAME,
+            "maybe_present",
+            False,
+        ) in summary
+        assert (
+            "js_constructs.js",
+            cs.UnresolvedRefKind.IMPORT,
+            "./no_such_side_effect.js",
+            True,
+        ) in summary
+        assert (
+            "js_constructs.js",
+            cs.UnresolvedRefKind.UNKNOWN_NAME,
+            "dyn_with",
+            False,
+        ) in summary
+        assert (
+            "js_constructs.js",
+            cs.UnresolvedRefKind.MISSING_ATTRIBUTE,
+            "rx.missing_exp",
+            True,
+        ) in summary
+        assert not any(
+            r["name"] in ("a", "b", "c", "d", "item", "rx.renamed") for r in refs
+        )

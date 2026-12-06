@@ -38,7 +38,14 @@ from ..parser_loader import load_parsers
 from ..structural_delta import _longer_project_prefixes, import_cycles, snapshot
 from ..types_defs import ResultRow
 from ..utils.path_utils import base_module_qn
-from .contract import Reingest, Verdict, measure, move_expectation, verify
+from .contract import (
+    Reingest,
+    RenameHints,
+    Verdict,
+    measure_transaction,
+    move_expectation,
+    verify,
+)
 from .imports import (
     _JS_KEYWORD,
     _JS_NAMED,
@@ -2716,18 +2723,18 @@ class Mover:
             else ()
         )
         try:
-            delta = measure(
+            delta = measure_transaction(
                 self.fetch_all,
                 self.project,
                 self.repo_root,
                 report.files,
                 self.reingest,
+                report.transaction_id,
                 # An empty class has no fingerprint and no members to match
                 # the two sides by, so the delta cannot infer this rename;
                 # without it the move of one reads as a removal plus an
                 # addition.
-                declared_renames=(renamed,),
-                reshaped_renames=reshaped,
+                RenameHints(declared=(renamed,), reshaped=reshaped),
             )
         # The move has landed; a graph that cannot be measured is reported,
         # never raised past the committed edit (as for change_signature).
