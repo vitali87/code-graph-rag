@@ -80,6 +80,7 @@ from codebase_rag.types_defs import (
     QueryResultDict,
     ReingestReport,
     ReingestToolResult,
+    ResultRow,
     SemanticSearchResult,
     StructuralReplaceChange,
 )
@@ -3878,26 +3879,26 @@ class MCPToolsRegistry:
             returns_json=True,
         )
 
-    def _graph_stats_sync(self, project: str | None) -> object:
-        projects = list(self.ingestor.list_projects())
-        requested: list[str] = []
+    def _resolve_stats_scope(
+        self, project: str | None, projects: list[str]
+    ) -> tuple[list[str], dict[str, object] | None]:
         if project is not None:
             scoped, scope_error = self._workspace_scope(project)
             if scope_error is not None:
-                return {cs.DICT_KEY_ERROR: scope_error}
+                return [], {cs.DICT_KEY_ERROR: scope_error}
             target = scoped or project
             if target not in projects:
-                return {
+                return [], {
                     cs.DICT_KEY_ERROR: te.MCP_PROJECT_NOT_FOUND.format(
                         project_name=target, projects=self._nameable(projects)
                     )
                 }
-            requested = [target]
-        elif self.workspace is not None:
+            return [target], None
+        if self.workspace is not None:
             allowed = set(self.workspace.project_names())
             requested = [p for p in projects if p in allowed]
             if not requested:
-                return {
+                return [], {
                     "scope": [],
                     "nodes": {},
                     "total_nodes": 0,
@@ -3905,11 +3906,12 @@ class MCPToolsRegistry:
                     "total_relationships": 0,
                     "per_project": [],
                 }
-        guard_targets = requested or projects
-        for target in guard_targets:
-            if refusal := self._incomplete_refusal(target, cs.MCPToolName.GRAPH_STATS):
-                return {cs.DICT_KEY_ERROR: refusal}
+            return requested, None
+        return [], None
 
+    def _fetch_stats_rows(
+        self, requested: list[str], projects: list[str]
+    ) -> tuple[list[ResultRow], list[ResultRow], list[ResultRow]]:
         if requested:
             params = {cs.KEY_PROJECT_NAMES: requested}
             node_rows = self.ingestor.fetch_all(
@@ -3918,15 +3920,18 @@ class MCPToolsRegistry:
             rel_rows = self.ingestor.fetch_all(
                 cq.CYPHER_STATS_PROJECT_RELATIONSHIP_COUNTS, params
             )
-            breakdown = []
-        else:
-            node_rows = self.ingestor.fetch_all(cq.CYPHER_STATS_NODE_COUNTS)
-            rel_rows = self.ingestor.fetch_all(cq.CYPHER_STATS_RELATIONSHIP_COUNTS)
-            breakdown = (
-                self.ingestor.fetch_all(cq.CYPHER_STATS_PER_PROJECT)
-                if len(projects) > 1
-                else []
-            )
+            return node_rows, rel_rows, []
+        node_rows = self.ingestor.fetch_all(cq.CYPHER_STATS_NODE_COUNTS)
+        rel_rows = self.ingestor.fetch_all(cq.CYPHER_STATS_RELATIONSHIP_COUNTS)
+        breakdown = (
+            self.ingestor.fetch_all(cq.CYPHER_STATS_PER_PROJECT)
+            if len(projects) > 1
+            else []
+        )
+        return node_rows, rel_rows, breakdown
+
+    @staticmethod
+    def _format_stats_node_counts(node_rows: list[ResultRow]) -> dict[str, int]:
         nodes: dict[str, int] = {}
         for row in node_rows:
             raw_labels = row.get("labels")
@@ -3939,12 +3944,28 @@ class MCPToolsRegistry:
             nodes[label_key] = (
                 int(raw_count) if isinstance(raw_count, int | float) else 0
             )
-        rels = {
+        return nodes
+
+    @staticmethod
+    def _format_stats_rel_counts(rel_rows: list[ResultRow]) -> dict[str, int]:
+        return {
             str(row.get("type", cs.CLI_STATS_UNKNOWN)): int(c)
             if isinstance(c := row.get("count", 0), int | float)
             else 0
             for row in rel_rows
         }
+
+    def _graph_stats_sync(self, project: str | None) -> object:
+        projects = list(self.ingestor.list_projects())
+        requested, early = self._resolve_stats_scope(project, projects)
+        if early is not None:
+            return early
+        for target in requested or projects:
+            if refusal := self._incomplete_refusal(target, cs.MCPToolName.GRAPH_STATS):
+                return {cs.DICT_KEY_ERROR: refusal}
+        node_rows, rel_rows, breakdown = self._fetch_stats_rows(requested, projects)
+        nodes = self._format_stats_node_counts(node_rows)
+        rels = self._format_stats_rel_counts(rel_rows)
         return {
             "scope": requested or projects,
             "nodes": nodes,

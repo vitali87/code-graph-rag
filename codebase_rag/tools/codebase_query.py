@@ -143,7 +143,7 @@ _PROJECT_NAME_RE = re.compile(
     rf".+{cs.PROJECT_NAME_DIGEST_MARKER}[0-9a-f]{{{cs.PROJECT_NAME_DIGEST_LEN}}}"
 )
 
-_NODE_ALIAS_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\b")
+_NODE_ALIAS_RE = re.compile(r"^\s*([A-Za-z_]\w*)\b", re.ASCII)
 _MATCH_CLAUSE_SPLIT_RE = re.compile(
     r"\b(OPTIONAL\s+MATCH|MATCH|WHERE)\b", re.IGNORECASE
 )
@@ -172,16 +172,13 @@ def has_aggregate_call(text: str) -> bool:
     return _AGGREGATE_CALL_RE.search(text) is not None
 
 
-_PROPERTY_READ_CI_RE = re.compile(
-    r"\b([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\b"
-)
+_PROPERTY_READ_CI_RE = re.compile(r"\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\b", re.ASCII)
 _PAGINATION_RE = re.compile(r"\b(?:SKIP|LIMIT)\b", re.IGNORECASE)
 _POST_RETURN_CI_RE = re.compile(_POST_RETURN_RE.pattern, re.IGNORECASE)
 _PLAIN_RETURN_TERM_RE = re.compile(
     r"^\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)"
     r"(?:\s+[Aa][Ss]\s+([A-Za-z_][A-Za-z0-9_]*))?\s*$"
 )
-_TERM_ALIAS_RE = re.compile(r"\s+[Aa][Ss]\s+([A-Za-z_][A-Za-z0-9_]*)\s*$")
 _TARGET_QN_TOKEN = "TARGET_QN"
 
 
@@ -721,9 +718,26 @@ def every_matched_entity_restricted(cypher_query: str, project_name: str) -> boo
     )
 
 
+_AS_KEYWORDS = frozenset({"as", "AS", "As", "aS"})
+
+
+def _extract_term_alias(term: str) -> str | None:
+    tokens = term.rstrip().split()
+    if len(tokens) < 2:
+        return None
+    if len(tokens) == 2 and not term[0].isspace():
+        return None
+    keyword, alias = tokens[-2], tokens[-1]
+    if keyword not in _AS_KEYWORDS:
+        return None
+    if not (alias.isascii() and alias.isidentifier()):
+        return None
+    return alias
+
+
 def _record_aggregate_columns(term: str, other_cols: dict[str, list[str]]) -> None:
-    alias_match = _TERM_ALIAS_RE.search(term)
-    col = alias_match.group(1) if alias_match is not None else term.strip()
+    alias = _extract_term_alias(term)
+    col = alias if alias is not None else term.strip()
     for ent in _AGGREGATED_READ_CI_RE.findall(term):
         other_cols.setdefault(ent, []).append(col)
 
@@ -738,12 +752,8 @@ def has_duplicate_return_columns(cypher_query: str) -> bool:
         stripped = term.strip()
         if not stripped:
             continue
-        alias_match = _TERM_ALIAS_RE.search(stripped)
-        col = (
-            (alias_match.group(1) if alias_match is not None else stripped)
-            .strip("`")
-            .casefold()
-        )
+        alias = _extract_term_alias(stripped)
+        col = (alias if alias is not None else stripped).strip("`").casefold()
         if col in seen:
             return True
         seen.add(col)

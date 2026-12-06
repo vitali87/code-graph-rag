@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -27,9 +26,7 @@ def anyio_backend() -> str:
 
 
 @pytest.fixture(autouse=True)
-def _isolated_sqlite_env(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[None]:
+def _isolated_sqlite_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "1")
     monkeypatch.setattr(settings, "SKIP_EMBEDDINGS", True)
     monkeypatch.setattr(settings, "GRAPH_BACKEND", DIALECT_SQLITE)
@@ -37,7 +34,6 @@ def _isolated_sqlite_env(
     monkeypatch.setenv("CGR_HOME", str(tmp_path / "cgr_home"))
     monkeypatch.setattr(settings, "SQLITE_GRAPH_PATH", tmp_path / "graph.db")
     monkeypatch.setenv("SQLITE_GRAPH_PATH", str(tmp_path / "graph.db"))
-    yield
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -374,9 +370,8 @@ class TestDiagnosticsReviewEdgeCases:
             assert registry._live_updater is None
             assert registry._graph_incomplete is True
             stats_blocked = await registry.graph_stats()
-            assert (
-                isinstance(stats_blocked, dict) and cs.DICT_KEY_ERROR in stats_blocked
-            )
+            assert isinstance(stats_blocked, dict)
+            assert cs.DICT_KEY_ERROR in stats_blocked
         finally:
             ingestor.__exit__(None, None, None)
 
