@@ -522,6 +522,25 @@ class TestDiagnosticsReviewEdgeCases:
             assert isinstance(gloss_rows, dict) and cs.DICT_KEY_ERROR not in gloss_rows
             assert gloss_rows["rows"] == []
 
+            # Project-restricted collections and counts keep their rows,
+            # including an empty collect() row that carries no prefixed strings.
+            collected = await registry.run_cypher(
+                f"MATCH (f:Function) WHERE f.qualified_name STARTS WITH '{project}.' "
+                "RETURN collect(f.qualified_name) AS qns"
+            )
+            assert isinstance(collected, dict) and cs.DICT_KEY_ERROR not in collected
+            assert collected["rows"] == [{"qns": [f"{project}.a.a"]}]
+
+            empty_collect = await registry.run_cypher(
+                f"MATCH (f:Interface) WHERE f.qualified_name STARTS WITH '{project}.' "
+                "RETURN collect(f.qualified_name) AS qns"
+            )
+            assert (
+                isinstance(empty_collect, dict)
+                and cs.DICT_KEY_ERROR not in empty_collect
+            )
+            assert empty_collect["rows"] == [{"qns": []}]
+
             # Workspace mode refuses run_cypher outright.
             ws = WorkspaceConfig(
                 name="demo",

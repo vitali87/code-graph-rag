@@ -4110,17 +4110,16 @@ class MCPToolsRegistry:
             return {cs.DICT_KEY_ERROR: str(error)}
         projection = _return_clause(_without_inert_text(query))
         terms = [t.strip() for t in projection.split(cs.CHAR_COMMA) if t.strip()]
-        scalar_aggs = tuple(
-            tok for tok in cs.CYPHER_AGGREGATE_TOKENS if tok != "COLLECT("
-        )
-        all_scalar_aggs = bool(terms) and all(
-            any(tok in term for tok in scalar_aggs) for term in terms
+        # `requires_project_evidence` already proved every contributing alias of
+        # an all-aggregate projection is restricted to `target` in WHERE.
+        all_aggs = bool(terms) and all(
+            any(tok in term for tok in cs.CYPHER_AGGREGATE_TOKENS) for term in terms
         )
         scoped_rows = scope_rows_to_project(
             rows,
             target,
             known_projects=known,
-            require_positive=not all_scalar_aggs,
+            require_positive=not all_aggs,
         )
         return {
             cs.KEY_PROJECT: target,
