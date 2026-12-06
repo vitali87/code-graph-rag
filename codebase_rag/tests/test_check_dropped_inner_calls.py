@@ -563,3 +563,128 @@ def test_cross_file_deleted_module_realias_stays_dangling_while_clean_inline_pas
     )
 
     assert _dangling(delta) == [("kept", "helper")]
+
+
+def test_cgr_check_retained_imports_and_latin1_cross_file_inlines_omit_dangling_callers(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "helpers.py": "def helper(x):\n    return x + 1\n",
+        "js_helpers.js": "export function helper(x) {\n  return x + 1;\n}\n",
+        "named_caller.py": (
+            "from helpers import helper\n\n\ndef named_caller(x):\n    return helper(x)\n"
+        ),
+        "aliased_caller.py": (
+            "from helpers import helper as h\n\n\ndef aliased_caller(x):\n    return h(x)\n"
+        ),
+        "module_caller.py": (
+            "import helpers as mod\n\n\ndef module_caller(x):\n    return mod.helper(x)\n"
+        ),
+        "js_named_caller.js": (
+            'import { helper as h } from "./js_helpers.js";\n\n'
+            "export function js_named_caller(x) {\n  return h(x);\n}\n"
+        ),
+    }
+    latin_before = (
+        "# -*- coding: latin-1 -*-\n"
+        "# caf\xe9\n"
+        "from helpers import helper\n\n\n"
+        "def latin_caller(x):\n    return helper(x)\n"
+    )
+    latin_after = (
+        "# -*- coding: latin-1 -*-\n"
+        "# caf\xe9\n"
+        "from helpers import helper\n\n\n"
+        "def latin_caller(x):\n    return x + 1\n"
+    )
+    for rel, text in files.items():
+        (temp_repo / rel).write_text(text, encoding="utf-8")
+    (temp_repo / "latin_caller.py").write_bytes(latin_before.encode("latin-1"))
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=temp_repo,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+    for args in (
+        ["init", "-q"],
+        ["add", "-A"],
+        ["-c", "user.email=x@x", "-c", "user.name=x", "commit", "-qm", "init"],
+    ):
+        subprocess.run(["git", *args], cwd=temp_repo, check=True, capture_output=True)
+
+    # Remove helpers while retaining imports in all callers (inlined bodies).
+    (temp_repo / "helpers.py").write_text(
+        "def other():\n    return 0\n", encoding="utf-8"
+    )
+    (temp_repo / "js_helpers.js").write_text(
+        "export function other(x) {\n  return x;\n}\n", encoding="utf-8"
+    )
+    (temp_repo / "named_caller.py").write_text(
+        "from helpers import helper\n\n\ndef named_caller(x):\n    return x + 1\n",
+        encoding="utf-8",
+    )
+    (temp_repo / "aliased_caller.py").write_text(
+        "from helpers import helper as h\n\n\ndef aliased_caller(x):\n    return x + 1\n",
+        encoding="utf-8",
+    )
+    (temp_repo / "module_caller.py").write_text(
+        "import helpers as mod\n\n\ndef module_caller(x):\n    return x + 1\n",
+        encoding="utf-8",
+    )
+    (temp_repo / "js_named_caller.js").write_text(
+        'import { helper as h } from "./js_helpers.js";\n\n'
+        "export function js_named_caller(x) {\n  return x + 1;\n}\n",
+        encoding="utf-8",
+    )
+    (temp_repo / "latin_caller.py").write_bytes(latin_after.encode("latin-1"))
+
+    delta = run_check(temp_repo, "HEAD", PROJECT, store, parsers, queries)
+
+    assert delta["dangling_callers"] == []
+
+
+def test_post_edit_module_value_alias_stays_dangling_while_sibling_inline_clears(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "support.py": "VAL = 1\n",
+        "lib.py": "import support\n\n\ndef helper(x):\n    return x + support.VAL\n",
+        "m.py": "import lib\n\n\ndef run(x):\n    return lib.helper(x)\n",
+        "util.js": "export function compute(x) {\n  return x + 1;\n}\n",
+        "app.js": (
+            'import { compute as calc } from "./util.js";\n\n'
+            "export function runJs(x) {\n  return calc(x);\n}\n"
+        ),
+        "mixed.py": (
+            "from lib import helper\n\n\n"
+            "def inlined(x):\n    return helper(x)\n\n\n"
+            "def untouched(x):\n    return helper(x)\n"
+        ),
+    }
+    edits = {
+        "lib.py": "import support\n",
+        "m.py": "import lib\n\nh = lib.helper\n\n\ndef run(x):\n    return h(x)\n",
+        "util.js": "export function other(x) {\n  return x;\n}\n",
+        "app.js": (
+            'import { compute as calc } from "./util.js";\n'
+            "const h = calc;\n\n"
+            "export function runJs(x) {\n  return h(x);\n}\n"
+        ),
+        "mixed.py": (
+            "from lib import helper\n\n\n"
+            "def inlined(x):\n    return x + 1\n\n\n"
+            "def untouched(x):\n    return helper(x)\n"
+        ),
+    }
+
+    delta = _edit(temp_repo, files, edits)
+
+    dangling = _dangling(delta)
+    assert ("run", "helper") in dangling
+    assert ("runJs", "compute") in dangling
+    assert ("untouched", "helper") in dangling
+    assert ("inlined", "helper") not in dangling

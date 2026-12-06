@@ -41,7 +41,7 @@ from .dead_code import (
 )
 from .duplicates import _jaccard
 from .graph_query import QueryFn, _longer_project_prefixes, _opt_int, _prefix
-from .language_spec import get_language_for_extension
+from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .parser_loader import load_parsers
 from .types_defs import PropertyDict, ReingestReport, ResultRow
 from .utils.source_encoding import grammar_bytes, source_codec
@@ -1001,13 +1001,119 @@ def _collect_direct_import_names(
     return True, saw_binding
 
 
+_IMPORT_STMT_TYPES = frozenset(
+    {
+        "import_statement",
+        "import_from_statement",
+        "future_import_statement",
+        "import_declaration",
+        "use_declaration",
+        "using_directive",
+        "namespace_use_declaration",
+        "preproc_include",
+    }
+)
+_IDENT_NODE_TYPES = frozenset(
+    {
+        "identifier",
+        "property_identifier",
+        "shorthand_property_identifier",
+        "field_identifier",
+    }
+)
+
+
+def _node_str(node: Node | None) -> str:
+    if node is None or node.text is None:
+        return ""
+    return node.text.decode(cs.ENCODING_UTF8, errors="replace")
+
+
+def _collect_import_stmt_aliases(stmt: Node, names: set[str]) -> bool:
+    """Inspect a parsed import statement for aliases of `names` or untracked forms.
+
+    Returns False when a wildcard, namespace, or JS default import is present.
+    """
+    stack = [stmt]
+    while stack:
+        cur = stack.pop()
+        kind = cur.type
+        if kind in ("wildcard_import", "namespace_import"):
+            return False
+        if kind == "import_clause" and any(
+            child.type == "identifier" for child in cur.named_children
+        ):
+            return False
+        if kind in ("aliased_import", "import_specifier"):
+            imported = _node_str(cur.child_by_field_name(cs.FIELD_NAME))
+            alias = _node_str(cur.child_by_field_name(cs.FIELD_ALIAS))
+            if imported in names and alias:
+                names.add(alias)
+        elif kind == "use_as_clause" and len(cur.named_children) >= 2:
+            path_leaf = _node_str(cur.named_children[0]).rsplit("::", 1)[-1]
+            alias = _node_str(cur.named_children[1])
+            if path_leaf in names and alias:
+                names.add(alias)
+        stack.extend(cur.named_children)
+    return True
+
+
+def _collect_deleted_module_import_aliases(root: Node, names: set[str]) -> bool:
+    """Fallback import scan when `callee_mod` was deleted from the after graph."""
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        if cur.type in _IMPORT_STMT_TYPES:
+            if not _collect_import_stmt_aliases(cur, names):
+                return False
+            continue
+        stack.extend(cur.named_children)
+    return True
+
+
+def _has_enclosing_scope_ref(
+    root: Node,
+    caller: Definition,
+    names: frozenset[str],
+    func_types: frozenset[str],
+) -> bool:
+    """Whether `caller`'s file holds a non-import reference to `names` outside
+    `caller`'s body in an enclosing or module scope (e.g. a post-edit value
+    alias `h = lib.helper` or `const h = calc`). Sibling functions are skipped.
+    """
+    c_start, c_end = caller.start_line, caller.end_line or caller.start_line
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        kind = cur.type
+        if kind in _IMPORT_STMT_TYPES or kind == "comment":
+            continue
+        if kind in func_types:
+            n_start = cur.start_point[0] + 1
+            n_end = cur.end_point[0] + 1
+            strictly_enclosing = (
+                n_start <= c_start
+                and n_end >= c_end
+                and (n_start < c_start or n_end > c_end)
+            )
+            if not strictly_enclosing:
+                continue
+        if kind in _IDENT_NODE_TYPES:
+            line = cur.start_point[0] + 1
+            if not (c_start <= line <= c_end) and _node_str(cur) in names:
+                return True
+            continue
+        stack.extend(cur.named_children)
+    return False
+
+
 def _imported_names_for_callee(
     caller_path: str,
     callee: Definition,
     callee_mod: str,
     before: Snapshot,
     after: Snapshot,
-    repo_root: Path | None,
+    tree: _WorkingTree | None,
 ) -> frozenset[str] | None:
     """Every identifier `caller_path` could spell `callee` by through imports
     before or after the edit, or None when an untracked alias may exist.
@@ -1027,10 +1133,13 @@ def _imported_names_for_callee(
         return None
     if not _collect_barrel_names(caller_path, callee.name, callee_mod, after, names):
         return None
-    if callee_mod not in after.module_paths:
-        if repo_root is None or (text := _read_source(repo_root, caller_path)) is None:
+    callee_exists = callee_mod in after.imports or any(
+        mod == callee_mod for mod, _p in after.modules
+    )
+    if not callee_exists:
+        if tree is None or tree.root is None:
             return None
-        if re.search(_NAMED.format(name=re.escape(callee.name)), text) is not None:
+        if not _collect_deleted_module_import_aliases(tree.root, names):
             return None
     return frozenset(names)
 
@@ -1041,7 +1150,7 @@ def _callable_names_in_caller(
     held: dict[str, set[_Position]],
     before: Snapshot,
     after: Snapshot,
-    repo_root: Path | None,
+    tree: _WorkingTree | None,
 ) -> frozenset[str] | None:
     """Every identifier `site.caller` could have spelled a call to `callee` by,
     or None when the call could have gone through an untracked alias.
@@ -1051,8 +1160,8 @@ def _callable_names_in_caller(
     be called through what holds it (`h = helper; h(x)`). Across files, only
     explicitly bound imports (or Python module imports, which always spell the
     attribute name) have a complete spelling set; CJS whole-module `require()`,
-    default imports and wildcard imports return None so their callers stay
-    conservatively reported (#3246, #3889).
+    default imports, wildcard imports, and post-edit enclosing value aliases
+    return None so their callers stay conservatively reported (#3246, #3889).
     """
     if callee.label != cs.NodeLabel.FUNCTION:
         return None
@@ -1063,16 +1172,27 @@ def _callable_names_in_caller(
     callee_mod = _module_of(site.callee)
     if not callee_mod:
         return None
-    return _imported_names_for_callee(
-        site.caller_path, callee, callee_mod, before, after, repo_root
+    names = _imported_names_for_callee(
+        site.caller_path, callee, callee_mod, before, after, tree
     )
+    if names is None:
+        return None
+    caller = after.definitions.get(site.caller)
+    if caller is None or caller.start_line < 1 or tree is None or tree.root is None:
+        return None
+    language = get_language_for_extension(Path(site.caller_path).suffix)
+    spec = LANGUAGE_SPECS.get(language) if language else None
+    func_types = frozenset(spec.function_node_types) if spec else frozenset()
+    if _has_enclosing_scope_ref(tree.root, caller, names, func_types):
+        return None
+    return names
 
 
 def _still_names(
     site: CallSite,
     names: frozenset[str],
     after: Snapshot,
-    repo_root: Path | None,
+    tree: _WorkingTree | None,
 ) -> bool:
     """Whether a re-parsed caller's new body still names any spelling in `names`.
 
@@ -1082,12 +1202,9 @@ def _still_names(
     the body cannot be read, the call is assumed to stand.
     """
     caller = after.definitions.get(site.caller)
-    if repo_root is None or caller is None or caller.start_line < 1:
+    if tree is None or caller is None or caller.start_line < 1:
         return True
-    text = _read_source(repo_root, caller.path)
-    if text is None:
-        return True
-    body = "\n".join(text.splitlines()[caller.start_line - 1 : caller.end_line or None])
+    body = "\n".join(tree.rows[caller.start_line - 1 : caller.end_line or None])
     return any(
         re.search(_NAMED.format(name=re.escape(name)), body) is not None
         for name in names
@@ -1145,17 +1262,14 @@ def _dangling(
             continue
         callee = before.definitions[site.callee]
         # Only a caller the edit touched is in the after-snapshot to read.
-        if (
-            site.caller_path in after.paths
-            and (
+        if site.caller_path in after.paths:
+            tree = _working_tree(trees, repo_root, site.caller_path)
+            if (
                 names := _callable_names_in_caller(
-                    site, callee, held, before, after, repo_root
+                    site, callee, held, before, after, tree
                 )
-            )
-            is not None
-            and not _still_names(site, names, after, repo_root)
-        ):
-            continue
+            ) is not None and not _still_names(site, names, after, tree):
+                continue
         new_name = renamed_to.get(site.callee)
         # A caller re-parsed in this pass that now binds to the renamed
         # symbol was updated; every other caller still names what is gone.
