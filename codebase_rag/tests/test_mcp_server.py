@@ -295,7 +295,7 @@ class TestInterruptibleStdioStdin:
         }
         master_fd, slave_fd = pty.openpty()
         proc = subprocess.Popen(
-            [sys.executable, "-m", "codebase_rag.cli", "mcp-server"],
+            [sys.executable, "-m", "codebase_rag.mcp.server"],
             stdin=slave_fd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

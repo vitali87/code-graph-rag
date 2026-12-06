@@ -668,4 +668,7 @@ async def serve_http(
 if __name__ == "__main__":
     import asyncio
 
-    asyncio.run(serve_stdio())
+    try:
+        asyncio.run(serve_stdio())
+    except KeyboardInterrupt:
+        pass
