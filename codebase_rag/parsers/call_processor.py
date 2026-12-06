@@ -7754,15 +7754,10 @@ class CallProcessor:
         ):
             # The bindings that reach this call decide it, not the one the
             # flat map settled on for the whole body.
-            multi_callee = flow.incomplete or len(flow.callees) > 1
             for label, qn, verdict in flow.callees:
                 # The edge reads the verdict of whichever resolution ran
                 # last; give it the one on the binding that named this callee.
-                self._resolver.last_resolution = (
-                    cs.EdgeResolution.OVERLOAD
-                    if multi_callee and verdict == cs.EdgeResolution.EXACT
-                    else verdict
-                )
+                self._resolver.last_resolution = verdict
                 self._ingest_resolved_call(ctx, call_node, call_name, (label, qn))
             if flow.views:
                 self._ingest_python_multi_view_call(
@@ -8039,12 +8034,12 @@ class CallProcessor:
             for member in python_union_members(bound):
                 if member not in types:
                     types.append(member)
+        if not types:
+            return (), False
         if has_unknown and (fallback := var_types.get(name)):
             for member in python_union_members(fallback):
                 if member not in types:
                     types.append(member)
-        if not types:
-            return (), False
         if not has_unknown and len(types) == 1 and types == [var_types.get(name)]:
             return (), False
         return tuple({**flat, name: t} for t in types), has_unknown
