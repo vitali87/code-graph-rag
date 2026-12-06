@@ -3767,22 +3767,7 @@ class GraphUpdater:
         # a previous run's failures as its own.
         if self.factory._call_processor is not None:
             self.factory._call_processor.failed_call_files.clear()
-        (
-            self._prior_subtree_incomplete,
-            self._prior_subtree_unreadable,
-        ) = self._read_prior_subtree_state()
-        self._unmigrated_files_remaining = False
-        project_props: PropertyDict = {
-            cs.KEY_NAME: self.project_name,
-            cs.KEY_ROOT_PATH: str(self.repo_path.resolve()),
-        }
-        if self._capture_lacks_subtree_edges() or not (
-            self._prior_subtree_incomplete or self._prior_subtree_unreadable
-        ):
-            project_props[cs.KEY_CAPTURED_RELATIONSHIPS] = sorted(
-                rel.value for rel in self.capture.enabled_rels
-            )
-        self._sink.ensure_node_batch(cs.NODE_PROJECT, project_props)
+        self._ensure_project_node()
         logger.info(ls.ENSURING_PROJECT, name=self.project_name)
 
         # Reset BEFORE the discard below, which is what SETS it: a reset after
@@ -8335,6 +8320,24 @@ class GraphUpdater:
             and cs.RelationshipType.HAS_PARAMETER not in self.capture.enabled_rels
         )
 
+    def _ensure_project_node(self) -> None:
+        (
+            self._prior_subtree_incomplete,
+            self._prior_subtree_unreadable,
+        ) = self._read_prior_subtree_state()
+        self._unmigrated_files_remaining = False
+        project_props: PropertyDict = {
+            cs.KEY_NAME: self.project_name,
+            cs.KEY_ROOT_PATH: str(self.repo_path.resolve()),
+        }
+        if self._capture_lacks_subtree_edges() or not (
+            self._prior_subtree_incomplete or self._prior_subtree_unreadable
+        ):
+            project_props[cs.KEY_CAPTURED_RELATIONSHIPS] = sorted(
+                rel.value for rel in self.capture.enabled_rels
+            )
+        self._sink.ensure_node_batch(cs.NODE_PROJECT, project_props)
+
     def _stamp_complete_capture_if_migrated(self) -> None:
         """Stamp `Project.captured_relationships` once a full-capture project
         run has migrated every retained file from an incomplete/unknown prior
@@ -8368,9 +8371,14 @@ class GraphUpdater:
             )
         except Exception:
             return False, True
-        if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        if (
+            not isinstance(rows, list)
+            or not rows
+            or not isinstance(rows[0], dict)
+            or cs.KEY_CAPTURED_RELATIONSHIPS not in rows[0]
+        ):
             return False, False
-        stored = rows[0].get(cs.KEY_CAPTURED_RELATIONSHIPS)
+        stored = rows[0][cs.KEY_CAPTURED_RELATIONSHIPS]
         if not isinstance(stored, list):
             return True, False
         stored_names = {str(rel) for rel in stored}
