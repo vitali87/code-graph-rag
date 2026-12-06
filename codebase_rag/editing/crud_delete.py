@@ -91,7 +91,33 @@ class SymbolDeleter:
                 targets.append((child_qn, str(child_def["label"])))
         return targets
 
-    def _collect_usages(self, qn: str, label: str) -> list[SymbolUsage]:
+    def _add_reexport_usages(self, path: str, name: str, record: UsageRecorder) -> None:
+        module_qn = base_module_qn(Path(path), self.project)
+        for row in graph_query.importers(self.fetch_all, self.project, module_qn):
+            site = _import_site(row, name)
+            if site is None or site.path == path:
+                continue
+            if Path(site.path).name != cs.INIT_PY:
+                continue
+            record(
+                SymbolUsage(
+                    kind=cs.RelationshipType.IMPORTS.value,
+                    owner=row["module"],
+                    path=site.path,
+                    line=site.line,
+                    col=site.col,
+                    resolution=cs.EdgeResolution.EXACT.value,
+                )
+            )
+
+    def _collect_usages(
+        self,
+        qn: str,
+        label: str,
+        path: str,
+        name: str,
+        is_module_level: bool,
+    ) -> list[SymbolUsage]:
         project_prefix = f"{self.project}{cs.SEPARATOR_DOT}"
         usages: list[SymbolUsage] = []
         seen: set[tuple[str, str, str | None, int | None, int | None]] = set()
@@ -114,6 +140,8 @@ class SymbolDeleter:
             self._add_caller_usages(target_qn, record)
             self._add_edge_usages(target_qn, target_label, project_prefix, record)
             self._add_hierarchy_usages(target_qn, target_label, record)
+        if is_module_level:
+            self._add_reexport_usages(path, name, record)
         return usages
 
     def _add_caller_usages(self, target_qn: str, record: UsageRecorder) -> None:
@@ -264,6 +292,41 @@ class SymbolDeleter:
             cleaned.append(site.path)
         return sorted(set(cleaned))
 
+    def _queue_deletion_edits(
+        self,
+        patcher: Patcher,
+        path: str,
+        node: Node,
+        name: str,
+        is_module_level: bool,
+    ) -> list[str]:
+        source = patcher.source(path)
+        language, _ = parse_source(path, source, self._parsers)
+        outer = outer_definition_node(node)
+        cut = _cut_span(source, node)
+        # Never cut past the definition onto code shared with an enclosing
+        # container or sibling (for example `class Box { only() {} }`).
+        if (
+            source[cut.start : outer.start_byte].strip()
+            or source[outer.end_byte : cut.end].strip()
+        ):
+            cut = SpanEdit(outer.start_byte, outer.end_byte, b"")
+        if self._needs_python_pass(language, outer):
+            indent = line_indent(source, outer.start_byte)
+            newline = detect_newline(source)
+            patcher.replace_span(path, (cut.start, cut.end), f"{indent}pass{newline}")
+        else:
+            patcher.replace_span(path, (cut.start, cut.end), "")
+        if not is_module_level:
+            return []
+        if language == cs.SupportedLanguage.PYTHON:
+            for all_edit in self._remove_from_py_all(source, name):
+                if all_edit.end <= cut.start or all_edit.start >= cut.end:
+                    patcher.replace_span(
+                        path, (all_edit.start, all_edit.end), all_edit.text
+                    )
+        return self._clean_importers(patcher, path, name)
+
     def _plan(
         self, qn: str, force: bool
     ) -> tuple[str, list[SymbolUsage], list[str], Patcher]:
@@ -275,17 +338,21 @@ class SymbolDeleter:
         label = str(definition["label"] or "")
         if label not in EDITABLE_LABELS:
             raise CrudRefused(cs.CRUD_NOT_EDITABLE.format(qn=qn, label=label))
-        usages = self._collect_usages(qn, label)
+        path = validate_repo_path(self.repo_root, definition["path"])
+        name = (definition["name"] or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]).split(
+            "(", maxsplit=1
+        )[0]
+        module_qn = base_module_qn(Path(path), self.project)
+        is_module_level = qn == f"{module_qn}{cs.SEPARATOR_DOT}{name}"
+        usages = self._collect_usages(qn, label, path, name, is_module_level)
         if usages and not force:
             raise CrudRefused(
                 cs.CRUD_DELETE_HAS_USAGES.format(qn=qn, count=len(usages)),
                 usages=usages,
             )
-        path = validate_repo_path(self.repo_root, definition["path"])
         patcher = Patcher(self.repo_root, parsers=self._parsers)
         source = patcher.source(path)
         language, root = parse_source(path, source, self._parsers)
-        name = (definition["name"] or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]).split("(")[0]
         node = find_definition_node(
             root,
             source,
@@ -296,21 +363,9 @@ class SymbolDeleter:
         )
         if node is None:
             raise CrudRefused(cs.EDIT_NO_DEFINITION.format(qn=qn, path=path))
-        outer = outer_definition_node(node)
-        cut = _cut_span(source, node)
-        if self._needs_python_pass(language, outer):
-            indent = line_indent(source, outer.start_byte)
-            newline = detect_newline(source)
-            patcher.replace_span(path, (cut.start, cut.end), f"{indent}pass{newline}")
-        else:
-            patcher.replace_span(path, (cut.start, cut.end), "")
-        if language == cs.SupportedLanguage.PYTHON:
-            for all_edit in self._remove_from_py_all(source, name):
-                if all_edit.end <= cut.start or all_edit.start >= cut.end:
-                    patcher.replace_span(
-                        path, (all_edit.start, all_edit.end), all_edit.text
-                    )
-        removed_imports = self._clean_importers(patcher, path, name)
+        removed_imports = self._queue_deletion_edits(
+            patcher, path, node, name, is_module_level
+        )
         return path, usages, removed_imports, patcher
 
     def preview(self, qn: str, force: bool = False) -> DeleteSymbolReport:

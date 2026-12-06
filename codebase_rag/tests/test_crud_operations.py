@@ -641,3 +641,191 @@ class TestCrudCliAndMcp:
             assert del_res["applied"] is True
         finally:
             ingestor.__exit__(None, None, None)
+
+
+class TestCrudEdgeCasesFromReviews:
+    def test_replace_preserves_same_line_preceding_code_and_inserts_late_imports(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "inline.js").write_text(
+            "function first() { return 1; } function second() { return 2; }\n",
+            encoding="utf-8",
+        )
+        (repo / "late.py").write_text(
+            "def early(x):\n    return x\n\nimport os\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            r_js = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.inline.second",
+                "function second() { return 20; }",
+                reingest=updater.reingest,
+            )
+            assert r_js.applied is True
+            js_text = (repo / "inline.js").read_text(encoding="utf-8")
+            assert "function first() { return 1; }" in js_text
+            assert "function second() { return 20; }" in js_text
+
+            r_py = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.late.early",
+                "def early(x):\n    return math.floor(x)\n",
+                imports=["import math"],
+                reingest=updater.reingest,
+            )
+            assert r_py.applied is True
+            py_text = (repo / "late.py").read_text(encoding="utf-8")
+            assert "import math" in py_text
+            assert "math.floor(x)" in py_text
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_add_method_to_inline_python_pass_class_and_local_import_ignored(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "inline_cls.py").write_text(
+            "class InlineEmpty: pass\n\n"
+            "def local_only():\n"
+            "    import math\n"
+            "    return math.pi\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            r = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.inline_cls.InlineEmpty",
+                "def area(self, r):\n    return math.pi * r\n",
+                imports=["import math"],
+                reingest=updater.reingest,
+            )
+            assert r.applied is True
+            text = (repo / "inline_cls.py").read_text(encoding="utf-8")
+            assert text.startswith("import math\n")
+            assert "class InlineEmpty:\n    def area(self, r):" in text
+            assert graph_query.definition(
+                ingestor.fetch_all,
+                project,
+                f"{project}.inline_cls.InlineEmpty.area",
+                repo,
+            )["found"]
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_add_symbol_detects_js_var_function_collision(self, tmp_path: Path) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "fns.js").write_text(
+            "function helper() { return 1; }\n", encoding="utf-8"
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            with pytest.raises(CrudRefused, match="already defines helper"):
+                add_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    "fns.js",
+                    "var helper = () => 2;",
+                    allow_duplicates=True,
+                    reingest=updater.reingest,
+                )
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_delete_single_line_class_method_keeps_class_and_scoped_all(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "box.js").write_text("class Box { only() {} }\n", encoding="utf-8")
+        (repo / "scoped.py").write_text(
+            '__all__ = ["save", "Service"]\n\n'
+            "def save():\n    return 1\n\n\n"
+            "class Service:\n    def save(self):\n        return 2\n",
+            encoding="utf-8",
+        )
+        (repo / "pkg").mkdir()
+        (repo / "pkg" / "lib.py").write_text(
+            "def exported():\n    return 1\n", encoding="utf-8"
+        )
+        (repo / "pkg" / "__init__.py").write_text(
+            "from .lib import exported\n", encoding="utf-8"
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            r_js = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.box.Box.only",
+                reingest=updater.reingest,
+            )
+            assert r_js.applied is True
+            assert "class Box" in (repo / "box.js").read_text(encoding="utf-8")
+            assert graph_query.definition(
+                ingestor.fetch_all, project, f"{project}.box.Box", repo
+            )["found"]
+
+            r_py = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.scoped.Service.save",
+                reingest=updater.reingest,
+            )
+            assert r_py.applied is True
+            scoped_text = (repo / "scoped.py").read_text(encoding="utf-8")
+            assert '__all__ = ["save", "Service"]' in scoped_text
+
+            # Re-exported symbol in pkg/__init__.py must be refused unless forced.
+            with pytest.raises(CrudRefused) as exc_info:
+                delete_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    f"{project}.pkg.lib.exported",
+                    reingest=updater.reingest,
+                )
+            assert any(u["path"] == "pkg/__init__.py" for u in exc_info.value.usages)
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_strict_replace_rejects_broken_caller_arity(self, tmp_path: Path) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "lib.py").write_text(
+            "def target(x):\n    return x + 1\n", encoding="utf-8"
+        )
+        (repo / "app.py").write_text(
+            "from lib import target\n\ndef run():\n    return target(1)\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            rolled = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.lib.target",
+                "def target(x, y):\n    return x + y\n",
+                strict=True,
+                reingest=updater.reingest,
+            )
+            assert rolled.applied is False
+            assert rolled.verdict is not None and not rolled.verdict.ok
+            assert "def target(x):" in (repo / "lib.py").read_text(encoding="utf-8")
+        finally:
+            ingestor.__exit__(None, None, None)

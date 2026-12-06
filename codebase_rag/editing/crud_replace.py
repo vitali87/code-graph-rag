@@ -78,19 +78,22 @@ class SymbolReplacer:
         newline = detect_newline(file_bytes)
         indent = line_indent(file_bytes, outer.start_byte)
         line_start = file_bytes.rfind(b"\n", 0, outer.start_byte) + 1
-        replacement = reindent_block(new_source, indent, newline).encode(
-            cs.ENCODING_UTF8
-        )
+        shares_prefix = bool(file_bytes[line_start : outer.start_byte].strip())
+        replace_start = outer.start_byte if shares_prefix else line_start
+        formatted = reindent_block(new_source, indent, newline)
+        if shares_prefix:
+            formatted = formatted.lstrip(" \t")
+        replacement = formatted.encode(cs.ENCODING_UTF8)
         if imp_edit := import_insertion_edit(file_bytes, root, imports, newline):
-            if imp_edit.end < line_start:
+            if imp_edit.end < replace_start or imp_edit.start >= outer.end_byte:
                 patcher.replace_span(
                     path, (imp_edit.start, imp_edit.end), imp_edit.text
                 )
-            elif imp_edit.start == imp_edit.end == line_start:
+            elif imp_edit.start == imp_edit.end == replace_start:
                 replacement = (
                     imp_edit.text + newline.encode(cs.ENCODING_UTF8) + replacement
                 )
-        patcher.replace_span(path, (line_start, outer.end_byte), replacement)
+        patcher.replace_span(path, (replace_start, outer.end_byte), replacement)
         return path, patcher
 
     def preview(

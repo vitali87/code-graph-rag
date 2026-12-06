@@ -273,10 +273,13 @@ def _check_sites_mapped(
     supplied every value); a site it left alone must read `ok` or be
     listed as unmapped. `too_many` is definitive either way.
     """
-    if expectation.operation != cs.CONTRACT_OP_CHANGE_SIGNATURE:
-        # Only a signature change owes a mapping per site; a rename or a
-        # move leaves every call's arguments as they were, and the delta's
-        # arity findings list pre-existing faults in the touched files.
+    if expectation.operation not in (
+        cs.CONTRACT_OP_CHANGE_SIGNATURE,
+        cs.CONTRACT_OP_REPLACE_SYMBOL,
+    ):
+        # Only a signature change or symbol replacement can change a callee's
+        # parameter list; a rename or move leaves every call's arguments as
+        # they were, and the delta's arity findings list pre-existing faults.
         return []
     unmapped = set(expectation.unmapped)
     bad: list[str] = []

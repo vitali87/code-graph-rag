@@ -12,7 +12,7 @@ from .. import constants as cs
 from ..language_spec import get_language_for_extension
 from ..sensitive_paths import is_git_internal, is_sensitive_path
 from .crud_types import CrudRefused
-from .move import _WRAPPERS, _definition_at, _import_block_end
+from .move import _IMPORT_TYPES, _WRAPPERS, _definition_at, _import_block_end
 from .patcher import SpanEdit
 from .rename import _name_token
 
@@ -205,6 +205,24 @@ def _first_class_body(root: Node) -> Node:
     return root
 
 
+_VAR_DECL_NODE_TYPES = frozenset(
+    {
+        cs.TS_LEXICAL_DECLARATION,
+        cs.TS_VARIABLE_DECLARATION,
+    }
+)
+
+
+def _extract_var_declarator_names(node: Node) -> list[str]:
+    names: list[str] = []
+    for child in node.named_children:
+        if child.type == "variable_declarator" and (
+            name := _extract_name_from_node(child)
+        ):
+            names.append(name)
+    return names
+
+
 def defined_names_in_snippet(
     snippet: str,
     language: cs.SupportedLanguage,
@@ -225,7 +243,26 @@ def defined_names_in_snippet(
             name := _extract_name_from_node(target)
         ):
             names.append(name)
+        elif target.type in _VAR_DECL_NODE_TYPES:
+            names.extend(_extract_var_declarator_names(target))
     return names
+
+
+_TOP_LEVEL_IMPORT_TYPES = _IMPORT_TYPES | frozenset(
+    {
+        "import_declaration",
+        "use_declaration",
+        "using_directive",
+    }
+)
+
+
+def _top_level_import_texts(root: Node) -> set[str]:
+    texts: set[str] = set()
+    for child in root.children:
+        if child.type in _TOP_LEVEL_IMPORT_TYPES and child.text:
+            texts.add(child.text.decode(cs.ENCODING_UTF8, errors="replace").strip())
+    return texts
 
 
 def import_insertion_edit(
@@ -234,11 +271,8 @@ def import_insertion_edit(
     cleaned = [line.strip() for line in imports if line.strip()]
     if not cleaned:
         return None
-    existing_lines = {
-        line.strip()
-        for line in source.decode(cs.ENCODING_UTF8, errors="replace").splitlines()
-    }
-    missing = [line for line in cleaned if line not in existing_lines]
+    existing = _top_level_import_texts(root)
+    missing = [line for line in cleaned if line not in existing]
     if not missing:
         return None
     at = _import_block_end(source, root)
@@ -250,9 +284,37 @@ def import_insertion_edit(
 
 def class_member_indent(source: bytes, class_node: Node, body: Node) -> str:
     for child in body.named_children:
-        if child.type != cs.TS_COMMENT:
-            return line_indent(source, child.start_byte)
+        if child.type == cs.TS_COMMENT:
+            continue
+        # An inline body like `class Empty: pass` shares the header line, so
+        # its line indent is the class indent rather than a member indent.
+        if child.start_point[0] == class_node.start_point[0]:
+            break
+        return line_indent(source, child.start_byte)
     return line_indent(source, class_node.start_byte) + _INDENT_FALLBACK
+
+
+def _python_class_insertion_edit(
+    source: bytes, class_node: Node, body: Node, snippet: str, newline: str
+) -> SpanEdit:
+    indent = class_member_indent(source, class_node, body)
+    formatted = reindent_block(snippet, indent, newline)
+    stmts = [c for c in body.named_children if c.type != cs.TS_COMMENT]
+    if len(stmts) == 1 and stmts[0].type == "pass_statement":
+        line_start = source.rfind(b"\n", 0, stmts[0].start_byte) + 1
+        line_end = source.find(b"\n", stmts[0].end_byte)
+        end = len(source) if line_end < 0 else line_end + 1
+        if source[line_start : stmts[0].start_byte].strip():
+            # Inline `class Empty: pass`: preserve the class header up to `:`.
+            colon = source.rfind(b":", class_node.start_byte, stmts[0].start_byte)
+            replace_from = colon + 1 if colon >= 0 else stmts[0].start_byte
+            payload = f"{newline}{formatted}{newline}"
+            return SpanEdit(replace_from, end, payload.encode(cs.ENCODING_UTF8))
+        return SpanEdit(line_start, end, (formatted + newline).encode(cs.ENCODING_UTF8))
+    line_end = source.find(b"\n", body.end_byte)
+    pos = len(source) if line_end < 0 else line_end + 1
+    prefix = newline if pos > 0 and source[:pos].endswith(b"\n") else newline * 2
+    return SpanEdit(pos, pos, (prefix + formatted + newline).encode(cs.ENCODING_UTF8))
 
 
 def class_insertion_edit(
@@ -266,23 +328,10 @@ def class_insertion_edit(
     body = class_node.child_by_field_name(cs.FIELD_BODY)
     if body is None:
         raise CrudRefused(cs.CRUD_NO_CLASS_BODY.format(qn="", path=""))
+    if language == cs.SupportedLanguage.PYTHON:
+        return _python_class_insertion_edit(source, class_node, body, snippet, newline)
     indent = class_member_indent(source, class_node, body)
     formatted = reindent_block(snippet, indent, newline)
-    if language == cs.SupportedLanguage.PYTHON:
-        stmts = [c for c in body.named_children if c.type != cs.TS_COMMENT]
-        if len(stmts) == 1 and stmts[0].type == "pass_statement":
-            line_start = source.rfind(b"\n", 0, stmts[0].start_byte) + 1
-            line_end = source.find(b"\n", stmts[0].end_byte)
-            end = len(source) if line_end < 0 else line_end + 1
-            return SpanEdit(
-                line_start, end, (formatted + newline).encode(cs.ENCODING_UTF8)
-            )
-        line_end = source.find(b"\n", body.end_byte)
-        pos = len(source) if line_end < 0 else line_end + 1
-        prefix = newline if pos > 0 and source[:pos].endswith(b"\n") else newline * 2
-        return SpanEdit(
-            pos, pos, (prefix + formatted + newline).encode(cs.ENCODING_UTF8)
-        )
     close_brace = source.rfind(_BRACE_CLOSE, body.start_byte, body.end_byte)
     if close_brace < 0:
         raise CrudRefused(cs.CRUD_NO_CLASS_BODY.format(qn="", path=""))
