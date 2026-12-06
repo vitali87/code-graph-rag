@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -19,13 +20,24 @@ def read_source_lines(file_path: Path, encoding: str = ENCODING_UTF8) -> list[st
     # The indexer parsed a Python source in the encoding it declares, and
     # the lines it recorded are lines of that text (issue #2445).
     # Any other UTF-16/32 source with a BOM was parsed as its decoded text
-    # too (issue #3153).
+    # too (issue #3153). Non-Python files with legacy/non-UTF-8 bytes in
+    # comments or strings are indexed on raw bytes (#1797) and must still
+    # yield their lines with U+FFFD replacement rather than failing the
+    # whole file (issue #3152).
     declared = (
         decode_python_source(raw_bytes, file_path)
         if file_path.suffix in PY_EXTENSIONS
         else decode_wide_source(raw_bytes, file_path)
     )
-    text = raw_bytes.decode(encoding) if declared is None else declared
+    if declared is not None:
+        text = declared
+    elif encoding == ENCODING_UTF8 and file_path.suffix not in PY_EXTENSIONS:
+        fallback_codec = (
+            cs.ENCODING_UTF8_SIG if raw_bytes.startswith(codecs.BOM_UTF8) else encoding
+        )
+        text = raw_bytes.decode(fallback_codec, errors=cs.DECODE_ERRORS_REPLACE)
+    else:
+        text = raw_bytes.decode(encoding)
     return text.splitlines(keepends=True)
 
 

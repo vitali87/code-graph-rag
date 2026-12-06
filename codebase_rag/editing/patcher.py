@@ -33,7 +33,11 @@ from tree_sitter import Node, Parser
 from .. import constants as cs
 from ..language_spec import get_language_for_extension
 from ..parser_loader import load_parsers
-from ..utils.source_encoding import encode_source, python_source_view
+from ..utils.source_encoding import (
+    SourceEncodingError,
+    encode_source,
+    strict_python_source_view,
+)
 
 
 class SpanEdit(NamedTuple):
@@ -437,9 +441,15 @@ class Patcher:
                     # A file that vanished or became unreadable between the
                     # check and the read is the same refusal as a missing one.
                     raise PatcherError(cs.PATCH_NO_FILE.format(path=key)) from error
-            view, codec = python_source_view(
-                raw, _language_for(Path(key)), self.repo_root / key
-            )
+            try:
+                view, codec = strict_python_source_view(
+                    raw,
+                    _language_for(Path(key)),
+                    self.repo_root / key,
+                    display_path=key,
+                )
+            except SourceEncodingError as error:
+                raise PatcherError(str(error)) from error
             if codec is not None:
                 self._codecs[key] = codec
             self._sources[key] = view

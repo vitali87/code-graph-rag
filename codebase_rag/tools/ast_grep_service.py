@@ -16,10 +16,16 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from .. import constants as cs
+from .. import logs as ls
 from ..config import load_ignore_patterns
 from ..language_spec import get_language_for_extension
 from ..types_defs import StructuralReplaceChange, StructuralSearchMatch
 from ..utils.path_utils import is_regular_file, is_symlink_entry, should_skip_path
+from ..utils.source_encoding import (
+    SourceEncodingError,
+    decode_for_edit,
+    encode_for_edit,
+)
 
 if TYPE_CHECKING:
     from ast_grep_py import SgNode
@@ -66,6 +72,14 @@ def _deepest_cause(error: str) -> str:
         if (match := cs.AST_GREP_CAUSE.match(line))
     ]
     return causes[-1] if causes else chain.strip().split("\n", 1)[0]
+
+
+def format_skipped_files(output: str, skipped: list[str]) -> str:
+    """Append a skipped-undecodable-files note when any file was skipped."""
+    if not skipped:
+        return output
+    notes = "\n".join(f"- {note}" for note in skipped)
+    return f"{output}\n\n{cs.AST_GREP_SKIPPED_HEADER}\n{notes}"
 
 
 class AstGrepService:
@@ -160,11 +174,28 @@ class AstGrepService:
         return out
 
     @staticmethod
-    def _read(path: Path) -> str | None:
+    def _read_with_codec(
+        path: Path, rel: str, skipped: list[str] | None = None
+    ) -> tuple[str, str] | None:
         try:
-            return path.read_text(encoding=cs.ENCODING_UTF8)
-        except (OSError, UnicodeDecodeError):
+            raw = path.read_bytes()
+        except OSError:
             return None
+        try:
+            text, codec, _errors = decode_for_edit(
+                raw, path, allow_surrogateescape=False, display_path=rel
+            )
+            return text, codec
+        except SourceEncodingError as exc:
+            logger.warning(ls.AST_GREP_SKIPPED_UNDECODABLE.format(path=rel, error=exc))
+            if skipped is not None:
+                skipped.append(str(exc))
+            return None
+
+    @staticmethod
+    def _read(path: Path) -> str | None:
+        decoded = AstGrepService._read_with_codec(path, str(path))
+        return decoded[0] if decoded is not None else None
 
     @staticmethod
     def _root(source: str, ast_grep_lang: str) -> SgNode:
@@ -191,12 +222,15 @@ class AstGrepService:
         pattern: str,
         language: str | None = None,
         max_results: int = cs.AST_GREP_MAX_RESULTS,
+        *,
+        skipped: list[str] | None = None,
     ) -> list[StructuralSearchMatch]:
         results: list[StructuralSearchMatch] = []
         for abs_path, rel, ast_grep_lang in self._iter_source_files(language):
-            source = self._read(abs_path)
-            if source is None:
+            decoded = self._read_with_codec(abs_path, rel, skipped)
+            if decoded is None:
                 continue
+            source, _codec = decoded
             for match in self._find_all(self._root(source, ast_grep_lang), pattern):
                 rng = match.range()
                 results.append(
@@ -241,12 +275,15 @@ class AstGrepService:
         rewrite: str,
         language: str | None = None,
         dry_run: bool = True,
+        *,
+        skipped: list[str] | None = None,
     ) -> list[StructuralReplaceChange]:
-        changes: list[StructuralReplaceChange] = []
+        planned: list[tuple[Path, bytes, StructuralReplaceChange]] = []
         for abs_path, rel, ast_grep_lang in self._iter_source_files(language):
-            source = self._read(abs_path)
-            if source is None:
+            decoded = self._read_with_codec(abs_path, rel, skipped)
+            if decoded is None:
                 continue
+            source, codec = decoded
             root = self._root(source, ast_grep_lang)
             matches = self._find_all(root, pattern)
             if not matches:
@@ -255,6 +292,7 @@ class AstGrepService:
             new_source = root.commit_edits(edits)
             if new_source == source:
                 continue
+            encoded = encode_for_edit(new_source, codec, abs_path, display_path=rel)
             diff = "".join(
                 difflib.unified_diff(
                     source.splitlines(keepends=True),
@@ -263,14 +301,19 @@ class AstGrepService:
                     tofile=rel,
                 )
             )
-            if not dry_run:
-                abs_path.write_text(new_source, encoding=cs.ENCODING_UTF8)
-            changes.append(
-                StructuralReplaceChange(
-                    file=rel,
-                    matches=len(matches),
-                    diff=diff,
-                    applied=not dry_run,
+            planned.append(
+                (
+                    abs_path,
+                    encoded,
+                    StructuralReplaceChange(
+                        file=rel,
+                        matches=len(matches),
+                        diff=diff,
+                        applied=not dry_run,
+                    ),
                 )
             )
-        return changes
+        if not dry_run:
+            for abs_path, encoded, _change in planned:
+                abs_path.write_bytes(encoded)
+        return [change for _path, _encoded, change in planned]

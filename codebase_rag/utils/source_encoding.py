@@ -127,14 +127,255 @@ def decode_wide_source(source: bytes, path: Path) -> str | None:
     return _decode(source[len(bom) :], codec, path)
 
 
-def encode_source(text: str, codec: str) -> bytes:
+def encode_source(
+    text: str, codec: str, *, errors: str = cs.DECODE_ERRORS_STRICT
+) -> bytes:
     """`text` written back in the codec `python_source_view` reported.
 
     A wide source gets the BOM it was read with in front again: the codec
     names one byte order, and the mark is not part of the text.
     """
     bom = next((mark for mark, wide, _ in _WIDE_BOMS if wide == codec), b"")
-    return bom + text.encode(codec)
+    return bom + text.encode(codec, errors=errors)
+
+
+class SourceEncodingError(Exception):
+    """Raised when a source file's declared or expected encoding cannot be
+    honoured by a reader or editor (issues #3334, #3152)."""
+
+    def __init__(
+        self,
+        path: str,
+        codec: str,
+        message: str,
+        *,
+        is_binary: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.path = path
+        self.codec = codec
+        self.is_binary = is_binary
+
+
+def _validate_python_codec(cookie: str, display: str) -> None:
+    try:
+        codecs.lookup(cookie)
+    except LookupError as exc:
+        raise SourceEncodingError(
+            display,
+            cookie,
+            cs.SOURCE_ENCODING_UNKNOWN.format(path=display, codec=cookie),
+        ) from exc
+    try:
+        ascii_compatible = cs.ASCII_BYTES.decode(cookie) == _ASCII_TEXT
+    except (LookupError, UnicodeError):
+        ascii_compatible = False
+    if not ascii_compatible:
+        raise SourceEncodingError(
+            display,
+            cookie,
+            cs.SOURCE_ENCODING_UNSUPPORTED.format(path=display, codec=cookie),
+        )
+
+
+def _decode_strict(source: bytes, codec: str, display: str) -> str:
+    try:
+        return source.decode(codec)
+    except UnicodeError as exc:
+        raise SourceEncodingError(
+            display,
+            codec,
+            cs.SOURCE_ENCODING_UNDECODABLE.format(path=display, codec=codec, error=exc),
+        ) from exc
+
+
+def _decode_python_strict(source: bytes, display: str) -> tuple[str, str]:
+    """Decode Python `source` honouring PEP 263 strictly; raise on failure."""
+    if source.startswith(codecs.BOM_UTF8):
+        cookie = _coding_cookie(source[len(codecs.BOM_UTF8) :])
+        if cookie is not None and not _is_utf8(cookie):
+            raise SourceEncodingError(
+                display,
+                cookie,
+                cs.SOURCE_ENCODING_BOM_CONFLICT.format(path=display, codec=cookie),
+            )
+        return _decode_strict(
+            source, cs.ENCODING_UTF8_SIG, display
+        ), cs.ENCODING_UTF8_SIG
+    if (cookie := _coding_cookie(source)) is not None:
+        _validate_python_codec(cookie, display)
+        return _decode_strict(source, cookie, display), cookie
+    return _decode_strict(source, cs.ENCODING_UTF8, display), cs.ENCODING_UTF8
+
+
+def _decode_other_utf8(source: bytes) -> tuple[str, str] | None:
+    codec = (
+        cs.ENCODING_UTF8_SIG if source.startswith(codecs.BOM_UTF8) else cs.ENCODING_UTF8
+    )
+    try:
+        return source.decode(codec), codec
+    except UnicodeError:
+        return None
+
+
+def decode_for_edit(
+    source: bytes,
+    path: Path,
+    *,
+    allow_surrogateescape: bool = True,
+    display_path: str | None = None,
+) -> tuple[str, str, str]:
+    """Decode `source` for an in-place edit, returning `(text, codec, errors)`.
+
+    Python files follow PEP 263 strictly and refuse an unusable declaration.
+    Wide UTF-16/32 BOM files decode in their BOM byte order. Other non-UTF-8
+    text files (without NUL bytes) round-trip untouched bytes via
+    `surrogateescape`, or via `latin-1` when the caller (e.g. Rust PyO3)
+    cannot accept lone surrogates.
+    """
+    display = display_path if display_path is not None else str(path)
+    if path.suffix in cs.PY_EXTENSIONS:
+        text, codec = _decode_python_strict(source, display)
+        return text, codec, cs.DECODE_ERRORS_STRICT
+    if (wide := _wide_bom(source)) is not None:
+        bom, codec, _reader_codec = wide
+        return (
+            _decode_strict(source[len(bom) :], codec, display),
+            codec,
+            cs.DECODE_ERRORS_STRICT,
+        )
+    if (utf8 := _decode_other_utf8(source)) is not None:
+        return utf8[0], utf8[1], cs.DECODE_ERRORS_STRICT
+    if b"\x00" in source:
+        raise SourceEncodingError(
+            display,
+            cs.ENCODING_UTF8,
+            cs.SOURCE_ENCODING_BINARY.format(path=display),
+            is_binary=True,
+        )
+    if allow_surrogateescape:
+        codec = (
+            cs.ENCODING_UTF8_SIG
+            if source.startswith(codecs.BOM_UTF8)
+            else cs.ENCODING_UTF8
+        )
+        return (
+            source.decode(codec, errors=cs.DECODE_ERRORS_SURROGATEESCAPE),
+            codec,
+            cs.DECODE_ERRORS_SURROGATEESCAPE,
+        )
+    return (
+        source.decode(cs.ENCODING_LATIN1),
+        cs.ENCODING_LATIN1,
+        cs.DECODE_ERRORS_STRICT,
+    )
+
+
+def decode_for_read(
+    source: bytes, path: Path, *, display_path: str | None = None
+) -> str:
+    """Decode `source` as valid Unicode for display/read tools.
+
+    Python files follow PEP 263 strictly (raising `SourceEncodingError` on
+    unusable declarations or undeclared non-UTF-8 bytes). Non-Python files
+    honour wide/UTF-8 BOMs, reject binary files containing NUL bytes, and
+    decode legacy single-byte encodings with U+FFFD replacement so callers
+    never emit lone surrogates into JSON or stdout (issue #3152).
+    """
+    display = display_path if display_path is not None else str(path)
+    if path.suffix in cs.PY_EXTENSIONS:
+        text, _codec = _decode_python_strict(source, display)
+        return text
+    if (wide := _wide_bom(source)) is not None:
+        bom, codec, _reader_codec = wide
+        return _decode_strict(source[len(bom) :], codec, display)
+    if (utf8 := _decode_other_utf8(source)) is not None:
+        return utf8[0]
+    if b"\x00" in source:
+        raise SourceEncodingError(
+            display,
+            cs.ENCODING_UTF8,
+            cs.SOURCE_ENCODING_BINARY.format(path=display),
+            is_binary=True,
+        )
+    codec = (
+        cs.ENCODING_UTF8_SIG if source.startswith(codecs.BOM_UTF8) else cs.ENCODING_UTF8
+    )
+    return source.decode(codec, errors=cs.DECODE_ERRORS_REPLACE)
+
+
+def encode_for_edit(
+    text: str,
+    codec: str,
+    path: Path,
+    *,
+    errors: str = cs.DECODE_ERRORS_STRICT,
+    display_path: str | None = None,
+) -> bytes:
+    """Encode edited `text` back to bytes, raising `SourceEncodingError` if
+    `codec` cannot represent the new text."""
+    display = display_path if display_path is not None else str(path)
+    try:
+        return encode_source(text, codec, errors=errors)
+    except UnicodeError as exc:
+        raise SourceEncodingError(
+            display,
+            codec,
+            cs.PATCH_UNENCODABLE.format(path=display, codec=codec),
+        ) from exc
+
+
+def encode_full_file(
+    new_content: str,
+    existing_bytes: bytes,
+    path: Path,
+    *,
+    display_path: str | None = None,
+) -> bytes:
+    """Encode a full-file replacement preserving declared/BOM encodings."""
+    display = display_path if display_path is not None else str(path)
+    if path.suffix in cs.PY_EXTENSIONS:
+        header = new_content.encode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_REPLACE)
+        if (cookie := _coding_cookie(header)) is not None:
+            _validate_python_codec(cookie, display)
+            return encode_for_edit(new_content, cookie, path, display_path=display)
+        codec = (
+            cs.ENCODING_UTF8_SIG
+            if existing_bytes.startswith(codecs.BOM_UTF8)
+            else cs.ENCODING_UTF8
+        )
+        return encode_for_edit(new_content, codec, path, display_path=display)
+    if (wide := _wide_bom(existing_bytes)) is not None:
+        return encode_for_edit(new_content, wide[1], path, display_path=display)
+    codec = (
+        cs.ENCODING_UTF8_SIG
+        if existing_bytes.startswith(codecs.BOM_UTF8)
+        else cs.ENCODING_UTF8
+    )
+    return encode_for_edit(new_content, codec, path, display_path=display)
+
+
+def strict_python_source_view(
+    source: bytes,
+    language: cs.SupportedLanguage | None,
+    path: Path,
+    *,
+    display_path: str | None = None,
+) -> tuple[bytes, str | None]:
+    """`python_source_view` for editors that refuse an unhonourable Python
+    declaration or broken wide BOM instead of silently patching raw bytes
+    (issue #3334)."""
+    display = display_path if display_path is not None else str(path)
+    if language == cs.SupportedLanguage.PYTHON:
+        text, codec = _decode_python_strict(source, display)
+        if _is_utf8(codec):
+            return source, None
+        return text.encode(cs.ENCODING_UTF8), codec
+    if (wide := _wide_bom(source)) is not None:
+        bom, codec, _reader_codec = wide
+        text = _decode_strict(source[len(bom) :], codec, display)
+        return text.encode(cs.ENCODING_UTF8), codec
+    return source, None
 
 
 def decode_python_source(source: bytes, path: Path) -> str | None:

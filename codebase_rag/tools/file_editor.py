@@ -21,6 +21,13 @@ from ..parser_loader import load_parsers
 from ..schemas import EditResult
 from ..sensitive_paths import is_git_internal
 from ..types_defs import AfterWrite, FunctionMatch
+from ..utils.source_encoding import (
+    SourceEncodingError,
+    decode_for_edit,
+    encode_for_edit,
+    encode_full_file,
+    grammar_bytes,
+)
 from . import tool_descriptions as td
 
 _LINE_BREAK = re.compile(r"\r\n?")
@@ -86,13 +93,15 @@ def _ambiguous_lines(text: _StoredText, starts: list[int]) -> str:
 
 
 def _node_source(node: Node) -> str | None:
-    return node.text.decode(cs.ENCODING_UTF8) if node.text is not None else None
+    if node.text is None:
+        return None
+    return node.text.decode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_REPLACE)
 
 
 def _node_name(node: Node) -> str | None:
     name_node = node.child_by_field_name(cs.FIELD_NAME)
     if name_node and name_node.text:
-        return name_node.text.decode(cs.ENCODING_UTF8)
+        return name_node.text.decode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_REPLACE)
     return None
 
 
@@ -206,9 +215,9 @@ class FileEditor:
             logger.warning(ls.EDITOR_NO_PARSER.format(path=file_path))
             return None
 
-        with open(file_path, "rb") as f:
-            content = f.read()
-
+        file_path_obj = Path(file_path)
+        lang_name = get_language_for_extension(self._get_real_extension(file_path_obj))
+        content = grammar_bytes(file_path_obj.read_bytes(), lang_name, file_path_obj)
         tree = parser.parse(content)
         return tree.root_node
 
@@ -262,8 +271,10 @@ class FileEditor:
 
     def apply_patch_to_file(self, file_path: str, patch_text: str) -> bool:
         try:
-            with open(file_path, encoding=cs.ENCODING_UTF8) as f:
-                original_content = f.read()
+            path_obj = Path(file_path)
+            original_content, codec, errors = decode_for_edit(
+                path_obj.read_bytes(), path_obj, display_path=file_path
+            )
 
             patches = self.dmp.patch_fromText(patch_text)
 
@@ -273,8 +284,10 @@ class FileEditor:
                 logger.warning(ls.EDITOR_PATCH_FAILED.format(path=file_path))
                 return False
 
-            with open(file_path, "w", encoding=cs.ENCODING_UTF8) as f:
-                f.write(new_content)
+            encoded = encode_for_edit(
+                new_content, codec, path_obj, errors=errors, display_path=file_path
+            )
+            path_obj.write_bytes(encoded)
 
             logger.success(ls.EDITOR_PATCH_SUCCESS.format(path=file_path))
             return True
@@ -287,6 +300,65 @@ class FileEditor:
         self, file_path: str, target_block: str, replacement_block: str
     ) -> bool:
         return self.apply_code_block(file_path, target_block, replacement_block).success
+
+    def _apply_surgical_edit(
+        self,
+        full_path: Path,
+        file_path: str,
+        target_block: str,
+        replacement_block: str,
+        failed: EditResult,
+    ) -> EditResult:
+        decoded, codec, errors = decode_for_edit(
+            full_path.read_bytes(), full_path, display_path=file_path
+        )
+        text = _StoredText(decoded)
+
+        target = _in_view(target_block)
+        starts = text.match_starts(target)
+        if not starts:
+            logger.error(ls.EDITOR_BLOCK_NOT_FOUND.format(path=file_path))
+            logger.debug(ls.EDITOR_LOOKING_FOR, block=repr(target_block))
+            return failed
+
+        # Replacing the first of several matches edits a place the caller
+        # may not have meant, so an ambiguous target changes nothing.
+        if len(starts) > 1:
+            logger.warning(
+                ls.EDITOR_MULTIPLE_OCCURRENCES.format(path=file_path, count=len(starts))
+            )
+            return EditResult(
+                file_path=file_path,
+                error_message=cs.MSG_SURGICAL_AMBIGUOUS.format(
+                    path=file_path,
+                    count=len(starts),
+                    lines=_ambiguous_lines(text, starts),
+                ),
+            )
+
+        begin = text.stored_offset(starts[0])
+        end = text.stored_offset(starts[0] + len(target))
+        replacement = _in_view(replacement_block).replace(cs.LINE_FEED, text.newline())
+        original_content = text.stored
+        modified_content = (
+            original_content[:begin] + replacement + original_content[end:]
+        )
+        if original_content == modified_content:
+            logger.warning(ls.EDITOR_NO_CHANGES_IDENTICAL)
+            return failed
+
+        patches = self.dmp.patch_make(original_content, modified_content)
+        patched_content, results = self.dmp.patch_apply(patches, original_content)
+        if not all(results):
+            logger.error(ls.EDITOR_SURGICAL_FAILED)
+            return failed
+
+        encoded = encode_for_edit(
+            patched_content, codec, full_path, errors=errors, display_path=file_path
+        )
+        full_path.write_bytes(encoded)
+        logger.success(ls.TOOL_FILE_EDIT_SURGICAL_SUCCESS.format(path=file_path))
+        return EditResult(file_path=file_path)
 
     def apply_code_block(
         self, file_path: str, target_block: str, replacement_block: str
@@ -309,67 +381,13 @@ class FileEditor:
                 logger.error(ls.EDITOR_FILE_NOT_FOUND.format(path=file_path))
                 return failed
 
-            with open(
-                full_path, encoding=cs.ENCODING_UTF8, newline=cs.NEWLINE_UNTRANSLATED
-            ) as f:
-                text = _StoredText(f.read())
-
-            target = _in_view(target_block)
-            starts = text.match_starts(target)
-            if not starts:
-                logger.error(ls.EDITOR_BLOCK_NOT_FOUND.format(path=file_path))
-                logger.debug(ls.EDITOR_LOOKING_FOR, block=repr(target_block))
-                return failed
-
-            # Replacing the first of several matches edits a place the caller
-            # may not have meant, so an ambiguous target changes nothing.
-            if len(starts) > 1:
-                logger.warning(
-                    ls.EDITOR_MULTIPLE_OCCURRENCES.format(
-                        path=file_path, count=len(starts)
-                    )
-                )
-                return EditResult(
-                    file_path=file_path,
-                    error_message=cs.MSG_SURGICAL_AMBIGUOUS.format(
-                        path=file_path,
-                        count=len(starts),
-                        lines=_ambiguous_lines(text, starts),
-                    ),
-                )
-
-            begin = text.stored_offset(starts[0])
-            end = text.stored_offset(starts[0] + len(target))
-            replacement = _in_view(replacement_block).replace(
-                cs.LINE_FEED, text.newline()
-            )
-            original_content = text.stored
-            modified_content = (
-                original_content[:begin] + replacement + original_content[end:]
+            return self._apply_surgical_edit(
+                full_path, file_path, target_block, replacement_block, failed
             )
 
-            if original_content == modified_content:
-                logger.warning(ls.EDITOR_NO_CHANGES_IDENTICAL)
-                return failed
-
-            patches = self.dmp.patch_make(original_content, modified_content)
-            patched_content, results = self.dmp.patch_apply(patches, original_content)
-
-            if not all(results):
-                logger.error(ls.EDITOR_SURGICAL_FAILED)
-                return failed
-
-            with open(
-                full_path,
-                "w",
-                encoding=cs.ENCODING_UTF8,
-                newline=cs.NEWLINE_UNTRANSLATED,
-            ) as f:
-                f.write(patched_content)
-
-            logger.success(ls.TOOL_FILE_EDIT_SURGICAL_SUCCESS.format(path=file_path))
-            return EditResult(file_path=file_path)
-
+        except SourceEncodingError as e:
+            logger.warning(ls.EDITOR_SURGICAL_ERROR.format(error=e))
+            return EditResult(file_path=file_path, error_message=str(e))
         except ValueError:
             logger.error(ls.FILE_OUTSIDE_ROOT.format(action=cs.FileAction.EDIT))
             return failed
@@ -402,17 +420,23 @@ class FileEditor:
                 return EditResult(file_path=str(file_path), error_message=error_msg)
 
             async with self._write_lock:
-                await asyncio.to_thread(
-                    file_path.write_text, new_content, encoding=cs.ENCODING_UTF8
-                )
+                await asyncio.to_thread(self._write_full_file, file_path, new_content)
 
             logger.success(ls.TOOL_FILE_EDIT_SUCCESS.format(path=file_path))
             return EditResult(file_path=str(file_path), success=True)
 
+        except SourceEncodingError as e:
+            logger.warning(ls.FILE_EDITOR_ERR_EDIT.format(path=file_path, error=e))
+            return EditResult(file_path=str(file_path), error_message=str(e))
         except Exception as e:
             error_msg = ls.UNEXPECTED.format(error=e)
             logger.error(ls.FILE_EDITOR_ERR_EDIT.format(path=file_path, error=e))
             return EditResult(file_path=str(file_path), error_message=error_msg)
+
+    @staticmethod
+    def _write_full_file(file_path: Path, new_content: str) -> None:
+        encoded = encode_full_file(new_content, file_path.read_bytes(), file_path)
+        file_path.write_bytes(encoded)
 
 
 def create_file_editor_tool(
