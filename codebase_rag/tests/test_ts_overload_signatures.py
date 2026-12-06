@@ -860,3 +860,169 @@ def test_the_heuristic_refusal_still_guards_a_real_fan_out(tmp_path: Path) -> No
     with pytest.raises(RenameRefused):
         rename(root, store.fetch_all, PROJECT, f"{PROJECT}.dup.dup", "once")
     assert (root / "dup.js").read_text(encoding="utf-8") == text
+
+
+# --- concrete JS/TS class get/set accessor pairs (#2457) ------------------------
+
+
+CONCRETE_ACCESSOR_TS = """\
+export class Box {
+  private _v = 0;
+  get value(): number {
+    return this._v;
+  }
+  set value(v: number) {
+    this._v = v;
+  }
+}
+"""
+
+CONCRETE_ACCESSOR_JS = """\
+export class Box {
+  constructor() {
+    this._v = 0;
+  }
+  get value() {
+    return this._v;
+  }
+  set value(v) {
+    this._v = v;
+  }
+}
+"""
+
+STATIC_AND_INSTANCE_ACCESSORS_TS = """\
+export class Box {
+  private static _sv = 0;
+  private _v = 0;
+  static get value(): number {
+    return Box._sv;
+  }
+  static set value(v: number) {
+    Box._sv = v;
+  }
+  get value(): number {
+    return this._v;
+  }
+  set value(v: number) {
+    this._v = v;
+  }
+}
+"""
+
+SUBCLASS_ACCESSORS_TS = """\
+export class Base {
+  protected _v = 0;
+  get value(): number {
+    return this._v;
+  }
+  set value(v: number) {
+    this._v = v;
+  }
+}
+export class Sub extends Base {
+  get value(): number {
+    return this._v + 1;
+  }
+  set value(v: number) {
+    this._v = v - 1;
+  }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("filename", "source", "start_suffix"),
+    [
+        pytest.param("box.ts", CONCRETE_ACCESSOR_TS, "", id="ts-from-getter"),
+        pytest.param(
+            "box.ts", CONCRETE_ACCESSOR_TS, f"{cs.DUP_QN_MARKER}6", id="ts-from-setter"
+        ),
+        pytest.param("box.js", CONCRETE_ACCESSOR_JS, "", id="js-from-getter"),
+        pytest.param(
+            "box.js", CONCRETE_ACCESSOR_JS, f"{cs.DUP_QN_MARKER}8", id="js-from-setter"
+        ),
+    ],
+)
+def test_concrete_js_ts_accessor_pair_renames_as_a_unit(
+    tmp_path: Path, filename: str, source: str, start_suffix: str
+) -> None:
+    root, _store = _renamed(
+        tmp_path,
+        {filename: source},
+        f"{PROJECT}.box.Box.value{start_suffix}",
+        "amount",
+    )
+    assert (root / filename).read_text(encoding="utf-8") == source.replace(
+        "value", "amount"
+    )
+    if filename.endswith(".ts"):
+        _assert_type_checks(root / filename)
+
+
+def test_concrete_ts_static_and_instance_accessor_pairs_stay_separate(
+    tmp_path: Path,
+) -> None:
+    root, _store = _renamed(
+        tmp_path,
+        {"box.ts": STATIC_AND_INSTANCE_ACCESSORS_TS},
+        f"{PROJECT}.box.Box.value{cs.DUP_QN_MARKER}10",
+        "amount",
+    )
+    text = (root / "box.ts").read_text(encoding="utf-8")
+    assert "static get value(): number {" in text
+    assert "static set value(v: number) {" in text
+    assert "  get amount(): number {" in text
+    assert "  set amount(v: number) {" in text
+    _assert_type_checks(root / "box.ts")
+
+
+def test_concrete_ts_subclass_accessor_pairs_rename_together(tmp_path: Path) -> None:
+    root, _store = _renamed(
+        tmp_path,
+        {"sub.ts": SUBCLASS_ACCESSORS_TS},
+        f"{PROJECT}.sub.Base.value",
+        "amount",
+    )
+    assert (root / "sub.ts").read_text(encoding="utf-8") == (
+        SUBCLASS_ACCESSORS_TS.replace("value", "amount")
+    )
+    _assert_type_checks(root / "sub.ts")
+
+
+def test_concrete_ts_decorated_and_read_accessor_pair_renames_cleanly(
+    tmp_path: Path,
+) -> None:
+    source = (
+        "function logged(_t: object, _k: string) {}\n"
+        "export class Box {\n"
+        "  private _v = 0;\n"
+        "  @logged\n"
+        "  get value(): number {\n"
+        "    return this._v;\n"
+        "  }\n"
+        "  @logged\n"
+        "  set value(v: number) {\n"
+        "    this._v = v;\n"
+        "  }\n"
+        "}\n"
+        "export function read(b: Box): number {\n"
+        "  return b.value;\n"
+        "}\n"
+    )
+    root = tmp_path / PROJECT
+    store, updater = _index(root, {"dec.ts": source})
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.dec.Box.value",
+        "amount",
+        allow_heuristic=True,
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    assert report.verdict is not None and report.verdict.ok
+    assert (root / "dec.ts").read_text(encoding="utf-8") == source.replace(
+        "value", "amount"
+    )
