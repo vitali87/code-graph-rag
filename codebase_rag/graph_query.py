@@ -1775,6 +1775,7 @@ def _bfs_shortest_path(
     allowed: frozenset[str],
 ) -> list[PathHop] | None:
     prefix = _prefix(project_name)
+    owns = _owner_check(fetch_all, project_name)
     visited = {source_qn}
     frontier = [source_qn]
     parents: dict[str, PathHop] = {}
@@ -1789,7 +1790,7 @@ def _bfs_shortest_path(
         for row in sorted(rows, key=_edge_sort_key):
             rel_type = str(row.get(cs.KEY_REL_TYPE) or "")
             dst = str(row.get("dst") or "")
-            if not dst or rel_type not in allowed or dst in visited:
+            if not dst or rel_type not in allowed or dst in visited or not owns(dst):
                 continue
             visited.add(dst)
             parents[dst] = _row_to_hop(row)

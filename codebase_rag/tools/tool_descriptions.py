@@ -404,8 +404,8 @@ MCP_CHECK = (
     "(`base`, default `HEAD`): symbols added/removed/renamed, dangling callers "
     "and importers, call-site arity findings, new duplicates, new import "
     "cycles, and tests reaching the edited symbols. With `isolated=true` "
-    "(default), restores the graph and hash cache after measuring so repeated "
-    "checks compare against the same baseline."
+    "(default), runs read-only and leaves the shared graph untouched; "
+    "`isolated=false` updates the shared graph and is refused under `--read-only`."
 )
 MCP_GRAPH_STATS = (
     "Return node label counts, relationship type counts, and (when unscoped "
@@ -421,11 +421,13 @@ MCP_FIND_PATH = (
     + _MCP_DETERMINISTIC_NOTE
 )
 MCP_RUN_CYPHER = (
-    "Execute a read-only Cypher query directly against the graph with no LLM "
-    "required. Enforces read-only keyword/procedure validation, rejects "
-    "unbounded variable-length paths (`[*]`), checks the engine EXPLAIN plan "
-    "before executing, runs read-only on SQLite, and caps returned rows at "
-    "`limit` (1 to 1000; default 200). Disabled under `--workspace`."
+    "Execute a read-only, project-scoped Cypher query directly against the graph "
+    "with no LLM required. Enforces read-only keyword/procedure validation, "
+    "rejects unbounded variable-length paths (`[*]`), checks the engine EXPLAIN "
+    "plan before executing, requires project-attributable projections (or "
+    "project-restricted aggregates) and filters returned rows to the active "
+    "`project`, runs read-only on SQLite, and caps returned rows at `limit` "
+    "(1 to 1000; default 200)."
 )
 MCP_FIND_FILES = (
     "Recursively find files matching a glob pattern inside the repository, "

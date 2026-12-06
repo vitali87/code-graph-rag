@@ -3708,8 +3708,13 @@ class MCPToolsRegistry:
             entry_points=(),
             public_roots=public_roots,
         )
+        nested = tuple(
+            p
+            for p in self.ingestor.list_projects()
+            if p.startswith(f"{project_name}{cs.SEPARATOR_DOT}")
+        )
         rows, skipped = collect_dead_code_with_coverage(
-            self.ingestor, project_name, config
+            self.ingestor, project_name, config, nested_projects=nested
         )
         if exclude:
             rows = [
@@ -3782,9 +3787,11 @@ class MCPToolsRegistry:
             returns_json=True,
         )
 
-    def _run_check_sync(self, base: str, isolated: bool, project: str | None) -> object:
-        from codebase_rag.structural_check import CheckError, indexed_scope, run_check
-
+    def _resolve_check_target(
+        self, isolated: bool, project: str | None
+    ) -> tuple[Path, str] | dict[str, str]:
+        if settings.MCP_READ_ONLY and not isolated:
+            return {cs.DICT_KEY_ERROR: cs.MCP_CHECK_WRITE_READ_ONLY_REFUSED}
         scoped, scope_error = self._workspace_scope(project)
         if scope_error is not None:
             return {cs.DICT_KEY_ERROR: scope_error}
@@ -3796,6 +3803,15 @@ class MCPToolsRegistry:
             return {cs.DICT_KEY_ERROR: refusal}
         if graph_query.source_root_for(self.ingestor.fetch_all, name, root) is None:
             return {cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=name)}
+        return root, name
+
+    def _run_check_sync(self, base: str, isolated: bool, project: str | None) -> object:
+        from codebase_rag.structural_check import CheckError, indexed_scope, run_check
+
+        resolved = self._resolve_check_target(isolated, project)
+        if isinstance(resolved, dict):
+            return resolved
+        root, name = resolved
         marked = False
         marker_refusal: str | None = None
 
@@ -4018,6 +4034,10 @@ class MCPToolsRegistry:
                         description=td.MCP_PARAM_CYPHER_LIMIT,
                         minimum=1,
                     ),
+                    cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.STRING,
+                        description=self._project_default_description(),
+                    ),
                 },
                 required=[cs.MCPParamName.CYPHER],
             ),
@@ -4025,50 +4045,84 @@ class MCPToolsRegistry:
             returns_json=True,
         )
 
-    def _run_cypher_sync(self, cypher: str, limit: int) -> object:
+    def _validate_run_cypher_query(
+        self,
+        query: str,
+        limit: int,
+        target: str,
+        nested_projects: tuple[str, ...],
+    ) -> str | None:
         from codebase_rag.services.llm import (
             _validate_call_procedures,
             _validate_cypher_read_only,
             _validate_no_unbounded_paths,
         )
+        from codebase_rag.tools.codebase_query import (
+            _return_clause,
+            _without_inert_text,
+            requires_project_evidence,
+            unscopeable_message,
+        )
 
-        if self.workspace is not None:
-            return {cs.DICT_KEY_ERROR: cs.MCP_RUN_CYPHER_WORKSPACE_DISABLED}
-        query = cypher.strip()
         if not query:
-            return {cs.DICT_KEY_ERROR: cs.MCP_RUN_CYPHER_EMPTY}
+            return cs.MCP_RUN_CYPHER_EMPTY
         if limit < 1 or limit > 1000:
-            return {
-                cs.DICT_KEY_ERROR: cs.MCP_RUN_CYPHER_LIMIT_INVALID.format(limit=limit)
-            }
+            return cs.MCP_RUN_CYPHER_LIMIT_INVALID.format(limit=limit)
         try:
             _validate_cypher_read_only(query)
             _validate_no_unbounded_paths(query)
             _validate_call_procedures(query)
         except Exception as error:  # noqa: BLE001
-            return {cs.DICT_KEY_ERROR: str(error)}
+            return str(error)
+        evidence = requires_project_evidence(query, target)
+        if not evidence:
+            return unscopeable_message(evidence, target)
+        if nested_projects:
+            projection = _return_clause(_without_inert_text(query))
+            if any(tok in projection for tok in cs.CYPHER_AGGREGATE_TOKENS):
+                return cs.MCP_RUN_CYPHER_NESTED_AGGREGATE_REFUSED.format(
+                    project=target, nested=", ".join(nested_projects)
+                )
+        return None
 
-        guard_projects = list(self.ingestor.list_projects()) or [
-            derive_project_name(Path(self.project_root))
-        ]
-        for proj in guard_projects:
-            if refusal := self._incomplete_refusal(proj, cs.MCPToolName.RUN_CYPHER):
-                return {cs.DICT_KEY_ERROR: refusal}
+    def _run_cypher_sync(
+        self, cypher: str, limit: int, project: str | None = None
+    ) -> object:
+        from codebase_rag.tools.codebase_query import scope_rows_to_project
+
+        scoped, scope_error = self._workspace_scope(project)
+        if scope_error is not None:
+            return {cs.DICT_KEY_ERROR: scope_error}
+        known = list(self.ingestor.list_projects())
+        target = scoped or derive_project_name(Path(self.project_root))
+        if project is not None and target not in known:
+            return {cs.DICT_KEY_ERROR: self._unknown_project_error(target, known)}
+        nested = tuple(p for p in known if p.startswith(f"{target}{cs.SEPARATOR_DOT}"))
+        query = cypher.strip()
+        if err := self._validate_run_cypher_query(query, limit, target, nested):
+            return {cs.DICT_KEY_ERROR: err}
+        if refusal := self._incomplete_refusal(target, cs.MCPToolName.RUN_CYPHER):
+            return {cs.DICT_KEY_ERROR: refusal}
         try:
             rows = self.ingestor.fetch_read_only(query)
         except Exception as error:  # noqa: BLE001
             return {cs.DICT_KEY_ERROR: str(error)}
+        scoped_rows = scope_rows_to_project(rows, target, known_projects=known)
         return {
-            "rows": rows[:limit],
-            "total": len(rows),
-            "truncated": len(rows) > limit,
+            cs.KEY_PROJECT: target,
+            "rows": scoped_rows[:limit],
+            "total": len(scoped_rows),
+            "truncated": len(scoped_rows) > limit,
         }
 
     async def run_cypher(
-        self, cypher: str, limit: int = cs.MCP_GRAPH_ROW_LIMIT
+        self,
+        cypher: str,
+        limit: int = cs.MCP_GRAPH_ROW_LIMIT,
+        project: str | None = None,
     ) -> object:
         async with self._ingestor_lock:
-            return await _run_in_thread(self._run_cypher_sync, cypher, limit)
+            return await _run_in_thread(self._run_cypher_sync, cypher, limit, project)
 
     def _find_files_tool(self) -> ToolMetadata:
         def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:

@@ -1661,7 +1661,11 @@ _GLOSS_ROW = (
 CYPHER_GLOSS_READ = f"""MATCH (g:{_GLOSS} {{qualified_name: $qn}})
 OPTIONAL MATCH (g)-[:{_MENTIONS}]->(m)
 RETURN {_GLOSS_ROW}"""
-CYPHER_GLOSS_DELETE = f"MATCH (g:{_GLOSS} {{qualified_name: $qn}}) DETACH DELETE g"
+CYPHER_GLOSS_DELETE = (
+    f"MATCH (g:{_GLOSS} {{qualified_name: $qn}}) "
+    "WHERE coalesce(g.target_qn, '') = $target_qn "
+    "DETACH DELETE g"
+)
 CYPHER_GLOSSES_ANNOTATING = f"""MATCH (g:{_GLOSS})-[:{_ANNOTATES}]->(t)
 WHERE t.qualified_name = $qn
 OPTIONAL MATCH (g)-[:{_MENTIONS}]->(m)

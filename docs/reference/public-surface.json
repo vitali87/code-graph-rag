@@ -5025,12 +5025,12 @@
         "type": "object"
       },
       "annotations": {
-        "read_only_hint": false,
+        "read_only_hint": true,
         "destructive_hint": false,
         "idempotent_hint": false,
         "open_world_hint": false
       },
-      "served_read_only": false,
+      "served_read_only": true,
       "needs_extra": null
     },
     {
@@ -5914,6 +5914,9 @@
           "limit": {
             "minimum": 1,
             "type": "integer"
+          },
+          "project": {
+            "type": "string"
           }
         },
         "required": [

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from loguru import logger
@@ -144,7 +145,9 @@ _PROJECT_NAME_RE = re.compile(
 
 
 def scope_rows_to_project(
-    rows: list[ResultRow], project_name: str | None
+    rows: list[ResultRow],
+    project_name: str | None,
+    known_projects: Sequence[str] | None = None,
 ) -> list[ResultRow]:
     """`rows` restricted to one project, or unchanged when none is given.
 
@@ -176,9 +179,12 @@ def scope_rows_to_project(
     # `alpha__11912daa` and `alpha__11912daa_extra__f71503af` -- a genuine
     # strict prefix, both in the generator's own shape.
     prefix = f"{project_name}{cs.SEPARATOR_DOT}"
+    longest_projects = tuple(
+        sorted(set(known_projects or ()) | {project_name}, key=len, reverse=True)
+    )
     kept: list[ResultRow] = []
     for row in rows:
-        if _row_is_outside(row, prefix):
+        if _row_is_outside(row, prefix, project_name, longest_projects):
             continue
         kept.append(row)
     return kept
@@ -720,7 +726,23 @@ def _looks_like_a_qualified_name(value: str) -> bool:
     return _PROJECT_NAME_RE.fullmatch(head) is not None
 
 
-def _row_is_outside(row: ResultRow, prefix: str) -> bool:
+def _foreign_known_project(
+    value: str, project_name: str, longest_projects: tuple[str, ...]
+) -> bool:
+    for name in longest_projects:
+        if value.startswith(f"{name}{cs.SEPARATOR_DOT}") or (
+            cs.SEPARATOR_DOT in name and value == name
+        ):
+            return name != project_name
+    return False
+
+
+def _row_is_outside(
+    row: ResultRow,
+    prefix: str,
+    project_name: str = "",
+    longest_projects: tuple[str, ...] = (),
+) -> bool:
     """Whether `row` names any project other than the one `prefix` selects.
 
     Every string VALUE is inspected, not a fixed list of key names. The
@@ -731,10 +753,18 @@ def _row_is_outside(row: ResultRow, prefix: str) -> bool:
     A row naming no project at all -- `RETURN count(n)` -- is kept, since
     it identifies nothing belonging to anyone else.
     """
-    return any(_names_another_project(value, prefix) for value in row.values())
+    return any(
+        _names_another_project(value, prefix, project_name, longest_projects)
+        for value in row.values()
+    )
 
 
-def _names_another_project(value: object, prefix: str) -> bool:
+def _names_another_project(
+    value: object,
+    prefix: str,
+    project_name: str = "",
+    longest_projects: tuple[str, ...] = (),
+) -> bool:
     """Whether `value`, at any depth, carries a foreign qualified name.
 
     Cypher returns lists and maps -- `collect(m.qualified_name)`, a map
@@ -742,17 +772,24 @@ def _names_another_project(value: object, prefix: str) -> bool:
     another project's names ride through untouched.
     """
     if isinstance(value, str):
+        if longest_projects and _foreign_known_project(
+            value, project_name, longest_projects
+        ):
+            return True
         return _looks_like_a_qualified_name(value) and not value.startswith(prefix)
     if isinstance(value, dict):
         # KEYS as well as values: a map projection keyed BY qualified name
         # carries foreign names in a position `.values()` never reaches.
         return any(
-            _names_another_project(item, prefix)
+            _names_another_project(item, prefix, project_name, longest_projects)
             for pair in value.items()
             for item in pair
         )
     if isinstance(value, list | tuple | set | frozenset):
-        return any(_names_another_project(item, prefix) for item in value)
+        return any(
+            _names_another_project(item, prefix, project_name, longest_projects)
+            for item in value
+        )
     # Scalars carry no name and are safe to keep -- `RETURN count(n)` must
     # survive scoping, and a number identifies nobody.
     if value is None or isinstance(value, bool | int | float):

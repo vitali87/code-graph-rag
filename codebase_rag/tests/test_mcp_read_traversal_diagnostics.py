@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag import cypher_queries as cq
 from codebase_rag.config import settings
 from codebase_rag.graph_dialects import DIALECT_SQLITE
 from codebase_rag.graph_updater import GraphUpdater
@@ -419,7 +420,10 @@ class TestDiagnosticsReviewEdgeCases:
                 "case_sensitive": True,
                 "max_results": 10,
                 "preview_cap": 300,
-                "files": [["app.py", str(repo / "app.py")]],
+                "repo_root": str(repo),
+                "files": ["app.py"],
+                "max_bytes": 2 * 1024 * 1024,
+                "binary_probe_bytes": 8192,
             }
         )
         child = subprocess.run(
@@ -465,3 +469,187 @@ class TestDiagnosticsReviewEdgeCases:
             assert "timeout" in timed_out[cs.DICT_KEY_ERROR].lower()
         finally:
             ingestor.__exit__(None, None, None)
+
+    async def test_check_read_only_allows_isolated_and_refuses_shared_write(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from codebase_rag.config import settings
+
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "a.py").write_text("def a(): return 1\n", encoding="utf-8")
+        _init_git_repo(repo)
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            monkeypatch.setattr(settings, "MCP_READ_ONLY", True)
+            assert registry.serves(cs.MCPToolName.CHECK) is True
+
+            ok = await registry.check(base="HEAD", isolated=True)
+            assert isinstance(ok, dict) and cs.DICT_KEY_ERROR not in ok
+
+            refused = await registry.check(base="HEAD", isolated=False)
+            assert isinstance(refused, dict) and cs.DICT_KEY_ERROR in refused
+            assert "read-only" in refused[cs.DICT_KEY_ERROR].lower()
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_nested_project_isolation_in_dead_code_find_path_and_run_cypher(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "alpha"
+        repo.mkdir()
+        (repo / "mod.py").write_text(
+            "def entry():\n    return leaf()\n\n"
+            "def leaf():\n    return 1\n\n"
+            "def _unused_alpha():\n    return 2\n",
+            encoding="utf-8",
+        )
+        nested = tmp_path / "alpha_private"
+        nested.mkdir()
+        (nested / "secret.py").write_text(
+            "def _secret_unused():\n    return 99\n", encoding="utf-8"
+        )
+        other = tmp_path / "beta"
+        other.mkdir()
+        (other / "b.py").write_text("def beta_fn():\n    return 3\n", encoding="utf-8")
+
+        ingestor, registry, project = _setup_registry(repo)
+        nested_project = f"{project}.private"
+        other_project = derive_project_name(other)
+        try:
+            parsers, queries = load_parsers()
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=nested,
+                parsers=parsers,
+                queries=queries,
+                project_name=nested_project,
+            ).run()
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=other,
+                parsers=parsers,
+                queries=queries,
+                project_name=other_project,
+            ).run()
+
+            # Dead code for `project` must not include `project.private` symbols.
+            dead = await registry.dead_code(public_roots=False)
+            assert isinstance(dead, dict) and cs.DICT_KEY_ERROR not in dead
+            dead_qns = [c["qualified_name"] for c in dead["candidates"]]
+            assert f"{project}.mod._unused_alpha" in dead_qns
+            assert not any(qn.startswith(f"{nested_project}.") for qn in dead_qns)
+
+            # Shortest path must not traverse through an intermediate node in a nested project.
+            ingestor.execute_write(
+                "MATCH (a:Function {qualified_name: $src}), "
+                "(b:Function {qualified_name: $mid}), "
+                "(c:Function {qualified_name: $dst}) "
+                "MERGE (a)-[:CALLS]->(b) MERGE (b)-[:CALLS]->(c)",
+                {
+                    "src": f"{project}.mod._unused_alpha",
+                    "mid": f"{nested_project}.secret._secret_unused",
+                    "dst": f"{project}.mod.leaf",
+                },
+            )
+            path_res = await registry.find_path("_unused_alpha", "leaf")
+            assert isinstance(path_res, dict)
+            assert path_res["found"] is False
+
+            # run_cypher must scope rows strictly to the active project.
+            cypher_res = await registry.run_cypher(
+                "MATCH (f:Function) RETURN f.qualified_name AS qn"
+            )
+            assert isinstance(cypher_res, dict) and cs.DICT_KEY_ERROR not in cypher_res
+            returned_qns = [row["qn"] for row in cypher_res["rows"]]
+            assert f"{project}.mod.entry" in returned_qns
+            assert not any(qn.startswith(f"{nested_project}.") for qn in returned_qns)
+            assert not any(qn.startswith(f"{other_project}.") for qn in returned_qns)
+
+            # run_cypher refuses unattributable projections before executing.
+            unscoped = await registry.run_cypher("MATCH (f:Function) RETURN f.name")
+            assert isinstance(unscoped, dict) and cs.DICT_KEY_ERROR in unscoped
+
+            # delete_gloss binds deletion to the validated target_qn.
+            note = await registry.annotate(
+                target=f"{project}.mod.leaf", body="note", kind="invariant"
+            )
+            assert isinstance(note, dict)
+            gloss_qn = note[cs.KEY_QUALIFIED_NAME]
+            from codebase_rag import gloss as gloss_mod
+
+            orig_exec = ingestor.execute_write
+
+            def race_mutate(
+                query: str, params: dict[str, object] | None = None
+            ) -> None:
+                if query == cq.CYPHER_GLOSS_DELETE:
+                    orig_exec(
+                        "MATCH (g:Gloss {qualified_name: $qn}) "
+                        "SET g.target_qn = $new_target",
+                        {
+                            "qn": gloss_qn,
+                            "new_target": f"{nested_project}.secret._secret_unused",
+                        },
+                    )
+                orig_exec(query, params)
+
+            res = gloss_mod.delete_gloss(
+                ingestor.fetch_all,
+                race_mutate,
+                project,
+                gloss_qn,
+                nested_projects=(nested_project,),
+            )
+            assert cs.DICT_KEY_ERROR in res
+            assert ingestor.fetch_all(cq.CYPHER_GLOSS_READ, {cs.KEY_QN: gloss_qn})
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_repo_search_caches_git_probe_and_blocks_symlink_swap(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from codebase_rag.tools import regex_worker, repo_search
+
+        repo = tmp_path / "proj"
+        (repo / "a" / "b").mkdir(parents=True)
+        for idx in range(15):
+            (repo / "a" / "b" / f"f{idx}.py").write_text(
+                f"VALUE = {idx}\n", encoding="utf-8"
+            )
+        outside = tmp_path / "secret.txt"
+        outside.write_text("TOP_SECRET_CREDENTIAL\n", encoding="utf-8")
+
+        calls = 0
+        orig_probe = repo_search._git_reported_dirs
+
+        def counting_probe(path: Path, root: Path) -> list[Path]:
+            nonlocal calls
+            calls += 1
+            return orig_probe(path, root)
+
+        monkeypatch.setattr(repo_search, "_git_reported_dirs", counting_probe)
+        found = repo_search.find_files(repo, "**/*.py")
+        assert found["total"] == 15
+        # Only probed once at search_dir (not once per file or per plain subdir).
+        assert calls == 1
+
+        # Confined reader rejects symlink swaps (both literal and regex worker).
+        link_file = repo / "a" / "b" / "f0.py"
+        link_file.unlink()
+        link_file.symlink_to(outside)
+        assert regex_worker.read_confined_text(repo.resolve(), "a/b/f0.py") is None
+        worker_out = regex_worker.run(
+            {
+                "pattern": "TOP_SECRET",
+                "case_sensitive": True,
+                "max_results": 10,
+                "preview_cap": 300,
+                "repo_root": str(repo.resolve()),
+                "files": ["a/b/f0.py"],
+                "max_bytes": 2 * 1024 * 1024,
+                "binary_probe_bytes": 8192,
+            }
+        )
+        assert worker_out["matches"] == []
+        assert worker_out["files_searched"] == 0

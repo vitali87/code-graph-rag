@@ -96,6 +96,7 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.RANK_ROOT_CAUSES,
         MCPToolName.GLOSSES,
         MCPToolName.DEAD_CODE,
+        MCPToolName.CHECK,
         MCPToolName.GRAPH_STATS,
         MCPToolName.FIND_PATH,
         MCPToolName.RUN_CYPHER,
@@ -522,6 +523,15 @@ REPO_SEARCH_REGEX_TIMEOUT = (
 )
 MCP_RUN_CYPHER_EMPTY = "Cypher query must not be empty"
 MCP_RUN_CYPHER_LIMIT_INVALID = "limit must be between 1 and 1000, got {limit}"
+MCP_RUN_CYPHER_NESTED_AGGREGATE_REFUSED = (
+    "Project {project!r} has nested indexed projects ({nested}); project "
+    "qualified_name columns instead of ungrouped aggregates so nested projects "
+    "can be excluded"
+)
+MCP_CHECK_WRITE_READ_ONLY_REFUSED = (
+    "check(isolated=false) writes to the shared graph, and this server runs "
+    "read-only (--read-only or MCP_READ_ONLY=true); use isolated=true."
+)
 MCP_RUN_CYPHER_WORKSPACE_DISABLED = (
     "run_cypher is disabled under --workspace to preserve workspace isolation; "
     "use the workspace-scoped tools or query_code_graph"

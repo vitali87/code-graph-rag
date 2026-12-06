@@ -14,12 +14,19 @@ from typing import NamedTuple, TypedDict
 
 from .. import constants as cs
 from ..config import load_ignore_patterns
-from ..sensitive_paths import is_git_internal, is_sensitive_path
+from ..sensitive_paths import (
+    _git_reported_dirs,
+    _laid_out_as_git_dir,
+    _linked_git_dirs,
+    _within,
+    is_git_internal,
+    is_sensitive_path,
+)
 from ..utils.path_utils import is_regular_file, should_skip_path
 from . import regex_worker
 
-_MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024
-_BINARY_PROBE_BYTES = 8192
+_MAX_TEXT_FILE_BYTES = regex_worker.DEFAULT_MAX_TEXT_FILE_BYTES
+_BINARY_PROBE_BYTES = regex_worker.DEFAULT_BINARY_PROBE_BYTES
 _MAX_LINE_PREVIEW = 300
 _DEFAULT_FIND_MAX = 200
 _DEFAULT_SEARCH_MAX = 100
@@ -59,6 +66,40 @@ class RepoSearchError(ValueError):
     """Raised when a repository file or text search request is invalid."""
 
 
+def _is_git_name(name: str) -> bool:
+    return name.lower().rstrip(cs.WINDOWS_IGNORED_NAME_TAIL) == cs.GIT_DIR_NAME
+
+
+class _GitDirCache:
+    """Walk-scoped cache of Git directories so a walk does not spawn git per file."""
+
+    def __init__(self, resolved_root: Path) -> None:
+        self._root = resolved_root
+        self._linked: tuple[Path, ...] = tuple(_linked_git_dirs(resolved_root))
+        self._by_dir: dict[Path, tuple[Path, ...]] = {}
+
+    def git_dirs_for(
+        self, current: Path, entries: list[str], *, force_probe: bool = False
+    ) -> tuple[Path, ...]:
+        if current in self._by_dir:
+            return self._by_dir[current]
+        has_git_entry = any(_is_git_name(name) for name in entries)
+        if not force_probe and not has_git_entry and current.parent in self._by_dir:
+            dirs = self._by_dir[current.parent]
+        else:
+            reported = _git_reported_dirs(current, self._root)
+            dirs = tuple(dict.fromkeys([*self._linked, *reported]))
+        self._by_dir[current] = dirs
+        return dirs
+
+    def is_internal_dir(
+        self, candidate: Path, active_git_dirs: tuple[Path, ...]
+    ) -> bool:
+        if _is_git_name(candidate.name) or _laid_out_as_git_dir(candidate):
+            return True
+        return any(_within(candidate, git_dir) for git_dir in active_git_dirs)
+
+
 def _resolve_search_dir(
     repo_root: Path, directory: str, *, allow_sensitive: bool = False
 ) -> tuple[Path, Path]:
@@ -94,9 +135,12 @@ def _skip_dir(
     resolved_root: Path,
     exclude: frozenset[str],
     unignore: frozenset[str],
+    *,
     include_ignored: bool,
+    git_cache: _GitDirCache,
+    active_git_dirs: tuple[Path, ...],
 ) -> bool:
-    if candidate.is_symlink() or is_git_internal(candidate, resolved_root):
+    if candidate.is_symlink() or git_cache.is_internal_dir(candidate, active_git_dirs):
         return True
     return not include_ignored and should_skip_path(
         candidate, resolved_root, exclude, unignore, is_file=False
@@ -118,9 +162,8 @@ def _skip_file(
         candidate.is_symlink()
         or not is_regular_file(candidate)
         or candidate.name in cs.CGR_STATE_FILENAMES
+        or _is_git_name(candidate.name)
     ):
-        return True
-    if is_git_internal(candidate, resolved_root):
         return True
     if not allow_sensitive and is_sensitive_path(candidate):
         return True
@@ -139,15 +182,27 @@ def _walk_repo_files(
     patterns = load_ignore_patterns(resolved_root)
     exclude = frozenset() if include_ignored else patterns.exclude
     unignore = patterns.unignore
+    git_cache = _GitDirCache(resolved_root)
     collected: list[tuple[str, Path]] = []
 
     for dirpath, dirnames, filenames in os.walk(search_dir, followlinks=False):
         current = Path(dirpath)
+        active_git_dirs = git_cache.git_dirs_for(
+            current,
+            [*dirnames, *filenames],
+            force_probe=current == search_dir,
+        )
         dirnames[:] = [
             name
             for name in sorted(dirnames)
             if not _skip_dir(
-                current / name, resolved_root, exclude, unignore, include_ignored
+                current / name,
+                resolved_root,
+                exclude,
+                unignore,
+                include_ignored=include_ignored,
+                git_cache=git_cache,
+                active_git_dirs=active_git_dirs,
             )
         ]
         for name in sorted(filenames):
@@ -200,19 +255,6 @@ def find_files(
     )
 
 
-def _is_binary_or_large(path: Path) -> bool:
-    if not is_regular_file(path):
-        return True
-    try:
-        if path.stat().st_size > _MAX_TEXT_FILE_BYTES:
-            return True
-        with path.open("rb") as fh:
-            chunk = fh.read(_BINARY_PROBE_BYTES)
-        return b"\x00" in chunk
-    except OSError:
-        return True
-
-
 def _validate_regex(pattern: str, case_sensitive: bool) -> None:
     flags = 0 if case_sensitive else re.IGNORECASE
     try:
@@ -223,19 +265,15 @@ def _validate_regex(pattern: str, case_sensitive: bool) -> None:
         ) from error
 
 
-def _search_literal_file(
+def _search_literal_text(
     rel: str,
-    path: Path,
+    text: str,
     needle: str,
     case_sensitive: bool,
     matches: list[TextMatch],
     max_results: int,
 ) -> bool:
-    """Append literal substring matches from `path`; return True if truncated."""
-    try:
-        text = path.read_text(encoding=cs.ENCODING_UTF8, errors="replace")
-    except OSError:
-        return False
+    """Append literal substring matches from `text`; return True if truncated."""
     target = needle if case_sensitive else needle.lower()
     for lineno, line in enumerate(text.splitlines(), start=1):
         haystack = line if case_sensitive else line.lower()
@@ -260,8 +298,9 @@ def _regex_worker_command() -> list[str]:
 
 
 def _search_regex_subprocess(
+    resolved_root: Path,
     pattern: str,
-    files: list[tuple[str, Path]],
+    rel_paths: list[str],
     case_sensitive: bool,
     max_results: int,
 ) -> SearchTextResult:
@@ -272,7 +311,10 @@ def _search_regex_subprocess(
             "case_sensitive": case_sensitive,
             "max_results": max_results,
             "preview_cap": _MAX_LINE_PREVIEW,
-            "files": [[rel, str(path)] for rel, path in files],
+            "repo_root": str(resolved_root),
+            "files": rel_paths,
+            "max_bytes": _MAX_TEXT_FILE_BYTES,
+            "binary_probe_bytes": _BINARY_PROBE_BYTES,
         }
     )
     try:
@@ -324,24 +366,31 @@ def search_text(
     resolved_root, search_dir = _resolve_search_dir(
         repo_root, opts.directory, allow_sensitive=opts.allow_sensitive
     )
-    candidates = [
-        (rel, path)
-        for rel, path in _walk_repo_files(
+    rel_paths = [
+        rel
+        for rel, _ in _walk_repo_files(
             resolved_root, search_dir, allow_sensitive=opts.allow_sensitive
         )
-        if (not opts.file_glob or _matches_glob(rel, opts.file_glob))
-        and not _is_binary_or_large(path)
+        if not opts.file_glob or _matches_glob(rel, opts.file_glob)
     ]
     if opts.regex:
         return _search_regex_subprocess(
-            pattern, candidates, opts.case_sensitive, opts.max_results
+            resolved_root, pattern, rel_paths, opts.case_sensitive, opts.max_results
         )
     matches: list[TextMatch] = []
     files_searched = 0
-    for rel, path in candidates:
+    for rel in rel_paths:
+        text = regex_worker.read_confined_text(
+            resolved_root,
+            rel,
+            max_bytes=_MAX_TEXT_FILE_BYTES,
+            binary_probe_bytes=_BINARY_PROBE_BYTES,
+        )
+        if text is None:
+            continue
         files_searched += 1
-        if _search_literal_file(
-            rel, path, pattern, opts.case_sensitive, matches, opts.max_results
+        if _search_literal_text(
+            rel, text, pattern, opts.case_sensitive, matches, opts.max_results
         ):
             return SearchTextResult(
                 matches=matches,

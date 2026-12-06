@@ -554,7 +554,10 @@ def delete_gloss(
                 qualified_name=qualified_name, project=project_name
             )
         )
-    execute_write(cq.CYPHER_GLOSS_DELETE, {cs.KEY_QN: qualified_name})
+    execute_write(
+        cq.CYPHER_GLOSS_DELETE,
+        {cs.KEY_QN: qualified_name, cs.KEY_TARGET_QN: target_qn},
+    )
     if fetch_all(cq.CYPHER_GLOSS_READ, {cs.KEY_QN: qualified_name}):
         return GlossRefusal(
             error=cs.MCP_GLOSS_NOT_DELETED.format(qualified_name=qualified_name)
