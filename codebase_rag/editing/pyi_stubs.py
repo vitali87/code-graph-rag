@@ -362,26 +362,33 @@ def stub_reexport_sites(
         for rel_posix in _iter_skipped_stubs(repo_root)
         if (root := _parse_stub(repo_root, rel_posix, parser)) is not None
     ]
-    sites: list[StubSite] = []
-    seen_keys: set[tuple[str, int, int]] = set()
     reexporting_paths: set[str] = set()
     changed = True
     while changed:
         changed = False
         for rel_posix, root in parsed:
-            found, rebinds_any = _reexport_sites_in_stub(
+            if rel_posix in reexporting_paths:
+                continue
+            _found, rebinds_any = _reexport_sites_in_stub(
                 root, project, rel_posix, targets, member_qn, old_name
             )
-            for item in found:
-                key = (item.path, item.line, item.col)
-                if key not in seen_keys:
-                    seen_keys.add(key)
-                    sites.append(item)
-            if rebinds_any and rel_posix not in reexporting_paths:
+            if rebinds_any:
                 reexporting_paths.add(rel_posix)
                 stub_qn = _stub_module_qn(project, rel_posix)
                 before = len(targets)
                 targets.update(_target_module_qns(project, stub_qn, rel_posix))
                 if len(targets) > before:
                     changed = True
+
+    sites: list[StubSite] = []
+    seen_keys: set[tuple[str, int, int]] = set()
+    for rel_posix, root in parsed:
+        found, _rebinds = _reexport_sites_in_stub(
+            root, project, rel_posix, targets, member_qn, old_name
+        )
+        for item in found:
+            key = (item.path, item.line, item.col)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                sites.append(item)
     return sites, reexporting_paths
