@@ -320,6 +320,9 @@ def test_rename_records_project_in_history_for_plain_undo(
     from codebase_rag.services.graph_service import MemgraphIngestor
 
     monkeypatch.setenv("CGR_HOME", str(tmp_path / "cgr_home"))
+    monkeypatch.setattr(settings, "CGR_HOME", tmp_path / "cgr_home")
+    monkeypatch.setenv("SQLITE_GRAPH_PATH", str(tmp_path / "graph.db"))
+    monkeypatch.setattr(settings, "SQLITE_GRAPH_PATH", tmp_path / "graph.db")
     monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "1")
     monkeypatch.setattr(settings, "SKIP_EMBEDDINGS", True)
     monkeypatch.setenv("GRAPH_BACKEND", DIALECT_SQLITE)
