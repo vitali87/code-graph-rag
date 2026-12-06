@@ -68,8 +68,8 @@ def graph(repo: Path) -> Iterator[_Graph]:
         yield fake
 
 
-def _commit(repo: Path, files: dict[str, str]) -> None:
-    tx = EditTransaction(repo)
+def _commit(repo: Path, files: dict[str, str], project: str | None = None) -> None:
+    tx = EditTransaction(repo, project=project)
     for rel, content in files.items():
         tx.stage(rel, content)
     assert tx.commit().applied
@@ -243,3 +243,128 @@ def test_show_does_not_touch_the_graph(repo: Path, graph: _Graph) -> None:
 
     assert result.exit_code == 0, result.output
     graph.connect.assert_not_called()
+
+
+def test_undo_defaults_to_the_project_recorded_on_the_transaction(
+    repo: Path, graph: _Graph
+) -> None:
+    graph.ingestor.list_projects.return_value = ["undodemo"]
+    _commit(repo, {"pkg/a.py": "def renamed():\n    return 1\n"}, project="undodemo")
+
+    result = _undo(repo)
+
+    assert result.exit_code == 0, result.output
+    assert (repo / "pkg" / "a.py").read_text() == _A
+    assert graph.project == "undodemo"
+    assert graph.reingested == [["pkg/a.py"]]
+
+
+def test_explicit_project_overrides_the_recorded_project(
+    repo: Path, graph: _Graph
+) -> None:
+    graph.ingestor.list_projects.return_value = ["undodemo", "override"]
+    _commit(repo, {"pkg/a.py": "def renamed():\n    return 1\n"}, project="undodemo")
+
+    result = _undo(repo, "--project", "override")
+
+    assert result.exit_code == 0, result.output
+    assert graph.project == "override"
+    assert graph.reingested == [["pkg/a.py"]]
+
+
+def test_undo_reingests_each_recorded_project_when_reversing_multiple_steps(
+    repo: Path, graph: _Graph
+) -> None:
+    graph.ingestor.list_projects.return_value = ["proj_a", "proj_b"]
+    _commit(repo, {"pkg/a.py": "v1\n"}, project="proj_a")
+    _commit(repo, {"pkg/b.py": "v2\n"}, project="proj_b")
+
+    result = _undo(repo, "-n", "2")
+
+    assert result.exit_code == 0, result.output
+    called_projects = [
+        call.kwargs["project_name"] for call in graph.updater_cls.call_args_list
+    ]
+    assert called_projects == ["proj_b", "proj_a"]
+    assert graph.reingested == [["pkg/b.py"], ["pkg/a.py"]]
+
+
+def test_resync_hint_names_the_recorded_non_default_project(
+    repo: Path, graph: _Graph
+) -> None:
+    graph.ingestor.list_projects.side_effect = ConnectionError("down")
+    _commit(repo, {"pkg/a.py": "def renamed():\n    return 1\n"}, project="undodemo")
+
+    result = _undo(repo)
+
+    assert result.exit_code == 0, result.output
+    assert f"{_resync_hint(repo.resolve())} --project-name undodemo" in result.stderr
+
+
+def test_show_displays_recorded_project(repo: Path) -> None:
+    _commit(repo, {"pkg/a.py": "v1\n"}, project="undodemo")
+
+    result = CliRunner().invoke(edits_cli, ["show", "--repo-path", str(repo)])
+
+    assert result.exit_code == 0, result.output
+    assert "project=undodemo" in result.output
+
+
+def test_rename_records_project_in_history_for_plain_undo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codebase_rag.editing.rename import rename
+    from codebase_rag.graph_dialects import DIALECT_SQLITE
+    from codebase_rag.graph_updater import GraphUpdater
+    from codebase_rag.parser_loader import load_parsers
+    from codebase_rag.services.graph_service import MemgraphIngestor
+
+    monkeypatch.setenv("CGR_HOME", str(tmp_path / "cgr_home"))
+    monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "1")
+    monkeypatch.setattr(settings, "SKIP_EMBEDDINGS", True)
+    monkeypatch.setenv("GRAPH_BACKEND", DIALECT_SQLITE)
+    monkeypatch.setattr(settings, "GRAPH_BACKEND", DIALECT_SQLITE)
+
+    root = tmp_path / "undodemo"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "__init__.py").write_text("")
+    (root / "pkg" / "util.py").write_text("def helper(x):\n    return x + 1\n")
+    (root / "pkg" / "app.py").write_text(
+        "from pkg.util import helper\n\ndef run():\n    return helper(1)\n"
+    )
+    parsers, queries = load_parsers()
+    with MemgraphIngestor(host="localhost", port=7687, batch_size=100) as ingestor:
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=root,
+            parsers=parsers,
+            queries=queries,
+            project_name="undodemo",
+        )
+        updater.run()
+        report = rename(
+            root,
+            ingestor.fetch_all,
+            "undodemo",
+            "undodemo.pkg.util.helper",
+            "assist",
+            reingest=updater.reingest,
+        )
+        assert report.applied
+
+    entries = load_history(root)
+    assert entries[-1][cs.EDIT_KEY_PROJECT] == "undodemo"
+
+    result = _undo(root)
+
+    assert result.exit_code == 0, result.output
+    assert "def helper(x):" in (root / "pkg" / "util.py").read_text()
+    assert "undodemo" in result.output
+    with MemgraphIngestor(host="localhost", port=7687, batch_size=100) as ingestor:
+        from codebase_rag import graph_query
+
+        assert any(
+            row["qualified_name"] == "undodemo.pkg.util.helper"
+            for row in graph_query.resolve(ingestor.fetch_all, "undodemo", "helper")
+        )
+        assert graph_query.resolve(ingestor.fetch_all, "undodemo", "assist") == []
