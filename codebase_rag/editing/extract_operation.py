@@ -208,7 +208,7 @@ class Extractor:
 
     def apply(self, qn: str, span: tuple[int, int], new_name: str) -> ExtractReport:
         report, patcher = self.plan(qn, span, new_name)
-        outcome, broken = _commit(patcher, self.repo_root, self.verify)
+        outcome, broken = _commit(patcher, self.repo_root, self.verify, self.project)
         if broken:
             return report._replace(
                 message=cs.EXTRACT_PARSE_FAILED.format(files=", ".join(broken))
