@@ -46,6 +46,7 @@ class StubSite(NamedTuple):
     col: int
     owner: str
     rebinds_local: bool = True
+    preserve_only: bool = False
 
 
 def _node_text(node: Node | None) -> str:
@@ -208,21 +209,71 @@ def _leaf_identifier(node: Node) -> Node:
     return node
 
 
-def _matching_import_tokens(stmt: Node, old_name: str) -> list[tuple[Node, bool]]:
-    """Return `(token, rebinds_local)` pairs for `from ... import ...` naming `old_name`."""
-    tokens: list[tuple[Node, bool]] = []
+def _matching_import_tokens(
+    stmt: Node, old_name: str, *, preserve_local: bool = False
+) -> list[tuple[Node, bool, bool]]:
+    """Return `(token, rebinds_local, preserve_only)` tuples for `from ... import ...`."""
+    tokens: list[tuple[Node, bool, bool]] = []
     for child in stmt.children_by_field_name(cs.FIELD_NAME):
         if child.type == "dotted_name" and _node_text(child) == old_name:
-            tokens.append((_leaf_identifier(child), True))
+            if not preserve_local:
+                tokens.append((_leaf_identifier(child), True, False))
         elif child.type == "aliased_import":
             imported = child.child_by_field_name(cs.FIELD_NAME)
             alias = child.child_by_field_name(cs.FIELD_ALIAS)
             if imported is not None and _node_text(imported) == old_name:
-                same_local = alias is not None and _node_text(alias) == old_name
-                tokens.append((_leaf_identifier(imported), same_local))
-                if same_local and alias is not None:
-                    tokens.append((_leaf_identifier(alias), True))
+                alias_is_old = alias is not None and _node_text(alias) == old_name
+                same_local = not preserve_local and alias_is_old
+                tokens.append((_leaf_identifier(imported), same_local, False))
+                if alias_is_old and alias is not None:
+                    tokens.append((_leaf_identifier(alias), same_local, preserve_local))
     return tokens
+
+
+def _import_binds_local(stmt: Node, name: str) -> bool:
+    for child in stmt.children_by_field_name(cs.FIELD_NAME):
+        if child.type == "dotted_name" and _node_text(child) == name:
+            return True
+        if child.type == "aliased_import":
+            alias = child.child_by_field_name(cs.FIELD_ALIAS)
+            if alias is not None and _node_text(alias) == name:
+                return True
+    return False
+
+
+def _assignment_binds_local(stmt: Node, name: str) -> bool:
+    if stmt.type != "expression_statement" or not stmt.named_children:
+        return False
+    inner = stmt.named_children[0]
+    if inner.type != "assignment":
+        return False
+    left = inner.child_by_field_name("left")
+    return left is not None and left.type == "identifier" and _node_text(left) == name
+
+
+def _has_competing_binding(
+    root: Node,
+    project: str,
+    rel_posix: str,
+    targets: set[str],
+    old_name: str,
+) -> bool:
+    """Whether `root` also binds `old_name` from a local def or another module."""
+    if _find_declarations_in_block(root, (old_name,)):
+        return True
+    for raw_stmt in _iter_block_statements(root):
+        stmt, _ = _unwrap_stmt(raw_stmt)
+        if _assignment_binds_local(stmt, old_name):
+            return True
+        if stmt.type == "import_statement" and _import_binds_local(stmt, old_name):
+            return True
+        if stmt.type == "import_from_statement":
+            resolved = _resolve_import_from_module(
+                project, rel_posix, stmt.child_by_field_name("module_name")
+            )
+            if resolved not in targets and _import_binds_local(stmt, old_name):
+                return True
+    return False
 
 
 def _target_module_qns(
@@ -248,7 +299,7 @@ def _reexport_sites_in_stub(
 ) -> tuple[list[StubSite], bool]:
     found: list[StubSite] = []
     rebinds_any = False
-    has_local_def = bool(_find_declarations_in_block(root, (old_name,)))
+    competing = _has_competing_binding(root, project, rel_posix, targets, old_name)
     for raw_stmt in _iter_block_statements(root):
         stmt, _ = _unwrap_stmt(raw_stmt)
         if stmt.type != "import_from_statement":
@@ -258,9 +309,10 @@ def _reexport_sites_in_stub(
         )
         if resolved not in targets:
             continue
-        for token, rebinds_local in _matching_import_tokens(stmt, old_name):
-            effective_rebind = rebinds_local and not has_local_def
-            if effective_rebind:
+        for token, rebinds_local, preserve_only in _matching_import_tokens(
+            stmt, old_name, preserve_local=competing
+        ):
+            if rebinds_local:
                 rebinds_any = True
             found.append(
                 StubSite(
@@ -268,7 +320,8 @@ def _reexport_sites_in_stub(
                     token.start_point[0] + 1,
                     token.start_point[1],
                     member_qn,
-                    rebinds_local=effective_rebind,
+                    rebinds_local=rebinds_local,
+                    preserve_only=preserve_only,
                 )
             )
     return found, rebinds_any

@@ -291,3 +291,49 @@ def test_pyi_branches_property_decorators_ignores_transitive_and_aliased_all(
     assert "@amount.setter" in updated_core_pyi
     assert "@value.setter" not in updated_core_pyi
     assert updated_core_pyi.count("def amount(") == 2
+
+
+def test_competing_platform_branch_bridge_keeps_downstream_stub_export(
+    temp_repo: Path,
+) -> None:
+    root, store, updater = _index(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/core.py": "def helper(x):\n    return x\n",
+            "pkg/core.pyi": "def helper(x: int) -> int: ...\n",
+            "pkg/other.py": "def helper(x):\n    return x\n",
+            "pkg/bridge.py": "from .other import helper\n",
+            "pkg/bridge.pyi": (
+                "import sys\n"
+                "if sys.platform == 'win32':\n"
+                "    from .core import helper as helper\n"
+                "else:\n"
+                "    from .other import helper as helper\n"
+                "__all__ = ['helper']\n"
+            ),
+            "pkg/downstream.py": "from .bridge import helper\n",
+            "pkg/downstream.pyi": (
+                "from .bridge import helper as helper\n__all__ = ['helper']\n"
+            ),
+        },
+    )
+
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.core.helper",
+        "assist",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+
+    bridge_pyi = (root / "pkg/bridge.pyi").read_text(encoding="utf-8")
+    assert "from .core import assist as helper" in bridge_pyi
+    assert "from .other import helper as helper" in bridge_pyi
+    assert "__all__ = ['helper']" in bridge_pyi
+
+    downstream_pyi = (root / "pkg/downstream.pyi").read_text(encoding="utf-8")
+    assert "from .bridge import helper as helper" in downstream_pyi
+    assert "__all__ = ['helper']" in downstream_pyi

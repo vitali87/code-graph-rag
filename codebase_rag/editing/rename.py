@@ -2333,6 +2333,7 @@ class Renamer:
             for s in sites
             if s.resolution != _CHAIN or (s.path, s.line, s.col) not in covered
         ]
+        self._stub_preserved: set[tuple[str, int, int]] = set()
         sites.extend(self._pyi_stub_sites(members, old_name, sites))
         self._refuse_unrewritable_sites(qn, members, old_name, sites, unlocatable)
         ambiguous = [
@@ -2465,6 +2466,9 @@ class Renamer:
             )
             for item in (*raw_sites, *reexports):
                 key = (item.path, item.line, item.col)
+                if item.preserve_only:
+                    self._stub_preserved.add(key)
+                    continue
                 if key in seen:
                     continue
                 seen.add(key)
@@ -3071,7 +3075,9 @@ class Renamer:
             else frozenset(),
             frozenset((s.path, s.line, s.col) for s in definitions),
         )
-        planned = {(s.path, s.line, s.col) for s in sites}
+        planned = {(s.path, s.line, s.col) for s in sites} | getattr(
+            self, "_stub_preserved", set()
+        )
         statements = [_statement(site) for site in imports]
         leftover = [
             occurrence
