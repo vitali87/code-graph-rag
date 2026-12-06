@@ -1022,7 +1022,8 @@ def test_concrete_ts_decorated_and_read_accessor_pair_renames_cleanly(
         reingest=updater.reingest,
     )
     assert report.applied, report.message
-    assert report.verdict is not None and report.verdict.ok
+    assert report.verdict is not None
+    assert report.verdict.ok
     assert (root / "dec.ts").read_text(encoding="utf-8") == source.replace(
         "value", "amount"
     )
