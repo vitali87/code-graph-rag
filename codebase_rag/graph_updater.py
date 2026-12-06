@@ -2185,6 +2185,13 @@ class GraphUpdater:
         # such a run re-resolves all edges itself, so graph reads may degrade
         # on failure; an incremental run's correctness depends on them.
         self._is_full_build = False
+        # True when the graph previously indexed this project without the
+        # `structure` subtree edges (`DEFINES`/`DEFINES_METHOD`/`CONTAINS_SECTION`),
+        # so path-based deletion is needed even if this run turns them back on
+        # (issue #3839).
+        self._prior_subtree_incomplete = False
+        self._prior_subtree_unreadable = False
+        self._unmigrated_files_remaining = False
         # path -> module qualified name as the graph records it, read once
         # per rehydration for the requeues (issue #1935).
         self._module_qns_by_path: dict[str, str] | None = None
@@ -3796,18 +3803,7 @@ class GraphUpdater:
         # a previous run's failures as its own.
         if self.factory._call_processor is not None:
             self.factory._call_processor.failed_call_files.clear()
-        self._sink.ensure_node_batch(
-            cs.NODE_PROJECT,
-            {
-                cs.KEY_NAME: self.project_name,
-                cs.KEY_ROOT_PATH: str(self.repo_path.resolve()),
-                # The capture is part of the parser fingerprint, so a run that
-                # returns early as in sync captured this same selection.
-                cs.KEY_CAPTURED_RELATIONSHIPS: sorted(
-                    rel.value for rel in self.capture.enabled_rels
-                ),
-            },
-        )
+        self._ensure_project_node()
         logger.info(ls.ENSURING_PROJECT, name=self.project_name)
 
         # Reset BEFORE the discard below, which is what SETS it: a reset after
@@ -4025,6 +4021,7 @@ class GraphUpdater:
 
         self._prune_orphan_nodes()
         self._reanchor_glosses()
+        self._stamp_complete_capture_if_migrated()
         # The prune issues its own deletes and has no flush of its own, so the
         # flush above cannot cover them (issue #1645). Without this they are
         # still queued when the caches commit below, and a run that stops in
@@ -7313,8 +7310,13 @@ class GraphUpdater:
         if not go_keys or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
+            query = (
+                cs.CYPHER_MEMBER_OWNER_PATHS_BY_PATH
+                if self._use_path_subtree_queries()
+                else cs.CYPHER_MEMBER_OWNER_PATHS
+            )
             rows = self.ingestor.fetch_all(
-                cs.CYPHER_MEMBER_OWNER_PATHS,
+                query,
                 {
                     cs.CYPHER_PARAM_PATHS: go_keys,
                     cs.KEY_PROJECT_NAME: self.project_name,
@@ -7369,8 +7371,13 @@ class GraphUpdater:
         if not keys or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
+            query = (
+                cs.CYPHER_FOREIGN_MEMBER_PATHS_BY_PATH
+                if self._use_path_subtree_queries()
+                else cs.CYPHER_FOREIGN_MEMBER_PATHS
+            )
             rows = self.ingestor.fetch_all(
-                cs.CYPHER_FOREIGN_MEMBER_PATHS,
+                query,
                 {
                     cs.CYPHER_PARAM_PATHS: keys,
                     cs.KEY_PROJECT_NAME: self.project_name,
@@ -7569,8 +7576,13 @@ class GraphUpdater:
         if not reindexed_keys or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
+            query = (
+                cs.CYPHER_INBOUND_EDGES_BY_PATH
+                if self._use_path_subtree_queries()
+                else cs.CYPHER_INBOUND_EDGES
+            )
             return self.ingestor.fetch_all(
-                cs.CYPHER_INBOUND_EDGES,
+                query,
                 {
                     cs.CYPHER_PARAM_PATHS: reindexed_keys,
                     cs.KEY_PROJECT_NAME: self.project_name,
@@ -8425,6 +8437,86 @@ class GraphUpdater:
         except (TypeError, AttributeError):
             return frozenset()
 
+    def _capture_lacks_subtree_edges(self) -> bool:
+        return not cs.SUBTREE_STRUCTURE_RELS <= self.capture.enabled_rels or (
+            cs.NodeLabel.PARAMETER in self.capture.enabled_node_labels
+            and cs.RelationshipType.HAS_PARAMETER not in self.capture.enabled_rels
+        )
+
+    def _ensure_project_node(self) -> None:
+        (
+            self._prior_subtree_incomplete,
+            self._prior_subtree_unreadable,
+        ) = self._read_prior_subtree_state()
+        self._unmigrated_files_remaining = False
+        project_props: PropertyDict = {
+            cs.KEY_NAME: self.project_name,
+            cs.KEY_ROOT_PATH: str(self.repo_path.resolve()),
+        }
+        if self._capture_lacks_subtree_edges() or not (
+            self._prior_subtree_incomplete or self._prior_subtree_unreadable
+        ):
+            project_props[cs.KEY_CAPTURED_RELATIONSHIPS] = sorted(
+                rel.value for rel in self.capture.enabled_rels
+            )
+        self._sink.ensure_node_batch(cs.NODE_PROJECT, project_props)
+
+    def _stamp_complete_capture_if_migrated(self) -> None:
+        """Stamp `Project.captured_relationships` once a full-capture project
+        run has migrated every retained file from an incomplete/unknown prior
+        capture (issue #3839)."""
+        if (
+            not (self._prior_subtree_incomplete or self._prior_subtree_unreadable)
+            or self._capture_lacks_subtree_edges()
+            or self._unmigrated_files_remaining
+        ):
+            return
+        self._sink.ensure_node_batch(
+            cs.NODE_PROJECT,
+            {
+                cs.KEY_NAME: self.project_name,
+                cs.KEY_ROOT_PATH: str(self.repo_path.resolve()),
+                cs.KEY_CAPTURED_RELATIONSHIPS: sorted(
+                    rel.value for rel in self.capture.enabled_rels
+                ),
+            },
+        )
+
+    def _read_prior_subtree_state(self) -> tuple[bool, bool]:
+        if self._capture_lacks_subtree_edges() or not isinstance(
+            self.ingestor, QueryProtocol
+        ):
+            return False, False
+        try:
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_PROJECT_CAPTURED_RELATIONSHIPS,
+                {cs.KEY_PROJECT_NAME: self.project_name},
+            )
+        except Exception:
+            return False, True
+        if (
+            not isinstance(rows, list)
+            or not rows
+            or not isinstance(rows[0], dict)
+            or cs.KEY_CAPTURED_RELATIONSHIPS not in rows[0]
+        ):
+            return False, False
+        stored = rows[0][cs.KEY_CAPTURED_RELATIONSHIPS]
+        if not isinstance(stored, list):
+            return True, False
+        stored_names = {str(rel) for rel in stored}
+        return (
+            not {rel.value for rel in cs.SUBTREE_STRUCTURE_RELS} <= stored_names,
+            False,
+        )
+
+    def _use_path_subtree_queries(self) -> bool:
+        return (
+            self._capture_lacks_subtree_edges()
+            or self._prior_subtree_incomplete
+            or self._prior_subtree_unreadable
+        )
+
     def _delete_module_entities(self, file_key: str) -> None:
         """Remove a changed/deleted file's Module subtree from the graph.
 
@@ -8432,7 +8524,9 @@ class GraphUpdater:
         entities, but the entities the previous parse contributed (the
         Module and everything it DEFINES, plus their IMPORTS/CALLS edges via
         DETACH) must be removed first; otherwise renamed-away Function/Class/
-        Method nodes and their edges linger alongside the new ones.
+        Method nodes and their edges linger alongside the new ones. When the
+        `structure` capture group's subtree edges are absent, definitions are
+        matched by `path` and project ownership instead (issue #3839).
         """
         if isinstance(self.ingestor, QueryProtocol):
             params: PropertyDict = {
@@ -8441,12 +8535,18 @@ class GraphUpdater:
                 cs.KEY_PROJECT_PREFIX: self.project_name + ".",
                 cs.KEY_NESTED_PROJECTS: self._nested_project_names(),
             }
+            by_path = self._use_path_subtree_queries()
             if self.capture.rel_enabled(cs.RelationshipType.FLOWS_TO):
-                self._remember_prior_flows(self.ingestor, params)
-            self.ingestor.execute_write(cs.CYPHER_DELETE_MODULE, params)
+                self._remember_prior_flows(self.ingestor, params, by_path=by_path)
+            delete_query = (
+                cs.CYPHER_DELETE_FILE_DEFINITIONS
+                if by_path
+                else cs.CYPHER_DELETE_MODULE
+            )
+            self.ingestor.execute_write(delete_query, params)
 
     def _remember_prior_flows(
-        self, ingestor: QueryProtocol, params: PropertyDict
+        self, ingestor: QueryProtocol, params: PropertyDict, *, by_path: bool = False
     ) -> None:
         """Hand the flow walk the resource flows the delete is about to take.
 
@@ -8455,8 +8555,13 @@ class GraphUpdater:
         rebuilt from the caller, and the walk puts it back while the caller
         still makes that call (review of PR #2759). A failed read keeps none.
         """
+        query = (
+            cs.CYPHER_MODULE_RESOURCE_FLOWS_BY_PATH
+            if by_path
+            else cs.CYPHER_MODULE_RESOURCE_FLOWS
+        )
         try:
-            rows = ingestor.fetch_all(cs.CYPHER_MODULE_RESOURCE_FLOWS, params)
+            rows = ingestor.fetch_all(query, params)
         except Exception as error:
             logger.debug(ls.PRIOR_FLOWS_UNREAD, path=params[cs.KEY_PATH], error=error)
             return
@@ -10847,6 +10952,15 @@ class GraphUpdater:
             # cache removed, a single-file run then a project run left
             # `module_b.py` undeleted after an edit.
             merged_hashes = {**pristine_hashes, **new_hashes}
+            if self._capture_lacks_subtree_edges():
+                # A single-file run leaves the project's parser fingerprint at
+                # the previous capture, so a later full-capture sync would skip
+                # this file on hash match while stamping Project complete.
+                # Marking it unreadable forces that sync to re-parse and
+                # restore its structure edges before clearing migration state.
+                merged_hashes.update(
+                    dict.fromkeys(self._reparsed_file_keys, cs.HASH_CACHE_UNREADABLE)
+                )
             if single_gone_key is not None:
                 # The deleted target must leave the cache too, or the next
                 # project run reads it as indexed and never reconciles the
@@ -10881,6 +10995,11 @@ class GraphUpdater:
     def _stash_parser_fingerprint(self, scan: _FileScan, is_full_build: bool) -> None:
         """Stash the parser fingerprint when this run covered the project."""
         unreadable_keys = scan.unreadable_keys
+        self._unmigrated_files_remaining = (
+            bool(unreadable_keys)
+            or self._graph_state_unknown
+            or self._single_file is not None
+        )
         new_hashes = scan.new_hashes
         unmarked_unreadable = {
             key
@@ -12387,6 +12506,10 @@ class GraphUpdater:
         # aborts (it must, or the run drops cross-file edges under a
         # success log) and whether unchanged handlers rehydrate.
         self._is_full_build = False
+        (
+            self._prior_subtree_incomplete,
+            self._prior_subtree_unreadable,
+        ) = self._read_prior_subtree_state()
         # A project registered since the last run must not read as owned.
         self._registered_projects = None
         self._registry_unread = False
