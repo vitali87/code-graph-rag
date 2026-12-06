@@ -1270,6 +1270,14 @@ def test_for_of_call_iterable_respects_shadowing_bindings(tmp_path: Path) -> Non
             "  }\n"
             "  return total;\n"
             "}\n"
+            "export function localReadonlyArrowResolves(): number {\n"
+            "  const getBoxes = (): readonly B[] => [new B()];\n"
+            "  let total = 0;\n"
+            "  for (const b of getBoxes()) {\n"
+            "    total += b.value;\n"
+            "  }\n"
+            "  return total;\n"
+            "}\n"
             "export function localFnShadowsModule(): void {\n"
             "  function getBoxes(): { value: number }[] {\n"
             "    return [{ value: 1 }];\n"
@@ -1325,5 +1333,11 @@ def test_for_of_call_iterable_respects_shadowing_bindings(tmp_path: Path) -> Non
             (f"{PROJECT}.param_shadow.unshadowedStillResolves", b_get, 56, exact),
             (f"{PROJECT}.sibling_local.localFnResolves", sib_b_get, 21, exact),
             (f"{PROJECT}.sibling_local.localConstArrowResolves", sib_b_get, 29, exact),
+            (
+                f"{PROJECT}.sibling_local.localReadonlyArrowResolves",
+                sib_b_get,
+                37,
+                exact,
+            ),
         ]
     ), got

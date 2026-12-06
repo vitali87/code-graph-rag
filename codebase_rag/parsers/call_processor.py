@@ -15532,11 +15532,12 @@ class CallProcessor:
         js_ti = self._resolver.type_inference.js_type_inference
         fn_tparams = self._js_ts_enclosing_type_params(fn_node)
         ret_ann = fn_node.child_by_field_name(cs.FIELD_RETURN_TYPE)
+        ret: str | None = None
         if ret_ann is not None:
             if self._js_ts_annotation_has_shadowed_type(ret_ann, fn_tparams):
                 return ""
             ret = js_ti._annotation_type(ret_ann, dctx.module_qn)
-        else:
+        if ret is None:
             if fn_node.type == "arrow_function":
                 body = self._js_ts_peel_parens(
                     fn_node.child_by_field_name(cs.FIELD_BODY)
