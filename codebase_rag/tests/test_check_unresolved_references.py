@@ -1718,3 +1718,69 @@ class TestUnresolvedReferencesReviewRegressions:
         }
         assert ("client.py", "api.missing_on_zero", True) in missing, refs
         assert not any(r["name"] in ("pkg_api.work", "api.work") for r in refs), refs
+
+    def test_empty_unpacked_loop_iters_keep_zero_iter_state_and_barrel_no_baseline_skips_preexisting(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "empty.py": "def other() -> int:\n    return 0\n",
+            "live.py": "def work() -> int:\n    return 1\n",
+            "loop_unpack.py": "def placeholder() -> int:\n    return 0\n",
+            "lib.mjs": (
+                "export function keep() { return 1; }\n"
+                "export function extra() { return 2; }\n"
+            ),
+            "barrel.mjs": 'export * from "./lib.mjs";\n',
+            "consumer.mjs": (
+                'import { keep, gone } from "./barrel.mjs";\n'
+                "export function use() { return [keep(), gone()]; }\n"
+            ),
+        }
+        store, updater = _index(temp_repo, files)
+        py_delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "loop_unpack.py": (
+                    "def use_unpacked_empty() -> tuple[int, int, int]:\n"
+                    "    import live as api\n"
+                    "    for _ in [*()]:\n"
+                    "        import empty as api\n"
+                    "    else:\n"
+                    "        a = api.work()\n"
+                    "    for _ in {*()}:\n"
+                    "        import empty as api\n"
+                    "    else:\n"
+                    "        b = api.work()\n"
+                    "    for _ in {**{}}:\n"
+                    "        import empty as api\n"
+                    "    else:\n"
+                    "        c = api.work()\n"
+                    "    return (a, b, c)\n"
+                )
+            },
+        )
+        assert not any(
+            r["path"] == "loop_unpack.py" and r["name"] == "api.work"
+            for r in py_delta["unresolved_references"]
+        ), py_delta["unresolved_references"]
+
+        # Editing an unrelated export in `lib.mjs` without baseline bytes must
+        # not report the consumer's pre-existing missing `gone` import as new.
+        (temp_repo / "lib.mjs").write_text(
+            "export function keep() { return 1; }\n",
+            encoding="utf-8",
+        )
+        no_base_delta = sd.observe(
+            store.fetch_all,
+            PROJECT,
+            ["lib.mjs"],
+            lambda: updater.reingest(["lib.mjs"]),
+            repo_root=temp_repo,
+            base_source=None,
+        )
+        assert not any(
+            r["path"] == "consumer.mjs" and r["name"] == "gone"
+            for r in no_base_delta["unresolved_references"]
+        ), no_base_delta["unresolved_references"]

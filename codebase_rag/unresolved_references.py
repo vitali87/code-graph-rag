@@ -1789,9 +1789,9 @@ def _block_has_loop_break(stmts: Sequence[ast.stmt]) -> bool:
 
 def _is_provably_nonempty_iter(expr: ast.expr) -> bool:
     if isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
-        return bool(expr.elts)
+        return any(not isinstance(elt, ast.Starred) for elt in expr.elts)
     if isinstance(expr, ast.Dict):
-        return bool(expr.keys)
+        return any(key is not None for key in expr.keys)
     if isinstance(expr, ast.Constant) and isinstance(expr.value, (str, bytes)):
         return bool(expr.value)
     return False
@@ -4054,7 +4054,7 @@ def _check_unchanged_barrel_consumers(
     consumer_paths: set[str],
     barrel_paths: set[str],
     ctx: _AnalyzerContext,
-    before_ctx: _AnalyzerContext | None,
+    before_ctx: _AnalyzerContext,
 ) -> list[UnresolvedReference]:
     found: list[UnresolvedReference] = []
     for consumer_path in sorted(consumer_paths):
@@ -4066,8 +4066,13 @@ def _check_unchanged_barrel_consumers(
             if binding.module_path not in barrel_paths:
                 continue
             ref = _check_import_binding(binding, ctx)
-            if ref is not None and (
-                before_ctx is None or _check_import_binding(binding, before_ctx) is None
+            if ref is None:
+                continue
+            before_surface = before_ctx.js_surface(binding.module, binding.module_path)
+            if (
+                not before_surface.dynamic
+                and binding.imported_name in before_surface.names
+                and _check_import_binding(binding, before_ctx) is None
             ):
                 found.append(ref)
     return found
@@ -4081,7 +4086,7 @@ def _unchanged_js_barrel_consumer_refs(
     skipped: frozenset[str],
 ) -> list[UnresolvedReference]:
     """Check unchanged JS/TS consumers importing through `export *` barrels of edited files."""
-    if ctx.repo_root is None:
+    if ctx.repo_root is None or before_ctx is None:
         return []
     rev_imports, mod_paths = _reverse_import_graph(before, after)
     barrel_mods = _find_affected_js_barrels(
