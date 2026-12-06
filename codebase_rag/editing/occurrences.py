@@ -1077,8 +1077,6 @@ def _lua_global_table_write(token: Node) -> bool:
 def _lua_binding_span(
     token: Node, size: int, *, global_only: bool = False
 ) -> tuple[int, int] | None:
-    if _lua_global_table_write(token):
-        return 0, size
     parent = token.parent
     if parent is None:
         return None
@@ -1113,6 +1111,12 @@ def _lua_has_binding(
 ) -> bool:
     size = len(file.source)
     for token in file._names(frozenset({name})):
+        if (
+            name != _LUA_GLOBAL_ENV
+            and _lua_global_table_write(token)
+            and not _lua_has_binding(file, _LUA_GLOBAL_ENV, token.start_byte)
+        ):
+            return True
         span = _lua_binding_span(token, size, global_only=global_only)
         if span is not None and span[0] <= at < span[1]:
             return True

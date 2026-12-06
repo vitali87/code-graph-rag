@@ -556,3 +556,40 @@ def test_lua_colon_method_with_nested_same_named_function_renames_outer_method(
     updated = (root / "account.lua").read_text(encoding="utf-8")
     assert "function Account:render()" in updated
     assert '  local function fmt() return "nested" end' in updated
+
+
+def test_lua_local_g_parameter_write_does_not_block_stdlib_exemption(
+    tmp_path: Path,
+) -> None:
+    src = (
+        "local Account = {}\n"
+        "local function build(_G) _G.string = {} end\n"
+        "local builtin = string.format\n"
+        'function Account:format() return builtin("%s", "ok") end\n'
+        "return Account, build\n"
+    )
+    root = tmp_path / PROJECT
+    root.mkdir()
+    (root / "account.lua").write_text(src, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.account.Account:format",
+        "render",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    updated = (root / "account.lua").read_text(encoding="utf-8")
+    assert "function Account:render()" in updated
+    assert "local builtin = string.format" in updated
