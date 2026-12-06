@@ -22,6 +22,7 @@ left out where the file cannot tell (issue #3162).
 from __future__ import annotations
 
 import difflib
+import subprocess
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import NamedTuple, NotRequired, TypedDict
@@ -662,6 +663,60 @@ def _resolve_location(
 
 
 # --- definition ---------------------------------------------------------------
+
+
+def stored_root_for(fetch_all: QueryFn, project_name: str) -> str | None:
+    """The stored repository root recorded on `project_name`'s Project node."""
+    return _stored_root(fetch_all, project_name)
+
+
+def _git_repo_identity(directory: Path) -> tuple[Path, str] | None:
+    """`(common_git_dir, repo_relative_prefix)` for `directory`, or None."""
+    if not directory.is_dir():
+        return None
+    try:
+        completed = subprocess.run(
+            [cs.SHELL_CMD_GIT, "rev-parse", "--git-common-dir", "--show-prefix"],
+            cwd=directory,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if completed.returncode != 0:
+        return None
+    lines = completed.stdout.splitlines()
+    if not lines or not lines[0].strip():
+        return None
+    common_dir = (directory / lines[0].strip()).resolve()
+    prefix = lines[1] if len(lines) > 1 else ""
+    return common_dir, prefix
+
+
+def read_source_root_for(
+    fetch_all: QueryFn, project_name: str, repo_root: Path
+) -> Path | None:
+    """`repo_root` for read-only excerpts: exact root or git worktree (#3294).
+
+    Edit operations keep `source_root_for` (exact match only) so a write never
+    lands in a sibling checkout. Read-only context slices can safely read from
+    a git worktree sharing the same common git directory and prefix.
+    """
+    stored = _stored_root(fetch_all, project_name)
+    if not stored:
+        return None
+    local = repo_root.resolve()
+    indexed = Path(stored).resolve()
+    if indexed == local:
+        return local
+    local_id = _git_repo_identity(local)
+    if local_id is None:
+        return None
+    indexed_id = _git_repo_identity(indexed)
+    if indexed_id is not None and local_id == indexed_id:
+        return local
+    return None
 
 
 def source_root_for(

@@ -1,0 +1,358 @@
+"""Issues #3159 and #3294: lexical/hybrid context resolution and worktree/graph-only context."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import subprocess
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from codebase_rag import constants as cs
+from codebase_rag import graph_query
+from codebase_rag.cli import app
+from codebase_rag.context_slice import context
+from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
+from codebase_rag.graph_query import QueryFn
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.types_defs import PropertyValue, ResultRow, SemanticSearchResult
+from evals.cgr_graph import _StatefulIngestor
+
+PROJECT = "ctxp"
+
+
+def _as_query(store: _StatefulIngestor) -> QueryFn:
+    def _query(
+        query: str, params: Mapping[str, PropertyValue] | None = None
+    ) -> list[ResultRow]:
+        return store.fetch_all(query, dict(params) if params is not None else None)
+
+    return _query
+
+
+def _index(root: Path, files: dict[str, str]) -> tuple[Path, _StatefulIngestor]:
+    repo_root = root / PROJECT
+    repo_root.mkdir(exist_ok=True)
+    for rel, content in files.items():
+        path = repo_root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=repo_root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+    return repo_root, store
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+class TestContextLexicalAndHybrid:
+    def test_graph_only_lexical_fallback_resolves_free_text_and_excludes_tests(
+        self, temp_repo: Path
+    ) -> None:
+        root, store = _index(
+            temp_repo,
+            {
+                "pkg/__init__.py": "",
+                "pkg/loaders.py": (
+                    "class PackageLoader:\n"
+                    '    """Load templates from a python package."""\n'
+                    "    def get_source(self, template: str) -> str:\n"
+                    '        """Read template source bytes from the package."""\n'
+                    "        return template\n\n"
+                    "class DictLoader:\n"
+                    '    """Load templates from an in-memory dictionary."""\n'
+                    "    def load(self, name: str) -> str:\n"
+                    "        return name\n"
+                ),
+                "pkg/console.py": (
+                    "class Console:\n"
+                    "    def export_html(self) -> str:\n"
+                    '        """Export console output as HTML."""\n'
+                    '        return "<html/>"\n'
+                ),
+                "tests/test_loaders.py": (
+                    "def test_load_templates_from_python_package():\n"
+                    '    """Load templates from a python package."""\n'
+                    "    assert True\n"
+                ),
+            },
+        )
+        # No embedding searcher at all -> lexical fallback resolves production symbols.
+        fetch = _as_query(store)
+        pkg_slice = context(
+            fetch,
+            PROJECT,
+            "load templates from a python package",
+            1000,
+            root,
+            search=None,
+        )
+        assert pkg_slice["resolved"] == f"{PROJECT}.pkg.loaders.PackageLoader"
+        assert pkg_slice["resolved_by"] == cs.CONTEXT_RESOLVED_BY_LEXICAL
+        assert pkg_slice["reason"] is None
+        assert pkg_slice["pieces"]
+
+        html_slice = context(
+            fetch,
+            PROJECT,
+            "export console output as html",
+            1000,
+            root,
+            search=None,
+        )
+        assert html_slice["resolved"] == f"{PROJECT}.pkg.console.Console.export_html"
+        assert html_slice["resolved_by"] == cs.CONTEXT_RESOLVED_BY_LEXICAL
+
+        # Exact symbol lookup still reports resolved_by="name".
+        name_slice = context(fetch, PROJECT, "PackageLoader", 1000, root)
+        assert name_slice["resolved"] == f"{PROJECT}.pkg.loaders.PackageLoader"
+        assert name_slice["resolved_by"] == cs.CONTEXT_RESOLVED_BY_NAME
+
+        # Missing dotted symbol does not fuzzy-match via lexical search.
+        missing_sym = context(fetch, PROJECT, "pkg.loaders.NonExistent", 1000, root)
+        assert missing_sym["resolved"] is None
+        assert missing_sym["resolved_by"] is None
+        assert missing_sym["reason"] == cs.CONTEXT_REASON_NO_MATCH
+
+        # Unmatched free-text without embeddings reports no_embedding_search.
+        unmatched = context(
+            fetch, PROJECT, "quantum flux capacitor", 1000, root, search=None
+        )
+        assert unmatched["resolved"] is None
+        assert unmatched["reason"] == cs.CONTEXT_REASON_NO_EMBEDDING
+
+    def test_hybrid_rrf_prefers_exact_identifier_over_embedding_paraphrase(
+        self, temp_repo: Path
+    ) -> None:
+        root, store = _index(
+            temp_repo,
+            {
+                "pkg/__init__.py": "",
+                "pkg/loaders.py": (
+                    "class PackageLoader:\n"
+                    "    def get_source(self, name: str) -> str:\n"
+                    '        """Fetch raw template text."""\n'
+                    "        return name\n\n"
+                    "    def list_templates(self) -> list[str]:\n"
+                    '        """List available template names."""\n'
+                    "        return []\n"
+                ),
+            },
+        )
+
+        def fake_embed(_query: str) -> list[SemanticSearchResult]:
+            # Embedding ranks paraphrase `list_templates` above `get_source`.
+            return [
+                SemanticSearchResult(
+                    node_id=1,
+                    qualified_name=f"{PROJECT}.pkg.loaders.PackageLoader.list_templates",
+                    name="list_templates",
+                    type="Method",
+                    score=0.92,
+                ),
+                SemanticSearchResult(
+                    node_id=2,
+                    qualified_name=f"{PROJECT}.pkg.loaders.PackageLoader.get_source",
+                    name="get_source",
+                    type="Method",
+                    score=0.80,
+                ),
+            ]
+
+        fetch = _as_query(store)
+        hybrid = context(
+            fetch,
+            PROJECT,
+            "why does `get_source` fail on templates",
+            1000,
+            root,
+            search=fake_embed,
+        )
+        assert hybrid["resolved"] == f"{PROJECT}.pkg.loaders.PackageLoader.get_source"
+        assert hybrid["resolved_by"] == cs.CONTEXT_RESOLVED_BY_HYBRID
+        assert hybrid["reason"] is None
+
+        # Embedding-only hit when lexical finds nothing reports resolved_by="embedding".
+        embed_only = context(
+            fetch,
+            PROJECT,
+            "quantum flux capacitor",
+            1000,
+            root,
+            search=fake_embed,
+        )
+        assert (
+            embed_only["resolved"]
+            == f"{PROJECT}.pkg.loaders.PackageLoader.list_templates"
+        )
+        assert embed_only["resolved_by"] == cs.CONTEXT_RESOLVED_BY_EMBEDDING
+
+    def test_lexical_query_runs_on_real_sqlite_backend(
+        self, temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "1")
+        repo_root = temp_repo / PROJECT
+        (repo_root / "pkg").mkdir(parents=True)
+        (repo_root / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+        (repo_root / "pkg" / "progress.py").write_text(
+            "class ProgressBar:\n"
+            '    """Render a terminal progress bar."""\n'
+            "    def render(self) -> str:\n"
+            '        return "[]"\n',
+            encoding="utf-8",
+        )
+        parsers, queries = load_parsers()
+        with MemgraphIngestor(
+            "localhost",
+            7687,
+            dialect=get_dialect(DIALECT_SQLITE),
+            sqlite_path=str(temp_repo / "graph.sqlite"),
+        ) as store:
+            GraphUpdater(
+                ingestor=store,
+                repo_path=repo_root,
+                parsers=parsers,
+                queries=queries,
+                project_name=PROJECT,
+            ).run(force=True)
+            slice_ = context(
+                store.fetch_all,
+                PROJECT,
+                "render a progress bar",
+                1000,
+                repo_root,
+                search=None,
+            )
+            assert slice_["resolved"] == f"{PROJECT}.pkg.progress.ProgressBar.render"
+            assert slice_["resolved_by"] == cs.CONTEXT_RESOLVED_BY_LEXICAL
+            assert slice_["pieces"]
+
+
+class TestContextWorktreeAndGraphOnly:
+    def test_worktree_reads_source_while_unrelated_dir_returns_graph_only_and_warns(
+        self, temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from codebase_rag import graph_cli
+
+        app_dir = temp_repo / "app"
+        (app_dir / "pkg").mkdir(parents=True)
+        (app_dir / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+        (app_dir / "pkg" / "text.py").write_text(
+            "def slug(text: str) -> str:\n"
+            '    """Lower-case and dash-join TEXT."""\n'
+            '    return "-".join(text.lower().split())\n',
+            encoding="utf-8",
+        )
+        (app_dir / "pkg" / "use.py").write_text(
+            "from pkg.text import slug\n\n\n"
+            "def title(name: str) -> str:\n"
+            "    return slug(name).upper()\n",
+            encoding="utf-8",
+        )
+        _git(app_dir, "init", "-q")
+        _git(app_dir, "add", "-A")
+        _git(
+            app_dir,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "init",
+        )
+        wt_dir = temp_repo / "app-wt"
+        _git(app_dir, "worktree", "add", "-q", str(wt_dir))
+        unrelated_dir = temp_repo / "elsewhere"
+        unrelated_dir.mkdir()
+
+        store = _StatefulIngestor()
+        parsers, queries = load_parsers()
+        GraphUpdater(
+            ingestor=store,
+            repo_path=app_dir,
+            parsers=parsers,
+            queries=queries,
+            project_name=PROJECT,
+        ).run(force=True)
+
+        # Edit guard stays strict (None on worktree), read helper accepts worktree.
+        fetch = _as_query(store)
+        assert graph_query.source_root_for(fetch, PROJECT, wt_dir) is None
+        assert (
+            graph_query.read_source_root_for(fetch, PROJECT, wt_dir) == wt_dir.resolve()
+        )
+        assert graph_query.read_source_root_for(fetch, PROJECT, unrelated_dir) is None
+
+        monkeypatch.setattr(
+            graph_cli,
+            "_project_and_fetch",
+            lambda project, repo_path: (
+                project or PROJECT,
+                store.fetch_all,
+                contextlib.nullcontext(),
+            ),
+        )
+        runner = CliRunner()
+
+        # 1. From git worktree: full source excerpts, no warning.
+        wt_res = runner.invoke(
+            app,
+            [
+                "context",
+                "pkg.text.slug",
+                "--repo-path",
+                str(wt_dir),
+                "--project",
+                PROJECT,
+                "--budget",
+                "800",
+            ],
+        )
+        assert wt_res.exit_code == 0, wt_res.output
+        wt_payload = json.loads(wt_res.stdout)
+        assert wt_payload["resolved"] == f"{PROJECT}.pkg.text.slug"
+        assert wt_payload["source_unavailable"] is False
+        assert wt_payload["warning"] is None
+        assert len(wt_payload["pieces"]) >= 2
+        assert any("def slug" in p["source"] for p in wt_payload["pieces"])
+
+        # 2. From an unrelated directory: graph-only reference pieces + explicit warning.
+        other_res = runner.invoke(
+            app,
+            [
+                "context",
+                "pkg.text.slug",
+                "--repo-path",
+                str(unrelated_dir),
+                "--project",
+                PROJECT,
+                "--budget",
+                "800",
+            ],
+        )
+        assert other_res.exit_code == 0, other_res.output
+        other_payload = json.loads(other_res.stdout)
+        assert other_payload["resolved"] == f"{PROJECT}.pkg.text.slug"
+        assert other_payload["source_unavailable"] is True
+        assert other_payload["warning"] is not None
+        assert str(app_dir.resolve()) in other_payload["warning"]
+        assert "source not read:" in other_res.stderr
+        assert len(other_payload["pieces"]) >= 2
+        assert other_payload["used_tokens"] > 0
+        assert all(p["source"] == "" for p in other_payload["pieces"])
+        assert other_payload["pieces"][0]["file"] == "pkg/text.py"
+        assert other_payload["pieces"][0]["span"] == [1, 3]

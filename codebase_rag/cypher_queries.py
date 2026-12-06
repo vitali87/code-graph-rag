@@ -2084,6 +2084,11 @@ WITH DISTINCT doc
 MATCH (doc)-[:CONTAINS_SECTION]->(s:Section)
 RETURN doc.qualified_name AS from_qn, s.qualified_name AS qualified_name, s.name AS name,
        s.path AS path, s.start_line AS start_line, s.end_line AS end_line"""
+# Graph-only lexical fallback and hybrid RRF for free-text context targets (#3159).
+CYPHER_CONTEXT_LEXICAL_CANDIDATES = f"""MATCH (n)
+WHERE {_any_label("n", _GRAPH_DEFINITION_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
+RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.name AS name,
+       n.path AS path, n.docstring AS docstring"""
 # What one module imports, with each statement's site (issue #1534).
 CYPHER_GRAPH_IMPORTS_OF = """MATCH (m:Module)-[r:IMPORTS]->(target)
 WHERE m.qualified_name = $qn AND m.qualified_name STARTS WITH $project_prefix
