@@ -1,0 +1,156 @@
+"""Regression tests for Lua colon methods and table functions in rename and resolve (#3065)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from codebase_rag import graph_query
+from codebase_rag.editing.patcher import Patcher, PatcherError
+from codebase_rag.editing.rename import RenameRefused, rename
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
+from evals.cgr_graph import _StatefulIngestor
+
+PROJECT = "luaoop"
+
+ACCOUNT_LUA = """local Account = {}
+Account.__index = Account
+
+function Account.new(balance)
+  local self = setmetatable({}, Account)
+  self.balance = balance
+  return self
+end
+
+function Account:deposit(v)
+  self.balance = self.balance + v
+  return self:fmt()
+end
+
+function Account:fmt()
+  return tostring(self.balance)
+end
+
+return Account
+"""
+
+MAIN_LUA = """local Account = require("lib.account")
+local a = Account.new(10)
+print(a:deposit(5))
+print(Account.deposit(a, 2))
+"""
+
+
+def _index_lua(temp_repo: Path) -> tuple[Path, _StatefulIngestor, GraphUpdater]:
+    root = temp_repo / PROJECT
+    (root / "lib").mkdir(parents=True)
+    (root / "lib/account.lua").write_text(ACCOUNT_LUA, encoding="utf-8")
+    (root / "main.lua").write_text(MAIN_LUA, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+    return root, store, updater
+
+
+def test_lua_colon_method_resolves_by_bare_name_and_qualified_colon_name(
+    temp_repo: Path,
+) -> None:
+    _root, store, _updater = _index_lua(temp_repo)
+
+    by_bare = graph_query.resolve(store.fetch_all, PROJECT, "deposit")
+    assert [r["qualified_name"] for r in by_bare] == [
+        f"{PROJECT}.lib.account.Account:deposit"
+    ]
+
+    by_colon = graph_query.resolve(store.fetch_all, PROJECT, "Account:deposit")
+    assert [r["qualified_name"] for r in by_colon] == [
+        f"{PROJECT}.lib.account.Account:deposit"
+    ]
+
+
+def test_lua_colon_method_and_table_function_rename_with_contract(
+    temp_repo: Path,
+) -> None:
+    root, store, updater = _index_lua(temp_repo)
+
+    # Colon method: Account:fmt -> format (internal self:fmt() call site)
+    fmt_report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.lib.account.Account:fmt",
+        "format",
+        reingest=updater.reingest,
+    )
+    assert fmt_report.applied, fmt_report.message
+    assert fmt_report.verdict is not None and fmt_report.verdict.ok
+    account_text = (root / "lib/account.lua").read_text(encoding="utf-8")
+    assert "function Account:format()" in account_text
+    assert "return self:format()" in account_text
+
+    # Colon method called via both colon (`a:deposit`) and dot (`Account.deposit`)
+    dep_report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.lib.account.Account:deposit",
+        "credit",
+        reingest=updater.reingest,
+    )
+    assert dep_report.applied, dep_report.message
+    assert dep_report.verdict is not None and dep_report.verdict.ok
+    assert "function Account:credit(v)" in (root / "lib/account.lua").read_text(
+        encoding="utf-8"
+    )
+    main_text = (root / "main.lua").read_text(encoding="utf-8")
+    assert "print(a:credit(5))" in main_text
+    assert "print(Account.credit(a, 2))" in main_text
+
+    # Table function: Account.new -> create
+    new_report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.lib.account.Account.new",
+        "create",
+        reingest=updater.reingest,
+    )
+    assert new_report.applied, new_report.message
+    assert new_report.verdict is not None and new_report.verdict.ok
+    assert "function Account.create(balance)" in (root / "lib/account.lua").read_text(
+        encoding="utf-8"
+    )
+    assert "local a = Account.create(10)" in (root / "main.lua").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_stage_patcher_error_raises_rename_refused_not_crash(temp_repo: Path) -> None:
+    root, store, _updater = _index_lua(temp_repo)
+
+    with (
+        patch.object(
+            Patcher,
+            "replace_identifier_at",
+            side_effect=PatcherError("simulated span mismatch"),
+        ),
+        pytest.raises(RenameRefused, match="simulated span mismatch"),
+    ):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.lib.account.Account:fmt",
+            "format",
+            dry_run=True,
+        )

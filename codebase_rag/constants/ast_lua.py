@@ -20,6 +20,7 @@ TS_LUA_ELSE_STATEMENT = "else_statement"
 # `dot_index_expression` / `bracket_index_expression` field names: the accessed
 # table is `table`, the member/key is `field`.
 TS_LUA_FIELD_TABLE = "table"
+TS_LUA_FIELD_METHOD = "method"
 TS_LUA_LOCAL_STATEMENT = "local_statement"
 LUA_STATEMENT_SUFFIX = "statement"
 LUA_DEFAULT_VAR_TYPES = (TS_LUA_IDENTIFIER,)
