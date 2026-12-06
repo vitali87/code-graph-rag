@@ -3788,10 +3788,8 @@ class MCPToolsRegistry:
         )
 
     def _resolve_check_target(
-        self, isolated: bool, project: str | None
+        self, project: str | None
     ) -> tuple[Path, str] | dict[str, str]:
-        if settings.MCP_READ_ONLY and not isolated:
-            return {cs.DICT_KEY_ERROR: cs.MCP_CHECK_WRITE_READ_ONLY_REFUSED}
         scoped, scope_error = self._workspace_scope(project)
         if scope_error is not None:
             return {cs.DICT_KEY_ERROR: scope_error}
@@ -3808,7 +3806,7 @@ class MCPToolsRegistry:
     def _run_check_sync(self, base: str, isolated: bool, project: str | None) -> object:
         from codebase_rag.structural_check import CheckError, indexed_scope, run_check
 
-        resolved = self._resolve_check_target(isolated, project)
+        resolved = self._resolve_check_target(project)
         if isinstance(resolved, dict):
             return resolved
         root, name = resolved
@@ -4088,13 +4086,16 @@ class MCPToolsRegistry:
     def _run_cypher_sync(
         self, cypher: str, limit: int, project: str | None = None
     ) -> object:
-        from codebase_rag.tools.codebase_query import scope_rows_to_project
+        from codebase_rag.tools.codebase_query import (
+            _return_clause,
+            _without_inert_text,
+            scope_rows_to_project,
+        )
 
-        scoped, scope_error = self._workspace_scope(project)
-        if scope_error is not None:
-            return {cs.DICT_KEY_ERROR: scope_error}
+        if self.workspace is not None:
+            return {cs.DICT_KEY_ERROR: cs.MCP_RUN_CYPHER_WORKSPACE_DISABLED}
         known = list(self.ingestor.list_projects())
-        target = scoped or derive_project_name(Path(self.project_root))
+        target = project or derive_project_name(Path(self.project_root))
         if project is not None and target not in known:
             return {cs.DICT_KEY_ERROR: self._unknown_project_error(target, known)}
         nested = tuple(p for p in known if p.startswith(f"{target}{cs.SEPARATOR_DOT}"))
@@ -4107,7 +4108,20 @@ class MCPToolsRegistry:
             rows = self.ingestor.fetch_read_only(query)
         except Exception as error:  # noqa: BLE001
             return {cs.DICT_KEY_ERROR: str(error)}
-        scoped_rows = scope_rows_to_project(rows, target, known_projects=known)
+        projection = _return_clause(_without_inert_text(query))
+        terms = [t.strip() for t in projection.split(cs.CHAR_COMMA) if t.strip()]
+        scalar_aggs = tuple(
+            tok for tok in cs.CYPHER_AGGREGATE_TOKENS if tok != "COLLECT("
+        )
+        all_scalar_aggs = bool(terms) and all(
+            any(tok in term for tok in scalar_aggs) for term in terms
+        )
+        scoped_rows = scope_rows_to_project(
+            rows,
+            target,
+            known_projects=known,
+            require_positive=not all_scalar_aggs,
+        )
         return {
             cs.KEY_PROJECT: target,
             "rows": scoped_rows[:limit],

@@ -470,7 +470,7 @@ class TestDiagnosticsReviewEdgeCases:
         finally:
             ingestor.__exit__(None, None, None)
 
-    async def test_check_read_only_allows_isolated_and_refuses_shared_write(
+    async def test_check_is_classified_as_writer_under_read_only(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from codebase_rag.config import settings
@@ -482,14 +482,121 @@ class TestDiagnosticsReviewEdgeCases:
         ingestor, registry, _project = _setup_registry(repo)
         try:
             monkeypatch.setattr(settings, "MCP_READ_ONLY", True)
-            assert registry.serves(cs.MCPToolName.CHECK) is True
+            assert registry.serves(cs.MCPToolName.CHECK) is False
+        finally:
+            ingestor.__exit__(None, None, None)
 
-            ok = await registry.check(base="HEAD", isolated=True)
-            assert isinstance(ok, dict) and cs.DICT_KEY_ERROR not in ok
+    async def test_run_cypher_refuses_workspace_and_blocks_foreign_gloss_rows(
+        self, tmp_path: Path
+    ) -> None:
+        from codebase_rag.workspaces.models import WorkspaceConfig, WorkspaceRepo
 
-            refused = await registry.check(base="HEAD", isolated=False)
-            assert isinstance(refused, dict) and cs.DICT_KEY_ERROR in refused
-            assert "read-only" in refused[cs.DICT_KEY_ERROR].lower()
+        repo = tmp_path / "alpha"
+        repo.mkdir()
+        (repo / "a.py").write_text("def a(): return 1\n", encoding="utf-8")
+        other = tmp_path / "beta"
+        other.mkdir()
+        (other / "b.py").write_text("def b(): return 2\n", encoding="utf-8")
+        ingestor, registry, project = _setup_registry(repo)
+        other_project = derive_project_name(other)
+        try:
+            parsers, queries = load_parsers()
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=other,
+                parsers=parsers,
+                queries=queries,
+                project_name=other_project,
+            ).run()
+            await registry.annotate(
+                target=f"{other_project}.b.b",
+                body="foreign secret note",
+                kind="invariant",
+                project=other_project,
+            )
+            # Gloss nodes use `gloss:<hash>` qns without a project prefix;
+            # positive project evidence ensures foreign Gloss rows never leak.
+            gloss_rows = await registry.run_cypher(
+                "MATCH (g:Gloss) RETURN g.qualified_name AS qn, g.body AS body"
+            )
+            assert isinstance(gloss_rows, dict) and cs.DICT_KEY_ERROR not in gloss_rows
+            assert gloss_rows["rows"] == []
+
+            # Workspace mode refuses run_cypher outright.
+            ws = WorkspaceConfig(
+                name="demo",
+                repos=[WorkspaceRepo(path=str(repo), project_name=project)],
+            )
+            ws_registry = MCPToolsRegistry(
+                project_root=str(repo),
+                ingestor=ingestor,
+                cypher_gen=None,  # type: ignore[arg-type]
+                workspace=ws,
+            )
+            ws_refused = await ws_registry.run_cypher(
+                "MATCH (f:Function) RETURN f.qualified_name"
+            )
+            assert isinstance(ws_refused, dict) and cs.DICT_KEY_ERROR in ws_refused
+            assert "workspace" in ws_refused[cs.DICT_KEY_ERROR].lower()
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_graph_stats_multi_project_survives_sqlite_nested_subquery_fallback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import sqlite3
+
+        repo = tmp_path / "alpha"
+        repo.mkdir()
+        (repo / "a.py").write_text("def a(): return 1\n", encoding="utf-8")
+        other = tmp_path / "beta"
+        other.mkdir()
+        (other / "b.py").write_text("def b(): return 2\n", encoding="utf-8")
+        ingestor, registry, project = _setup_registry(repo)
+        other_project = derive_project_name(other)
+        try:
+            parsers, queries = load_parsers()
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=other,
+                parsers=parsers,
+                queries=queries,
+                project_name=other_project,
+            ).run()
+            baseline = await registry.graph_stats()
+            assert isinstance(baseline, dict) and cs.DICT_KEY_ERROR not in baseline
+            assert len(baseline["per_project"]) == 2
+
+            # Simulate SQLite 3.40 throwing "VIEWs and/or subqueries nested too deep"
+            # on the single-statement CTE chain and verify temp-table materialization
+            # produces the identical per-project breakdown.
+            conn = ingestor.conn
+            assert conn is not None
+            raw_sqlite = conn._sqlite
+            orig_exec = raw_sqlite.execute
+
+            class _DeepSimConn:
+                def __init__(self, inner: sqlite3.Connection) -> None:
+                    self._inner = inner
+                    self.triggered = False
+
+                def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
+                    if not self.triggered and sql.count(" AS (") >= 20:
+                        self.triggered = True
+                        raise sqlite3.OperationalError(
+                            "VIEWs and/or subqueries nested too deep"
+                        )
+                    return orig_exec(sql, *args)
+
+                def __getattr__(self, name: str) -> object:
+                    return getattr(self._inner, name)
+
+            sim = _DeepSimConn(raw_sqlite)
+            monkeypatch.setattr(conn._executor, "conn", sim)
+            fallback = await registry.graph_stats()
+            assert sim.triggered is True
+            assert isinstance(fallback, dict) and cs.DICT_KEY_ERROR not in fallback
+            assert fallback["per_project"] == baseline["per_project"]
         finally:
             ingestor.__exit__(None, None, None)
 

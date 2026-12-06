@@ -96,7 +96,6 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.RANK_ROOT_CAUSES,
         MCPToolName.GLOSSES,
         MCPToolName.DEAD_CODE,
-        MCPToolName.CHECK,
         MCPToolName.GRAPH_STATS,
         MCPToolName.FIND_PATH,
         MCPToolName.RUN_CYPHER,

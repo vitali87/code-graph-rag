@@ -46,6 +46,7 @@ WRITERS = frozenset(
         cs.MCPToolName.STRUCTURAL_REPLACE,
         cs.MCPToolName.ANNOTATE,
         cs.MCPToolName.DELETE_GLOSS,
+        cs.MCPToolName.CHECK,
     }
 )
 # The graph-driven edit operations, each called with arguments that would
@@ -70,6 +71,7 @@ EDIT_CALLS: list[tuple[cs.MCPToolName, dict[str, str | int | list[str]]]] = [
     ),
     (cs.MCPToolName.INLINE, {"qualified_name": "proj.lib.helper"}),
     (cs.MCPToolName.DELETE_GLOSS, {"qualified_name": "gloss:deadbeef"}),
+    (cs.MCPToolName.CHECK, {"base": "HEAD"}),
 ]
 
 

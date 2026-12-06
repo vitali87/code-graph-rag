@@ -148,6 +148,8 @@ def scope_rows_to_project(
     rows: list[ResultRow],
     project_name: str | None,
     known_projects: Sequence[str] | None = None,
+    *,
+    require_positive: bool = False,
 ) -> list[ResultRow]:
     """`rows` restricted to one project, or unchanged when none is given.
 
@@ -185,6 +187,10 @@ def scope_rows_to_project(
     kept: list[ResultRow] = []
     for row in rows:
         if _row_is_outside(row, prefix, project_name, longest_projects):
+            continue
+        if require_positive and not _row_names_project(
+            row, prefix, project_name, longest_projects
+        ):
             continue
         kept.append(row)
     return kept
@@ -735,6 +741,45 @@ def _foreign_known_project(
         ):
             return name != project_name
     return False
+
+
+def _value_names_project(
+    value: object,
+    prefix: str,
+    project_name: str,
+    longest_projects: tuple[str, ...],
+) -> bool:
+    if isinstance(value, str):
+        if not value.startswith(prefix):
+            return False
+        return not (
+            longest_projects
+            and _foreign_known_project(value, project_name, longest_projects)
+        )
+    if isinstance(value, dict):
+        return any(
+            _value_names_project(item, prefix, project_name, longest_projects)
+            for pair in value.items()
+            for item in pair
+        )
+    if isinstance(value, list | tuple | set | frozenset):
+        return any(
+            _value_names_project(item, prefix, project_name, longest_projects)
+            for item in value
+        )
+    return False
+
+
+def _row_names_project(
+    row: ResultRow,
+    prefix: str,
+    project_name: str,
+    longest_projects: tuple[str, ...],
+) -> bool:
+    return any(
+        _value_names_project(value, prefix, project_name, longest_projects)
+        for value in row.values()
+    )
 
 
 def _row_is_outside(

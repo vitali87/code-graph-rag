@@ -404,8 +404,9 @@ MCP_CHECK = (
     "(`base`, default `HEAD`): symbols added/removed/renamed, dangling callers "
     "and importers, call-site arity findings, new duplicates, new import "
     "cycles, and tests reaching the edited symbols. With `isolated=true` "
-    "(default), runs read-only and leaves the shared graph untouched; "
-    "`isolated=false` updates the shared graph and is refused under `--read-only`."
+    "(default), restores the graph and hash cache after measuring so repeated "
+    "checks compare against the same baseline; classified as a writer because "
+    "measuring re-ingests changed files against the shared store."
 )
 MCP_GRAPH_STATS = (
     "Return node label counts, relationship type counts, and (when unscoped "
@@ -427,7 +428,7 @@ MCP_RUN_CYPHER = (
     "plan before executing, requires project-attributable projections (or "
     "project-restricted aggregates) and filters returned rows to the active "
     "`project`, runs read-only on SQLite, and caps returned rows at `limit` "
-    "(1 to 1000; default 200)."
+    "(1 to 1000; default 200). Disabled under `--workspace`."
 )
 MCP_FIND_FILES = (
     "Recursively find files matching a glob pattern inside the repository, "
