@@ -641,6 +641,16 @@ class _AnalyzerContext:
         star_nodes = [(tgt, name) for _mod, tgt in direct.star_targets]
         return None, star_nodes, direct.dynamic
 
+    @staticmethod
+    def _classify_js_export_origins(
+        origins: set[tuple[str, str]], saw_dynamic: bool
+    ) -> _JsExportStatus:
+        if len(origins) > 1:
+            return _JsExportStatus.AMBIGUOUS
+        if len(origins) == 1:
+            return _JsExportStatus.FOUND
+        return _JsExportStatus.DYNAMIC if saw_dynamic else _JsExportStatus.NOT_FOUND
+
     def _resolve_js_export(self, path: str, name: str) -> _JsExportStatus:
         """Order-independent, O(V+E) ECMAScript ResolveExport for `(path, name)`."""
         key = (path, name)
@@ -660,18 +670,10 @@ class _AnalyzerContext:
                     self._js_export_cache[key] = _JsExportStatus.AMBIGUOUS
                     return _JsExportStatus.AMBIGUOUS
                 continue
-            for nxt in next_nodes:
-                if nxt not in visited:
-                    visited.add(nxt)
-                    queue.append(nxt)
-        if len(origins) > 1:
-            status = _JsExportStatus.AMBIGUOUS
-        elif len(origins) == 1:
-            status = _JsExportStatus.FOUND
-        elif saw_dynamic:
-            status = _JsExportStatus.DYNAMIC
-        else:
-            status = _JsExportStatus.NOT_FOUND
+            unseen = [nxt for nxt in next_nodes if nxt not in visited]
+            visited.update(unseen)
+            queue.extend(unseen)
+        status = self._classify_js_export_origins(origins, saw_dynamic)
         self._js_export_cache[key] = status
         return status
 
@@ -752,6 +754,16 @@ def _pkg_json_declares_dep(ctx: _AnalyzerContext, pkg_rel: str, pkg_name: str) -
     return False
 
 
+def _dir_has_js_package(
+    ctx: _AnalyzerContext, repo_root: Path, cur: tuple[str, ...], pkg_name: str
+) -> bool:
+    base_dir = repo_root.joinpath(*cur) if cur else repo_root
+    if (base_dir / "node_modules" / pkg_name).exists():
+        return True
+    pkg_rel = "/".join((*cur, "package.json")) if cur else "package.json"
+    return ctx.file_exists(pkg_rel) and _pkg_json_declares_dep(ctx, pkg_rel, pkg_name)
+
+
 def _js_spec_allows_package_fallback(
     ctx: _AnalyzerContext, importer_path: str, spec: str, rule: _TsPathRule
 ) -> bool:
@@ -764,11 +776,7 @@ def _js_spec_allows_package_fallback(
     dir_parts = Path(importer_path).parent.parts
     cur = () if dir_parts == (".",) else dir_parts
     while True:
-        base_dir = ctx.repo_root.joinpath(*cur) if cur else ctx.repo_root
-        if (base_dir / "node_modules" / pkg_name).exists():
-            return True
-        pkg_rel = "/".join((*cur, "package.json")) if cur else "package.json"
-        if ctx.file_exists(pkg_rel) and _pkg_json_declares_dep(ctx, pkg_rel, pkg_name):
+        if _dir_has_js_package(ctx, ctx.repo_root, cur, pkg_name):
             return True
         if not cur:
             return False
@@ -783,6 +791,19 @@ def _is_in_repo_first_party(candidate: Path, repo_resolved: Path) -> bool:
     return "node_modules" not in rel.parts
 
 
+def _match_ts_wildcard_rule(
+    rule: _TsPathRule, spec: str
+) -> tuple[tuple[int, int], str] | None:
+    if (
+        not spec.startswith(rule.prefix)
+        or not spec.endswith(rule.suffix)
+        or len(spec) < len(rule.prefix) + len(rule.suffix)
+    ):
+        return None
+    end = len(spec) - len(rule.suffix) if rule.suffix else len(spec)
+    return (len(rule.prefix), len(rule.suffix)), spec[len(rule.prefix) : end]
+
+
 def _best_ts_path_match(
     rules: tuple[_TsPathRule, ...], spec: str
 ) -> tuple[_TsPathRule, str] | None:
@@ -793,16 +814,9 @@ def _best_ts_path_match(
             if spec == rule.prefix:
                 return rule, ""
             continue
-        if (
-            spec.startswith(rule.prefix)
-            and spec.endswith(rule.suffix)
-            and len(spec) >= len(rule.prefix) + len(rule.suffix)
-        ):
-            score = (len(rule.prefix), len(rule.suffix))
-            if score > best_score:
-                end = len(spec) - len(rule.suffix) if rule.suffix else len(spec)
-                best = (rule, spec[len(rule.prefix) : end])
-                best_score = score
+        matched = _match_ts_wildcard_rule(rule, spec)
+        if matched is not None and matched[0] > best_score:
+            best_score, best = matched[0], (rule, matched[1])
     return best
 
 
@@ -849,6 +863,23 @@ def _resolve_ts_extends_paths(
     return out
 
 
+def _inherit_ts_config_rules(
+    ctx: _AnalyzerContext,
+    cfg_rel: str,
+    extends_val: JsonValue,
+    next_seen: frozenset[str],
+) -> tuple[list[_TsPathRule] | None, Path | None]:
+    inherited_rules: list[_TsPathRule] | None = None
+    inherited_base: Path | None = None
+    for parent_rel in _resolve_ts_extends_paths(ctx, cfg_rel, extends_val):
+        p_rules, p_base = _extract_ts_rules_from_config(ctx, parent_rel, next_seen)
+        if inherited_rules is None and p_rules is not None:
+            inherited_rules = p_rules
+        if inherited_base is None and p_base is not None:
+            inherited_base = p_base
+    return inherited_rules, inherited_base
+
+
 def _extract_ts_rules_from_config(
     ctx: _AnalyzerContext,
     cfg_rel: str,
@@ -864,15 +895,9 @@ def _extract_ts_rules_from_config(
     cfg_dir = (ctx.repo_root / cfg_rel).parent
     own_base_raw = opts.get(cs.TS_BASE_URL_KEY)
     own_base = (cfg_dir / own_base_raw) if isinstance(own_base_raw, str) else None
-    inherited_rules: list[_TsPathRule] | None = None
-    inherited_base: Path | None = None
-    next_seen = seen | {cfg_rel}
-    for parent_rel in _resolve_ts_extends_paths(ctx, cfg_rel, data.get("extends")):
-        p_rules, p_base = _extract_ts_rules_from_config(ctx, parent_rel, next_seen)
-        if inherited_rules is None and p_rules is not None:
-            inherited_rules = p_rules
-        if inherited_base is None and p_base is not None:
-            inherited_base = p_base
+    inherited_rules, inherited_base = _inherit_ts_config_rules(
+        ctx, cfg_rel, data.get("extends"), seen | {cfg_rel}
+    )
     effective_base = own_base or inherited_base
     paths_raw = opts.get(cs.TS_PATHS_KEY)
     if isinstance(paths_raw, dict):
@@ -1045,6 +1070,22 @@ def _py_def_header_walrus(
         _py_collect_walrus(expr, own)
 
 
+def _py_record_import_bindings(
+    node: ast.Import | ast.ImportFrom,
+    imported: set[str],
+    stars: list[tuple[str | None, int]],
+) -> None:
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            imported.add(alias.asname or alias.name.split(".", 1)[0])
+        return
+    for alias in node.names:
+        if alias.name == cs.IMPORTED_NAME_WILDCARD:
+            stars.append((node.module, node.level))
+        else:
+            imported.add(alias.asname or alias.name)
+
+
 def _py_collect_bindings(
     stmts: Sequence[ast.stmt], *, include_nested_globals: bool = False
 ) -> tuple[set[str], set[str], list[tuple[str | None, int]]]:
@@ -1061,16 +1102,8 @@ def _py_collect_bindings(
             if include_nested_globals:
                 _py_collect_global_decls(node.body, own)
             continue
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imported.add(alias.asname or alias.name.split(".", 1)[0])
-            continue
-        if isinstance(node, ast.ImportFrom):
-            for alias in node.names:
-                if alias.name == cs.IMPORTED_NAME_WILDCARD:
-                    stars.append((node.module, node.level))
-                else:
-                    imported.add(alias.asname or alias.name)
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            _py_record_import_bindings(node, imported, stars)
             continue
         _py_record_stmt_bindings(node, own, stack)
     return own, imported, stars
@@ -1192,25 +1225,39 @@ def _py_literal_str_sequence(expr: ast.expr) -> list[str] | None:
     return items
 
 
+def _py_dunder_all_assigned_value(stmt: ast.stmt) -> ast.expr | None:
+    if isinstance(stmt, ast.Assign) and any(
+        _PY_DUNDER_ALL in _py_target_names(t) for t in stmt.targets
+    ):
+        return stmt.value
+    if isinstance(stmt, ast.AnnAssign) and _PY_DUNDER_ALL in _py_target_names(
+        stmt.target
+    ):
+        return stmt.value
+    return None
+
+
+def _py_apply_dunder_all_aug_assign(
+    stmt: ast.AugAssign, exports: list[str] | None
+) -> tuple[list[str] | None, bool]:
+    if _PY_DUNDER_ALL not in _py_target_names(stmt.target):
+        return exports, False
+    seq = _py_literal_str_sequence(stmt.value)
+    if exports is not None and seq is not None and isinstance(stmt.op, ast.Add):
+        return [*exports, *seq], False
+    return None, True
+
+
 def _py_apply_dunder_all_stmt(
     stmt: ast.stmt, exports: list[str] | None
 ) -> tuple[list[str] | None, bool]:
     """Update static `__all__` state for one statement; returns `(exports, dynamic)`."""
-    if isinstance(stmt, ast.Assign):
-        if any(_PY_DUNDER_ALL in _py_target_names(t) for t in stmt.targets):
-            seq = _py_literal_str_sequence(stmt.value)
-            return (seq, False) if seq is not None else (None, True)
-    elif isinstance(stmt, ast.AnnAssign):
-        if _PY_DUNDER_ALL in _py_target_names(stmt.target) and stmt.value is not None:
-            seq = _py_literal_str_sequence(stmt.value)
-            return (seq, False) if seq is not None else (None, True)
-    elif isinstance(stmt, ast.AugAssign):
-        if _PY_DUNDER_ALL in _py_target_names(stmt.target):
-            seq = _py_literal_str_sequence(stmt.value)
-            if exports is not None and seq is not None and isinstance(stmt.op, ast.Add):
-                return [*exports, *seq], False
-            return None, True
-    elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+    if (assigned := _py_dunder_all_assigned_value(stmt)) is not None:
+        seq = _py_literal_str_sequence(assigned)
+        return (seq, False) if seq is not None else (None, True)
+    if isinstance(stmt, ast.AugAssign):
+        return _py_apply_dunder_all_aug_assign(stmt, exports)
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
         return _py_apply_dunder_all_call(stmt.value, exports)
     return exports, False
 
@@ -1249,24 +1296,26 @@ def _py_stmt_references_dunder_all(stmt: ast.stmt) -> bool:
     return False
 
 
+def _py_extract_dunder_all_if(
+    stmt: ast.If, exports: list[str] | None
+) -> tuple[list[str] | None, bool]:
+    if (runtime_branch := _py_type_checking_runtime_branch(stmt)) is not None:
+        return _py_extract_dunder_all_stmts(runtime_branch, exports)
+    if _py_stmt_references_dunder_all(stmt):
+        return None, True
+    return exports, False
+
+
 def _py_extract_dunder_all_stmts(
     stmts: Sequence[ast.stmt], exports: list[str] | None
 ) -> tuple[list[str] | None, bool]:
     for stmt in stmts:
         if isinstance(stmt, ast.If):
-            if (runtime_branch := _py_type_checking_runtime_branch(stmt)) is not None:
-                exports, dynamic = _py_extract_dunder_all_stmts(runtime_branch, exports)
-                if dynamic:
-                    return None, True
-                continue
-            if _py_stmt_references_dunder_all(stmt):
-                return None, True
-            continue
-        if isinstance(stmt, (ast.Try, ast.TryStar)):
-            if _py_stmt_references_dunder_all(stmt):
-                return None, True
-            continue
-        exports, dynamic = _py_apply_dunder_all_stmt(stmt, exports)
+            exports, dynamic = _py_extract_dunder_all_if(stmt, exports)
+        elif isinstance(stmt, (ast.Try, ast.TryStar)):
+            dynamic = _py_stmt_references_dunder_all(stmt)
+        else:
+            exports, dynamic = _py_apply_dunder_all_stmt(stmt, exports)
         if dynamic:
             return None, True
     return exports, False
@@ -1344,31 +1393,36 @@ class _PyModuleExecState:
         )
 
 
+def _py_collect_written_step(
+    node: ast.AST, written: set[str], stack: list[ast.AST]
+) -> None:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return
+    if isinstance(node, ast.Delete):
+        for target in node.targets:
+            written.update(_py_target_names(target))
+    elif isinstance(node, ast.Match):
+        for case in node.cases:
+            if case.guard is not None:
+                _py_collect_walrus(case.guard, written)
+            stack.extend(case.body)
+    elif isinstance(node, ast.If):
+        if (rt := _py_type_checking_runtime_branch(node)) is not None:
+            stack.extend(rt)
+        else:
+            stack.extend(node.body)
+            stack.extend(node.orelse)
+    else:
+        stack.extend(ast.iter_child_nodes(node))
+
+
 def _py_stmts_written_names(stmts: Sequence[ast.stmt]) -> set[str]:
     """Every name bound, imported, or deleted in `stmts` within the same scope."""
     own, imported, _ = _py_collect_bindings(stmts)
     written = own | imported
     stack: list[ast.AST] = list(stmts)
     while stack:
-        node = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        if isinstance(node, ast.Delete):
-            for target in node.targets:
-                written.update(_py_target_names(target))
-        elif isinstance(node, ast.Match):
-            for case in node.cases:
-                if case.guard is not None:
-                    _py_collect_walrus(case.guard, written)
-                stack.extend(case.body)
-        elif isinstance(node, ast.If):
-            if (rt := _py_type_checking_runtime_branch(node)) is not None:
-                stack.extend(rt)
-            else:
-                stack.extend(node.body)
-                stack.extend(node.orelse)
-        else:
-            stack.extend(ast.iter_child_nodes(node))
+        _py_collect_written_step(stack.pop(), written, stack)
     return written
 
 
@@ -1546,6 +1600,16 @@ def _py_package_shadows_submodule(
     return False
 
 
+def _py_resolve_self_import_alias(
+    alias_name: str, self_ctx: _PySelfImportContext
+) -> tuple[bool, tuple[str, str] | None]:
+    if self_ctx.dynamic or alias_name in self_ctx.non_module:
+        return True, None
+    if (existing := self_ctx.aliases.get(alias_name)) is not None:
+        return True, existing
+    return False, None
+
+
 def _py_resolve_import_from_alias(
     alias: ast.alias,
     base_qn: str,
@@ -1556,14 +1620,15 @@ def _py_resolve_import_from_alias(
 ) -> tuple[tuple[str, str] | None, tuple[str, str] | None]:
     """Resolve one `from base import alias` item to `(mod_target, loaded_sub)`."""
     sub_qn = f"{base_qn}{cs.SEPARATOR_DOT}{alias.name}"
-    if base_path and base_path == path:
-        if self_ctx is not None and not self_ctx.in_function:
-            if self_ctx.dynamic or alias.name in self_ctx.non_module:
-                return None, None
-            if (existing := self_ctx.aliases.get(alias.name)) is not None:
-                return existing, None
-        elif _py_package_shadows_submodule(base_qn, base_path, alias.name, sub_qn, ctx):
-            return None, None
+    if (
+        base_path
+        and base_path == path
+        and self_ctx is not None
+        and not self_ctx.in_function
+    ):
+        handled, resolved = _py_resolve_self_import_alias(alias.name, self_ctx)
+        if handled:
+            return resolved, None
     elif base_path and _py_package_shadows_submodule(
         base_qn, base_path, alias.name, sub_qn, ctx
     ):
@@ -1833,6 +1898,42 @@ def _py_exec_branch_aliases(
     exec_state.non_module.update(out_non_mod)
 
 
+def _py_exec_try_handlers(
+    stmt: ast.Try | ast.TryStar,
+    importer_qn: str,
+    path: str,
+    ctx: _AnalyzerContext,
+    exec_state: _PyModuleExecState,
+    pre_aliases: dict[str, tuple[str, str]],
+    pre_non_mod: set[str],
+) -> tuple[list[dict[str, tuple[str, str]]], set[str]]:
+    try_written = _py_stmts_written_names(stmt.body)
+    handler_base = {k: v for k, v in pre_aliases.items() if k not in try_written}
+    handler_non_mod = pre_non_mod | try_written
+    is_star = isinstance(stmt, ast.TryStar)
+    outgoing: list[dict[str, tuple[str, str]]] = []
+    out_non_mod: set[str] = set()
+    for handler in stmt.handlers:
+        h_aliases = {k: v for k, v in handler_base.items() if k != handler.name}
+        h_non_mod = handler_non_mod | ({handler.name} if handler.name else set())
+        h_state = _PyModuleExecState(
+            h_aliases, set(exec_state.loaded_subs), h_non_mod, exec_state.dynamic
+        )
+        _py_exec_module_aliases(handler.body, importer_qn, path, ctx, h_state)
+        exec_state.loaded_subs.update(h_state.loaded_subs)
+        exec_state.dynamic = exec_state.dynamic or h_state.dynamic
+        if not _branch_always_exits(handler.body):
+            outgoing.append(h_state.aliases)
+            out_non_mod.update(h_state.non_module)
+        if is_star:
+            h_written = _py_stmts_written_names(handler.body) | (
+                {handler.name} if handler.name else set()
+            )
+            handler_base = {k: v for k, v in handler_base.items() if k not in h_written}
+            handler_non_mod |= h_written
+    return outgoing, out_non_mod
+
+
 def _py_exec_try_aliases(
     stmt: ast.Try | ast.TryStar,
     importer_qn: str,
@@ -1850,35 +1951,12 @@ def _py_exec_try_aliases(
     _py_exec_module_aliases(stmt.orelse, importer_qn, path, ctx, else_state)
     exec_state.loaded_subs.update(else_state.loaded_subs)
     exec_state.dynamic = exec_state.dynamic or else_state.dynamic
-    outgoing: list[dict[str, tuple[str, str]]] = []
-    out_non_mod: set[str] = set()
+    outgoing, out_non_mod = _py_exec_try_handlers(
+        stmt, importer_qn, path, ctx, exec_state, pre_aliases, pre_non_mod
+    )
     if not _branch_always_exits(stmt.body) and not _branch_always_exits(stmt.orelse):
-        outgoing.append(else_state.aliases)
+        outgoing.insert(0, else_state.aliases)
         out_non_mod.update(else_state.non_module)
-    try_written = _py_stmts_written_names(stmt.body)
-    handler_base = {k: v for k, v in pre_aliases.items() if k not in try_written}
-    handler_non_mod = pre_non_mod | try_written
-    is_star = isinstance(stmt, ast.TryStar)
-    for handler in stmt.handlers:
-        h_aliases = {k: v for k, v in handler_base.items() if k != handler.name}
-        h_non_mod = set(handler_non_mod)
-        if handler.name:
-            h_non_mod.add(handler.name)
-        h_state = _PyModuleExecState(
-            h_aliases, set(exec_state.loaded_subs), h_non_mod, exec_state.dynamic
-        )
-        _py_exec_module_aliases(handler.body, importer_qn, path, ctx, h_state)
-        exec_state.loaded_subs.update(h_state.loaded_subs)
-        exec_state.dynamic = exec_state.dynamic or h_state.dynamic
-        if not _branch_always_exits(handler.body):
-            outgoing.append(h_state.aliases)
-            out_non_mod.update(h_state.non_module)
-        if is_star:
-            h_written = _py_stmts_written_names(handler.body)
-            if handler.name:
-                h_written.add(handler.name)
-            handler_base = {k: v for k, v in handler_base.items() if k not in h_written}
-            handler_non_mod |= h_written
     joined = _join_alias_maps(outgoing)
     out_non_mod.update(_disagreeing_alias_names(outgoing, joined))
     exec_state.aliases.clear()
@@ -2622,17 +2700,28 @@ class _PyFileWalker:
                 )
             )
 
+    def _is_first_party_py_import_from(self, stmt: ast.ImportFrom) -> bool:
+        if stmt.level > 0:
+            return True
+        if not stmt.module or stmt.module == "__future__":
+            return False
+        top = stmt.module.split(cs.SEPARATOR_DOT, 1)[0]
+        return top in self.ctx.first_party_py_tops
+
+    def _check_missing_py_base(
+        self, stmt: ast.ImportFrom, base_qn: str, scope: str
+    ) -> None:
+        if self.ctx.py_namespace_dir_exists(base_qn):
+            self._check_py_namespace_from_names(stmt, base_qn, scope)
+            return
+        if not _py_parent_has_dynamic_surface(self.ctx, base_qn):
+            self._emit_missing_py_module_import(stmt, base_qn, scope)
+
     def _check_py_import_from(
         self, stmt: ast.ImportFrom, project_prefix: str, scope: str
     ) -> None:
-        if stmt.level == 0 and stmt.module == "__future__":
+        if not self._is_first_party_py_import_from(stmt):
             return
-        if stmt.level == 0:
-            if not stmt.module:
-                return
-            top = stmt.module.split(cs.SEPARATOR_DOT, 1)[0]
-            if top not in self.ctx.first_party_py_tops:
-                return
         is_package = Path(self.path).name in cs.PY_PACKAGE_INIT_FILES
         base_qn = (
             _resolve_py_import_from(
@@ -2651,11 +2740,7 @@ class _PyFileWalker:
             return
         base_path = self.ctx.resolve_py_module_path(base_qn)
         if base_path is None:
-            if self.ctx.py_namespace_dir_exists(base_qn):
-                self._check_py_namespace_from_names(stmt, base_qn, scope)
-                return
-            if not _py_parent_has_dynamic_surface(self.ctx, base_qn):
-                self._emit_missing_py_module_import(stmt, base_qn, scope)
+            self._check_missing_py_base(stmt, base_qn, scope)
             return
         self._check_py_existing_from_names(stmt, base_qn, base_path, scope)
 
@@ -2807,6 +2892,36 @@ def _infer_py_module_qn(path: str, ctx: _AnalyzerContext) -> str:
     return cs.SEPARATOR_DOT.join((ctx.project_prefix, *parts))
 
 
+def _resolve_single_py_star(
+    mod: str | None,
+    level: int,
+    importer_qn: str,
+    project_prefix: str,
+    is_package: bool,
+    ctx: _AnalyzerContext,
+) -> tuple[set[str], bool]:
+    stmt = ast.ImportFrom(module=mod, names=[], level=level)
+    target_qn = (
+        _resolve_py_import_from(
+            importer_qn, stmt, project_prefix, is_package=is_package, ctx=ctx
+        )
+        if importer_qn
+        else None
+    )
+    target_path = ctx.resolve_py_module_path(target_qn) if target_qn else None
+    if target_qn is None or target_path is None:
+        return set(), True
+    surface = ctx.py_surface(target_qn, target_path)
+    is_dynamic = (
+        surface.has_getattr or surface.has_unfollowed_star or surface.dunder_all_dynamic
+    )
+    if surface.dunder_all is not None:
+        return set(surface.dunder_all), is_dynamic
+    if surface.dunder_all_dynamic:
+        return set(), is_dynamic
+    return {n for n in surface.names if not n.startswith("_")}, is_dynamic
+
+
 def _resolve_py_stars(
     stars: list[tuple[str | None, int]],
     importer_qn: str,
@@ -2822,29 +2937,11 @@ def _resolve_py_stars(
     extra: set[str] = set()
     dynamic = False
     for mod, level in stars:
-        stmt = ast.ImportFrom(module=mod, names=[], level=level)
-        target_qn = (
-            _resolve_py_import_from(
-                importer_qn, stmt, project_prefix, is_package=is_package, ctx=ctx
-            )
-            if importer_qn
-            else None
+        star_names, star_dyn = _resolve_single_py_star(
+            mod, level, importer_qn, project_prefix, is_package, ctx
         )
-        target_path = ctx.resolve_py_module_path(target_qn) if target_qn else None
-        if target_qn is None or target_path is None:
-            dynamic = True
-            continue
-        surface = ctx.py_surface(target_qn, target_path)
-        if (
-            surface.has_getattr
-            or surface.has_unfollowed_star
-            or surface.dunder_all_dynamic
-        ):
-            dynamic = True
-        if surface.dunder_all is not None:
-            extra.update(surface.dunder_all)
-        elif not surface.dunder_all_dynamic:
-            extra.update(n for n in surface.names if not n.startswith("_"))
+        extra.update(star_names)
+        dynamic = dynamic or star_dyn
     return frozenset(extra), dynamic
 
 
@@ -2985,6 +3082,20 @@ def _js_relative_candidates(base: Path) -> list[Path]:
     return candidates
 
 
+def _collect_js_clause_local_imports(
+    clause: Node, target_path: str, found: list[tuple[str, str, str]]
+) -> None:
+    for part in clause.named_children:
+        if part.type == cs.TS_IDENTIFIER and (local := _node_text(part)):
+            found.append((local, cs.JS_DEFAULT_EXPORT_NAME, target_path))
+        elif part.type == cs.TS_NAMED_IMPORTS:
+            for spec_node in part.named_children:
+                orig = _node_text(spec_node.child_by_field_name(cs.FIELD_NAME))
+                alias = _node_text(spec_node.child_by_field_name(cs.FIELD_ALIAS))
+                if orig:
+                    found.append((alias or orig, orig, target_path))
+
+
 def _collect_js_local_imports(
     ctx: _AnalyzerContext,
     path: str,
@@ -3002,17 +3113,8 @@ def _collect_js_local_imports(
         target_path = f"{_EXT_ORIGIN_PREFIX}{spec}"
     found: list[tuple[str, str, str]] = []
     for child in stmt.named_children:
-        if child.type != cs.TS_IMPORT_CLAUSE:
-            continue
-        for part in child.named_children:
-            if part.type == cs.TS_IDENTIFIER and (local := _node_text(part)):
-                found.append((local, cs.JS_DEFAULT_EXPORT_NAME, target_path))
-            elif part.type == cs.TS_NAMED_IMPORTS:
-                for spec_node in part.named_children:
-                    orig = _node_text(spec_node.child_by_field_name(cs.FIELD_NAME))
-                    alias = _node_text(spec_node.child_by_field_name(cs.FIELD_ALIAS))
-                    if orig:
-                        found.append((alias or orig, orig, target_path))
+        if child.type == cs.TS_IMPORT_CLAUSE:
+            _collect_js_clause_local_imports(child, target_path, found)
     return found
 
 
@@ -3042,6 +3144,15 @@ def _js_default_decl_local_name(stmt: Node) -> str | None:
     return name or None
 
 
+def _record_js_export_decl(stmt: Node, draft: _JsExportDraft) -> str | None:
+    if any(c.type == cs.JS_DEFAULT_EXPORT_NAME for c in stmt.children):
+        draft.names.add(cs.JS_DEFAULT_EXPORT_NAME)
+        return _js_default_decl_local_name(stmt)
+    if decl := stmt.child_by_field_name(cs.FIELD_DECLARATION):
+        draft.names.update(_js_decl_names(decl))
+    return None
+
+
 def _parse_js_direct_exports(
     ctx: _AnalyzerContext,
     path: str,
@@ -3069,13 +3180,8 @@ def _parse_js_direct_exports(
             continue
         if stmt.type != cs.TS_EXPORT_STATEMENT:
             continue
-        is_default = any(c.type == cs.JS_DEFAULT_EXPORT_NAME for c in stmt.children)
-        if is_default:
-            draft.names.add(cs.JS_DEFAULT_EXPORT_NAME)
-            if local_name := _js_default_decl_local_name(stmt):
-                default_local_name = local_name
-        elif decl := stmt.child_by_field_name(cs.FIELD_DECLARATION):
-            draft.names.update(_js_decl_names(decl))
+        if local_name := _record_js_export_decl(stmt, draft):
+            default_local_name = local_name
         stmt_dyn, target = _collect_js_direct_clauses(ctx, path, stmt, reexports, draft)
         dynamic = dynamic or stmt_dyn
         if target is not None:
@@ -3118,6 +3224,27 @@ def _collect_js_namespace_export_clause(
     return dynamic
 
 
+def _collect_js_export_clause(
+    child: Node,
+    reexport_target: tuple[str, str] | None,
+    has_source: bool,
+    ext_spec: str,
+    draft: _JsExportDraft,
+) -> bool:
+    if reexport_target is not None:
+        _collect_js_named_reexports(child, reexport_target[1], draft.named_reexports)
+        return False
+    if has_source and ext_spec:
+        _collect_js_external_reexport_names(
+            child, f"{_EXT_ORIGIN_PREFIX}{ext_spec}", draft.external_reexports
+        )
+        return False
+    if has_source:
+        return True
+    _collect_js_local_export_specifiers(child, draft.local_exports)
+    return False
+
+
 def _collect_js_direct_clauses(
     ctx: _AnalyzerContext,
     path: str,
@@ -3134,18 +3261,9 @@ def _collect_js_direct_clauses(
     clause_dynamic = False
     for child in stmt.named_children:
         if child.type == cs.TS_EXPORT_CLAUSE:
-            if reexport_target is not None:
-                _collect_js_named_reexports(
-                    child, reexport_target[1], draft.named_reexports
-                )
-            elif has_source and ext_spec:
-                _collect_js_external_reexport_names(
-                    child, f"{_EXT_ORIGIN_PREFIX}{ext_spec}", draft.external_reexports
-                )
-            elif has_source:
-                clause_dynamic = True
-            else:
-                _collect_js_local_export_specifiers(child, draft.local_exports)
+            clause_dynamic = clause_dynamic or _collect_js_export_clause(
+                child, reexport_target, has_source, ext_spec, draft
+            )
         elif child.type == "namespace_export":
             clause_dynamic = clause_dynamic or _collect_js_namespace_export_clause(
                 child, reexport_target, ext_spec, draft
@@ -3292,15 +3410,19 @@ def _js_param_nodes(func_node: Node) -> list[Node]:
     return [single] if single is not None else []
 
 
+def _js_namespace_part_names(part: Node) -> Iterator[str]:
+    for sub in part.named_children:
+        if sub.type == cs.TS_IDENTIFIER and (alias := _node_text(sub)):
+            yield alias
+
+
 def _js_namespace_import_names(stmt: Node) -> Iterator[str]:
     for child in stmt.named_children:
         if child.type != cs.TS_IMPORT_CLAUSE:
             continue
         for part in child.named_children:
             if part.type == "namespace_import":
-                for sub in part.named_children:
-                    if sub.type == cs.TS_IDENTIFIER and (alias := _node_text(sub)):
-                        yield alias
+                yield from _js_namespace_part_names(part)
 
 
 def _js_ast_namespace_aliases(
@@ -3445,20 +3567,21 @@ def _js_missing_module_refs(stmt: Node, path: str, spec: str) -> list[_ScopedRef
     ]
 
 
+def _js_specifier_nodes(container: Node) -> Iterator[tuple[str, Node]]:
+    for spec in container.named_children:
+        name_node = spec.child_by_field_name(cs.FIELD_NAME)
+        if name_node is not None and (name := _node_text(name_node)):
+            yield name, name_node
+
+
 def _js_imported_specifier_names(stmt: Node) -> Iterator[tuple[str, Node]]:
     for child in stmt.named_children:
         if child.type == cs.TS_IMPORT_CLAUSE:
             for part in child.named_children:
                 if part.type == cs.TS_NAMED_IMPORTS:
-                    for spec in part.named_children:
-                        name_node = spec.child_by_field_name(cs.FIELD_NAME)
-                        if name_node is not None and (name := _node_text(name_node)):
-                            yield name, name_node
+                    yield from _js_specifier_nodes(part)
         elif child.type == cs.TS_EXPORT_CLAUSE:
-            for spec in child.named_children:
-                name_node = spec.child_by_field_name(cs.FIELD_NAME)
-                if name_node is not None and (name := _node_text(name_node)):
-                    yield name, name_node
+            yield from _js_specifier_nodes(child)
 
 
 class _JsFileWalker:
@@ -3799,6 +3922,39 @@ class _BaseImport(NamedTuple):
     col: int
 
 
+def _py_base_imports_for_stmt(
+    node: ast.ImportFrom,
+    importer_qn: str,
+    path: str,
+    project_prefix: str,
+    is_package: bool,
+    before_ctx: _AnalyzerContext,
+) -> list[_BaseImport]:
+    base_qn = _resolve_py_import_from(
+        importer_qn,
+        node,
+        project_prefix,
+        is_package=is_package,
+        ctx=before_ctx,
+    )
+    base_path = before_ctx.resolve_py_module_path(base_qn) if base_qn else None
+    if base_qn is None or base_path is None:
+        return []
+    return [
+        _BaseImport(
+            importer=importer_qn,
+            importer_path=path,
+            module=base_qn,
+            module_path=base_path,
+            imported_name=alias.name,
+            line=node.lineno,
+            col=node.col_offset,
+        )
+        for alias in node.names
+        if alias.name != cs.IMPORTED_NAME_WILDCARD
+    ]
+
+
 def _extract_py_base_imports(
     path: str, old_text: str, before_ctx: _AnalyzerContext
 ) -> list[_BaseImport]:
@@ -3819,30 +3975,10 @@ def _extract_py_base_imports(
     is_package = Path(path).name in cs.PY_PACKAGE_INIT_FILES
     found: list[_BaseImport] = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.ImportFrom):
-            continue
-        base_qn = _resolve_py_import_from(
-            importer_qn,
-            node,
-            project_prefix,
-            is_package=is_package,
-            ctx=before_ctx,
-        )
-        base_path = before_ctx.resolve_py_module_path(base_qn) if base_qn else None
-        if base_qn is None or base_path is None:
-            continue
-        for alias in node.names:
-            if alias.name == cs.IMPORTED_NAME_WILDCARD:
-                continue
-            found.append(
-                _BaseImport(
-                    importer=importer_qn,
-                    importer_path=path,
-                    module=base_qn,
-                    module_path=base_path,
-                    imported_name=alias.name,
-                    line=node.lineno,
-                    col=node.col_offset,
+        if isinstance(node, ast.ImportFrom):
+            found.extend(
+                _py_base_imports_for_stmt(
+                    node, importer_qn, path, project_prefix, is_package, before_ctx
                 )
             )
     return found
@@ -4053,6 +4189,33 @@ def _find_affected_js_barrels(
     return barrel_mods
 
 
+def _unchanged_consumer_barrel_refs(
+    consumer_path: str,
+    barrel_paths: set[str],
+    ctx: _AnalyzerContext,
+    before_ctx: _AnalyzerContext,
+) -> list[UnresolvedReference]:
+    lang = get_language_for_extension(Path(consumer_path).suffix)
+    text = ctx.read_text(consumer_path)
+    if lang is None or text is None:
+        return []
+    found: list[UnresolvedReference] = []
+    for binding in _extract_js_base_imports(consumer_path, text, lang, ctx):
+        if binding.module_path not in barrel_paths:
+            continue
+        ref = _check_import_binding(binding, ctx)
+        if ref is None:
+            continue
+        before_surface = before_ctx.js_surface(binding.module, binding.module_path)
+        if (
+            not before_surface.dynamic
+            and binding.imported_name in before_surface.names
+            and _check_import_binding(binding, before_ctx) is None
+        ):
+            found.append(ref)
+    return found
+
+
 def _check_unchanged_barrel_consumers(
     consumer_paths: set[str],
     barrel_paths: set[str],
@@ -4061,23 +4224,11 @@ def _check_unchanged_barrel_consumers(
 ) -> list[UnresolvedReference]:
     found: list[UnresolvedReference] = []
     for consumer_path in sorted(consumer_paths):
-        lang = get_language_for_extension(Path(consumer_path).suffix)
-        text = ctx.read_text(consumer_path)
-        if lang is None or text is None:
-            continue
-        for binding in _extract_js_base_imports(consumer_path, text, lang, ctx):
-            if binding.module_path not in barrel_paths:
-                continue
-            ref = _check_import_binding(binding, ctx)
-            if ref is None:
-                continue
-            before_surface = before_ctx.js_surface(binding.module, binding.module_path)
-            if (
-                not before_surface.dynamic
-                and binding.imported_name in before_surface.names
-                and _check_import_binding(binding, before_ctx) is None
-            ):
-                found.append(ref)
+        found.extend(
+            _unchanged_consumer_barrel_refs(
+                consumer_path, barrel_paths, ctx, before_ctx
+            )
+        )
     return found
 
 
@@ -4109,6 +4260,39 @@ def _unchanged_js_barrel_consumer_refs(
     return _check_unchanged_barrel_consumers(
         consumer_paths, barrel_paths, ctx, before_ctx
     )
+
+
+def _consume_preexisting_import_count(
+    binding: ImportBinding,
+    before_ctx: _AnalyzerContext | None,
+    base_source: Callable[[str], bytes | None] | None,
+    before_counts: Counter[tuple[str, str, str]],
+) -> bool:
+    if base_source is not None and before_ctx is not None:
+        return False
+    count_key = (binding.importer_path, binding.module, binding.imported_name)
+    if before_counts[count_key] > 0:
+        before_counts[count_key] -= 1
+        return True
+    return False
+
+
+def _finalize_missing_import_refs(
+    unchanged_found: list[UnresolvedReference],
+    edited_by_path: dict[str, list[UnresolvedReference]],
+    ctx: _AnalyzerContext,
+    before_ctx: _AnalyzerContext | None,
+    base_source: Callable[[str], bytes | None] | None,
+) -> list[UnresolvedReference]:
+    if base_source is None or before_ctx is None:
+        return [
+            *unchanged_found,
+            *(ref for refs in edited_by_path.values() for ref in refs),
+        ]
+    return [
+        *unchanged_found,
+        *_subtract_edited_import_refs(edited_by_path, ctx, before_ctx, base_source),
+    ]
 
 
 def _missing_import_refs(
@@ -4144,24 +4328,17 @@ def _missing_import_refs(
             if _unchanged_importer_was_valid_before(binding, before, before_ctx):
                 unchanged_found.append(ref)
             continue
-        if base_source is None or before_ctx is None:
-            count_key = (binding.importer_path, binding.module, binding.imported_name)
-            if before_counts[count_key] > 0:
-                before_counts[count_key] -= 1
-                continue
+        if _consume_preexisting_import_count(
+            binding, before_ctx, base_source, before_counts
+        ):
+            continue
         edited_by_path.setdefault(binding.importer_path, []).append(ref)
     unchanged_found.extend(
         _unchanged_js_barrel_consumer_refs(before, after, ctx, before_ctx, skipped)
     )
-    if base_source is None or before_ctx is None:
-        return [
-            *unchanged_found,
-            *(ref for refs in edited_by_path.values() for ref in refs),
-        ]
-    return [
-        *unchanged_found,
-        *_subtract_edited_import_refs(edited_by_path, ctx, before_ctx, base_source),
-    ]
+    return _finalize_missing_import_refs(
+        unchanged_found, edited_by_path, ctx, before_ctx, base_source
+    )
 
 
 _JS_TOP_LEVEL_NODE_TYPES = frozenset(
@@ -4307,49 +4484,61 @@ def _py_import_targets_submodule(
     return any(alias.name == binding.imported_name for alias in node.names)
 
 
+def _check_py_import_binding(
+    binding: ImportBinding | _BaseImport, ctx: _AnalyzerContext
+) -> UnresolvedReference | None:
+    if ctx.py_submodule_path(
+        binding.module, binding.module_path, binding.imported_name
+    ) is not None or _is_py_submodule_import(binding, ctx):
+        return None
+    surface = ctx.py_surface(binding.module, binding.module_path)
+    if surface.has_getattr or surface.has_unfollowed_star:
+        return None
+    if ctx.still.binds(
+        binding.module,
+        binding.module_path,
+        binding.imported_name,
+        for_callers=False,
+    ):
+        return None
+    return UnresolvedReference(
+        path=binding.importer_path,
+        line=binding.line or 1,
+        col=binding.col or 0,
+        kind=cs.UnresolvedRefKind.IMPORT,
+        name=binding.imported_name,
+        target=binding.module,
+        finding=True,
+        suggestion=_suggest(binding.imported_name, surface.names),
+    )
+
+
+def _check_js_import_binding(
+    binding: ImportBinding | _BaseImport, ctx: _AnalyzerContext
+) -> UnresolvedReference | None:
+    surface = ctx.js_surface(binding.module, binding.module_path)
+    if surface.dynamic or binding.imported_name in surface.names:
+        return None
+    return UnresolvedReference(
+        path=binding.importer_path,
+        line=binding.line or 1,
+        col=binding.col or 0,
+        kind=cs.UnresolvedRefKind.IMPORT,
+        name=binding.imported_name,
+        target=binding.module,
+        finding=True,
+        suggestion=_suggest(binding.imported_name, surface.names),
+    )
+
+
 def _check_import_binding(
     binding: ImportBinding | _BaseImport, ctx: _AnalyzerContext
 ) -> UnresolvedReference | None:
     language = get_language_for_extension(Path(binding.importer_path).suffix)
     if language == cs.SupportedLanguage.PYTHON:
-        if ctx.py_submodule_path(
-            binding.module, binding.module_path, binding.imported_name
-        ) is not None or _is_py_submodule_import(binding, ctx):
-            return None
-        surface = ctx.py_surface(binding.module, binding.module_path)
-        if surface.has_getattr or surface.has_unfollowed_star:
-            return None
-        if ctx.still.binds(
-            binding.module,
-            binding.module_path,
-            binding.imported_name,
-            for_callers=False,
-        ):
-            return None
-        return UnresolvedReference(
-            path=binding.importer_path,
-            line=binding.line or 1,
-            col=binding.col or 0,
-            kind=cs.UnresolvedRefKind.IMPORT,
-            name=binding.imported_name,
-            target=binding.module,
-            finding=True,
-            suggestion=_suggest(binding.imported_name, surface.names),
-        )
+        return _check_py_import_binding(binding, ctx)
     if language in cs.JS_TS_LANGUAGES:
-        surface = ctx.js_surface(binding.module, binding.module_path)
-        if surface.dynamic or binding.imported_name in surface.names:
-            return None
-        return UnresolvedReference(
-            path=binding.importer_path,
-            line=binding.line or 1,
-            col=binding.col or 0,
-            kind=cs.UnresolvedRefKind.IMPORT,
-            name=binding.imported_name,
-            target=binding.module,
-            finding=True,
-            suggestion=_suggest(binding.imported_name, surface.names),
-        )
+        return _check_js_import_binding(binding, ctx)
     return None
 
 
@@ -4371,6 +4560,33 @@ def _added_line_ranges(
         if defn is not None and defn.path:
             ranges.setdefault(defn.path, []).append((defn.start_line, defn.end_line))
     return ranges
+
+
+def _filter_file_unresolved_refs(
+    path: str,
+    text: str,
+    after_refs: list[_ScopedRef],
+    before_ctx: _AnalyzerContext | None,
+    base_source: Callable[[str], bytes | None] | None,
+    before_files: set[str],
+    added_ranges: dict[str, list[tuple[int, int]]],
+) -> list[UnresolvedReference]:
+    if base_source is not None and before_ctx is not None:
+        old_raw = base_source(path)
+        if old_raw is None:
+            return [ref for _scope, ref in after_refs]
+        old_text = decode_source(old_raw, Path(path))
+        before_refs = _analyze_file_refs(path, old_text, before_ctx)
+        return _subtract_by_correspondence(after_refs, before_refs, old_text, text)
+    if path not in before_files:
+        return [ref for _scope, ref in after_refs]
+    if ranges := added_ranges.get(path):
+        return [
+            ref
+            for _scope, ref in after_refs
+            if any(start <= ref["line"] <= end for start, end in ranges)
+        ]
+    return []
 
 
 def unresolved_references(
@@ -4410,25 +4626,17 @@ def unresolved_references(
         if text is None:
             continue
         after_refs = _analyze_file_refs(path, text, ctx)
-        if not after_refs:
-            continue
-        if base_source is not None and before_ctx is not None:
-            old_raw = base_source(path)
-            if old_raw is None:
-                found.extend(ref for _scope, ref in after_refs)
-            else:
-                old_text = decode_source(old_raw, Path(path))
-                before_refs = _analyze_file_refs(path, old_text, before_ctx)
-                found.extend(
-                    _subtract_by_correspondence(after_refs, before_refs, old_text, text)
-                )
-        elif path not in before_files:
-            found.extend(ref for _scope, ref in after_refs)
-        elif ranges := added_ranges.get(path):
+        if after_refs:
             found.extend(
-                ref
-                for _scope, ref in after_refs
-                if any(start <= ref["line"] <= end for start, end in ranges)
+                _filter_file_unresolved_refs(
+                    path,
+                    text,
+                    after_refs,
+                    before_ctx,
+                    base_source,
+                    before_files,
+                    added_ranges,
+                )
             )
     return _dedup_sort(found)
 
