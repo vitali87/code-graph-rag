@@ -2800,6 +2800,23 @@ class MCPToolsRegistry:
         _lead, text = self._write_delta(paths)
         return text
 
+    def _check_retained_delta_ready(
+        self, target_project: str, explicit_project: bool
+    ) -> None:
+        if explicit_project:
+            persisted_incomplete = self._recover_then_persisted_incomplete(
+                target_project
+            )
+            latched_here = self._graph_incomplete and (
+                self._incomplete_project in (None, target_project)
+            )
+            if latched_here or persisted_incomplete:
+                raise ValueError(
+                    cs.MCP_REINGEST_AFTER_FAILED_RUN.format(project=target_project)
+                )
+        if (refusal := self._require_marker(target_project, writing=False)) is not None:
+            raise RuntimeError(refusal)
+
     def _observe_delta_sync(
         self,
         paths: list[str],
@@ -2812,26 +2829,17 @@ class MCPToolsRegistry:
         target_project = project_name or derive_project_name(root)
         marked_here: str | None = None
         try:
-            retained = self._retained_updater_for(target_project)
+            explicit = project_name is not None
+            retained = (
+                self._retained_updater_for(target_project)
+                if explicit
+                else self._live_updater
+            )
             if retained is None and target_project not in self.ingestor.list_projects():
                 return None, None
             if retained is not None:
-                persisted_incomplete = self._recover_then_persisted_incomplete(
-                    target_project
-                )
-                latched_here = self._graph_incomplete and self._incomplete_project in (
-                    None,
-                    target_project,
-                )
-                if latched_here or persisted_incomplete:
-                    raise ValueError(
-                        cs.MCP_REINGEST_AFTER_FAILED_RUN.format(project=target_project)
-                    )
+                self._check_retained_delta_ready(target_project, explicit)
                 updater = retained
-                if (
-                    refusal := self._require_marker(target_project, writing=False)
-                ) is not None:
-                    raise RuntimeError(refusal)
                 marked_here = target_project
             else:
                 marked_here = target_project

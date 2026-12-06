@@ -259,9 +259,11 @@ class TestEditsShowAndUndoForWrites:
 
             # Invalid count refused cleanly.
             bad = await registry.edits_show(count=0)
-            assert isinstance(bad, dict) and cs.DICT_KEY_ERROR in bad
+            assert isinstance(bad, dict)
+            assert cs.DICT_KEY_ERROR in bad
             bad_u = await registry.edits_undo(count=0)
-            assert isinstance(bad_u, dict) and cs.DICT_KEY_ERROR in bad_u
+            assert isinstance(bad_u, dict)
+            assert cs.DICT_KEY_ERROR in bad_u
         finally:
             ingestor.__exit__(None, None, None)
 
@@ -396,7 +398,8 @@ class TestFileLifecycleReviewEdgeCases:
             registry._graph_incomplete = True
             registry._incomplete_project = project
             inc = await registry.delete_file("a.py")
-            assert isinstance(inc, dict) and cs.DICT_KEY_ERROR in inc
+            assert isinstance(inc, dict)
+            assert cs.DICT_KEY_ERROR in inc
             assert (repo / "a.py").exists()
             registry._graph_incomplete = False
             registry._incomplete_project = None
@@ -407,7 +410,8 @@ class TestFileLifecycleReviewEdgeCases:
 
             monkeypatch.setattr(MemgraphIngestor, "list_projects", boom)
             outage = await registry.delete_file("a.py")
-            assert isinstance(outage, dict) and cs.DICT_KEY_ERROR in outage
+            assert isinstance(outage, dict)
+            assert cs.DICT_KEY_ERROR in outage
             assert "db unavailable" in outage[cs.DICT_KEY_ERROR]
             assert (repo / "a.py").exists()
         finally:
@@ -506,7 +510,8 @@ class TestFileLifecycleReviewEdgeCases:
             await registry.write_file("a.py", "def local_fn(): return 99\n")
 
             refused = await registry.edits_undo(count=1, project=other_project)
-            assert isinstance(refused, dict) and cs.DICT_KEY_ERROR in refused
+            assert isinstance(refused, dict)
+            assert cs.DICT_KEY_ERROR in refused
             assert "return 99" in (repo / "a.py").read_text(encoding="utf-8")
             assert graph_query.definition(
                 ingestor.fetch_all, other_project, f"{other_project}.a.other_fn", other
