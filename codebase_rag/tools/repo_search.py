@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, TypedDict
@@ -15,6 +16,7 @@ from .. import constants as cs
 from ..config import load_ignore_patterns
 from ..sensitive_paths import is_git_internal, is_sensitive_path
 from ..utils.path_utils import is_regular_file, should_skip_path
+from . import regex_worker
 
 _MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024
 _BINARY_PROBE_BYTES = 8192
@@ -22,38 +24,6 @@ _MAX_LINE_PREVIEW = 300
 _DEFAULT_FIND_MAX = 200
 _DEFAULT_SEARCH_MAX = 100
 REGEX_SEARCH_TIMEOUT_SECONDS = 5.0
-
-# Pure-stdlib regex worker run in an isolated child process with a hard OS
-# timeout so catastrophic backtracking patterns cannot freeze the MCP server.
-_REGEX_WORKER_SCRIPT = (
-    "import json, re, sys\n"
-    "req = json.loads(sys.stdin.read())\n"
-    "pat = re.compile(req['pattern'], 0 if req['case_sensitive'] else re.IGNORECASE)\n"
-    "limit = req['max_results']\n"
-    "cap = req['preview_cap']\n"
-    "matches = []\n"
-    "files_searched = 0\n"
-    "truncated = False\n"
-    "for rel, abs_path in req['files']:\n"
-    "    files_searched += 1\n"
-    "    try:\n"
-    "        text = open(abs_path, encoding='utf-8', errors='replace').read()\n"
-    "    except OSError:\n"
-    "        continue\n"
-    "    for lineno, line in enumerate(text.splitlines(), 1):\n"
-    "        m = pat.search(line)\n"
-    "        if m is None:\n"
-    "            continue\n"
-    "        if len(matches) >= limit:\n"
-    "            truncated = True\n"
-    "            break\n"
-    "        preview = line[:cap] + '...' if len(line) > cap else line\n"
-    "        matches.append({'path': rel, 'line': lineno, 'col': m.start(), 'text': preview})\n"
-    "    if truncated:\n"
-    "        break\n"
-    "sys.stdout.write(json.dumps({'matches': matches, 'total_matches': len(matches), "
-    "'files_searched': files_searched, 'truncated': truncated}))\n"
-)
 
 
 class FindFilesResult(TypedDict):
@@ -281,6 +251,14 @@ def _search_literal_file(
     return False
 
 
+def _regex_worker_command() -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, cs.REGEX_SEARCH_CHILD_ARG]
+    # -P keeps the working directory off the child's sys.path so an untrusted
+    # checkout's json.py or codebase_rag/ cannot execute.
+    return [sys.executable, "-P", "-m", regex_worker.__name__]
+
+
 def _search_regex_subprocess(
     pattern: str,
     files: list[tuple[str, Path]],
@@ -299,10 +277,11 @@ def _search_regex_subprocess(
     )
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", _REGEX_WORKER_SCRIPT],
+            _regex_worker_command(),
             input=payload,
             capture_output=True,
             text=True,
+            cwd=tempfile.gettempdir(),
             timeout=REGEX_SEARCH_TIMEOUT_SECONDS,
             check=False,
         )

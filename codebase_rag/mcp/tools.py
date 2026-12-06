@@ -3797,10 +3797,15 @@ class MCPToolsRegistry:
         if graph_query.source_root_for(self.ingestor.fetch_all, name, root) is None:
             return {cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=name)}
         marked = False
-        if not isolated:
+        marker_refusal: str | None = None
+
+        def _mark_before_write() -> None:
+            nonlocal marked, marker_refusal
             if (refusal := self._require_marker(name, writing=True)) is not None:
-                return {cs.DICT_KEY_ERROR: refusal}
+                marker_refusal = refusal
+                raise CheckError(refusal)
             marked = True
+
         try:
             exclude_paths, unignore_paths = indexed_scope(
                 root, name, explicit=project is not None
@@ -3816,11 +3821,12 @@ class MCPToolsRegistry:
                 unignore_paths=unignore_paths,
                 project_named=project is not None,
                 isolated=isolated,
+                before_write=None if isolated else _mark_before_write,
             )
         except CheckError as error:
             if marked:
                 self._invalidate_graph_for(name)
-            return {cs.DICT_KEY_ERROR: str(error)}
+            return {cs.DICT_KEY_ERROR: marker_refusal or str(error)}
         except Exception:
             if marked:
                 self._invalidate_graph_for(name)

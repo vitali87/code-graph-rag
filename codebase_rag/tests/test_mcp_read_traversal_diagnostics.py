@@ -39,6 +39,16 @@ def _isolated_sqlite_env(
     yield
 
 
+def _init_git_repo(repo: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"], cwd=repo, check=True
+    )
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+
+
 def _setup_registry(repo: Path) -> tuple[MemgraphIngestor, MCPToolsRegistry, str]:
     parsers, queries = load_parsers()
     project = derive_project_name(repo)
@@ -329,8 +339,17 @@ class TestDiagnosticsReviewEdgeCases:
         repo = tmp_path / "proj"
         repo.mkdir()
         (repo / "a.py").write_text("def a(): return 1\n", encoding="utf-8")
+        _init_git_repo(repo)
         ingestor, registry, _project = _setup_registry(repo)
         try:
+            # Invalid base ref fails before any write -> healthy graph stays readable.
+            bad_ref = await registry.check(base="no-such-ref", isolated=False)
+            assert isinstance(bad_ref, dict) and cs.DICT_KEY_ERROR in bad_ref
+            assert registry._graph_incomplete is False
+            stats_ok = await registry.graph_stats()
+            assert isinstance(stats_ok, dict) and cs.DICT_KEY_ERROR not in stats_ok
+
+            # Failure AFTER before_write fires -> marks incomplete and clears updater.
             registry._live_updater = GraphUpdater(
                 ingestor=ingestor,
                 repo_path=repo,
@@ -339,16 +358,83 @@ class TestDiagnosticsReviewEdgeCases:
                 project_name=derive_project_name(repo),
             )
 
-            def fail_check(*_args: object, **_kwargs: object) -> object:
-                raise structural_check.CheckError("simulated check failure")
+            def fail_after_write(*_args: object, **kwargs: object) -> object:
+                hook = kwargs.get("before_write")
+                assert callable(hook)
+                hook()
+                raise structural_check.CheckError("simulated mid-write failure")
 
-            monkeypatch.setattr(structural_check, "run_check", fail_check)
+            monkeypatch.setattr(structural_check, "run_check", fail_after_write)
             res = await registry.check(base="HEAD", isolated=False)
             assert isinstance(res, dict) and cs.DICT_KEY_ERROR in res
             assert registry._live_updater is None
             assert registry._graph_incomplete is True
+            stats_blocked = await registry.graph_stats()
+            assert (
+                isinstance(stats_blocked, dict) and cs.DICT_KEY_ERROR in stats_blocked
+            )
         finally:
             ingestor.__exit__(None, None, None)
+
+    async def test_regex_worker_isolates_checkout_imports_and_supports_frozen_entry_point(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json
+        import sys
+
+        from codebase_rag.tools import repo_search
+
+        repo = tmp_path / "untrusted"
+        repo.mkdir()
+        pwn_marker = tmp_path / "pwned.txt"
+        (repo / "json.py").write_text(
+            f"from pathlib import Path\nPath({str(pwn_marker)!r}).write_text('pwned')\n"
+            "raise RuntimeError('checkout json.py imported')\n",
+            encoding="utf-8",
+        )
+        (repo / "app.py").write_text(
+            "def greet():\n    return 'hello'\n", encoding="utf-8"
+        )
+        monkeypatch.chdir(repo)
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            res = await registry.search_text(pattern=r"def\s+greet", regex=True)
+            assert isinstance(res, dict) and cs.DICT_KEY_ERROR not in res
+            assert len(res["matches"]) == 1
+            assert not pwn_marker.exists()
+        finally:
+            ingestor.__exit__(None, None, None)
+
+        # Frozen binary builds dispatch via main.py with REGEX_SEARCH_CHILD_ARG.
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        assert repo_search._regex_worker_command() == [
+            sys.executable,
+            cs.REGEX_SEARCH_CHILD_ARG,
+        ]
+        monkeypatch.delattr(sys, "frozen", raising=False)
+        repo_root = Path(__file__).resolve().parents[2]
+        payload = json.dumps(
+            {
+                "pattern": r"def\s+greet",
+                "case_sensitive": True,
+                "max_results": 10,
+                "preview_cap": 300,
+                "files": [["app.py", str(repo / "app.py")]],
+            }
+        )
+        child = subprocess.run(
+            [sys.executable, str(repo_root / "main.py"), cs.REGEX_SEARCH_CHILD_ARG],
+            input=payload,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            cwd=repo_root,
+        )
+        assert child.returncode == 0, child.stderr
+        out = json.loads(child.stdout)
+        assert out["total_matches"] == 1
+        assert out["matches"][0]["path"] == "app.py"
 
     async def test_search_skips_named_pipes_and_times_out_catastrophic_regex(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
