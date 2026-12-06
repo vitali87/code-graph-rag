@@ -16,9 +16,11 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
+from collections import deque
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -700,68 +702,167 @@ def _prefix_facts(facts: GoSemanticFacts, prefix: str) -> GoSemanticFacts:
 
 
 def _special_files(repo_path: Path) -> list[str]:
-    """Every pipe, socket or device in the repository, or link to one.
+    """Every pipe, socket or device in the repository, or reached through a
+    link inside it.
 
     The helper's loads open each source file of every package they reach,
     and opening a named pipe blocks until something writes to it: one
     `zz.go` pipe hung the run (issue #3736). Every folder is listed, those
     cgr ignores too, because Go loads them all the same: `./...` reaches
-    `build/`, and a `replace` reaches a sibling module's folders. Only an
-    entry the directory listing does not already show to be a regular file
-    or a folder costs a `stat`. The paths are absolute, as Go reads an
-    overlay's relative ones from the folder each load runs in.
+    `build/`, a `replace` reaches a sibling module's folders, and an import
+    resolves through directory symlinks by their link-spelled path (issue
+    #3814). Every unlinked folder is listed first, and each linked subtree is
+    capped at `GO_REPLACE_TARGET_MAX_ENTRIES` with a warning. Only an entry
+    the directory listing does not already show to be a regular file or a
+    folder costs a `stat`. The paths are absolute, as Go reads an overlay's
+    relative ones from the folder each load runs in.
     """
-    found, _complete = _special_entries(os.path.abspath(repo_path))
-    return sorted(found)
+    root = os.path.abspath(repo_path)
+    found, links, _complete = _walk_unlinked(root, limit=None)
+    for link_path in sorted(links):
+        found.extend(_bounded_linked_entries(link_path, root))
+    return sorted(set(found))
 
 
-def _special_entries(root: str, limit: int | None = None) -> tuple[list[str], bool]:
-    """The pipes, sockets and devices under `root`, and links to one, each
-    spelled from `root`, and whether the listing ended before `limit`
-    entries. Links are never followed, nor a Windows junction the
-    repository walk leaves out, so no listing loops; a folder that cannot
-    be listed is passed over."""
+def _dir_id(path: str) -> tuple[bool, tuple[int, int] | None]:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False, None
+    if not stat.S_ISDIR(st.st_mode):
+        return False, None
+    return True, (st.st_dev, st.st_ino) if st.st_ino != 0 else None
+
+
+def _chain_dir_ids(dir_path: str, root: str) -> set[tuple[int, int]]:
+    """`(st_dev, st_ino)` for every directory along the path from `root` down
+    to `dir_path`, so a link pointing back to any ancestor stops without
+    preventing the same target from being listed under two distinct spellings."""
+    ids: set[tuple[int, int]] = set()
+    current = dir_path
+    while True:
+        is_dir, dir_id = _dir_id(current)
+        if is_dir and dir_id is not None:
+            ids.add(dir_id)
+        if current == root:
+            break
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return ids
+
+
+def _walk_unlinked(root: str, limit: int | None) -> tuple[list[str], list[str], bool]:
+    """List every unlinked folder under `root`, collecting pipes/sockets/devices
+    and non-looping directory symlinks; return whether the listing finished
+    within `limit` entries."""
     found: list[str] = []
+    links: list[str] = []
     seen = 0
     pending = [root]
     top = Path(root)
     while pending:
+        current = pending.pop()
         try:
-            with os.scandir(pending.pop()) as entries:
+            with os.scandir(current) as entries:
                 for entry in entries:
                     seen += 1
                     if limit is not None and seen > limit:
+                        return found, links, False
+                    _sort_entry(entry, current, root, top, pending, links, found)
+        except OSError:
+            continue
+    return found, links, True
+
+
+def _walk_linked_subtree(
+    link_root: str, anchor_root: str, limit: int
+) -> tuple[list[str], bool]:
+    """List a linked directory subtree spelled through `link_root`, unlinked
+    folders first, stopping at ancestor-chain loops and capped at `limit`
+    entries (issue #3814)."""
+    found: list[str] = []
+    unlinked = [link_root]
+    nested_links: deque[str] = deque()
+    seen = 0
+    top = Path(link_root)
+    while unlinked or nested_links:
+        current = unlinked.pop() if unlinked else nested_links.popleft()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > limit:
                         return found, False
-                    _sort_entry(entry, top, pending, found)
+                    _sort_entry(
+                        entry,
+                        current,
+                        anchor_root,
+                        top,
+                        unlinked,
+                        nested_links,
+                        found,
+                    )
         except OSError:
             continue
     return found, True
 
 
+def _bounded_linked_entries(link_path: str, anchor_root: str) -> list[str]:
+    entries, complete = _walk_linked_subtree(
+        link_path, anchor_root, cs.GO_REPLACE_TARGET_MAX_ENTRIES
+    )
+    if not complete:
+        logger.warning(
+            ls.GO_FRONTEND_REPLACE_LISTING_CUT.format(
+                target=link_path, limit=cs.GO_REPLACE_TARGET_MAX_ENTRIES
+            )
+        )
+    return entries
+
+
 def _sort_entry(
-    entry: os.DirEntry[str], top: Path, pending: list[str], found: list[str]
+    entry: os.DirEntry[str],
+    dir_path: str,
+    anchor_root: str,
+    top: Path,
+    unlinked: list[str],
+    links: list[str] | deque[str],
+    found: list[str],
 ) -> None:
-    """Queue a listed folder for listing, or keep a pipe, socket or device.
-    A junction looping onto the way down would be listed again at every
-    level, so one the repository walk leaves out is not queued (issue
-    #3740)."""
+    """Queue a listed folder for listing, record a non-looping directory link,
+    or keep a pipe, socket or device. A Windows junction looping onto the way
+    down is left out as the repository walk leaves it out (issue #3740)."""
     if entry.is_dir(follow_symlinks=False):
         if not is_junction_left_out(entry.path, top):
-            pending.append(entry.path)
-    elif _is_special(entry):
+            unlinked.append(entry.path)
+        return
+    if entry.is_symlink():
+        _sort_link_entry(entry.path, dir_path, anchor_root, links, found)
+        return
+    if not entry.is_file(follow_symlinks=False) and is_special_file_entry(entry.path):
         found.append(entry.path)
 
 
-def _is_special(entry: os.DirEntry[str]) -> bool:
-    """Whether a listed entry that is no folder is a pipe, socket or device,
-    or a link to one. One the listing shows to be a regular file costs no
-    `stat`."""
-    if entry.is_file(follow_symlinks=False):
-        return False
-    path = entry.path
-    return is_special_file_entry(path) or (
-        is_symlink_entry(path) and is_special_file_entry(os.path.realpath(path))
-    )
+def _sort_link_entry(
+    path: str,
+    dir_path: str,
+    anchor_root: str,
+    links: list[str] | deque[str],
+    found: list[str],
+) -> None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return
+    if stat.S_ISDIR(st.st_mode):
+        target_id = (st.st_dev, st.st_ino) if st.st_ino != 0 else None
+        if target_id is None or target_id not in _chain_dir_ids(dir_path, anchor_root):
+            links.append(path)
+        return
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+        found.append(path)
 
 
 # One entry of what `go mod edit -json` or `go work edit -json` prints: a
@@ -1032,14 +1133,17 @@ def _listed_with_repository(repo: str, target: str) -> bool:
 
 
 def _bounded_special_entries(folder: str) -> list[str]:
-    entries, complete = _special_entries(folder, cs.GO_REPLACE_TARGET_MAX_ENTRIES)
+    found, links, complete = _walk_unlinked(folder, cs.GO_REPLACE_TARGET_MAX_ENTRIES)
     if not complete:
         logger.warning(
             ls.GO_FRONTEND_REPLACE_LISTING_CUT.format(
                 target=folder, limit=cs.GO_REPLACE_TARGET_MAX_ENTRIES
             )
         )
-    return entries
+        return found
+    for link_path in sorted(links):
+        found.extend(_bounded_linked_entries(link_path, folder))
+    return found
 
 
 def _reached_special_files(go: str, repo_path: Path, anchors: list[Path]) -> list[str]:
