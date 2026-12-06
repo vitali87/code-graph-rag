@@ -461,3 +461,62 @@ class TestMultiLanguageTypeEdgeSites:
         assert 'ID string `json:"Store"`; Inner *Repository' in text
         assert ") *Repository {" in text
         assert 'out struct { Data *Repository `json:"Store"` }' in text
+
+    def test_incremental_sync_does_not_duplicate_aliased_type_edges(
+        self, temp_repo: Path
+    ) -> None:
+        from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
+        from codebase_rag.services.graph_service import MemgraphIngestor
+
+        files = {
+            "matcher/__init__.py": "",
+            "matcher/core.py": "class Match:\n    start = 0\n",
+            "printer/__init__.py": "",
+            "printer/util.py": (
+                "from matcher.core import Match as Bar\n\n\n"
+                "def trim(line: Bar) -> Bar:\n    return line\n"
+            ),
+        }
+        for rel, content in files.items():
+            target = temp_repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+
+        parsers, queries = load_parsers()
+        db_path = temp_repo.parent / f"{temp_repo.name}.sqlite"
+        with MemgraphIngestor(
+            host="",
+            port=0,
+            dialect=get_dialect(DIALECT_SQLITE),
+            sqlite_path=str(db_path),
+        ) as ingestor:
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=temp_repo,
+                parsers=parsers,
+                queries=queries,
+                project_name="proj",
+            ).run(force=True)
+            (temp_repo / "printer" / "jsont.py").write_text(
+                'class Bar:\n    text = b""\n', encoding="utf-8"
+            )
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=temp_repo,
+                parsers=parsers,
+                queries=queries,
+                project_name="proj",
+            ).run(force=False)
+            rows = ingestor.fetch_all(
+                "MATCH (f:Function {name: 'trim'})-[r:RETURNS|ACCEPTS]->(t) "
+                "RETURN type(r) AS rel, t.qualified_name AS target, "
+                "r.line AS line, r.col AS col"
+            )
+        returns_rows = [row for row in rows if row["rel"] == "RETURNS"]
+        accepts_rows = [row for row in rows if row["rel"] == "ACCEPTS"]
+        assert len(returns_rows) == 1, returns_rows
+        assert len(accepts_rows) == 1, accepts_rows
+        assert returns_rows[0]["target"] == "proj.matcher.core.Match"
+        assert accepts_rows[0]["target"] == "proj.matcher.core.Match"
+        assert isinstance(returns_rows[0]["line"], int)
+        assert isinstance(accepts_rows[0]["line"], int)

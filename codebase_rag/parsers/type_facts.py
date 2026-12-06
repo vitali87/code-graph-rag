@@ -883,15 +883,19 @@ def _emit_returns(
                 _site_props(site),
             )
         return len(located)
-    targets = _resolve_annotation_cached(
-        resolver,
-        memo,
-        fact.return_type,
-        fact.module_qn,
-        fact.path,
-        fact.resolved_returns,
-        requeued,
-    )
+    targets = [
+        target_qn
+        for target_qn in _resolve_annotation_cached(
+            resolver,
+            memo,
+            fact.return_type,
+            fact.module_qn,
+            fact.path,
+            fact.resolved_returns,
+            requeued,
+        )
+        if not (requeued and target_qn in fact.resolved_returns)
+    ]
     for target_qn in targets:
         ingestor.ensure_relationship_batch(
             source, cs.RelationshipType.RETURNS, _target_spec(resolver, target_qn)
@@ -944,6 +948,8 @@ def _emit_accepts(
             fact.resolved_accepts,
             requeued,
         ):
+            if requeued and target_qn in fact.resolved_accepts:
+                continue
             accepted.setdefault(target_qn, None)
     for target_qn in accepted:
         ingestor.ensure_relationship_batch(
