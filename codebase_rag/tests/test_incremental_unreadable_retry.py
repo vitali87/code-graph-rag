@@ -659,3 +659,133 @@ def test_forced_rebuild_deferring_indexed_file_keeps_retry_mark(
     successor.run()
     assert ("Function", f"{project}.a.new_fn") in store.nodes
     assert ("Function", f"{project}.a.old_fn") not in store.nodes
+
+
+def test_scoped_reingest_file_row_failure_preserves_existing_subtrees_and_edges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If `require_file_rows` raises during scoped `reingest`, stale subtrees
+    and inbound edges must not have been deleted yet so a subsequent reingest
+    restores them cleanly (CodeRabbit, PR #3866)."""
+    from codebase_rag import engine_frame
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    target = root / "a.py"
+    target.write_text("def helper():\n    return 1\n", encoding="utf-8")
+    (root / "b.py").write_text(
+        "from a import helper\n\ndef caller():\n    return helper()\n",
+        encoding="utf-8",
+    )
+    store = _StatefulIngestor()
+    _updater(root, store).run(force=True)
+    project = next(uid for label, uid in store.nodes if label == "Project")
+    helper_qn = f"{project}.a.helper"
+    caller_qn = f"{project}.b.caller"
+    assert ("Function", helper_qn) in store.nodes
+    assert ("Function", caller_qn, "CALLS", "Function", helper_qn) in store.edges
+
+    target.write_text("def helper():\n    return 2\n", encoding="utf-8")
+    real_file_rows = engine_frame.require_file_rows
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("scoped file rows unavailable")
+
+    monkeypatch.setattr(engine_frame, "require_file_rows", boom)
+    failing = _updater(root, store)
+    with pytest.raises(RuntimeError, match="scoped file rows unavailable"):
+        failing.reingest([target])
+
+    assert ("Function", helper_qn) in store.nodes
+    assert ("Function", caller_qn, "CALLS", "Function", helper_qn) in store.edges
+
+    monkeypatch.setattr(engine_frame, "require_file_rows", real_file_rows)
+    _updater(root, store).reingest([target])
+    assert ("Function", helper_qn) in store.nodes
+    assert ("Function", caller_qn, "CALLS", "Function", helper_qn) in store.edges
+
+
+def test_reverse_snapshot_drift_does_not_reparse_and_delete_same_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cached file present during discovery, absent during `require_changes`,
+    and restored before caller queuing must not be re-parsed in the same run
+    that deletes its File row and drops its hash; the run deletes it cleanly
+    and withholds dir_mtimes so the next sync indexes the restored file without
+    leaving stale definitions (CodeRabbit, PR #3866)."""
+    import json
+
+    from codebase_rag import engine_frame
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    dep = root / "a.py"
+    caller = root / "b.py"
+    dep.write_text("def helper():\n    return 1\n", encoding="utf-8")
+    caller.write_text(
+        "from a import helper\n\ndef call():\n    return helper()\n\n"
+        "def old_extra():\n    return 0\n",
+        encoding="utf-8",
+    )
+    store = _StatefulIngestor()
+    _updater(root, store).run(force=True)
+    project = next(uid for label, uid in store.nodes if label == "Project")
+    assert ("Function", f"{project}.b.call") in store.nodes
+    assert ("Function", f"{project}.b.old_extra") in store.nodes
+
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    dep.write_text("def helper():\n    return 2\n", encoding="utf-8")
+    os.utime(dep, (cache_mtime + 1, cache_mtime + 1))
+
+    real_changes = engine_frame.require_changes
+    simulated = False
+
+    def hide_during_changes_then_restore(
+        baseline: engine_frame.ChangeBaseline,
+        inputs: engine_frame.StateInputs,
+        single: tuple[Path, str | None] | None,
+        graph_paths: frozenset[str] | None,
+    ) -> engine_frame.FileChanges:
+        nonlocal simulated
+        if not simulated:
+            simulated = True
+            caller.unlink()
+            result = real_changes(baseline, inputs, single, graph_paths)
+            caller.write_text(
+                "from a import helper\n\ndef call():\n    return helper()\n",
+                encoding="utf-8",
+            )
+            os.utime(caller, (cache_mtime + 1, cache_mtime + 1))
+            return result
+        return real_changes(baseline, inputs, single, graph_paths)
+
+    monkeypatch.setattr(
+        engine_frame, "require_changes", hide_during_changes_then_restore
+    )
+    run2 = _updater(root, store)
+    run2.run()
+    monkeypatch.setattr(engine_frame, "require_changes", real_changes)
+
+    assert simulated
+    assert "b.py" not in run2._reparsed_file_keys
+    assert ("Function", f"{project}.b.call") not in store.nodes
+    assert ("Function", f"{project}.b.old_extra") not in store.nodes
+    cache = json.loads(state_file(root, cs.HASH_CACHE_FILENAME).read_text())
+    assert "b.py" not in cache
+
+    successor = _updater(root, store)
+    assert successor._is_already_in_sync() is False
+    successor.run()
+    assert ("Function", f"{project}.b.call") in store.nodes
+    assert ("Function", f"{project}.b.old_extra") not in store.nodes
+    assert (
+        "Function",
+        f"{project}.b.call",
+        "CALLS",
+        "Function",
+        f"{project}.a.helper",
+    ) in store.edges
+    assert any(
+        label == "File" and str(uid).endswith("/b.py") for label, uid in store.nodes
+    )
+    assert _updater(root, store)._is_already_in_sync() is True

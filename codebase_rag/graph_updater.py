@@ -8756,11 +8756,9 @@ class GraphUpdater:
             preexisting_paths,
         )
         scan = _FileScan()
-        self._apply_file_changes(
+        eligible_files = self._apply_file_changes(
             scan, chosen, eligible_files, old_hashes, preexisting_paths
         )
-        if scan.single_gone_key is not None:
-            eligible_files = []
         self._restore_unreadable_flux_claims(scan.unreadable_keys)
 
         changed_count = 0
@@ -9183,6 +9181,28 @@ class GraphUpdater:
             else:
                 scan.new_hashes.pop(key, None)
 
+    def _reconcile_eligible_snapshot(
+        self,
+        eligible_files: list[tuple[Path, str]],
+        scan: _FileScan,
+    ) -> tuple[list[tuple[Path, str]], bool]:
+        """Keep `eligible_files` aligned with the change walk's snapshot.
+
+        A file present during discovery but absent during `require_changes`
+        appears in `chosen.deleted` and `chosen.deleted_first` without a hash;
+        leaving it in `eligible_files` lets downstream caller queuing re-parse
+        it in the same run whose reconciliation deletes its File row and omits
+        its hash (CodeRabbit, PR #3866). Dropping it and withholding folder
+        mtimes keeps this run's deletes and cache consistent and lets the next
+        sync index it cleanly if it reappeared."""
+        if scan.single_gone_key is not None:
+            return [], False
+        if self._single_file is not None:
+            return eligible_files, False
+        seen = scan.current_file_keys | scan.unreadable_keys
+        reconciled = [(fp, key) for fp, key in eligible_files if key in seen]
+        return reconciled, len(reconciled) < len(eligible_files)
+
     def _apply_file_changes(
         self,
         scan: _FileScan,
@@ -9190,9 +9210,10 @@ class GraphUpdater:
         eligible_files: list[tuple[Path, str]],
         old_hashes: FileHashCache,
         preexisting_paths: frozenset[str] | None = None,
-    ) -> None:
+    ) -> list[tuple[Path, str]]:
         """Populate `scan`, folder times and watermark from the Rust frame's
-        change detection (#3766)."""
+        change detection (#3766), returning the snapshot-reconciled eligible
+        files."""
         paths = {key: path for path, key in eligible_files}
         known_dirs = {
             rel.as_posix()
@@ -9225,11 +9246,15 @@ class GraphUpdater:
                 logger.debug(ls.FILE_HASH_CHANGED, path=key)
             changed.append((path, key, is_new, data))
         scan.changed_entries = changed
-        if mtimes_drifted:
+        reconciled_eligible, reverse_drifted = self._reconcile_eligible_snapshot(
+            eligible_files, scan
+        )
+        if mtimes_drifted or reverse_drifted:
             self._collected_dir_mtimes = {}
         elif chosen.mtimes is not None:
             self._collected_dir_mtimes = dict(chosen.mtimes)
         self._pending_cache_observed_at = chosen.stamp
+        return reconciled_eligible
 
     def _compare_module_plan(
         self,
@@ -9346,7 +9371,7 @@ class GraphUpdater:
         with the joined dependents counted in."""
         affected = 0
         for caller_key in caller_keys:
-            if caller_key in present:
+            if caller_key in present or caller_key in scan.unreadable_keys:
                 continue
             caller_path = eligible_by_key.get(caller_key)
             if caller_path is None or not caller_path.is_file():
@@ -11789,9 +11814,14 @@ class GraphUpdater:
                 key=lambda item: walk_position(item[0]),
             )
         )
+        # Build the File rows for every file about to re-parse BEFORE deleting
+        # stale subtrees, matching the batch path so a failure here leaves the
+        # existing subtrees and inbound edges intact (#3766).
+        self.factory.structure_processor.settle_file_rows(list(reparse.values()))
         self._reingest_delete(reparse, gone, hashes)
         self._resync_dependencies((*reparse, *gone), reparse)
         parsed = self._reingest_reparse(reparse, gone)
+        self.factory.structure_processor.file_rows.clear()
         self._log_unparsable_manifests()
         # After BOTH seed calls and after the re-parse, so a re-parsed file's
         # own entry is exempt while its Module node is still unflushed
