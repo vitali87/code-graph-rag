@@ -327,3 +327,173 @@ class TestInterruptibleStdioStdin:
                 proc.kill()
                 proc.wait(timeout=5.0)
             os.close(master_fd)
+
+    def test_stdin_fd_zero_and_dup_above_std(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(
+            sys, "stdin", SimpleNamespace(buffer=SimpleNamespace(fileno=lambda: 0))
+        )
+        assert srv._stdin_is_os_fd_zero() is True
+
+        monkeypatch.setattr(
+            sys, "stdin", SimpleNamespace(buffer=SimpleNamespace(fileno=lambda: 5))
+        )
+        assert srv._stdin_is_os_fd_zero() is False
+
+        def _bad_fileno() -> int:
+            raise OSError("not a real fd")
+
+        monkeypatch.setattr(
+            sys, "stdin", SimpleNamespace(buffer=SimpleNamespace(fileno=_bad_fileno))
+        )
+        assert srv._stdin_is_os_fd_zero() is False
+
+        r_fd, w_fd = os.pipe()
+        try:
+            duped = srv._dup_above_std(r_fd)
+            try:
+                assert duped >= 3
+            finally:
+                os.close(duped)
+        finally:
+            os.close(r_fd)
+            os.close(w_fd)
+
+    def test_divert_stdin_fd_success_and_error_branches(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        dup2_calls: list[tuple[int, int]] = []
+        closed: list[int] = []
+
+        monkeypatch.setattr(srv, "_dup_above_std", lambda fd: 42)
+        monkeypatch.setattr(os, "open", lambda path, flags: 99)
+        monkeypatch.setattr(os, "dup2", lambda src, dst: dup2_calls.append((src, dst)))
+        monkeypatch.setattr(os, "close", closed.append)
+        assert srv._divert_stdin_fd() == (42, True)
+        assert dup2_calls == [(99, 0)]
+        assert closed == [99]
+
+        def _fail_dup(_fd: int) -> int:
+            raise OSError("dup failed")
+
+        monkeypatch.setattr(srv, "_dup_above_std", _fail_dup)
+        assert srv._divert_stdin_fd() is None
+
+        monkeypatch.setattr(srv, "_dup_above_std", lambda fd: 43)
+
+        def _fail_open(_path: str, _flags: int) -> int:
+            raise OSError("no devnull")
+
+        monkeypatch.setattr(os, "open", _fail_open)
+        assert srv._divert_stdin_fd() == (43, False)
+
+        monkeypatch.setattr(os, "open", lambda path, flags: 98)
+        restored: list[tuple[int, int]] = []
+
+        def _fail_first_dup2(src: int, dst: int) -> None:
+            restored.append((src, dst))
+            if src == 98:
+                raise OSError("dup2 failed")
+
+        monkeypatch.setattr(os, "dup2", _fail_first_dup2)
+        assert srv._divert_stdin_fd() == (43, False)
+        assert restored == [(98, 0), (43, 0)]
+
+    def test_raw_stdin_retries_eintr_handles_oserror_and_releases_diverted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        read_fd, write_fd = os.pipe()
+        wake_r, wake_w = os.pipe()
+        raw = srv._InterruptibleRawStdin(read_fd, True, wake_r, wake_w)
+        assert raw.readable() is True
+
+        os.write(write_fd, b"ok")
+        orig_read = os.read
+        calls = 0
+
+        def _flaky_read(fd: int, n: int) -> bytes:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise InterruptedError
+            if calls == 2:
+                return orig_read(fd, n)
+            raise OSError("read broken")
+
+        monkeypatch.setattr(os, "read", _flaky_read)
+        buf = bytearray(8)
+        assert raw.readinto(buf) == 2
+        assert bytes(buf[:2]) == b"ok"
+
+        os.write(write_fd, b"x")
+        assert raw.readinto(buf) == 0
+
+        dup2_calls: list[tuple[int, int]] = []
+        monkeypatch.setattr(os, "dup2", lambda src, dst: dup2_calls.append((src, dst)))
+        raw.release()
+        raw.release()  # idempotent second call
+        assert dup2_calls == [(read_fd, 0)]
+        os.close(write_fd)
+
+    def test_interruptible_stdio_stdin_context_manager_paths(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(srv, "_stdin_is_os_fd_zero", lambda: True)
+
+        def _fail_pipe() -> tuple[int, int]:
+            raise OSError("pipe failed")
+
+        monkeypatch.setattr(os, "pipe", _fail_pipe)
+        with srv._interruptible_stdio_stdin() as claimed:
+            assert claimed is None
+
+        monkeypatch.undo()
+        monkeypatch.setattr(srv, "_stdin_is_os_fd_zero", lambda: True)
+        monkeypatch.setattr(srv, "_divert_stdin_fd", lambda: None)
+        with srv._interruptible_stdio_stdin() as claimed:
+            assert claimed is None
+
+        r_fd, w_fd = os.pipe()
+        monkeypatch.setattr(srv, "_divert_stdin_fd", lambda: (r_fd, False))
+        try:
+            with srv._interruptible_stdio_stdin() as claimed:
+                assert claimed is not None
+                raw, text = claimed
+                os.write(w_fd, b"hi\n")
+                assert text.readline() == "hi\n"
+                raw.wake()
+        finally:
+            os.close(w_fd)
+
+    @pytest.mark.asyncio
+    async def test_serve_stdio_wakes_claimed_stdin_on_exit(self) -> None:
+        mock_server = MagicMock()
+        mock_server.create_initialization_options.return_value = {}
+        mock_server.run = AsyncMock(return_value=None)
+        mock_ingestor = MagicMock()
+        mock_raw = MagicMock()
+        mock_text = MagicMock()
+
+        @contextlib.asynccontextmanager
+        async def _fake_stdio_server(stdin: object = None):  # noqa: ANN202
+            assert stdin is not None
+            yield (MagicMock(), MagicMock())
+
+        @contextlib.contextmanager
+        def _fake_claim():  # noqa: ANN202
+            yield (mock_raw, mock_text)
+
+        with (
+            patch.object(
+                srv, "create_server", return_value=(mock_server, mock_ingestor)
+            ),
+            patch.object(srv, "_interruptible_stdio_stdin", side_effect=_fake_claim),
+            patch.object(srv, "stdio_server", side_effect=_fake_stdio_server),
+            patch.object(srv, "close_qdrant_client"),
+        ):
+            await srv.serve_stdio()
+
+        mock_raw.wake.assert_called_once_with()
