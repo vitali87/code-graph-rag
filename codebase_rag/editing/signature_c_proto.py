@@ -51,7 +51,6 @@ _DECL_TYPES = frozenset({"declaration", "field_declaration"})
 _PARAM_TYPES = frozenset({"parameter_declaration", "optional_parameter_declaration"})
 _QUAL_TYPES = frozenset({"type_qualifier", "ref_qualifier"})
 _SEP_WS = re.compile(r"\s*([*&\[\]<>,]|::)\s*")
-_INCLUDE_RE = re.compile(rb'^\s*#\s*include\s*[<"]([^">]+)[">]', re.MULTILINE)
 _DEFINITION = "definition"
 
 
@@ -61,6 +60,7 @@ class _ProtoMatch(NamedTuple):
     source: bytes
     param_texts: tuple[str, ...]
     param_optional: tuple[bool, ...]
+    is_file_local: bool
 
 
 class _DeclIdentity(NamedTuple):
@@ -258,8 +258,29 @@ def _resolve_include(
     return matches[0] if len(matches) == 1 else None
 
 
+def _include_targets_in_ast(root: Node, source: bytes) -> list[str]:
+    """Header paths from real `preproc_include` AST nodes (ignores comments/strings)."""
+    targets: list[str] = []
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "preproc_include":
+            path_node = node.child_by_field_name("path")
+            if path_node is not None:
+                raw_path = _text(path_node, source).strip()
+                if len(raw_path) >= 2 and raw_path[0] in ('"', "<"):
+                    targets.append(raw_path[1:-1])
+            continue
+        stack.extend(reversed(node.named_children))
+    return targets
+
+
 def _translation_unit_paths(
-    repo_root: Path, header_path: str, eligible: set[str], patcher: Patcher
+    repo_root: Path,
+    header_path: str,
+    eligible: set[str],
+    patcher: Patcher,
+    parser: Parser,
 ) -> frozenset[str]:
     """`header_path` plus every repo-local header it transitively `#include`s."""
     tu: set[str] = {header_path}
@@ -270,13 +291,32 @@ def _translation_unit_paths(
             raw = patcher.source(cur)
         except PatcherError:
             continue
-        for match in _INCLUDE_RE.finditer(raw):
-            inc = match.group(1).decode(cs.ENCODING_UTF8, errors="ignore")
+        if b"include" not in raw:
+            continue
+        root = parser.parse(raw).root_node
+        for inc in _include_targets_in_ast(root, raw):
             resolved = _resolve_include(repo_root, cur, inc, eligible)
             if resolved is not None and resolved not in tu:
                 tu.add(resolved)
                 queue.append(resolved)
     return frozenset(tu)
+
+
+def _other_includer_of(
+    shared_header: str,
+    own_tu: frozenset[str],
+    eligible: set[str],
+    plan: PrototypePlan,
+    parser: Parser,
+) -> str | None:
+    """First file outside `own_tu` that transitively includes `shared_header`, or None."""
+    for other in sorted(eligible - own_tu):
+        other_tu = _translation_unit_paths(
+            plan.repo_root, other, eligible, plan.patcher, parser
+        )
+        if shared_header in other_tu:
+            return other
+    return None
 
 
 def _probe_func_params(rendered: str, parser: Parser) -> tuple[Node, bytes] | None:
@@ -323,14 +363,16 @@ def _same_node(path: str, node: Node, header: _Header) -> bool:
     )
 
 
-def _extract_proto_match(path: str, params: Node, source: bytes) -> _ProtoMatch:
+def _extract_proto_match(
+    path: str, params: Node, source: bytes, *, is_file_local: bool
+) -> _ProtoMatch:
     if is_void_only_params(params, source):
-        return _ProtoMatch(path, params, source, (), ())
+        return _ProtoMatch(path, params, source, (), (), is_file_local)
     texts = tuple(_text(c, source) for c in params.named_children)
     opts = tuple(
         c.type == "optional_parameter_declaration" for c in params.named_children
     )
-    return _ProtoMatch(path, params, source, texts, opts)
+    return _ProtoMatch(path, params, source, texts, opts, is_file_local)
 
 
 def _refuse_unsafe_proto(
@@ -348,7 +390,7 @@ def _refuse_unsafe_proto(
 
 def _matching_decl_params(
     path: str, node: Node, source: bytes, target: _ScanTarget
-) -> Node | None:
+) -> tuple[Node, bool] | None:
     if _same_node(path, node, target.header):
         return None
     func_decl = unwrap_function_declarator(node)
@@ -361,16 +403,16 @@ def _matching_decl_params(
     decl_scope = _declarator_scope(func_decl, source)
     if (*anc_scope, *decl_scope) != target.identity.scope:
         return None
-    if path not in target.tu_paths and _is_file_local_node(
-        node, source, in_anon_ns, in_class, decl_scope
-    ):
+    is_local = _is_file_local_node(node, source, in_anon_ns, in_class, decl_scope)
+    if path not in target.tu_paths and is_local:
         return None
     if (
         target.is_cpp
         and _qualifiers_of(func_decl, source) != target.identity.qualifiers
     ):
         return None
-    return func_decl.child_by_field_name(cs.FIELD_PARAMETERS)
+    params = func_decl.child_by_field_name(cs.FIELD_PARAMETERS)
+    return (params, is_local) if params is not None else None
 
 
 def _classify_decl_node(
@@ -379,9 +421,10 @@ def _classify_decl_node(
     source: bytes,
     target: _ScanTarget,
 ) -> _ProtoMatch | None:
-    params = _matching_decl_params(path, node, source, target)
-    if params is None:
+    matched = _matching_decl_params(path, node, source, target)
+    if matched is None:
         return None
+    params, is_local = matched
     decl_types = _normalized_param_types(params, source)
     if decl_types is None:
         _refuse_unsafe_proto(target.header, path, params, source)
@@ -390,7 +433,7 @@ def _classify_decl_node(
         _check_cpp_collision(target, decl_types)
         return None
     if decl_types == target.identity.param_types:
-        return _extract_proto_match(path, params, source)
+        return _extract_proto_match(path, params, source, is_file_local=is_local)
     if not target.is_cpp:
         _refuse_unsafe_proto(target.header, path, params, source)
     _check_cpp_collision(target, decl_types)
@@ -435,7 +478,7 @@ def _find_prototypes(
         return []
     eligible = _eligible_c_cpp_paths(plan.repo_root, header.path)
     tu_paths = _translation_unit_paths(
-        plan.repo_root, header.path, eligible, plan.patcher
+        plan.repo_root, header.path, eligible, plan.patcher, parser
     )
     new_types = _new_param_types(plan.new, parser) if is_cpp else None
     target = _ScanTarget(header, identity, new_types, is_cpp, tu_paths)
@@ -451,6 +494,18 @@ def _find_prototypes(
             continue
         root = parser.parse(raw).root_node
         found.extend(_scan_file_decls(rel_path, root, raw, target))
+    for proto in found:
+        if proto.is_file_local and proto.path != header.path:
+            if (
+                other := _other_includer_of(
+                    proto.path, tu_paths, eligible, plan, parser
+                )
+            ) is not None:
+                raise SignatureRefused(
+                    cs.SIGNATURE_C_SHARED_PRIVATE_PROTO.format(
+                        qn=header.qn, path=proto.path, other=other
+                    )
+                )
     return found
 
 

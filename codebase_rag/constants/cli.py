@@ -1433,6 +1433,10 @@ SIGNATURE_C_PROTOTYPE_UNSAFE = (
     "Cannot change the signature of {qn}: matching declaration at {path}:{line} "
     "({text}) cannot be updated safely"
 )
+SIGNATURE_C_SHARED_PRIVATE_PROTO = (
+    "Cannot change the signature of {qn}: private declaration in shared header "
+    "`{path}` is also included by `{other}`"
+)
 SIGNATURE_CPP_MULTIPLE_DEFAULT_PROTOS = (
     "Cannot add a default argument to {qn}: multiple declarations exist and C++ "
     "forbids redefining default arguments"

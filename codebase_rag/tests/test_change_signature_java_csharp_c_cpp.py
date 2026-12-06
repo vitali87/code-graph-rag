@@ -472,9 +472,23 @@ class TestCppChangeSignature:
                     "auto trailing(int x) -> decltype(x) { return 0; }\n"
                 ),
                 "inc_utils.h": "static int inc_fn(int x);\n",
+                "commented_priv.h": "static int inc_fn(int x);\n",
                 "uninc_priv.h": "static int inc_fn(int x);\n",
                 "inc_utils.cpp": (
-                    '#include "inc_utils.h"\nint inc_fn(int x) { return x + 1; }\n'
+                    '#include "inc_utils.h"\n'
+                    "/*\n"
+                    '#include "commented_priv.h"\n'
+                    "*/\n"
+                    "int inc_fn(int x) { return x + 1; }\n"
+                ),
+                "shared_priv.h": "static int shared_fn(int x);\n",
+                "shared_a.c": (
+                    '#include "shared_priv.h"\n'
+                    "static int shared_fn(int x) { return x; }\n"
+                ),
+                "shared_b.c": (
+                    '#include "shared_priv.h"\n'
+                    "static int shared_fn(int x) { return x + 2; }\n"
                 ),
                 # C#: in-position named + positional call, and dropping all params to bare QN.
                 "Calc.cs": (
@@ -601,6 +615,21 @@ class TestCppChangeSignature:
         assert "static int inc_fn(int x);" in (root / "uninc_priv.h").read_text(
             encoding="utf-8"
         )
+        assert "static int inc_fn(int x);" in (root / "commented_priv.h").read_text(
+            encoding="utf-8"
+        )
+
+        # 4c. Private `static` declaration in a header shared by another TU refuses.
+        with pytest.raises(SignatureRefused, match="shared header"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.shared_a.shared_fn",
+                ["x", "int y"],
+                mapping={"y": "=1"},
+                dry_run=True,
+            )
 
         # 5. C++: trailing return type `decltype(x)` refuses dropping `x`.
         with pytest.raises(SignatureRefused, match="still uses"):
