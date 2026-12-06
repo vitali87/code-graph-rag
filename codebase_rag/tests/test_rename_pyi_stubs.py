@@ -74,7 +74,8 @@ def test_rename_function_updates_sibling_pyi_stub_reexports_all_and_undoes(
         reingest=updater.reingest,
     )
     assert report.applied, report.message
-    assert report.verdict is not None and report.verdict.ok
+    assert report.verdict is not None
+    assert report.verdict.ok
     assert not report.graph_incomplete
     assert "pkg/geo.pyi" in report.files
     assert "pkg/__init__.pyi" in report.files
@@ -93,7 +94,8 @@ def test_rename_function_updates_sibling_pyi_stub_reexports_all_and_undoes(
 
     # Undo restores both `.py` and `.pyi` files atomically.
     undone = undo_last(root)
-    assert undone and undone[0].applied
+    assert undone
+    assert undone[0].applied
     assert "def distance(a: int, b: int) -> int: ..." in (
         root / "pkg/geo.pyi"
     ).read_text(encoding="utf-8")
