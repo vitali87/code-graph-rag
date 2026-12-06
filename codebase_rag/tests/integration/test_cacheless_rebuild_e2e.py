@@ -207,16 +207,32 @@ class TestCachelessRebuild:
 
         state_file(repo, cs.HASH_CACHE_FILENAME).unlink()
         state_file(repo, cs.DIR_MTIMES_FILENAME).unlink()
-        import codebase_rag.graph_updater as gu
+        from codebase_rag import engine_frame
 
-        real_hash = gu._hash_file_with_bytes
+        real_changes = engine_frame.frame_changes
 
-        def failing_hash(path: Path) -> tuple[str, bytes] | None:
-            if path.name == "locked.py":
-                return None
-            return real_hash(path)
+        def failing_changes(
+            baseline: engine_frame.ChangeBaseline,
+            inputs: engine_frame.StateInputs,
+            single: tuple[Path, str | None] | None,
+            graph_paths: frozenset[str] | None,
+        ) -> engine_frame.FileChanges | None:
+            found = real_changes(baseline, inputs, single, graph_paths)
+            assert found is not None
+            hashes = tuple(
+                (k, cs.HASH_CACHE_UNREADABLE if k == "locked.py" else v)
+                for k, v in found.hashes
+            )
+            return found._replace(
+                hashes=hashes,
+                unreadable=tuple(sorted({*found.unreadable, "locked.py"})),
+                current=found.current - {"locked.py"},
+                changed=tuple((k, n) for k, n in found.changed if k != "locked.py"),
+                deleted_first=tuple(k for k in found.deleted_first if k != "locked.py"),
+                deleted=tuple(k for k in found.deleted if k != "locked.py"),
+            )
 
-        monkeypatch.setattr(gu, "_hash_file_with_bytes", failing_hash)
+        monkeypatch.setattr(engine_frame, "frame_changes", failing_changes)
         _index(memgraph_ingestor, repo)
 
         rows = memgraph_ingestor.fetch_all(

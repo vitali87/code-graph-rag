@@ -33,9 +33,41 @@ def _updater(root: Path, store: _StatefulIngestor) -> GraphUpdater:
     )
 
 
+def _refuse_file_changes(monkeypatch: pytest.MonkeyPatch, target_key: str) -> object:
+    from codebase_rag import engine_frame
+
+    real = engine_frame.frame_changes
+
+    def refusing(
+        baseline: engine_frame.ChangeBaseline,
+        inputs: engine_frame.StateInputs,
+        single: tuple[Path, str | None] | None,
+        graph_paths: frozenset[str] | None,
+    ) -> engine_frame.FileChanges | None:
+        found = real(baseline, inputs, single, graph_paths)
+        assert found is not None
+        hashes = tuple(
+            (k, cs.HASH_CACHE_UNREADABLE if k == target_key else v)
+            for k, v in found.hashes
+        )
+        if not any(k == target_key for k, _ in hashes):
+            hashes = (*hashes, (target_key, cs.HASH_CACHE_UNREADABLE))
+        return found._replace(
+            hashes=hashes,
+            unreadable=tuple(sorted({*found.unreadable, target_key})),
+            current=found.current - {target_key},
+            changed=tuple((k, n) for k, n in found.changed if k != target_key),
+        )
+
+    monkeypatch.setattr(engine_frame, "frame_changes", refusing)
+    return real
+
+
 def test_an_unreadable_file_is_retried_by_the_next_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from codebase_rag import engine_frame
+
     root = tmp_path / "proj"
     root.mkdir()
     (root / "a.py").write_text("def a():\n    return 1\n")
@@ -46,17 +78,13 @@ def test_an_unreadable_file_is_retried_by_the_next_run(
     (root / "pkg" / "__init__.py").write_text("")
     (root / "pkg" / "b.py").write_text("def b():\n    return 2\n")
     store = _StatefulIngestor()
-    real = gu._hash_file_with_bytes
 
     # Portable unreadability: the read of `b.py` fails on this run only.
-    def failing(path: Path):  # noqa: ANN202
-        return None if path.name == "b.py" else real(path)
-
-    monkeypatch.setattr(gu, "_hash_file_with_bytes", failing)
+    real = _refuse_file_changes(monkeypatch, "pkg/b.py")
     first = _updater(root, store)
     first.run(force=True)
     assert first._reparsed_file_keys == {"a.py", "pkg/__init__.py"}
-    monkeypatch.setattr(gu, "_hash_file_with_bytes", real)
+    monkeypatch.setattr(engine_frame, "frame_changes", real)
 
     second = _updater(root, store)
     assert second._is_already_in_sync() is False
@@ -89,6 +117,8 @@ def test_a_file_that_becomes_unreadable_after_a_healthy_run_is_retried(
     the stamp would leave the healthy run's stamp on disk and the fast path
     would fire on it (local review); the stamp is cleared instead, so the
     run after walks the tree and parses the file."""
+    from codebase_rag import engine_frame
+
     root = tmp_path / "proj"
     root.mkdir()
     (root / "a.py").write_text("def a():\n    return 1\n")
@@ -102,19 +132,12 @@ def test_a_file_that_becomes_unreadable_after_a_healthy_run_is_retried(
     cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
     edited = root / "pkg" / "b.py"
     edited.write_text("def b():\n    return 3\n")
-    import os
-
     os.utime(edited, (cache_mtime + 1, cache_mtime + 1))
-    real = gu._hash_file_with_bytes
-    monkeypatch.setattr(
-        gu,
-        "_hash_file_with_bytes",
-        lambda path: None if path.name == "b.py" else real(path),
-    )
+    real = _refuse_file_changes(monkeypatch, "pkg/b.py")
     unreadable_run = _updater(root, store)
     unreadable_run.run()
     assert "pkg/b.py" not in unreadable_run._reparsed_file_keys
-    monkeypatch.setattr(gu, "_hash_file_with_bytes", real)
+    monkeypatch.setattr(engine_frame, "frame_changes", real)
 
     retry = _updater(root, store)
     assert retry._is_already_in_sync() is False
@@ -132,6 +155,8 @@ def test_a_symbol_renamed_while_unreadable_leaves_no_stale_entity(
     carries the unreadable mark, so the retry is a known-file re-parse."""
     import json
 
+    from codebase_rag import engine_frame
+
     root = tmp_path / "proj"
     root.mkdir()
     (root / "a.py").write_text("def a():\n    return 1\n")
@@ -147,16 +172,11 @@ def test_a_symbol_renamed_while_unreadable_leaves_no_stale_entity(
     edited = root / "pkg" / "b.py"
     edited.write_text("def new_name():\n    return 2\n")
     os.utime(edited, (cache_mtime + 1, cache_mtime + 1))
-    real = gu._hash_file_with_bytes
-    monkeypatch.setattr(
-        gu,
-        "_hash_file_with_bytes",
-        lambda path: None if path.name == "b.py" else real(path),
-    )
+    real = _refuse_file_changes(monkeypatch, "pkg/b.py")
     _updater(root, store).run()
     cache = json.loads(state_file(root, cs.HASH_CACHE_FILENAME).read_text())
     assert cache["pkg/b.py"] == cs.HASH_CACHE_UNREADABLE
-    monkeypatch.setattr(gu, "_hash_file_with_bytes", real)
+    monkeypatch.setattr(engine_frame, "frame_changes", real)
 
     retry = _updater(root, store)
     assert retry._is_already_in_sync() is False
@@ -333,3 +353,309 @@ def test_the_orphan_prune_does_not_raise_on_an_unreachable_link(
         assert gu._vanished(present) is False
     finally:
         os.chmod(secret, 0o755)
+
+
+def test_read_error_after_rust_hash_keeps_old_definitions_and_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient OSError when Python reads a changed file after Rust hashed
+    it must not parse empty bytes, erase the old definitions, or publish
+    Rust's hash (#3766 review)."""
+    import json
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "a.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+    (root / "pkg").mkdir()
+    (root / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    target = root / "pkg" / "b.py"
+    target.write_text("def old_name():\n    return 2\n", encoding="utf-8")
+    store = _StatefulIngestor()
+    _updater(root, store).run(force=True)
+    project = next(uid for label, uid in store.nodes if label == "Project")
+    assert ("Function", f"{project}.pkg.b.old_name") in store.nodes
+
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    target.write_text("def new_name():\n    return 3\n", encoding="utf-8")
+    os.utime(target, (cache_mtime + 1, cache_mtime + 1))
+
+    real_read_bytes = Path.read_bytes
+
+    def flaky_read_bytes(self: Path) -> bytes:
+        if self == target:
+            raise PermissionError(errno.EACCES, "transient read error", str(self))
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", flaky_read_bytes)
+    failed_run = _updater(root, store)
+    failed_run.run()
+    monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
+
+    assert "pkg/b.py" not in failed_run._reparsed_file_keys
+    assert ("Function", f"{project}.pkg.b.old_name") in store.nodes
+    cache = json.loads(state_file(root, cs.HASH_CACHE_FILENAME).read_text())
+    assert cache["pkg/b.py"] == cs.HASH_CACHE_UNREADABLE
+
+    retry = _updater(root, store)
+    assert retry._is_already_in_sync() is False
+    retry.run()
+    assert retry._reparsed_file_keys == {"pkg/b.py"}
+    assert ("Function", f"{project}.pkg.b.new_name") in store.nodes
+    assert ("Function", f"{project}.pkg.b.old_name") not in store.nodes
+    assert _updater(root, store)._is_already_in_sync() is True
+
+
+def test_published_hash_matches_the_bytes_parsed_after_rust_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If a changed file is overwritten between Rust hashing and Python
+    reading, the published hash matches the snapshot Python actually parsed."""
+    import hashlib
+    import json
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "a.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+    target = root / "b.py"
+    target.write_text("def v1():\n    return 1\n", encoding="utf-8")
+    store = _StatefulIngestor()
+    _updater(root, store).run(force=True)
+    project = next(uid for label, uid in store.nodes if label == "Project")
+
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    target.write_text("def v2():\n    return 2\n", encoding="utf-8")
+    os.utime(target, (cache_mtime + 1, cache_mtime + 1))
+
+    v3 = b"def v3():\n    return 3\n"
+    real_read_bytes = Path.read_bytes
+    rewritten = False
+
+    def racing_read_bytes(self: Path) -> bytes:
+        nonlocal rewritten
+        if self == target and not rewritten:
+            rewritten = True
+            target.write_bytes(v3)
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", racing_read_bytes)
+    _updater(root, store).run()
+    monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
+
+    assert ("Function", f"{project}.b.v3") in store.nodes
+    assert ("Function", f"{project}.b.v2") not in store.nodes
+    cache = json.loads(state_file(root, cs.HASH_CACHE_FILENAME).read_text())
+    assert cache["b.py"] == hashlib.md5(v3, usedforsecurity=False).hexdigest()
+
+
+def test_file_row_settlement_failure_preserves_existing_subtrees_and_edges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If `require_file_rows` raises during Pass 2, stale subtrees must not
+    have been deleted yet so existing nodes and inbound edges survive."""
+    from codebase_rag import engine_frame
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    target = root / "a.py"
+    target.write_text("def helper():\n    return 1\n", encoding="utf-8")
+    (root / "b.py").write_text(
+        "from a import helper\n\ndef caller():\n    return helper()\n",
+        encoding="utf-8",
+    )
+    store = _StatefulIngestor()
+    _updater(root, store).run(force=True)
+    project = next(uid for label, uid in store.nodes if label == "Project")
+    helper_qn = f"{project}.a.helper"
+    caller_qn = f"{project}.b.caller"
+    assert ("Function", helper_qn) in store.nodes
+    assert ("Function", caller_qn, "CALLS", "Function", helper_qn) in store.edges
+
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    target.write_text("def helper():\n    return 2\n", encoding="utf-8")
+    os.utime(target, (cache_mtime + 1, cache_mtime + 1))
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("file rows unavailable")
+
+    monkeypatch.setattr(engine_frame, "require_file_rows", boom)
+    failing = _updater(root, store)
+    with pytest.raises(RuntimeError, match="file rows unavailable"):
+        failing.run()
+
+    assert ("Function", helper_qn) in store.nodes
+    assert ("Function", caller_qn, "CALLS", "Function", helper_qn) in store.edges
+
+
+def test_late_directory_created_before_change_walk_is_deferred_and_indexed_next_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory and file created after Pass 1 / discovery but before
+    `require_changes` must not be committed without a Folder node; the initial
+    snapshot's changes still index now, and the next sync picks up the new
+    directory and file cleanly."""
+    import json
+
+    from codebase_rag import engine_frame
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    target = root / "a.py"
+    target.write_text("def v1():\n    return 1\n", encoding="utf-8")
+    store = _StatefulIngestor()
+    _updater(root, store).run(force=True)
+    project = next(uid for label, uid in store.nodes if label == "Project")
+
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    target.write_text("def v2():\n    return 2\n", encoding="utf-8")
+    os.utime(target, (cache_mtime + 1, cache_mtime + 1))
+
+    real_changes = engine_frame.require_changes
+    created = False
+
+    def create_late_dir_then_changes(
+        baseline: engine_frame.ChangeBaseline,
+        inputs: engine_frame.StateInputs,
+        single: tuple[Path, str | None] | None,
+        graph_paths: frozenset[str] | None,
+    ) -> engine_frame.FileChanges:
+        nonlocal created
+        if not created:
+            created = True
+            late_dir = root / "late"
+            late_dir.mkdir()
+            (late_dir / "new.py").write_text(
+                "def late_fn():\n    return 9\n", encoding="utf-8"
+            )
+        return real_changes(baseline, inputs, single, graph_paths)
+
+    monkeypatch.setattr(engine_frame, "require_changes", create_late_dir_then_changes)
+    _updater(root, store).run()
+    monkeypatch.setattr(engine_frame, "require_changes", real_changes)
+
+    assert created
+    assert ("Function", f"{project}.a.v2") in store.nodes
+    assert ("Function", f"{project}.late.new.late_fn") not in store.nodes
+    cache = json.loads(state_file(root, cs.HASH_CACHE_FILENAME).read_text())
+    assert "late/new.py" not in cache
+
+    successor = _updater(root, store)
+    assert successor._is_already_in_sync() is False
+    successor.run()
+    assert ("Function", f"{project}.late.new.late_fn") in store.nodes
+    assert any(
+        label == "Folder" and str(uid).endswith("/late") for label, uid in store.nodes
+    )
+    assert _updater(root, store)._is_already_in_sync() is True
+
+
+def test_late_directory_before_discovery_is_not_requeued_by_flux_siblings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory appearing after Pass 1 but before discovery must also stay
+    out of `eligible_files` / `eligible_by_key`, so `_flux_siblings` cannot
+    queue its files back into the run without a Folder node or saved hash."""
+    import json
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    target = root / "a.py"
+    target.write_text("def v1():\n    return 1\n", encoding="utf-8")
+    store = _StatefulIngestor()
+    _updater(root, store).run(force=True)
+    project = next(uid for label, uid in store.nodes if label == "Project")
+
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    target.write_text("def v2():\n    return 2\n", encoding="utf-8")
+    os.utime(target, (cache_mtime + 1, cache_mtime + 1))
+
+    real_collect = GraphUpdater._collect_eligible_files
+    created = False
+
+    def create_late_before_collect(self: GraphUpdater) -> list[tuple[Path, str]]:
+        nonlocal created
+        if not created:
+            created = True
+            late_dir = root / "late"
+            late_dir.mkdir()
+            (late_dir / "mod.py").write_text(
+                "def late_fn():\n    return 9\n", encoding="utf-8"
+            )
+            (late_dir / "mod.pyi").write_text(
+                "def late_fn() -> int: ...\n", encoding="utf-8"
+            )
+        return real_collect(self)
+
+    monkeypatch.setattr(
+        GraphUpdater, "_collect_eligible_files", create_late_before_collect
+    )
+    run2 = _updater(root, store)
+    run2.run()
+    monkeypatch.setattr(GraphUpdater, "_collect_eligible_files", real_collect)
+
+    assert created
+    assert ("Function", f"{project}.a.v2") in store.nodes
+    assert "late/mod.py" not in run2._reparsed_file_keys
+    assert ("Function", f"{project}.late.mod.late_fn") not in store.nodes
+    cache = json.loads(state_file(root, cs.HASH_CACHE_FILENAME).read_text())
+    assert "late/mod.py" not in cache
+
+    successor = _updater(root, store)
+    assert successor._is_already_in_sync() is False
+    successor.run()
+    assert ("Function", f"{project}.late.mod.late_fn") in store.nodes
+    assert any(
+        label == "Folder" and str(uid).endswith("/late") for label, uid in store.nodes
+    )
+    assert _updater(root, store)._is_already_in_sync() is True
+
+
+def test_forced_rebuild_deferring_indexed_file_keeps_retry_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a forced rebuild (`old_hashes` empty), a file already present in the
+    graph that is absent during discovery and reappears before `require_changes`
+    must keep `HASH_CACHE_UNREADABLE` so the next sync deletes its old subtree
+    before indexing renamed definitions."""
+    import json
+
+    from codebase_rag import engine_frame
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    target = root / "a.py"
+    target.write_text("def old_fn():\n    return 1\n", encoding="utf-8")
+    (root / "b.py").write_text("def b():\n    return 2\n", encoding="utf-8")
+    store = _StatefulIngestor()
+    _updater(root, store).run(force=True)
+    project = next(uid for label, uid in store.nodes if label == "Project")
+    assert ("Function", f"{project}.a.old_fn") in store.nodes
+
+    target.unlink()
+    real_changes = engine_frame.require_changes
+    restored = False
+
+    def restore_before_changes(
+        baseline: engine_frame.ChangeBaseline,
+        inputs: engine_frame.StateInputs,
+        single: tuple[Path, str | None] | None,
+        graph_paths: frozenset[str] | None,
+    ) -> engine_frame.FileChanges:
+        nonlocal restored
+        if not restored:
+            restored = True
+            target.write_text("def new_fn():\n    return 3\n", encoding="utf-8")
+        return real_changes(baseline, inputs, single, graph_paths)
+
+    monkeypatch.setattr(engine_frame, "require_changes", restore_before_changes)
+    _updater(root, store).run(force=True)
+    monkeypatch.setattr(engine_frame, "require_changes", real_changes)
+
+    assert restored
+    cache = json.loads(state_file(root, cs.HASH_CACHE_FILENAME).read_text())
+    assert cache.get("a.py") == cs.HASH_CACHE_UNREADABLE
+
+    successor = _updater(root, store)
+    assert successor._is_already_in_sync() is False
+    successor.run()
+    assert ("Function", f"{project}.a.new_fn") in store.nodes
+    assert ("Function", f"{project}.a.old_fn") not in store.nodes
