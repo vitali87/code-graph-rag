@@ -455,3 +455,63 @@ def test_unreadable_file_during_structure_migration_still_cleans_up_on_retry(
 
     assert got == expected
     assert not any("repo.b.g" in line for line in got)
+
+
+def test_full_rebuild_uses_path_cleanup_when_prior_capture_read_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Issue #3839 review: if the prior `captured_relationships` read raises on
+    # a forced rebuild after a `none,calls` index, path-based cleanup must
+    # still run so removed disconnected definitions cannot survive.
+    parsers, queries = load_parsers()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    a_py = repo / "a.py"
+    a_py.write_text(
+        "def g():\n    return 1\n\ndef f():\n    return g()\n", encoding="utf-8"
+    )
+    state = tmp_path / "synced" / "state"
+    with _embedded_graph(tmp_path / "synced.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture(["none", "calls"]),
+            state_dir=state,
+        ).run()
+        a_py.write_text("def f():\n    return 2\n", encoding="utf-8")
+
+        real_fetch = type(ingestor).fetch_all
+
+        def fail_capture_read(
+            self: object, query: str, params: dict[str, object] | None = None
+        ) -> list[dict[str, object]]:
+            if query == cs.CYPHER_PROJECT_CAPTURED_RELATIONSHIPS:
+                raise RuntimeError("transient capture read failure")
+            return real_fetch(self, query, params)
+
+        monkeypatch.setattr(type(ingestor), "fetch_all", fail_capture_read)
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=state,
+        ).run(force=True)
+        monkeypatch.setattr(type(ingestor), "fetch_all", real_fetch)
+        got = canonical(ingestor.export_graph_to_dict(), repo)
+    with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=tmp_path / "fresh" / "state",
+        ).run()
+        expected = canonical(ingestor.export_graph_to_dict(), repo)
+
+    assert got == expected
+    assert not any("repo.a.g" in line for line in got)

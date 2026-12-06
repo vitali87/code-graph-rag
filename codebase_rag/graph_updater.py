@@ -8383,7 +8383,7 @@ class GraphUpdater:
         return (
             self._capture_lacks_subtree_edges()
             or self._prior_subtree_incomplete
-            or (self._prior_subtree_unreadable and not self._is_full_build)
+            or self._prior_subtree_unreadable
         )
 
     def _delete_module_entities(self, file_key: str) -> None:
