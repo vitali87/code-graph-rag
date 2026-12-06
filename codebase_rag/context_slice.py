@@ -182,24 +182,27 @@ def _owner_prefix(qn: str) -> str:
 
 def _resolve_graph_name(
     fetch_all: QueryFn, project: str, target: str
-) -> tuple[str | None, list[str]]:
-    """Resolve a symbol name from graph tiers without falling back across classes (#3317)."""
+) -> tuple[str | None, list[str], bool]:
+    """Resolve a symbol name from graph tiers without falling back across classes (#3317).
+
+    Returns `(resolved_qn, candidates, suffix_ambiguous)`.
+    """
     exact, suffix, by_name = graph_query.resolve_name_tiers(fetch_all, project, target)
     if exact:
-        return _prefer_definitions(exact)[0]["qualified_name"], []
+        return _prefer_definitions(exact)[0]["qualified_name"], [], False
     if suffix:
         ranked = _prefer_definitions(suffix)
         if cs.SEPARATOR_DOT in target:
             owners = {_owner_prefix(r["qualified_name"]) for r in ranked}
             if len(owners) > 1:
-                return None, [r["qualified_name"] for r in ranked]
-        return ranked[0]["qualified_name"], []
+                return None, [r["qualified_name"] for r in ranked], True
+        return ranked[0]["qualified_name"], [], False
     if cs.SEPARATOR_DOT in target:
         # Dotted targets must not silently pick another class's bare-name match.
-        return None, [r["qualified_name"] for r in _prefer_definitions(by_name)]
+        return None, [r["qualified_name"] for r in _prefer_definitions(by_name)], False
     if by_name:
-        return _prefer_definitions(by_name)[0]["qualified_name"], []
-    return None, []
+        return _prefer_definitions(by_name)[0]["qualified_name"], [], False
+    return None, [], False
 
 
 def _resolve_target_detail(
@@ -213,9 +216,11 @@ def _resolve_target_detail(
         rows = [r for r in rows if r["label"] in _DEFINITION_LABELS] or rows
         if rows:
             return rows[0]["qualified_name"], {}, []
-    elif " " not in target:
-        qn, candidates = _resolve_graph_name(fetch_all, project, target)
-        if qn is not None or candidates:
+    elif cs.SEPARATOR_DOT in target or " " not in target:
+        qn, candidates, suffix_ambiguous = _resolve_graph_name(
+            fetch_all, project, target
+        )
+        if qn is not None or suffix_ambiguous or (candidates and " " not in target):
             return qn, {}, candidates
     if search is not None:
         results = search(target)

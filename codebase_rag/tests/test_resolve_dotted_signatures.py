@@ -194,17 +194,31 @@ class TestCSharpDottedResolveAndContext:
                     "namespace App {\n"
                     "    public class Beta {\n"
                     "        public int Low(int x) => 2;\n"
+                    "        public int Low(int x, string label) => 3;\n"
                     "    }\n"
                     "}\n"
                 ),
             },
         )
         rows = graph_query.resolve(store.fetch_all, "csresolve", "Beta.Low")
-        assert len(rows) == 2
+        assert len(rows) == 3
         assert rows[0]["qualified_name"].endswith(".Beta.Low(int)")
-        assert rows[1]["qualified_name"].endswith(".Alpha.Low(int)")
+        assert rows[1]["qualified_name"].endswith(".Beta.Low(int, string)")
+        assert rows[2]["qualified_name"].endswith(".Alpha.Low(int)")
 
         slice_ = context(store.fetch_all, "csresolve", "Beta.Low", 1000, root)
         assert slice_["resolved"] is not None
         assert slice_["resolved"].endswith(".Beta.Low(int)")
         assert "=> 2;" in slice_["pieces"][0]["source"]
+
+        # Multi-parameter C# signatures contain spaces (", ") and must resolve via graph.
+        spaced = context(
+            store.fetch_all, "csresolve", "Beta.Low(int, string)", 1000, root
+        )
+        assert spaced["resolved"] is not None
+        assert spaced["resolved"].endswith(".Beta.Low(int, string)")
+        assert "=> 3;" in spaced["pieces"][0]["source"]
+
+        # Exact full qualified name with spaces also resolves.
+        exact = context(store.fetch_all, "csresolve", spaced["resolved"], 1000, root)
+        assert exact["resolved"] == spaced["resolved"]
