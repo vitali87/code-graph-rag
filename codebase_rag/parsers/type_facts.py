@@ -95,6 +95,7 @@ _DECLARED_NAME_NODE_TYPES = frozenset(
         "property_identifier",
         "field_identifier",
         "shorthand_property_identifier",
+        "lifetime",
     }
 )
 _DECLARED_NAME_FIELDS: dict[str, tuple[str, ...]] = {
@@ -110,7 +111,24 @@ _DECLARED_NAME_FIELDS: dict[str, tuple[str, ...]] = {
     "mapped_type_clause": ("name",),
 }
 _SCOPED_TYPE_PARAM_PARENTS = frozenset(
-    {"function_type", "construct_type", "call_signature", "method_signature"}
+    {
+        "function_type",
+        "constructor_type",
+        "construct_signature",
+        "call_signature",
+        "method_signature",
+    }
+)
+_QUALIFIED_PARENT_TYPES = frozenset(
+    {
+        "nested_type_identifier",
+        "scoped_type_identifier",
+        "qualified_type",
+        "qualified_name",
+        "alias_qualified_name",
+        "attribute",
+        "type_query",
+    }
 )
 
 
@@ -124,6 +142,61 @@ def _blank_bytes(buf: bytearray, base: int, target: Node | None) -> None:
             buf[i] = 0x20
 
 
+def _extract_py_type_param_name(param: Node) -> str:
+    cur: Node | None = param
+    while cur is not None:
+        if cur.type == cs.TS_IDENTIFIER:
+            return _text(cur)
+        if cur.type in ("type", "list_splat_pattern", "dictionary_splat_pattern"):
+            cur = cur.named_children[0] if cur.named_children else None
+        elif cur.type in ("constrained_type", "default_type"):
+            cur = cur.named_children[0] if cur.named_children else None
+        else:
+            return ""
+    return ""
+
+
+def _type_param_entry_names(param: Node) -> list[str]:
+    if param.type == "type_parameter":
+        target = param.child_by_field_name(cs.FIELD_NAME) or next(
+            (c for c in param.named_children if c.type == "type_identifier"),
+            None,
+        )
+        return [text] if (text := _text(target)) else []
+    if param.type == "type_parameter_declaration":
+        return [
+            text
+            for nm in param.children_by_field_name(cs.FIELD_NAME)
+            if (text := _text(nm))
+        ]
+    if param.type == "type":
+        return [text] if (text := _extract_py_type_param_name(param)) else []
+    return []
+
+
+def _type_param_names_from_list(tp: Node | None) -> set[str]:
+    if tp is None:
+        return set()
+    return {
+        name for param in tp.named_children for name in _type_param_entry_names(param)
+    }
+
+
+def _enclosing_type_params(node: Node) -> frozenset[str]:
+    names: set[str] = set()
+    cur = node.parent
+    while cur is not None:
+        tp = cur.child_by_field_name("type_parameters")
+        if tp is None:
+            tp = next(
+                (c for c in cur.named_children if c.type == "type_parameter_list"),
+                None,
+            )
+        names.update(_type_param_names_from_list(tp))
+        cur = cur.parent
+    return frozenset(names)
+
+
 def _collect_infer_names(node: Node | None) -> set[str]:
     if node is None:
         return set()
@@ -131,10 +204,13 @@ def _collect_infer_names(node: Node | None) -> set[str]:
     stack = [node]
     while stack:
         cur = stack.pop()
+        if cur.type == "conditional_type":
+            continue
         if cur.type == "infer_type":
-            for child in cur.named_children:
-                if name := _text(child):
+            if cur.named_children:
+                if name := _text(cur.named_children[0]):
                     names.add(name)
+                stack.extend(cur.named_children[1:])
             continue
         stack.extend(cur.named_children)
     return names
@@ -144,16 +220,9 @@ def _child_shadowed_names(
     cur: Node, child: Node, shadowed: frozenset[str]
 ) -> frozenset[str]:
     if cur.type in _SCOPED_TYPE_PARAM_PARENTS:
-        tp = cur.child_by_field_name("type_parameters")
-        if tp is not None:
-            extra = {
-                name
-                for param in tp.named_children
-                if param.type == "type_parameter"
-                and (name := _text(param.child_by_field_name(cs.FIELD_NAME)))
-            }
-            if extra:
-                return shadowed | extra
+        extra = _type_param_names_from_list(cur.child_by_field_name("type_parameters"))
+        if extra:
+            return shadowed | extra
     elif cur.type == "index_signature":
         mapped = next(
             (c for c in cur.named_children if c.type == "mapped_type_clause"), None
@@ -176,6 +245,24 @@ def _child_shadowed_names(
     return shadowed
 
 
+def _is_shadowed_type_ref(cur: Node, shadowed: frozenset[str]) -> bool:
+    if not shadowed or cur.type not in ("type_identifier", cs.TS_IDENTIFIER):
+        return False
+    parent = cur.parent
+    if parent is not None and parent.type in _QUALIFIED_PARENT_TYPES:
+        return False
+    return _text(cur) in shadowed
+
+
+def _blank_declared_fields(cur: Node, buf: bytearray, base: int) -> set[int]:
+    skip_ids: set[int] = set()
+    for field in _DECLARED_NAME_FIELDS.get(cur.type, ()):
+        for target in cur.children_by_field_name(field):
+            _blank_bytes(buf, base, target)
+            skip_ids.add(target.id)
+    return skip_ids
+
+
 def _mask_annotation_ast(node: Node) -> str:
     """Decode `node` with non-type declared names blanked in place (byte-exact)."""
     raw_bytes = node.text
@@ -183,21 +270,20 @@ def _mask_annotation_ast(node: Node) -> str:
         return safe_decode_with_fallback(node)
     buf = bytearray(raw_bytes)
     base = node.start_byte
-    stack: list[tuple[Node, frozenset[str]]] = [(node, frozenset())]
+    stack: list[tuple[Node, frozenset[str]]] = [(node, _enclosing_type_params(node))]
     while stack:
         cur, shadowed = stack.pop()
-        kind = cur.type
-        if kind in _DECLARED_NAME_NODE_TYPES or kind == "infer_type":
+        if cur.type in _DECLARED_NAME_NODE_TYPES or _is_shadowed_type_ref(
+            cur, shadowed
+        ):
             _blank_bytes(buf, base, cur)
             continue
-        if kind == "type_identifier" and shadowed and _text(cur) in shadowed:
-            _blank_bytes(buf, base, cur)
+        if cur.type == "infer_type":
+            if cur.named_children:
+                _blank_bytes(buf, base, cur.named_children[0])
+                stack.extend((c, shadowed) for c in cur.named_children[1:])
             continue
-        skip_ids: set[int] = set()
-        for field in _DECLARED_NAME_FIELDS.get(kind, ()):
-            if (target := cur.child_by_field_name(field)) is not None:
-                _blank_bytes(buf, base, target)
-                skip_ids.add(target.id)
+        skip_ids = _blank_declared_fields(cur, buf, base)
         for child in cur.named_children:
             if child.id not in skip_ids:
                 stack.append((child, _child_shadowed_names(cur, child, shadowed)))
@@ -471,7 +557,8 @@ def csharp_type_reference_names(annotation: str) -> list[tuple[str, int]]:
     """
     seen: dict[tuple[str, int], None] = {}
     for match in _TYPE_NAME_RE.finditer(annotation):
-        name = match.group(0).replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+        raw = match.group(0).removeprefix("global::")
+        name = raw.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
         arity = csharp_utils.type_argument_count(annotation[match.end() :])
         seen.setdefault((name, arity), None)
     return list(seen)
@@ -593,6 +680,14 @@ class TypeReferenceResolver:
 
     def imports_for(self, module_qn: str) -> Mapping[str, str]:
         return self._imports.get(module_qn, {})
+
+    def ensure_imports(self, module_qn: str) -> Mapping[str, str]:
+        self._imports_loaded(module_qn)
+        return self._imports.get(module_qn, {})
+
+    def defines_in_module(self, module_qn: str, name: str) -> bool:
+        qn = f"{module_qn}{cs.SEPARATOR_DOT}{name}"
+        return self._registry.get(qn) is not None or self._is_type(qn)
 
     def _every_part(self, types: Mapping[str, None]) -> list[str]:
         # A reference to a partial type names every part, not one chosen
@@ -888,12 +983,21 @@ _PY_ANNOTATED_TARGETS = frozenset({"typing.Annotated", "typing_extensions.Annota
 
 
 def _python_special_subscript_heads(
+    resolver: TypeReferenceResolver,
+    module_qn: str,
     imports: Mapping[str, str] | None,
 ) -> tuple[frozenset[str], frozenset[str]]:
-    literal = {"Literal", "typing.Literal", "typing_extensions.Literal"}
-    annotated = {"Annotated", "typing.Annotated", "typing_extensions.Annotated"}
+    literal: set[str] = set()
+    annotated: set[str] = set()
     if imports:
         for local, target in imports.items():
+            if local.startswith("*"):
+                if target in _PY_TYPING_MODULES:
+                    if "Literal" not in imports:
+                        literal.add("Literal")
+                    if "Annotated" not in imports:
+                        annotated.add("Annotated")
+                continue
             if target in _PY_LITERAL_TARGETS:
                 literal.add(local)
             elif target in _PY_ANNOTATED_TARGETS:
@@ -901,12 +1005,47 @@ def _python_special_subscript_heads(
             elif target in _PY_TYPING_MODULES:
                 literal.add(f"{local}.Literal")
                 annotated.add(f"{local}.Annotated")
+    literal = {
+        h
+        for h in literal
+        if not resolver.defines_in_module(module_qn, h.split(cs.SEPARATOR_DOT, 1)[0])
+    }
+    annotated = {
+        h
+        for h in annotated
+        if not resolver.defines_in_module(module_qn, h.split(cs.SEPARATOR_DOT, 1)[0])
+    }
     return frozenset(literal), frozenset(annotated)
+
+
+def _mask_python_special_subscripts(
+    raw_text: str,
+    literal_heads: frozenset[str],
+    annotated_heads: frozenset[str],
+) -> str:
+    chars = list(raw_text)
+    for match in _PY_SUBSCRIPT_HEAD_RE.finditer(raw_text):
+        if chars[match.start()] == " " or chars[match.end() - 1] == " ":
+            continue
+        head = match.group(1)
+        if head not in literal_heads and head not in annotated_heads:
+            continue
+        open_idx = match.end() - 1
+        close_idx = _find_matching_bracket(raw_text, open_idx)
+        if head in literal_heads:
+            _blank_span(chars, open_idx + 1, close_idx)
+        elif (
+            comma := _first_top_level_comma(raw_text, open_idx + 1, close_idx)
+        ) is not None:
+            _blank_span(chars, comma, close_idx)
+    return "".join(chars)
 
 
 def _mask_non_type_spans(
     raw_text: str,
     path: str | None,
+    resolver: TypeReferenceResolver,
+    module_qn: str,
     imports: Mapping[str, str] | None = None,
 ) -> str:
     """Blank literal values and annotation metadata while preserving offsets."""
@@ -917,21 +1056,12 @@ def _mask_non_type_spans(
             return _blank_regex_matches(_GO_STRING_LITERAL_RE, raw_text)
         if not path.endswith((cs.EXT_PY, cs.EXT_PYI)):
             return raw_text
-    literal_heads, annotated_heads = _python_special_subscript_heads(imports)
-    chars = list(raw_text)
-    for match in _PY_SUBSCRIPT_HEAD_RE.finditer(raw_text):
-        head = match.group(1)
-        if head not in literal_heads and head not in annotated_heads:
-            continue
-        open_idx = match.end() - 1
-        close_idx = _find_matching_bracket(raw_text, open_idx)
-        if head in literal_heads:
-            _blank_span(chars, open_idx + 1, close_idx)
-        else:
-            comma = _first_top_level_comma(raw_text, open_idx + 1, close_idx)
-            if comma is not None:
-                _blank_span(chars, comma, close_idx)
-    return "".join(chars)
+    literal_heads, annotated_heads = _python_special_subscript_heads(
+        resolver, module_qn, imports
+    )
+    if not literal_heads and not annotated_heads:
+        return raw_text
+    return _mask_python_special_subscripts(raw_text, literal_heads, annotated_heads)
 
 
 def _resolve_span_sites(
@@ -945,11 +1075,18 @@ def _resolve_span_sites(
 ) -> list[tuple[str, SiteSpan]]:
     raw_text, start_row, start_col = span
     is_csharp = path is not None and path.endswith(cs.EXT_CS)
-    imports = resolver.imports_for(module_qn)
-    searchable = _mask_non_type_spans(raw_text, path, imports)
+    imports = (
+        resolver.ensure_imports(module_qn)
+        if requeued
+        else resolver.imports_for(module_qn)
+    )
+    searchable = _mask_non_type_spans(raw_text, path, resolver, module_qn, imports)
     found: list[tuple[str, SiteSpan]] = []
     for match in _TYPE_NAME_RE.finditer(searchable):
-        name = match.group(0).replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+        raw = match.group(0)
+        if is_csharp:
+            raw = raw.removeprefix("global::")
+        name = raw.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
         arity = (
             csharp_utils.type_argument_count(raw_text[match.end() :])
             if is_csharp

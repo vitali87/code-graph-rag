@@ -197,20 +197,35 @@ _QUAL_SEPARATORS = frozenset({".", "::"})
 
 
 def _split_signature_qn(qn: str) -> tuple[str, str, str] | None:
-    """Split `<head>(<param_types>)<tail>` around the first balanced paren group."""
-    start = qn.find("(")
-    if start == -1:
-        return None
-    depth = 0
-    for idx in range(start, len(qn)):
-        ch = qn[idx]
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return qn[:start], qn[start : idx + 1], qn[idx + 1 :]
+    """Split `<head>(<param_types>)<tail>` around the method signature paren group.
+
+    Skips parenthesized path segments such as Next.js route groups (`app.(auth).page`)
+    where `(` starts a dotted segment rather than attaching to a method name.
+    """
+    pos = 0
+    while (start := qn.find("(", pos)) != -1:
+        depth = 0
+        end = -1
+        for idx in range(start, len(qn)):
+            ch = qn[idx]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    end = idx
+                    break
+        if end == -1:
+            return None
+        if start > 0 and qn[start - 1] != cs.SEPARATOR_DOT:
+            return qn[:start], qn[start : end + 1], qn[end + 1 :]
+        pos = end + 1
     return None
+
+
+def has_signature_qn(qn: str) -> bool:
+    """True when `qn` carries a method signature paren group (not a route segment)."""
+    return _split_signature_qn(qn) is not None
 
 
 def _qualifier_before(tokens: list[str], idx: int) -> tuple[str, ...]:
@@ -224,6 +239,8 @@ def _qualifier_before(tokens: list[str], idx: int) -> tuple[str, ...]:
         parts.append(prev)
         pos -= 2
     parts.reverse()
+    if parts and parts[0] == "global":
+        parts.pop(0)
     return tuple(parts)
 
 

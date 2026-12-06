@@ -704,3 +704,164 @@ class TestMultiLanguageTypeEdgeSites:
         ]
         assert cpp_inherits[0][cs.KEY_LINE] == 3
         assert cpp_inherits[0][cs.KEY_COL] == len("struct Child : ns::")
+
+    def test_csharp_global_param_and_nextjs_route_group_rename(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "Order.cs": (
+                "namespace Shop {\n"
+                "  public class Order {}\n"
+                "  public interface IConsumer {\n"
+                "    void Consume(global::Shop.Order value);\n"
+                "  }\n"
+                "}\n"
+            ),
+            "app/(auth)/page.ts": (
+                "export abstract class Box {\n  abstract copy(value: Box): void;\n}\n"
+            ),
+        }
+        for rel, content in files.items():
+            path = temp_repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        store = _StatefulIngestor()
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=store,
+            repo_path=temp_repo,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+        )
+        updater.run(force=True)
+
+        cs_report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.Order.Shop.Order",
+            "Purchase",
+            reingest=updater.reingest,
+        )
+        assert cs_report.applied, cs_report.message
+        assert "void Consume(global::Shop.Purchase value);" in (
+            temp_repo / "Order.cs"
+        ).read_text(encoding="utf-8")
+
+        ts_report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.app.(auth).page.Box",
+            "Crate",
+            reingest=updater.reingest,
+        )
+        assert ts_report.applied, ts_report.message
+        ts_src = (temp_repo / "app" / "(auth)" / "page.ts").read_text(encoding="utf-8")
+        assert "export abstract class Crate {" in ts_src
+        assert "abstract copy(value: Crate): void;" in ts_src
+
+    def test_type_param_infer_lifetime_go_group_and_python_literal_masking(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "ts_scopes.ts": (
+                "export class Store {}\n"
+                "export function identity<Store>(value: Store): Store {\n"
+                "  return value;\n"
+                "}\n"
+                "export function ctorType(\n"
+                "  a: new <Store>(x: Store) => Store,\n"
+                "  b: { new <Store>(x: Store): Store },\n"
+                "  c: Store,\n"
+                "): void {}\n"
+                "export function condInfer<T>(\n"
+                "  a: T extends (string extends infer Store ? Store : never) ? Store : never,\n"
+                "  b: T extends infer U extends Store ? U : never,\n"
+                "): void {}\n"
+            ),
+            "src/lib.rs": (
+                "pub struct Store;\n"
+                "pub fn f<'Store, 'a>(x: &'Store str, y: &'a Store) -> &'Store str {\n"
+                "    let _ = y;\n"
+                "    x\n"
+                "}\n"
+            ),
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "grouped.go": (
+                "package app\n\n"
+                "type Store struct{}\n\n"
+                "func Use(cb func(Repository, Store int), s Store) Store {\n"
+                "\t_ = cb\n"
+                "\treturn s\n"
+                "}\n"
+            ),
+            "py_local_literal.py": (
+                "from typing import Annotated, Generic, TypeVar\n\n"
+                "T = TypeVar('T')\n\n"
+                "class Store:\n"
+                "    pass\n\n"
+                "class Literal(Generic[T]):\n"
+                "    pass\n\n"
+                "def local_lit(x: Literal[Store]) -> Store:\n"
+                "    raise NotImplementedError\n\n"
+                'def meta_bracket(x: Annotated[int, "Literal["] | Store) -> Store:\n'
+                "    raise NotImplementedError\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+
+        # TS: identity<Store> emits no Store sites; ctorType emits only `c: Store` (line 8);
+        # condInfer emits outer conditional `Store` (line 11) and `infer` constraint `Store` (line 12).
+        ts_edges = sorted(
+            (src.rsplit(".", 1)[-1], rel, props.get(cs.KEY_LINE))
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if tgt == "proj.ts_scopes.Store"
+            and rel
+            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+        )
+        assert ts_edges == [
+            ("condInfer", cs.RelationshipType.ACCEPTS.value, 11),
+            ("condInfer", cs.RelationshipType.ACCEPTS.value, 12),
+            ("ctorType", cs.RelationshipType.ACCEPTS.value, 8),
+        ], ts_edges
+
+        # Rust: lifetime `'Store` is masked; `&'a Store` still records an ACCEPTS site.
+        rs_edges = [
+            (rel, props.get(cs.KEY_LINE), props.get(cs.KEY_COL))
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if src == "proj.src.lib.f"
+            and tgt == "proj.src.lib.Store"
+            and rel
+            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+        ]
+        assert rs_edges == [
+            (
+                cs.RelationshipType.ACCEPTS.value,
+                2,
+                len("pub fn f<'Store, 'a>(x: &'Store str, y: &'a "),
+            )
+        ], rs_edges
+
+        # Go: `Store` inside `cb func(Repository, Store int)` is a param name, not a Store site.
+        go_accepts = [
+            (props.get(cs.KEY_LINE), props.get(cs.KEY_COL))
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if src == "proj.grouped.Use"
+            and tgt == "proj.grouped.Store"
+            and rel == cs.RelationshipType.ACCEPTS.value
+        ]
+        assert go_accepts == [
+            (5, len("func Use(cb func(Repository, Store int), s "))
+        ], go_accepts
+
+        # Python: module-local `Literal[Store]` keeps `Store` as an ACCEPTS site, and
+        # `Annotated[int, "Literal["] | Store` does not let the metadata string mask `| Store`.
+        py_accepts = sorted(
+            (src.rsplit(".", 1)[-1], props.get(cs.KEY_LINE))
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if tgt == "proj.py_local_literal.Store"
+            and rel == cs.RelationshipType.ACCEPTS.value
+        )
+        assert py_accepts == [("local_lit", 11), ("meta_bracket", 14)], py_accepts

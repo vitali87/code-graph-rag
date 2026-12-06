@@ -64,6 +64,7 @@ from ..utils.source_encoding import python_source_view
 from .contract import (
     Reingest,
     Verdict,
+    has_signature_qn,
     measure,
     rename_expectation,
     rewrite_signature_qn,
@@ -3680,7 +3681,7 @@ class Renamer:
         sig_owners = frozenset(
             site.owner
             for site in report.sites
-            if "(" in site.owner and site.kind != "unlocatable"
+            if has_signature_qn(site.owner) and site.kind != "unlocatable"
         )
         rows = self.fetch_all(
             cq.CYPHER_DELTA_DEFINITIONS,

@@ -39,18 +39,13 @@ E	ACCEPTS	Method	"anyhow.src.error.Box.from@1063"	Class	"anyhow.src.lib.Error"	{
 E	ACCEPTS	Method	"anyhow.src.error.Box.from@1069"	Class	"anyhow.src.lib.Error"	{"col":19,"end_col":24,"end_line":1069,"line":1069}
 E	ACCEPTS	Method	"anyhow.src.error.Error.construct"	Class	"anyhow.src.error.ErrorVTable"	{"col":25,"end_col":36,"end_line":306,"line":306}
 E	ACCEPTS	Method	"anyhow.src.error.Error.construct"	Enum	"anyhow.src.backtrace.Backtrace"	{"col":26,"end_col":35,"end_line":307,"line":307}
-E	ACCEPTS	Method	"anyhow.src.error.Error.construct"	Enum	"anyhow.tests.test_ensure.E"	{"col":15,"end_col":16,"end_line":305,"line":305}
 E	ACCEPTS	Method	"anyhow.src.error.Error.construct_from_adhoc"	Enum	"anyhow.src.backtrace.Backtrace"	{"col":72,"end_col":81,"end_line":177,"line":177}
 E	ACCEPTS	Method	"anyhow.src.error.Error.construct_from_boxed"	Enum	"anyhow.src.backtrace.Backtrace"	{"col":26,"end_col":35,"end_line":272,"line":272}
 E	ACCEPTS	Method	"anyhow.src.error.Error.construct_from_boxed"	Interface	"anyhow.src.lib.StdError"	{"col":23,"end_col":31,"end_line":271,"line":271}
 E	ACCEPTS	Method	"anyhow.src.error.Error.construct_from_context"	Enum	"anyhow.src.backtrace.Backtrace"	{"col":26,"end_col":35,"end_line":239,"line":239}
-E	ACCEPTS	Method	"anyhow.src.error.Error.construct_from_context"	Enum	"anyhow.tests.test_ensure.E"	{"col":15,"end_col":16,"end_line":238,"line":238}
 E	ACCEPTS	Method	"anyhow.src.error.Error.construct_from_display"	Enum	"anyhow.src.backtrace.Backtrace"	{"col":74,"end_col":83,"end_line":206,"line":206}
 E	ACCEPTS	Method	"anyhow.src.error.Error.construct_from_std"	Enum	"anyhow.src.backtrace.Backtrace"	{"col":68,"end_col":77,"end_line":151,"line":151}
-E	ACCEPTS	Method	"anyhow.src.error.Error.construct_from_std"	Enum	"anyhow.tests.test_ensure.E"	{"col":47,"end_col":48,"end_line":151,"line":151}
-E	ACCEPTS	Method	"anyhow.src.error.Error.from"	Enum	"anyhow.tests.test_ensure.E"	{"col":19,"end_col":20,"end_line":628,"line":628}
 E	ACCEPTS	Method	"anyhow.src.error.Error.from_boxed"	Interface	"anyhow.src.lib.StdError"	{"col":43,"end_col":51,"end_line":144,"line":144}
-E	ACCEPTS	Method	"anyhow.src.error.Error.new"	Enum	"anyhow.tests.test_ensure.E"	{"col":25,"end_col":26,"end_line":34,"line":34}
 E	ACCEPTS	Method	"anyhow.src.error.ErrorImpl.backtrace"	Class	"anyhow.src.ptr.Ref"	{"col":41,"end_col":44,"end_line":988,"line":988}
 E	ACCEPTS	Method	"anyhow.src.error.ErrorImpl.chain"	Class	"anyhow.src.ptr.Ref"	{"col":37,"end_col":40,"end_line":1013,"line":1013}
 E	ACCEPTS	Method	"anyhow.src.error.ErrorImpl.error"	Class	"anyhow.src.ptr.Ref"	{"col":37,"end_col":40,"end_line":965,"line":965}
@@ -59,7 +54,6 @@ E	ACCEPTS	Method	"anyhow.src.error.ErrorImpl.provide"	Class	"anyhow.src.ptr.Ref"
 E	ACCEPTS	Method	"anyhow.src.fmt.ErrorImpl.debug"	Class	"anyhow.src.ptr.Ref"	{"col":37,"end_col":40,"end_line":20,"line":20}
 E	ACCEPTS	Method	"anyhow.src.fmt.ErrorImpl.display"	Class	"anyhow.src.ptr.Ref"	{"col":39,"end_col":42,"end_line":7,"line":7}
 E	ACCEPTS	Method	"anyhow.src.kind.Boxed.new"	Interface	"anyhow.src.lib.StdError"	{"col":36,"end_col":44,"end_line":117,"line":117}
-E	ACCEPTS	Method	"anyhow.src.kind.Trait.new"	Enum	"anyhow.tests.test_ensure.E"	{"col":31,"end_col":32,"end_line":91,"line":91}
 E	ACCEPTS	Method	"anyhow.tests.drop.DetectDrop.new"	Class	"anyhow.tests.drop.Flag"	{"col":29,"end_col":33,"end_line":31,"line":31}
 E	CALLS	Function	"anyhow.build.compile_probe"	Function	"anyhow.build.cargo_env_var"	{"arg_count":1,"col":16,"end_col":38,"end_line":128,"kwarg_names":[],"line":128,"resolution":"exact"}
 E	CALLS	Function	"anyhow.build.compile_probe"	Function	"anyhow.build.cargo_env_var"	{"arg_count":1,"col":18,"end_col":42,"end_line":129,"kwarg_names":[],"line":129,"resolution":"exact"}
@@ -1858,10 +1852,7 @@ E	RETURNS	Method	"anyhow.src.ensure.NotBothDebug.__dispatch_ensure"	Class	"anyho
 E	RETURNS	Method	"anyhow.src.error.Error.as_ref"	Interface	"anyhow.src.lib.StdError"	{"col":30,"end_col":38,"end_line":1076,"line":1076}
 E	RETURNS	Method	"anyhow.src.error.Error.as_ref@1083"	Interface	"anyhow.src.lib.StdError"	{"col":30,"end_col":38,"end_line":1083,"line":1083}
 E	RETURNS	Method	"anyhow.src.error.Error.chain"	Class	"anyhow.src.chain.Chain"	{"col":27,"end_col":32,"end_line":471,"line":471}
-E	RETURNS	Method	"anyhow.src.error.Error.downcast"	Enum	"anyhow.tests.test_ensure.E"	{"col":43,"end_col":44,"end_line":501,"line":501}
 E	RETURNS	Method	"anyhow.src.error.Error.downcast"	Type	"anyhow.src.lib.Result"	{"col":36,"end_col":42,"end_line":501,"line":501}
-E	RETURNS	Method	"anyhow.src.error.Error.downcast_mut"	Enum	"anyhow.tests.test_ensure.E"	{"col":53,"end_col":54,"end_line":585,"line":585}
-E	RETURNS	Method	"anyhow.src.error.Error.downcast_ref"	Enum	"anyhow.tests.test_ensure.E"	{"col":45,"end_col":46,"end_line":571,"line":571}
 E	RETURNS	Method	"anyhow.src.error.Error.root_cause"	Interface	"anyhow.src.lib.StdError"	{"col":38,"end_col":46,"end_line":481,"line":481}
 E	RETURNS	Method	"anyhow.src.error.ErrorImpl.backtrace"	Enum	"anyhow.src.backtrace.Backtrace"	{"col":56,"end_col":65,"end_line":988,"line":988}
 E	RETURNS	Method	"anyhow.src.error.ErrorImpl.chain"	Class	"anyhow.src.chain.Chain"	{"col":51,"end_col":56,"end_line":1013,"line":1013}
