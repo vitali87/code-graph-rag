@@ -15380,69 +15380,41 @@ class CallProcessor:
                 self._js_ts_collect_var_decl_names(init, names, is_program=False)
         return names
 
-    @staticmethod
-    def _js_ts_is_top_level_fn(node: Node) -> bool:
-        if node.type not in ("function_declaration", "generator_function_declaration"):
-            return False
-        parent = node.parent
-        if parent is None:
-            return False
-        if parent.type == "program":
-            return True
-        return (
-            parent.type == "export_statement"
-            and parent.parent is not None
-            and parent.parent.type == "program"
-        )
-
-    def _js_ts_node_binds_name(self, cur: Node, name: str) -> bool:
-        cur_type = cur.type
-        if cur_type == "statement_block":
-            return name in self._js_ts_block_bound_names(cur)
-        if cur_type in ("for_in_statement", "for_statement"):
-            return name in self._js_ts_for_loop_names(cur)
-        if cur_type == "catch_clause":
-            return name in self._js_ts_catch_shadows(cur)
-        if cur_type in cs.JS_TS_FUNCTION_NODES:
-            if name in self._js_ts_param_names(cur):
-                return True
-            return (
-                not self._js_ts_is_top_level_fn(cur)
-                and self._get_node_name(cur) == name
-            )
-        return (
-            cur_type in ("class_declaration", "class")
-            and self._get_node_name(cur) == name
-        )
-
-    def _js_ts_has_inner_binding(
-        self, call_node: Node, name: str
+    def _js_ts_const_callable_init(
+        self, stmt: Node, name: str
     ) -> tuple[bool, Node | None]:
-        cur = call_node.parent
-        while cur is not None:
-            if cur.type == "program":
-                return False, cur
-            if self._js_ts_node_binds_name(cur, name):
-                return True, None
-            cur = cur.parent
-        return False, None
-
-    @staticmethod
-    def _js_ts_const_declares_name(stmt: Node, name: str) -> bool:
+        names: set[str] = set()
+        self._js_ts_collect_var_decl_names(stmt, names, is_program=False)
+        if name not in names:
+            return False, None
         if (
             stmt.type != "lexical_declaration"
             or not stmt.children
             or safe_decode_text(stmt.children[0]) != "const"
         ):
-            return False
-        return any(
-            decl.type == "variable_declarator"
-            and safe_decode_text(decl.child_by_field_name(cs.FIELD_NAME)) == name
-            for decl in stmt.named_children
-        )
+            return True, None
+        for decl in stmt.named_children:
+            if (
+                decl.type == "variable_declarator"
+                and safe_decode_text(decl.child_by_field_name(cs.FIELD_NAME)) == name
+            ):
+                rhs = self._js_ts_peel_parens(decl.child_by_field_name(cs.FIELD_VALUE))
+                if rhs is not None and rhs.type in (
+                    "arrow_function",
+                    "function_expression",
+                    "generator_function",
+                ):
+                    return True, rhs
+                return True, None
+        return True, None
 
-    def _js_ts_program_declares_stable_fn(self, program: Node, name: str) -> bool:
-        for child in program.named_children:
+    def _js_ts_block_visible_fn(
+        self, block: Node, name: str, call_start: int
+    ) -> tuple[bool, Node | None]:
+        bound = False
+        non_fn = False
+        fn_matches: list[Node] = []
+        for child in block.named_children:
             stmt = (
                 child.child_by_field_name("declaration")
                 if child.type == "export_statement"
@@ -15454,10 +15426,105 @@ class CallProcessor:
                 stmt.type in ("function_declaration", "generator_function_declaration")
                 and self._get_node_name(stmt) == name
             ):
-                return True
-            if self._js_ts_const_declares_name(stmt, name):
-                return True
-        return False
+                bound = True
+                fn_matches.append(stmt)
+            elif stmt.type in ("lexical_declaration", "variable_declaration"):
+                hit, fn_rhs = self._js_ts_const_callable_init(stmt, name)
+                if hit:
+                    bound = True
+                    if fn_rhs is not None and stmt.end_byte <= call_start:
+                        fn_matches.append(fn_rhs)
+                    else:
+                        non_fn = True
+            elif stmt.type == "class_declaration" and self._get_node_name(stmt) == name:
+                bound = True
+                non_fn = True
+        if not bound:
+            return False, None
+        if non_fn or len(fn_matches) != 1:
+            return True, None
+        return True, fn_matches[0]
+
+    def _js_ts_scope_reassigned(
+        self, block: Node, name: str, dctx: _JsTsDeclCtx
+    ) -> bool:
+        if name in dctx.reassigned:
+            return True
+        if block.type == "program":
+            return name in self._js_ts_program_reassigned(block, dctx.module_qn)
+        return name in self._js_ts_reassigned_names(
+            block,
+            cs.JS_TS_FUNCTION_NODES,
+            cs.JS_TS_CLASS_NODES,
+            include_invoked=True,
+        )
+
+    def _js_ts_nonblock_binding(self, cur: Node, name: str) -> tuple[bool, Node | None]:
+        cur_type = cur.type
+        if cur_type in ("for_in_statement", "for_statement"):
+            return (name in self._js_ts_for_loop_names(cur)), None
+        if cur_type == "catch_clause":
+            return (name in self._js_ts_catch_shadows(cur)), None
+        if cur_type in cs.JS_TS_FUNCTION_NODES:
+            if name in self._js_ts_param_names(cur):
+                return True, None
+            if (
+                cur_type in ("function_expression", "generator_function")
+                and self._get_node_name(cur) == name
+            ):
+                return True, cur
+            return False, None
+        if (
+            cur_type in ("class_declaration", "class")
+            and self._get_node_name(cur) == name
+        ):
+            return True, None
+        return False, None
+
+    def _js_ts_resolve_visible_fn_decl(
+        self, call_node: Node, name: str, dctx: _JsTsDeclCtx
+    ) -> Node | None:
+        cur = call_node.parent
+        while cur is not None:
+            if cur.type in ("statement_block", "program"):
+                bound, fn_node = self._js_ts_block_visible_fn(
+                    cur, name, call_node.start_byte
+                )
+                if bound:
+                    if fn_node is None or self._js_ts_scope_reassigned(cur, name, dctx):
+                        return None
+                    return fn_node
+            else:
+                bound, fn_node = self._js_ts_nonblock_binding(cur, name)
+                if bound:
+                    return fn_node
+            cur = cur.parent
+        return None
+
+    def _js_ts_fn_array_elem_class_type(
+        self, fn_node: Node, callee: str, dctx: _JsTsDeclCtx
+    ) -> str:
+        js_ti = self._resolver.type_inference.js_type_inference
+        ret = js_ti._annotated_return_type_of(fn_node, dctx.module_qn)
+        if ret is None:
+            if fn_node.type == "arrow_function":
+                body = self._js_ts_peel_parens(
+                    fn_node.child_by_field_name(cs.FIELD_BODY)
+                )
+                if body is not None and body.type == "array":
+                    return self._js_ts_array_elem_class_type(
+                        body, dctx.module_qn, dctx.visible_names
+                    )
+            ret = js_ti._analyze_return_statements(
+                fn_node, f"{dctx.module_qn}{cs.SEPARATOR_DOT}{callee}"
+            )
+        if ret and ret.startswith(cs.JS_LIST_TYPE_PREFIX) and ret.endswith("]"):
+            elem = ret[len(cs.JS_LIST_TYPE_PREFIX) : -1]
+            fn_tparams = self._js_ts_enclosing_type_params(fn_node)
+            return self._js_ts_resolve_class_type_name(
+                elem, dctx.module_qn, fn_tparams, site=fn_node
+            )
+        return ""
 
     def _js_ts_member_iterable_safe(self, func: Node, dctx: _JsTsDeclCtx) -> bool:
         obj = self._js_ts_peel_parens(func.child_by_field_name(cs.FIELD_OBJECT))
@@ -15471,22 +15538,31 @@ class CallProcessor:
             and obj_name not in dctx.reassigned
         )
 
-    def _js_ts_call_iterable_safe(self, call_node: Node, dctx: _JsTsDeclCtx) -> bool:
+    def _js_ts_call_iterable_class_type(
+        self, call_node: Node, dctx: _JsTsDeclCtx
+    ) -> str:
         func = self._js_ts_peel_parens(call_node.child_by_field_name(cs.FIELD_FUNCTION))
         if func is None:
-            return False
+            return ""
         if func.type == cs.TS_MEMBER_EXPRESSION:
-            return self._js_ts_member_iterable_safe(func, dctx)
+            if not self._js_ts_member_iterable_safe(func, dctx):
+                return ""
+            elem = self._resolver.type_inference.js_type_inference._for_of_element_type(
+                call_node, {}, dctx.module_qn
+            )
+            return (
+                self._js_ts_resolve_class_type_name(
+                    elem, dctx.module_qn, dctx.type_params, site=call_node
+                )
+                if elem
+                else ""
+            )
         if func.type != cs.TS_IDENTIFIER or not (callee := safe_decode_text(func)):
-            return False
-        if callee in dctx.reassigned:
-            return False
-        shadowed, program = self._js_ts_has_inner_binding(call_node, callee)
-        if shadowed or program is None:
-            return False
-        if not self._js_ts_program_declares_stable_fn(program, callee):
-            return False
-        return callee not in self._js_ts_program_reassigned(program, dctx.module_qn)
+            return ""
+        fn_node = self._js_ts_resolve_visible_fn_decl(call_node, callee, dctx)
+        if fn_node is None:
+            return ""
+        return self._js_ts_fn_array_elem_class_type(fn_node, callee, dctx)
 
     def _js_ts_for_of_iterable_class_type(
         self,
@@ -15502,18 +15578,7 @@ class CallProcessor:
                 unwrapped, dctx.module_qn, dctx.visible_names
             )
         if unwrapped.type == cs.TS_CALL_EXPRESSION:
-            if not self._js_ts_call_iterable_safe(unwrapped, dctx):
-                return ""
-            elem = self._resolver.type_inference.js_type_inference._for_of_element_type(
-                unwrapped, {}, dctx.module_qn
-            )
-            return (
-                self._js_ts_resolve_class_type_name(
-                    elem, dctx.module_qn, dctx.type_params, site=unwrapped
-                )
-                if elem
-                else ""
-            )
+            return self._js_ts_call_iterable_class_type(unwrapped, dctx)
         if unwrapped.type == cs.TS_IDENTIFIER and (
             arr_name := safe_decode_text(unwrapped)
         ):
