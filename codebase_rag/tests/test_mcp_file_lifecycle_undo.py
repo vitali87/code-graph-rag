@@ -283,3 +283,171 @@ class TestEditsShowAndUndoForWrites:
             assert (repo / "mod.py").read_text(encoding="utf-8") == "X = 999\n"
         finally:
             ingestor.__exit__(None, None, None)
+
+
+class TestFileLifecycleReviewEdgeCases:
+    async def test_delete_init_py_catches_package_module_callers(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        (repo / "pkg").mkdir(parents=True)
+        (repo / "pkg" / "__init__.py").write_text(
+            "def pkg_helper() -> int:\n    return 5\n", encoding="utf-8"
+        )
+        (repo / "pkg" / "worker.py").write_text(
+            "from pkg import pkg_helper\n\ndef work() -> int:\n    return pkg_helper()\n",
+            encoding="utf-8",
+        )
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            refused = await registry.delete_file("pkg/__init__.py")
+            assert isinstance(refused, dict)
+            assert cs.DICT_KEY_ERROR in refused
+            assert any(u["path"] == "pkg/worker.py" for u in refused[cs.KEY_USAGES])
+            assert (repo / "pkg/__init__.py").exists()
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_move_preserves_permissions_retargets_relative_and_rebases_outgoing(
+        self, tmp_path: Path
+    ) -> None:
+        import stat
+
+        repo = tmp_path / "proj"
+        (repo / "pkg").mkdir(parents=True)
+        (repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+        (repo / "pkg" / "dep.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (repo / "pkg" / "old.py").write_text(
+            "from .dep import VALUE\n\ndef get_val() -> int:\n    return VALUE\n",
+            encoding="utf-8",
+        )
+        (repo / "pkg" / "rel_caller.py").write_text(
+            "from .old import get_val\n\ndef run() -> int:\n    return get_val()\n",
+            encoding="utf-8",
+        )
+        (repo / "web").mkdir()
+        (repo / "web" / "sibling.ts").write_text(
+            "export const N = 7;\n", encoding="utf-8"
+        )
+        (repo / "web" / "helper.ts").write_text(
+            'import { N } from "./sibling";\nexport function f(): number { return N; }\n',
+            encoding="utf-8",
+        )
+        script = repo / "run.sh"
+        script.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+        script.chmod(0o755)
+
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            moved_py = await registry.move_file("pkg/old.py", "pkg/sub/renamed.py")
+            assert isinstance(moved_py, dict)
+            assert moved_py["applied"] is True
+            assert "from pkg.sub.renamed import get_val" in (
+                repo / "pkg/rel_caller.py"
+            ).read_text(encoding="utf-8")
+            assert "from pkg.dep import VALUE" in (
+                repo / "pkg/sub/renamed.py"
+            ).read_text(encoding="utf-8")
+
+            moved_ts = await registry.move_file("web/helper.ts", "web/sub/helper.ts")
+            assert isinstance(moved_ts, dict)
+            assert moved_ts["applied"] is True
+            assert '"../sibling"' in (repo / "web/sub/helper.ts").read_text(
+                encoding="utf-8"
+            )
+
+            moved_sh = await registry.move_file("run.sh", "bin/run.sh")
+            assert isinstance(moved_sh, dict)
+            assert moved_sh["applied"] is True
+            mode = stat.S_IMODE((repo / "bin/run.sh").stat().st_mode)
+            assert mode & stat.S_IXUSR
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_move_refuses_unrewritable_dotted_import(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        (repo / "pkg").mkdir(parents=True)
+        (repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+        (repo / "pkg" / "old.py").write_text("def x(): return 1\n", encoding="utf-8")
+        (repo / "caller.py").write_text(
+            "import pkg.old\n\ndef run():\n    return pkg.old.x()\n",
+            encoding="utf-8",
+        )
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            refused = await registry.move_file("pkg/old.py", "pkg/new.py")
+            assert isinstance(refused, dict)
+            assert cs.DICT_KEY_ERROR in refused
+            assert (repo / "pkg/old.py").exists()
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_db_outage_and_incomplete_graph_refuse_delete_and_move(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "a.py").write_text("X = 1\n", encoding="utf-8")
+        ingestor, registry, project = _setup_registry(repo)
+        try:
+            # Mark graph incomplete -> delete_file must refuse.
+            registry._graph_incomplete = True
+            registry._incomplete_project = project
+            inc = await registry.delete_file("a.py")
+            assert isinstance(inc, dict) and cs.DICT_KEY_ERROR in inc
+            assert (repo / "a.py").exists()
+            registry._graph_incomplete = False
+            registry._incomplete_project = None
+
+            # Simulate DB outage -> delete_file must refuse rather than bypass checks.
+            def boom(_self: MemgraphIngestor) -> list[str]:
+                raise ConnectionError("db unavailable")
+
+            monkeypatch.setattr(MemgraphIngestor, "list_projects", boom)
+            outage = await registry.delete_file("a.py")
+            assert isinstance(outage, dict) and cs.DICT_KEY_ERROR in outage
+            assert "db unavailable" in outage[cs.DICT_KEY_ERROR]
+            assert (repo / "a.py").exists()
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_edits_show_redacts_sensitive_diffs_and_partial_undo_syncs_graph(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "a.py").write_text("def a(): return 1\n", encoding="utf-8")
+        (repo / "b.py").write_text("def b(): return 1\n", encoding="utf-8")
+        (repo / ".env").write_text("SECRET=old_secret_value\n", encoding="utf-8")
+        ingestor, registry, project = _setup_registry(repo)
+        try:
+            # Allow sensitive writes while keeping sensitive reads denied.
+            monkeypatch.setattr(settings, "ALLOW_SENSITIVE_WRITES", True)
+            monkeypatch.setattr(settings, "ALLOW_SENSITIVE_READS", False)
+            await registry.write_file(".env", "SECRET=new_secret_value\n")
+
+            shown = await registry.edits_show(count=1, include_diff=True)
+            assert isinstance(shown, dict)
+            diff_text = shown[cs.KEY_TRANSACTIONS][0]["diff"]
+            assert "old_secret_value" not in diff_text
+            assert "new_secret_value" not in diff_text
+            assert "redacted" in diff_text
+
+            # Partial undo: undo b.py succeeds, then a.py fails because it became a dir.
+            await registry.write_file("a.py", "def a(): return 2\n")
+            await registry.write_file("b.py", "def b_new(): return 2\n")
+            (repo / "a.py").unlink()
+            (repo / "a.py").mkdir()
+
+            partial = await registry.edits_undo(count=2)
+            assert isinstance(partial, dict)
+            assert cs.DICT_KEY_ERROR in partial
+            assert "b.py" in partial[cs.KEY_RESTORED_FILES]
+            assert partial[cs.KEY_GRAPH_SYNCED] is True
+            assert graph_query.definition(
+                ingestor.fetch_all, project, f"{project}.b.b", repo
+            )["found"]
+        finally:
+            ingestor.__exit__(None, None, None)

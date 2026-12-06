@@ -5,7 +5,8 @@ import json
 import shlex
 import sys
 import uuid
-from collections.abc import Callable, Collection
+from collections.abc import AsyncGenerator, Callable, Collection
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -4554,15 +4555,16 @@ class MCPToolsRegistry:
             return refused
         try:
             async with self._ingestor_lock:
-                bases = self._base_sources([file_path])
-                result = await _plain_function(self._file_editor_tool)(
-                    file_path=file_path,
-                    target_code=target_code,
-                    replacement_code=replacement_code,
-                )
-                if str(result) != cs.MSG_SURGICAL_SUCCESS.format(path=file_path):
-                    return te.ToolFailure(result)
-                await _run_in_thread(self._record_external_write, file_path, bases)
+                async with self._checkout_write_lock():
+                    bases = self._base_sources([file_path])
+                    result = await _plain_function(self._file_editor_tool)(
+                        file_path=file_path,
+                        target_code=target_code,
+                        replacement_code=replacement_code,
+                    )
+                    if str(result) != cs.MSG_SURGICAL_SUCCESS.format(path=file_path):
+                        return te.ToolFailure(result)
+                    await _run_in_thread(self._record_external_write, file_path, bases)
                 lead, delta = await _run_in_thread(
                     self._write_delta, [file_path], bases
                 )
@@ -4612,19 +4614,32 @@ class MCPToolsRegistry:
             return None
         return te.failure(cs.MCP_WRITE_SENSITIVE_REFUSED.format(path=file_path))
 
+    @asynccontextmanager
+    async def _checkout_write_lock(self) -> AsyncGenerator[None]:
+        """Acquire the checkout's cross-process EditLock around write + history."""
+        from codebase_rag.checkout_state import EditLock
+
+        lock = EditLock(Path(self.project_root).resolve())
+        try:
+            await _run_in_thread(lock.acquire)
+            yield
+        finally:
+            await _run_in_thread(lock.__exit__, None, None, None)
+
     async def write_file(self, file_path: str, content: str) -> str:
         logger.info(lg.MCP_WRITE_FILE.format(path=file_path))
         if refused := self._sensitive_write_refused(file_path):
             return refused
         try:
             async with self._ingestor_lock:
-                bases = self._base_sources([file_path])
-                result = await _plain_function(self._file_writer_tool)(
-                    file_path=file_path, content=content
-                )
-                if not result.success:
-                    return te.failure(result.error_message)
-                await _run_in_thread(self._record_external_write, file_path, bases)
+                async with self._checkout_write_lock():
+                    bases = self._base_sources([file_path])
+                    result = await _plain_function(self._file_writer_tool)(
+                        file_path=file_path, content=content
+                    )
+                    if not result.success:
+                        return te.failure(result.error_message)
+                    await _run_in_thread(self._record_external_write, file_path, bases)
                 lead, delta = await _run_in_thread(
                     self._write_delta, [file_path], bases
                 )
@@ -4636,8 +4651,11 @@ class MCPToolsRegistry:
     def _record_external_write(
         self, file_path: str, bases: dict[str, bytes | None]
     ) -> None:
-        """Record a completed write_file / surgical_replace_code in edit history."""
-        from codebase_rag.editing.transaction import record_file_mutation
+        """Record a locked write_file / surgical_replace_code in edit history."""
+        from codebase_rag.editing.transaction import (
+            _write_file,
+            record_file_mutation,
+        )
 
         root = Path(self.project_root).resolve()
         normalized = sd.normalise_paths([file_path], root)
@@ -4646,16 +4664,19 @@ class MCPToolsRegistry:
         rel = normalized[0]
         if rel not in bases:
             return
+        target = (root / rel).resolve()
+        target.relative_to(root)
+        if not target.is_file():
+            return
+        after = target.read_bytes()
+        before = bases.get(rel)
+        if before == after:
+            return
         try:
-            target = (root / rel).resolve()
-            target.relative_to(root)
-            if not target.is_file():
-                return
-            after = target.read_bytes()
-            before = bases.get(rel)
-            record_file_mutation(root, rel, before, after)
-        except (OSError, ValueError, RuntimeError):
-            logger.debug("Skipped recording external write history for {}", rel)
+            record_file_mutation(root, rel, before, after, _lock=False)
+        except Exception:
+            _write_file(target, before)
+            raise
 
     def _delete_file_tool(self) -> ToolMetadata:
         def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
@@ -4770,7 +4791,7 @@ class MCPToolsRegistry:
         )
 
     def _file_op_project_context(
-        self, project: str | None
+        self, project: str | None, tool: cs.MCPToolName
     ) -> tuple[str, bool, str | None]:
         scoped, scope_error = self._workspace_scope(project)
         if scope_error is not None:
@@ -4778,11 +4799,13 @@ class MCPToolsRegistry:
         root = Path(self.project_root)
         name = scoped or derive_project_name(root)
         try:
-            indexed = name in self.ingestor.list_projects()
-        except Exception:  # noqa: BLE001
-            indexed = False
-        if not indexed:
+            projects = self.ingestor.list_projects()
+        except Exception as error:  # noqa: BLE001
+            return "", False, str(error)
+        if name not in projects:
             return name, False, None
+        if refusal := self._incomplete_refusal(name, tool):
+            return "", False, refusal
         same_root = (
             graph_query.source_root_for(self.ingestor.fetch_all, name, root) is not None
         )
@@ -4803,7 +4826,9 @@ class MCPToolsRegistry:
             delete_file,
         )
 
-        name, indexed, scope_error = self._file_op_project_context(project)
+        name, indexed, scope_error = self._file_op_project_context(
+            project, cs.MCPToolName.DELETE_FILE
+        )
         if scope_error is not None:
             return {cs.DICT_KEY_ERROR: scope_error}
         root = Path(self.project_root)
@@ -4857,7 +4882,9 @@ class MCPToolsRegistry:
             move_file,
         )
 
-        name, indexed, scope_error = self._file_op_project_context(project)
+        name, indexed, scope_error = self._file_op_project_context(
+            project, cs.MCPToolName.MOVE_FILE
+        )
         if scope_error is not None:
             return {cs.DICT_KEY_ERROR: scope_error}
         root = Path(self.project_root)
@@ -4913,10 +4940,27 @@ class MCPToolsRegistry:
             return {cs.DICT_KEY_ERROR: cs.MCP_EDITS_COUNT_INVALID.format(count=count)}
         return await _run_in_thread(self._edits_show_sync, count, include_diff)
 
-    def _edits_show_sync(self, count: int, include_diff: bool) -> object:
-        from codebase_rag.editing.transaction import entry_diff, load_history
+    def _safe_entry_diff(self, root: Path, entry: dict) -> str:
+        """Render a history entry's diff, redacting sensitive files when denied."""
+        from codebase_rag.editing.transaction import entry_files, unified_diff
+        from codebase_rag.sensitive_paths import is_sensitive_path
 
-        entries = load_history(Path(self.project_root).resolve())
+        parts: list[str] = []
+        for staged in entry_files(entry):
+            candidate = (root / staged.path).resolve()
+            if not settings.ALLOW_SENSITIVE_READS and is_sensitive_path(candidate):
+                parts.append(
+                    cs.MCP_DIFF_SENSITIVE_REDACTED.format(path=staged.path) + "\n"
+                )
+            else:
+                parts.append(unified_diff(staged))
+        return "".join(parts)
+
+    def _edits_show_sync(self, count: int, include_diff: bool) -> object:
+        from codebase_rag.editing.transaction import load_history
+
+        root = Path(self.project_root).resolve()
+        entries = load_history(root)
         selected = list(reversed(entries[-count:]))
         items = []
         for entry in selected:
@@ -4932,7 +4976,7 @@ class MCPToolsRegistry:
                 cs.EDIT_KEY_MESSAGE: verification.get(cs.EDIT_KEY_MESSAGE, ""),
             }
             if include_diff:
-                item["diff"] = entry_diff(entry)
+                item["diff"] = self._safe_entry_diff(root, entry)
             items.append(item)
         return {
             "count": len(items),
@@ -4947,15 +4991,23 @@ class MCPToolsRegistry:
             return await _run_in_thread(self._edits_undo_sync, count, project)
 
     def _edits_undo_sync(self, count: int, project: str | None) -> object:
-        from codebase_rag.editing.transaction import TransactionConflict, undo_steps
+        from codebase_rag.editing.transaction import (
+            TransactionConflict,
+            TransactionError,
+            undo_steps,
+        )
 
-        name, indexed, scope_error = self._file_op_project_context(project)
+        name, indexed, scope_error = self._file_op_project_context(
+            project, cs.MCPToolName.EDITS_UNDO
+        )
         if scope_error is not None:
             return {cs.DICT_KEY_ERROR: scope_error}
         root = Path(self.project_root).resolve()
         undone = []
         restored: set[str] = set()
         error_msg: str | None = None
+        graph_synced = False
+        delta: sd.StructuralDelta | None = None
         try:
             for outcome in undo_steps(root, count):
                 undone.append(
@@ -4970,19 +5022,17 @@ class MCPToolsRegistry:
                     restored.update(outcome.files)
                 else:
                     error_msg = outcome.message
-        except TransactionConflict as conflict:
-            error_msg = str(conflict)
-
-        restored_sorted = sorted(restored)
-        graph_synced = False
-        delta: sd.StructuralDelta | None = None
-        if restored_sorted and indexed:
-            delta, sync_error = self._observe_delta_sync(
-                restored_sorted, project_name=name
-            )
-            graph_synced = sync_error is None
-            if sync_error is not None and error_msg is None:
-                error_msg = sync_error
+        except (TransactionConflict, TransactionError, OSError) as error:
+            error_msg = str(error)
+        finally:
+            restored_sorted = sorted(restored)
+            if restored_sorted and indexed:
+                delta, sync_error = self._observe_delta_sync(
+                    restored_sorted, project_name=name
+                )
+                graph_synced = sync_error is None
+                if sync_error is not None and error_msg is None:
+                    error_msg = sync_error
 
         payload = {
             cs.KEY_UNDONE: undone,

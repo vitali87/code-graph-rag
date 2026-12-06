@@ -1023,6 +1023,12 @@ FILE_OP_MOVE_PLANNED = "Move {src!r} -> {dst!r}"
 FILE_OP_MOVE_PARSE_FAILED = (
     "Move aborted: rewriting imports would leave {files} unparsable"
 )
+FILE_OP_MOVE_UNREWRITABLE_IMPORTS = (
+    "Move aborted: cannot safely retarget import(s) in {sites}; "
+    "update them manually or pass rewrite_imports=false"
+)
+MCP_DIFF_SENSITIVE_REDACTED = "[diff redacted: sensitive path {path!r}]"
+EDIT_KEY_AFTER_MODE = "after_mode"
 MCP_EDITS_COUNT_INVALID = "count must be at least 1, got {count}"
 KEY_REWRITTEN_IMPORTS = "rewritten_imports"
 KEY_RESTORED_FILES = "restored_files"
