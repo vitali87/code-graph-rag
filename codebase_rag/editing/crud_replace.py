@@ -13,10 +13,11 @@ from .contract import Expectation, Reingest
 from .crud_shared import (
     EDITABLE_LABELS,
     CrudEnforcementContext,
+    ReplaceImportContext,
     detect_newline,
     enforce_crud,
     find_definition_node,
-    import_insertion_edit,
+    import_insertion_edits,
     line_indent,
     outer_definition_node,
     parse_source,
@@ -88,25 +89,33 @@ class SymbolReplacer:
         replacement = formatted.encode(cs.ENCODING_UTF8)
         orig_start_line = file_bytes[:replace_start].count(b"\n") + 1
         line_shift = 0
-        if imp_edit := import_insertion_edit(
+        imp_edits = import_insertion_edits(
             file_bytes,
             root,
             imports,
             newline,
             before_byte=replace_start,
             language=language,
-        ):
+            replace_ctx=ReplaceImportContext(
+                before_byte=replace_start,
+                replace_end=outer.end_byte,
+                new_source=formatted,
+                language=language,
+                parsers=self._parsers,
+            ),
+        )
+        for imp_edit in imp_edits:
             if imp_edit.end < replace_start or imp_edit.start >= outer.end_byte:
                 patcher.replace_span(
                     path, (imp_edit.start, imp_edit.end), imp_edit.text
                 )
                 if imp_edit.end < replace_start:
-                    line_shift = imp_edit.text.count(b"\n") - file_bytes[
+                    line_shift += imp_edit.text.count(b"\n") - file_bytes[
                         imp_edit.start : imp_edit.end
                     ].count(b"\n")
             elif imp_edit.start == imp_edit.end == replace_start:
                 prefix_bytes = imp_edit.text + newline.encode(cs.ENCODING_UTF8)
-                line_shift = prefix_bytes.count(b"\n")
+                line_shift += prefix_bytes.count(b"\n")
                 replacement = prefix_bytes + replacement
         patcher.replace_span(path, (replace_start, outer.end_byte), replacement)
         new_start_line = orig_start_line + line_shift

@@ -194,7 +194,11 @@ def _renumbered(pair: tuple[str, str], expected: tuple[tuple[str, str], ...]) ->
     return _renumbered((old_parent, new_parent), expected)
 
 
-def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str]:
+def _check_symbols(
+    expectation: Expectation,
+    delta: StructuralDelta,
+    verified_added: Iterable[str] = (),
+) -> list[str]:
     failures: list[str] = []
     symbols = delta["symbols"]
     renamed = {(r["old"], r["new"]) for r in symbols["renamed"]}
@@ -229,7 +233,7 @@ def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str
     unexpected_added = sorted(set(symbols["added"]) - set(expectation.added))
     unexpected_removed = sorted(set(symbols["removed"]) - set(expectation.removed))
     if expectation.require_added and expectation.added:
-        measured_added = set(symbols["added"])
+        measured_added = set(symbols["added"]) | set(verified_added)
         measured_stripped = {qn.split("(", maxsplit=1)[0] for qn in measured_added}
         missing_added = sorted(
             qn
@@ -439,6 +443,8 @@ def verify(
     delta: StructuralDelta,
     rewritten: Iterable[tuple[str, str | None]] = (),
     parse_failures: Iterable[str] = (),
+    *,
+    verified_added: Iterable[str] = (),
 ) -> Verdict:
     """Pass or fail the delta against the expectation, with reasons.
 
@@ -451,7 +457,7 @@ def verify(
     """
     rewritten = list(rewritten)
     failures = [
-        *_check_symbols(expectation, delta),
+        *_check_symbols(expectation, delta, verified_added),
         *_check_callers(expectation, delta),
         *_check_sites_mapped(expectation, delta, {key for key, _r in rewritten}),
         *_check_rewrites(expectation, rewritten),

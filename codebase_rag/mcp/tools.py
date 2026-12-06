@@ -4757,6 +4757,21 @@ class MCPToolsRegistry:
             if guarded is None:
                 raise RuntimeError(cs.MCP_REINGEST_UNAVAILABLE)
             report = guarded(paths)
+            if isinstance(report, ReingestReport):
+                expected = {Path(p).as_posix() for p in paths}
+                accounted = set(report.reparsed) | set(report.removed)
+                missing = sorted(expected - accounted)
+                if missing:
+                    from codebase_rag.editing.crud_shared import ReingestSkippedError
+
+                    msg = cs.CRUD_REINGEST_SKIPPED.format(paths=", ".join(missing))
+                    pre_write = (
+                        not succeeded
+                        and not report.reparsed
+                        and not report.affected
+                        and not report.removed
+                    )
+                    raise ReingestSkippedError(msg, pre_write=pre_write)
             succeeded = True
             last_succeeded = True
             return report
@@ -4766,8 +4781,10 @@ class MCPToolsRegistry:
             *,
             graph_incomplete: bool | None = None,
         ) -> str | None:
+            if hydrated and hydration_purged != [0]:
+                return None
             if not ran:
-                if hydrated and hydration_purged == [0] and edits_remain is False:
+                if hydrated and edits_remain is False:
                     return self._require_marker_cleared(project_name)
                 return None
             if not defer_clear or graph_incomplete is not False:
@@ -4778,8 +4795,6 @@ class MCPToolsRegistry:
                 None,
                 project_name,
             ):
-                return None
-            if hydrated and hydration_purged != [0] and not succeeded:
                 return None
             return self._require_marker_cleared(project_name)
 

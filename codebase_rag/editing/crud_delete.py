@@ -107,7 +107,7 @@ def _py_dunder_all_containers(root: Node) -> list[Node]:
 
 
 def _py_string_literal_value(node: Node) -> str | None:
-    if node.type != cs.TS_STRING or not node.text:
+    if node.type not in (cs.TS_STRING, "concatenated_string") or not node.text:
         return None
     raw = node.text.decode(cs.ENCODING_UTF8, errors="replace").strip()
     try:
@@ -195,11 +195,13 @@ def _edits_for_all_with_comments(
     ]
     if single_tuple:
         sole = kept[0]
-        pos = sole.end_byte
-        while pos < container.end_byte and source[pos : pos + 1] in (b" ", b"\t"):
-            pos += 1
-        comma_removed = any(e.start <= pos < e.end for e in edits)
-        if pos >= container.end_byte or source[pos : pos + 1] != b"," or comma_removed:
+        has_surviving_comma = any(
+            child.type == ","
+            and child.start_byte >= sole.end_byte
+            and not any(e.start <= child.start_byte < e.end for e in edits)
+            for child in container.children
+        )
+        if not has_surviving_comma:
             edits.append(SpanEdit(sole.end_byte, sole.end_byte, b","))
     return edits
 

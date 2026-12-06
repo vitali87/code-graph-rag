@@ -11,24 +11,31 @@ from typing import NamedTuple
 from loguru import logger
 from tree_sitter import Node, Parser
 
+from .. import checkout_state, graph_query
 from .. import constants as cs
 from .. import cypher_queries as cq
-from .. import graph_query
+from ..config import load_ignore_patterns
 from ..graph_query import QueryFn
-from ..graph_updater import ReingestAborted
+from ..graph_updater import (
+    ReingestAborted,
+    _load_exclusion_state,
+    _load_project_stamps,
+)
 from ..language_spec import (
     get_language_for_extension,
     language_family,
     own_extension_module_qn,
 )
 from ..parsers.notebook import is_notebook_path
-from ..parsers.py.overloads import overload_spellings
+from ..parsers.py.overloads import _overload_stubs
 from ..sensitive_paths import is_git_internal, is_sensitive_path
+from ..types_defs import ReingestReport
 from ..utils.path_utils import (
     base_module_qn,
     declaration_extension,
     is_symlink_entry,
     module_stem,
+    should_skip_path,
 )
 from .contract import Expectation, Reingest, Verdict, measure, verify
 from .crud_types import CrudRefused
@@ -226,10 +233,52 @@ def _is_ts_js_implementation(filename: str) -> bool:
     )
 
 
-def _indexed_same_stem_siblings(
+def _project_ignore_filters(
+    repo_root: Path, project_name: str
+) -> tuple[frozenset[str] | None, frozenset[str] | None]:
+    ignore = load_ignore_patterns(repo_root)
+    exclude = set(ignore.exclude)
+    unignore = set(ignore.unignore)
+    stamp_path = checkout_state.state_dir(repo_root) / cs.EXCLUSION_STATE_FILENAME
+    stamp = _load_project_stamps(stamp_path).get(project_name)
+    if stamp is None:
+        top = _load_exclusion_state(stamp_path)
+        if top is not None and top.get("project") in (None, project_name):
+            stamp = top
+    if stamp is not None:
+        if isinstance((exc := stamp.get("exclude")), list):
+            exclude.update(exc)
+        if isinstance((un := stamp.get("unignore")), list):
+            unignore.update(un)
+    return frozenset(exclude) or None, frozenset(unignore) or None
+
+
+def _is_eligible_sibling_entry(
+    entry: Path,
+    target_name: str,
+    stem: str,
+    repo_root: Path,
+    filters: tuple[frozenset[str] | None, frozenset[str] | None],
+) -> bool:
+    package_names = (*cs.PY_PACKAGE_INIT_FILES, cs.MOD_RS)
+    if (
+        entry.name == target_name
+        or entry.name in package_names
+        or module_stem(entry.name) != stem
+        or is_symlink_entry(entry)
+        or not entry.is_file()
+    ):
+        return False
+    if get_language_for_extension(entry.suffix) is None and not is_notebook_path(entry):
+        return False
+    exclude, unignore = filters
+    return not should_skip_path(entry, repo_root, exclude, unignore, is_file=True)
+
+
+def _eligible_same_stem_siblings(
     fetch_all: QueryFn, project_name: str, repo_root: Path, rel_path: str
-) -> dict[str, str]:
-    """Return `{rel_path: module_qn}` for indexed non-symlink same-stem siblings."""
+) -> dict[str, str | None]:
+    """Return `{rel_path: indexed_module_qn_or_None}` for eligible on-disk siblings."""
     full = repo_root / rel_path
     package_names = (*cs.PY_PACKAGE_INIT_FILES, cs.MOD_RS)
     if full.name in package_names or not full.parent.is_dir():
@@ -240,14 +289,11 @@ def _indexed_same_stem_siblings(
         entries = list(full.parent.iterdir())
     except OSError:
         return {}
+    filters = _project_ignore_filters(repo_root, project_name)
     candidates = [
         (parent_rel / entry.name).as_posix()
         for entry in entries
-        if entry.name != full.name
-        and entry.name not in package_names
-        and module_stem(entry.name) == stem
-        and not is_symlink_entry(entry)
-        and entry.is_file()
+        if _is_eligible_sibling_entry(entry, full.name, stem, repo_root, filters)
     ]
     if not candidates:
         return {}
@@ -257,7 +303,7 @@ def _indexed_same_stem_siblings(
         cq.CYPHER_GRAPH_LOCATION_FILES,
         {cs.KEY_PROJECT_PREFIX: prefix, cs.CYPHER_PARAM_PATHS: candidates},
     )
-    return {
+    indexed = {
         path: qn
         for row in rows
         if isinstance((path := row.get(cs.KEY_PATH)), str)
@@ -265,12 +311,13 @@ def _indexed_same_stem_siblings(
         and qn
         and owns(qn)
     }
+    return {path: indexed.get(path) for path in candidates}
 
 
 def _resolve_sibling_module_qn(
-    full: Path, base_qn: str, siblings: dict[str, str]
-) -> tuple[str, bool]:
-    """Resolve module_qn and sibling-disambiguation flag against indexed siblings."""
+    full: Path, base_qn: str, siblings: dict[str, str | None]
+) -> tuple[str, bool, frozenset[str]]:
+    """Resolve `(module_qn, sibling_disambiguation, rekeyed_owners)`."""
     lang = get_language_for_extension(full.suffix)
     my_family = language_family(lang) if lang is not None else None
     cross_lang = [
@@ -280,54 +327,71 @@ def _resolve_sibling_module_qn(
         and language_family(sl) != my_family
     ]
     if cross_lang:
-        return own_extension_module_qn(base_qn, full.name), True
+        return (
+            own_extension_module_qn(base_qn, full.name),
+            any(siblings[p] == base_qn for p in siblings),
+            frozenset(),
+        )
     decl_siblings = [p for p in siblings if declaration_extension(Path(p).name)]
     impl_siblings = [p for p in siblings if p not in decl_siblings]
     if decl := declaration_extension(full.name):
         if any(_is_ts_js_implementation(Path(p).name) for p in impl_siblings):
-            return f"{base_qn}{cs.SEPARATOR_DOT}{decl.lstrip(cs.SEPARATOR_DOT)}", False
+            return (
+                f"{base_qn}{cs.SEPARATOR_DOT}{decl.lstrip(cs.SEPARATOR_DOT)}",
+                False,
+                frozenset(),
+            )
         decl_names = sorted([full.name, *(Path(p).name for p in decl_siblings)])
         if decl_names[0] == full.name:
-            return base_qn, any(siblings[p] == base_qn for p in decl_siblings)
+            owners = frozenset(p for p in decl_siblings if siblings[p] == base_qn)
+            return base_qn, bool(owners), owners
         return (
             f"{base_qn}{cs.SEPARATOR_DOT}{full.suffix.lstrip(cs.SEPARATOR_DOT)}",
             False,
+            frozenset(),
         )
-    yields_decl = _is_ts_js_implementation(full.name) and any(
-        siblings[p] == base_qn for p in decl_siblings
+    decl_owners = (
+        frozenset(p for p in decl_siblings if siblings[p] == base_qn)
+        if _is_ts_js_implementation(full.name)
+        else frozenset()
     )
     same_family_names = sorted([full.name, *(Path(p).name for p in impl_siblings)])
     if same_family_names[0] == full.name:
-        rekeys_impl = any(siblings[p] == base_qn for p in impl_siblings)
-        return base_qn, yields_decl or rekeys_impl
+        impl_owners = frozenset(p for p in impl_siblings if siblings[p] == base_qn)
+        owners = decl_owners | impl_owners
+        return base_qn, bool(owners), owners
     return (
         f"{base_qn}{cs.SEPARATOR_DOT}{full.suffix.lstrip(cs.SEPARATOR_DOT)}",
-        yields_decl,
+        bool(decl_owners),
+        frozenset(),
     )
 
 
 def predicted_new_module_qn(
     fetch_all: QueryFn, project_name: str, repo_root: Path, rel_path: str
-) -> tuple[str, bool]:
+) -> tuple[str, bool, frozenset[str]]:
     """Predict the Module qn `GraphUpdater` will assign to a new file `rel_path`.
 
     Mirrors `DefinitionProcessor._disambiguate_module_qn` and scoped flux-stem
-    reconciliation against indexed siblings (honoring project ignore/exclude
-    filters) so collision checks and postcondition verification agree with the
-    indexer for cross-language stems, `.d.ts`/`.ts` pairs, same-family stems,
-    and notebooks. Returns `(module_qn, sibling_disambiguation)`.
+    reconciliation against eligible on-disk and indexed siblings so collision
+    checks and postcondition verification agree with the indexer. Returns
+    `(module_qn, sibling_disambiguation, rekeyed_owners)` where `rekeyed_owners`
+    contains only indexed sibling paths that will yield `module_qn`.
     """
     full = repo_root / rel_path
     base_qn = base_module_qn(Path(rel_path), project_name)
     if is_notebook_path(full):
         module_qn = own_extension_module_qn(base_qn, full.name)
-        siblings: dict[str, str] = {}
+        siblings: dict[str, str | None] = {}
         disambiguates = False
+        rekeyed_owners: frozenset[str] = frozenset()
     else:
-        siblings = _indexed_same_stem_siblings(
+        siblings = _eligible_same_stem_siblings(
             fetch_all, project_name, repo_root, rel_path
         )
-        module_qn, disambiguates = _resolve_sibling_module_qn(full, base_qn, siblings)
+        module_qn, disambiguates, rekeyed_owners = _resolve_sibling_module_qn(
+            full, base_qn, siblings
+        )
     existing = graph_query.definition(fetch_all, project_name, module_qn, None)
     if (
         existing["found"]
@@ -337,7 +401,8 @@ def predicted_new_module_qn(
         module_qn = (
             f"{module_qn}{cs.SEPARATOR_DOT}{full.suffix.lstrip(cs.SEPARATOR_DOT)}"
         )
-    return module_qn, disambiguates
+        rekeyed_owners = frozenset()
+    return module_qn, disambiguates, rekeyed_owners
 
 
 def parse_source(
@@ -500,20 +565,25 @@ def _extract_var_declarator_names(node: Node) -> list[str]:
     return names
 
 
-def _python_overload_spellings(
+def _python_overload_stub_bytes(
     parser: Parser,
-    snippet_root: Node,
+    sample: str,
     existing_root: Node | None,
     extra_imports: Sequence[str],
-) -> frozenset[str]:
-    spellings = set(overload_spellings(snippet_root))
-    if existing_root is not None:
-        spellings.update(overload_spellings(existing_root))
+) -> tuple[int, frozenset[int]]:
+    """Use the indexer's binding-aware `_overload_stubs` over imports + existing + snippet."""
+    parts: list[str] = []
     cleaned = [line.strip() for line in extra_imports if line.strip()]
     if cleaned:
-        imp_root = parser.parse("\n".join(cleaned).encode(cs.ENCODING_UTF8)).root_node
-        spellings.update(overload_spellings(imp_root))
-    return frozenset(spellings)
+        parts.append("\n".join(cleaned))
+    if existing_root is not None and not existing_root.has_error and existing_root.text:
+        existing_text = existing_root.text.decode(cs.ENCODING_UTF8, errors="replace")
+        if existing_text.strip():
+            parts.append(existing_text.rstrip())
+    prefix = ("\n\n".join(parts) + "\n\n") if parts else ""
+    prefix_bytes = len(prefix.encode(cs.ENCODING_UTF8))
+    combined = parser.parse((prefix + sample).encode(cs.ENCODING_UTF8)).root_node
+    return prefix_bytes, _overload_stubs(combined)
 
 
 def _snippet_definition_role(
@@ -521,13 +591,16 @@ def _snippet_definition_role(
     target: Node,
     name: str,
     language: cs.SupportedLanguage,
-    overload_names: frozenset[str] = frozenset(),
+    overload_stubs: frozenset[int] = frozenset(),
+    prefix_bytes: int = 0,
 ) -> str:
     """Classify a top-level snippet definition as primary, overload, setter, or deleter."""
     if (
         language == cs.SupportedLanguage.PYTHON
         and child.type == cs.TS_PY_DECORATED_DEFINITION
     ):
+        if (prefix_bytes + child.start_byte) in overload_stubs:
+            return "overload"
         for piece in child.named_children:
             if piece.type != cs.TS_PY_DECORATOR or not piece.text:
                 continue
@@ -536,8 +609,6 @@ def _snippet_definition_role(
                 .lstrip("@")
                 .strip()
             )
-            if dec in overload_names or dec == "overload" or dec.endswith(".overload"):
-                return "overload"
             if dec == f"{name}.setter":
                 return "setter"
             if dec == f"{name}.deleter":
@@ -591,10 +662,10 @@ def defined_names_in_snippet(
         _wrap_snippet_for_class(snippet, language, parsers) if inside_class else snippet
     )
     root = parser.parse(sample.encode(cs.ENCODING_UTF8)).root_node
-    overload_names = (
-        _python_overload_spellings(parser, root, existing_root, extra_imports)
+    prefix_bytes, overload_stubs = (
+        _python_overload_stub_bytes(parser, sample, existing_root, extra_imports)
         if language == cs.SupportedLanguage.PYTHON
-        else frozenset()
+        else (0, frozenset())
     )
     container = _first_class_body(root) if inside_class else root
     names: list[str] = []
@@ -607,7 +678,7 @@ def defined_names_in_snippet(
             name := _extract_name_from_node(target)
         ):
             role = _snippet_definition_role(
-                child, target, name, language, overload_names
+                child, target, name, language, overload_stubs, prefix_bytes
             )
             _record_snippet_definition(
                 name, role, names, primary_seen, overload_order, seen_accessors
@@ -663,6 +734,238 @@ def _import_anchor(source: bytes, root: Node, before_byte: int | None = None) ->
     return last_import or prologue
 
 
+class ReplaceImportContext(NamedTuple):
+    """Context for planning imports around a replaced symbol definition."""
+
+    before_byte: int
+    replace_end: int
+    new_source: str
+    language: cs.SupportedLanguage
+    parsers: Mapping[cs.SupportedLanguage, Parser]
+
+
+_JS_LAZY_BODY_OWNERS = frozenset(
+    {
+        "function_declaration",
+        "generator_function_declaration",
+        "function_expression",
+        "generator_function",
+        "arrow_function",
+        "method_definition",
+    }
+)
+_JS_PURE_DECL_TYPES = frozenset(
+    {
+        "comment",
+        "import_statement",
+        "function_declaration",
+        "generator_function_declaration",
+        "interface_declaration",
+        "type_alias_declaration",
+        "empty_statement",
+    }
+)
+
+
+def _js_collect_binding_names(node: Node | None, names: set[str]) -> None:
+    if node is None:
+        return
+    if node.type in (cs.TS_IDENTIFIER, "shorthand_property_identifier_pattern"):
+        if node.text:
+            names.add(node.text.decode(cs.ENCODING_UTF8, errors="replace"))
+        return
+    if node.type == "pair_pattern":
+        _js_collect_binding_names(node.child_by_field_name(cs.FIELD_VALUE), names)
+        return
+    if node.type == "assignment_pattern":
+        _js_collect_binding_names(node.child_by_field_name(cs.FIELD_LEFT), names)
+        return
+    for child in node.named_children:
+        _js_collect_binding_names(child, names)
+
+
+def _js_decl_bound_names(decl_node: Node) -> set[str]:
+    names: set[str] = set()
+    for child in decl_node.named_children:
+        if child.type == "variable_declarator":
+            _js_collect_binding_names(child.child_by_field_name(cs.FIELD_NAME), names)
+    return names
+
+
+def _js_field_is_static(node: Node) -> bool:
+    return any(child.type == "static" for child in node.children)
+
+
+def _js_snippet_uses_eagerly(
+    new_source: str,
+    names: set[str],
+    language: cs.SupportedLanguage,
+    parsers: Mapping[cs.SupportedLanguage, Parser],
+) -> bool:
+    if not names or (parser := parsers.get(language)) is None:
+        return False
+    root = parser.parse(new_source.encode(cs.ENCODING_UTF8)).root_node
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        if cur.type == cs.TS_IDENTIFIER and cur.text:
+            if cur.text.decode(cs.ENCODING_UTF8, errors="replace") in names:
+                return True
+        if cur.type in _JS_LAZY_BODY_OWNERS:
+            body = cur.child_by_field_name(cs.FIELD_BODY)
+            params = cur.child_by_field_name(cs.FIELD_PARAMETERS)
+            skip = {n.id for n in (body, params) if n is not None}
+            stack.extend(c for c in cur.named_children if c.id not in skip)
+            continue
+        if cur.type in ("field_definition", "public_field_definition") and not (
+            _js_field_is_static(cur)
+        ):
+            val = cur.child_by_field_name(cs.FIELD_VALUE)
+            skip_id = val.id if val is not None else -1
+            stack.extend(c for c in cur.named_children if c.id != skip_id)
+            continue
+        stack.extend(cur.named_children)
+    return False
+
+
+def _js_is_static_require_expr(node: Node | None) -> bool:
+    while node is not None and node.type == "member_expression":
+        node = node.child_by_field_name(cs.FIELD_OBJECT)
+    if node is None or node.type != "call_expression":
+        return False
+    fn = node.child_by_field_name(cs.FIELD_FUNCTION)
+    if fn is None or fn.type != cs.TS_IDENTIFIER or fn.text != b"require":
+        return False
+    args = node.child_by_field_name(cs.FIELD_ARGUMENTS)
+    if args is None or len(args.named_children) != 1:
+        return False
+    return args.named_children[0].type == cs.TS_STRING
+
+
+def _js_is_static_require_decl(node: Node) -> bool:
+    decls = [c for c in node.named_children if c.type == "variable_declarator"]
+    return bool(decls) and all(
+        _js_is_static_require_expr(d.child_by_field_name(cs.FIELD_VALUE)) for d in decls
+    )
+
+
+def _js_can_move_late_require(
+    root: Node,
+    late_node: Node,
+    anchor: int,
+    replace_start: int,
+    replace_end: int,
+) -> bool:
+    if not _js_is_static_require_decl(late_node):
+        return False
+    for child in root.children:
+        if child.end_byte <= anchor or child.start_byte >= late_node.start_byte:
+            continue
+        if child.start_byte >= replace_start and child.end_byte <= replace_end:
+            continue
+        if child.type not in _JS_PURE_DECL_TYPES:
+            return False
+    return True
+
+
+def _statement_line_removal_edit(source: bytes, node: Node) -> SpanEdit:
+    line_start = source.rfind(b"\n", 0, node.start_byte) + 1
+    line_end = source.find(b"\n", node.end_byte)
+    end = len(source) if line_end < 0 else line_end + 1
+    if not source[line_start : node.start_byte].strip() and not (
+        source[node.end_byte : end].strip()
+    ):
+        return SpanEdit(line_start, end, b"")
+    return SpanEdit(node.start_byte, node.end_byte, b"")
+
+
+def _late_cjs_require_nodes(root: Node, before_byte: int) -> dict[str, Node]:
+    nodes: dict[str, Node] = {}
+    for child in root.children:
+        if child.start_byte < before_byte:
+            continue
+        if (
+            child.type in _VAR_DECL_NODE_TYPES
+            and child.text
+            and b"require(" in child.text
+        ):
+            text = child.text.decode(cs.ENCODING_UTF8, errors="replace").strip()
+            nodes.setdefault(text, child)
+    return nodes
+
+
+def _plan_js_ts_replace_imports(
+    source: bytes,
+    root: Node,
+    cleaned: list[str],
+    ctx: ReplaceImportContext,
+    anchor: int,
+) -> tuple[list[str], list[SpanEdit]]:
+    before = _top_level_import_texts(root, before_byte=ctx.before_byte)
+    late_es = {
+        child.text.decode(cs.ENCODING_UTF8, errors="replace").strip()
+        for child in root.children
+        if child.start_byte >= ctx.before_byte
+        and child.type in _TOP_LEVEL_IMPORT_TYPES
+        and child.text
+    }
+    late_cjs = _late_cjs_require_nodes(root, ctx.before_byte)
+    missing: list[str] = []
+    removals: list[SpanEdit] = []
+    for line in cleaned:
+        if line in before or line in late_es:
+            continue
+        if (late_node := late_cjs.get(line)) is None:
+            missing.append(line)
+            continue
+        bound = _js_decl_bound_names(late_node)
+        if not _js_snippet_uses_eagerly(
+            ctx.new_source, bound, ctx.language, ctx.parsers
+        ):
+            continue
+        if not _js_can_move_late_require(
+            root, late_node, anchor, ctx.before_byte, ctx.replace_end
+        ):
+            raise CrudRefused(cs.CRUD_LATE_CJS_BINDING.format(binding=line))
+        removals.append(_statement_line_removal_edit(source, late_node))
+        missing.append(line)
+    return missing, removals
+
+
+def import_insertion_edits(
+    source: bytes,
+    root: Node,
+    imports: Sequence[str],
+    newline: str,
+    *,
+    before_byte: int | None = None,
+    language: cs.SupportedLanguage | None = None,
+    replace_ctx: ReplaceImportContext | None = None,
+) -> list[SpanEdit]:
+    cleaned = [line.strip() for line in imports if line.strip()]
+    if not cleaned:
+        return []
+    anchor_before = replace_ctx.before_byte if replace_ctx is not None else before_byte
+    at = _import_anchor(source, root, before_byte=anchor_before)
+    removals: list[SpanEdit] = []
+    if replace_ctx is not None and replace_ctx.language in cs.JS_TS_LANGUAGES:
+        missing, removals = _plan_js_ts_replace_imports(
+            source, root, cleaned, replace_ctx, at
+        )
+    else:
+        dedup_before = (
+            anchor_before if language == cs.SupportedLanguage.PYTHON else None
+        )
+        existing = _top_level_import_texts(root, before_byte=dedup_before)
+        missing = [line for line in cleaned if line not in existing]
+    if not missing:
+        return removals
+    payload = newline.join(missing) + newline
+    if at > 0 and not source[:at].endswith(b"\n"):
+        payload = newline + payload
+    return [SpanEdit(at, at, payload.encode(cs.ENCODING_UTF8)), *removals]
+
+
 def import_insertion_edit(
     source: bytes,
     root: Node,
@@ -672,23 +975,10 @@ def import_insertion_edit(
     before_byte: int | None = None,
     language: cs.SupportedLanguage | None = None,
 ) -> SpanEdit | None:
-    cleaned = [line.strip() for line in imports if line.strip()]
-    if not cleaned:
-        return None
-    # Only Python executes top-level imports sequentially where a later import
-    # is out of scope for earlier definitions while repeating it is legal. In
-    # JS/TS (`const x = require(...)` / `import`), Go, Rust, etc., duplicating
-    # an existing top-level binding breaks module loading or compilation.
-    dedup_before = before_byte if language == cs.SupportedLanguage.PYTHON else None
-    existing = _top_level_import_texts(root, before_byte=dedup_before)
-    missing = [line for line in cleaned if line not in existing]
-    if not missing:
-        return None
-    at = _import_anchor(source, root, before_byte=before_byte)
-    payload = newline.join(missing) + newline
-    if at > 0 and not source[:at].endswith(b"\n"):
-        payload = newline + payload
-    return SpanEdit(at, at, payload.encode(cs.ENCODING_UTF8))
+    edits = import_insertion_edits(
+        source, root, imports, newline, before_byte=before_byte, language=language
+    )
+    return edits[0] if edits else None
 
 
 def class_member_indent(source: bytes, class_node: Node, body: Node) -> str:
@@ -785,6 +1075,7 @@ class CrudEnforced(NamedTuple):
     verdict: Verdict | None
     graph_incomplete: bool = False
     rollback_failed: bool = False
+    verified_added: tuple[str, ...] = ()
 
 
 class CrudEnforcementContext(NamedTuple):
@@ -800,6 +1091,9 @@ class CrudEnforcementContext(NamedTuple):
     reingest: Reingest
     failure_template: str
     strict: bool = True
+    # `(expected_qn, expected_path)` pairs for additions whose QN previously
+    # belonged to a sibling owner that scoped re-ingest re-keyed.
+    rekeyed_added: tuple[tuple[str, str], ...] = ()
 
 
 def _try_undo_crud(repo_root: Path, transaction_id: str) -> str | None:
@@ -812,15 +1106,33 @@ def _try_undo_crud(repo_root: Path, transaction_id: str) -> str | None:
     return None if outcome.applied else outcome.message
 
 
+class ReingestSkippedError(ReingestAborted):
+    """Raised when `reingest` skips one or more edited paths."""
+
+    def __init__(self, message: str, *, pre_write: bool) -> None:
+        super().__init__(message)
+        self.pre_write = pre_write
+
+
 def _handle_unmeasured_crud(
     ctx: CrudEnforcementContext, error: Exception
 ) -> CrudEnforced:
-    pre_write = isinstance(error, ReingestAborted)
+    is_skipped = isinstance(error, ReingestSkippedError)
+    pre_write = (
+        error.pre_write
+        if isinstance(error, ReingestSkippedError)
+        else isinstance(error, ReingestAborted)
+    )
+    verdict = (
+        Verdict(ok=False, failures=(str(error),), affected_tests=(), delta=None)
+        if is_skipped
+        else None
+    )
     if not ctx.strict:
         unmeasured = cs.EDIT_CONTRACT_UNMEASURED.format(error=error)
         logger.warning(unmeasured)
         # Disk changed while the graph was not updated: signal recovery.
-        return CrudEnforced(True, unmeasured, None, graph_incomplete=True)
+        return CrudEnforced(True, unmeasured, verdict, graph_incomplete=True)
     undo_err = _try_undo_crud(ctx.repo_root, ctx.transaction_id)
     if undo_err is not None:
         msg = cs.CRUD_UNMEASURED_ROLLBACK_REFUSED.format(
@@ -828,14 +1140,14 @@ def _handle_unmeasured_crud(
         )
         logger.warning(msg)
         return CrudEnforced(
-            True, msg, None, graph_incomplete=True, rollback_failed=True
+            True, msg, verdict, graph_incomplete=True, rollback_failed=True
         )
     if pre_write:
         # Files were restored to match the untouched graph.
         return CrudEnforced(
             False,
             cs.CRUD_UNMEASURED_ROLLED_BACK.format(error=error),
-            None,
+            verdict,
             graph_incomplete=False,
         )
     try:
@@ -843,26 +1155,61 @@ def _handle_unmeasured_crud(
     except Exception as reingest_err:  # noqa: BLE001
         msg = cs.EDIT_ROLLBACK_UNMEASURED.format(reasons=str(error), error=reingest_err)
         logger.warning(msg)
-        return CrudEnforced(False, msg, None, graph_incomplete=True)
+        return CrudEnforced(False, msg, verdict, graph_incomplete=True)
     return CrudEnforced(
         False,
         cs.CRUD_UNMEASURED_ROLLED_BACK.format(error=error),
-        None,
+        verdict,
         graph_incomplete=False,
     )
 
 
+def _checked_crud_reingest(reingest: Reingest, *, pre_write_allowed: bool) -> Reingest:
+    """Refuse to treat a skipped edited path in `ReingestReport` as success."""
+
+    def _wrapped(paths: list[str]) -> ReingestReport:
+        report = reingest(paths)
+        if isinstance(report, ReingestReport):
+            expected = {Path(p).as_posix() for p in paths}
+            accounted = set(report.reparsed) | set(report.removed)
+            missing = sorted(expected - accounted)
+            if missing:
+                msg = cs.CRUD_REINGEST_SKIPPED.format(paths=", ".join(missing))
+                pre_write = (
+                    pre_write_allowed
+                    and not report.reparsed
+                    and not report.affected
+                    and not report.removed
+                )
+                raise ReingestSkippedError(msg, pre_write=pre_write)
+        return report
+
+    return _wrapped
+
+
+def _verify_rekeyed_additions(ctx: CrudEnforcementContext) -> tuple[str, ...]:
+    verified: list[str] = []
+    for qn, expected_path in ctx.rekeyed_added:
+        defn = graph_query.definition(ctx.fetch_all, ctx.project, qn, None)
+        if defn["found"] and defn["path"] == expected_path:
+            verified.append(qn)
+    return tuple(verified)
+
+
 def enforce_crud(ctx: CrudEnforcementContext) -> CrudEnforced:
     """Measure and enforce (or advisably attach) the postcondition for a CRUD edit."""
+    initial_reingest = _checked_crud_reingest(ctx.reingest, pre_write_allowed=True)
+    repair_reingest = _checked_crud_reingest(ctx.reingest, pre_write_allowed=False)
     try:
         delta = measure(
-            ctx.fetch_all, ctx.project, ctx.repo_root, ctx.files, ctx.reingest
+            ctx.fetch_all, ctx.project, ctx.repo_root, ctx.files, initial_reingest
         )
     except Exception as error:  # noqa: BLE001
-        return _handle_unmeasured_crud(ctx, error)
-    verdict = verify(ctx.expectation, delta)
+        return _handle_unmeasured_crud(ctx._replace(reingest=repair_reingest), error)
+    verified_added = _verify_rekeyed_additions(ctx)
+    verdict = verify(ctx.expectation, delta, verified_added=verified_added)
     if verdict.ok or not ctx.strict:
-        return CrudEnforced(True, ctx.message, verdict)
+        return CrudEnforced(True, ctx.message, verdict, verified_added=verified_added)
     reasons = "; ".join(verdict.failures)
     undo_err = _try_undo_crud(ctx.repo_root, ctx.transaction_id)
     if undo_err is not None:
@@ -873,7 +1220,7 @@ def enforce_crud(ctx: CrudEnforcementContext) -> CrudEnforced:
             rollback_failed=True,
         )
     try:
-        ctx.reingest(list(ctx.files))
+        repair_reingest(list(ctx.files))
     except Exception as error:  # noqa: BLE001
         unmeasured = cs.EDIT_ROLLBACK_UNMEASURED.format(reasons=reasons, error=error)
         logger.warning(unmeasured)

@@ -1819,3 +1819,222 @@ class TestCrudEdgeCasesFromReviews:
             )
         finally:
             ingestor.__exit__(None, None, None)
+
+    def test_coderabbit_crud_edge_cases_siblings_dunder_all_overloads_and_cjs(
+        self, tmp_path: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if (
+            cs.SupportedLanguage.JS not in parsers
+            or cs.SupportedLanguage.TS not in parsers
+        ):
+            pytest.skip("JS/TS tree-sitter grammars unavailable")
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "util.ts").write_text(
+            "export function helper(): number { return 1; }\n", encoding="utf-8"
+        )
+        (repo / "a.js").write_text("function seed() { return 1; }\n", encoding="utf-8")
+        (repo / "a" / "py").mkdir(parents=True)
+        (repo / "a" / "py.py").write_text(
+            "def from_a_py():\n    return 1\n", encoding="utf-8"
+        )
+        (repo / "a" / "py" / "py.py").write_text(
+            "def extra():\n    return 2\n", encoding="utf-8"
+        )
+        (repo / "exports_concat.py").write_text(
+            '__all__ = ["obso" "lete", "keep"]\n\n'
+            "def obsolete():\n    return 1\n\n"
+            "def keep():\n    return 2\n",
+            encoding="utf-8",
+        )
+        (repo / "exports_tuple.py").write_text(
+            '__all__ = (\n    "keep"  # comment\n    ,\n    "drop"\n)\n\n'
+            "def keep():\n    return 1\n\n"
+            "def drop():\n    return 2\n",
+            encoding="utf-8",
+        )
+        (repo / "cjs_move.js").write_text(
+            'class Early {}\nconst Base = require("./base");\n', encoding="utf-8"
+        )
+        (repo / "cjs_blocked.js").write_text(
+            'class Early {}\nsetup();\nconst Base = require("./base");\n',
+            encoding="utf-8",
+        )
+        (repo / "base.js").write_text(
+            "class Base {}\nmodule.exports = Base;\n", encoding="utf-8"
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            # 1. Same-name sibling addition passes require_added when QN moves to new file.
+            same_name = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "util.js",
+                "export function helper() { return 2; }\n",
+                reingest=updater.reingest,
+            )
+            assert same_name.applied is True, same_name.message
+            assert f"{project}.util.helper" in same_name.added_symbols
+
+            # 2. Fallback name owned by unrelated `a/py/py.py` still refuses on collision.
+            with pytest.raises(CrudRefused):
+                add_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    "a.py",
+                    "def extra():\n    return 9\n",
+                    dry_run=True,
+                )
+
+            # 3. Adjacent string literal in __all__ is removed when deleting `obsolete`.
+            del_concat = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.exports_concat.obsolete",
+                reingest=updater.reingest,
+            )
+            assert del_concat.applied is True, del_concat.message
+            assert "obso" not in (repo / "exports_concat.py").read_text(
+                encoding="utf-8"
+            )
+
+            # 4. Tuple __all__ with comment before comma keeps single comma without error.
+            del_tuple = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.exports_tuple.drop",
+                reingest=updater.reingest,
+            )
+            assert del_tuple.applied is True, del_tuple.message
+            tuple_src = (repo / "exports_tuple.py").read_text(encoding="utf-8")
+            assert ",," not in tuple_src
+            assert '"keep"' in tuple_src and '"drop"' not in tuple_src
+
+            # 5a. Safe eager CJS require moves above `class Early extends Base {}`.
+            moved = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.cjs_move.Early",
+                "class Early extends Base {}",
+                imports=['const Base = require("./base");'],
+                reingest=updater.reingest,
+            )
+            assert moved.applied is True, moved.message
+            moved_src = (repo / "cjs_move.js").read_text(encoding="utf-8")
+            assert moved_src.count('const Base = require("./base");') == 1
+            assert moved_src.index('const Base = require("./base");') < moved_src.index(
+                "class Early extends Base {}"
+            )
+
+            # 5b. Unsafe eager CJS require with intervening side effect is refused.
+            with pytest.raises(CrudRefused):
+                replace_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    f"{project}.cjs_blocked.Early",
+                    "class Early extends Base {}",
+                    imports=['const Base = require("./base");'],
+                    reingest=updater.reingest,
+                )
+
+            # 6. Eligible unindexed on-disk sibling `unsynced.js` disambiguates `unsynced.ts`.
+            (repo / "unsynced.js").write_text(
+                "export function fromJs() { return 1; }\n", encoding="utf-8"
+            )
+            unsynced = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "unsynced.ts",
+                "export function fromTs(): number { return 2; }\n",
+                reingest=updater.reingest,
+            )
+            assert unsynced.applied is True, unsynced.message
+            assert f"{project}.unsynced.ts.fromTs" in unsynced.added_symbols
+
+            # 7. Custom `def overload` must not be misclassified as `typing.overload`.
+            with pytest.raises(CrudRefused):
+                add_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    project,
+                    "custom_ov.py",
+                    "def overload(fn):\n    return fn\n\n"
+                    "@overload\ndef parse(x):\n    return x\n\n"
+                    "def parse(x):\n    return x\n",
+                    dry_run=True,
+                )
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    @pytest.mark.asyncio
+    async def test_mcp_crud_skipped_file_and_hydration_purge_marker(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "lib.py").write_text("def target():\n    return 1\n", encoding="utf-8")
+        ingestor, _updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            # 8. Strict MCP replace_symbol on a file newly added to .cgrignore rolls back.
+            (repo / ".cgrignore").write_text("lib.py\n", encoding="utf-8")
+            registry = MCPToolsRegistry(
+                project_root=str(repo),
+                ingestor=ingestor,
+                cypher_gen=MagicMock(),
+            )
+            res = await registry.replace_symbol(
+                qualified_name=f"{project}.lib.target",
+                source="def target():\n    return 2\n",
+                strict=True,
+            )
+            assert isinstance(res, dict)
+            assert res["applied"] is False
+            assert res["graph_incomplete"] is False
+            assert "return 1" in (repo / "lib.py").read_text(encoding="utf-8")
+
+            # 9. Cold hydration that purged legacy structure keeps marker up after edit.
+            (repo / ".cgrignore").unlink()
+            registry2 = MCPToolsRegistry(
+                project_root=str(repo),
+                ingestor=ingestor,
+                cypher_gen=MagicMock(),
+            )
+            orig_hydrate = registry2._hydrate_reingest_updater
+
+            def fake_hydrate(proj: str, purged: list[int | None] | None = None):
+                up = orig_hydrate(proj, purged)
+                if purged is not None:
+                    purged[:] = [2]
+                return up
+
+            monkeypatch.setattr(registry2, "_hydrate_reingest_updater", fake_hydrate)
+            clear_calls: list[str] = []
+            orig_clear = registry2._require_marker_cleared
+
+            def spy_clear(proj: str) -> str | None:
+                clear_calls.append(proj)
+                return orig_clear(proj)
+
+            monkeypatch.setattr(registry2, "_require_marker_cleared", spy_clear)
+            ok = await registry2.replace_symbol(
+                qualified_name=f"{project}.lib.target",
+                source="def target():\n    return 3\n",
+                strict=True,
+            )
+            assert isinstance(ok, dict)
+            assert ok["applied"] is True
+            assert clear_calls == []
+            assert (
+                registry2._incomplete_refusal(project, cs.MCPToolName.ADD_SYMBOL)
+                is not None
+            )
+        finally:
+            ingestor.__exit__(None, None, None)

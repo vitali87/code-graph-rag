@@ -42,6 +42,7 @@ class _TargetPlan(NamedTuple):
     class_node: Node | None
     is_new_file: bool
     sibling_disambiguation: bool = False
+    rekeyed_owners: frozenset[str] = frozenset()
 
 
 class SymbolAdder:
@@ -140,10 +141,12 @@ class SymbolAdder:
         if Path(rel).suffix:
             # Verify grammar exists before creating a new source file.
             parse_source(rel, b"", self._parsers)
-            module_qn, cross_lang = predicted_new_module_qn(
+            module_qn, cross_lang, rekeyed_owners = predicted_new_module_qn(
                 self.fetch_all, self.project, self.repo_root, rel
             )
-            return _TargetPlan(rel, module_qn, False, None, True, cross_lang)
+            return _TargetPlan(
+                rel, module_qn, False, None, True, cross_lang, rekeyed_owners
+            )
         raise CrudRefused(
             cs.CRUD_TARGET_UNKNOWN.format(target=target, project=self.project)
         )
@@ -154,8 +157,8 @@ class SymbolAdder:
         scope_qn: str,
         names: list[str],
         *,
-        ignore_existing: bool = False,
-    ) -> list[str]:
+        rekeyed_owners: frozenset[str] = frozenset(),
+    ) -> tuple[list[str], tuple[str, ...]]:
         if not names:
             raise CrudRefused(cs.CRUD_NO_DEFINITION_IN_SOURCE)
         seen: set[str] = set()
@@ -171,18 +174,21 @@ class SymbolAdder:
                 )
             )
         expected_qns = [f"{scope_qn}{cs.SEPARATOR_DOT}{name}" for name in names]
-        if ignore_existing:
-            return expected_qns
-        colliding = [
-            name
-            for name, qn in zip(names, expected_qns, strict=True)
-            if graph_query.definition(self.fetch_all, self.project, qn, None)["found"]
-        ]
+        colliding: list[str] = []
+        rekeyed_qns: list[str] = []
+        for name, qn in zip(names, expected_qns, strict=True):
+            existing = graph_query.definition(self.fetch_all, self.project, qn, None)
+            if not existing["found"]:
+                continue
+            if existing["path"] in rekeyed_owners:
+                rekeyed_qns.append(qn)
+            else:
+                colliding.append(name)
         if colliding:
             raise CrudRefused(
                 cs.CRUD_NAME_COLLISION.format(target=target, names=", ".join(colliding))
             )
-        return expected_qns
+        return expected_qns, tuple(rekeyed_qns)
 
     def _stage_new_file(
         self,
@@ -221,7 +227,7 @@ class SymbolAdder:
             existing_root=root,
             extra_imports=imports,
         )
-        expected_qns = self._check_collisions(plan.scope_qn, plan.scope_qn, names)
+        expected_qns, _ = self._check_collisions(plan.scope_qn, plan.scope_qn, names)
         newline = detect_newline(source)
         edits: list[SpanEdit] = []
         if imp_edit := import_insertion_edit(source, root, imports, newline):
@@ -263,13 +269,21 @@ class SymbolAdder:
         source: str,
         imports: Sequence[str],
         dry_run: bool,
-    ) -> tuple[AddSymbolReport | None, list[str], tuple[str, ...], str, str, str]:
+    ) -> tuple[
+        AddSymbolReport | None,
+        list[str],
+        tuple[str, ...],
+        tuple[str, ...],
+        str,
+        str,
+        str,
+    ]:
         language, _ = parse_source(plan.path, b"", self._parsers)
         names = defined_names_in_snippet(
             source, language, self._parsers, extra_imports=imports
         )
-        expected_qns = self._check_collisions(
-            target, plan.scope_qn, names, ignore_existing=plan.sibling_disambiguation
+        expected_qns, rekeyed_qns = self._check_collisions(
+            target, plan.scope_qn, names, rekeyed_owners=plan.rekeyed_owners
         )
         raw, parses = self._stage_new_file(plan.path, source, imports)
         if not parses:
@@ -283,7 +297,7 @@ class SymbolAdder:
                 diff="",
                 message=cs.CRUD_ADD_PARSE_FAILED.format(files=plan.path),
             )
-            return early, expected_qns, (), "", "", ""
+            return early, expected_qns, rekeyed_qns, (), "", "", ""
         tx = EditTransaction(self.repo_root)
         tx.stage(plan.path, raw, expected_before=None)
         if dry_run:
@@ -299,11 +313,12 @@ class SymbolAdder:
                 diff=diff,
                 message=cs.CRUD_ADD_PLANNED.format(path=plan.path),
             )
-            return early, expected_qns, (), "", "", ""
+            return early, expected_qns, rekeyed_qns, (), "", "", ""
         outcome = tx.commit()
         return (
             None,
             expected_qns,
+            rekeyed_qns,
             outcome.files,
             outcome.transaction_id,
             outcome.diff,
@@ -374,6 +389,7 @@ class SymbolAdder:
         reingest: Reingest,
         *,
         sibling_disambiguation: bool = False,
+        rekeyed_qns: tuple[str, ...] = (),
     ) -> AddSymbolReport:
         expectation = Expectation(
             operation=cs.CONTRACT_OP_ADD_SYMBOL,
@@ -400,13 +416,15 @@ class SymbolAdder:
                 reingest=reingest,
                 failure_template=cs.CRUD_ADD_CONTRACT_FAILED,
                 strict=True,
+                rekeyed_added=tuple((qn, report.path) for qn in rekeyed_qns),
             )
         )
-        measured_added = (
+        delta_added = (
             tuple(enforced.verdict.delta["symbols"]["added"])
             if enforced.verdict and enforced.verdict.delta
             else ()
         )
+        measured_added = tuple(dict.fromkeys([*delta_added, *enforced.verified_added]))
         return report._replace(
             applied=enforced.applied,
             added_symbols=measured_added,
@@ -428,9 +446,10 @@ class SymbolAdder:
             raise CrudRefused(cs.CRUD_EMPTY_SOURCE)
         patcher = Patcher(self.repo_root, parsers=self._parsers)
         plan = self._resolve_target(target, patcher)
+        rekeyed_qns: tuple[str, ...] = ()
         if plan.is_new_file:
-            early, expected_qns, files, tx_id, diff, msg = self._run_new_file(
-                target, plan, source, imports, dry_run
+            early, expected_qns, rekeyed_qns, files, tx_id, diff, msg = (
+                self._run_new_file(target, plan, source, imports, dry_run)
             )
         else:
             early, expected_qns, files, tx_id, diff, msg = self._run_existing(
@@ -455,6 +474,7 @@ class SymbolAdder:
                 allow_duplicates,
                 reingest,
                 sibling_disambiguation=plan.sibling_disambiguation,
+                rekeyed_qns=rekeyed_qns,
             )
         return report
 

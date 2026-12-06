@@ -1530,6 +1530,11 @@ CRUD_NOT_EDITABLE = (
 )
 CRUD_NAME_COLLISION = "Target {target!r} already defines {names}; use replace_symbol to update an existing definition"
 CRUD_NO_CLASS_BODY = "Could not locate body of container {qn} in {path}"
+CRUD_LATE_CJS_BINDING = (
+    "Cannot safely move late CommonJS binding {binding!r} before an eager reference "
+    "without changing module initialization order"
+)
+CRUD_REINGEST_SKIPPED = "Re-ingest skipped edited file(s): {paths}"
 CRUD_ADD_PLANNED = "Add symbol into {path}"
 CRUD_ADD_PARSE_FAILED = "Add symbol rolled back: {files} would no longer parse"
 CRUD_ADD_CONTRACT_FAILED = "Add symbol rolled back, postcondition failed: {reasons}"
