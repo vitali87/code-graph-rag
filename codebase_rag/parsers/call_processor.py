@@ -14965,6 +14965,155 @@ class CallProcessor:
                 typed[name] = class_qn
         return typed
 
+    def _js_ts_owns_accessor_pass(self, node: Node, module_qn: str) -> bool:
+        """Whether `node` gets its own caller pass in `_ingest_function_calls`."""
+        if self._get_node_name(node) or self._js_ts_arrow_binding_name(node):
+            return True
+        recorded = self._recorded_caller(node, module_qn)
+        return recorded is not None and recorded.is_named
+
+    def _js_ts_resolve_class_type_name(self, type_name: str, module_qn: str) -> str:
+        import_map = self._resolver.import_processor.import_mapping.get(module_qn, {})
+        class_qn = self._resolver._resolve_class_qn_from_type(
+            type_name, import_map, module_qn
+        )
+        if (
+            class_qn
+            and self._resolver.function_registry.get(class_qn) == NodeType.CLASS
+        ):
+            return class_qn
+        return ""
+
+    def _js_ts_declarator_type(
+        self,
+        decl: Node,
+        name: str,
+        module_qn: str,
+        caller_local_types: dict[str, str] | None,
+        outer_names: set[str],
+    ) -> str:
+        if (type_node := decl.child_by_field_name("type")) is not None:
+            raw = (safe_decode_text(type_node) or "").lstrip(":").strip()
+            return self._js_ts_resolve_class_type_name(raw, module_qn)
+        val = decl.child_by_field_name(cs.FIELD_VALUE)
+        if val is not None and val.type == cs.TS_NEW_EXPRESSION:
+            ctor = val.child_by_field_name(cs.FIELD_CONSTRUCTOR)
+            if ctor is not None:
+                return self._js_ts_resolve_class_type_name(
+                    (safe_decode_text(ctor) or "").strip(), module_qn
+                )
+        if (
+            caller_local_types
+            and name in caller_local_types
+            and name not in outer_names
+        ):
+            return caller_local_types[name]
+        return ""
+
+    def _js_ts_var_decl_shadows(
+        self,
+        stmt: Node,
+        module_qn: str,
+        caller_local_types: dict[str, str] | None,
+        outer: set[str],
+        shadows: dict[str, str],
+    ) -> None:
+        for decl in stmt.named_children:
+            if decl.type != "variable_declarator":
+                continue
+            name_node = decl.child_by_field_name(cs.FIELD_NAME)
+            names: set[str] = set()
+            if name_node is not None:
+                self._collect_js_ts_pattern_names(name_node, names)
+            for nm in names:
+                shadows[nm] = (
+                    self._js_ts_declarator_type(
+                        decl, nm, module_qn, caller_local_types, outer
+                    )
+                    if len(names) == 1
+                    else ""
+                )
+
+    def _js_ts_block_local_shadows(
+        self,
+        block: Node,
+        module_qn: str,
+        caller_local_types: dict[str, str] | None = None,
+        outer_names: set[str] | None = None,
+    ) -> dict[str, str]:
+        """Class types or shadowing `""` entries for declarations directly in `block`."""
+        shadows: dict[str, str] = {}
+        outer = outer_names or set()
+        for child in block.named_children:
+            stmt = (
+                child.child_by_field_name("declaration")
+                if child.type == "export_statement"
+                else child
+            )
+            if stmt is None:
+                continue
+            if stmt.type in ("lexical_declaration", "variable_declaration"):
+                self._js_ts_var_decl_shadows(
+                    stmt, module_qn, caller_local_types, outer, shadows
+                )
+            elif stmt.type in (
+                "function_declaration",
+                "generator_function_declaration",
+            ) or (stmt.type == "class_declaration" and block.type != "program"):
+                if nm := self._get_node_name(stmt):
+                    shadows[nm] = ""
+        return shadows
+
+    def _js_ts_catch_shadows(self, node: Node) -> dict[str, str]:
+        param = node.child_by_field_name(cs.FIELD_PARAMETER)
+        if param is None:
+            return {}
+        names: set[str] = set()
+        self._collect_js_ts_pattern_names(param, names)
+        return dict.fromkeys(names, "")
+
+    def _js_ts_enclosing_class_params(
+        self,
+        caller_node: Node,
+        module_qn: str,
+        function_types: tuple[str, ...],
+    ) -> dict[str, str]:
+        """Captured class-typed parameters and locals from enclosing JS/TS scopes."""
+        ancestors: list[Node] = []
+        cur = caller_node.parent
+        while cur is not None:
+            ancestors.append(cur)
+            cur = cur.parent
+        inherited: dict[str, str] = {}
+        for anc in reversed(ancestors):
+            if anc.type in function_types:
+                inherited.update(self._js_ts_annotated_class_params(anc, module_qn))
+            elif anc.type in ("statement_block", "program"):
+                inherited.update(self._js_ts_block_local_shadows(anc, module_qn))
+            elif anc.type == "catch_clause":
+                inherited.update(self._js_ts_catch_shadows(anc))
+        return inherited
+
+    def _js_ts_descend_scope(
+        self,
+        node: Node,
+        module_qn: str,
+        var_types: dict[str, str],
+        cur_class_ctx: str | None,
+        local_var_types: dict[str, str] | None,
+        outer_names: set[str],
+    ) -> tuple[dict[str, str], str | None]:
+        node_type = node.type
+        if node_type == "statement_block":
+            if shadows := self._js_ts_block_local_shadows(
+                node, module_qn, local_var_types, outer_names
+            ):
+                return {**var_types, **shadows}, cur_class_ctx
+        elif node_type == "catch_clause":
+            if shadows := self._js_ts_catch_shadows(node):
+                return {**var_types, **shadows}, cur_class_ctx
+        return var_types, cur_class_ctx
+
     @_site_scoped
     def _ingest_js_ts_getter_reads(
         self,
@@ -14987,34 +15136,47 @@ class CallProcessor:
         # operations like `rename` see every read and write occurrence.
         function_types = lang_config.function_node_types
         class_types = lang_config.class_node_types
+        enclosing = self._js_ts_enclosing_class_params(
+            caller_node, module_qn, function_types
+        )
+        own_params = self._js_ts_annotated_class_params(caller_node, module_qn)
         base_types = {
-            **self._js_ts_annotated_class_params(caller_node, module_qn),
+            **enclosing,
+            **own_params,
             **(local_var_types or {}),
         }
-        stack: list[tuple[Node, dict[str, str]]] = (
-            [(caller_node, base_types)]
+        outer_names = set(enclosing) | set(own_params)
+        stack: list[tuple[Node, dict[str, str], str | None]] = (
+            [(caller_node, base_types, class_context)]
             if include_root
-            else [(child, base_types) for child in caller_node.children]
+            else [(child, base_types, class_context) for child in caller_node.children]
         )
         while stack:
-            node, var_types = stack.pop()
+            node, var_types, cur_class_ctx = stack.pop()
             self._site_node = node
             node_type = node.type
-            # A nested class, NON-arrow function, or name-bound arrow (`read =
-            # () => ...`, `const f = () => ...`) owns its own reads (and gets
-            # its own caller pass), so do not descend. An anonymous callback
-            # arrow is transparent (it captures the enclosing `this` and shares
-            # outer locals), so descend into it or getter reads in `.map`/
-            # `.find`/`.forEach` callbacks are missed.
-            if (
-                node_type in function_types and node_type != cs.TS_ARROW_FUNCTION
-            ) or node_type in class_types:
+            if node_type in class_types:
                 continue
-            if node_type == cs.TS_ARROW_FUNCTION:
-                if self._js_ts_arrow_binding_name(node):
+            # A nested function/arrow with its own caller pass owns its own
+            # reads. An anonymous callback (arrow OR nameless `function ()`)
+            # bubbles up to the enclosing caller; non-arrows rebind `this` so
+            # clear `cur_class_ctx` while keeping captured `var_types`.
+            if node_type in function_types:
+                if self._js_ts_owns_accessor_pass(node, module_qn):
                     continue
-                if arrow_params := self._js_ts_annotated_class_params(node, module_qn):
-                    var_types = {**var_types, **arrow_params}
+                if cb_params := self._js_ts_annotated_class_params(node, module_qn):
+                    var_types = {**var_types, **cb_params}
+                if node_type != cs.TS_ARROW_FUNCTION:
+                    cur_class_ctx = None
+            else:
+                var_types, cur_class_ctx = self._js_ts_descend_scope(
+                    node,
+                    module_qn,
+                    var_types,
+                    cur_class_ctx,
+                    local_var_types,
+                    outer_names,
+                )
             if node_type == cs.TS_MEMBER_EXPRESSION:
                 self._emit_js_ts_getter_read(
                     node,
@@ -15022,10 +15184,10 @@ class CallProcessor:
                     caller_qn,
                     module_qn,
                     var_types,
-                    class_context,
+                    cur_class_ctx,
                     prop_names,
                 )
-            stack.extend((child, var_types) for child in node.children)
+            stack.extend((child, var_types, cur_class_ctx) for child in node.children)
 
     def _emit_js_ts_accessor_targets(
         self,

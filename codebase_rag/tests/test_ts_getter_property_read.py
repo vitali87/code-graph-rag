@@ -636,3 +636,92 @@ def test_class_field_initializers_emit_accessor_references_without_duplicates(
             (view_read, 11, exact),
         ]
     )
+
+
+def test_nameless_callbacks_and_named_arrows_capture_class_params_with_shadowing(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "closures.ts": (
+            "export class Box {\n"
+            "  private _v = 1;\n"
+            "  get value(): number { return this._v; }\n"
+            "  set value(v: number) { this._v = v; }\n"
+            "  reboundThis(items: number[]): number[] {\n"
+            "    return items.map(function () { return (this as { value: number }).value; });\n"
+            "  }\n"
+            "}\n"
+            "export function useCallback(box: Box, items: number[]): number[] {\n"
+            "  return items.map(function () { return box.value; });\n"
+            "}\n"
+            "export function runArrow(b: Box) {\n"
+            "  const read = () => b.value + 1;\n"
+            "  const shadowParam = (b: { value: number }) => b.value;\n"
+            "  const shadowLocal = () => { const b = { value: 2 }; return b.value; };\n"
+            "  return [read, shadowParam, shadowLocal];\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    box_get = f"{PROJECT}.closures.Box.value"
+    use_cb = f"{PROJECT}.closures.useCallback"
+    run_read = f"{PROJECT}.closures.runArrow.read"
+    exact = cs.EdgeResolution.EXACT.value
+
+    got = sorted(
+        (caller, line, res)
+        for caller, target, line, _col, res in refs
+        if target == box_get
+    )
+    assert got == sorted(
+        [
+            (use_cb, 10, exact),
+            (run_read, 13, exact),
+        ]
+    )
+
+    # Also verify default rename (without allow_heuristic) rewrites both sites cleanly.
+    rename_files = {
+        "box.ts": (
+            "export class Box {\n"
+            "  private _v = 1;\n"
+            "  get value(): number { return this._v; }\n"
+            "}\n"
+            "export function useCallback(box: Box, items: number[]): number[] {\n"
+            "  return items.map(function () { return box.value; });\n"
+            "}\n"
+            "export function runArrow(b: Box) {\n"
+            "  const read = () => b.value + 1;\n"
+            "  return read;\n"
+            "}\n"
+        ),
+    }
+    from codebase_rag.editing.rename import rename as rename_symbol
+    from evals.cgr_graph import _StatefulIngestor
+
+    sub = tmp_path / "rename_sub"
+    sub.mkdir()
+    for rel, content in rename_files.items():
+        (sub / rel).write_text(content, encoding="utf-8")
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=sub,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+    report = rename_symbol(
+        sub,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.box.Box.value",
+        "amount",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    updated = (sub / "box.ts").read_text(encoding="utf-8")
+    assert "return items.map(function () { return box.amount; });" in updated
+    assert "const read = () => b.amount + 1;" in updated
