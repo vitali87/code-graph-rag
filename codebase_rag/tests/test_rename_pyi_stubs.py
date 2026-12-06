@@ -1,0 +1,178 @@
+"""Tests for `.pyi` stub editing and `.rst` doc mentions in Python `rename` (#3333)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from codebase_rag.editing.rename import rename
+from codebase_rag.editing.transaction import undo_last
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
+from evals.cgr_graph import _StatefulIngestor
+
+PROJECT = "stubproj"
+
+
+def _index(
+    temp_repo: Path, files: dict[str, str]
+) -> tuple[Path, _StatefulIngestor, GraphUpdater]:
+    root = temp_repo / PROJECT
+    root.mkdir(parents=True, exist_ok=True)
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+    return root, store, updater
+
+
+def test_rename_function_updates_sibling_pyi_stub_reexports_all_and_undoes(
+    temp_repo: Path,
+) -> None:
+    root, store, updater = _index(
+        temp_repo,
+        {
+            "pkg/__init__.py": "from .geo import distance\n__all__ = ['distance']\n",
+            "pkg/__init__.pyi": (
+                "from .geo import distance as distance\n__all__ = ['distance']\n"
+            ),
+            "pkg/geo.py": (
+                "__all__ = ['distance']\n\ndef distance(a, b):\n    return abs(a - b)\n"
+            ),
+            "pkg/geo.pyi": (
+                "from typing import overload\n\n"
+                "__all__ = ['distance']\n\n"
+                "@overload\n"
+                "def distance(a: int, b: int) -> int: ...\n"
+                "@overload\n"
+                "def distance(a: float, b: float) -> float: ...\n"
+            ),
+            "app.py": (
+                "from pkg.geo import distance\n\n"
+                "def main() -> float:\n"
+                "    return distance(3.0, 1.0)\n"
+            ),
+            "docs/api.rst": "See ``pkg.geo.distance`` for details.\n",
+        },
+    )
+
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.geo.distance",
+        "dist",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    assert report.verdict is not None and report.verdict.ok
+    assert not report.graph_incomplete
+    assert "pkg/geo.pyi" in report.files
+    assert "pkg/__init__.pyi" in report.files
+    assert any(s.kind == "stub" and s.path == "pkg/geo.pyi" for s in report.sites)
+    assert "docs/api.rst:1" in report.doc_mentions
+
+    geo_pyi = (root / "pkg/geo.pyi").read_text(encoding="utf-8")
+    assert "def dist(a: int, b: int) -> int: ..." in geo_pyi
+    assert "def dist(a: float, b: float) -> float: ..." in geo_pyi
+    assert "__all__ = ['dist']" in geo_pyi
+    assert "distance" not in geo_pyi
+
+    init_pyi = (root / "pkg/__init__.pyi").read_text(encoding="utf-8")
+    assert "from .geo import dist as dist" in init_pyi
+    assert "__all__ = ['dist']" in init_pyi
+
+    # Undo restores both `.py` and `.pyi` files atomically.
+    undone = undo_last(root)
+    assert undone and undone[0].applied
+    assert "def distance(a: int, b: int) -> int: ..." in (
+        root / "pkg/geo.pyi"
+    ).read_text(encoding="utf-8")
+    assert "from .geo import distance as distance" in (
+        root / "pkg/__init__.pyi"
+    ).read_text(encoding="utf-8")
+
+
+def test_rename_class_method_updates_class_in_pyi_and_init_pyi(
+    temp_repo: Path,
+) -> None:
+    root, store, updater = _index(
+        temp_repo,
+        {
+            "pkg/__init__.py": "def helper(x):\n    return x\n",
+            "pkg/__init__.pyi": "def helper(x: int) -> int: ...\n",
+            "pkg/shapes.py": ("class Point:\n    def norm(self):\n        return 1\n"),
+            "pkg/shapes.pyi": (
+                "import sys\n\n"
+                "class Point:\n"
+                "    if sys.version_info >= (3, 12):\n"
+                "        def norm(self) -> float: ...\n"
+            ),
+        },
+    )
+
+    m_report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.shapes.Point.norm",
+        "length",
+        reingest=updater.reingest,
+    )
+    assert m_report.applied, m_report.message
+    assert "def length(self) -> float: ..." in (root / "pkg/shapes.pyi").read_text(
+        encoding="utf-8"
+    )
+
+    init_report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.helper",
+        "assist",
+        reingest=updater.reingest,
+    )
+    assert init_report.applied, init_report.message
+    assert "def assist(x: int) -> int: ..." in (root / "pkg/__init__.pyi").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_standalone_pyi_without_py_implementation_still_renames(
+    temp_repo: Path,
+) -> None:
+    root, store, updater = _index(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/ext.pyi": "def native_op(x: int) -> int: ...\n",
+            "use.py": (
+                "from pkg.ext import native_op\n\n"
+                "def call() -> int:\n"
+                "    return native_op(1)\n"
+            ),
+        },
+    )
+
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.ext.native_op",
+        "fast_op",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    assert "def fast_op(x: int) -> int: ..." in (root / "pkg/ext.pyi").read_text(
+        encoding="utf-8"
+    )
+    assert "return fast_op(1)" in (root / "use.py").read_text(encoding="utf-8")

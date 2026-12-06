@@ -79,7 +79,13 @@ from .occurrences import (
     declares_target,
     find_occurrences,
 )
-from .patcher import Patcher, PatcherError, byte_to_line_col, line_col_to_byte
+from .patcher import (
+    Patcher,
+    PatcherError,
+    byte_to_line_col,
+    line_col_to_byte,
+)
+from .pyi_stubs import stub_declaration_sites, stub_reexport_sites
 from .sites import AMBIGUOUS, Hierarchy, call_node_at, calls_starting_at, hierarchy
 from .transaction import (
     EditTransaction,
@@ -2280,7 +2286,10 @@ class Renamer:
     def _doc_mentions(self, old_name: str) -> list[str]:
         pattern = re.compile(_IDENTIFIER_RE % re.escape(old_name))
         found: list[str] = []
-        for path in sorted(self.repo_root.rglob("*.md")):
+        doc_files = sorted(
+            {*self.repo_root.rglob("*.md"), *self.repo_root.rglob("*.rst")}
+        )
+        for path in doc_files:
             # This scan lists the repository itself, and opening a named pipe
             # it finds blocks until something writes to it (issue #3737).
             if not is_regular_file(path) or any(
@@ -2323,6 +2332,7 @@ class Renamer:
             for s in sites
             if s.resolution != _CHAIN or (s.path, s.line, s.col) not in covered
         ]
+        sites.extend(self._pyi_stub_sites(members, old_name, sites))
         self._refuse_unrewritable_sites(qn, members, old_name, sites, unlocatable)
         ambiguous = [
             s for s in sites if s.resolution in AMBIGUOUS or s.resolution == _CHAIN
@@ -2418,6 +2428,56 @@ class Renamer:
             unplanned=tuple(unplanned),
             companions=companions,
         )
+
+    def _pyi_stub_sites(
+        self,
+        members: list[str],
+        old_name: str,
+        existing: list[RenameSite],
+    ) -> list[RenameSite]:
+        """Exact sites in skipped sibling `.pyi` stubs and cross-stub re-exports (#3333)."""
+        py_parser = load_parsers()[0].get(cs.SupportedLanguage.PYTHON)
+        if py_parser is None:
+            return []
+        seen = {(s.path, s.line, s.col) for s in existing}
+        planned: list[RenameSite] = []
+        for member in members:
+            module_qn, module_path = self._module_of(member)
+            if (
+                not module_qn
+                or not module_path
+                or Path(module_path).suffix != cs.EXT_PY
+            ):
+                continue
+            stubs = _stubs_of(self.repo_root, module_path)
+            raw_sites = stub_declaration_sites(
+                self.repo_root, stubs, member, module_qn, py_parser
+            )
+            reexports, _paths = stub_reexport_sites(
+                self.repo_root,
+                self.project,
+                module_qn,
+                module_path,
+                member,
+                old_name,
+                py_parser,
+            )
+            for item in (*raw_sites, *reexports):
+                key = (item.path, item.line, item.col)
+                if key in seen:
+                    continue
+                seen.add(key)
+                planned.append(
+                    RenameSite(
+                        "stub",
+                        item.path,
+                        item.line,
+                        item.col,
+                        item.owner,
+                        cs.EdgeResolution.EXACT,
+                    )
+                )
+        return planned
 
     def _refuse_go_implementers_unknown(self, qn: str, members: list[str]) -> None:
         """Refuse when a Go interface whose implementers cgr cannot tell
@@ -3311,7 +3371,10 @@ class Renamer:
         # complete one when the new name was ALREADY exported before the
         # rename ran (Greptile and CGR-3, PR #1547).
         self._all_rewrites = {}
-        for path in sorted(self._all_paths(list(report.hierarchy), old_name)):
+        all_paths = self._all_paths(list(report.hierarchy), old_name)
+        if all_paths:
+            all_paths.update(s.path for s in report.sites if s.kind == "stub")
+        for path in sorted(all_paths):
             offsets = rewriter.rename_in_all(path, old_name, new_name)
             if offsets:
                 self._all_rewrites[path] = offsets
