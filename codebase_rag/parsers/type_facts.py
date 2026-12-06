@@ -48,7 +48,6 @@ from .utils import safe_decode_with_fallback
 _TYPE_NAME_RE = re.compile(r"[^\W\d]\w*(?:(?:\.|::)[^\W\d]\w*)*")
 # C# permits whitespace around `::` and `.` (e.g. `global :: Shop . Store`).
 _CSHARP_TYPE_NAME_RE = re.compile(r"[^\W\d]\w*(?:\s*(?:\.|::)\s*[^\W\d]\w*)*")
-_CSHARP_SEP_WS_RE = re.compile(r"\s*(::|\.)\s*")
 
 # A Rust path from the crate root. The registry keys modules by their file
 # path under the project (`proj.src.model.Item`), never by `crate`, so the
@@ -309,6 +308,29 @@ def _blank_declared_fields(cur: Node, buf: bytearray, base: int) -> set[int]:
     return skip_ids
 
 
+def _mask_annotation_step(
+    cur: Node,
+    shadowed: frozenset[str],
+    buf: bytearray,
+    base: int,
+    stack: list[tuple[Node, frozenset[str]]],
+) -> None:
+    if cur.type in _DECLARED_NAME_NODE_TYPES or _is_shadowed_type_ref(cur, shadowed):
+        _blank_bytes(buf, base, cur)
+        return
+    if cur.type == "infer_type":
+        if cur.named_children:
+            _blank_bytes(buf, base, cur.named_children[0])
+            stack.extend((c, shadowed) for c in cur.named_children[1:])
+        return
+    if cur.type == "string" and shadowed:
+        _blank_shadowed_quoted_names(cur, shadowed, buf, base)
+    skip_ids = _blank_declared_fields(cur, buf, base)
+    for child in cur.named_children:
+        if child.id not in skip_ids:
+            stack.append((child, _child_shadowed_names(cur, child, shadowed)))
+
+
 def _mask_annotation_ast(node: Node) -> str:
     """Decode `node` with non-type declared names blanked in place (byte-exact)."""
     raw_bytes = node.text
@@ -319,22 +341,7 @@ def _mask_annotation_ast(node: Node) -> str:
     stack: list[tuple[Node, frozenset[str]]] = [(node, _enclosing_type_params(node))]
     while stack:
         cur, shadowed = stack.pop()
-        if cur.type in _DECLARED_NAME_NODE_TYPES or _is_shadowed_type_ref(
-            cur, shadowed
-        ):
-            _blank_bytes(buf, base, cur)
-            continue
-        if cur.type == "infer_type":
-            if cur.named_children:
-                _blank_bytes(buf, base, cur.named_children[0])
-                stack.extend((c, shadowed) for c in cur.named_children[1:])
-            continue
-        if cur.type == "string" and shadowed:
-            _blank_shadowed_quoted_names(cur, shadowed, buf, base)
-        skip_ids = _blank_declared_fields(cur, buf, base)
-        for child in cur.named_children:
-            if child.id not in skip_ids:
-                stack.append((child, _child_shadowed_names(cur, child, shadowed)))
+        _mask_annotation_step(cur, shadowed, buf, base, stack)
     return buf.decode(cs.ENCODING_UTF8, errors="replace")
 
 
@@ -627,7 +634,7 @@ def type_reference_names(annotation: str) -> list[str]:
 
 def _normalize_type_ref_name(raw: str, *, is_csharp: bool) -> str:
     if is_csharp:
-        compact = _CSHARP_SEP_WS_RE.sub(r"\1", raw)
+        compact = "".join(raw.split())
         if compact.startswith(_CSHARP_GLOBAL_ROOT):
             rest = compact[len(_CSHARP_GLOBAL_ROOT) :].replace(
                 cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT
@@ -1135,6 +1142,29 @@ _PY_LITERAL_TARGETS = frozenset({"typing.Literal", "typing_extensions.Literal"})
 _PY_ANNOTATED_TARGETS = frozenset({"typing.Annotated", "typing_extensions.Annotated"})
 
 
+def _record_python_special_import(
+    local: str,
+    target: str,
+    imports: Mapping[str, str],
+    literal: set[str],
+    annotated: set[str],
+) -> None:
+    if local.startswith("*"):
+        if target in _PY_TYPING_MODULES:
+            if "Literal" not in imports:
+                literal.add("Literal")
+            if "Annotated" not in imports:
+                annotated.add("Annotated")
+        return
+    if target in _PY_LITERAL_TARGETS:
+        literal.add(local)
+    elif target in _PY_ANNOTATED_TARGETS:
+        annotated.add(local)
+    elif target in _PY_TYPING_MODULES:
+        literal.add(f"{local}.Literal")
+        annotated.add(f"{local}.Annotated")
+
+
 def _python_special_subscript_heads(
     resolver: TypeReferenceResolver,
     module_qn: str,
@@ -1144,20 +1174,7 @@ def _python_special_subscript_heads(
     annotated: set[str] = set()
     if imports:
         for local, target in imports.items():
-            if local.startswith("*"):
-                if target in _PY_TYPING_MODULES:
-                    if "Literal" not in imports:
-                        literal.add("Literal")
-                    if "Annotated" not in imports:
-                        annotated.add("Annotated")
-                continue
-            if target in _PY_LITERAL_TARGETS:
-                literal.add(local)
-            elif target in _PY_ANNOTATED_TARGETS:
-                annotated.add(local)
-            elif target in _PY_TYPING_MODULES:
-                literal.add(f"{local}.Literal")
-                annotated.add(f"{local}.Annotated")
+            _record_python_special_import(local, target, imports, literal, annotated)
     literal = {
         h
         for h in literal
@@ -1312,7 +1329,8 @@ def _emit_located_edges(
     resolved_targets: frozenset[str],
 ) -> int:
     requeued = ctx.resolver.is_unparsed(fact.qualified_name)
-    located: dict[tuple[str, SiteSpan], None] = {}
+    located: list[tuple[str, SiteSpan]] = []
+    seen_located: set[tuple[str, SiteSpan]] = set()
     for span in spans:
         if span is None:
             continue
@@ -1327,7 +1345,10 @@ def _emit_located_edges(
         ):
             if requeued and target_qn in resolved_targets:
                 continue
-            located.setdefault((target_qn, site), None)
+            entry = (target_qn, site)
+            if entry not in seen_located:
+                seen_located.add(entry)
+                located.append(entry)
     source = (fact.label, cs.KEY_QUALIFIED_NAME, fact.qualified_name)
     for target_qn, site in located:
         ctx.ingestor.ensure_relationship_batch(

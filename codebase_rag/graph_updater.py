@@ -7649,53 +7649,54 @@ class GraphUpdater:
             case _:
                 return qualified_name in self.function_registry
 
+    def _restore_single_inbound_edge(self, row: ResultRow) -> bool:
+        edge = self._restorable_edge(row)
+        if edge is None:
+            return False
+        caller_spec, rel, target_spec = edge
+        is_type_rel = rel in (
+            cs.RelationshipType.ACCEPTS.value,
+            cs.RelationshipType.RETURNS.value,
+        )
+        if is_type_rel:
+            # If a type changed kind at the same QN (e.g. Interface -> Class),
+            # the old-label MATCH would write nothing; skip restoring and let
+            # `_emit_deferred_type_edges` rebuild the edge against the new node.
+            current_kind = self.function_registry.type_kind(target_spec[2])
+            if current_kind is None or str(current_kind) != target_spec[0]:
+                return False
+        # The edge's own properties (its site, issue #1522) come back with
+        # it: per-site edges are keyed by them, so a bare re-emission
+        # would land beside the original instead of restoring it.
+        props = row.get(cs.KEY_PROPS)
+        # A gloss edge goes to the RAW ingestor. The filtering sink admits
+        # what the capture selection lets a parser EMIT, and glosses are
+        # never emitted from source: their group is off by default so
+        # indexing cannot invent them. Restoring an edge that already
+        # existed is not emitting one, and through the sink it would be
+        # dropped, orphaning the note (issue #1808).
+        writer = self.ingestor if rel in _GLOSS_RELS else self._sink
+        writer.ensure_relationship_batch(
+            caller_spec,
+            rel,
+            target_spec,
+            properties=cast(PropertyDict, props)
+            if isinstance(props, dict) and props
+            else None,
+        )
+        if is_type_rel:
+            self._restored_type_targets.setdefault(caller_spec[2], {}).setdefault(
+                rel, set()
+            ).add(target_spec[2])
+        return True
+
     def _restore_inbound_edges(self, captured: list[ResultRow]) -> None:
         # Re-emit each captured inbound edge whose target still exists after the
         # re-index (see `_restorable_edge` for what is dropped).
         self._restored_type_targets = {}
         if not captured:
             return
-        restored = 0
-        for row in captured:
-            edge = self._restorable_edge(row)
-            if edge is None:
-                continue
-            caller_spec, rel, target_spec = edge
-            is_type_rel = rel in (
-                cs.RelationshipType.ACCEPTS.value,
-                cs.RelationshipType.RETURNS.value,
-            )
-            if is_type_rel:
-                # If a type changed kind at the same QN (e.g. Interface -> Class),
-                # the old-label MATCH would write nothing; skip restoring and let
-                # `_emit_deferred_type_edges` rebuild the edge against the new node.
-                current_kind = self.function_registry.type_kind(target_spec[2])
-                if current_kind is None or str(current_kind) != target_spec[0]:
-                    continue
-            # The edge's own properties (its site, issue #1522) come back with
-            # it: per-site edges are keyed by them, so a bare re-emission
-            # would land beside the original instead of restoring it.
-            props = row.get(cs.KEY_PROPS)
-            # A gloss edge goes to the RAW ingestor. The filtering sink admits
-            # what the capture selection lets a parser EMIT, and glosses are
-            # never emitted from source: their group is off by default so
-            # indexing cannot invent them. Restoring an edge that already
-            # existed is not emitting one, and through the sink it would be
-            # dropped, orphaning the note (issue #1808).
-            writer = self.ingestor if rel in _GLOSS_RELS else self._sink
-            writer.ensure_relationship_batch(
-                caller_spec,
-                rel,
-                target_spec,
-                properties=cast(PropertyDict, props)
-                if isinstance(props, dict) and props
-                else None,
-            )
-            if is_type_rel:
-                self._restored_type_targets.setdefault(caller_spec[2], {}).setdefault(
-                    rel, set()
-                ).add(target_spec[2])
-            restored += 1
+        restored = sum(1 for row in captured if self._restore_single_inbound_edge(row))
         if restored:
             logger.info(ls.INCREMENTAL_REBUILD_INBOUND, count=restored)
 

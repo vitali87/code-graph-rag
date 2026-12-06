@@ -3681,6 +3681,21 @@ class Renamer:
                 return False
         return True
 
+    def _expected_namespace_for(self, old: str, row: ResultRow | None) -> str | None:
+        path = row.get(cs.KEY_PATH) if row is not None else None
+        if isinstance(path, str) and path.endswith(cs.EXT_CS):
+            ns = row.get(cs.KEY_NAMESPACE) if row is not None else None
+            declared = csharp_namespaced_from_graph(
+                old, path, self.project, ns if isinstance(ns, str) else None
+            )
+            if declared is not None:
+                return declared.rpartition(cs.SEPARATOR_DOT)[0]
+        mod_qn = self._module_of(old)[0]
+        if old.startswith(mod_qn + cs.SEPARATOR_DOT):
+            tail = old[len(mod_qn) + 1 :]
+            return tail.rpartition(cs.SEPARATOR_DOT)[0]
+        return None
+
     def _expected_namespaces(
         self, parents: list[tuple[str, str]], rows: list[ResultRow]
     ) -> dict[str, str]:
@@ -3691,20 +3706,9 @@ class Renamer:
         }
         namespaces: dict[str, str] = {}
         for old, _new in parents:
-            row = row_by_qn.get(old)
-            path = row.get(cs.KEY_PATH) if row is not None else None
-            if isinstance(path, str) and path.endswith(cs.EXT_CS):
-                ns = row.get(cs.KEY_NAMESPACE) if row is not None else None
-                declared = csharp_namespaced_from_graph(
-                    old, path, self.project, ns if isinstance(ns, str) else None
-                )
-                if declared is not None:
-                    namespaces[old] = declared.rpartition(cs.SEPARATOR_DOT)[0]
-                    continue
-            mod_qn = self._module_of(old)[0]
-            if old.startswith(mod_qn + cs.SEPARATOR_DOT):
-                tail = old[len(mod_qn) + 1 :]
-                namespaces[old] = tail.rpartition(cs.SEPARATOR_DOT)[0]
+            ns = self._expected_namespace_for(old, row_by_qn.get(old))
+            if ns is not None:
+                namespaces[old] = ns
         return namespaces
 
     def _parse_patched_file(
@@ -3805,6 +3809,27 @@ class Renamer:
             qn, ctx.parents, expected_namespaces=ctx.expected_namespaces
         )
 
+    def _collect_row_declared_renames(
+        self,
+        row: ResultRow,
+        sig_owners: frozenset[str],
+        sig_ctx: _SigRewriteContext,
+        parents: list[tuple[str, str]],
+        pairs: list[tuple[str, str]],
+        sig_pairs: list[tuple[str, str]],
+    ) -> None:
+        qn = row.get(cs.KEY_QUALIFIED_NAME)
+        if not isinstance(qn, str) or row.get(cs.KEY_AST_FINGERPRINT):
+            return
+        if qn in sig_owners:
+            rewritten = self._rewrite_sig_owner(qn, row, sig_ctx)
+            if rewritten != qn:
+                sig_pairs.append((qn, rewritten))
+            return
+        for old, new in parents:
+            if qn.startswith(old + cs.SEPARATOR_DOT):
+                pairs.append((qn, new + qn[len(old) :]))
+
     def _declared_renames(
         self, report: RenameReport, new_name: str
     ) -> tuple[
@@ -3846,16 +3871,9 @@ class Renamer:
             if qn not in renamed and qn_markers.natural_qn(qn) in groups:
                 # A plain `def` of the old name the rename left alone.
                 left_behind.append(qn)
-            if row.get(cs.KEY_AST_FINGERPRINT):
-                continue
-            if qn in sig_owners:
-                rewritten = self._rewrite_sig_owner(qn, row, sig_ctx)
-                if rewritten != qn:
-                    sig_pairs.append((qn, rewritten))
-                continue
-            for old, new in parents:
-                if qn.startswith(old + cs.SEPARATOR_DOT):
-                    pairs.append((qn, new + qn[len(old) :]))
+            self._collect_row_declared_renames(
+                row, sig_owners, sig_ctx, parents, pairs, sig_pairs
+            )
         pairs += [(old, new) for old, new in reindexed_names(left_behind) if old != new]
         return pairs, sig_pairs, sig_owners, expected_namespaces
 

@@ -182,10 +182,11 @@ class TestPythonClassRenameWithTypeEdgeSites:
                 ):
                     props.pop(site_key, None)
 
+        query_fn = _as_query_fn(store)
         with pytest.raises(RenameRefused) as exc_info:
             rename(
                 temp_repo,
-                _as_query_fn(store),
+                query_fn,
                 "proj",
                 "proj.m.Base",
                 "Root",
@@ -668,7 +669,8 @@ class TestMultiLanguageTypeEdgeSites:
             reingest=updater.reingest,
         )
         assert order_report.applied, order_report.message
-        assert order_report.verdict is not None and order_report.verdict.ok
+        assert order_report.verdict is not None
+        assert order_report.verdict.ok
         order_src = (temp_repo / "Order.cs").read_text(encoding="utf-8")
         assert "public class Purchase {}" in order_src
         assert "void Consume(Purchase value);" in order_src
@@ -929,7 +931,8 @@ class TestMultiLanguageTypeEdgeSites:
             reingest=updater.reingest,
         )
         assert report.applied, report.message
-        assert report.verdict is not None and report.verdict.ok
+        assert report.verdict is not None
+        assert report.verdict.ok
         order_src = (temp_repo / "Order.cs").read_text(encoding="utf-8")
         assert (
             "void Consume(Shop.Purchase a, global::Order b, global::Shop.Purchase c);"
@@ -947,7 +950,8 @@ class TestMultiLanguageTypeEdgeSites:
             reingest=updater.reingest,
         )
         assert widget_report.applied, widget_report.message
-        assert widget_report.verdict is not None and widget_report.verdict.ok
+        assert widget_report.verdict is not None
+        assert widget_report.verdict.ok
         widget_src = (temp_repo / "Shop" / "Widget.cs").read_text(encoding="utf-8")
         assert "void Use(global::Widget a, global::Shop.Gadget b);" in widget_src
 
@@ -1112,7 +1116,8 @@ class TestMultiLanguageTypeEdgeSites:
             reingest=sync_updater.reingest,
         )
         assert report.applied, report.message
-        assert report.verdict is not None and report.verdict.ok
+        assert report.verdict is not None
+        assert report.verdict.ok
         updated = (temp_repo / "consumer.py").read_text(encoding="utf-8")
         assert "def make(a: Existing, b: Delayed) -> Existing | Delayed:" in updated
 
@@ -1194,7 +1199,8 @@ class TestMultiLanguageTypeEdgeSites:
             reingest=sync_updater.reingest,
         )
         assert report.applied, report.message
-        assert report.verdict is not None and report.verdict.ok
+        assert report.verdict is not None
+        assert report.verdict.ok
         assert (
             "  Delayed a(Delayed x) { return x; } Delayed b(Delayed x) { return x; }"
             in (temp_repo / "Service.java").read_text(encoding="utf-8")
@@ -1277,7 +1283,8 @@ class TestMultiLanguageTypeEdgeSites:
             reingest=updater.reingest,
         )
         assert dotted_report.applied, dotted_report.message
-        assert dotted_report.verdict is not None and dotted_report.verdict.ok
+        assert dotted_report.verdict is not None
+        assert dotted_report.verdict.ok
         assert "void Use(global.Shop.Pass t);" in (
             temp_repo / "DottedGlobal.cs"
         ).read_text(encoding="utf-8")
@@ -1293,7 +1300,8 @@ class TestMultiLanguageTypeEdgeSites:
             reingest=updater.reingest,
         )
         assert mixed_report.applied, mixed_report.message
-        assert mixed_report.verdict is not None and mixed_report.verdict.ok
+        assert mixed_report.verdict is not None
+        assert mixed_report.verdict.ok
         mixed_src = (temp_repo / "MixedOverload.cs").read_text(encoding="utf-8")
         assert (
             "void M(Shop.Purchase a, Order b); void M(Shop.Purchase a, Purchase b);"
@@ -1311,7 +1319,8 @@ class TestMultiLanguageTypeEdgeSites:
             reingest=updater.reingest,
         )
         assert spaced_report.applied, spaced_report.message
-        assert spaced_report.verdict is not None and spaced_report.verdict.ok
+        assert spaced_report.verdict is not None
+        assert spaced_report.verdict.ok
         assert "void Spaced(global :: Shop . Vault a);" in (
             temp_repo / "SpacedAndArity.cs"
         ).read_text(encoding="utf-8")

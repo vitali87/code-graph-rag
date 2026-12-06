@@ -203,6 +203,19 @@ _SIG_TOKEN = re.compile(r"\w+|\W+")
 _QUAL_SEPARATORS = frozenset({".", "::"})
 
 
+def _matching_close_paren(qn: str, start: int) -> int:
+    depth = 0
+    for idx in range(start, len(qn)):
+        ch = qn[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return idx
+    return -1
+
+
 def _split_signature_qn(qn: str) -> tuple[str, str, str] | None:
     """Split `<head>(<param_types>)<tail>` around the method signature paren group.
 
@@ -211,17 +224,7 @@ def _split_signature_qn(qn: str) -> tuple[str, str, str] | None:
     """
     pos = 0
     while (start := qn.find("(", pos)) != -1:
-        depth = 0
-        end = -1
-        for idx in range(start, len(qn)):
-            ch = qn[idx]
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    end = idx
-                    break
+        end = _matching_close_paren(qn, start)
         if end == -1:
             return None
         if start > 0 and qn[start - 1] != cs.SEPARATOR_DOT:

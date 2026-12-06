@@ -60,11 +60,9 @@ def _csharp_base_type_node(node: Node) -> Node | None:
             return ident if ident and ident.text else None
         case cs.TS_CSHARP_QUALIFIED_NAME:
             name_node = node.child_by_field_name(cs.FIELD_NAME)
-            return (
-                _csharp_base_type_node(name_node)
-                if name_node is not None
-                else (node if node.text else None)
-            )
+            if name_node is not None:
+                return _csharp_base_type_node(name_node)
+            return node if node.text else None
         case cs.TS_CSHARP_PRIMARY_CONSTRUCTOR_BASE_TYPE:
             return next(
                 (
@@ -358,6 +356,20 @@ def _extend_other_language_parents(
         )
 
 
+def _append_php_bases(
+    children: list[Node],
+    module_qn: str,
+    resolve_to_qn: Callable[[str, str], str],
+    parent_classes: list[tuple[str, SiteSpan | None]],
+) -> None:
+    for child in children:
+        base = _php_base_node(child)
+        if base is not None and (base_name := safe_decode_text(base)):
+            parent_classes.append(
+                (resolve_to_qn(base_name, module_qn), _node_site(base))
+            )
+
+
 def _extend_php_parents(
     class_node: Node,
     module_qn: str,
@@ -367,26 +379,19 @@ def _extend_php_parents(
     # PHP `extends` (a class's superclass or an interface's superinterfaces)
     # is a base_clause listing `name` nodes; both are inheritance.
     if base_clause := find_child_by_type(class_node, cs.TS_PHP_BASE_CLAUSE):
-        for child in base_clause.children:
-            base = _php_base_node(child)
-            if base is not None and (parent_name := safe_decode_text(base)):
-                parent_classes.append(
-                    (resolve_to_qn(parent_name, module_qn), _node_site(base))
-                )
+        _append_php_bases(
+            base_clause.children, module_qn, resolve_to_qn, parent_classes
+        )
 
     # A PHP `use Describes;` in a class body copies the trait's methods into
     # the class, so `$this->describe()` reaches them as a mixin's would
     # (issue #3169).
     if body := find_child_by_type(class_node, cs.TS_PHP_DECLARATION_LIST):
         for use in body.children:
-            if use.type != cs.TS_PHP_USE_DECLARATION:
-                continue
-            for child in use.children:
-                base = _php_base_node(child)
-                if base is not None and (trait_name := safe_decode_text(base)):
-                    parent_classes.append(
-                        (resolve_to_qn(trait_name, module_qn), _node_site(base))
-                    )
+            if use.type == cs.TS_PHP_USE_DECLARATION:
+                _append_php_bases(
+                    use.children, module_qn, resolve_to_qn, parent_classes
+                )
 
 
 def _extend_julia_parent(
