@@ -1220,8 +1220,8 @@ SIGNATURE_CLI_WRONG_ROOT = (
 )
 SIGNATURE_UNSUPPORTED_LANGUAGE = (
     "Cannot change the signature of {qn}: {path} is in a language it does not "
-    "support yet; Python, JavaScript, TypeScript, Go and Rust are supported "
-    "(issue #{issue})"
+    "support yet; Python, JavaScript, TypeScript, Go, Rust, Java, C#, C and "
+    "C++ are supported (issue #{issue})"
 )
 SIGNATURE_DEFINITION_UNREADABLE = (
     "Cannot change the signature of {qn}: its file {path} cannot be read "
@@ -1423,6 +1423,13 @@ SIGNATURE_GO_RETURN_CONFLICT = (
 )
 SIGNATURE_RUST_SELF_CONFLICT = (
     "Cannot add parameter `self` to {qn}: `self` is reserved for the method receiver"
+)
+SIGNATURE_OVERLOAD_COLLISION = (
+    "Cannot change the signature of {qn}: another definition `{target}` "
+    "already has that parameter signature"
+)
+SIGNATURE_DIALECT_OPERATOR = (
+    "Cannot change the signature of {qn}: an operator overload has fixed arity"
 )
 SIGNATURE_PLANNED = "{count} site(s) would be rewritten, {skipped} left unmapped"
 SIGNATURE_PARSE_FAILED = "Signature change rolled back: {files} would no longer parse"
