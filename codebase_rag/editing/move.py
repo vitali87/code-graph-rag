@@ -40,9 +40,9 @@ from ..types_defs import ResultRow
 from ..utils.path_utils import base_module_qn
 from .contract import (
     Reingest,
-    RenameHints,
     Verdict,
-    measure_transaction,
+    measure,
+    measuring_transaction,
     move_expectation,
     verify,
 )
@@ -2723,19 +2723,20 @@ class Mover:
             else ()
         )
         try:
-            delta = measure_transaction(
-                self.fetch_all,
-                self.project,
-                self.repo_root,
-                report.files,
-                self.reingest,
-                report.transaction_id,
-                # An empty class has no fingerprint and no members to match
-                # the two sides by, so the delta cannot infer this rename;
-                # without it the move of one reads as a removal plus an
-                # addition.
-                RenameHints(declared=(renamed,), reshaped=reshaped),
-            )
+            with measuring_transaction(report.transaction_id):
+                delta = measure(
+                    self.fetch_all,
+                    self.project,
+                    self.repo_root,
+                    report.files,
+                    self.reingest,
+                    # An empty class has no fingerprint and no members to match
+                    # the two sides by, so the delta cannot infer this rename;
+                    # without it the move of one reads as a removal plus an
+                    # addition.
+                    declared_renames=(renamed,),
+                    reshaped_renames=reshaped,
+                )
         # The move has landed; a graph that cannot be measured is reported,
         # never raised past the committed edit (as for change_signature).
         except Exception as error:  # noqa: BLE001

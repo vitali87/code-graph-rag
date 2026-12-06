@@ -29,10 +29,6 @@ from tree_sitter import Node
 from . import constants as cs
 from .language_spec import get_language_for_extension
 from .parser_loader import load_parsers
-from .parsers.python_source_roots import (
-    discover_python_source_roots,
-    resolve_via_source_roots,
-)
 from .types_defs import JsonValue
 from .utils.json_io import loads_json, strip_jsonc
 from .utils.source_encoding import decode_source
@@ -304,9 +300,14 @@ class _AnalyzerContext:
         self.module_paths = module_paths
         self.path_to_module = {p: qn for qn, p in module_paths.items() if p}
         self.project_prefix = _detect_project_prefix(module_paths)
-        self.py_source_roots = (
-            discover_python_source_roots(repo_root) if repo_root is not None else {}
-        )
+        if repo_root is not None:
+            # Deferred so importing structural_delta does not pull the parser
+            # package in at CLI start-up (test_cli_startup_imports).
+            from .parsers.python_source_roots import discover_python_source_roots
+
+            self.py_source_roots = discover_python_source_roots(repo_root)
+        else:
+            self.py_source_roots = {}
         self.first_party_py_tops = _collect_py_top_segments(
             module_paths, self.project_prefix
         ) | frozenset(self.py_source_roots.keys())
@@ -349,6 +350,8 @@ class _AnalyzerContext:
             top = module_name.split(cs.SEPARATOR_DOT, 1)[0]
             if self._has_root_py_top(top):
                 return root_qn
+            from .parsers.python_source_roots import resolve_via_source_roots
+
             mapped = resolve_via_source_roots(
                 self.repo_root, self.py_source_roots, module_name
             )
@@ -4138,7 +4141,7 @@ def _missing_import_refs(
         if ref is None:
             continue
         if binding.importer_path not in after.paths:
-            if _unchanged_importer_was_valid_before(binding, before, before_ctx):
+            if _unchanged_importer_was_valid_before(binding, before, ctx, before_ctx):
                 unchanged_found.append(ref)
             continue
         if base_source is None or before_ctx is None:
@@ -4161,12 +4164,44 @@ def _missing_import_refs(
     ]
 
 
+def _base_matches_before_defs(
+    module_qn: str,
+    module_path: str,
+    before: Snapshot,
+    after_ctx: _AnalyzerContext,
+    before_ctx: _AnalyzerContext,
+) -> bool:
+    """False when `before` already holds a top-level definition absent from `base_source`
+    (meaning the graph was indexed past `base_source`, not at it)."""
+    prefix = f"{module_qn}{cs.SEPARATOR_DOT}"
+    top_defs = {
+        defn.name
+        for qn, defn in before.definitions.items()
+        if defn.path == module_path
+        and qn.startswith(prefix)
+        and cs.SEPARATOR_DOT not in qn[len(prefix) :]
+    }
+    if not top_defs:
+        return True
+    lang = get_language_for_extension(Path(module_path).suffix)
+    if lang == cs.SupportedLanguage.PYTHON:
+        return top_defs <= before_ctx.py_surface(module_qn, module_path).names
+    if lang in cs.JS_TS_LANGUAGES:
+        after_exports = after_ctx.js_surface(module_qn, module_path).names
+        before_exports = before_ctx.js_surface(module_qn, module_path).names
+        return (top_defs & after_exports) <= before_exports
+    return True
+
+
 def _unchanged_importer_was_valid_before(
     binding: ImportBinding,
     before: Snapshot,
+    after_ctx: _AnalyzerContext,
     before_ctx: _AnalyzerContext | None,
 ) -> bool:
-    if before_ctx is not None:
+    if before_ctx is not None and _base_matches_before_defs(
+        binding.module, binding.module_path, before, after_ctx, before_ctx
+    ):
         return _check_import_binding(binding, before_ctx) is None
     return (
         f"{binding.module}{cs.SEPARATOR_DOT}{binding.imported_name}"

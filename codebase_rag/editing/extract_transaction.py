@@ -15,7 +15,8 @@ from .contract import (
     Expectation,
     Reingest,
     Verdict,
-    measure_transaction,
+    measure,
+    measuring_transaction,
     verify,
 )
 from .patcher import Patcher
@@ -68,9 +69,8 @@ def _enforce(
     failure: str,
 ) -> Enforced:
     try:
-        delta = measure_transaction(
-            fetch_all, project, repo_root, files, reingest, transaction_id
-        )
+        with measuring_transaction(transaction_id):
+            delta = measure(fetch_all, project, repo_root, files, reingest)
     # The edit has landed; a graph that cannot be measured is reported, never
     # raised past the committed edit (as for change_signature and move).
     except Exception as error:  # noqa: BLE001

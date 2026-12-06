@@ -15,7 +15,8 @@ from ..graph_updater import ReingestAborted
 from .contract import (
     Reingest,
     change_signature_expectation,
-    measure_transaction,
+    measure,
+    measuring_transaction,
     verify,
 )
 from .signature_spec import _CALL, SignatureReport
@@ -38,14 +39,14 @@ def enforce_contract(
 ) -> SignatureReport:
     """Measure an applied change and undo it when its postcondition fails."""
     try:
-        delta = measure_transaction(
-            fetch_all,
-            project,
-            repo_root,
-            report.files,
-            reingest,
-            report.transaction_id,
-        )
+        with measuring_transaction(report.transaction_id):
+            delta = measure(
+                fetch_all,
+                project,
+                repo_root,
+                report.files,
+                reingest,
+            )
     # The transaction has landed; a graph that cannot be measured is
     # reported, never raised past the committed edit.
     except Exception as error:  # noqa: BLE001

@@ -63,9 +63,9 @@ from ..utils.path_utils import (
 from ..utils.source_encoding import python_source_view
 from .contract import (
     Reingest,
-    RenameHints,
     Verdict,
-    measure_transaction,
+    measure,
+    measuring_transaction,
     rename_expectation,
     verify,
 )
@@ -3674,15 +3674,15 @@ class Renamer:
         assert self.reingest is not None
         try:
             pairs = self._declared_renames(report, new_name)
-            delta = measure_transaction(
-                self.fetch_all,
-                self.project,
-                self.repo_root,
-                report.files,
-                self.reingest,
-                report.transaction_id,
-                RenameHints(declared=pairs),
-            )
+            with measuring_transaction(report.transaction_id):
+                delta = measure(
+                    self.fetch_all,
+                    self.project,
+                    self.repo_root,
+                    report.files,
+                    self.reingest,
+                    declared_renames=pairs,
+                )
         # The transaction has landed; a graph that cannot be measured is
         # reported, never raised past the committed edit.
         except Exception as error:  # noqa: BLE001

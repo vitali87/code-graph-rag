@@ -15,7 +15,9 @@ must introduce no duplicate group and leave every file parsing.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import NamedTuple
 
@@ -414,6 +416,21 @@ def _transaction_base_source(
     return None
 
 
+_ACTIVE_TRANSACTION_ID: ContextVar[str] = ContextVar(
+    "_active_transaction_id", default=""
+)
+
+
+@contextmanager
+def measuring_transaction(transaction_id: str) -> Generator[None]:
+    """Bind `transaction_id` so `measure` reads its recorded pre-edit baseline."""
+    token = _ACTIVE_TRANSACTION_ID.set(transaction_id)
+    try:
+        yield
+    finally:
+        _ACTIVE_TRANSACTION_ID.reset(token)
+
+
 def measure(
     fetch_all: QueryFn,
     project_name: str,
@@ -433,6 +450,7 @@ def measure(
     the snapshots cannot pair them by shape either.
     """
     paths = sorted(set(files))
+    tx_id = _ACTIVE_TRANSACTION_ID.get()
     return observe(
         fetch_all,
         project_name,
@@ -441,6 +459,7 @@ def measure(
         repo_root=repo_root,
         declared_renames=frozenset(declared_renames),
         reshaped_renames=frozenset(reshaped_renames),
+        base_source=_transaction_base_source(repo_root, tx_id) if tx_id else None,
     )
 
 
@@ -454,16 +473,15 @@ def measure_transaction(
     renames: RenameHints | None = None,
 ) -> StructuralDelta:
     """`measure` with pre-edit baseline bytes loaded from `transaction_id`."""
-    paths = sorted(set(files))
-    declared = frozenset(renames.declared) if renames is not None else frozenset()
-    reshaped = frozenset(renames.reshaped) if renames is not None else frozenset()
-    return observe(
-        fetch_all,
-        project_name,
-        paths,
-        lambda: reingest(paths),
-        repo_root=repo_root,
-        declared_renames=declared,
-        base_source=_transaction_base_source(repo_root, transaction_id),
-        reshaped_renames=reshaped,
-    )
+    declared = renames.declared if renames is not None else ()
+    reshaped = renames.reshaped if renames is not None else ()
+    with measuring_transaction(transaction_id):
+        return measure(
+            fetch_all,
+            project_name,
+            repo_root,
+            files,
+            reingest,
+            declared_renames=declared,
+            reshaped_renames=reshaped,
+        )

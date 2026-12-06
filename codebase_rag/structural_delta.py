@@ -4880,7 +4880,7 @@ def observe(
     if base_source is not None and repo_root is not None:
         # A path the re-ingest skipped under the project's exclusions is not
         # in the graph, so its syntax is nothing the check measures.
-        skipped = set(report.skipped)
+        skipped = set(report.skipped) if report is not None else set()
         indexed = [path for path in path_list if path not in skipped]
         _report_parse_errors(
             delta,
