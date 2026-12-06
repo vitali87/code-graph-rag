@@ -2334,7 +2334,13 @@ class Renamer:
             if s.resolution != _CHAIN or (s.path, s.line, s.col) not in covered
         ]
         self._stub_preserved: set[tuple[str, int, int]] = set()
-        sites.extend(self._pyi_stub_sites(members, old_name, sites))
+        self._stub_reexport_all_paths: set[str] = set()
+        self._unmatched_stubs: set[str] = set()
+        sites.extend(
+            self._pyi_stub_sites(
+                qn, members, old_name, new_name, sites, allow_heuristic
+            )
+        )
         self._refuse_unrewritable_sites(qn, members, old_name, sites, unlocatable)
         ambiguous = [
             s for s in sites if s.resolution in AMBIGUOUS or s.resolution == _CHAIN
@@ -2409,6 +2415,10 @@ class Renamer:
             )
             for site, module in imports
         )
+        doc_mentions = list(self._doc_mentions(old_name))
+        for stub_path in sorted(self._unmatched_stubs):
+            if stub_path not in doc_mentions:
+                doc_mentions.append(stub_path)
         return RenameReport(
             qualified_name=qn,
             old_name=old_name,
@@ -2423,7 +2433,7 @@ class Renamer:
             sites=tuple(sites),
             ambiguous=tuple(ambiguous),
             unlocatable=tuple(unlocatable),
-            doc_mentions=tuple(self._doc_mentions(old_name)),
+            doc_mentions=tuple(doc_mentions),
             hierarchy=tuple(members),
             diff="",
             message=cs.RENAME_PLANNED.format(count=len(sites)),
@@ -2433,9 +2443,12 @@ class Renamer:
 
     def _pyi_stub_sites(
         self,
+        qn: str,
         members: list[str],
         old_name: str,
+        new_name: str,
         existing: list[RenameSite],
+        allow_heuristic: bool,
     ) -> list[RenameSite]:
         """Exact sites in skipped sibling `.pyi` stubs and cross-stub re-exports (#3333)."""
         py_parser = load_parsers()[0].get(cs.SupportedLanguage.PYTHON)
@@ -2443,6 +2456,7 @@ class Renamer:
             return []
         seen = {(s.path, s.line, s.col) for s in existing}
         planned: list[RenameSite] = []
+        issues: list[str] = []
         for member in members:
             module_qn, module_path = self._module_of(member)
             if (
@@ -2452,10 +2466,17 @@ class Renamer:
             ):
                 continue
             stubs = _stubs_of(self.repo_root, module_path)
-            raw_sites = stub_declaration_sites(
-                self.repo_root, stubs, member, module_qn, py_parser
+            decl_scan = stub_declaration_sites(
+                self.repo_root,
+                stubs,
+                member,
+                module_qn,
+                py_parser,
+                new_name=new_name,
             )
-            reexports, _paths = stub_reexport_sites(
+            self._unmatched_stubs.update(decl_scan.unmatched)
+            issues.extend(decl_scan.issues)
+            reexport_scan = stub_reexport_sites(
                 self.repo_root,
                 self.project,
                 module_qn,
@@ -2463,8 +2484,11 @@ class Renamer:
                 member,
                 old_name,
                 py_parser,
+                new_name=new_name,
             )
-            for item in (*raw_sites, *reexports):
+            self._stub_reexport_all_paths.update(reexport_scan.reexporting_paths)
+            issues.extend(reexport_scan.issues)
+            for item in (*decl_scan.sites, *reexport_scan.sites):
                 key = (item.path, item.line, item.col)
                 if item.preserve_only:
                     self._stub_preserved.add(key)
@@ -2490,6 +2514,21 @@ class Renamer:
                         cs.EdgeResolution.EXACT,
                     )
                 )
+        if issues:
+            raise RenameRefused(
+                f"Refusing to rename {qn} to {new_name}: {'; '.join(issues)}",
+                [],
+                [],
+            )
+        if self._unmatched_stubs and not allow_heuristic:
+            stub_list = ", ".join(sorted(self._unmatched_stubs))
+            raise RenameRefused(
+                f"Refusing to rename {qn}: sibling stub(s) {stub_list} contain no "
+                f"matching declaration for `{old_name}`; review them or pass "
+                f"{self.heuristic_opt_in} to proceed without editing the stub",
+                [],
+                [],
+            )
         return planned
 
     def _refuse_go_implementers_unknown(self, qn: str, members: list[str]) -> None:
@@ -3398,6 +3437,7 @@ class Renamer:
         all_paths = self._all_paths(list(report.hierarchy), old_name)
         if all_paths:
             all_paths.update(s.path for s in report.sites if s.kind == "stub")
+            all_paths.update(self._stub_reexport_all_paths)
         for path in sorted(all_paths):
             offsets = rewriter.rename_in_all(path, old_name, new_name)
             if offsets:

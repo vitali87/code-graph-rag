@@ -53,6 +53,18 @@ class StubSite(NamedTuple):
     keep_alias: bool = False
 
 
+class StubDeclarationScan(NamedTuple):
+    sites: list[StubSite]
+    unmatched: set[str]
+    issues: list[str]
+
+
+class StubReexportScan(NamedTuple):
+    sites: list[StubSite]
+    reexporting_paths: set[str]
+    issues: list[str]
+
+
 def _node_text(node: Node | None) -> str:
     if node is None or node.text is None:
         return ""
@@ -248,70 +260,143 @@ class _TypingHeads(NamedTuple):
     type_alias: frozenset[str] = _TYPE_ALIAS_ANNOS
 
 
+def _unbind_head_names(heads: _TypingHeads, names: Iterable[str]) -> _TypingHeads:
+    drop = set(names)
+    if not drop:
+        return heads
+
+    def _keep(entry: str) -> bool:
+        return entry.split(cs.SEPARATOR_DOT, 1)[0] not in drop
+
+    return _TypingHeads(
+        literal=frozenset(e for e in heads.literal if _keep(e)),
+        annotated=frozenset(e for e in heads.annotated if _keep(e)),
+        type_alias=frozenset(e for e in heads.type_alias if _keep(e)),
+    )
+
+
+def _import_bound_names(stmt: Node) -> set[str]:
+    bound: set[str] = set()
+    for child in stmt.children_by_field_name(cs.FIELD_NAME):
+        if child.type == "dotted_name":
+            bound.add(_node_text(child).split(cs.SEPARATOR_DOT, 1)[0])
+        elif child.type == "aliased_import":
+            alias = _node_text(child.child_by_field_name(cs.FIELD_ALIAS))
+            if alias:
+                bound.add(alias)
+    return bound
+
+
+def _record_typing_module_import(
+    stmt: Node, literal: set[str], annotated: set[str], type_alias: set[str]
+) -> None:
+    for child in stmt.children_by_field_name(cs.FIELD_NAME):
+        if child.type != "aliased_import":
+            continue
+        mod = _node_text(child.child_by_field_name(cs.FIELD_NAME))
+        alias = _node_text(child.child_by_field_name(cs.FIELD_ALIAS))
+        if mod in _TYPING_MODULES and alias:
+            literal.add(f"{alias}.Literal")
+            annotated.add(f"{alias}.Annotated")
+            type_alias.add(f"{alias}.TypeAlias")
+
+
 def _record_typing_import(
     stmt: Node, literal: set[str], annotated: set[str], type_alias: set[str]
 ) -> None:
     if stmt.type == "import_statement":
-        for child in stmt.children_by_field_name(cs.FIELD_NAME):
-            if child.type != "aliased_import":
-                continue
-            mod = _node_text(child.child_by_field_name(cs.FIELD_NAME))
-            alias = _node_text(child.child_by_field_name(cs.FIELD_ALIAS))
-            if mod in _TYPING_MODULES and alias:
-                literal.add(f"{alias}.Literal")
-                annotated.add(f"{alias}.Annotated")
-                type_alias.add(f"{alias}.TypeAlias")
+        _record_typing_module_import(stmt, literal, annotated, type_alias)
         return
-    if stmt.type != "import_from_statement":
-        return
-    mod = _node_text(stmt.child_by_field_name("module_name"))
-    if mod not in _TYPING_MODULES:
+    if (
+        stmt.type != "import_from_statement"
+        or _node_text(stmt.child_by_field_name("module_name")) not in _TYPING_MODULES
+    ):
         return
     buckets = {"Literal": literal, "Annotated": annotated, "TypeAlias": type_alias}
     for child in stmt.children_by_field_name(cs.FIELD_NAME):
-        if child.type != "aliased_import":
-            continue
-        imported = _node_text(child.child_by_field_name(cs.FIELD_NAME))
-        alias = _node_text(child.child_by_field_name(cs.FIELD_ALIAS))
-        if (bucket := buckets.get(imported)) is not None and alias:
-            bucket.add(alias)
+        if child.type == "dotted_name":
+            imported = _node_text(child)
+            if (bucket := buckets.get(imported)) is not None:
+                bucket.add(imported)
+        elif child.type == "aliased_import":
+            imported = _node_text(child.child_by_field_name(cs.FIELD_NAME))
+            alias = _node_text(child.child_by_field_name(cs.FIELD_ALIAS))
+            if (bucket := buckets.get(imported)) is not None and alias:
+                bucket.add(alias)
 
 
-def _record_typing_alias_assignment(
-    stmt: Node, literal: set[str], annotated: set[str], type_alias: set[str]
-) -> None:
-    if stmt.type != "expression_statement" or not stmt.named_children:
-        return
-    inner = stmt.named_children[0]
-    if inner.type != "assignment":
-        return
-    left = inner.child_by_field_name("left")
-    right = inner.child_by_field_name("right")
-    if left is None or left.type != "identifier" or right is None:
-        return
-    lhs = _node_text(left)
-    rhs = _node_text(right)
-    for bucket in (literal, annotated, type_alias):
-        if rhs in bucket:
-            bucket.add(lhs)
+def _update_heads_for_stmt(stmt: Node, heads: _TypingHeads) -> _TypingHeads:
+    stmt, _ = _unwrap_stmt(stmt)
+    if stmt.type in ("import_statement", "import_from_statement"):
+        cleared = _unbind_head_names(heads, _import_bound_names(stmt))
+        lit, ann, ta = (
+            set(cleared.literal),
+            set(cleared.annotated),
+            set(cleared.type_alias),
+        )
+        _record_typing_import(stmt, lit, ann, ta)
+        return _TypingHeads(frozenset(lit), frozenset(ann), frozenset(ta))
+    if stmt.type in ("function_definition", "class_definition"):
+        name = _node_text(stmt.child_by_field_name(cs.FIELD_NAME))
+        return _unbind_head_names(heads, (name,)) if name else heads
+    if stmt.type == "expression_statement" and stmt.named_children:
+        inner = stmt.named_children[0]
+        if inner.type == "assignment":
+            left = inner.child_by_field_name("left")
+            right = inner.child_by_field_name("right")
+            bound = _binding_names(left)
+            cleared = _unbind_head_names(heads, bound)
+            if left is not None and left.type == "identifier" and right is not None:
+                lhs, rhs = _node_text(left), _node_text(right)
+                lit, ann, ta = (
+                    set(cleared.literal),
+                    set(cleared.annotated),
+                    set(cleared.type_alias),
+                )
+                if rhs in heads.literal:
+                    lit.add(lhs)
+                elif rhs in heads.annotated:
+                    ann.add(lhs)
+                elif rhs in heads.type_alias:
+                    ta.add(lhs)
+                return _TypingHeads(frozenset(lit), frozenset(ann), frozenset(ta))
+            return cleared
+    return heads
 
 
-def _typing_heads(root: Node) -> _TypingHeads:
-    """Resolve `Literal`, `Annotated`, and `TypeAlias` import/module aliases in `root`."""
-    literal = set(_LITERAL_HEADS)
-    annotated = set(_ANNOTATED_HEADS)
-    type_alias = set(_TYPE_ALIAS_ANNOS)
-    for raw_stmt in _iter_block_statements(root):
+def _block_local_bindings(block: Node | None) -> set[str]:
+    """Identifiers directly bound by statements in `block` (excluding nested defs)."""
+    if block is None:
+        return set()
+    names: set[str] = set()
+    for raw_stmt in _iter_block_statements(block):
         stmt, _ = _unwrap_stmt(raw_stmt)
-        if stmt.type in ("import_statement", "import_from_statement"):
-            _record_typing_import(stmt, literal, annotated, type_alias)
-        else:
-            _record_typing_alias_assignment(stmt, literal, annotated, type_alias)
-    return _TypingHeads(
-        literal=frozenset(literal),
-        annotated=frozenset(annotated),
-        type_alias=frozenset(type_alias),
-    )
+        if stmt.type in ("function_definition", "class_definition"):
+            if name := _node_text(stmt.child_by_field_name(cs.FIELD_NAME)):
+                names.add(name)
+        elif stmt.type in ("import_statement", "import_from_statement"):
+            names.update(_import_bound_names(stmt))
+        elif stmt.type == "expression_statement" and stmt.named_children:
+            inner = stmt.named_children[0]
+            if inner.type in ("assignment", "augmented_assignment"):
+                names.update(_binding_names(inner.child_by_field_name("left")))
+        elif stmt.type == "for_statement":
+            names.update(_binding_names(stmt.child_by_field_name("left")))
+    return names
+
+
+def _plain_string_content(node: Node) -> Node | None:
+    if node.type != "string" or any(
+        c.type == "interpolation" for c in node.named_children
+    ):
+        return None
+    start = next((c for c in node.named_children if c.type == "string_start"), None)
+    if start is not None and any(ch in _node_text(start).lower() for ch in ("b", "f")):
+        return None
+    contents = [c for c in node.named_children if c.type == "string_content"]
+    if len(contents) != 1 or contents[0].text is None or b"\\" in contents[0].text:
+        return None
+    return contents[0]
 
 
 class _RefCollector:
@@ -323,16 +408,29 @@ class _RefCollector:
         view: bytes,
         parser: Parser,
         heads: _TypingHeads | None = None,
+        new_name: str | None = None,
+        enclosing_bindings: frozenset[str] = frozenset(),
     ) -> None:
         self.name = name
         self.view = view
         self.parser = parser
         self.heads = heads or _TypingHeads()
+        self.new_name = new_name
+        self.enclosing_bindings = enclosing_bindings
         self.refs: list[tuple[int, bool]] = []
         self.preserved: list[tuple[int, int]] = []
+        self.issues: list[tuple[int, str]] = []
+
+    def _record_ref(self, byte_offset: int, *, in_string: bool) -> None:
+        if self.new_name is not None and self.new_name in self.enclosing_bindings:
+            line, _col = byte_to_line_col(self.view, byte_offset)
+            self.issues.append(
+                (line, f"would be captured by enclosing binding `{self.new_name}`")
+            )
+        self.refs.append((byte_offset, in_string))
 
     def _add_node(self, node: Node) -> None:
-        self.refs.append((node.start_byte, False))
+        self._record_ref(node.start_byte, in_string=False)
 
     def resolved_refs(self) -> list[tuple[int, int, bool]]:
         return [
@@ -340,14 +438,31 @@ class _RefCollector:
             for offset, in_str in self.refs
         ]
 
-    def _preserve_all_identifiers(self, node: Node) -> None:
+    def _preserve_all_identifiers(
+        self, node: Node, *, skip_ids: set[int] | None = None
+    ) -> None:
+        skipped = skip_ids or set()
         stack = [node]
         while stack:
             cur = stack.pop()
+            if cur.id in skipped:
+                continue
             if cur.type == "identifier" and _node_text(cur) == self.name:
                 self.preserved.append((cur.start_point[0] + 1, cur.start_point[1]))
             else:
                 stack.extend(cur.named_children)
+
+    def _visit_param_defaults(self, params: Node | None) -> set[int]:
+        visited_ids: set[int] = set()
+        if params is None:
+            return visited_ids
+        for child in params.named_children:
+            if child.type in ("default_parameter", "typed_default_parameter"):
+                val = child.child_by_field_name("value")
+                if val is not None:
+                    visited_ids.add(val.id)
+                    self.visit(val, in_type=False)
+        return visited_ids
 
     def _type_param_names(
         self, type_params: Node | None
@@ -375,31 +490,67 @@ class _RefCollector:
                 bound_exprs.append(inner.named_children[1])
         return bound_names, bound_exprs
 
-    def _collect_string_type(self, node: Node) -> None:
-        if any(c.type == "interpolation" for c in node.named_children):
-            return
-        start = next((c for c in node.named_children if c.type == "string_start"), None)
-        if start is not None and any(
-            ch in _node_text(start).lower() for ch in ("b", "f")
-        ):
-            return
-        contents = [c for c in node.named_children if c.type == "string_content"]
-        if len(contents) != 1:
-            return
-        content = contents[0]
-        if content.text is None or b"\\" in content.text:
-            return
-        wrapped = _STRING_TYPE_PREFIX + content.text + _STRING_TYPE_SUFFIX
+    def _parse_quoted_type(self, content_bytes: bytes) -> list[int]:
+        wrapped = _STRING_TYPE_PREFIX + content_bytes + _STRING_TYPE_SUFFIX
         inner_root = self.parser.parse(wrapped).root_node
         if inner_root.has_error:
-            return
-        sub = _RefCollector(self.name, wrapped, self.parser, self.heads)
+            return []
+        sub = _RefCollector(
+            self.name,
+            wrapped,
+            self.parser,
+            self.heads,
+            self.new_name,
+            self.enclosing_bindings,
+        )
         sub.visit(inner_root)
         prefix_len = len(_STRING_TYPE_PREFIX)
-        content_end = prefix_len + len(content.text)
-        for sub_byte, _sub_str in sub.refs:
-            if prefix_len <= sub_byte < content_end:
-                self.refs.append((content.start_byte + sub_byte - prefix_len, True))
+        content_end = prefix_len + len(content_bytes)
+        return [
+            sub_byte - prefix_len
+            for sub_byte, _sub_str in sub.refs
+            if prefix_len <= sub_byte < content_end
+        ]
+
+    def _collect_string_type(self, node: Node) -> None:
+        content = _plain_string_content(node)
+        if content is None or content.text is None:
+            return
+        for rel_byte in self._parse_quoted_type(content.text):
+            self._record_ref(content.start_byte + rel_byte, in_string=True)
+
+    def _collect_concatenated_string_type(self, node: Node) -> None:
+        segments: list[tuple[int, int, int]] = []
+        chunks: list[bytes] = []
+        cursor = 0
+        for child in node.named_children:
+            content = _plain_string_content(child)
+            if content is None or content.text is None:
+                return
+            end = cursor + len(content.text)
+            segments.append((cursor, end, content.start_byte))
+            chunks.append(content.text)
+            cursor = end
+        name_len = len(self.name.encode(cs.ENCODING_UTF8))
+        for rel_start in self._parse_quoted_type(b"".join(chunks)):
+            rel_end = rel_start + name_len
+            hit = next(
+                (
+                    orig_start + rel_start - seg_start
+                    for seg_start, seg_end, orig_start in segments
+                    if seg_start <= rel_start and rel_end <= seg_end
+                ),
+                None,
+            )
+            if hit is not None:
+                self._record_ref(hit, in_string=True)
+            else:
+                self.issues.append(
+                    (
+                        node.start_point[0] + 1,
+                        "quoted type reference spans concatenated string fragments",
+                    )
+                )
 
     def _collect_target_expr(self, node: Node | None) -> None:
         if node is None or node.type == "identifier":
@@ -415,7 +566,9 @@ class _RefCollector:
         for child in node.named_children:
             self._collect_target_expr(child)
 
-    def _collect_param_annotations(self, params: Node | None) -> None:
+    def _collect_param_annotations(
+        self, params: Node | None, *, include_defaults: bool = True
+    ) -> None:
         if params is None:
             return
         for child in params.named_children:
@@ -425,7 +578,8 @@ class _RefCollector:
                 "typed_default_parameter",
             ):
                 self.visit(child.child_by_field_name("type"), in_type=True)
-                self.visit(child.child_by_field_name("value"), in_type=False)
+                if include_defaults:
+                    self.visit(child.child_by_field_name("value"), in_type=False)
 
     def _visit_non_type_arg(self, node: Node) -> None:
         if node.type in ("type", "type_parameter"):
@@ -474,27 +628,62 @@ class _RefCollector:
         for sub in subs:
             self.visit(sub, in_type=in_type)
 
-    def _visit_func_or_class(self, node: Node) -> None:
-        type_params = node.child_by_field_name("type_parameters")
-        tp_names, tp_bounds = self._type_param_names(type_params)
+    def _visit_class_def(
+        self, node: Node, tp_names: set[str], tp_bounds: list[Node]
+    ) -> None:
         if self.name in tp_names:
             self._preserve_all_identifiers(node)
             return
-        for expr in tp_bounds:
-            self.visit(expr, in_type=True)
-        body = node.child_by_field_name(cs.FIELD_BODY)
-        if node.type == "class_definition":
+        saved_heads, saved_bindings = self.heads, self.enclosing_bindings
+        self.heads = _unbind_head_names(saved_heads, tp_names)
+        self.enclosing_bindings = saved_bindings | tp_names
+        try:
+            for expr in tp_bounds:
+                self.visit(expr, in_type=True)
             self.visit(node.child_by_field_name("superclasses"), in_type=True)
+            body = node.child_by_field_name(cs.FIELD_BODY)
             if not _scope_binds_name(body, self.name):
-                self.visit(body, in_type=False)
-            return
+                body_bindings = _block_local_bindings(body)
+                self.enclosing_bindings = self.enclosing_bindings | body_bindings
+                self._visit_scoped_block(body, pre_unbind=body_bindings)
+        finally:
+            self.heads, self.enclosing_bindings = saved_heads, saved_bindings
+
+    def _visit_func_def(
+        self, node: Node, tp_names: set[str], tp_bounds: list[Node]
+    ) -> None:
         params = node.child_by_field_name("parameters")
-        self._collect_param_annotations(params)
-        self.visit(node.child_by_field_name("return_type"), in_type=True)
-        if self.name not in _param_names(params) and not _scope_binds_name(
-            body, self.name
-        ):
-            self.visit(body, in_type=False)
+        # PEP 695: parameter defaults evaluate in the enclosing scope, outside
+        # the function's type-parameter scope.
+        default_ids = self._visit_param_defaults(params)
+        if self.name in tp_names:
+            self._preserve_all_identifiers(node, skip_ids=default_ids)
+            return
+        saved_heads, saved_bindings = self.heads, self.enclosing_bindings
+        self.heads = _unbind_head_names(saved_heads, tp_names)
+        self.enclosing_bindings = saved_bindings | tp_names
+        try:
+            for expr in tp_bounds:
+                self.visit(expr, in_type=True)
+            self._collect_param_annotations(params, include_defaults=False)
+            self.visit(node.child_by_field_name("return_type"), in_type=True)
+            body = node.child_by_field_name(cs.FIELD_BODY)
+            p_names = _param_names(params)
+            if self.name not in p_names and not _scope_binds_name(body, self.name):
+                body_bindings = p_names | _block_local_bindings(body)
+                self.heads = _unbind_head_names(self.heads, p_names)
+                self.enclosing_bindings = self.enclosing_bindings | body_bindings
+                self._visit_scoped_block(body)
+        finally:
+            self.heads, self.enclosing_bindings = saved_heads, saved_bindings
+
+    def _visit_func_or_class(self, node: Node) -> None:
+        type_params = node.child_by_field_name("type_parameters")
+        tp_names, tp_bounds = self._type_param_names(type_params)
+        if node.type == "class_definition":
+            self._visit_class_def(node, tp_names, tp_bounds)
+        else:
+            self._visit_func_def(node, tp_names, tp_bounds)
 
     def _visit_type_alias(self, node: Node) -> None:
         left = node.child_by_field_name("left")
@@ -511,9 +700,30 @@ class _RefCollector:
         if self.name in tp_names:
             self._preserve_all_identifiers(node)
             return
-        for expr in tp_bounds:
-            self.visit(expr, in_type=True)
-        self.visit(node.child_by_field_name("right"), in_type=True)
+        saved_heads, saved_bindings = self.heads, self.enclosing_bindings
+        self.heads = _unbind_head_names(saved_heads, tp_names)
+        self.enclosing_bindings = saved_bindings | tp_names
+        try:
+            for expr in tp_bounds:
+                self.visit(expr, in_type=True)
+            self.visit(node.child_by_field_name("right"), in_type=True)
+        finally:
+            self.heads, self.enclosing_bindings = saved_heads, saved_bindings
+
+    def _visit_scoped_block(
+        self, container: Node | None, *, pre_unbind: set[str] | None = None
+    ) -> None:
+        if container is None:
+            return
+        if pre_unbind:
+            self.heads = _unbind_head_names(self.heads, pre_unbind)
+        for child in container.named_children:
+            stmt, _ = _unwrap_stmt(child)
+            if stmt.type in ("import_statement", "import_from_statement"):
+                self.heads = _update_heads_for_stmt(stmt, self.heads)
+                continue
+            self.visit(child, in_type=False)
+            self.heads = _update_heads_for_stmt(stmt, self.heads)
 
     def _visit_expr_node(self, node: Node, in_type: bool) -> bool:
         kind = node.type
@@ -577,16 +787,29 @@ class _RefCollector:
             for child in node.named_children
         )
 
+    def _visit_leaf(self, node: Node, in_type: bool) -> bool:
+        kind = node.type
+        if kind == "identifier":
+            if _node_text(node) == self.name:
+                self._add_node(node)
+            return True
+        if kind == "string":
+            if in_type:
+                self._collect_string_type(node)
+            return True
+        if kind == "concatenated_string":
+            if in_type:
+                self._collect_concatenated_string_type(node)
+            return True
+        return False
+
     def visit(self, node: Node | None, *, in_type: bool = False) -> None:
         if node is None or node.type in _SKIP_REF_NODES:
             return
-        if node.type == "identifier":
-            if _node_text(node) == self.name:
-                self._add_node(node)
+        if node.type in ("module", "block"):
+            self._visit_scoped_block(node)
             return
-        if node.type == "string":
-            if in_type:
-                self._collect_string_type(node)
+        if self._visit_leaf(node, in_type):
             return
         child_in_type = in_type or node.type == "type"
         if self._visit_expr_node(node, child_in_type) or self._visit_scope_node(node):
@@ -615,8 +838,10 @@ def _append_in_stub_refs(
     name: str,
     member_qn: str,
     parser: Parser,
-) -> None:
-    collector = _RefCollector(name, stub.view, parser, _typing_heads(stub.root))
+    *,
+    new_name: str | None = None,
+) -> list[str]:
+    collector = _RefCollector(name, stub.view, parser, new_name=new_name)
     collector.visit(stub.root)
     for line, col, in_str in collector.resolved_refs():
         if (line, col) not in seen_pos:
@@ -635,6 +860,7 @@ def _append_in_stub_refs(
                     preserve_only=True,
                 )
             )
+    return [f"{stub.path}:{line}: {detail}" for line, detail in collector.issues]
 
 
 def stub_declaration_sites(
@@ -643,31 +869,46 @@ def stub_declaration_sites(
     member_qn: str,
     module_qn: str,
     parser: Parser,
-) -> list[StubSite]:
+    *,
+    new_name: str | None = None,
+) -> StubDeclarationScan:
     """Locate matching declaration name tokens and in-stub references in sibling `.pyi` files."""
     natural = qn_markers.strip_dup_marker(member_qn)
     prefix = f"{module_qn}{cs.SEPARATOR_DOT}"
     if not natural.startswith(prefix):
-        return []
+        return StubDeclarationScan([], set(), [])
     rel_parts = tuple(natural[len(prefix) :].split(cs.SEPARATOR_DOT))
     sites: list[StubSite] = []
+    unmatched: set[str] = set()
+    issues: list[str] = []
     for stub_path in sorted(set(stub_paths)):
         stub = _parse_stub(repo_root, stub_path, parser)
         if stub is None:
             continue
         decls = _find_declarations_in_block(stub.root, rel_parts)
+        if not decls:
+            unmatched.add(stub.path)
+            continue
         seen_pos: set[tuple[int, int]] = set()
         for name_node in decls:
             pos = (name_node.start_point[0] + 1, name_node.start_point[1])
             seen_pos.add(pos)
             sites.append(StubSite(stub.path, pos[0], pos[1], member_qn))
-        if (
-            decls
-            and len(rel_parts) == 1
-            and not _has_competing_non_decl_binding(stub.root, rel_parts[0])
+        if len(rel_parts) == 1 and not _has_competing_non_decl_binding(
+            stub.root, rel_parts[0]
         ):
-            _append_in_stub_refs(sites, seen_pos, stub, rel_parts[0], member_qn, parser)
-    return sites
+            issues.extend(
+                _append_in_stub_refs(
+                    sites,
+                    seen_pos,
+                    stub,
+                    rel_parts[0],
+                    member_qn,
+                    parser,
+                    new_name=new_name,
+                )
+            )
+    return StubDeclarationScan(sites, unmatched, issues)
 
 
 def _stub_module_qn(project: str, stub_path: str) -> str:
@@ -826,7 +1067,9 @@ def _reexport_sites_in_stub(
     member_qn: str,
     old_name: str,
     parser: Parser,
-) -> tuple[list[StubSite], bool]:
+    *,
+    new_name: str | None = None,
+) -> tuple[list[StubSite], bool, list[str]]:
     found: list[StubSite] = []
     rebinds_any = False
     competing = _has_competing_binding(stub.root, project, stub.path, targets, old_name)
@@ -839,6 +1082,10 @@ def _reexport_sites_in_stub(
         )
         if resolved not in targets:
             continue
+        if not competing and any(
+            child.type == "wildcard_import" for child in stmt.named_children
+        ):
+            rebinds_any = True
         for token, rebinds_local, preserve_only, keep_alias in _matching_import_tokens(
             stmt, old_name, preserve_local=competing
         ):
@@ -854,10 +1101,21 @@ def _reexport_sites_in_stub(
                     keep_alias=keep_alias,
                 )
             )
+    issues: list[str] = []
     if rebinds_any:
         seen_pos = {(item.line, item.col) for item in found}
-        _append_in_stub_refs(found, seen_pos, stub, old_name, member_qn, parser)
-    return found, rebinds_any
+        issues.extend(
+            _append_in_stub_refs(
+                found,
+                seen_pos,
+                stub,
+                old_name,
+                member_qn,
+                parser,
+                new_name=new_name,
+            )
+        )
+    return found, rebinds_any, issues
 
 
 def _iter_skipped_stubs(repo_root: Path) -> Iterable[str]:
@@ -884,11 +1142,13 @@ def stub_reexport_sites(
     member_qn: str,
     old_name: str,
     parser: Parser,
-) -> tuple[list[StubSite], set[str]]:
-    """Find `from ... import old_name` sites (including transitive re-exports) in skipped stubs."""
+    *,
+    new_name: str | None = None,
+) -> StubReexportScan:
+    """Find `from ... import old_name` and star re-export sites in skipped stubs."""
     natural = qn_markers.strip_dup_marker(member_qn)
     if natural != f"{target_module_qn}{cs.SEPARATOR_DOT}{old_name}":
-        return [], set()
+        return StubReexportScan([], set(), [])
     targets = _target_module_qns(project, target_module_qn, module_path)
     parsed = [
         stub
@@ -902,8 +1162,8 @@ def stub_reexport_sites(
         for stub in parsed:
             if stub.path in reexporting_paths:
                 continue
-            _found, rebinds_any = _reexport_sites_in_stub(
-                stub, project, targets, member_qn, old_name, parser
+            _found, rebinds_any, _issues = _reexport_sites_in_stub(
+                stub, project, targets, member_qn, old_name, parser, new_name=new_name
             )
             if rebinds_any:
                 reexporting_paths.add(stub.path)
@@ -914,14 +1174,16 @@ def stub_reexport_sites(
                     changed = True
 
     sites: list[StubSite] = []
+    issues: list[str] = []
     seen_keys: set[tuple[str, int, int]] = set()
     for stub in parsed:
-        found, _rebinds = _reexport_sites_in_stub(
-            stub, project, targets, member_qn, old_name, parser
+        found, _rebinds, stub_issues = _reexport_sites_in_stub(
+            stub, project, targets, member_qn, old_name, parser, new_name=new_name
         )
+        issues.extend(stub_issues)
         for item in found:
             key = (item.path, item.line, item.col)
             if key not in seen_keys:
                 seen_keys.add(key)
                 sites.append(item)
-    return sites, reexporting_paths
+    return StubReexportScan(sites, reexporting_paths, issues)

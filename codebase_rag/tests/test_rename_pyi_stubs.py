@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from codebase_rag.editing.rename import rename
+import pytest
+
+from codebase_rag.editing.rename import RenameRefused, rename
 from codebase_rag.editing.transaction import undo_last
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -533,3 +535,145 @@ def test_competing_unaliased_and_same_module_alias_preserve_local_binding(
     assert "from .core import assist as helper" in same_mod
     assert "from .core import fallback as helper" in same_mod
     assert "__all__ = ['helper']" in same_mod
+
+
+def test_scoped_typing_alias_pep695_default_and_concatenated_strings(
+    temp_repo: Path,
+) -> None:
+    root, store, updater = _index(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/widget.py": (
+                "class Widget:\n    pass\n\nclass WidgetSuffix:\n    pass\n"
+            ),
+            "pkg/widget.pyi": (
+                "from typing import Literal as L\n\n"
+                "class Widget:\n    pass\n\n"
+                "class WidgetSuffix:\n    pass\n\n"
+                'top_lit: L["Widget"]\n'
+                'joined_other: "Widget" "Suffix"\n'
+                'joined_same: "list[" "Widget" "]"\n\n'
+                "class LocalRebind:\n"
+                "    L = list\n"
+                '    peer: L["Widget"]\n\n'
+                "def with_default[Widget](\n"
+                "    x: Widget, factory: type[object] = Widget\n"
+                ") -> Widget: ...\n"
+            ),
+        },
+    )
+
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.widget.Widget",
+        "Gadget",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    pyi = (root / "pkg/widget.pyi").read_text(encoding="utf-8")
+    assert 'top_lit: L["Widget"]' in pyi
+    assert 'joined_other: "Widget" "Suffix"' in pyi
+    assert 'joined_same: "list[" "Gadget" "]"' in pyi
+    assert '    L = list\n    peer: L["Gadget"]' in pyi
+    assert (
+        "def with_default[Widget](\n"
+        "    x: Widget, factory: type[object] = Gadget\n"
+        ") -> Widget: ..."
+    ) in pyi
+
+
+def test_stub_capture_and_cross_fragment_string_refuse_and_wildcard_updates_all(
+    temp_repo: Path,
+) -> None:
+    root, store, updater = _index(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/cap.py": "class Widget:\n    pass\n",
+            "pkg/cap.pyi": (
+                'class Widget:\n    pass\n\ndef make[Gadget](x: Gadget) -> "Widget": ...\n'
+            ),
+            "pkg/split.py": "class Token:\n    pass\n",
+            "pkg/split.pyi": 'class Token:\n    pass\n\nref: "Tok" "en"\n',
+            "pkg/dyn.py": "def helper(x):\n    return x\n",
+            "pkg/dyn.pyi": "def __getattr__(name: str) -> object: ...\n",
+            "pkg/star_core.py": "def helper(x):\n    return x\n",
+            "pkg/star_core.pyi": "def helper(x: int) -> int: ...\n",
+            "pkg/star_pub.py": "from .star_core import *\n__all__ = ['helper']\n",
+            "pkg/star_pub.pyi": "from .star_core import *\n__all__ = ['helper']\n",
+        },
+    )
+
+    # Type parameter `Gadget` would capture `-> "Widget"` -> refuse.
+    with pytest.raises(RenameRefused, match="captured"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.pkg.cap.Widget",
+            "Gadget",
+            reingest=updater.reingest,
+        )
+    # Non-capturing replacement succeeds cleanly.
+    cap_ok = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.cap.Widget",
+        "Gizmo",
+        reingest=updater.reingest,
+    )
+    assert cap_ok.applied, cap_ok.message
+    assert 'def make[Gadget](x: Gadget) -> "Gizmo": ...' in (
+        root / "pkg/cap.pyi"
+    ).read_text(encoding="utf-8")
+
+    # Cross-fragment concatenated string `"Tok" "en"` refuses cleanly.
+    with pytest.raises(RenameRefused, match="concatenated"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.pkg.split.Token",
+            "Item",
+            reingest=updater.reingest,
+        )
+
+    # Unmatched sibling `__getattr__` stub refuses by default and reports under allow_heuristic.
+    with pytest.raises(RenameRefused, match="pkg/dyn.pyi"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.pkg.dyn.helper",
+            "assist",
+            reingest=updater.reingest,
+        )
+    dyn_ok = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.dyn.helper",
+        "assist",
+        allow_heuristic=True,
+        reingest=updater.reingest,
+    )
+    assert dyn_ok.applied, dyn_ok.message
+    assert "pkg/dyn.pyi" in dyn_ok.doc_mentions
+
+    # Wildcard re-export stub updates `__all__` cleanly.
+    star_ok = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.star_core.helper",
+        "assist",
+        reingest=updater.reingest,
+    )
+    assert star_ok.applied, star_ok.message
+    assert "__all__ = ['assist']" in (root / "pkg/star_pub.pyi").read_text(
+        encoding="utf-8"
+    )
