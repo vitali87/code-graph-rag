@@ -696,6 +696,7 @@ def _resolve_name_cached(
 _STRING_LITERAL_RE = re.compile(
     r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`(?:[^`\\]|\\.)*`"
 )
+_GO_STRING_LITERAL_RE = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`")
 _PY_SPECIAL_SUBSCRIPT_RE = re.compile(r"\b(Literal|Annotated)\s*\[")
 
 
@@ -758,15 +759,22 @@ def _first_top_level_comma(text: str, start: int, end: int) -> int | None:
 _JS_TS_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 
 
+def _blank_regex_matches(pattern: re.Pattern[str], raw_text: str) -> str:
+    return pattern.sub(
+        lambda m: "".join("\n" if c == "\n" else " " for c in m.group(0)),
+        raw_text,
+    )
+
+
 def _mask_non_type_spans(raw_text: str, path: str | None) -> str:
     """Blank literal values and annotation metadata while preserving offsets."""
-    if path is not None and path.endswith(_JS_TS_SUFFIXES):
-        return _STRING_LITERAL_RE.sub(
-            lambda m: "".join("\n" if c == "\n" else " " for c in m.group(0)),
-            raw_text,
-        )
-    if path is not None and not path.endswith((cs.EXT_PY, cs.EXT_PYI)):
-        return raw_text
+    if path is not None:
+        if path.endswith(_JS_TS_SUFFIXES):
+            return _blank_regex_matches(_STRING_LITERAL_RE, raw_text)
+        if path.endswith(cs.EXT_GO):
+            return _blank_regex_matches(_GO_STRING_LITERAL_RE, raw_text)
+        if not path.endswith((cs.EXT_PY, cs.EXT_PYI)):
+            return raw_text
     chars = list(raw_text)
     for match in _PY_SPECIAL_SUBSCRIPT_RE.finditer(raw_text):
         open_idx = match.end() - 1

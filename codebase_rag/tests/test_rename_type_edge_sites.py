@@ -427,3 +427,37 @@ class TestMultiLanguageTypeEdgeSites:
             "pub fn inspect<'a, 'b>(s: &'a Repository<'b>) -> &'a Repository<'b>"
             in text
         )
+
+    def test_go_struct_tags_in_anonymous_types_do_not_block_rename(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.GO not in parsers:
+            pytest.skip("Go parser not available")
+        files = {
+            "store.go": (
+                "package main\n\n"
+                "type Store struct{}\n\n"
+                'func Wrap(x struct { ID string `json:"Store"`; Inner *Store }) *Store {\n'
+                "    return x.Inner\n"
+                "}\n\n"
+                'func Empty() (out struct { Data *Store `json:"Store"` }) {\n'
+                "    return\n"
+                "}\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.store.Store",
+            "Repository",
+            dry_run=False,
+        )
+        assert report.applied
+        text = (temp_repo / "store.go").read_text(encoding="utf-8")
+        assert "type Repository struct{}" in text
+        assert 'ID string `json:"Store"`; Inner *Repository' in text
+        assert ") *Repository {" in text
+        assert 'out struct { Data *Repository `json:"Store"` }' in text
