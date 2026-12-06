@@ -32,7 +32,7 @@ _CODING_COOKIE = re.compile(cs.PY_CODING_COOKIE_PATTERN)
 _BLANK_OR_COMMENT_LINE = re.compile(cs.PY_CODING_BLANK_LINE_PATTERN)
 _ASCII_TEXT = cs.ASCII_BYTES.decode(cs.ENCODING_ASCII)
 _NORMAL_LATIN1_PREFIXES = ("latin-1", "iso-8859-1", "iso-latin-1")
-_PHYSICAL_BYTE_LINE = re.compile(rb"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+")
+_PHYSICAL_LINE_BREAK = re.compile(rb"\r\n|\n|\r")
 _LINE_BREAK_STR = re.compile(r"\r\n?")
 _SURROGATE_RUN = re.compile(r"[\udc80-\udcff]+")
 
@@ -287,6 +287,67 @@ def _utf8_error_span_step(bad_bytes: bytes, bpos: int) -> int:
     return 1
 
 
+def _split_physical_byte_lines(body: bytes) -> list[bytes]:
+    lines: list[bytes] = []
+    start = 0
+    for match in _PHYSICAL_LINE_BREAK.finditer(body):
+        end = match.end()
+        lines.append(body[start:end])
+        start = end
+    if start < len(body):
+        lines.append(body[start:])
+    return lines
+
+
+class _DisplaySpanCursor:
+    """Tracks display-char and raw-byte offsets while resolving target positions."""
+
+    def __init__(self, disp_begin: int, disp_end: int) -> None:
+        self.targets = (disp_begin, disp_end)
+        self.results: list[int] = []
+        self.disp_off = 0
+        self.byte_off = 0
+
+    @property
+    def done(self) -> bool:
+        return len(self.results) >= 2
+
+    def consume_valid(self, valid: str) -> None:
+        length = len(valid)
+        ascii_only = valid.isascii()
+        while (
+            not self.done and self.targets[len(self.results)] <= self.disp_off + length
+        ):
+            delta = self.targets[len(self.results)] - self.disp_off
+            sub_bytes = (
+                delta if ascii_only else len(valid[:delta].encode(cs.ENCODING_UTF8))
+            )
+            self.results.append(self.byte_off + sub_bytes)
+        if not self.done:
+            self.disp_off += length
+            self.byte_off += (
+                length if ascii_only else len(valid.encode(cs.ENCODING_UTF8))
+            )
+
+    def consume_surrogates(self, chunk: str) -> None:
+        bad_bytes = bytes(ord(ch) - 0xDC00 for ch in chunk)
+        bpos = 0
+        while bpos < len(bad_bytes):
+            while not self.done and self.targets[len(self.results)] == self.disp_off:
+                self.results.append(self.byte_off)
+            if self.done:
+                return
+            step = _utf8_error_span_step(bad_bytes, bpos)
+            self.disp_off += 1
+            self.byte_off += step
+            bpos += step
+
+    def finish(self) -> tuple[int, int]:
+        while not self.done:
+            self.results.append(self.byte_off)
+        return self.results[0], self.results[1]
+
+
 def legacy_display_span_to_bytes(
     body: bytes, disp_begin: int, disp_end: int
 ) -> tuple[int, int]:
@@ -294,49 +355,21 @@ def legacy_display_span_to_bytes(
     `errors="replace"`) to exact byte offsets in `body` in O(N) time and O(1)
     extra memory without materializing remaining suffixes on decode errors."""
     text = body.decode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_SURROGATEESCAPE)
-    targets = (disp_begin, disp_end)
-    results: list[int] = []
+    cursor = _DisplaySpanCursor(disp_begin, disp_end)
     pos = 0
-    disp_off = 0
-    byte_off = 0
-
-    def _consume_valid(valid: str) -> None:
-        nonlocal disp_off, byte_off
-        length = len(valid)
-        ascii_only = valid.isascii()
-        while len(results) < 2 and targets[len(results)] <= disp_off + length:
-            delta = targets[len(results)] - disp_off
-            sub_bytes = (
-                delta if ascii_only else len(valid[:delta].encode(cs.ENCODING_UTF8))
-            )
-            results.append(byte_off + sub_bytes)
-        if len(results) < 2:
-            disp_off += length
-            byte_off += length if ascii_only else len(valid.encode(cs.ENCODING_UTF8))
-
     for match in _SURROGATE_RUN.finditer(text):
         start, end = match.span()
         if start > pos:
-            _consume_valid(text[pos:start])
-            if len(results) >= 2:
-                return results[0], results[1]
-        bad_bytes = bytes(ord(ch) - 0xDC00 for ch in text[start:end])
-        bpos = 0
-        while bpos < len(bad_bytes):
-            while len(results) < 2 and targets[len(results)] == disp_off:
-                results.append(byte_off)
-            if len(results) >= 2:
-                return results[0], results[1]
-            step = _utf8_error_span_step(bad_bytes, bpos)
-            disp_off += 1
-            byte_off += step
-            bpos += step
+            cursor.consume_valid(text[pos:start])
+            if cursor.done:
+                return cursor.finish()
+        cursor.consume_surrogates(text[start:end])
+        if cursor.done:
+            return cursor.finish()
         pos = end
     if pos < len(text):
-        _consume_valid(text[pos:])
-    while len(results) < 2:
-        results.append(byte_off)
-    return results[0], results[1]
+        cursor.consume_valid(text[pos:])
+    return cursor.finish()
 
 
 def _common_prefix_suffix(old_keys: list[str], new_keys: list[str]) -> tuple[int, int]:
@@ -414,7 +447,7 @@ def reconstruct_legacy_bytes(
     if cs.UNICODE_REPLACEMENT_CHAR not in new_text:
         return bom + new_text.encode(cs.ENCODING_UTF8)
     body = existing_raw[len(bom) :]
-    raw_lines = _PHYSICAL_BYTE_LINE.findall(body)
+    raw_lines = _split_physical_byte_lines(body)
     old_keys = [
         _LINE_BREAK_STR.sub(
             cs.LINE_FEED, line.decode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_REPLACE)

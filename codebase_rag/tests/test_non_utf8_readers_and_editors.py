@@ -301,12 +301,14 @@ class TestPep263RenameRefusal:
         bad = temp_repo / "bad.py"
         bad.write_bytes(payload)
         graph: RecordedGraph = _index(temp_repo, mock_ingestor)
+        query_fn = _as_query_fn(graph)
+        target_qn = f"{graph.project}.bad.target"
         with pytest.raises(RenameRefused) as exc_info:
             rename(
                 temp_repo,
-                _as_query_fn(graph),
+                query_fn,
                 graph.project,
-                f"{graph.project}.bad.target",
+                target_qn,
                 "renamed",
                 dry_run=True,
             )
