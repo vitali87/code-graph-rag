@@ -4055,17 +4055,21 @@ class MCPToolsRegistry:
             _without_inert_text,
             aggregate_is_grouped_by_all_matches,
             every_matched_entity_restricted,
+            has_aggregate_call,
             has_cypher_pagination,
+            has_duplicate_return_columns,
             requires_project_evidence,
             unscopeable_message,
         )
 
+        if has_duplicate_return_columns(query):
+            return cs.MCP_RUN_CYPHER_DUPLICATE_COLUMN
         evidence = requires_project_evidence(query, target)
         if not evidence:
             return unscopeable_message(evidence, target)
         if nested_projects:
             projection = _return_clause(_without_inert_text(query))
-            has_agg = any(tok in projection for tok in cs.CYPHER_AGGREGATE_TOKENS)
+            has_agg = has_aggregate_call(projection)
             if has_agg and not aggregate_is_grouped_by_all_matches(query):
                 return cs.MCP_RUN_CYPHER_NESTED_AGGREGATE_REFUSED.format(
                     project=target, nested=", ".join(nested_projects)
@@ -4109,6 +4113,7 @@ class MCPToolsRegistry:
         from codebase_rag.tools.codebase_query import (
             _return_clause,
             _without_inert_text,
+            has_aggregate_call,
             projected_entity_attribution,
             scope_rows_to_project,
         )
@@ -4142,9 +4147,7 @@ class MCPToolsRegistry:
         terms = [t.strip() for t in projection.split(cs.CHAR_COMMA) if t.strip()]
         # `requires_project_evidence` already proved every contributing alias of
         # an all-aggregate projection is restricted to `target` in WHERE.
-        all_aggs = bool(terms) and all(
-            any(tok in term for tok in cs.CYPHER_AGGREGATE_TOKENS) for term in terms
-        )
+        all_aggs = bool(terms) and all(has_aggregate_call(term) for term in terms)
         entity_cols = projected_entity_attribution(query)
         scoped_rows = scope_rows_to_project(
             rows,

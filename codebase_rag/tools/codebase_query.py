@@ -53,7 +53,7 @@ _PROPERTY_READ_RE = re.compile(r"\b([A-Z_][A-Z0-9_]*)\.([A-Z_][A-Z0-9_]*)")
 # MEASURED without any property being read, so it needs attributing too.
 # `count(b.name)` is caught by the property-read pattern instead.
 _AGGREGATED_ENTITY_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\(\s*(?:DISTINCT\s+)?([A-Z_][A-Z0-9_]*)\s*\)"
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(\s*(?:DISTINCT\s+)?([A-Z_][A-Z0-9_]*)\s*\)"
 )
 
 # Any entity MEASURED by an aggregate, in either spelling: `count(b)` and
@@ -61,7 +61,7 @@ _AGGREGATED_ENTITY_RE = re.compile(
 # optional tail on one pattern rather than a second alternative, so the two
 # forms cannot drift apart and the captured group is the entity either way.
 _AGGREGATED_READ_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\(\s*(?:DISTINCT\s+)?"
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(\s*(?:DISTINCT\s+)?"
     r"([A-Z_][A-Z0-9_]*)(?:\.[A-Z_][A-Z0-9_]*)?\s*\)"
 )
 
@@ -70,7 +70,7 @@ _AGGREGATED_READ_RE = re.compile(
 # themselves, so the restriction that bounds a count does not make a
 # collect safe to exempt (issue #1843).
 _MAGNITUDE_AGGREGATED_ENTITY_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX)\(\s*(?:DISTINCT\s+)?([A-Z_][A-Z0-9_]*)\s*\)"
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX)\s*\(\s*(?:DISTINCT\s+)?([A-Z_][A-Z0-9_]*)\s*\)"
 )
 
 # Every aggregate and whatever it is applied to, so the operand can be
@@ -84,11 +84,11 @@ _MAGNITUDE_AGGREGATED_ENTITY_RE = re.compile(
 # DISTINCT, so removing the prefix removes the ambiguity rather than tuning
 # around it. The sibling patterns do not share the defect: their captures are
 # `[A-Z_][A-Z0-9_]*`, which cannot match whitespace, so nothing overlaps.
-_AGGREGATE_OPERAND_RE = re.compile(r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\(([^)]*)\)")
+_AGGREGATE_OPERAND_RE = re.compile(r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(([^)]*)\)")
 
 # A term that is NOTHING BUT one aggregate call, alias already stripped. Used
 # to reject an aggregate sharing its term with anything else.
-_SOLE_AGGREGATE_RE = re.compile(r"\s*(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\([^)]*\)\s*")
+_SOLE_AGGREGATE_RE = re.compile(r"\s*(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\([^)]*\)\s*")
 
 # What an operand must BE for its contributors to be checkable: an alias this
 # analysis can bind, optionally with one property. Cypher's boolean and null
@@ -147,11 +147,31 @@ _NODE_ALIAS_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\b")
 _MATCH_CLAUSE_SPLIT_RE = re.compile(
     r"\b(OPTIONAL\s+MATCH|MATCH|WHERE)\b", re.IGNORECASE
 )
+_AGGREGATE_CALL_RE = re.compile(
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(", re.IGNORECASE
+)
 _AGGREGATED_READ_CI_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\(\s*(?:DISTINCT\s+)?"
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(\s*(?:DISTINCT\s+)?"
     r"([A-Za-z_][A-Za-z0-9_]*)(?:\.[A-Za-z_][A-Za-z0-9_]*)?\s*\)",
     re.IGNORECASE,
 )
+_AGGREGATED_ENTITY_CI_RE = re.compile(
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(\s*(?:DISTINCT\s+)?"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*\)",
+    re.IGNORECASE,
+)
+_MAGNITUDE_AGGREGATED_ENTITY_CI_RE = re.compile(
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX)\s*\(\s*(?:DISTINCT\s+)?"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*\)",
+    re.IGNORECASE,
+)
+
+
+def has_aggregate_call(text: str) -> bool:
+    """Whether `text` contains a Cypher aggregate call, allowing whitespace before `(`."""
+    return _AGGREGATE_CALL_RE.search(text) is not None
+
+
 _PROPERTY_READ_CI_RE = re.compile(
     r"\b([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\b"
 )
@@ -344,10 +364,15 @@ def requires_project_evidence(
     if _PROJECTED_QUALIFIED_NAME_RE.search(projection):
         # `aggregated_only` reaches here only when `_restricts_to_project`
         # above returned True for it, so these aliases are proven confined.
-        if unattributed := _unattributed_entities(projection, aggregated_only):
+        # Check exact-case aliases against the raw RETURN clause so distinct
+        # variables differing only in case (`a` vs `A`) each require their own
+        # qualified_name attribution.
+        if unattributed := _unattributed_entities(
+            _raw_return_clause(executable), aggregated_only
+        ):
             return ProjectEvidence(
                 cs.ScopeRefusal.UNATTRIBUTED_ENTITY,
-                _as_written(executable, unattributed),
+                tuple(unattributed),
             )
         return ProjectEvidence()
     # An aggregate exposes no NAMES but does expose a MAGNITUDE: a scoped
@@ -356,9 +381,7 @@ def requires_project_evidence(
     # only when the QUERY ITSELF restricts by qualified name -- then the
     # number is attributable and counting stays usable when scoped.
     terms = [term.strip() for term in projection.split(cs.CHAR_COMMA)]
-    all_aggregates = bool(terms) and all(
-        any(agg in term for agg in cs.CYPHER_AGGREGATE_TOKENS) for term in terms
-    )
+    all_aggregates = bool(terms) and all(has_aggregate_call(term) for term in terms)
     if not all_aggregates:
         return ProjectEvidence(cs.ScopeRefusal.NO_QUALIFIED_NAME)
     # The restriction must constrain the alias being COUNTED, not merely
@@ -489,7 +512,7 @@ def _every_term_is_plain(projection: str) -> bool:
         if not reads:
             continue
         bare = term.split(cs.CYPHER_ALIAS_KEYWORD, 1)[0].strip()
-        if any(agg in term for agg in cs.CYPHER_AGGREGATE_TOKENS):
+        if has_aggregate_call(term):
             # An aggregate excuses ITSELF, not whatever shares its term. This
             # skipped the whole term, so `count(a.qualified_name) +
             # left(b.qualified_name, 3)` rode along and returned a truncated
@@ -545,7 +568,7 @@ def _plain_qn_aliases_exact(raw_projection: str) -> set[str]:
     """Case-sensitive aliases projected as `<alias>.qualified_name` outside aggregates."""
     plain: set[str] = set()
     for term in raw_projection.split(cs.CHAR_COMMA):
-        if any(agg in term.upper() for agg in cs.CYPHER_AGGREGATE_TOKENS):
+        if has_aggregate_call(term):
             continue
         for entity, prop in _PROPERTY_READ_CI_RE.findall(term):
             if prop.upper() == cs.CYPHER_QUALIFIED_NAME_TOKEN:
@@ -584,7 +607,7 @@ def _aggregate_restriction_refusal(
     aggregated_only: set[str],
 ) -> ProjectEvidence | None:
     aliases_to_restrict = set(aggregated_only)
-    if any(agg in projection for agg in cs.CYPHER_AGGREGATE_TOKENS):
+    if has_aggregate_call(projection):
         matched_aliases, has_anonymous = _match_node_aliases(executable)
         if has_anonymous or _has_case_colliding_aliases(matched_aliases):
             return ProjectEvidence(cs.ScopeRefusal.UNBOUND_AGGREGATE)
@@ -705,6 +728,28 @@ def _record_aggregate_columns(term: str, other_cols: dict[str, list[str]]) -> No
         other_cols.setdefault(ent, []).append(col)
 
 
+def has_duplicate_return_columns(cypher_query: str) -> bool:
+    """Whether two RETURN terms map to the same output column name."""
+    raw_projection = _raw_return_clause(_without_inert_text(cypher_query))
+    if not raw_projection:
+        return False
+    seen: set[str] = set()
+    for term in raw_projection.split(cs.CHAR_COMMA):
+        stripped = term.strip()
+        if not stripped:
+            continue
+        alias_match = _TERM_ALIAS_RE.search(stripped)
+        col = (
+            (alias_match.group(1) if alias_match is not None else stripped)
+            .strip("`")
+            .casefold()
+        )
+        if col in seen:
+            return True
+        seen.add(col)
+    return False
+
+
 def projected_entity_attribution(
     cypher_query: str,
 ) -> tuple[EntityAttribution, ...]:
@@ -719,7 +764,7 @@ def projected_entity_attribution(
     target_qn_cols: dict[str, str] = {}
     other_cols: dict[str, list[str]] = {}
     for term in raw_projection.split(cs.CHAR_COMMA):
-        if any(agg in term.upper() for agg in cs.CYPHER_AGGREGATE_TOKENS):
+        if has_aggregate_call(term):
             _record_aggregate_columns(term, other_cols)
             continue
         match = _PLAIN_RETURN_TERM_RE.match(term)
@@ -763,7 +808,7 @@ def _entities_only_ever_aggregated(projection: str) -> set[str]:
     plain: set[str] = set()
     aggregated: set[str] = set()
     for term in projection.split(cs.CHAR_COMMA):
-        if any(agg in term for agg in cs.CYPHER_AGGREGATE_TOKENS):
+        if has_aggregate_call(term):
             aggregated.update(_AGGREGATED_READ_RE.findall(term))
             continue
         for entity, prop in _PROPERTY_READ_RE.findall(term):
@@ -816,9 +861,9 @@ def _unattributed_entities(
     entity and the row filter must be able to judge it.
     """
     reads: dict[str, set[str]] = {}
-    for entity, prop in _PROPERTY_READ_RE.findall(projection):
-        reads.setdefault(entity, set()).add(prop)
-    for entity in _AGGREGATED_ENTITY_RE.findall(projection):
+    for entity, prop in _PROPERTY_READ_CI_RE.findall(projection):
+        reads.setdefault(entity, set()).add(prop.upper())
+    for entity in _AGGREGATED_ENTITY_CI_RE.findall(projection):
         reads.setdefault(entity, set())
     # Only an alias that reads NO properties may be exempted: one appearing
     # both as `c.name` and inside `count(c)` exposes a name that still has to
@@ -828,11 +873,14 @@ def _unattributed_entities(
     # attributable -- and the row filter, which cannot inspect a driver Node,
     # drops the whole row, turning a valid query into an empty result rather
     # than a refusal (issue #1843).
-    measured = set(_MAGNITUDE_AGGREGATED_ENTITY_RE.findall(projection))
+    measured = set(_MAGNITUDE_AGGREGATED_ENTITY_CI_RE.findall(projection))
+    restricted_upper = {alias.upper() for alias in restricted or ()}
     vouched = {
         entity
-        for entity in restricted or ()
-        if entity in reads and not reads[entity] and entity in measured
+        for entity in reads
+        if entity.upper() in restricted_upper
+        and not reads[entity]
+        and entity in measured
     }
     return sorted(
         entity

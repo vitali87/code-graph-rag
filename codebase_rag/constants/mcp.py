@@ -544,6 +544,10 @@ MCP_RUN_CYPHER_PAGINATION_UNSCOPED = (
     "or restrict every matched entity with `<alias>.qualified_name STARTS WITH "
     "'{project}.'`"
 )
+MCP_RUN_CYPHER_DUPLICATE_COLUMN = (
+    "Cypher RETURN contains duplicate output column names; give each returned "
+    "column a distinct alias so every entity can be attributed to a project"
+)
 MCP_PROJECT_DELETED = "Successfully deleted project '{project_name}'."
 MCP_WIPE_CANCELLED = "Database wipe cancelled. Set confirm=true to proceed."
 MCP_WIPE_SUCCESS = "Database completely wiped. All projects have been removed."

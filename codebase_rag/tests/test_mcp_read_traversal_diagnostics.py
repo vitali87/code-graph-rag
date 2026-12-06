@@ -1067,5 +1067,40 @@ class TestDiagnosticsReviewEdgeCases:
             assert cs.DICT_KEY_ERROR in missing_stats
             assert beta_proj not in missing_stats[cs.DICT_KEY_ERROR]
             assert nested_proj not in missing_stats[cs.DICT_KEY_ERROR]
+
+            # 10. Whitespace before `(` in aggregates (`count (g)`) obeys scoping.
+            spaced_unrestricted = await registry.run_cypher(
+                "MATCH (f:Function), (g:Function) "
+                "RETURN f.qualified_name AS qn, count (g) AS n"
+            )
+            assert isinstance(spaced_unrestricted, dict)
+            assert cs.DICT_KEY_ERROR in spaced_unrestricted
+
+            spaced_restricted = await registry.run_cypher(
+                f"MATCH (f:Function), (g:Function) "
+                f"WHERE g.qualified_name STARTS WITH '{beta_proj}.' "
+                "RETURN f.qualified_name AS qn, count (g) AS n",
+                project=beta_proj,
+            )
+            assert isinstance(spaced_restricted, dict)
+            assert cs.DICT_KEY_ERROR not in spaced_restricted, spaced_restricted
+            assert [r["qn"] for r in spaced_restricted["rows"]] == [f"{beta_proj}.b.b"]
+
+            # 11. Duplicate RETURN column names are refused before execution.
+            dup_alias = await registry.run_cypher(
+                "MATCH (f:Function), (g:Gloss) "
+                "RETURN f.qualified_name AS qn, g.qualified_name AS qn, g.body AS body"
+            )
+            assert isinstance(dup_alias, dict)
+            assert cs.DICT_KEY_ERROR in dup_alias
+            assert "duplicate" in dup_alias[cs.DICT_KEY_ERROR].lower()
+
+            # 12. Case-distinct entity aliases in non-aggregate RETURN cannot share attribution.
+            case_plain = await registry.run_cypher(
+                "MATCH (a:Function), (A:Gloss) "
+                "RETURN a.qualified_name AS qn, A.body AS body"
+            )
+            assert isinstance(case_plain, dict)
+            assert cs.DICT_KEY_ERROR in case_plain
         finally:
             ingestor.__exit__(None, None, None)
