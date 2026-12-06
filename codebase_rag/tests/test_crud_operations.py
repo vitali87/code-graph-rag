@@ -1709,7 +1709,7 @@ class TestCrudEdgeCasesFromReviews:
         )
         ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
         try:
-            # 1. Valid Python @overload stubs + implementation must not be refused.
+            # 1. Valid Python @overload stubs (including aliased `as ov`) must not be refused.
             ov_added = add_symbol(
                 repo,
                 ingestor.fetch_all,
@@ -1722,6 +1722,20 @@ class TestCrudEdgeCasesFromReviews:
             )
             assert ov_added.applied is True
             assert f"{project}.ov.parse" in ov_added.added_symbols
+
+            aliased_ov = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "ov_alias.py",
+                "@ov\ndef coerce(x: int) -> int: ...\n\n"
+                "@ov\ndef coerce(x: str) -> str: ...\n\n"
+                "def coerce(x: int | str) -> int | str:\n    return x\n",
+                imports=["from typing import overload as ov"],
+                reingest=updater.reingest,
+            )
+            assert aliased_ov.applied is True
+            assert f"{project}.ov_alias.coerce" in aliased_ov.added_symbols
 
             # 2. Replacing JS function before `const fs = require("fs");` must not duplicate it.
             js_rep = replace_symbol(

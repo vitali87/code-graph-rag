@@ -214,7 +214,12 @@ class SymbolAdder:
         source = patcher.source(plan.path)
         language, root = parse_source(plan.path, source, self._parsers)
         names = defined_names_in_snippet(
-            snippet, language, self._parsers, inside_class=plan.is_class
+            snippet,
+            language,
+            self._parsers,
+            inside_class=plan.is_class,
+            existing_root=root,
+            extra_imports=imports,
         )
         expected_qns = self._check_collisions(plan.scope_qn, plan.scope_qn, names)
         newline = detect_newline(source)
@@ -260,7 +265,9 @@ class SymbolAdder:
         dry_run: bool,
     ) -> tuple[AddSymbolReport | None, list[str], tuple[str, ...], str, str, str]:
         language, _ = parse_source(plan.path, b"", self._parsers)
-        names = defined_names_in_snippet(source, language, self._parsers)
+        names = defined_names_in_snippet(
+            source, language, self._parsers, extra_imports=imports
+        )
         expected_qns = self._check_collisions(
             target, plan.scope_qn, names, ignore_existing=plan.sibling_disambiguation
         )

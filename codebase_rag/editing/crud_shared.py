@@ -22,6 +22,7 @@ from ..language_spec import (
     own_extension_module_qn,
 )
 from ..parsers.notebook import is_notebook_path
+from ..parsers.py.overloads import overload_spellings
 from ..sensitive_paths import is_git_internal, is_sensitive_path
 from ..utils.path_utils import (
     base_module_qn,
@@ -499,8 +500,28 @@ def _extract_var_declarator_names(node: Node) -> list[str]:
     return names
 
 
+def _python_overload_spellings(
+    parser: Parser,
+    snippet_root: Node,
+    existing_root: Node | None,
+    extra_imports: Sequence[str],
+) -> frozenset[str]:
+    spellings = set(overload_spellings(snippet_root))
+    if existing_root is not None:
+        spellings.update(overload_spellings(existing_root))
+    cleaned = [line.strip() for line in extra_imports if line.strip()]
+    if cleaned:
+        imp_root = parser.parse("\n".join(cleaned).encode(cs.ENCODING_UTF8)).root_node
+        spellings.update(overload_spellings(imp_root))
+    return frozenset(spellings)
+
+
 def _snippet_definition_role(
-    child: Node, target: Node, name: str, language: cs.SupportedLanguage
+    child: Node,
+    target: Node,
+    name: str,
+    language: cs.SupportedLanguage,
+    overload_names: frozenset[str] = frozenset(),
 ) -> str:
     """Classify a top-level snippet definition as primary, overload, setter, or deleter."""
     if (
@@ -515,7 +536,7 @@ def _snippet_definition_role(
                 .lstrip("@")
                 .strip()
             )
-            if dec == "overload" or dec.endswith(".overload"):
+            if dec in overload_names or dec == "overload" or dec.endswith(".overload"):
                 return "overload"
             if dec == f"{name}.setter":
                 return "setter"
@@ -560,6 +581,8 @@ def defined_names_in_snippet(
     parsers: Mapping[cs.SupportedLanguage, Parser],
     *,
     inside_class: bool = False,
+    existing_root: Node | None = None,
+    extra_imports: Sequence[str] = (),
 ) -> list[str]:
     parser = parsers.get(language)
     if parser is None:
@@ -568,6 +591,11 @@ def defined_names_in_snippet(
         _wrap_snippet_for_class(snippet, language, parsers) if inside_class else snippet
     )
     root = parser.parse(sample.encode(cs.ENCODING_UTF8)).root_node
+    overload_names = (
+        _python_overload_spellings(parser, root, existing_root, extra_imports)
+        if language == cs.SupportedLanguage.PYTHON
+        else frozenset()
+    )
     container = _first_class_body(root) if inside_class else root
     names: list[str] = []
     primary_seen: set[str] = set()
@@ -578,7 +606,9 @@ def defined_names_in_snippet(
         if target.type in _DEFINITION_NODE_TYPES and (
             name := _extract_name_from_node(target)
         ):
-            role = _snippet_definition_role(child, target, name, language)
+            role = _snippet_definition_role(
+                child, target, name, language, overload_names
+            )
             _record_snippet_definition(
                 name, role, names, primary_seen, overload_order, seen_accessors
             )
