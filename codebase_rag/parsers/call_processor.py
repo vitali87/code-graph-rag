@@ -15501,12 +15501,42 @@ class CallProcessor:
             cur = cur.parent
         return None
 
+    @staticmethod
+    def _js_ts_annotation_has_shadowed_type(
+        ret_ann: Node, fn_tparams: set[str]
+    ) -> bool:
+        stack = [ret_ann]
+        while stack:
+            cur = stack.pop()
+            if cur.type == cs.TS_NESTED_TYPE_IDENTIFIER:
+                root = (safe_decode_text(cur) or "").split(cs.SEPARATOR_DOT, 1)[0]
+                if root and (
+                    root in fn_tparams
+                    or js_ts_utils.enclosing_type_declaration(ret_ann, root) is not None
+                ):
+                    return True
+                continue
+            if cur.type == cs.TS_TYPE_IDENTIFIER:
+                if (nm := safe_decode_text(cur)) and (
+                    nm in fn_tparams
+                    or js_ts_utils.enclosing_type_declaration(ret_ann, nm) is not None
+                ):
+                    return True
+                continue
+            stack.extend(cur.named_children)
+        return False
+
     def _js_ts_fn_array_elem_class_type(
         self, fn_node: Node, callee: str, dctx: _JsTsDeclCtx
     ) -> str:
         js_ti = self._resolver.type_inference.js_type_inference
-        ret = js_ti._annotated_return_type_of(fn_node, dctx.module_qn)
-        if ret is None:
+        fn_tparams = self._js_ts_enclosing_type_params(fn_node)
+        ret_ann = fn_node.child_by_field_name(cs.FIELD_RETURN_TYPE)
+        if ret_ann is not None:
+            if self._js_ts_annotation_has_shadowed_type(ret_ann, fn_tparams):
+                return ""
+            ret = js_ti._annotation_type(ret_ann, dctx.module_qn)
+        else:
             if fn_node.type == "arrow_function":
                 body = self._js_ts_peel_parens(
                     fn_node.child_by_field_name(cs.FIELD_BODY)
@@ -15520,23 +15550,39 @@ class CallProcessor:
             )
         if ret and ret.startswith(cs.JS_LIST_TYPE_PREFIX) and ret.endswith("]"):
             elem = ret[len(cs.JS_LIST_TYPE_PREFIX) : -1]
-            fn_tparams = self._js_ts_enclosing_type_params(fn_node)
             return self._js_ts_resolve_class_type_name(
                 elem, dctx.module_qn, fn_tparams, site=fn_node
             )
         return ""
 
-    def _js_ts_member_iterable_safe(self, func: Node, dctx: _JsTsDeclCtx) -> bool:
+    def _js_ts_member_iterable_method(
+        self, func: Node, dctx: _JsTsDeclCtx
+    ) -> tuple[Node, str] | None:
         obj = self._js_ts_peel_parens(func.child_by_field_name(cs.FIELD_OBJECT))
         if obj is None or obj.type != cs.TS_IDENTIFIER:
-            return False
+            return None
         obj_name = safe_decode_text(obj)
-        return bool(
-            obj_name
-            and obj_name not in dctx.visible_names
-            and obj_name not in dctx.outer_names
-            and obj_name not in dctx.reassigned
+        if (
+            not obj_name
+            or obj_name in dctx.visible_names
+            or obj_name in dctx.outer_names
+            or obj_name in dctx.reassigned
+        ):
+            return None
+        method_call = js_ts_utils.extract_method_call(func)
+        if not method_call:
+            return None
+        parts = method_call.split(cs.SEPARATOR_DOT)
+        if len(parts) != 2:
+            return None
+        js_ti = self._resolver.type_inference.js_type_inference
+        cls_qn = js_ti._resolve_js_class_name(parts[0], dctx.module_qn)
+        if not cls_qn:
+            return None
+        method_node = js_ti._find_method_ast_node(
+            f"{cls_qn}{cs.SEPARATOR_DOT}{parts[1]}"
         )
+        return (method_node, parts[1]) if method_node is not None else None
 
     def _js_ts_call_iterable_class_type(
         self, call_node: Node, dctx: _JsTsDeclCtx
@@ -15545,18 +15591,11 @@ class CallProcessor:
         if func is None:
             return ""
         if func.type == cs.TS_MEMBER_EXPRESSION:
-            if not self._js_ts_member_iterable_safe(func, dctx):
+            resolved = self._js_ts_member_iterable_method(func, dctx)
+            if resolved is None:
                 return ""
-            elem = self._resolver.type_inference.js_type_inference._for_of_element_type(
-                call_node, {}, dctx.module_qn
-            )
-            return (
-                self._js_ts_resolve_class_type_name(
-                    elem, dctx.module_qn, dctx.type_params, site=call_node
-                )
-                if elem
-                else ""
-            )
+            method_node, method_name = resolved
+            return self._js_ts_fn_array_elem_class_type(method_node, method_name, dctx)
         if func.type != cs.TS_IDENTIFIER or not (callee := safe_decode_text(func)):
             return ""
         fn_node = self._js_ts_resolve_visible_fn_decl(call_node, callee, dctx)

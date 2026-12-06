@@ -1279,17 +1279,46 @@ def test_for_of_call_iterable_respects_shadowing_bindings(tmp_path: Path) -> Non
             "  }\n"
             "}\n"
         ),
+        "generic_factory.ts": (
+            "export class T {\n"
+            "  get value(): number { return 1; }\n"
+            "}\n"
+            "export class Factory {\n"
+            "  static items<T>(x: T): T[] { return [x]; }\n"
+            "}\n"
+            "export function runGeneric(): void {\n"
+            "  function items<T>(x: T): T[] {\n"
+            "    return [x];\n"
+            "  }\n"
+            "  for (const b of items({ value: 2 })) {\n"
+            "    void b.value;\n"
+            "  }\n"
+            "  for (const b of Factory.items({ value: 3 })) {\n"
+            "    void b.value;\n"
+            "  }\n"
+            "}\n"
+            "export function runLocalTypeShadow(): void {\n"
+            "  type T = { value: number };\n"
+            "  function items(): Array<T> {\n"
+            "    return [{ value: 4 }];\n"
+            "  }\n"
+            "  for (const b of items()) {\n"
+            "    void b.value;\n"
+            "  }\n"
+            "}\n"
+        ),
     }
     _root, refs = _index_stateful(tmp_path, files)
     a_get = f"{PROJECT}.param_shadow.A.value"
     b_get = f"{PROJECT}.param_shadow.B.value"
     sib_b_get = f"{PROJECT}.sibling_local.B.value"
+    gen_t_get = f"{PROJECT}.generic_factory.T.value"
     exact = cs.EdgeResolution.EXACT.value
 
     got = sorted(
         (caller, target, line, res)
         for caller, target, line, _col, res in refs
-        if target in (a_get, b_get, sib_b_get)
+        if target in (a_get, b_get, sib_b_get, gen_t_get)
     )
     assert got == sorted(
         [
