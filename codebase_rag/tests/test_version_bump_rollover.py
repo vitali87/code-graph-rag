@@ -38,7 +38,7 @@ def _bump(
         tmp_dir = Path(tmp)
         env = {
             **os.environ,
-            "GITHUB_OUTPUT": str(tmp_dir / "github_output"),
+            "GITHUB_OUTPUT": "github_output",
             "CURRENT": current,
             "BUMP_TYPE": bump_type,
         }
