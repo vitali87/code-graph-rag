@@ -1133,38 +1133,56 @@ def _lua_local_assigned_fresh_table(token: Node) -> bool:
     return expr_list.named_children[idx].type == cs.TS_LUA_TABLE_CONSTRUCTOR
 
 
+def _lua_is_plain_assignment_target(tok: Node) -> bool:
+    parent = tok.parent
+    return (
+        parent is not None
+        and parent.type == cs.TS_LUA_VARIABLE_LIST
+        and parent.parent is not None
+        and parent.parent.type == cs.TS_LUA_ASSIGNMENT_STATEMENT
+        and (
+            parent.parent.parent is None
+            or parent.parent.parent.type != cs.TS_LUA_VARIABLE_DECLARATION
+        )
+    )
+
+
+def _lua_innermost_binding(
+    bindings: list[tuple[tuple[int, int], Node]], pos: int
+) -> tuple[tuple[int, int], Node] | None:
+    best: tuple[tuple[int, int], Node] | None = None
+    for span, tok in bindings:
+        if span[0] <= pos < span[1] and (
+            best is None or (span[1] - span[0]) < (best[0][1] - best[0][0])
+        ):
+            best = (span, tok)
+    return best
+
+
 def _lua_global_env_shadowed_by_fresh_local(file: _File, at: int) -> bool:
     """Whether `_G` at `at` is strictly bound to a fresh local table or parameter
     rather than the real global table (or an alias like `local _G = _G`)."""
     size = len(file.source)
-    innermost: tuple[tuple[int, int], Node] | None = None
-    reassigned_spans: list[tuple[int, int]] = []
+    bindings: list[tuple[tuple[int, int], Node]] = []
+    reassigned_positions: list[int] = []
     for tok in file._names(frozenset({_LUA_GLOBAL_ENV})):
-        parent = tok.parent
-        if (
-            parent is not None
-            and parent.type == cs.TS_LUA_VARIABLE_LIST
-            and parent.parent is not None
-            and parent.parent.type == cs.TS_LUA_ASSIGNMENT_STATEMENT
-            and (
-                parent.parent.parent is None
-                or parent.parent.parent.type != cs.TS_LUA_VARIABLE_DECLARATION
-            )
-        ):
-            reassigned_spans.append((tok.start_byte, tok.end_byte))
+        if _lua_is_plain_assignment_target(tok):
+            reassigned_positions.append(tok.start_byte)
             continue
         span = _lua_binding_span(tok, size, global_only=False)
-        if span is None or not (span[0] <= at < span[1]):
-            continue
-        if innermost is None or (span[1] - span[0]) < (
-            innermost[0][1] - innermost[0][0]
-        ):
-            innermost = (span, tok)
+        if span is not None:
+            bindings.append((span, tok))
+    innermost = _lua_innermost_binding(bindings, at)
     if innermost is None:
         return False
-    span, binding_tok = innermost
-    if any(span[0] <= pos < span[1] for pos, _end in reassigned_spans):
-        return False
+    _span, binding_tok = innermost
+    for pos in reassigned_positions:
+        target_binding = _lua_innermost_binding(bindings, pos)
+        if (
+            target_binding is not None
+            and target_binding[1].start_byte == binding_tok.start_byte
+        ):
+            return False
     parent = binding_tok.parent
     if parent is not None and parent.type == cs.TS_LUA_PARAMETERS:
         return True

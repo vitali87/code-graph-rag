@@ -628,3 +628,80 @@ def test_lua_local_g_alias_of_global_env_retains_refusal_evidence(
             dry_run=False,
         )
     assert (root / "account.lua").read_text(encoding="utf-8") == src
+
+
+def test_lua_inner_shadowed_g_assignment_does_not_invalidate_outer_fresh_table(
+    tmp_path: Path,
+) -> None:
+    src = (
+        "local _G = {}\n"
+        "local function reset(_G) _G = {} end\n"
+        "_G.string = {}\n"
+        "local Account = {}\n"
+        "local builtin = string.format\n"
+        'function Account:format() return builtin("%s", "ok") end\n'
+        "return Account, reset\n"
+    )
+    root = tmp_path / PROJECT
+    root.mkdir()
+    (root / "account.lua").write_text(src, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.account.Account:format",
+        "render",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    updated = (root / "account.lua").read_text(encoding="utf-8")
+    assert "function Account:render()" in updated
+    assert "local builtin = string.format" in updated
+
+
+def test_lua_reassigned_outer_local_g_retains_refusal_evidence(
+    tmp_path: Path,
+) -> None:
+    src = (
+        "local env = _G\n"
+        "local _G = {}\n"
+        "local function leak() _G = env end\n"
+        "leak()\n"
+        "local Account = {}\n"
+        'function Account:format() return "ok" end\n'
+        "_G.string = Account\n"
+        "local f = string.format\n"
+        "return Account, f\n"
+    )
+    root = tmp_path / PROJECT
+    root.mkdir()
+    (root / "account.lua").write_text(src, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+    with pytest.raises(RenameRefused):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.account.Account:format",
+            "render",
+            dry_run=False,
+        )
+    assert (root / "account.lua").read_text(encoding="utf-8") == src
