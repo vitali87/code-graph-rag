@@ -259,3 +259,123 @@ class TestGlossCrudAndCheck:
             assert delta["signature_changes"]
         finally:
             ingestor.__exit__(None, None, None)
+
+
+class TestDiagnosticsReviewEdgeCases:
+    async def test_find_path_accepts_dotted_suffix_and_path_line(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "store.py").write_text(
+            "class Store:\n"
+            "    def get(self):\n"
+            "        return helper()\n\n\n"
+            "class Other:\n"
+            "    def get(self):\n"
+            "        return 0\n\n\n"
+            "def helper():\n"
+            "    return 1\n",
+            encoding="utf-8",
+        )
+        ingestor, registry, project = _setup_registry(repo)
+        try:
+            by_suffix = await registry.find_path("Store.get", "helper")
+            assert isinstance(by_suffix, dict)
+            assert by_suffix["found"] is True
+            assert by_suffix["source"] == f"{project}.store.Store.get"
+
+            by_loc = await registry.find_path("store.py:3", "helper")
+            assert isinstance(by_loc, dict)
+            assert by_loc["found"] is True
+            assert by_loc["source"] == f"{project}.store.Store.get"
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_unscoped_graph_stats_guards_all_indexed_projects(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "a.py").write_text("def a(): return 1\n", encoding="utf-8")
+        other = tmp_path / "other_proj"
+        other.mkdir()
+        (other / "b.py").write_text("def b(): return 2\n", encoding="utf-8")
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            parsers, queries = load_parsers()
+            other_name = derive_project_name(other)
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=other,
+                parsers=parsers,
+                queries=queries,
+                project_name=other_name,
+            ).run()
+            # Mark ONLY the other project incomplete -> unscoped graph_stats must refuse.
+            registry._graph_incomplete = True
+            registry._incomplete_project = other_name
+            stats = await registry.graph_stats()
+            assert isinstance(stats, dict)
+            assert cs.DICT_KEY_ERROR in stats
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_non_isolated_check_failure_marks_graph_incomplete_and_clears_updater(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from codebase_rag import structural_check
+
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "a.py").write_text("def a(): return 1\n", encoding="utf-8")
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            registry._live_updater = GraphUpdater(
+                ingestor=ingestor,
+                repo_path=repo,
+                parsers=registry.parsers,
+                queries=registry.queries,
+                project_name=derive_project_name(repo),
+            )
+
+            def fail_check(*_args: object, **_kwargs: object) -> object:
+                raise structural_check.CheckError("simulated check failure")
+
+            monkeypatch.setattr(structural_check, "run_check", fail_check)
+            res = await registry.check(base="HEAD", isolated=False)
+            assert isinstance(res, dict) and cs.DICT_KEY_ERROR in res
+            assert registry._live_updater is None
+            assert registry._graph_incomplete is True
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_search_skips_named_pipes_and_times_out_catastrophic_regex(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        from codebase_rag.tools import repo_search
+
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "hay.py").write_text("x = '" + "a" * 35 + "!'\n", encoding="utf-8")
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(repo / "hang.fifo")
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            found = await registry.find_files(pattern="**/*")
+            assert isinstance(found, dict)
+            assert "hang.fifo" not in found["files"]
+
+            lit = await registry.search_text(pattern="aaa")
+            assert isinstance(lit, dict)
+            assert len(lit["matches"]) == 1
+
+            monkeypatch.setattr(repo_search, "REGEX_SEARCH_TIMEOUT_SECONDS", 0.3)
+            timed_out = await registry.search_text(pattern=r"(a+)+$", regex=True)
+            assert isinstance(timed_out, dict)
+            assert cs.DICT_KEY_ERROR in timed_out
+            assert "timeout" in timed_out[cs.DICT_KEY_ERROR].lower()
+        finally:
+            ingestor.__exit__(None, None, None)

@@ -516,6 +516,10 @@ REPO_SEARCH_NOT_DIR = "Directory {path!r} does not exist or is not a directory"
 REPO_SEARCH_EMPTY_PATTERN = "Search pattern must not be empty"
 REPO_SEARCH_LIMIT_INVALID = "Result limit must be at least 1, got {limit}"
 REPO_SEARCH_BAD_REGEX = "Invalid regular expression {pattern!r}: {error}"
+REPO_SEARCH_REGEX_TIMEOUT = (
+    "Regular expression search for {pattern!r} exceeded {seconds:.1f}s timeout; "
+    "simplify the pattern or use literal search (regex=false)"
+)
 MCP_RUN_CYPHER_EMPTY = "Cypher query must not be empty"
 MCP_RUN_CYPHER_LIMIT_INVALID = "limit must be between 1 and 1000, got {limit}"
 MCP_RUN_CYPHER_WORKSPACE_DISABLED = (

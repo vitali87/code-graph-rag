@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import subprocess
+import sys
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, TypedDict
@@ -11,13 +14,46 @@ from typing import NamedTuple, TypedDict
 from .. import constants as cs
 from ..config import load_ignore_patterns
 from ..sensitive_paths import is_git_internal, is_sensitive_path
-from ..utils.path_utils import should_skip_path
+from ..utils.path_utils import is_regular_file, should_skip_path
 
 _MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024
 _BINARY_PROBE_BYTES = 8192
 _MAX_LINE_PREVIEW = 300
 _DEFAULT_FIND_MAX = 200
 _DEFAULT_SEARCH_MAX = 100
+REGEX_SEARCH_TIMEOUT_SECONDS = 5.0
+
+# Pure-stdlib regex worker run in an isolated child process with a hard OS
+# timeout so catastrophic backtracking patterns cannot freeze the MCP server.
+_REGEX_WORKER_SCRIPT = (
+    "import json, re, sys\n"
+    "req = json.loads(sys.stdin.read())\n"
+    "pat = re.compile(req['pattern'], 0 if req['case_sensitive'] else re.IGNORECASE)\n"
+    "limit = req['max_results']\n"
+    "cap = req['preview_cap']\n"
+    "matches = []\n"
+    "files_searched = 0\n"
+    "truncated = False\n"
+    "for rel, abs_path in req['files']:\n"
+    "    files_searched += 1\n"
+    "    try:\n"
+    "        text = open(abs_path, encoding='utf-8', errors='replace').read()\n"
+    "    except OSError:\n"
+    "        continue\n"
+    "    for lineno, line in enumerate(text.splitlines(), 1):\n"
+    "        m = pat.search(line)\n"
+    "        if m is None:\n"
+    "            continue\n"
+    "        if len(matches) >= limit:\n"
+    "            truncated = True\n"
+    "            break\n"
+    "        preview = line[:cap] + '...' if len(line) > cap else line\n"
+    "        matches.append({'path': rel, 'line': lineno, 'col': m.start(), 'text': preview})\n"
+    "    if truncated:\n"
+    "        break\n"
+    "sys.stdout.write(json.dumps({'matches': matches, 'total_matches': len(matches), "
+    "'files_searched': files_searched, 'truncated': truncated}))\n"
+)
 
 
 class FindFilesResult(TypedDict):
@@ -106,7 +142,13 @@ def _skip_file(
     include_ignored: bool,
     allow_sensitive: bool,
 ) -> bool:
-    if candidate.is_symlink() or candidate.name in cs.CGR_STATE_FILENAMES:
+    # Reject symlinks, FIFOs/named pipes, sockets, and device nodes upfront so
+    # nothing later can block on open() or escape the repo root.
+    if (
+        candidate.is_symlink()
+        or not is_regular_file(candidate)
+        or candidate.name in cs.CGR_STATE_FILENAMES
+    ):
         return True
     if is_git_internal(candidate, resolved_root):
         return True
@@ -189,6 +231,8 @@ def find_files(
 
 
 def _is_binary_or_large(path: Path) -> bool:
+    if not is_regular_file(path):
+        return True
     try:
         if path.stat().st_size > _MAX_TEXT_FILE_BYTES:
             return True
@@ -199,44 +243,88 @@ def _is_binary_or_large(path: Path) -> bool:
         return True
 
 
-def _compile_matcher(
-    pattern: str, regex: bool, case_sensitive: bool
-) -> re.Pattern[str]:
+def _validate_regex(pattern: str, case_sensitive: bool) -> None:
     flags = 0 if case_sensitive else re.IGNORECASE
-    source = pattern if regex else re.escape(pattern)
     try:
-        return re.compile(source, flags)
+        re.compile(pattern, flags)
     except re.error as error:
         raise RepoSearchError(
             cs.REPO_SEARCH_BAD_REGEX.format(pattern=pattern, error=error)
         ) from error
 
 
-def _scan_file_matches(
+def _search_literal_file(
     rel: str,
     path: Path,
-    compiled: re.Pattern[str],
+    needle: str,
+    case_sensitive: bool,
     matches: list[TextMatch],
     max_results: int,
 ) -> bool:
-    """Append matches from `path`; return True when `max_results` was exceeded."""
+    """Append literal substring matches from `path`; return True if truncated."""
     try:
         text = path.read_text(encoding=cs.ENCODING_UTF8, errors="replace")
     except OSError:
         return False
+    target = needle if case_sensitive else needle.lower()
     for lineno, line in enumerate(text.splitlines(), start=1):
-        found = compiled.search(line)
-        if found is None:
+        haystack = line if case_sensitive else line.lower()
+        col = haystack.find(target)
+        if col < 0:
             continue
         if len(matches) >= max_results:
             return True
         preview = (
             line[:_MAX_LINE_PREVIEW] + "..." if len(line) > _MAX_LINE_PREVIEW else line
         )
-        matches.append(
-            TextMatch(path=rel, line=lineno, col=found.start(), text=preview)
-        )
+        matches.append(TextMatch(path=rel, line=lineno, col=col, text=preview))
     return False
+
+
+def _search_regex_subprocess(
+    pattern: str,
+    files: list[tuple[str, Path]],
+    case_sensitive: bool,
+    max_results: int,
+) -> SearchTextResult:
+    """Run regex matching in a killable child process with a hard deadline."""
+    payload = json.dumps(
+        {
+            "pattern": pattern,
+            "case_sensitive": case_sensitive,
+            "max_results": max_results,
+            "preview_cap": _MAX_LINE_PREVIEW,
+            "files": [[rel, str(path)] for rel, path in files],
+        }
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", _REGEX_WORKER_SCRIPT],
+            input=payload,
+            capture_output=True,
+            text=True,
+            timeout=REGEX_SEARCH_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RepoSearchError(
+            cs.REPO_SEARCH_REGEX_TIMEOUT.format(
+                pattern=pattern, seconds=REGEX_SEARCH_TIMEOUT_SECONDS
+            )
+        ) from error
+    if proc.returncode != 0:
+        raise RepoSearchError(
+            cs.REPO_SEARCH_BAD_REGEX.format(
+                pattern=pattern, error=proc.stderr.strip() or f"exit {proc.returncode}"
+            )
+        )
+    data = json.loads(proc.stdout)
+    return SearchTextResult(
+        matches=data["matches"],
+        total_matches=int(data["total_matches"]),
+        files_searched=int(data["files_searched"]),
+        truncated=bool(data["truncated"]),
+    )
 
 
 def search_text(
@@ -252,23 +340,30 @@ def search_text(
         raise RepoSearchError(
             cs.REPO_SEARCH_LIMIT_INVALID.format(limit=opts.max_results)
         )
-    compiled = _compile_matcher(pattern, opts.regex, opts.case_sensitive)
+    if opts.regex:
+        _validate_regex(pattern, opts.case_sensitive)
     resolved_root, search_dir = _resolve_search_dir(
         repo_root, opts.directory, allow_sensitive=opts.allow_sensitive
     )
-    files = _walk_repo_files(
-        resolved_root, search_dir, allow_sensitive=opts.allow_sensitive
-    )
-
+    candidates = [
+        (rel, path)
+        for rel, path in _walk_repo_files(
+            resolved_root, search_dir, allow_sensitive=opts.allow_sensitive
+        )
+        if (not opts.file_glob or _matches_glob(rel, opts.file_glob))
+        and not _is_binary_or_large(path)
+    ]
+    if opts.regex:
+        return _search_regex_subprocess(
+            pattern, candidates, opts.case_sensitive, opts.max_results
+        )
     matches: list[TextMatch] = []
     files_searched = 0
-    for rel, path in files:
-        if opts.file_glob and not _matches_glob(rel, opts.file_glob):
-            continue
-        if _is_binary_or_large(path):
-            continue
+    for rel, path in candidates:
         files_searched += 1
-        if _scan_file_matches(rel, path, compiled, matches, opts.max_results):
+        if _search_literal_file(
+            rel, path, pattern, opts.case_sensitive, matches, opts.max_results
+        ):
             return SearchTextResult(
                 matches=matches,
                 total_matches=len(matches),

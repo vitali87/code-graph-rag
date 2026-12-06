@@ -1705,19 +1705,12 @@ class PathResult(TypedDict):
 def _resolve_path_endpoint(
     fetch_all: QueryFn, project_name: str, target: str
 ) -> tuple[str | None, str | None]:
-    defn = definition(fetch_all, project_name, target, None)
-    if defn["found"]:
-        return defn["qualified_name"], None
-    matches = resolve(fetch_all, project_name, target)
-    if len(matches) == 1:
-        return matches[0]["qualified_name"], None
-    if len(matches) > 1:
-        candidates = cs.SEPARATOR_COMMA_SPACE.join(
-            m["qualified_name"] for m in matches[: cs.GRAPH_SUGGESTION_LIMIT]
-        )
-        return None, cs.FIND_PATH_AMBIGUOUS.format(target=target, candidates=candidates)
-    hint = did_you_mean(similar_targets(fetch_all, project_name, target))
-    return None, cs.FIND_PATH_UNKNOWN.format(target=target, project=project_name) + hint
+    from .gloss import _is_refusal, resolve_one
+
+    resolved = resolve_one(fetch_all, project_name, target)
+    if _is_refusal(resolved):
+        return None, str(resolved.get(cs.DICT_KEY_ERROR, ""))
+    return resolved["qualified_name"], None
 
 
 def _edge_sort_key(row: ResultRow) -> tuple[str, str, str, str, int, int]:

@@ -3796,6 +3796,11 @@ class MCPToolsRegistry:
             return {cs.DICT_KEY_ERROR: refusal}
         if graph_query.source_root_for(self.ingestor.fetch_all, name, root) is None:
             return {cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=name)}
+        marked = False
+        if not isolated:
+            if (refusal := self._require_marker(name, writing=True)) is not None:
+                return {cs.DICT_KEY_ERROR: refusal}
+            marked = True
         try:
             exclude_paths, unignore_paths = indexed_scope(
                 root, name, explicit=project is not None
@@ -3813,8 +3818,17 @@ class MCPToolsRegistry:
                 isolated=isolated,
             )
         except CheckError as error:
+            if marked:
+                self._invalidate_graph_for(name)
             return {cs.DICT_KEY_ERROR: str(error)}
-        self._live_updater = None
+        except Exception:
+            if marked:
+                self._invalidate_graph_for(name)
+            raise
+        finally:
+            self._live_updater = None
+        if marked and (stuck := self._require_marker_cleared(name)) is not None:
+            return {cs.DICT_KEY_ERROR: stuck}
         return delta
 
     async def check(
@@ -3871,11 +3885,7 @@ class MCPToolsRegistry:
                     "total_relationships": 0,
                     "per_project": [],
                 }
-        guard_targets = requested or (
-            [derive_project_name(Path(self.project_root))]
-            if derive_project_name(Path(self.project_root)) in projects
-            else []
-        )
+        guard_targets = requested or projects
         for target in guard_targets:
             if refusal := self._incomplete_refusal(target, cs.MCPToolName.GRAPH_STATS):
                 return {cs.DICT_KEY_ERROR: refusal}
