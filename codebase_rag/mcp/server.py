@@ -33,7 +33,12 @@ from codebase_rag.mcp.tools import (
 )
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.services.llm import LazyCypherGenerator
-from codebase_rag.types_defs import MCPHandlerType, MCPToolArguments
+from codebase_rag.types_defs import (
+    MCPHandlerType,
+    MCPInputSchema,
+    MCPInputSchemaProperty,
+    MCPToolArguments,
+)
 from codebase_rag.utils.path_utils import derive_project_name
 from codebase_rag.vector_store import close_qdrant_client
 from codebase_rag.workspaces import WorkspaceConfig, WorkspaceError, load_workspace
@@ -194,9 +199,9 @@ def create_server(workspace: str | None = None) -> tuple[Server, MemgraphIngesto
         return ListToolsResult(
             tools=[
                 Tool(
-                    name=schema.name,
-                    description=schema.description,
-                    input_schema={**schema.inputSchema},
+                    name=str(schema.name),
+                    description=str(schema.description),
+                    input_schema={**_plain_input_schema(schema.inputSchema)},
                     annotations=tool_annotations(schema.name),
                 )
                 for schema in tools.get_tool_schemas()
@@ -263,6 +268,38 @@ def _callable_handler(
     return handler_info
 
 
+def _plain_schema_property(prop: MCPInputSchemaProperty) -> MCPInputSchemaProperty:
+    out: MCPInputSchemaProperty = {}
+    if "type" in prop:
+        out["type"] = str(prop["type"])
+    if "description" in prop:
+        out["description"] = str(prop["description"])
+    if "default" in prop:
+        default = prop["default"]
+        out["default"] = str(default) if isinstance(default, str) else default
+    if "minimum" in prop:
+        out["minimum"] = prop["minimum"]
+    if "items" in prop:
+        out["items"] = {str(k): str(v) for k, v in prop["items"].items()}
+    if "additionalProperties" in prop:
+        out["additionalProperties"] = {
+            str(k): str(v) for k, v in prop["additionalProperties"].items()
+        }
+    return out
+
+
+def _plain_input_schema(schema: MCPInputSchema) -> MCPInputSchema:
+    """Coerce `StrEnum` keys and values to plain `str` so jsonschema error
+    messages render `'param'` instead of `<MCPParamName.X: 'param'>` (#3890)."""
+    return MCPInputSchema(
+        type=str(schema["type"]),
+        properties={
+            str(k): _plain_schema_property(v) for k, v in schema["properties"].items()
+        },
+        required=[str(name) for name in schema["required"]],
+    )
+
+
 def _invalid_arguments(
     tools: MCPToolsRegistry, name: str, arguments: MCPToolArguments
 ) -> str | None:
@@ -272,7 +309,10 @@ def _invalid_arguments(
     for schema in tools.get_tool_schemas():
         if schema.name == name:
             try:
-                jsonschema.validate(instance=arguments, schema={**schema.inputSchema})
+                jsonschema.validate(
+                    instance=arguments,
+                    schema={**_plain_input_schema(schema.inputSchema)},
+                )
             except jsonschema.ValidationError as e:
                 return cs.MCP_INPUT_VALIDATION_ERROR.format(error=e.message)
     return None

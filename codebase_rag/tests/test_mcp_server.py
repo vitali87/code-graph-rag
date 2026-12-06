@@ -221,3 +221,53 @@ class TestServeStdioShutdown:
 
         mock_close.assert_called_once_with()
         mock_server.run.assert_awaited_once()
+
+
+class TestPlainSchemaValidationMessages:
+    """Missing required parameters render plain string names, not StrEnum reprs (#3890)."""
+
+    def test_invalid_arguments_renders_plain_required_param_name(self) -> None:
+        from codebase_rag import constants as cs
+        from codebase_rag.types_defs import MCPInputSchema, MCPToolSchema
+
+        schema = MCPToolSchema(
+            name="explain_traceback",
+            description="Explain a traceback",
+            inputSchema=MCPInputSchema(
+                type="object",
+                properties={
+                    cs.MCPParamName.TRACEBACK_TEXT: {
+                        "type": "string",
+                        "description": "Traceback text",
+                    },
+                    cs.MCPParamName.PATHS: {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    cs.MCPParamName.PROJECT_NAME: {
+                        "type": "string",
+                        "default": cs.MCPParamName.PROJECT_NAME,
+                    },
+                    cs.MCPParamName.DEPTH: {
+                        "type": "integer",
+                        "minimum": 1,
+                    },
+                    "extra_map": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string"},
+                    },
+                },
+                required=[cs.MCPParamName.TRACEBACK_TEXT],
+            ),
+        )
+        plain = srv._plain_input_schema(schema.inputSchema)
+        assert all(type(k) is str for k in plain["properties"])
+        assert all(type(r) is str for r in plain["required"])
+        assert type(plain["properties"]["project_name"]["default"]) is str
+
+        tools = MagicMock()
+        tools.get_tool_schemas.return_value = [schema]
+        err = srv._invalid_arguments(tools, "explain_traceback", {})
+        assert err is not None
+        assert "'traceback_text' is a required property" in err
+        assert "MCPParamName" not in err
