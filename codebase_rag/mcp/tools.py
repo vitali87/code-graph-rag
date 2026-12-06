@@ -3379,6 +3379,18 @@ class MCPToolsRegistry:
             return None, None, refusal or ""
         return default, self._workspace_repo_root(default), None
 
+    def _match_workspace_flow_endpoints(self, endpoints: tuple[str, str]) -> str | None:
+        if self.workspace is None:
+            return None
+        names = sorted(self.workspace.project_names(), key=len, reverse=True)
+        matched: set[str] = set()
+        for endpoint in endpoints:
+            for candidate in names:
+                if endpoint.startswith(f"{candidate}{cs.SEPARATOR_DOT}"):
+                    matched.add(candidate)
+                    break
+        return next(iter(matched)) if len(matched) == 1 else None
+
     def _resolve_flow_project(
         self,
         source_qualified_name: str,
@@ -3387,22 +3399,14 @@ class MCPToolsRegistry:
     ) -> tuple[str, None] | tuple[None, str]:
         """Resolve `(project, error)` for `flow_verdict` (#3009)."""
         if project is not None:
-            if self.workspace is not None:
-                scoped, refusal = self._workspace_scope(project)
-                if scoped is None:
-                    return None, refusal or ""
-                return scoped, None
-            return project, None
-        if self.workspace is not None:
-            names = sorted(self.workspace.project_names(), key=len, reverse=True)
-            matched: set[str] = set()
-            for endpoint in (source_qualified_name, sink_qualified_name):
-                for candidate in names:
-                    if endpoint.startswith(f"{candidate}{cs.SEPARATOR_DOT}"):
-                        matched.add(candidate)
-                        break
-            if len(matched) == 1:
-                return next(iter(matched)), None
+            if self.workspace is None:
+                return project, None
+            scoped, refusal = self._workspace_scope(project)
+            return (None, refusal or "") if scoped is None else (scoped, None)
+        if matched := self._match_workspace_flow_endpoints(
+            (source_qualified_name, sink_qualified_name)
+        ):
+            return matched, None
         return self._fixed_root_project()
 
     def _fixed_root_project(self) -> tuple[str, None] | tuple[None, str]:
