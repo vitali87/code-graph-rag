@@ -5269,8 +5269,6 @@ class CallProcessor:
         # its own caller pass. Returns the attributed calls' start bytes.
         if language not in _FIELD_INITIALIZER_LANGUAGES:
             return set()
-        if all_call_nodes is None or call_starts is None:
-            return set()
         lang_config = queries[language][cs.QUERY_CONFIG]
         target = self._field_initializer_target(
             body_node,
@@ -5283,32 +5281,89 @@ class CallProcessor:
         )
         caller_qn, caller_label, class_context = target
         attributed: set[int] = set()
-        for field_node in body_node.children:
-            if not self._is_instance_field_node(field_node, language):
-                continue
-            for value_node in self._field_initializer_values(field_node, language):
-                calls = self._initializer_calls(
-                    value_node, all_call_nodes, call_starts, lang_config
-                )
-                if not calls:
+        ingested_fields: set[int] = set()
+        if all_call_nodes is not None and call_starts is not None:
+            for field_node in body_node.children:
+                if not self._is_instance_field_node(field_node, language):
                     continue
-                attributed.update(call.start_byte for call in calls)
-                try:
-                    self._ingest_function_calls(
-                        field_node,
-                        caller_qn,
-                        caller_label,
-                        module_qn,
-                        language,
-                        queries,
-                        class_context,
-                        call_nodes=calls,
-                        call_name_cache=call_name_cache,
+                for value_node in self._field_initializer_values(field_node, language):
+                    calls = self._initializer_calls(
+                        value_node, all_call_nodes, call_starts, lang_config
                     )
-                except Exception as e:
-                    # Contained to this field, as for a single method (#3173).
-                    self._record_caller_failure(ls.CALLER_CALLS_FAILED, caller_qn, e)
+                    if not calls:
+                        continue
+                    attributed.update(call.start_byte for call in calls)
+                    ingested_fields.add(field_node.start_byte)
+                    try:
+                        self._ingest_function_calls(
+                            field_node,
+                            caller_qn,
+                            caller_label,
+                            module_qn,
+                            language,
+                            queries,
+                            class_context,
+                            call_nodes=calls,
+                            call_name_cache=call_name_cache,
+                        )
+                    except Exception as e:
+                        # Contained to this field, as for a single method (#3173).
+                        self._record_caller_failure(
+                            ls.CALLER_CALLS_FAILED, caller_qn, e
+                        )
+        if language in _JS_TS_LANGUAGES:
+            self._ingest_js_ts_field_accessor_refs(
+                body_node,
+                (caller_label, cs.KEY_QUALIFIED_NAME, caller_qn),
+                module_qn,
+                class_context,
+                lang_config,
+                ingested_fields,
+            )
         return attributed
+
+    def _ingest_js_ts_field_accessor_refs(
+        self,
+        body_node: Node,
+        caller_spec: tuple[str, str, str],
+        module_qn: str,
+        class_context: str,
+        lang_config: LanguageSpec,
+        ingested_fields: set[int],
+    ) -> None:
+        # Emit per-site REFERENCES edges for JS/TS getter/setter accesses inside
+        # class field initializers (instance or static) that did not already run
+        # through `_ingest_function_calls` (#3888).
+        registry = self._resolver.function_registry
+        prop_names = registry.property_names() | registry.setter_names()
+        if not prop_names:
+            return
+        caller_qn = caller_spec[2]
+        module_spec = (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module_qn)
+        for field_node in body_node.children:
+            if (
+                field_node.type not in _JS_TS_FIELD_NODE_TYPES
+                or field_node.start_byte in ingested_fields
+            ):
+                continue
+            is_instance = not any(
+                child.type == cs.TS_STATIC for child in field_node.children
+            )
+            spec = caller_spec if is_instance else module_spec
+            owner_qn = caller_qn if is_instance else module_qn
+            value_node = field_node.child_by_field_name(cs.FIELD_VALUE)
+            if value_node is not None:
+                self._ingest_js_ts_getter_reads(
+                    value_node,
+                    spec,
+                    module_qn,
+                    None,
+                    class_context,
+                    lang_config,
+                    prop_names,
+                    caller_qn=owner_qn,
+                    include_root=True,
+                )
 
     def _field_initializer_target(
         self,
@@ -14921,6 +14976,8 @@ class CallProcessor:
         lang_config: LanguageSpec,
         prop_names: set[str],
         caller_qn: str | None = None,
+        *,
+        include_root: bool = False,
     ) -> None:
         # Emit a REFERENCES edge (a read/write invokes the accessor but is not
         # a call, so the call graph stays invocation-only) for every
@@ -14934,9 +14991,11 @@ class CallProcessor:
             **self._js_ts_annotated_class_params(caller_node, module_qn),
             **(local_var_types or {}),
         }
-        stack: list[tuple[Node, dict[str, str]]] = [
-            (child, base_types) for child in caller_node.children
-        ]
+        stack: list[tuple[Node, dict[str, str]]] = (
+            [(caller_node, base_types)]
+            if include_root
+            else [(child, base_types) for child in caller_node.children]
+        )
         while stack:
             node, var_types = stack.pop()
             self._site_node = node

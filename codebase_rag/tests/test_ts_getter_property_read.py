@@ -581,3 +581,48 @@ def test_super_accessor_and_ts_assertion_write_targets(tmp_path: Path) -> None:
         (sub_set, 14),
         (sub_set, 15),
     ]
+
+
+def test_class_field_initializers_emit_accessor_references_without_duplicates(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "fields.ts": (
+            "function id(n: number): number { return n; }\n"
+            "export class Box {\n"
+            "  static get value(): number { return 1; }\n"
+            "}\n"
+            "export class View {\n"
+            "  get own(): number { return 2; }\n"
+            "  copy = Box.value;\n"
+            "  mine = this.own;\n"
+            "  called = id(Box.value);\n"
+            "  static shared = Box.value;\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    box_get = f"{PROJECT}.fields.Box.value"
+    own_get = f"{PROJECT}.fields.View.own"
+    view_cls = f"{PROJECT}.fields.View"
+    mod = f"{PROJECT}.fields"
+    exact = cs.EdgeResolution.EXACT.value
+
+    box_refs = [
+        (caller, line, res)
+        for caller, target, line, _col, res in refs
+        if target == box_get
+    ]
+    assert sorted(box_refs) == sorted(
+        [
+            (view_cls, 7, exact),
+            (view_cls, 9, exact),
+            (mod, 10, exact),
+        ]
+    )
+    own_refs = [
+        (caller, line, res)
+        for caller, target, line, _col, res in refs
+        if target == own_get
+    ]
+    assert own_refs == [(view_cls, 8, exact)]
