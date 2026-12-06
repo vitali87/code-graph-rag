@@ -14709,6 +14709,14 @@ class CallProcessor:
             cs.TS_REST_PATTERN,
         ):
             return True
+        if kind in (
+            cs.TS_NON_NULL_EXPRESSION,
+            cs.TS_AS_EXPRESSION,
+            cs.TS_SATISFIES_EXPRESSION,
+        ):
+            return parent.named_child(0) == child
+        if kind == cs.TS_TYPE_ASSERTION:
+            return bool(parent.named_children) and parent.named_children[-1] == child
         if kind == cs.TS_PAIR_PATTERN:
             return parent.child_by_field_name(cs.FIELD_VALUE) == child
         if kind == cs.TS_ASSIGNMENT_PATTERN:
@@ -14976,6 +14984,28 @@ class CallProcessor:
                     (res_label, cs.KEY_QUALIFIED_NAME, target_qn),
                 )
 
+    def _resolve_js_ts_accessor(
+        self,
+        node: Node,
+        name: str,
+        class_context: str | None,
+        local_var_types: dict[str, str] | None,
+        module_qn: str,
+    ) -> tuple[str, str] | None:
+        recv, cast_type = _peel_ts_getter_receiver(
+            node.child_by_field_name(cs.FIELD_OBJECT)
+        )
+        if cast_type is None and recv is not None and recv.type == cs.TS_SUPER:
+            if not class_context or not self._js_this_binds_to_enclosing_class(node):
+                return None
+            return self._resolver._resolve_inherited_method(class_context, name)
+        class_qn = self._js_ts_getter_read_class_qn(
+            node, class_context, local_var_types, module_qn
+        )
+        if not class_qn:
+            return None
+        return self._resolver._try_resolve_method(class_qn, name)
+
     def _emit_js_ts_getter_read(
         self,
         node: Node,
@@ -14990,15 +15020,13 @@ class CallProcessor:
         prop = node.child_by_field_name(cs.FIELD_PROPERTY)
         if prop is None or (name := safe_decode_text(prop)) not in prop_names:
             return
-        class_qn = self._js_ts_getter_read_class_qn(
-            node, class_context, local_var_types, module_qn
+        # Resolve the accessor on the receiver's class OR an ancestor (or the
+        # base class alone for `super.prop`); emit only when the resolved
+        # target has getter/setter variants so a same-named data field or
+        # regular method never links.
+        resolved = self._resolve_js_ts_accessor(
+            node, name, class_context, local_var_types, module_qn
         )
-        if not class_qn:
-            return
-        # Resolve the accessor on the receiver's class OR an ancestor; emit
-        # only when the resolved target has getter/setter variants so a
-        # same-named data field or regular method never links.
-        resolved = self._resolver._try_resolve_method(class_qn, name)
         if resolved is None:
             return
         res_label, res_qn = resolved

@@ -536,3 +536,48 @@ def test_arrow_and_param_shadowing_blocks_false_accessor_edges(
         for caller, target, _line, _col, _res in refs
         if caller in (f"{PROJECT}.box.shadowClass", f"{PROJECT}.box.shadowClassBare")
     )
+
+
+def test_super_accessor_and_ts_assertion_write_targets(tmp_path: Path) -> None:
+    files = {
+        "super.ts": (
+            "function consume(n: number): number { return n; }\n"
+            "export class Base {\n"
+            "  private _v = 0;\n"
+            "  get value(): number { return this._v; }\n"
+            "  set value(v: number) { this._v = v; }\n"
+            "}\n"
+            "export class Sub extends Base {\n"
+            "  get value(): number { return super.value + 1; }\n"
+            "  set value(v: number) { super.value = v; }\n"
+            "  use(): number { return consume(super.value); }\n"
+            "  assertWrites(): void {\n"
+            "    this.value! = 1;\n"
+            "    (this.value as number) = 2;\n"
+            "    (<number>this.value) = 3;\n"
+            "    (this.value satisfies number) = 4;\n"
+            "  }\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    base_get = f"{PROJECT}.super.Base.value"
+    base_set = f"{PROJECT}.super.Base.value@5"
+    sub_get = f"{PROJECT}.super.Sub.value"
+    sub_set = f"{PROJECT}.super.Sub.value@9"
+    exact = cs.EdgeResolution.EXACT.value
+
+    assert (sub_get, base_get, 8, 31, exact) in refs
+    assert (sub_set, base_set, 9, 25, exact) in refs
+    assert (f"{PROJECT}.super.Sub.use", base_get, 10, 33, exact) in refs
+    assert_writes = f"{PROJECT}.super.Sub.assertWrites"
+    assert sorted(
+        (target, line)
+        for caller, target, line, _col, _res in refs
+        if caller == assert_writes
+    ) == [
+        (sub_set, 12),
+        (sub_set, 13),
+        (sub_set, 14),
+        (sub_set, 15),
+    ]
