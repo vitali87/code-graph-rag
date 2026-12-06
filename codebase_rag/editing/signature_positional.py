@@ -77,6 +77,7 @@ def refuse_positional_body_conflicts(
     *,
     language_label: str,
     uses_fn: Callable[[_Header, str], bool],
+    added_uses_fn: Callable[[_Header, str], bool] | None = None,
 ) -> None:
     """Refuse renames, still-used dropped parameters, and colliding new names."""
     for old, new_name in renamed:
@@ -92,13 +93,14 @@ def refuse_positional_body_conflicts(
     new_names = [spec.name for spec in new]
     dropped = [name for name in old_names if name not in new_names]
     added = [name for name in new_names if name not in old_names]
+    check_added = added_uses_fn or uses_fn
     for header, name in product(headers, dropped):
         if uses_fn(header, name):
             raise SignatureRefused(
                 cs.SIGNATURE_DIALECT_DROPPED_STILL_READ.format(name=name, qn=header.qn)
             )
     for header, name in product(headers, added):
-        if uses_fn(header, name):
+        if check_added(header, name):
             raise SignatureRefused(
                 cs.SIGNATURE_NEW_NAME_TAKEN.format(name=name, qn=header.qn)
             )

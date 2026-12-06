@@ -78,7 +78,7 @@ from .signature_spec import (
     _Source,
     _Unmapped,
 )
-from .signature_ts import TYPESCRIPT
+from .signature_ts import TSX, TYPESCRIPT
 from .sites import AMBIGUOUS, call_node_at, hierarchy
 from .transaction import EditTransaction
 
@@ -129,7 +129,17 @@ class SignatureChanger:
         disk after planning may have moved under the recorded offsets.
         """
         patcher = Patcher(self.repo_root, parsers=self._parsers)
-        members = hierarchy(self.fetch_all, self.project, qn).members
+        found_hierarchy = hierarchy(self.fetch_all, self.project, qn)
+        if found_hierarchy.guessed and not allow_heuristic:
+            raise SignatureRefused(
+                cs.SIGNATURE_GUESSED_HIERARCHY.format(
+                    qn=qn,
+                    members=cs.SEPARATOR_COMMA_SPACE.join(
+                        sorted(found_hierarchy.guessed)
+                    ),
+                )
+            )
+        members = found_hierarchy.members
         headers = [self._header(member, patcher) for member in members]
         dialect = _DIALECTS[headers[0].language]
         old = headers[0].params
@@ -176,7 +186,11 @@ class SignatureChanger:
                     header.line,
                     header.col,
                     header.qn,
-                    cs.EdgeResolution.EXACT,
+                    (
+                        cs.EdgeResolution.HEURISTIC
+                        if header.qn in found_hierarchy.guessed
+                        else cs.EdgeResolution.EXACT
+                    ),
                 )
             )
         unmapped = self._collect_sites(
@@ -620,7 +634,7 @@ _DIALECTS: dict[cs.SupportedLanguage, SignatureDialect] = {
     ),
     cs.SupportedLanguage.JS: JAVASCRIPT,
     cs.SupportedLanguage.TS: TYPESCRIPT,
-    cs.SupportedLanguage.TSX: TYPESCRIPT,
+    cs.SupportedLanguage.TSX: TSX,
     cs.SupportedLanguage.GO: GO,
     cs.SupportedLanguage.RUST: RUST,
 }

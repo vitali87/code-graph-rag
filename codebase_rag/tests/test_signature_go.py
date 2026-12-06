@@ -148,3 +148,72 @@ def test_go_refuses_variadic_receiver_shadow_and_bad_literal(temp_repo: Path) ->
             ["a", "b int"],
             {"b": "=1, 2"},
         )
+
+
+def test_go_refuses_type_shadowing_and_guessed_interface_without_opt_in(
+    temp_repo: Path,
+) -> None:
+    from codebase_rag import constants as cs
+
+    root, store, _updater = _index(
+        temp_repo,
+        {
+            "pkg/types.go": (
+                "package pkg\n\n"
+                "type Item struct{}\n\n"
+                "func Make() int {\n"
+                "\tvar value Item\n"
+                "\t_ = value\n"
+                "\treturn 1\n"
+                "}\n\n"
+                "type Runner interface {\n"
+                "\tGo(a int) string\n"
+                "}\n\n"
+                "type Worker struct{}\n\n"
+                "func (w *Worker) Go(a int) int {\n"
+                "\treturn a\n"
+                "}\n"
+            ),
+        },
+    )
+    # Adding `Item int` would hide `type Item` in the body.
+    with pytest.raises(SignatureRefused, match="already used"):
+        change_signature(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.pkg.types.Make",
+            ["Item int"],
+            {"Item": "=1"},
+        )
+
+    # Simulate a guessed OVERRIDES edge to an unrelated interface method.
+    worker_qn = f"{PROJECT}.pkg.types.Worker.Go"
+    iface_qn = f"{PROJECT}.pkg.types.Runner.Go"
+    store.ensure_relationship_batch(
+        ("Method", cs.KEY_QUALIFIED_NAME, worker_qn),
+        "OVERRIDES",
+        ("Method", cs.KEY_QUALIFIED_NAME, iface_qn),
+        {cs.KEY_RESOLUTION: cs.EdgeResolution.HEURISTIC.value},
+    )
+
+    with pytest.raises(SignatureRefused, match="allow_heuristic"):
+        change_signature(
+            root,
+            store.fetch_all,
+            PROJECT,
+            worker_qn,
+            ["a", "b int"],
+            {"b": "=2"},
+            allow_heuristic=False,
+        )
+    allowed = change_signature(
+        root,
+        store.fetch_all,
+        PROJECT,
+        worker_qn,
+        ["a", "b int"],
+        {"b": "=2"},
+        allow_heuristic=True,
+    )
+    assert allowed.applied, allowed.message

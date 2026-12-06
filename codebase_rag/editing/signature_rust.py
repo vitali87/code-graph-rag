@@ -189,9 +189,57 @@ def _first_call(root: Node) -> Node | None:
     return None
 
 
+def _format_capture_names(template: str) -> set[str]:
+    """Identifier names in Rust format placeholders `{x}` / `{x:?}`."""
+    found: set[str] = set()
+    i, length = 0, len(template)
+    while i < length:
+        if template.startswith(("{{", "}}"), i):
+            i += 2
+            continue
+        if template[i] != "{":
+            i += 1
+            continue
+        close = template.find("}", i + 1)
+        if close == -1:
+            break
+        candidate = template[i + 1 : close].split(":", 1)[0].strip()
+        if candidate.isidentifier():
+            found.add(candidate)
+        i = close + 1
+    return found
+
+
+def _has_format_capture(body: Node, name: str) -> bool:
+    """Whether any macro invocation in `body` captures `name` inside a format string."""
+    stack: list[Node] = [body]
+    while stack:
+        node = stack.pop()
+        if node.type == "macro_invocation":
+            for child in node.named_children:
+                if child.type == "token_tree" and _token_tree_captures(child, name):
+                    return True
+        stack.extend(node.children)
+    return False
+
+
+def _token_tree_captures(token_tree: Node, name: str) -> bool:
+    for child in token_tree.named_children:
+        if child.type not in ("string_literal", "raw_string_literal"):
+            continue
+        for piece in child.named_children:
+            if piece.type == "string_content" and piece.text is not None:
+                template = piece.text.decode(cs.ENCODING_UTF8, errors="replace")
+                if name in _format_capture_names(template):
+                    return True
+    return False
+
+
 def _uses(header: _Header, name: str) -> bool:
     body = header.function.child_by_field_name(cs.FIELD_BODY)
-    return body is not None and has_identifier(body, name, _IDENT_TYPES)
+    if body is None:
+        return False
+    return has_identifier(body, name, _IDENT_TYPES) or _has_format_capture(body, name)
 
 
 def _refuse_body_conflicts(
@@ -234,6 +282,8 @@ def _site_arguments(header: _Header, call: Node, source: bytes) -> Node:
         )
     if header.receiver is not None:
         func = call.child_by_field_name(cs.FIELD_FUNCTION)
+        while func is not None and func.type == "generic_function":
+            func = func.child_by_field_name(cs.FIELD_FUNCTION)
         # UFCS calls (`Type::method(&obj, a)`) pass the receiver as argument 0.
         if func is None or func.type != "field_expression":
             raise _Unmapped(

@@ -187,3 +187,56 @@ def test_ts_refuses_dropped_param_read_in_body_and_renames(temp_repo: Path) -> N
             ["x: number", "b"],
             {"x": "a"},
         )
+
+
+def test_ts_refuses_required_after_optional_return_predicate_and_accepts_tsx_jsx_defaults(
+    temp_repo: Path,
+) -> None:
+    root, store, _updater = _index(
+        temp_repo,
+        {
+            "lib/guards.ts": (
+                "export function opt(a: number, b?: number): number {\n"
+                "  return a + (b ?? 0);\n"
+                "}\n"
+                "export function isString(x: unknown, unused: number): x is string {\n"
+                "  return unused > 0;\n"
+                "}\n"
+            ),
+            "lib/card.tsx": (
+                "export function Card(content = <span />) {\n"
+                "  return <div>{content}</div>;\n"
+                "}\n"
+                "export function Page() {\n"
+                "  return Card();\n"
+                "}\n"
+            ),
+        },
+    )
+    # Required parameter after `?` optional parameter must be refused.
+    with pytest.raises(SignatureRefused, match="has no default"):
+        change_signature(
+            root, store.fetch_all, PROJECT, f"{PROJECT}.lib.guards.opt", ["b", "a"]
+        )
+    # Dropping a parameter referenced by a return type predicate must be refused.
+    with pytest.raises(SignatureRefused, match="still uses `x`"):
+        change_signature(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.lib.guards.isString",
+            ["unused"],
+        )
+    # TSX probes JSX defaults and JSX mapped literals with the TSX grammar.
+    report = change_signature(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.lib.card.Card",
+        ["content", "badge = <em />"],
+        {"badge": "=<b />"},
+    )
+    assert report.applied, report.message
+    card_text = (root / "lib/card.tsx").read_text(encoding="utf-8")
+    assert "export function Card(content = <span />, badge = <em />) {" in card_text
+    assert "return Card(void 0, <b />);" in card_text

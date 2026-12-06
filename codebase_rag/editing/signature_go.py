@@ -30,6 +30,7 @@ from .signature_spec import (
 
 _DEFINITIONS = frozenset({"function_declaration", "method_declaration", "method_elem"})
 _IDENT_TYPES = frozenset({"identifier"})
+_ADDED_IDENT_TYPES = frozenset({"identifier", "type_identifier"})
 _FORBIDDEN_ARGS = frozenset({"variadic_argument", "comment"})
 _INERT = frozenset(
     {
@@ -186,6 +187,23 @@ def _uses(header: _Header, name: str) -> bool:
     return body is not None and has_identifier(body, name, _IDENT_TYPES)
 
 
+def _uses_type_or_value(header: _Header, name: str) -> bool:
+    """Detect value or type names a newly added Go parameter would shadow."""
+    for field in (cs.FIELD_BODY, _FIELD_RESULT, _FIELD_RECEIVER):
+        part = header.function.child_by_field_name(field)
+        if part is not None and has_identifier(part, name, _ADDED_IDENT_TYPES):
+            return True
+    params = header.function.child_by_field_name(cs.FIELD_PARAMETERS)
+    if params is not None:
+        for child in params.named_children:
+            type_node = child.child_by_field_name(_FIELD_TYPE)
+            if type_node is not None and has_identifier(
+                type_node, name, _ADDED_IDENT_TYPES
+            ):
+                return True
+    return False
+
+
 def _refuse_body_conflicts(
     headers: Sequence[_Header],
     old_names: Sequence[str],
@@ -210,7 +228,13 @@ def _refuse_body_conflicts(
                     cs.SIGNATURE_GO_RETURN_CONFLICT.format(name=name, qn=header.qn)
                 )
     refuse_positional_body_conflicts(
-        headers, old_names, new, renamed, language_label="Go", uses_fn=_uses
+        headers,
+        old_names,
+        new,
+        renamed,
+        language_label="Go",
+        uses_fn=_uses,
+        added_uses_fn=_uses_type_or_value,
     )
 
 

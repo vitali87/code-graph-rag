@@ -62,9 +62,9 @@ _EXPECTED_PARAM = (
 )
 
 
-def _parser() -> Parser:
+def _parser_for(language: cs.SupportedLanguage) -> Parser:
     parsers, _queries = load_parsers()
-    return parsers[cs.SupportedLanguage.TS]
+    return parsers[language]
 
 
 def _find_definition(root: Node, name: str, start: int, end: int) -> Node | None:
@@ -164,9 +164,11 @@ def _take_receiver(
     return None
 
 
-def _probe_params(params: str) -> tuple[Node, bytes] | None:
+def _probe_params(
+    params: str, language: cs.SupportedLanguage = cs.SupportedLanguage.TS
+) -> tuple[Node, bytes] | None:
     probe = cs.SIGNATURE_JS_HEADER_PROBE.format(params=params).encode(cs.ENCODING_UTF8)
-    root = _parser().parse(probe).root_node
+    root = _parser_for(language).parse(probe).root_node
     function = root.named_children[0] if root.named_child_count == 1 else None
     if root.has_error or function is None:
         return None
@@ -174,11 +176,13 @@ def _probe_params(params: str) -> tuple[Node, bytes] | None:
     return (node, probe) if node is not None else None
 
 
-def _parse_new_param(text: str, old: Mapping[str, ParamSpec]) -> ParamSpec:
+def _parse_new_param_for(
+    language: cs.SupportedLanguage, text: str, old: Mapping[str, ParamSpec]
+) -> ParamSpec:
     stripped = text.strip()
     if stripped in old:
         return old[stripped]
-    probed = _probe_params(f"({stripped})")
+    probed = _probe_params(f"({stripped})", language)
     children = probed[0].named_children if probed is not None else []
     spec = (
         _param_spec(children[0], probed[1])
@@ -194,9 +198,11 @@ def _parse_new_param(text: str, old: Mapping[str, ParamSpec]) -> ParamSpec:
     return spec
 
 
-def _check_literal(spec: ParamSpec, literal: str) -> None:
+def _check_literal_for(
+    language: cs.SupportedLanguage, spec: ParamSpec, literal: str
+) -> None:
     probe = cs.SIGNATURE_JS_CALL_PROBE.format(args=literal).encode(cs.ENCODING_UTF8)
-    root = _parser().parse(probe).root_node
+    root = _parser_for(language).parse(probe).root_node
     statement = root.named_children[0] if root.named_child_count == 1 else None
     call = statement.named_children[0] if statement is not None else None
     args = (
@@ -228,12 +234,24 @@ def _ts_defaults(params: Node | None) -> list[Node]:
     ]
 
 
+def _ts_param_types(params: Node | None) -> list[Node]:
+    if params is None:
+        return []
+    return [
+        ann
+        for child in params.named_children
+        if (ann := child.child_by_field_name(_FIELD_TYPE)) is not None
+    ]
+
+
 def _uses(header: _Header, name: str) -> bool:
     function = header.function
-    body = function.child_by_field_name(cs.FIELD_BODY)
-    parts = _ts_defaults(function.child_by_field_name(cs.FIELD_PARAMETERS))
-    if body is not None:
-        parts.append(body)
+    params = function.child_by_field_name(cs.FIELD_PARAMETERS)
+    parts = [*_ts_defaults(params), *_ts_param_types(params)]
+    for field in ("return_type", cs.FIELD_BODY):
+        part = function.child_by_field_name(field)
+        if part is not None:
+            parts.append(part)
     return any(next(_reads(part, name), None) is not None for part in parts)
 
 
@@ -296,19 +314,41 @@ def _refuse_reordered_defaults(header: _Header, params: Node, source: bytes) -> 
             )
 
 
-def _definition_edits(
+def _refuse_required_after_optional(params: Node, source: bytes) -> None:
+    """TypeScript forbids a required parameter after a `?` optional parameter."""
+    seen_optional = False
+    for child in params.named_children:
+        if child.type == "optional_parameter":
+            seen_optional = True
+        elif (
+            seen_optional
+            and child.type == "required_parameter"
+            and child.child_by_field_name(_FIELD_VALUE) is None
+        ):
+            pattern = child.child_by_field_name(_FIELD_PATTERN)
+            name = (
+                _text(pattern, source) if pattern is not None else _text(child, source)
+            )
+            raise SignatureRefused(
+                cs.SIGNATURE_REQUIRED_AFTER_DEFAULT.format(name=name)
+            )
+
+
+def _definition_edits_for(
+    language: cs.SupportedLanguage,
     header: _Header,
     new: Sequence[ParamSpec],
     carried: set[str],
     renamed: Sequence[tuple[str, str]],
 ) -> list[_Edit]:
     params = format_header_params(header, new, carried)
-    if (probed := _probe_params(params)) is None:
+    if (probed := _probe_params(params, language)) is None:
         raise SignatureRefused(
             cs.SIGNATURE_DIALECT_INVALID_HEADER.format(
                 qn=header.qn, language="TypeScript", text=params
             )
         )
+    _refuse_required_after_optional(*probed)
     _refuse_forward_defaults(header.qn, *probed)
     _refuse_reordered_defaults(header, *probed)
     if _ts_defaults(probed[0]) and _declares_use_strict(header.function, header.source):
@@ -334,16 +374,23 @@ def _render_arguments(
     )
 
 
-TYPESCRIPT = SignatureDialect(
-    find_definition=_find_definition,
-    params_of=_params_of,
-    take_receiver=_take_receiver,
-    parse_new_param=_parse_new_param,
-    check_literal=_check_literal,
-    refuse_body_conflicts=_refuse_body_conflicts,
-    definition_edits=_definition_edits,
-    site_arguments=_site_arguments,
-    bind_arguments=_bind_arguments,
-    render_arguments=_render_arguments,
-    defaults_last=False,
-)
+def _make_ts_dialect(language: cs.SupportedLanguage) -> SignatureDialect:
+    return SignatureDialect(
+        find_definition=_find_definition,
+        params_of=_params_of,
+        take_receiver=_take_receiver,
+        parse_new_param=lambda text, old: _parse_new_param_for(language, text, old),
+        check_literal=lambda spec, literal: _check_literal_for(language, spec, literal),
+        refuse_body_conflicts=_refuse_body_conflicts,
+        definition_edits=lambda header, new, carried, renamed: _definition_edits_for(
+            language, header, new, carried, renamed
+        ),
+        site_arguments=_site_arguments,
+        bind_arguments=_bind_arguments,
+        render_arguments=_render_arguments,
+        defaults_last=False,
+    )
+
+
+TYPESCRIPT = _make_ts_dialect(cs.SupportedLanguage.TS)
+TSX = _make_ts_dialect(cs.SupportedLanguage.TSX)

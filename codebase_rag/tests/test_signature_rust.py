@@ -139,3 +139,51 @@ def test_rust_refuses_dropped_shorthand_field_self_add_and_bad_literal(
             ["a", "b", "c: i32"],
             {"c": "=1, 2"},
         )
+
+
+def test_rust_catches_format_macro_captures_and_rewrites_turbofish_method_calls(
+    temp_repo: Path,
+) -> None:
+    root, store, _updater = _index(
+        temp_repo,
+        {
+            "src/fmt_and_turbo.rs": (
+                "pub fn show(x: i32, unused: i32) {\n"
+                '    println!("{x}");\n'
+                "    let _ = unused;\n"
+                "}\n\n"
+                "pub struct Boxed;\n"
+                "impl Boxed {\n"
+                "    pub fn run<T>(&self, x: i32) -> i32 {\n"
+                "        x\n"
+                "    }\n"
+                "}\n\n"
+                "pub fn use_box(b: &Boxed) -> i32 {\n"
+                "    b.run::<u32>(4) + Boxed::run::<u32>(b, 5)\n"
+                "}\n"
+            ),
+        },
+    )
+    # Implicit format capture `println!("{x}")` must block dropping `x`.
+    with pytest.raises(SignatureRefused, match="still uses `x`"):
+        change_signature(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.src.fmt_and_turbo.show",
+            ["unused"],
+        )
+
+    # Turbofish method call `b.run::<u32>(4)` rewrites cleanly; UFCS stays unmapped.
+    report = change_signature(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.src.fmt_and_turbo.Boxed.run",
+        ["x", "bonus: i32"],
+        {"bonus": "=1"},
+    )
+    assert report.applied, report.message
+    text = (root / "src/fmt_and_turbo.rs").read_text(encoding="utf-8")
+    assert "b.run::<u32>(4, 1)" in text
+    assert "Boxed::run::<u32>(b, 5)" in text

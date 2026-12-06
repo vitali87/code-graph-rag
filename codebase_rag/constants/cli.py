@@ -1279,6 +1279,10 @@ SIGNATURE_HIERARCHY_MISMATCH = (
     "Cannot change the signature of {qn}: its override {member} declares "
     "({theirs}) where {qn} declares ({ours}); make the hierarchy agree first"
 )
+SIGNATURE_GUESSED_HIERARCHY = (
+    "Cannot change the signature of {qn}: its override hierarchy includes "
+    "guessed member(s) ({members}); pass allow_heuristic to rewrite them"
+)
 SIGNATURE_MAPPING_UNKNOWN_NEW = (
     "The mapping names {name}, which is not a new parameter ({names})"
 )
