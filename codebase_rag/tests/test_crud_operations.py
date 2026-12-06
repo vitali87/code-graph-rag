@@ -1620,3 +1620,65 @@ class TestCrudEdgeCasesFromReviews:
             assert events == ["reingest", "reingest", "clear"]
         finally:
             ingestor.__exit__(None, None, None)
+
+    def test_add_new_file_sibling_reconciliation_variants(self, tmp_path: Path) -> None:
+        parsers, _ = load_parsers()
+        if (
+            cs.SupportedLanguage.JS not in parsers
+            or cs.SupportedLanguage.TS not in parsers
+        ):
+            pytest.skip("JS/TS tree-sitter grammars unavailable")
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "excluded_stem.js").write_text(
+            "function ignoredJs() { return 1; }\n", encoding="utf-8"
+        )
+        (repo / "decl_stem.d.ts").write_text(
+            "export declare function declaredOnly(): number;\n", encoding="utf-8"
+        )
+        (repo / "same_fam.ts").write_text(
+            "export function tsFunc(): number { return 1; }\n", encoding="utf-8"
+        )
+        ingestor, updater, project = _index_repo(
+            repo,
+            tmp_path / "graph.db",
+            exclude_paths=frozenset({"excluded_stem.js"}),
+        )
+        try:
+            # 1. Excluded util.js must NOT trigger cross-language disambiguation for util.py.
+            r_excl = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "excluded_stem.py",
+                "def py_only():\n    return 1\n",
+                reingest=updater.reingest,
+            )
+            assert r_excl.applied is True
+            assert f"{project}.excluded_stem.py_only" in r_excl.added_symbols
+
+            # 2. Adding .ts beside indexed .d.ts re-keys .d.ts without tripping no_unexpected_rename.
+            r_ts = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "decl_stem.ts",
+                "export function implOnly(): number { return 2; }\n",
+                reingest=updater.reingest,
+            )
+            assert r_ts.applied is True
+            assert f"{project}.decl_stem.implOnly" in r_ts.added_symbols
+
+            # 3. Adding .js beside indexed .ts reconciles flux-stem ownership in filename order.
+            r_js = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "same_fam.js",
+                "export function jsFunc() { return 3; }\n",
+                reingest=updater.reingest,
+            )
+            assert r_js.applied is True
+            assert f"{project}.same_fam.jsFunc" in r_js.added_symbols
+        finally:
+            ingestor.__exit__(None, None, None)

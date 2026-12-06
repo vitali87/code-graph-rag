@@ -149,7 +149,12 @@ class SymbolAdder:
         )
 
     def _check_collisions(
-        self, target: str, scope_qn: str, names: list[str]
+        self,
+        target: str,
+        scope_qn: str,
+        names: list[str],
+        *,
+        ignore_existing: bool = False,
     ) -> list[str]:
         if not names:
             raise CrudRefused(cs.CRUD_NO_DEFINITION_IN_SOURCE)
@@ -165,14 +170,14 @@ class SymbolAdder:
                     target=target, names=", ".join(duplicate_in_snippet)
                 )
             )
-        expected_qns: list[str] = []
-        colliding: list[str] = []
-        for name in names:
-            qn = f"{scope_qn}{cs.SEPARATOR_DOT}{name}"
-            expected_qns.append(qn)
-            existing = graph_query.definition(self.fetch_all, self.project, qn, None)
-            if existing["found"]:
-                colliding.append(name)
+        expected_qns = [f"{scope_qn}{cs.SEPARATOR_DOT}{name}" for name in names]
+        if ignore_existing:
+            return expected_qns
+        colliding = [
+            name
+            for name, qn in zip(names, expected_qns, strict=True)
+            if graph_query.definition(self.fetch_all, self.project, qn, None)["found"]
+        ]
         if colliding:
             raise CrudRefused(
                 cs.CRUD_NAME_COLLISION.format(target=target, names=", ".join(colliding))
@@ -256,7 +261,9 @@ class SymbolAdder:
     ) -> tuple[AddSymbolReport | None, list[str], tuple[str, ...], str, str, str]:
         language, _ = parse_source(plan.path, b"", self._parsers)
         names = defined_names_in_snippet(source, language, self._parsers)
-        expected_qns = self._check_collisions(target, plan.scope_qn, names)
+        expected_qns = self._check_collisions(
+            target, plan.scope_qn, names, ignore_existing=plan.sibling_disambiguation
+        )
         raw, parses = self._stage_new_file(plan.path, source, imports)
         if not parses:
             early = AddSymbolReport(

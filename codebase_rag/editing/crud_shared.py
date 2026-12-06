@@ -18,7 +18,7 @@ from ..graph_query import QueryFn
 from ..graph_updater import ReingestAborted
 from ..language_spec import (
     get_language_for_extension,
-    has_other_language_sibling,
+    language_family,
     own_extension_module_qn,
 )
 from ..parsers.notebook import is_notebook_path
@@ -26,7 +26,8 @@ from ..sensitive_paths import is_git_internal, is_sensitive_path
 from ..utils.path_utils import (
     base_module_qn,
     declaration_extension,
-    has_implementation_sibling,
+    is_symlink_entry,
+    module_stem,
 )
 from .contract import Expectation, Reingest, Verdict, measure, verify
 from .crud_types import CrudRefused
@@ -217,33 +218,119 @@ def indexed_module_qn(fetch_all: QueryFn, project_name: str, rel_path: str) -> s
     return base_module_qn(Path(rel_path), project_name)
 
 
+def _is_ts_js_implementation(filename: str) -> bool:
+    return (
+        Path(filename).suffix in cs.JS_TS_MODULE_EXTENSIONS
+        and declaration_extension(filename) is None
+    )
+
+
+def _indexed_same_stem_siblings(
+    fetch_all: QueryFn, project_name: str, repo_root: Path, rel_path: str
+) -> dict[str, str]:
+    """Return `{rel_path: module_qn}` for indexed non-symlink same-stem siblings."""
+    full = repo_root / rel_path
+    package_names = (*cs.PY_PACKAGE_INIT_FILES, cs.MOD_RS)
+    if full.name in package_names or not full.parent.is_dir():
+        return {}
+    stem = module_stem(full.name)
+    parent_rel = Path(rel_path).parent
+    try:
+        entries = list(full.parent.iterdir())
+    except OSError:
+        return {}
+    candidates = [
+        (parent_rel / entry.name).as_posix()
+        for entry in entries
+        if entry.name != full.name
+        and entry.name not in package_names
+        and module_stem(entry.name) == stem
+        and not is_symlink_entry(entry)
+        and entry.is_file()
+    ]
+    if not candidates:
+        return {}
+    prefix = f"{project_name}{cs.SEPARATOR_DOT}"
+    owns = graph_query._owner_check(fetch_all, project_name)
+    rows = fetch_all(
+        cq.CYPHER_GRAPH_LOCATION_FILES,
+        {cs.KEY_PROJECT_PREFIX: prefix, cs.CYPHER_PARAM_PATHS: candidates},
+    )
+    return {
+        path: qn
+        for row in rows
+        if isinstance((path := row.get(cs.KEY_PATH)), str)
+        and isinstance((qn := row.get(cs.KEY_QUALIFIED_NAME)), str)
+        and qn
+        and owns(qn)
+    }
+
+
+def _resolve_sibling_module_qn(
+    full: Path, base_qn: str, siblings: dict[str, str]
+) -> tuple[str, bool]:
+    """Resolve module_qn and sibling-disambiguation flag against indexed siblings."""
+    lang = get_language_for_extension(full.suffix)
+    my_family = language_family(lang) if lang is not None else None
+    cross_lang = [
+        p
+        for p in siblings
+        if (sl := get_language_for_extension(Path(p).suffix)) is not None
+        and language_family(sl) != my_family
+    ]
+    if cross_lang:
+        return own_extension_module_qn(base_qn, full.name), True
+    decl_siblings = [p for p in siblings if declaration_extension(Path(p).name)]
+    impl_siblings = [p for p in siblings if p not in decl_siblings]
+    if decl := declaration_extension(full.name):
+        if any(_is_ts_js_implementation(Path(p).name) for p in impl_siblings):
+            return f"{base_qn}{cs.SEPARATOR_DOT}{decl.lstrip(cs.SEPARATOR_DOT)}", False
+        return base_qn, False
+    yields_decl = _is_ts_js_implementation(full.name) and any(
+        siblings[p] == base_qn for p in decl_siblings
+    )
+    same_family_names = sorted([full.name, *(Path(p).name for p in impl_siblings)])
+    if same_family_names[0] == full.name:
+        rekeys_impl = any(siblings[p] == base_qn for p in impl_siblings)
+        return base_qn, yields_decl or rekeys_impl
+    return (
+        f"{base_qn}{cs.SEPARATOR_DOT}{full.suffix.lstrip(cs.SEPARATOR_DOT)}",
+        yields_decl,
+    )
+
+
 def predicted_new_module_qn(
     fetch_all: QueryFn, project_name: str, repo_root: Path, rel_path: str
 ) -> tuple[str, bool]:
     """Predict the Module qn `GraphUpdater` will assign to a new file `rel_path`.
 
-    Mirrors `DefinitionProcessor._disambiguate_module_qn` so collision checks
-    and postcondition verification agree with the indexer when a same-stem
-    sibling (`util.js` beside `util.py`, `.d.ts` beside `.ts`, notebooks) exists.
-    Returns `(module_qn, has_cross_language_sibling)`.
+    Mirrors `DefinitionProcessor._disambiguate_module_qn` and scoped flux-stem
+    reconciliation against indexed siblings (honoring project ignore/exclude
+    filters) so collision checks and postcondition verification agree with the
+    indexer for cross-language stems, `.d.ts`/`.ts` pairs, same-family stems,
+    and notebooks. Returns `(module_qn, sibling_disambiguation)`.
     """
     full = repo_root / rel_path
-    module_qn = base_module_qn(Path(rel_path), project_name)
+    base_qn = base_module_qn(Path(rel_path), project_name)
     if is_notebook_path(full):
-        module_qn = own_extension_module_qn(module_qn, full.name)
-    cross_lang = has_other_language_sibling(full, repo_root)
-    if cross_lang:
-        module_qn = own_extension_module_qn(module_qn, full.name)
-    elif (decl := declaration_extension(full.name)) and has_implementation_sibling(
-        full, repo_root
-    ):
-        module_qn = f"{module_qn}{cs.SEPARATOR_DOT}{decl.lstrip(cs.SEPARATOR_DOT)}"
+        module_qn = own_extension_module_qn(base_qn, full.name)
+        siblings: dict[str, str] = {}
+        disambiguates = False
+    else:
+        siblings = _indexed_same_stem_siblings(
+            fetch_all, project_name, repo_root, rel_path
+        )
+        module_qn, disambiguates = _resolve_sibling_module_qn(full, base_qn, siblings)
     existing = graph_query.definition(fetch_all, project_name, module_qn, None)
-    if existing["found"] and existing["path"] != rel_path:
+    if (
+        existing["found"]
+        and existing["path"] != rel_path
+        and existing["path"] not in siblings
+    ):
         module_qn = (
             f"{module_qn}{cs.SEPARATOR_DOT}{full.suffix.lstrip(cs.SEPARATOR_DOT)}"
         )
-    return module_qn, cross_lang
+    return module_qn, disambiguates
 
 
 def parse_source(
