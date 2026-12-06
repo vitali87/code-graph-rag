@@ -35,7 +35,6 @@ _FORBIDDEN_ARG_KEYWORDS = frozenset({"ref", "out", "in"})
 _FORBIDDEN_ARG_TYPES = frozenset({"comment"})
 _INERT = frozenset(
     {
-        "identifier",
         "integer_literal",
         "real_literal",
         "character_literal",
@@ -276,7 +275,7 @@ def _bind_arguments(
 ) -> dict[int, _Binding]:
     by_name = {spec.name: index for index, spec in enumerate(old)}
     bound: dict[int, _Binding] = {}
-    positional = 0
+    out_of_order_named = False
     for position, child in enumerate(args.named_children):
         if child.type in _FORBIDDEN_ARG_TYPES or child.type != "argument":
             raise _Unmapped(
@@ -294,16 +293,25 @@ def _bind_arguments(
         name_node = child.child_by_field_name(cs.FIELD_NAME)
         if name_node is not None:
             target = _bind_named_slot(name_node, source, by_name, bound)
+            if target != position:
+                out_of_order_named = True
             is_named = True
         else:
-            if positional >= len(old):
+            if out_of_order_named:
+                raise _Unmapped(
+                    cs.SIGNATURE_SITE_UNREADABLE.format(text=_text(child, source))
+                )
+            if position >= len(old):
                 raise _Unmapped(
                     cs.SIGNATURE_SITE_TOO_MANY.format(
-                        given=positional + 1, declared=len(old)
+                        given=position + 1, declared=len(old)
                     )
                 )
-            target = positional
-            positional += 1
+            if position in bound:
+                raise _Unmapped(
+                    cs.SIGNATURE_SITE_DUPLICATE.format(name=old[position].name)
+                )
+            target = position
             is_named = False
         bound[target] = _Binding(
             _text(value, source),
@@ -367,6 +375,17 @@ def _render_arguments(
     return f"({cs.SEPARATOR_COMMA_SPACE.join(parts)})"
 
 
+def _find_method_at_offset(root: Node, start_byte: int) -> Node | None:
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "method_declaration" and node.start_byte == start_byte:
+            return node
+        if node.start_byte <= start_byte < node.end_byte:
+            stack.extend(reversed(node.named_children))
+    return None
+
+
 def _new_qn(header: _Header, params_text: str) -> str:
     if header.function.type != "method_declaration":
         return header.qn
@@ -374,15 +393,29 @@ def _new_qn(header: _Header, params_text: str) -> str:
     if name_node is None:
         return header.qn
     method_name = _text(name_node, header.source)
-    parent = _csharp_parent_qn(header.qn, method_name)
+    old_leaf = csharp_utils.member_qn_leaf(header.function) or method_name
+    suffix = f"{cs.SEPARATOR_DOT}{old_leaf}"
+    parent = (
+        header.qn[: -len(suffix)]
+        if header.qn.endswith(suffix)
+        else _csharp_parent_qn(header.qn, method_name)
+    )
     if parent is None:
         return header.qn
-    probed = _probe_method(method_name, params_text)
-    if probed is None:
-        return header.qn
-    leaf = csharp_utils.member_qn_leaf(probed[0])
-    if not leaf:
-        return header.qn
+    patched = (
+        header.source[: header.span[0]]
+        + params_text.encode(cs.ENCODING_UTF8)
+        + header.source[header.span[1] :]
+    )
+    edited = _find_method_at_offset(
+        _parser().parse(patched).root_node, header.function.start_byte
+    )
+    if edited is None:
+        probed = _probe_method(method_name, params_text)
+        if probed is None:
+            return header.qn
+        edited = probed[0]
+    leaf = csharp_utils.member_qn_leaf(edited) or method_name
     return f"{parent}{cs.SEPARATOR_DOT}{leaf}"
 
 

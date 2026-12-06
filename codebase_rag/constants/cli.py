@@ -1429,6 +1429,18 @@ SIGNATURE_OVERLOAD_COLLISION = (
     "Cannot change the signature of {qn}: another definition `{target}` "
     "already has that parameter signature"
 )
+SIGNATURE_C_PROTOTYPE_UNSAFE = (
+    "Cannot change the signature of {qn}: matching declaration at {path}:{line} "
+    "({text}) cannot be updated safely"
+)
+SIGNATURE_CPP_MULTIPLE_DEFAULT_PROTOS = (
+    "Cannot add a default argument to {qn}: multiple declarations exist and C++ "
+    "forbids redefining default arguments"
+)
+SIGNATURE_C_PARAM_ORDER = (
+    "Cannot reorder parameter `{name}` of {qn} before `{dep}`: `{name}` "
+    "references `{dep}` in its declaration"
+)
 SIGNATURE_DIALECT_OPERATOR = (
     "Cannot change the signature of {qn}: an operator overload has fixed arity"
 )

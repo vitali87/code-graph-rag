@@ -12,15 +12,16 @@ from .signature_bind import _text
 from .signature_c import (
     declarator_name_node,
     find_c_definition,
+    function_uses_outside_dropped,
     is_void_only_params,
     param_declarator_name,
     params_node,
+    refuse_param_order_dependencies,
     unwrap_function_declarator,
 )
 from .signature_positional import (
     bind_positional_arguments,
     format_header_params,
-    has_identifier,
     refuse_positional_body_conflicts,
     render_positional_arguments,
 )
@@ -65,7 +66,11 @@ def _parser() -> Parser:
 
 def _check_supported_function(params: Node, qn: str) -> None:
     func = params.parent
-    while func is not None and func.type != "function_definition":
+    while func is not None and func.type not in (
+        "function_definition",
+        "declaration",
+        "field_declaration",
+    ):
         func = func.parent
     if func is None:
         return
@@ -196,42 +201,27 @@ def _check_literal(spec: ParamSpec, literal: str) -> None:
         )
 
 
-def _uses(header: _Header, name: str) -> bool:
-    body = header.function.child_by_field_name(cs.FIELD_BODY)
-    return body is not None and has_identifier(body, name, _IDENT_TYPES)
-
-
-def _uses_type_or_value(header: _Header, name: str) -> bool:
-    for field in (cs.FIELD_BODY, _FIELD_TYPE):
-        part = header.function.child_by_field_name(field)
-        if part is not None and has_identifier(part, name, _ADDED_IDENT_TYPES):
-            return True
-    pnode = params_node(header.function)
-    if pnode is not None:
-        for child in pnode.named_children:
-            type_node = child.child_by_field_name(_FIELD_TYPE)
-            if type_node is not None and has_identifier(
-                type_node, name, _ADDED_IDENT_TYPES
-            ):
-                return True
-    return False
-
-
 def _refuse_body_conflicts(
     headers: Sequence[_Header],
     old_names: Sequence[str],
     new: Sequence[ParamSpec],
     renamed: Sequence[tuple[str, str]],
 ) -> None:
+    dropped = frozenset(old_names) - {spec.name for spec in new}
     refuse_positional_body_conflicts(
         headers,
         old_names,
         new,
         renamed,
         language_label="C++",
-        uses_fn=_uses,
-        added_uses_fn=_uses_type_or_value,
+        uses_fn=lambda header, name: function_uses_outside_dropped(
+            header, name, dropped, _IDENT_TYPES
+        ),
+        added_uses_fn=lambda header, name: function_uses_outside_dropped(
+            header, name, dropped, _ADDED_IDENT_TYPES
+        ),
     )
+    refuse_param_order_dependencies(headers, new)
 
 
 def _definition_edits(

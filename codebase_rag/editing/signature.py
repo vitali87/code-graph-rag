@@ -55,6 +55,7 @@ from .signature_bind import (
     _text,
 )
 from .signature_c import C
+from .signature_c_proto import PrototypePlan, apply_c_cpp_prototype_edits
 from .signature_contract import enforce_contract
 from .signature_cpp import CPP
 from .signature_csharp import CSHARP
@@ -203,6 +204,12 @@ class SignatureChanger:
                     ),
                 )
             )
+        apply_c_cpp_prototype_edits(
+            headers,
+            PrototypePlan(self.repo_root, new, sources, self._parsers, patcher),
+            edits,
+            sites,
+        )
         expected_renames = self._expected_renames(dialect, headers, header_texts)
         unmapped = self._collect_sites(
             headers, old, new, sources, allow_heuristic, patcher, sites, edits

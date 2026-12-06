@@ -266,6 +266,52 @@ def _render_arguments(
     return render_positional_arguments(new, sources, bound, skipped_token=None)
 
 
+def _erase_java_type(type_text: str) -> str:
+    """Erase generic `<...>` arguments from a Java parameter type."""
+    out: list[str] = []
+    depth = 0
+    for ch in type_text:
+        if ch == "<":
+            depth += 1
+        elif ch == ">" and depth:
+            depth -= 1
+        elif depth == 0:
+            out.append(ch)
+    return "".join(out).strip()
+
+
+def _check_erasure_collision(
+    header: _Header,
+    parent_qn: str,
+    method_name: str,
+    new_param_types: Sequence[str],
+) -> None:
+    container = header.function.parent
+    if container is None:
+        return
+    target_erased = tuple(_erase_java_type(p) for p in new_param_types)
+    for sibling in container.named_children:
+        if sibling.type != "method_declaration" or sibling.id == header.function.id:
+            continue
+        info = java_utils.extract_method_info(sibling)
+        if info.get(cs.FIELD_NAME) != method_name:
+            continue
+        sib_raw = info.get(cs.KEY_PARAMETERS, [])
+        sib_params = (
+            [p for p in sib_raw if isinstance(p, str)]
+            if isinstance(sib_raw, list)
+            else []
+        )
+        if tuple(_erase_java_type(p) for p in sib_params) == target_erased:
+            sig = f"({','.join(sib_params)})" if sib_params else cs.EMPTY_PARENS
+            raise SignatureRefused(
+                cs.SIGNATURE_OVERLOAD_COLLISION.format(
+                    qn=header.qn,
+                    target=f"{parent_qn}{cs.SEPARATOR_DOT}{method_name}{sig}",
+                )
+            )
+
+
 def _new_qn(header: _Header, params_text: str) -> str:
     name_node = header.function.child_by_field_name(cs.FIELD_NAME)
     if name_node is None or not header.qn.endswith(")"):
@@ -285,8 +331,10 @@ def _new_qn(header: _Header, params_text: str) -> str:
         if isinstance(raw_params, list)
         else []
     )
+    parent_qn = header.qn[:idx]
+    _check_erasure_collision(header, parent_qn, method_name, param_types)
     param_sig = f"({','.join(param_types)})" if param_types else cs.EMPTY_PARENS
-    return f"{header.qn[:idx]}{cs.SEPARATOR_DOT}{method_name}{param_sig}"
+    return f"{parent_qn}{cs.SEPARATOR_DOT}{method_name}{param_sig}"
 
 
 JAVA = SignatureDialect(

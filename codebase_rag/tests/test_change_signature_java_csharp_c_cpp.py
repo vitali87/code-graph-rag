@@ -432,6 +432,296 @@ class TestCppChangeSignature:
                 dry_run=True,
             )
 
+    def test_c_cpp_prototypes_header_refs_and_csharp_named_and_bare_qn(
+        self, temp_repo: Path
+    ) -> None:
+        _require_language(cs.SupportedLanguage.C)
+        _require_language(cs.SupportedLanguage.CPP)
+        _require_language(cs.SupportedLanguage.CSHARP)
+        root, store, updater = _index(
+            temp_repo,
+            {
+                # C: same-file forward decl + separate header with unnamed params + VLA ref.
+                "api.h": "int sum_vals(int, int);\n",
+                "api.c": (
+                    '#include "api.h"\n'
+                    "int fwd(int a);\n"
+                    "int fwd(int a) { return a; }\n"
+                    "int sum_vals(int a, int b) { return a + b; }\n"
+                    "int use_api(void) { return fwd(1) + sum_vals(2, 3); }\n"
+                    "int vla_fn(int n, int a[n]) { return a[0]; }\n"
+                    "int kr();\n"
+                    "int kr(int x) { return x; }\n"
+                ),
+                # C++: out-of-line class member in .hpp/.cpp + overload + trailing decltype.
+                "box.hpp": (
+                    "struct Box {\n"
+                    "    int scale(int a, int b);\n"
+                    "    int mul(int a, int b);\n"
+                    "    int mul(double x);\n"
+                    "};\n"
+                ),
+                "box.cpp": (
+                    '#include "box.hpp"\n'
+                    "int Box::scale(int a, int b) { return a * b; }\n"
+                    "int Box::mul(int a, int b) { return a * b; }\n"
+                    "int use_box(Box &b) { return b.scale(3, 4); }\n"
+                    "auto trailing(int x) -> decltype(x) { return 0; }\n"
+                ),
+                # C#: in-position named + positional call, and dropping all params to bare QN.
+                "Calc.cs": (
+                    "public class Calc {\n"
+                    "    public int M(int a, int b = 0) => a + b;\n"
+                    "    public int DropAll(int unused) => 42;\n"
+                    "    public int Collide(int unused) => 1;\n"
+                    "    public int Collide() => 2;\n"
+                    "    public int Use() => M(a: 1, 2) + DropAll(9);\n"
+                    "}\n"
+                ),
+            },
+        )
+        fetch = _fetch(store)
+
+        # 1. C: same-file forward decl updates alongside definition and call.
+        fwd_report = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.api.fwd",
+            ["a", "int scale"],
+            mapping={"scale": "=2"},
+            reingest=updater.reingest,
+        )
+        assert fwd_report.applied, fwd_report.message
+        assert fwd_report.verdict is not None and fwd_report.verdict.ok
+        api_c = (root / "api.c").read_text(encoding="utf-8")
+        assert "int fwd(int a, int scale);" in api_c
+        assert "int fwd(int a, int scale) { return a; }" in api_c
+        assert "fwd(1, 2)" in api_c
+
+        # 2. C: separate header prototype preserves unnamed params and adds new param.
+        sum_report = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.api.sum_vals",
+            ["b", "a", "int bias"],
+            mapping={"bias": "=0"},
+            reingest=updater.reingest,
+        )
+        assert sum_report.applied, sum_report.message
+        assert sum_report.verdict is not None and sum_report.verdict.ok
+        assert "int sum_vals(int, int, int bias);" in (root / "api.h").read_text(
+            encoding="utf-8"
+        )
+        assert "int sum_vals(int b, int a, int bias)" in (root / "api.c").read_text(
+            encoding="utf-8"
+        )
+
+        # 3. C: VLA reference in kept parameter refuses dropping `n`; K&R prototype refuses.
+        with pytest.raises(SignatureRefused, match="still uses"):
+            change_signature(
+                root, fetch, PROJECT, f"{PROJECT}.api.vla_fn", ["a"], dry_run=True
+            )
+        with pytest.raises(SignatureRefused, match="cannot be updated safely"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.api.kr",
+                ["x", "int y"],
+                mapping={"y": "=1"},
+                dry_run=True,
+            )
+
+        # 4. C++: out-of-line members update header declarations (default ONLY on header),
+        #    rewrite exact call sites, and leave unrelated overloads (`mul(double)`) alone.
+        scale_report = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.box.hpp.Box.scale",
+            ["a", "b", "int extra = 1"],
+            mapping={"extra": "=5"},
+            reingest=updater.reingest,
+        )
+        assert scale_report.applied, scale_report.message
+        assert scale_report.verdict is not None and scale_report.verdict.ok
+        mul_report = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.box.hpp.Box.mul",
+            ["a", "b", "int extra = 1"],
+            mapping={"extra": "=5"},
+            reingest=updater.reingest,
+        )
+        assert mul_report.applied, mul_report.message
+        assert mul_report.verdict is not None and mul_report.verdict.ok
+        box_hpp = (root / "box.hpp").read_text(encoding="utf-8")
+        box_cpp = (root / "box.cpp").read_text(encoding="utf-8")
+        assert "int scale(int a, int b, int extra = 1);" in box_hpp
+        assert "int mul(int a, int b, int extra = 1);" in box_hpp
+        assert "int mul(double x);" in box_hpp
+        assert "int Box::scale(int a, int b, int extra) {" in box_cpp
+        assert "int Box::mul(int a, int b, int extra) {" in box_cpp
+        assert "b.scale(3, 4, 5)" in box_cpp
+
+        # 5. C++: trailing return type `decltype(x)` refuses dropping `x`.
+        with pytest.raises(SignatureRefused, match="still uses"):
+            change_signature(
+                root, fetch, PROJECT, f"{PROJECT}.box.trailing", [], dry_run=True
+            )
+
+        # 6. C#: in-position named + positional `M(a: 1, 2)` preserves BOTH values.
+        cs_named = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.Calc.Calc.M(int, int)",
+            ["a", "b", "bool flag = true"],
+            mapping={"flag": "=true"},
+            reingest=updater.reingest,
+        )
+        assert cs_named.applied, cs_named.message
+        assert cs_named.verdict is not None and cs_named.verdict.ok
+        calc_cs = (root / "Calc.cs").read_text(encoding="utf-8")
+        assert "M(a: 1, b: 2, flag: true)" in calc_cs
+
+        # 7. C#: dropping all parameters predicts bare QN `Calc.DropAll` and passes contract.
+        cs_drop = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.Calc.Calc.DropAll(int)",
+            [],
+            reingest=updater.reingest,
+        )
+        assert cs_drop.applied, cs_drop.message
+        assert cs_drop.verdict is not None and cs_drop.verdict.ok
+        calc_cs = (root / "Calc.cs").read_text(encoding="utf-8")
+        assert "public int DropAll() => 42;" in calc_cs
+        assert "DropAll()" in calc_cs
+
+        # 8. C#: dropping all parameters onto an existing parameterless overload refuses.
+        with pytest.raises(
+            SignatureRefused, match="already has that parameter signature"
+        ):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.Calc.Calc.Collide(int)",
+                [],
+                dry_run=True,
+            )
+
+        # 9. C: reordering `int f(int n, int a[n])` to `["a", "n"]` refuses.
+        with pytest.raises(SignatureRefused, match="references `n`"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.api.vla_fn",
+                ["a", "n"],
+                dry_run=True,
+            )
+
+    def test_java_erasure_and_csharp_property_reorder_struct_constraint_and_explicit_impl(
+        self, temp_repo: Path
+    ) -> None:
+        _require_language(cs.SupportedLanguage.JAVA)
+        _require_language(cs.SupportedLanguage.CSHARP)
+        root, store, updater = _index(
+            temp_repo,
+            {
+                "Erasure.java": (
+                    "import java.util.List;\n"
+                    "import java.util.Set;\n"
+                    "public class Erasure {\n"
+                    "    public int m(Set<Integer> xs) { return xs.size(); }\n"
+                    "    public int m(List<String> xs) { return xs.size(); }\n"
+                    "}\n"
+                ),
+                "Advanced.cs": (
+                    "public interface IFoo {\n"
+                    "    void Run(int x);\n"
+                    "}\n"
+                    "public class Impl : IFoo {\n"
+                    "    void IFoo.Run(int x) {}\n"
+                    "}\n"
+                    "public class Box<T> where T : struct {\n"
+                    "    public int Show(T x) => 1;\n"
+                    "}\n"
+                    "public class Props {\n"
+                    "    public int P => 1;\n"
+                    "    public int Q => 2;\n"
+                    "    public int F(int a, int b) => a + b;\n"
+                    "    public int Use() => F(P, Q) + F(1, 2);\n"
+                    "}\n"
+                ),
+            },
+        )
+        fetch = _fetch(store)
+
+        # 1. Java: generic erasure collision `m(List<Integer>)` vs `m(List<String>)` refuses.
+        with pytest.raises(
+            SignatureRefused, match="already has that parameter signature"
+        ):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.Erasure.Erasure.m(Set<Integer>)",
+                ["List<Integer> xs"],
+                dry_run=True,
+            )
+
+        # 2. C#: `class Box<T> where T : struct` keeps `T?` in predicted QN `Show(T?)`.
+        struct_report = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.Advanced.Box.Show(T)",
+            ["T? x"],
+            reingest=updater.reingest,
+        )
+        assert struct_report.applied, struct_report.message
+        assert struct_report.verdict is not None and struct_report.verdict.ok
+        assert "public int Show(T? x) => 1;" in (root / "Advanced.cs").read_text(
+            encoding="utf-8"
+        )
+
+        # 3. C#: explicit interface implementation `void IFoo.Run(int x)` updates QN `IFoo#Run(...)`.
+        explicit_report = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.Advanced.Impl.IFoo#Run(int)",
+            ["x", 'string tag = ""'],
+            mapping={"tag": '="ok"'},
+            reingest=updater.reingest,
+        )
+        assert explicit_report.applied, explicit_report.message
+        assert explicit_report.verdict is not None and explicit_report.verdict.ok
+        adv = (root / "Advanced.cs").read_text(encoding="utf-8")
+        assert 'void IFoo.Run(int x, string tag = "") {}' in adv
+
+        # 4. C#: reordering F(P, Q) leaves potentially effectful property-getter call unmapped,
+        #    while reordering literal call F(1, 2) -> F(2, 1) succeeds.
+        prop_report = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.Advanced.Props.F(int, int)",
+            ["b", "a"],
+            reingest=updater.reingest,
+        )
+        assert prop_report.applied, prop_report.message
+        assert len(prop_report.unmapped) == 1
+        adv = (root / "Advanced.cs").read_text(encoding="utf-8")
+        assert "F(P, Q) + F(2, 1)" in adv
+
 
 def test_change_signature_descriptions_document_language_forms_and_limits() -> None:
     """Issue #3671: tool and parameter descriptions match accepted syntax and limits."""

@@ -12,7 +12,6 @@ from .signature_bind import _text
 from .signature_positional import (
     bind_positional_arguments,
     format_header_params,
-    has_identifier,
     refuse_positional_body_conflicts,
     render_positional_arguments,
 )
@@ -125,22 +124,26 @@ def params_node(func_node: Node) -> Node | None:
 
 
 def find_c_definition(root: Node, name: str, start: int, end: int) -> Node | None:
-    """Find a C/C++ `function_definition` named `name` starting in start..end."""
+    """Find a C/C++ `function_definition` (or declaration fallback) named `name`."""
     wanted = name.encode(cs.ENCODING_UTF8)
+    fallback: Node | None = None
     stack: list[Node] = [root]
     while stack:
         node = stack.pop()
         if (
-            node.type == "function_definition"
+            node.type in ("function_definition", "declaration", "field_declaration")
             and start <= node.start_point[0] + 1 <= end
         ):
             decl = unwrap_function_declarator(node)
             ident = declarator_name_node(decl) if decl is not None else None
             if ident is not None and ident.text == wanted:
-                return node
+                if node.type == "function_definition":
+                    return node
+                if fallback is None:
+                    fallback = node
         if node.start_point[0] < end and node.end_point[0] >= start - 1:
             stack.extend(reversed(node.children))
-    return None
+    return fallback
 
 
 def is_void_only_params(params: Node, source: bytes) -> bool:
@@ -264,25 +267,73 @@ def _check_literal(spec: ParamSpec, literal: str) -> None:
         )
 
 
-def _uses(header: _Header, name: str) -> bool:
-    body = header.function.child_by_field_name(cs.FIELD_BODY)
-    return body is not None and has_identifier(body, name, _IDENT_TYPES)
-
-
-def _uses_type_or_value(header: _Header, name: str) -> bool:
-    for field in (cs.FIELD_BODY, _FIELD_TYPE):
-        part = header.function.child_by_field_name(field)
-        if part is not None and has_identifier(part, name, _ADDED_IDENT_TYPES):
+def _has_identifier_skipping(
+    root: Node,
+    name: str,
+    ident_types: frozenset[str],
+    skip_ids: frozenset[int],
+) -> bool:
+    wanted = name.encode(cs.ENCODING_UTF8)
+    stack: list[Node] = [root]
+    while stack:
+        current = stack.pop()
+        if current.id in skip_ids:
+            continue
+        if current.type in ident_types and current.text == wanted:
             return True
-    pnode = params_node(header.function)
-    if pnode is not None:
-        for child in pnode.named_children:
-            type_node = child.child_by_field_name(_FIELD_TYPE)
-            if type_node is not None and has_identifier(
-                type_node, name, _ADDED_IDENT_TYPES
-            ):
-                return True
+        stack.extend(current.children)
     return False
+
+
+def function_uses_outside_dropped(
+    header: _Header,
+    name: str,
+    dropped_names: frozenset[str],
+    ident_types: frozenset[str],
+) -> bool:
+    """Whether `header.function` mentions `name` outside dropped params and its own name."""
+    skip: set[int] = set()
+    decl = unwrap_function_declarator(header.function)
+    if decl is not None:
+        if (fn_ident := declarator_name_node(decl)) is not None:
+            skip.add(fn_ident.id)
+        pnode = decl.child_by_field_name(cs.FIELD_PARAMETERS)
+        if pnode is not None:
+            for child in pnode.named_children:
+                pident = param_declarator_name(child)
+                if pident is not None and _text(pident, header.source) in dropped_names:
+                    skip.add(child.id)
+    return _has_identifier_skipping(header.function, name, ident_types, frozenset(skip))
+
+
+def refuse_param_order_dependencies(
+    headers: Sequence[_Header],
+    new: Sequence[ParamSpec],
+) -> None:
+    """Refuse reorders where a parameter declaration references a later parameter."""
+    new_names = [spec.name for spec in new]
+    for header in headers:
+        pnode = params_node(header.function)
+        if pnode is None:
+            continue
+        by_name: dict[str, Node] = {}
+        for child in pnode.named_children:
+            pident = param_declarator_name(child)
+            if pident is not None:
+                by_name[_text(pident, header.source)] = child
+        for idx, name in enumerate(new_names):
+            child = by_name.get(name)
+            if child is None:
+                continue
+            pident = param_declarator_name(child)
+            skip = frozenset({pident.id}) if pident is not None else frozenset()
+            for later in new_names[idx + 1 :]:
+                if _has_identifier_skipping(child, later, _IDENT_TYPES, skip):
+                    raise SignatureRefused(
+                        cs.SIGNATURE_C_PARAM_ORDER.format(
+                            name=name, dep=later, qn=header.qn
+                        )
+                    )
 
 
 def _refuse_body_conflicts(
@@ -291,15 +342,21 @@ def _refuse_body_conflicts(
     new: Sequence[ParamSpec],
     renamed: Sequence[tuple[str, str]],
 ) -> None:
+    dropped = frozenset(old_names) - {spec.name for spec in new}
     refuse_positional_body_conflicts(
         headers,
         old_names,
         new,
         renamed,
         language_label="C",
-        uses_fn=_uses,
-        added_uses_fn=_uses_type_or_value,
+        uses_fn=lambda header, name: function_uses_outside_dropped(
+            header, name, dropped, _IDENT_TYPES
+        ),
+        added_uses_fn=lambda header, name: function_uses_outside_dropped(
+            header, name, dropped, _ADDED_IDENT_TYPES
+        ),
     )
+    refuse_param_order_dependencies(headers, new)
 
 
 def _definition_edits(
