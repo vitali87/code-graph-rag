@@ -1087,3 +1087,88 @@ def test_deep_member_chain_does_not_hit_recursion_limit(tmp_path: Path) -> None:
         caller == f"{PROJECT}.deep.deep" and target == f"{PROJECT}.deep.Box.value"
         for caller, target, _line, _col, _res in refs
     )
+
+
+def test_override_method_late_capture_nested_assign_for_inits_and_var_for_of(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "edge_cases.ts": (
+            "function consume(n: number): number { return n; }\n"
+            "export class A {\n"
+            "  get value(): number { return 1; }\n"
+            "  set value(v: number) {}\n"
+            "}\n"
+            "export class B {\n"
+            "  get value(): number { return 2; }\n"
+            "  set value(v: number) {}\n"
+            "  get length(): number { return 42; }\n"
+            "}\n"
+            "export class SubMethod extends A {\n"
+            "  value(): number { return 3; }\n"
+            "}\n"
+            "export function readOverridingMethod(sub: SubMethod): unknown {\n"
+            "  return sub.value;\n"
+            "}\n"
+            "export function captureLaterDecl(): () => number {\n"
+            "  const read = () => b.value;\n"
+            "  const b = new B();\n"
+            "  return read;\n"
+            "}\n"
+            "export function nestedBlockAssign(): number {\n"
+            "  {\n"
+            "    let b: A | B = new A();\n"
+            "    {\n"
+            "      b = new B();\n"
+            "    }\n"
+            "    return b.value;\n"
+            "  }\n"
+            "}\n"
+            "export function sharedForOfVarName(words: string[]): void {\n"
+            "  for (const item of words) {\n"
+            "    consume(item.length);\n"
+            "  }\n"
+            "  for (const item of [new B()]) {\n"
+            "    consume(item.length);\n"
+            "  }\n"
+            "}\n"
+            "export function classicForInitOrder(): number {\n"
+            "  var box: A | B = new A();\n"
+            "  for (var saved = box.value, box = new B(); false; ) {}\n"
+            "  return saved;\n"
+            "}\n"
+            "export function varForOfExit(unknownItems: unknown[]): number {\n"
+            "  var box: A | B = new A();\n"
+            "  for (var box of [new B()]) {}\n"
+            "  box.value = 1;\n"
+            "  var uncertain: A | B = new A();\n"
+            "  for (var uncertain of unknownItems) {}\n"
+            "  (uncertain as any).value = 2;\n"
+            "  for (var item of [new B()]) {}\n"
+            "  return item.value + 1;\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    a_get = f"{PROJECT}.edge_cases.A.value"
+    a_set = f"{PROJECT}.edge_cases.A.value@4"
+    b_get = f"{PROJECT}.edge_cases.B.value"
+    b_set = f"{PROJECT}.edge_cases.B.value@8"
+    b_len = f"{PROJECT}.edge_cases.B.length"
+    exact = cs.EdgeResolution.EXACT.value
+
+    got = sorted(
+        (caller, target, line, res)
+        for caller, target, line, _col, res in refs
+        if target in (a_get, a_set, b_get, b_set, b_len)
+    )
+    assert got == sorted(
+        [
+            (f"{PROJECT}.edge_cases.captureLaterDecl.read", b_get, 18, exact),
+            (f"{PROJECT}.edge_cases.nestedBlockAssign", b_get, 28, exact),
+            (f"{PROJECT}.edge_cases.sharedForOfVarName", b_len, 36, exact),
+            (f"{PROJECT}.edge_cases.classicForInitOrder", a_get, 41, exact),
+            (f"{PROJECT}.edge_cases.varForOfExit", b_set, 47, exact),
+            (f"{PROJECT}.edge_cases.varForOfExit", b_get, 52, exact),
+        ]
+    )
