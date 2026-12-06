@@ -116,6 +116,9 @@ _GRAPH_WRITERS = frozenset(
         "surgical_replace_code",
         "write_file",
         "structural_replace",
+        "add_symbol",
+        "replace_symbol",
+        "delete_symbol",
     }
 )
 

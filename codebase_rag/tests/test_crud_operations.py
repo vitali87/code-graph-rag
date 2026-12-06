@@ -85,7 +85,8 @@ class TestAddSymbol:
             )
             assert report.applied is True
             assert report.transaction_id
-            assert report.verdict is not None and report.verdict.ok
+            assert report.verdict is not None
+            assert report.verdict.ok
             text = (repo / "util.py").read_text(encoding="utf-8")
             assert "import math\n" in text
             assert "def triple(n: int) -> int:" in text
@@ -120,7 +121,8 @@ class TestAddSymbol:
                 reingest=updater.reingest,
             )
             assert r1.applied is True
-            assert r1.verdict is not None and r1.verdict.ok
+            assert r1.verdict is not None
+            assert r1.verdict.ok
             assert graph_query.definition(
                 ingestor.fetch_all, project, f"{project}.svc.Service.stop", repo
             )["found"]
@@ -331,7 +333,8 @@ class TestAddSymbol:
                 reingest=updater.reingest,
             )
             assert rolled_back.applied is False
-            assert rolled_back.verdict is not None and not rolled_back.verdict.ok
+            assert rolled_back.verdict is not None
+            assert not rolled_back.verdict.ok
             assert "def clone" not in (repo / "calc.py").read_text(encoding="utf-8")
 
             allowed = add_symbol(
@@ -375,7 +378,8 @@ class TestReplaceSymbol:
                 reingest=updater.reingest,
             )
             assert r1.applied is True
-            assert r1.verdict is not None and r1.verdict.ok
+            assert r1.verdict is not None
+            assert r1.verdict.ok
             content = (repo / "calc.py").read_text(encoding="utf-8")
             assert content.startswith("import math\n")
             assert "math.pi * r * r" in content
@@ -433,7 +437,8 @@ class TestReplaceSymbol:
                 reingest=updater.reingest,
             )
             assert rolled.applied is False
-            assert rolled.verdict is not None and not rolled.verdict.ok
+            assert rolled.verdict is not None
+            assert not rolled.verdict.ok
             assert "def target(x):" in (repo / "lib.py").read_text(encoding="utf-8")
         finally:
             ingestor.__exit__(None, None, None)
@@ -467,7 +472,8 @@ class TestDeleteSymbol:
                 reingest=updater.reingest,
             )
             assert report.applied is True
-            assert report.verdict is not None and report.verdict.ok
+            assert report.verdict is not None
+            assert report.verdict.ok
             assert "consumer.py" in report.removed_imports
             lib_text = (repo / "lib.py").read_text(encoding="utf-8")
             assert "def obsolete" not in lib_text
@@ -479,7 +485,8 @@ class TestDeleteSymbol:
 
             # Undo restores both lib.py and consumer.py cleanly.
             undone = undo_last(repo)
-            assert undone and undone[0].applied is True
+            assert undone
+            assert undone[0].applied is True
             assert "def obsolete" in (repo / "lib.py").read_text(encoding="utf-8")
             assert "obsolete" in (repo / "consumer.py").read_text(encoding="utf-8")
         finally:
@@ -847,7 +854,8 @@ class TestCrudEdgeCasesFromReviews:
                 reingest=updater.reingest,
             )
             assert rolled.applied is False
-            assert rolled.verdict is not None and not rolled.verdict.ok
+            assert rolled.verdict is not None
+            assert not rolled.verdict.ok
             assert "def target(x):" in (repo / "lib.py").read_text(encoding="utf-8")
         finally:
             ingestor.__exit__(None, None, None)
@@ -906,7 +914,8 @@ class TestCrudEdgeCasesFromReviews:
                 reingest=updater.reingest,
             )
             assert r_broken_body.applied is False
-            assert r_broken_body.verdict is not None and not r_broken_body.verdict.ok
+            assert r_broken_body.verdict is not None
+            assert not r_broken_body.verdict.ok
             assert "return x + 100" in (repo / "mixed.py").read_text(encoding="utf-8")
 
             # Same when the replacement ALSO renames the symbol.
@@ -965,7 +974,8 @@ class TestCrudEdgeCasesFromReviews:
                 reingest=updater.reingest,
             )
             assert bad_deco.applied is False
-            assert bad_deco.verdict is not None and not bad_deco.verdict.ok
+            assert bad_deco.verdict is not None
+            assert not bad_deco.verdict.ok
             assert "@deco" not in (repo / "lib.py").read_text(encoding="utf-8")
 
             # Renaming via replace_symbol(strict=True) with dangling re-export fails.
@@ -979,7 +989,8 @@ class TestCrudEdgeCasesFromReviews:
                 reingest=updater.reingest,
             )
             assert dangling.applied is False
-            assert dangling.verdict is not None and not dangling.verdict.ok
+            assert dangling.verdict is not None
+            assert not dangling.verdict.ok
             assert any("dangling importers" in f for f in dangling.verdict.failures)
         finally:
             ingestor.__exit__(None, None, None)
@@ -1046,7 +1057,8 @@ class TestCrudEdgeCasesFromReviews:
                 reingest=updater.reingest,
             )
             assert report.applied is False
-            assert report.verdict is not None and not report.verdict.ok
+            assert report.verdict is not None
+            assert not report.verdict.ok
             assert not (repo / "ignored.py").exists()
         finally:
             ingestor.__exit__(None, None, None)
@@ -1308,7 +1320,8 @@ class TestCrudEdgeCasesFromReviews:
             assert conflicted.applied is True
             assert conflicted.rollback_failed is True
             assert conflicted.transaction_id != ""
-            assert conflicted.verdict is not None and not conflicted.verdict.ok
+            assert conflicted.verdict is not None
+            assert not conflicted.verdict.ok
         finally:
             ingestor.__exit__(None, None, None)
 
@@ -1372,7 +1385,9 @@ class TestCrudEdgeCasesFromReviews:
             assert applied["transaction_id"] != ""
             assert applied[cs.DICT_KEY_ERROR] == "marker clear failed"
             # Outer MCP lock + nested reingest lock both held with wait=True.
-            assert lock_calls and all(lock_calls) and len(lock_calls) >= 2
+            assert lock_calls
+            assert all(lock_calls)
+            assert len(lock_calls) >= 2
 
             # Cold hydration that purged legacy structure (>0) must NOT clear marker.
             cleared_projects: list[str] = []
@@ -1589,7 +1604,8 @@ class TestCrudEdgeCasesFromReviews:
             )
             assert isinstance(added, dict)
             assert added["applied"] is True
-            assert len(lock_calls) >= 2 and all(lock_calls)
+            assert len(lock_calls) >= 2
+            assert all(lock_calls)
 
             # Strict replace_symbol rollback keeps :IncompleteRun down between
             # initial re-ingest and rollback re-ingest, clearing only once at the end.
@@ -1616,7 +1632,8 @@ class TestCrudEdgeCasesFromReviews:
             )
             assert isinstance(rolled, dict)
             assert rolled["applied"] is False
-            assert len(lock_calls) >= 2 and all(lock_calls)
+            assert len(lock_calls) >= 2
+            assert all(lock_calls)
             assert events == ["reingest", "reingest", "clear"]
         finally:
             ingestor.__exit__(None, None, None)
