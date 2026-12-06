@@ -494,7 +494,11 @@ class _AnalyzerContext:
             for candidate in _js_relative_candidates(candidate_base):
                 if (rel := self._rel_if_exists(candidate)) is not None:
                     return "resolved", rel
-        return ("unmatched", None) if saw_external else ("missing", None)
+        if saw_external or _js_spec_allows_package_fallback(
+            self, importer_path, spec, rule
+        ):
+            return "unmatched", None
+        return "missing", None
 
     def resolve_js_import_path(self, importer_path: str, spec: str) -> str | None:
         if spec.startswith("."):
@@ -593,8 +597,9 @@ class _AnalyzerContext:
             if (imp := local_imports.get(local)) is not None:
                 return True, None, [imp]
             return True, (path, local), []
-        if any(exported == name for exported, _t in direct.namespace_exports):
-            return True, (path, name), []
+        for exported, target_path in direct.namespace_exports:
+            if exported == name:
+                return True, (target_path, cs.IMPORTED_NAME_WILDCARD), []
         for exported, orig, target_path in direct.named_reexports:
             if exported == name:
                 return True, None, [(target_path, orig)]
@@ -697,6 +702,55 @@ def _js_direct_explicit_names(direct: _JsDirectExports) -> set[str]:
     names.update(exported for exported, _tgt in direct.namespace_exports)
     names.update(exported for exported, _orig, _tgt in direct.named_reexports)
     return names
+
+
+_PKG_DEP_FIELDS: tuple[str, ...] = (
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+)
+
+
+def _js_package_name(spec: str) -> str:
+    parts = spec.split("/")
+    if spec.startswith("@") and len(parts) >= 2:
+        return f"{parts[0]}/{parts[1]}"
+    return parts[0]
+
+
+def _pkg_json_declares_dep(ctx: _AnalyzerContext, pkg_rel: str, pkg_name: str) -> bool:
+    data = _read_jsonc_object(ctx, pkg_rel)
+    if data is None:
+        return False
+    for field in _PKG_DEP_FIELDS:
+        deps = data.get(field)
+        if isinstance(deps, dict) and pkg_name in deps:
+            return True
+    return False
+
+
+def _js_spec_allows_package_fallback(
+    ctx: _AnalyzerContext, importer_path: str, spec: str, rule: _TsPathRule
+) -> bool:
+    """True when TS can fall back to an external/installed package for `spec`."""
+    if (rule.wildcard and not rule.prefix and not rule.suffix) or ":" in spec:
+        return True
+    if ctx.repo_root is None:
+        return False
+    pkg_name = _js_package_name(spec)
+    dir_parts = Path(importer_path).parent.parts
+    cur = () if dir_parts == (".",) else dir_parts
+    while True:
+        base_dir = ctx.repo_root.joinpath(*cur) if cur else ctx.repo_root
+        if (base_dir / "node_modules" / pkg_name).exists():
+            return True
+        pkg_rel = "/".join((*cur, "package.json")) if cur else "package.json"
+        if ctx.file_exists(pkg_rel) and _pkg_json_declares_dep(ctx, pkg_rel, pkg_name):
+            return True
+        if not cur:
+            return False
+        cur = cur[:-1]
 
 
 def _is_in_repo_first_party(candidate: Path, repo_resolved: Path) -> bool:

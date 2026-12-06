@@ -1289,6 +1289,11 @@ class TestUnresolvedReferencesReviewRegressions:
             "cyc_d.mjs": (
                 'export * from "./cyc_a.mjs";\nexport * from "./cyc_e.mjs";\n'
             ),
+            "ns_left.mjs": 'export * as ns from "./cyc_c.mjs";\n',
+            "ns_right.mjs": 'export * as ns from "./cyc_c.mjs";\n',
+            "ns_barrel.mjs": (
+                'export * from "./ns_left.mjs";\nexport * from "./ns_right.mjs";\n'
+            ),
             "diamond_root.mjs": (
                 "export function work() { return 1; }\n"
                 'export * from "./lvl_0_a.mjs";\n'
@@ -1334,8 +1339,9 @@ class TestUnresolvedReferencesReviewRegressions:
                     'import * as de from "./d_explicit.mjs";\n'
                     'import * as cd from "./cyc_d.mjs";\n'
                     'import * as dr from "./diamond_root.mjs";\n'
+                    'import { ns } from "./ns_barrel.mjs";\n'
                     "export function go() {\n"
-                    "  return da.run() + de.run() + cd.y() + dr.work();\n"
+                    "  return da.run() + de.run() + cd.y() + dr.work() + ns.x();\n"
                     "}\n"
                 ),
             },
@@ -1348,9 +1354,9 @@ class TestUnresolvedReferencesReviewRegressions:
             and r["finding"] is True
             for r in edge_refs
         ), edge_refs
-        assert not any(r["name"] in ("de.run", "cd.y", "dr.work") for r in edge_refs), (
-            edge_refs
-        )
+        assert not any(
+            r["name"] in ("de.run", "cd.y", "dr.work", "ns", "ns.x") for r in edge_refs
+        ), edge_refs
 
     def test_tsconfig_missing_aliased_first_party_imports(
         self, temp_repo: Path
@@ -1358,6 +1364,7 @@ class TestUnresolvedReferencesReviewRegressions:
         store, updater = _index(
             temp_repo,
             {
+                "package.json": '{"dependencies": {"@app/sdk": "^1.0.0"}}\n',
                 "tsconfig.base.json": (
                     '{"compilerOptions": {"paths": {"@shared/*": ["shared/*"]}}}\n'
                 ),
@@ -1367,6 +1374,7 @@ class TestUnresolvedReferencesReviewRegressions:
                     '  "compilerOptions": {\n'
                     '    "baseUrl": ".",\n'
                     '    "paths": {\n'
+                    '      "*": ["src/*"],\n'
                     '      "@app/*": ["src/*"],\n'
                     '      "@ext/*": ["../outside/*"],\n'
                     '      "@vendor/*": ["node_modules/vendor/*"]\n'
@@ -1387,11 +1395,13 @@ class TestUnresolvedReferencesReviewRegressions:
                 "app.ts": (
                     'import { ok } from "@app/real";\n'
                     'import { run } from "@app/missing";\n'
+                    'import { sdk } from "@app/sdk";\n'
+                    'import { debounce } from "lodash";\n'
                     'import { gone } from "@shared/nope";\n'
                     'import { ext } from "@ext/missing";\n'
                     'import { vend } from "@vendor/missing";\n'
                     'import { util } from "@shared/util";\n'
-                    "export const res = ok() + run() + gone() + ext() + vend() + util();\n"
+                    "export const res = ok() + run() + sdk() + debounce() + gone() + ext() + vend() + util();\n"
                 ),
             },
         )
@@ -1405,7 +1415,14 @@ class TestUnresolvedReferencesReviewRegressions:
         assert ("gone", "@shared/nope", True) in import_pairs, refs
         assert not any(
             r["target"]
-            in ("@app/real", "@shared/util", "@ext/missing", "@vendor/missing")
+            in (
+                "@app/real",
+                "@app/sdk",
+                "lodash",
+                "@shared/util",
+                "@ext/missing",
+                "@vendor/missing",
+            )
             for r in refs
         ), refs
 
