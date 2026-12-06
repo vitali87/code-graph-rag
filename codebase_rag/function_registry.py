@@ -51,6 +51,7 @@ class FunctionRegistryTrie:
         "_property_names",
         "_setters",
         "_setter_names",
+        "_statics",
         "_member_aliases",
         "_aliases_by_target",
         "_alias_holders",
@@ -94,6 +95,7 @@ class FunctionRegistryTrie:
         self._property_names: set[str] = set()
         self._setters: set[QualifiedName] = set()
         self._setter_names: set[str] = set()
+        self._statics: set[QualifiedName] = set()
         # `Class.run` -> the methods a class body bound `run` to (issue
         # #2620); the alias is no node, so it never enters the trie.
         self._member_aliases: dict[QualifiedName, list[QualifiedName]] = {}
@@ -182,6 +184,12 @@ class FunctionRegistryTrie:
 
     def setter_names(self) -> set[str]:
         return self._setter_names
+
+    def mark_static(self, qualified_name: QualifiedName) -> None:
+        self._statics.add(qualified_name)
+
+    def is_static(self, qualified_name: QualifiedName) -> bool:
+        return qualified_name in self._statics
 
     def mark_object_member(self, qualified_name: QualifiedName) -> None:
         self._object_members.add(qualified_name)
@@ -590,6 +598,7 @@ class FunctionRegistryTrie:
                 self._natural_leaf(p) == natural_simple for p in self._properties
             ):
                 self._property_names.discard(natural_simple)
+        self._statics.discard(qualified_name)
         if qualified_name in self._setters:
             self._setters.discard(qualified_name)
             if not any(self._natural_leaf(s) == natural_simple for s in self._setters):

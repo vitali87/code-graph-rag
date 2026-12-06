@@ -919,3 +919,171 @@ def test_for_of_inferred_receiver_and_multi_declarator_shadowing(
             (f"{PROJECT}.loop_decl.multiDeclShadow", b_get, 26, exact),
         ]
     )
+
+
+def test_for_in_var_hoisting_static_vs_instance_and_local_type_alias(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "sides.ts": (
+            "function consume(n: number): number { return n; }\n"
+            "export class Base {\n"
+            "  static get value(): number { return 1; }\n"
+            "  static set value(v: number) {}\n"
+            "  get value(): number { return 2; }\n"
+            "  set value(v: number) {}\n"
+            "  get length(): number { return 42; }\n"
+            "}\n"
+            "export class Sub extends Base {\n"
+            "  static writeStatic(): void {\n"
+            "    this.value = 1;\n"
+            "    super.value = 2;\n"
+            "  }\n"
+            "  writeInstance(): void {\n"
+            "    this.value = 3;\n"
+            "    super.value = 4;\n"
+            "  }\n"
+            "}\n"
+            "export function useBothSides(box: Base): void {\n"
+            "  Base.value = 10;\n"
+            "  box.value = 20;\n"
+            "}\n"
+            "export function forInKeyDoesNotLink(): void {\n"
+            "  for (const key in [new Base()]) {\n"
+            "    consume(key.length);\n"
+            "  }\n"
+            "}\n"
+            "export function varInNestedBlock(): number {\n"
+            "  {\n"
+            "    var b = new Base();\n"
+            "  }\n"
+            "  return b.value + 1;\n"
+            "}\n"
+            "export function localTypeAliasShadowsClass(): void {\n"
+            "  type Base = { value: number };\n"
+            "  const x: Base = { value: 0 };\n"
+            "  x.value = 1;\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    base_static_set = f"{PROJECT}.sides.Base.value@4"
+    base_inst_get = f"{PROJECT}.sides.Base.value@5"
+    base_inst_set = f"{PROJECT}.sides.Base.value@6"
+    base_len = f"{PROJECT}.sides.Base.length"
+    exact = cs.EdgeResolution.EXACT.value
+
+    assert not any(target == base_len for _c, target, _l, _col, _r in refs)
+    got = sorted(
+        (caller, target, line, res)
+        for caller, target, line, _col, res in refs
+        if target in (base_static_set, base_inst_get, base_inst_set)
+    )
+    assert got == sorted(
+        [
+            (f"{PROJECT}.sides.Sub.writeStatic", base_static_set, 11, exact),
+            (f"{PROJECT}.sides.Sub.writeStatic", base_static_set, 12, exact),
+            (f"{PROJECT}.sides.Sub.writeInstance", base_inst_set, 15, exact),
+            (f"{PROJECT}.sides.Sub.writeInstance", base_inst_set, 16, exact),
+            (f"{PROJECT}.sides.useBothSides", base_static_set, 20, exact),
+            (f"{PROJECT}.sides.useBothSides", base_inst_set, 21, exact),
+            (f"{PROJECT}.sides.varInNestedBlock", base_inst_get, 32, exact),
+        ]
+    )
+
+
+def test_reassignment_in_for_of_iife_callback_initializer_comma_and_captured_alias(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "flow.ts": (
+            "declare function invoke(cb: () => void): void;\n"
+            "declare function noop(): void;\n"
+            "export class A {\n"
+            "  get value(): number { return 1; }\n"
+            "  set value(v: number) {}\n"
+            "}\n"
+            "export class B {\n"
+            "  get value(): number { return 2; }\n"
+            "  set value(v: number) {}\n"
+            "}\n"
+            "export function loopAndCallbacks(flag: boolean): void {\n"
+            "  let a1: A | B = new A();\n"
+            "  for (a1 of [new B()]) {}\n"
+            "  a1.value = 1;\n"
+            "  let a2: A | B = new A();\n"
+            "  for (const a2 of [new B()]) {}\n"
+            "  a2.value = 2;\n"
+            "  let a3: A | B = new A();\n"
+            "  (() => { a3 = new B(); })();\n"
+            "  a3.value = 3;\n"
+            "  let a4: A | B = new A();\n"
+            "  invoke(() => { a4 = new B(); });\n"
+            "  a4.value = 4;\n"
+            "  let a5: A | B = new A();\n"
+            "  const unused = () => { a5 = new B(); };\n"
+            "  void unused;\n"
+            "  a5.value = 5;\n"
+            "  let a6: A | B = new A();\n"
+            "  const changed = (a6 = new B());\n"
+            "  void changed;\n"
+            "  a6.value = 6;\n"
+            "  let a7: A | B = new A();\n"
+            "  (a7 = new B(), a7.value = 7);\n"
+            "  let a8: A | B = new A();\n"
+            "  (flag && (a8 = new B()), a8.value = 8);\n"
+            "  let a9: A | B = new A();\n"
+            "  (noop(), a9.value = 9);\n"
+            "}\n"
+            "export function capturedAliasAfterReassign(): () => void {\n"
+            "  let box: A | B = new A();\n"
+            "  box = new B();\n"
+            "  const saved = box;\n"
+            "  const write = () => { saved.value = 1; };\n"
+            "  return write;\n"
+            "}\n"
+            "export function capturedAliasBeforeReassign(): () => void {\n"
+            "  let box: A | B = new A();\n"
+            "  const saved = box;\n"
+            "  box = new B();\n"
+            "  const write = () => { saved.value = 1; };\n"
+            "  return write;\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    a_set = f"{PROJECT}.flow.A.value@5"
+    b_set = f"{PROJECT}.flow.B.value@9"
+    exact = cs.EdgeResolution.EXACT.value
+
+    got = sorted(
+        (caller, target, line, res)
+        for caller, target, line, _col, res in refs
+        if target in (a_set, b_set)
+    )
+    assert got == sorted(
+        [
+            (f"{PROJECT}.flow.loopAndCallbacks", a_set, 17, exact),
+            (f"{PROJECT}.flow.loopAndCallbacks", a_set, 27, exact),
+            (f"{PROJECT}.flow.loopAndCallbacks", b_set, 31, exact),
+            (f"{PROJECT}.flow.loopAndCallbacks", b_set, 33, exact),
+            (f"{PROJECT}.flow.loopAndCallbacks", a_set, 37, exact),
+            (f"{PROJECT}.flow.capturedAliasAfterReassign.write", b_set, 43, exact),
+            (f"{PROJECT}.flow.capturedAliasBeforeReassign.write", a_set, 50, exact),
+        ]
+    )
+
+
+def test_deep_member_chain_does_not_hit_recursion_limit(tmp_path: Path) -> None:
+    chain = "a" + ".p" * 1500
+    files = {
+        "deep.ts": (
+            "export class Box { get value(): number { return 1; } }\n"
+            f"export function deep(a: any, b: Box): number {{ void ({chain}); return b.value; }}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    assert any(
+        caller == f"{PROJECT}.deep.deep" and target == f"{PROJECT}.deep.Box.value"
+        for caller, target, _line, _col, _res in refs
+    )
