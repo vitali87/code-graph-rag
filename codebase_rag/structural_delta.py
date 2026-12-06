@@ -44,7 +44,7 @@ from .graph_query import QueryFn, _longer_project_prefixes, _opt_int, _prefix
 from .language_spec import get_language_for_extension
 from .parser_loader import load_parsers
 from .types_defs import PropertyDict, ReingestReport, ResultRow
-from .utils.source_encoding import grammar_bytes
+from .utils.source_encoding import grammar_bytes, source_codec
 
 _METHOD_LABELS = frozenset({cs.NodeLabel.METHOD.value})
 
@@ -915,47 +915,113 @@ def _held(sites: Iterable[CallSite]) -> dict[str, set[_Position]]:
     return held
 
 
-def _named_only_as_itself(
-    site: CallSite, callee: Definition, held: dict[str, set[_Position]]
-) -> bool:
-    """Whether the call can only have been written as the callee's own name.
+def _with_reexport_aliases(
+    caller_path: str,
+    callee_name: str,
+    callee_mod: str,
+    before: Snapshot,
+    names: set[str],
+) -> frozenset[str] | None:
+    """Include aliases from re-export barrels or bail on wildcard imports."""
+    for b in before.bindings:
+        if b.importer_path != caller_path or b.module == callee_mod:
+            continue
+        if b.imported_name == cs.IMPORTED_NAME_WILDCARD:
+            return None
+        if b.imported_name == callee_name:
+            if not b.bound:
+                return None
+            names.add(b.bound)
+    return frozenset(names)
 
-    An import binds a function under any name (`from lib import helper as
-    h`, a default import, `const serialize = require('./ser')`), so only one
-    of the caller's own file qualifies. A method runs under names it does
-    not carry (`Widget(1)` calls `Widget.__init__`). A function taken as a
-    value anywhere but this site can be called through what holds it
-    (`h = helper; h(x)`).
+
+def _imported_names_for_callee(
+    caller_path: str,
+    callee: Definition,
+    callee_mod: str,
+    before: Snapshot,
+) -> frozenset[str] | None:
+    """Every identifier `caller_path` could spell `callee` by through imports,
+    or None when an untracked alias (wildcard, default, CJS require) may exist.
     """
-    return (
-        callee.label == cs.NodeLabel.FUNCTION
-        and callee.path == site.caller_path
-        and held.get(site.callee, set()) <= {(site.line, site.col)}
-    )
+    mod_imports = [
+        b
+        for b in before.module_bindings
+        if b.importer_path == caller_path and b.module == callee_mod
+    ]
+    if not mod_imports:
+        return None
+    is_python = Path(caller_path).suffix in cs.PY_EXTENSIONS
+    names: set[str] = {callee.name}
+    saw_binding = False
+    for b in mod_imports:
+        if b.imported_name == callee.name:
+            if not b.bound:
+                return None
+            names.add(b.bound)
+            saw_binding = True
+        elif b.imported_name == "" and is_python:
+            saw_binding = True
+        elif b.imported_name in {"", cs.IMPORTED_NAME_WILDCARD, cs.TS_EXPORT_DEFAULT}:
+            return None
+    if not saw_binding:
+        return None
+    return _with_reexport_aliases(caller_path, callee.name, callee_mod, before, names)
+
+
+def _callable_names_in_caller(
+    site: CallSite,
+    callee: Definition,
+    held: dict[str, set[_Position]],
+    before: Snapshot,
+) -> frozenset[str] | None:
+    """Every identifier `site.caller` could have spelled a call to `callee` by,
+    or None when the call could have gone through an untracked alias.
+
+    A method runs under names it does not carry (`Widget(1)` calls
+    `Widget.__init__`). A function taken as a value anywhere but this site can
+    be called through what holds it (`h = helper; h(x)`). Across files, only
+    explicitly bound imports (or Python module imports, which always spell the
+    attribute name) have a complete spelling set; CJS whole-module `require()`,
+    default imports and wildcard imports return None so their callers stay
+    conservatively reported (#3246, #3889).
+    """
+    if callee.label != cs.NodeLabel.FUNCTION:
+        return None
+    if not (held.get(site.callee, set()) <= {(site.line, site.col)}):
+        return None
+    if callee.path == site.caller_path:
+        return frozenset({callee.name})
+    callee_mod = _module_of(site.callee)
+    if not callee_mod:
+        return None
+    return _imported_names_for_callee(site.caller_path, callee, callee_mod, before)
 
 
 def _still_names(
-    site: CallSite, callee: Definition, after: Snapshot, repo_root: Path | None
+    site: CallSite,
+    names: frozenset[str],
+    after: Snapshot,
+    repo_root: Path | None,
 ) -> bool:
-    """Whether a re-parsed caller's new body still names `callee`.
+    """Whether a re-parsed caller's new body still names any spelling in `names`.
 
     A callback replaced by a loop, a named function expression swapped for
-    an arrow, a nested helper inlined: the edit removed the callee and the
-    caller's call to it together (issue #3246). An anonymous callee is never
-    named, so it went with the expression that held it. Where the body
-    cannot be read, the call is assumed to stand.
+    an arrow, a nested or cross-file helper inlined: the edit removed the
+    callee and the caller's call to it together (issues #3246, #3889). Where
+    the body cannot be read, the call is assumed to stand.
     """
     caller = after.definitions.get(site.caller)
     if repo_root is None or caller is None or caller.start_line < 1:
         return True
-    try:
-        lines = (repo_root / caller.path).read_text(encoding=cs.ENCODING_UTF8)
-    except (OSError, UnicodeDecodeError):
+    text = _read_source(repo_root, caller.path)
+    if text is None:
         return True
-    body = "\n".join(
-        lines.splitlines()[caller.start_line - 1 : caller.end_line or None]
+    body = "\n".join(text.splitlines()[caller.start_line - 1 : caller.end_line or None])
+    return any(
+        re.search(_NAMED.format(name=re.escape(name)), body) is not None
+        for name in names
     )
-    return re.search(_NAMED.format(name=re.escape(callee.name)), body) is not None
 
 
 # A name as a whole identifier: `$` is part of one in JavaScript.
@@ -1009,8 +1075,11 @@ def _dangling(
             continue
         callee = before.definitions[site.callee]
         # Only a caller the edit touched is in the after-snapshot to read.
-        if _named_only_as_itself(site, callee, held) and not _still_names(
-            site, callee, after, repo_root
+        if (
+            site.caller_path in after.paths
+            and (names := _callable_names_in_caller(site, callee, held, before))
+            is not None
+            and not _still_names(site, names, after, repo_root)
         ):
             continue
         new_name = renamed_to.get(site.callee)
@@ -2280,8 +2349,9 @@ def _python_source(repo_root: Path, path: str) -> str | None:
 
 
 def _read_source(repo_root: Path, path: str) -> str | None:
+    target = repo_root / path
     try:
-        return (repo_root / path).read_text(encoding=cs.ENCODING_UTF8)
+        return target.read_text(encoding=source_codec(target))
     except (OSError, UnicodeDecodeError):
         return None
 

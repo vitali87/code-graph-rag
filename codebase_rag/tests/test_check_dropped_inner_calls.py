@@ -291,3 +291,184 @@ def test_cgr_check_passes_a_callback_replaced_by_a_loop(temp_repo: Path) -> None
 
     assert delta["dangling_callers"] == []
     assert not has_findings(delta)
+
+
+@pytest.mark.parametrize(
+    ("files", "edits"),
+    [
+        pytest.param(
+            {
+                "lib.py": "def helper(x):\n    return x + 1\n",
+                "m.py": "from lib import helper\n\n\ndef run(x):\n    return helper(x)\n",
+            },
+            {
+                "lib.py": "def other():\n    return 0\n",
+                "m.py": "def run(x):\n    return x + 1\n",
+            },
+            id="python-from-import",
+        ),
+        pytest.param(
+            {
+                "lib.py": "def helper(x):\n    return x + 1\n",
+                "m.py": "from lib import helper as h\n\n\ndef run(x):\n    return h(x)\n",
+            },
+            {
+                "lib.py": "def other():\n    return 0\n",
+                "m.py": "def run(x):\n    return x + 1\n",
+            },
+            id="python-from-import-alias",
+        ),
+        pytest.param(
+            {
+                "lib.py": "def helper(x):\n    return x + 1\n",
+                "m.py": "import lib as mod\n\n\ndef run(x):\n    return mod.helper(x)\n",
+            },
+            {
+                "lib.py": "def other():\n    return 0\n",
+                "m.py": "def run(x):\n    return x + 1\n",
+            },
+            id="python-module-import",
+        ),
+        pytest.param(
+            {
+                "util.js": "export function compute(x) {\n  return x + 1;\n}\n",
+                "app.js": 'import { compute as calc } from "./util.js";\n\n'
+                "export function run(x) {\n  return calc(x);\n}\n",
+            },
+            {
+                "util.js": "export function other(x) {\n  return x;\n}\n",
+                "app.js": "export function run(x) {\n  return x + 1;\n}\n",
+            },
+            id="js-named-import-alias",
+        ),
+    ],
+)
+def test_a_cross_file_helper_inlined_leaves_no_dangling_caller(
+    temp_repo: Path,
+    files: dict[str, str],
+    edits: dict[str, str],
+) -> None:
+    delta = _edit(temp_repo, files, edits)
+
+    assert delta["dangling_callers"] == []
+    assert not has_findings(delta)
+
+
+def test_cross_file_inlined_helper_still_reports_untouched_caller(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "lib.py": "def helper(x):\n    return x + 1\n",
+        "inlined.py": "from lib import helper\n\n\ndef done(x):\n    return helper(x)\n",
+        "stale.py": "from lib import helper\n\n\ndef missed(x):\n    return helper(x)\n",
+    }
+    edits = {
+        "lib.py": "def other():\n    return 0\n",
+        "inlined.py": "def done(x):\n    return x + 1\n",
+    }
+
+    delta = _edit(temp_repo, files, edits)
+
+    assert _dangling(delta) == [("missed", "helper")]
+
+
+def test_cross_file_mixed_default_and_named_import_stays_dangling(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "util.js": "export default function compute(x) {\n  return x + 1;\n}\n",
+        "app.js": 'import calc, { compute } from "./util.js";\n\n'
+        "export function run(x) {\n  return calc(x);\n}\n",
+    }
+    edits = {
+        "util.js": "export function other(x) {\n  return x;\n}\n",
+        "app.js": 'import calc from "./util.js";\n\n'
+        "export function run(x) {\n  return calc(x);\n}\n",
+    }
+
+    delta = _edit(temp_repo, files, edits)
+
+    assert ("run", "compute") in _dangling(delta)
+
+
+def test_cross_file_reexport_alias_and_wildcard_stay_dangling(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "pkg/__init__.py": "from .lib import helper\n",
+        "pkg/lib.py": "def helper(x):\n    return x + 1\n",
+        "m.py": (
+            "from pkg.lib import helper\n"
+            "from pkg import helper as alias_h\n\n\n"
+            "def run(x):\n    return helper(x) + alias_h(x)\n"
+        ),
+        "star.py": (
+            "from pkg.lib import *\n"
+            "from pkg.lib import helper\n\n\n"
+            "def run_star(x):\n    return helper(x)\n"
+        ),
+        "other_star.py": (
+            "from pkg.lib import helper\n"
+            "from pkg import *\n\n\n"
+            "def run_other_star(x):\n    return helper(x)\n"
+        ),
+    }
+    edits = {
+        "pkg/lib.py": "def other():\n    return 0\n",
+        "m.py": (
+            "from pkg import helper as alias_h\n\n\n"
+            "def run(x):\n    return alias_h(x)\n"
+        ),
+        "star.py": "from pkg.lib import *\n\n\ndef run_star(x):\n    return x + 1\n",
+        "other_star.py": (
+            "from pkg import *\n\n\ndef run_other_star(x):\n    return x + 1\n"
+        ),
+    }
+
+    delta = _edit(temp_repo, files, edits)
+
+    assert ("run_star", "helper") in _dangling(delta)
+    assert ("run_other_star", "helper") in _dangling(delta)
+    # `m.py` still calls `alias_h`, which `_with_reexport_aliases` keeps tracked.
+    assert ("run", "helper") in _dangling(delta)
+
+
+def test_cross_file_inline_in_latin1_python_caller_leaves_no_dangling_caller(
+    temp_repo: Path,
+) -> None:
+    before_caller = (
+        "# -*- coding: latin-1 -*-\n"
+        "# caf\xe9\n"
+        "from lib import helper\n\n\n"
+        "def run(x):\n    return helper(x)\n"
+    )
+    after_caller = (
+        "# -*- coding: latin-1 -*-\n# caf\xe9\ndef run(x):\n    return x + 1\n"
+    )
+    (temp_repo / "lib.py").write_text(
+        "def helper(x):\n    return x + 1\n", encoding="utf-8"
+    )
+    (temp_repo / "m.py").write_bytes(before_caller.encode("latin-1"))
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=temp_repo,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+    (temp_repo / "lib.py").write_text("def other():\n    return 0\n", encoding="utf-8")
+    (temp_repo / "m.py").write_bytes(after_caller.encode("latin-1"))
+
+    delta = observe(
+        store.fetch_all,
+        PROJECT,
+        ["lib.py", "m.py"],
+        lambda: updater.reingest(["lib.py", "m.py"]),
+        repo_root=temp_repo,
+    )
+
+    assert delta["dangling_callers"] == []
+    assert not has_findings(delta)
