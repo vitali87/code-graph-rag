@@ -411,6 +411,8 @@ def test_stub_quoted_forward_refs_pep695_type_params_and_latin1(
     )
     stub_source = (
         "# -*- coding: latin-1 -*-\n"
+        "import typing as t\n"
+        "from typing import Annotated as A, Literal as L, TypeAlias as TA\n"
         "from typing import Annotated, Literal, TypeAlias\n\n"
         "class Widget:\n"
         '    def clone(self) -> "Widget": ...\n\n'
@@ -419,8 +421,15 @@ def test_stub_quoted_forward_refs_pep695_type_params_and_latin1(
         'items: "list[Widget | None]"\n'
         'nested: list["Widget"]\n'
         'alias: TypeAlias = "Widget"\n'
+        'alias_short: TA = "Widget"\n'
+        'alias_mod: t.TypeAlias = "Widget"\n'
         'lit: Literal["Widget"]\n'
+        'lit_alias: L["Widget"]\n'
+        'lit_mod: t.Literal["Widget"]\n'
+        "lit_quoted: \"L['Widget']\"\n"
         'ann: Annotated[Widget, "Widget"]\n'
+        'ann_alias: A[Widget, "Widget"]\n'
+        'ann_mod: t.Annotated["Widget", "Widget"]\n'
         'default_str: str = "Widget"\n'
         'qualified_str: "other.Widget"\n\n'
         "def identity[Widget](x: Widget) -> Widget: ...\n"
@@ -451,8 +460,15 @@ def test_stub_quoted_forward_refs_pep695_type_params_and_latin1(
     assert 'items: "list[Gadget | None]"' in pyi
     assert 'nested: list["Gadget"]' in pyi
     assert 'alias: TypeAlias = "Gadget"' in pyi
+    assert 'alias_short: TA = "Gadget"' in pyi
+    assert 'alias_mod: t.TypeAlias = "Gadget"' in pyi
     assert 'lit: Literal["Widget"]' in pyi
+    assert 'lit_alias: L["Widget"]' in pyi
+    assert 'lit_mod: t.Literal["Widget"]' in pyi
+    assert "lit_quoted: \"L['Widget']\"" in pyi
     assert 'ann: Annotated[Gadget, "Widget"]' in pyi
+    assert 'ann_alias: A[Gadget, "Widget"]' in pyi
+    assert 'ann_mod: t.Annotated["Gadget", "Widget"]' in pyi
     assert 'default_str: str = "Widget"' in pyi
     assert 'qualified_str: "other.Widget"' in pyi
     assert "def identity[Widget](x: Widget) -> Widget: ..." in pyi

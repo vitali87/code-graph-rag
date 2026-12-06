@@ -230,6 +230,7 @@ def _scope_binds_name(block: Node | None, name: str) -> bool:
     return False
 
 
+_TYPING_MODULES = frozenset({"typing", "typing_extensions"})
 _LITERAL_HEADS = frozenset({"Literal", "typing.Literal", "typing_extensions.Literal"})
 _ANNOTATED_HEADS = frozenset(
     {"Annotated", "typing.Annotated", "typing_extensions.Annotated"}
@@ -241,13 +242,92 @@ _STRING_TYPE_PREFIX = b"_: ("
 _STRING_TYPE_SUFFIX = b")"
 
 
+class _TypingHeads(NamedTuple):
+    literal: frozenset[str] = _LITERAL_HEADS
+    annotated: frozenset[str] = _ANNOTATED_HEADS
+    type_alias: frozenset[str] = _TYPE_ALIAS_ANNOS
+
+
+def _record_typing_import(
+    stmt: Node, literal: set[str], annotated: set[str], type_alias: set[str]
+) -> None:
+    if stmt.type == "import_statement":
+        for child in stmt.children_by_field_name(cs.FIELD_NAME):
+            if child.type != "aliased_import":
+                continue
+            mod = _node_text(child.child_by_field_name(cs.FIELD_NAME))
+            alias = _node_text(child.child_by_field_name(cs.FIELD_ALIAS))
+            if mod in _TYPING_MODULES and alias:
+                literal.add(f"{alias}.Literal")
+                annotated.add(f"{alias}.Annotated")
+                type_alias.add(f"{alias}.TypeAlias")
+        return
+    if stmt.type != "import_from_statement":
+        return
+    mod = _node_text(stmt.child_by_field_name("module_name"))
+    if mod not in _TYPING_MODULES:
+        return
+    buckets = {"Literal": literal, "Annotated": annotated, "TypeAlias": type_alias}
+    for child in stmt.children_by_field_name(cs.FIELD_NAME):
+        if child.type != "aliased_import":
+            continue
+        imported = _node_text(child.child_by_field_name(cs.FIELD_NAME))
+        alias = _node_text(child.child_by_field_name(cs.FIELD_ALIAS))
+        if (bucket := buckets.get(imported)) is not None and alias:
+            bucket.add(alias)
+
+
+def _record_typing_alias_assignment(
+    stmt: Node, literal: set[str], annotated: set[str], type_alias: set[str]
+) -> None:
+    if stmt.type != "expression_statement" or not stmt.named_children:
+        return
+    inner = stmt.named_children[0]
+    if inner.type != "assignment":
+        return
+    left = inner.child_by_field_name("left")
+    right = inner.child_by_field_name("right")
+    if left is None or left.type != "identifier" or right is None:
+        return
+    lhs = _node_text(left)
+    rhs = _node_text(right)
+    for bucket in (literal, annotated, type_alias):
+        if rhs in bucket:
+            bucket.add(lhs)
+
+
+def _typing_heads(root: Node) -> _TypingHeads:
+    """Resolve `Literal`, `Annotated`, and `TypeAlias` import/module aliases in `root`."""
+    literal = set(_LITERAL_HEADS)
+    annotated = set(_ANNOTATED_HEADS)
+    type_alias = set(_TYPE_ALIAS_ANNOS)
+    for raw_stmt in _iter_block_statements(root):
+        stmt, _ = _unwrap_stmt(raw_stmt)
+        if stmt.type in ("import_statement", "import_from_statement"):
+            _record_typing_import(stmt, literal, annotated, type_alias)
+        else:
+            _record_typing_alias_assignment(stmt, literal, annotated, type_alias)
+    return _TypingHeads(
+        literal=frozenset(literal),
+        annotated=frozenset(annotated),
+        type_alias=frozenset(type_alias),
+    )
+
+
 class _RefCollector:
     """Collect unshadowed bare and quoted-type references in a Python `.pyi` stub."""
 
-    def __init__(self, name: str, view: bytes, parser: Parser) -> None:
+    def __init__(
+        self,
+        name: str,
+        view: bytes,
+        parser: Parser,
+        heads: _TypingHeads | None = None,
+    ) -> None:
         self.name = name
         self.view = view
         self.parser = parser
+        self.heads = heads or _TypingHeads()
         self.refs: list[tuple[int, bool]] = []
         self.preserved: list[tuple[int, int]] = []
 
@@ -313,7 +393,7 @@ class _RefCollector:
         inner_root = self.parser.parse(wrapped).root_node
         if inner_root.has_error:
             return
-        sub = _RefCollector(self.name, wrapped, self.parser)
+        sub = _RefCollector(self.name, wrapped, self.parser, self.heads)
         sub.visit(inner_root)
         prefix_len = len(_STRING_TYPE_PREFIX)
         content_end = prefix_len + len(content.text)
@@ -363,10 +443,10 @@ class _RefCollector:
         if len(node.named_children) < 2:
             return
         args = node.named_children[1]
-        if head_text in _LITERAL_HEADS:
+        if head_text in self.heads.literal:
             self._visit_non_type_arg(args)
             return
-        if head_text in _ANNOTATED_HEADS:
+        if head_text in self.heads.annotated:
             for idx, arg in enumerate(args.named_children):
                 if in_type and idx == 0:
                     self.visit(arg, in_type=True)
@@ -380,11 +460,11 @@ class _RefCollector:
         head_text = _node_text(head)
         self.visit(head, in_type=in_type)
         subs = node.children_by_field_name("subscript")
-        if head_text in _LITERAL_HEADS:
+        if head_text in self.heads.literal:
             for sub in subs:
                 self._visit_non_type_arg(sub)
             return
-        if head_text in _ANNOTATED_HEADS:
+        if head_text in self.heads.annotated:
             for idx, sub in enumerate(subs):
                 if in_type and idx == 0:
                     self.visit(sub, in_type=True)
@@ -449,7 +529,7 @@ class _RefCollector:
             self.visit(ann, in_type=True)
             self.visit(
                 node.child_by_field_name("right"),
-                in_type=_node_text(ann) in _TYPE_ALIAS_ANNOS,
+                in_type=_node_text(ann) in self.heads.type_alias,
             )
             return True
         if kind == "generic_type":
@@ -536,7 +616,7 @@ def _append_in_stub_refs(
     member_qn: str,
     parser: Parser,
 ) -> None:
-    collector = _RefCollector(name, stub.view, parser)
+    collector = _RefCollector(name, stub.view, parser, _typing_heads(stub.root))
     collector.visit(stub.root)
     for line, col, in_str in collector.resolved_refs():
         if (line, col) not in seen_pos:
