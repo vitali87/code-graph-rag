@@ -12,10 +12,23 @@
 # layout where the repo root doubles as the installed package).
 from __future__ import annotations
 
+import errno
+import os
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from codebase_rag.tests.conftest import get_relationships, run_updater
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.import_processor import ImportProcessor
+from codebase_rag.tests.conftest import (
+    get_node_names,
+    get_nodes,
+    get_relationships,
+    run_updater,
+)
 
 REQUEST_PY = """class HttpRequest:
     @property
@@ -145,3 +158,65 @@ def test_flat_layout_self_named_import_keeps_written_path(
     assert ("flatpkg.user.User", "flatpkg.models.Base") in _edges(
         mock_ingestor, "INHERITS"
     )
+
+
+def test_long_project_name_indexes_without_oserror(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # A 256-character project_name exceeds POSIX NAME_MAX (255 bytes) so
+    # probing `repo_path / project_name` with Path.is_dir() raises
+    # ENAMETOOLONG on Python 3.12/3.13 (#3687).
+    long_name = "A" * 256
+    project = temp_repo / "sample"
+    project.mkdir()
+    (project / "app.py").write_text("def greet():\n    return 1\n", encoding="utf-8")
+
+    processor = ImportProcessor(repo_path=project, project_name=long_name)
+    assert processor._project_named_package is False
+
+    parsers, queries = load_parsers()
+    if "python" not in parsers:
+        pytest.skip("python parser not available")
+
+    updater = GraphUpdater(
+        ingestor=mock_ingestor,
+        repo_path=project,
+        parsers=parsers,
+        queries=queries,
+        project_name=long_name,
+    )
+    updater.run(force=True)
+
+    assert updater.factory.import_processor._project_named_package is False
+    project_names = {
+        call.args[1]["name"] for call in get_nodes(mock_ingestor, cs.NodeLabel.PROJECT)
+    }
+    assert long_name in project_names
+    assert f"{long_name}.app" in get_node_names(mock_ingestor, cs.NodeLabel.MODULE)
+    assert f"{long_name}.app.greet" in get_node_names(
+        mock_ingestor, cs.NodeLabel.FUNCTION
+    )
+
+
+def test_project_named_package_probe_does_not_call_path_is_dir(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Python 3.14 makes Path.is_dir() swallow OSError; raise explicitly on the
+    # probed path so a regression back to Path.is_dir() fails on every Python.
+    project = temp_repo / "sample"
+    project.mkdir()
+    project_name = "my_project"
+    probed = project / project_name
+    real_is_dir = Path.is_dir
+
+    def fail_on_probed(self: Path, *, follow_symlinks: bool = True) -> bool:
+        if self == probed:
+            raise OSError(
+                errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), str(self)
+            )
+        return real_is_dir(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "is_dir", fail_on_probed)
+
+    processor = ImportProcessor(repo_path=project, project_name=project_name)
+    assert processor._project_named_package is False
