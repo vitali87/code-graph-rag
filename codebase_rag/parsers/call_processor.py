@@ -15526,35 +15526,68 @@ class CallProcessor:
             stack.extend(cur.named_children)
         return False
 
+    def _js_ts_fn_visible_names(self, fn_node: Node) -> set[str]:
+        names = set(self._js_ts_param_names(fn_node))
+        if (body := fn_node.child_by_field_name(cs.FIELD_BODY)) is not None and (
+            body.type == "statement_block"
+        ):
+            names.update(self._js_ts_block_bound_names(body))
+        cur = fn_node.parent
+        while cur is not None:
+            if cur.type in ("statement_block", "program"):
+                names.update(self._js_ts_block_bound_names(cur))
+            elif cur.type in ("for_in_statement", "for_statement"):
+                names.update(self._js_ts_for_loop_names(cur))
+            elif cur.type == "catch_clause":
+                names.update(self._js_ts_catch_shadows(cur))
+            elif cur.type in cs.JS_TS_FUNCTION_NODES:
+                names.update(self._js_ts_param_names(cur))
+            cur = cur.parent
+        return names
+
+    def _js_ts_fn_body_elem_class_type(
+        self,
+        fn_node: Node,
+        callee: str,
+        fn_tparams: set[str],
+        module_qn: str,
+    ) -> str:
+        fn_visible = self._js_ts_fn_visible_names(fn_node)
+        if fn_node.type == "arrow_function":
+            body = self._js_ts_peel_parens(fn_node.child_by_field_name(cs.FIELD_BODY))
+            if body is not None and body.type == "array":
+                return self._js_ts_array_elem_class_type(body, module_qn, fn_visible)
+        js_ti = self._resolver.type_inference.js_type_inference
+        ret = js_ti._analyze_return_statements(
+            fn_node, f"{module_qn}{cs.SEPARATOR_DOT}{callee}"
+        )
+        if ret and ret.startswith(cs.JS_LIST_TYPE_PREFIX) and ret.endswith("]"):
+            elem = ret[len(cs.JS_LIST_TYPE_PREFIX) : -1]
+            if elem.rsplit(cs.SEPARATOR_DOT, 1)[-1] in fn_visible:
+                return ""
+            return self._js_ts_resolve_class_type_name(
+                elem, module_qn, fn_tparams, site=fn_node
+            )
+        return ""
+
     def _js_ts_fn_array_elem_class_type(
         self, fn_node: Node, callee: str, dctx: _JsTsDeclCtx
     ) -> str:
         js_ti = self._resolver.type_inference.js_type_inference
         fn_tparams = self._js_ts_enclosing_type_params(fn_node)
         ret_ann = fn_node.child_by_field_name(cs.FIELD_RETURN_TYPE)
-        ret: str | None = None
         if ret_ann is not None:
             if self._js_ts_annotation_has_shadowed_type(ret_ann, fn_tparams):
                 return ""
             ret = js_ti._annotation_type(ret_ann, dctx.module_qn)
-        if ret is None:
-            if fn_node.type == "arrow_function":
-                body = self._js_ts_peel_parens(
-                    fn_node.child_by_field_name(cs.FIELD_BODY)
+            if ret and ret.startswith(cs.JS_LIST_TYPE_PREFIX) and ret.endswith("]"):
+                elem = ret[len(cs.JS_LIST_TYPE_PREFIX) : -1]
+                return self._js_ts_resolve_class_type_name(
+                    elem, dctx.module_qn, fn_tparams, site=fn_node
                 )
-                if body is not None and body.type == "array":
-                    return self._js_ts_array_elem_class_type(
-                        body, dctx.module_qn, dctx.visible_names
-                    )
-            ret = js_ti._analyze_return_statements(
-                fn_node, f"{dctx.module_qn}{cs.SEPARATOR_DOT}{callee}"
-            )
-        if ret and ret.startswith(cs.JS_LIST_TYPE_PREFIX) and ret.endswith("]"):
-            elem = ret[len(cs.JS_LIST_TYPE_PREFIX) : -1]
-            return self._js_ts_resolve_class_type_name(
-                elem, dctx.module_qn, fn_tparams, site=fn_node
-            )
-        return ""
+        return self._js_ts_fn_body_elem_class_type(
+            fn_node, callee, fn_tparams, dctx.module_qn
+        )
 
     def _js_ts_member_iterable_method(
         self, func: Node, dctx: _JsTsDeclCtx

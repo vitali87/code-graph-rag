@@ -1314,6 +1314,22 @@ def test_for_of_call_iterable_respects_shadowing_bindings(tmp_path: Path) -> Non
             "    void b.value;\n"
             "  }\n"
             "}\n"
+            "export function runFactoryParamShadowsCtor(): void {\n"
+            "  const items = (\n"
+            "    T: new () => { value: number },\n"
+            "  ): readonly { value: number }[] => [new T()];\n"
+            "  for (const b of items(class { value = 2; })) {\n"
+            "    void b.value;\n"
+            "  }\n"
+            "  function blockItems(\n"
+            "    T: new () => { value: number },\n"
+            "  ): readonly { value: number }[] {\n"
+            "    return [new T()];\n"
+            "  }\n"
+            "  for (const b of blockItems(class { value = 3; })) {\n"
+            "    void b.value;\n"
+            "  }\n"
+            "}\n"
         ),
     }
     _root, refs = _index_stateful(tmp_path, files)
