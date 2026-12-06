@@ -133,6 +133,208 @@ def _find_declarations_in_block(
     return found
 
 
+_COMPREHENSION_NODES = frozenset(
+    {
+        "list_comprehension",
+        "set_comprehension",
+        "dictionary_comprehension",
+        "generator_expression",
+    }
+)
+_SKIP_REF_NODES = frozenset(
+    {
+        "import_statement",
+        "import_from_statement",
+        "global_statement",
+        "nonlocal_statement",
+    }
+)
+
+
+def _binding_names(node: Node | None) -> set[str]:
+    """Identifiers directly bound by a target pattern (excluding attributes/subscripts)."""
+    if node is None:
+        return set()
+    if node.type == "identifier":
+        return {_node_text(node)}
+    if node.type in ("attribute", "subscript"):
+        return set()
+    names: set[str] = set()
+    for child in node.named_children:
+        names.update(_binding_names(child))
+    return names
+
+
+def _param_names(params: Node | None) -> set[str]:
+    if params is None:
+        return set()
+    names: set[str] = set()
+    for child in params.named_children:
+        if child.type == "identifier":
+            names.add(_node_text(child))
+        elif child.type in ("list_splat_pattern", "dictionary_splat_pattern"):
+            names.update(_binding_names(child))
+        elif child.type in ("default_parameter", "typed_default_parameter"):
+            names.update(_binding_names(child.child_by_field_name(cs.FIELD_NAME)))
+        elif child.type == "typed_parameter" and child.named_children:
+            names.update(_binding_names(child.named_children[0]))
+    return names
+
+
+def _stmt_binds_name(stmt: Node, name: str) -> bool:
+    if stmt.type in ("function_definition", "class_definition"):
+        return _node_text(stmt.child_by_field_name(cs.FIELD_NAME)) == name
+    if stmt.type in ("import_statement", "import_from_statement"):
+        return _import_binds_local(stmt, name)
+    if stmt.type == "expression_statement" and stmt.named_children:
+        inner = stmt.named_children[0]
+        if inner.type in ("assignment", "augmented_assignment"):
+            return name in _binding_names(inner.child_by_field_name("left"))
+    if stmt.type == "for_statement":
+        return name in _binding_names(stmt.child_by_field_name("left"))
+    return False
+
+
+def _scope_binds_name(block: Node | None, name: str) -> bool:
+    """Whether `block` binds `name` in its own scope (ignoring nested defs/classes)."""
+    if block is None:
+        return False
+    stack = list(block.named_children)
+    while stack:
+        node = stack.pop()
+        stmt, _ = _unwrap_stmt(node)
+        if _stmt_binds_name(stmt, name):
+            return True
+        if stmt.type in ("function_definition", "class_definition", "lambda"):
+            continue
+        if stmt.type == "as_pattern_target" and name in _binding_names(stmt):
+            return True
+        if stmt.type == "except_clause":
+            for child in stmt.named_children:
+                if child.type == "as_pattern" and name in _binding_names(
+                    child.child_by_field_name("alias")
+                ):
+                    return True
+        stack.extend(stmt.named_children)
+    return False
+
+
+def _collect_target_expr_refs(node: Node | None, name: str, out: list[Node]) -> None:
+    """Collect references inside attribute/subscript targets without collecting bound names."""
+    if node is None or node.type == "identifier":
+        return
+    if node.type == "attribute":
+        _collect_ref_tokens(node.child_by_field_name("object"), name, out)
+        return
+    if node.type == "subscript":
+        _collect_ref_tokens(node.child_by_field_name("value"), name, out)
+        for sub in node.children_by_field_name("subscript"):
+            _collect_ref_tokens(sub, name, out)
+        return
+    for child in node.named_children:
+        _collect_target_expr_refs(child, name, out)
+
+
+def _collect_param_annotation_refs(
+    params: Node | None, name: str, out: list[Node]
+) -> None:
+    if params is None:
+        return
+    for child in params.named_children:
+        if child.type in (
+            "typed_parameter",
+            "default_parameter",
+            "typed_default_parameter",
+        ):
+            _collect_ref_tokens(child.child_by_field_name("type"), name, out)
+            _collect_ref_tokens(child.child_by_field_name("value"), name, out)
+
+
+def _collect_func_or_class_refs(node: Node, name: str, out: list[Node]) -> None:
+    _collect_ref_tokens(node.child_by_field_name("type_parameters"), name, out)
+    body = node.child_by_field_name(cs.FIELD_BODY)
+    if node.type == "class_definition":
+        _collect_ref_tokens(node.child_by_field_name("superclasses"), name, out)
+        if not _scope_binds_name(body, name):
+            _collect_ref_tokens(body, name, out)
+        return
+    params = node.child_by_field_name("parameters")
+    _collect_param_annotation_refs(params, name, out)
+    _collect_ref_tokens(node.child_by_field_name("return_type"), name, out)
+    if name not in _param_names(params) and not _scope_binds_name(body, name):
+        _collect_ref_tokens(body, name, out)
+
+
+def _collect_special_refs(node: Node, name: str, out: list[Node]) -> bool:
+    if node.type == "attribute":
+        _collect_ref_tokens(node.child_by_field_name("object"), name, out)
+        return True
+    if node.type == "keyword_argument":
+        _collect_ref_tokens(node.child_by_field_name("value"), name, out)
+        return True
+    if node.type in ("assignment", "augmented_assignment"):
+        _collect_target_expr_refs(node.child_by_field_name("left"), name, out)
+        _collect_ref_tokens(node.child_by_field_name("type"), name, out)
+        _collect_ref_tokens(node.child_by_field_name("right"), name, out)
+        return True
+    if node.type in ("function_definition", "class_definition"):
+        _collect_func_or_class_refs(node, name, out)
+        return True
+    if node.type == "lambda":
+        params = node.child_by_field_name("parameters")
+        _collect_param_annotation_refs(params, name, out)
+        if name not in _param_names(params):
+            _collect_ref_tokens(node.child_by_field_name(cs.FIELD_BODY), name, out)
+        return True
+    if node.type == "as_pattern":
+        _collect_ref_tokens(
+            node.named_children[0] if node.named_children else None, name, out
+        )
+        return True
+    if node.type == "for_statement":
+        _collect_target_expr_refs(node.child_by_field_name("left"), name, out)
+        _collect_ref_tokens(node.child_by_field_name("right"), name, out)
+        if name not in _binding_names(node.child_by_field_name("left")):
+            _collect_ref_tokens(node.child_by_field_name(cs.FIELD_BODY), name, out)
+        _collect_ref_tokens(node.child_by_field_name("alternative"), name, out)
+        return True
+    return False
+
+
+def _collect_ref_tokens(node: Node | None, name: str, out: list[Node]) -> None:
+    """Collect unshadowed bare identifier references to `name` in a Python stub."""
+    if node is None or node.type in _SKIP_REF_NODES:
+        return
+    if node.type == "identifier":
+        if _node_text(node) == name:
+            out.append(node)
+        return
+    if node.type in _COMPREHENSION_NODES:
+        if any(
+            child.type == "for_in_clause"
+            and name in _binding_names(child.child_by_field_name("left"))
+            for child in node.named_children
+        ):
+            return
+    elif _collect_special_refs(node, name, out):
+        return
+    for child in node.named_children:
+        _collect_ref_tokens(child, name, out)
+
+
+def _has_competing_non_decl_binding(root: Node, name: str) -> bool:
+    """Whether `root` binds `name` via module-level import or assignment."""
+    for raw_stmt in _iter_block_statements(root):
+        stmt, _ = _unwrap_stmt(raw_stmt)
+        if _assignment_binds_local(stmt, name):
+            return True
+        if stmt.type in ("import_statement", "import_from_statement") and (
+            _import_binds_local(stmt, name)
+        ):
+            return True
+    return False
+
+
 def stub_declaration_sites(
     repo_root: Path,
     stub_paths: Iterable[str],
@@ -140,7 +342,7 @@ def stub_declaration_sites(
     module_qn: str,
     parser: Parser,
 ) -> list[StubSite]:
-    """Locate matching declaration name tokens in sibling `.pyi` stub files."""
+    """Locate matching declaration name tokens and in-stub references in sibling `.pyi` files."""
     natural = qn_markers.strip_dup_marker(member_qn)
     prefix = f"{module_qn}{cs.SEPARATOR_DOT}"
     if not natural.startswith(prefix):
@@ -151,15 +353,24 @@ def stub_declaration_sites(
         root = _parse_stub(repo_root, stub_path, parser)
         if root is None:
             continue
-        for name_node in _find_declarations_in_block(root, rel_parts):
-            sites.append(
-                StubSite(
-                    stub_path,
-                    name_node.start_point[0] + 1,
-                    name_node.start_point[1],
-                    member_qn,
-                )
-            )
+        decls = _find_declarations_in_block(root, rel_parts)
+        seen_pos: set[tuple[int, int]] = set()
+        for name_node in decls:
+            pos = (name_node.start_point[0] + 1, name_node.start_point[1])
+            seen_pos.add(pos)
+            sites.append(StubSite(stub_path, pos[0], pos[1], member_qn))
+        if (
+            decls
+            and len(rel_parts) == 1
+            and not _has_competing_non_decl_binding(root, rel_parts[0])
+        ):
+            refs: list[Node] = []
+            _collect_ref_tokens(root, rel_parts[0], refs)
+            for ref in refs:
+                pos = (ref.start_point[0] + 1, ref.start_point[1])
+                if pos not in seen_pos:
+                    seen_pos.add(pos)
+                    sites.append(StubSite(stub_path, pos[0], pos[1], member_qn))
     return sites
 
 
@@ -324,6 +535,15 @@ def _reexport_sites_in_stub(
                     preserve_only=preserve_only,
                 )
             )
+    if rebinds_any:
+        seen_pos = {(item.line, item.col) for item in found}
+        refs: list[Node] = []
+        _collect_ref_tokens(root, old_name, refs)
+        for ref in refs:
+            pos = (ref.start_point[0] + 1, ref.start_point[1])
+            if pos not in seen_pos:
+                seen_pos.add(pos)
+                found.append(StubSite(rel_posix, pos[0], pos[1], member_qn))
     return found, rebinds_any
 
 

@@ -337,3 +337,63 @@ def test_competing_platform_branch_bridge_keeps_downstream_stub_export(
     downstream_pyi = (root / "pkg/downstream.pyi").read_text(encoding="utf-8")
     assert "from .bridge import helper as helper" in downstream_pyi
     assert "__all__ = ['helper']" in downstream_pyi
+
+
+def test_stub_in_file_references_and_shadowing(temp_repo: Path) -> None:
+    root, store, updater = _index(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/widget.py": "class Widget:\n    pass\n",
+            "pkg/widget.pyi": (
+                "import other\n\n"
+                "class Widget:\n"
+                "    self_ref: Widget\n\n"
+                "class Sub(Widget):\n"
+                "    def make(\n"
+                "        self,\n"
+                "        a: Widget = Widget,\n"
+                "        *args: Widget,\n"
+                "        **kw: Widget,\n"
+                "    ) -> Widget: ...\n\n"
+                "class ShadowClass:\n"
+                "    Widget: int\n"
+                "    other: int\n\n"
+                "def shadowed_param(Widget: Widget) -> Widget:\n"
+                "    return Widget\n\n"
+                "def shadowed_local() -> Widget:\n"
+                "    Widget = 1\n"
+                "    return Widget\n\n"
+                "def non_refs() -> list[Widget]:\n"
+                "    fn = lambda x=Widget: x\n"
+                "    comp = [Widget for _ in [1]]\n"
+                "    return [other.Widget, fn(Widget=1), comp]\n"
+            ),
+        },
+    )
+
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.pkg.widget.Widget",
+        "Gadget",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    assert report.unplanned == ()
+    pyi = (root / "pkg/widget.pyi").read_text(encoding="utf-8")
+    assert "class Gadget:" in pyi
+    assert "self_ref: Gadget" in pyi
+    assert "class Sub(Gadget):" in pyi
+    assert "a: Gadget = Gadget," in pyi
+    assert "*args: Gadget," in pyi
+    assert "**kw: Gadget," in pyi
+    assert ") -> Gadget: ..." in pyi
+    assert "class ShadowClass:\n    Widget: int" in pyi
+    assert "def shadowed_param(Widget: Gadget) -> Gadget:\n    return Widget" in pyi
+    assert "def shadowed_local() -> Gadget:\n    Widget = 1\n    return Widget" in pyi
+    assert "fn = lambda x=Gadget: x" in pyi
+    assert "comp = [Gadget for _ in [1]]" in pyi
+    assert "other.Widget" in pyi
+    assert "fn(Widget=1)" in pyi
