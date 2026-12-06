@@ -7786,11 +7786,15 @@ class CallProcessor:
         if not call_var_types or cs.SEPARATOR_DOT not in call_name:
             return None
         parts = call_name.split(cs.SEPARATOR_DOT)
-        key = parts[0]
+        if len(parts) >= 3 and parts[0] == cs.PY_KEYWORD_SELF:
+            attr_key = f"{parts[0]}{cs.SEPARATOR_DOT}{parts[1]}"
+            if attr_key in call_var_types:
+                key = attr_key
+            else:
+                key = parts[0]
+        else:
+            key = parts[0]
         raw = call_var_types.get(key)
-        if raw is None and len(parts) >= 3 and parts[0] == cs.PY_KEYWORD_SELF:
-            key = f"{parts[0]}{cs.SEPARATOR_DOT}{parts[1]}"
-            raw = call_var_types.get(key)
         if not raw:
             return None
         members = python_union_members(raw)
@@ -7799,6 +7803,40 @@ class CallProcessor:
         if len(members) == 1 and members[0] != raw:
             return ({**call_var_types, key: members[0]},)
         return None
+
+    def _emit_multi_view_targets(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        resolved: dict[tuple[str, str], str],
+        callable_fields: dict[tuple[str, str], None],
+        ambiguous: bool,
+    ) -> None:
+        for callee, verdict in resolved.items():
+            self._resolver.last_resolution = (
+                cs.EdgeResolution.OVERLOAD
+                if ambiguous and verdict == cs.EdgeResolution.EXACT
+                else verdict
+            )
+            self._ingest_resolved_call(ctx, call_node, call_name, callee)
+        if not callable_fields:
+            return
+        prev_resolution = self._resolution
+        self._resolution = (
+            cs.EdgeResolution.OVERLOAD if ambiguous else cs.EdgeResolution.EXACT
+        )
+        try:
+            for target_type, target_qn in callable_fields:
+                ctx.ensure_rel(
+                    ctx.caller_spec,
+                    cs.RelationshipType.CALLS,
+                    (target_type, cs.KEY_QUALIFIED_NAME, target_qn),
+                )
+        finally:
+            self._resolution = prev_resolution
+        if not resolved:
+            self._ingest_unresolved_call(ctx, call_node, call_name)
 
     def _ingest_python_multi_view_call(
         self,
@@ -7812,29 +7850,31 @@ class CallProcessor:
         """Resolve a Python call across candidate receiver types, marking
         multi-target or incomplete dispatch as `overload` rather than `exact`."""
         resolved: dict[tuple[str, str], str] = {}
+        callable_fields: dict[tuple[str, str], None] = {}
         unresolved = 0
         for var_types in views:
             callee = self._resolve_call_callee(ctx, call_node, call_name, var_types)
-            if callee is None:
-                unresolved += 1
+            if callee is not None:
+                verdict = self._resolver.last_resolution
+                prev = resolved.get(callee)
+                if prev is None or prev == cs.EdgeResolution.EXACT:
+                    resolved[callee] = verdict
                 continue
-            verdict = self._resolver.last_resolution
-            prev = resolved.get(callee)
-            if prev is None or prev == cs.EdgeResolution.EXACT:
-                resolved[callee] = verdict
-        if not resolved:
+            field_targets = self._resolve_callable_field_targets(call_name, var_types)
+            if field_targets:
+                callable_fields.update(dict.fromkeys(field_targets))
+            else:
+                unresolved += 1
+        total_targets = len(resolved) + len(callable_fields)
+        if total_targets == 0:
             self._ingest_unresolved_call(ctx, call_node, call_name)
             return
         ambiguous = (
-            incomplete or len(resolved) > 1 or (len(views) > 1 and unresolved > 0)
+            incomplete or total_targets > 1 or (len(views) > 1 and unresolved > 0)
         )
-        for callee, verdict in resolved.items():
-            self._resolver.last_resolution = (
-                cs.EdgeResolution.OVERLOAD
-                if ambiguous and verdict == cs.EdgeResolution.EXACT
-                else verdict
-            )
-            self._ingest_resolved_call(ctx, call_node, call_name, callee)
+        self._emit_multi_view_targets(
+            ctx, call_node, call_name, resolved, callable_fields, ambiguous
+        )
 
     def _ingest_call_with_types(
         self,
@@ -7997,6 +8037,10 @@ class CallProcessor:
                 has_unknown = True
                 continue
             for member in python_union_members(bound):
+                if member not in types:
+                    types.append(member)
+        if has_unknown and (fallback := var_types.get(name)):
+            for member in python_union_members(fallback):
                 if member not in types:
                     types.append(member)
         if not types:
@@ -13890,6 +13934,19 @@ class CallProcessor:
                         site,
                     )
 
+    def _resolve_callable_field_targets(
+        self, call_name: str, local_var_types: dict[str, str] | None
+    ) -> list[tuple[str, str]]:
+        recv, sep, field = call_name.rpartition(cs.SEPARATOR_DOT)
+        if not sep:
+            return []
+        recv_type = local_var_types.get(recv) if local_var_types else None
+        targets = self._resolver.callable_field_targets(field, recv_type)
+        if not targets:
+            return []
+        registry = self._resolver.function_registry
+        return [(registry[qn], qn) for qn in targets if qn in registry]
+
     def _ingest_callable_field_calls(
         self,
         call_name: str,
@@ -13897,21 +13954,14 @@ class CallProcessor:
         local_var_types: dict[str, str] | None,
         ensure_rel,
     ) -> None:
-        recv, sep, field = call_name.rpartition(cs.SEPARATOR_DOT)
-        if not sep:
-            return
-        recv_type = local_var_types.get(recv) if local_var_types else None
-        targets = self._resolver.callable_field_targets(field, recv_type)
-        if not targets:
-            return
-        registry = self._resolver.function_registry
-        for target_qn in targets:
-            if target_qn in registry:
-                ensure_rel(
-                    caller_spec,
-                    cs.RelationshipType.CALLS,
-                    (registry[target_qn], cs.KEY_QUALIFIED_NAME, target_qn),
-                )
+        for target_type, target_qn in self._resolve_callable_field_targets(
+            call_name, local_var_types
+        ):
+            ensure_rel(
+                caller_spec,
+                cs.RelationshipType.CALLS,
+                (target_type, cs.KEY_QUALIFIED_NAME, target_qn),
+            )
 
     @_preserves_verdict
     def _ingest_higher_order_builtin_calls(

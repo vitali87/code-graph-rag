@@ -559,3 +559,55 @@ class TestUnionAndMultiTargetResolution:
                 dry_run=True,
             )
         assert (repo / "shapes.py").read_text(encoding="utf-8") == source
+
+    def test_typed_self_union_attribute_and_loop_and_callable_fields(
+        self, tmp_path: Path
+    ) -> None:
+        source = (
+            "class A:\n    def m(self) -> int:\n        return 1\n\n"
+            "class B:\n    def m(self) -> int:\n        return 2\n\n"
+            "class C:\n    def m(self) -> int:\n        return 3\n\n"
+            "class Runner:\n"
+            "    def go(self: 'Runner', h: A | B) -> int:\n"
+            "        self.handler = h\n"
+            "        return self.handler.m()\n\n"
+            "def with_loop(items: list[B], flag: bool) -> int:\n"
+            "    s = A()\n"
+            "    for s in items:\n"
+            "        pass\n"
+            "    if flag:\n"
+            "        s = C()\n"
+            "    return s.m()\n\n"
+            "def on_first() -> None:\n    pass\n\n"
+            "def on_second() -> None:\n    pass\n\n"
+            "class FirstCfg:\n"
+            "    def __init__(self, handler) -> None:\n"
+            "        self.handler = handler\n\n"
+            "class SecondCfg:\n"
+            "    def __init__(self, handler) -> None:\n"
+            "        self.handler = handler\n\n"
+            "def with_callbacks(flag: bool) -> None:\n"
+            "    cfg = FirstCfg(on_first)\n"
+            "    cfg.handler()\n"
+            "    if flag:\n"
+            "        cfg = SecondCfg(on_second)\n"
+            "    cfg.handler()\n"
+        )
+        res = _call_resolutions(tmp_path, {"cases.py": source})
+        # Typed self with union attribute resolves both members as overload.
+        assert res[("cases.Runner.go", "cases.A.m")] == {
+            cs.EdgeResolution.OVERLOAD.value
+        }
+        assert res[("cases.Runner.go", "cases.B.m")] == {
+            cs.EdgeResolution.OVERLOAD.value
+        }
+        # Loop binding type from flat map survives alongside flow bindings.
+        for cls in ("A", "B", "C"):
+            assert res[("cases.with_loop", f"cases.{cls}.m")] == {
+                cs.EdgeResolution.OVERLOAD.value
+            }
+        # Rebound receivers invoking callable fields preserve both callbacks.
+        assert ("cases.with_callbacks", "cases.on_first") in res
+        assert res[("cases.with_callbacks", "cases.on_second")] == {
+            cs.EdgeResolution.OVERLOAD.value
+        }
