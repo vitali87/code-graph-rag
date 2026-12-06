@@ -267,7 +267,7 @@ def _check_literal(spec: ParamSpec, literal: str) -> None:
         )
 
 
-def _has_identifier_skipping(
+def has_identifier_skipping(
     root: Node,
     name: str,
     ident_types: frozenset[str],
@@ -303,7 +303,7 @@ def function_uses_outside_dropped(
                 pident = param_declarator_name(child)
                 if pident is not None and _text(pident, header.source) in dropped_names:
                     skip.add(child.id)
-    return _has_identifier_skipping(header.function, name, ident_types, frozenset(skip))
+    return has_identifier_skipping(header.function, name, ident_types, frozenset(skip))
 
 
 def refuse_param_order_dependencies(
@@ -321,7 +321,7 @@ def refuse_param_order_dependencies(
             entries.append((_text(pident, source), child, frozenset({pident.id})))
     for idx, (name, child, skip) in enumerate(entries):
         for later, _later_child, _later_skip in entries[idx + 1 :]:
-            if later is not None and _has_identifier_skipping(
+            if later is not None and has_identifier_skipping(
                 child, later, _IDENT_TYPES, skip
             ):
                 raise SignatureRefused(

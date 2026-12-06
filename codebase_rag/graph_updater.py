@@ -7829,6 +7829,10 @@ class GraphUpdater:
         # redo (issue #2463). Such a file owns no module state to sweep.
         module_map = self.factory.definition_processor.module_qn_to_file_path
         recorded_qns = {qn for qn, path in module_map.items() if path == file_path}
+        if (
+            forgotten := self._forgotten_flux_claims.get(relative_path.as_posix())
+        ) is not None and forgotten[1] == file_path:
+            recorded_qns.add(forgotten[0])
         if recorded_qns:
             # With the bodied inline `mod`s the seed read back for the file and
             # kept out of the map (issue #3810): the function spans read back
@@ -11429,14 +11433,17 @@ class GraphUpdater:
         ) or not is_utf8_name(cached_relative_path(path, self.repo_path).as_posix())
 
     def _reingest_flux_survivors(
-        self, present: dict[str, Path], gone: dict[str, Path], hashes: FileHashCache
+        self,
+        present: dict[str, Path],
+        gone: dict[str, Path],
+        known: Collection[str],
     ) -> tuple[set[str], dict[str, Path]]:
-        # Stems with a same-stem sibling added (a present key the cache has
-        # never seen) or deleted by this call, and the on-disk files that
-        # share them and are not named in the call. Those survivors re-parse
+        # Stems with a same-stem sibling added (a present key neither the cache
+        # nor the graph has seen) or deleted by this call, and the on-disk files
+        # that share them and are not named in the call. Those survivors re-parse
         # in walk order so the bare module qn goes to the file a clean index
         # gives it rather than to the file indexed first (issue #1569).
-        added = [key for key in present if key not in hashes]
+        added = [key for key in present if key not in known]
         flux_stems = {stem for key in (*added, *gone) for stem in _flux_stems_of(key)}
         survivors: dict[str, Path] = {}
         for stem in flux_stems:
@@ -12400,6 +12407,7 @@ class GraphUpdater:
         self.reingest_scope = ()
         self._missing_grammar_files.clear()
         self._reingest_pinned_sources = {}
+        self._forgotten_flux_claims = {}
         self.ast_grep_tier.reset_unparsed()
         present, gone, skipped = self._reingest_split(paths, deleted)
         if skipped:
@@ -12422,12 +12430,6 @@ class GraphUpdater:
             cache_path = self.state_dir / cs.HASH_CACHE_FILENAME
             hashes = _load_hash_cache(cache_path)
 
-            # Same-stem reconciliation, as the batch path does it (issue #1569):
-            # a stem with a sibling added or deleted by this call is in flux, its
-            # on-disk survivors re-parse unseeded, and the module-qn map is
-            # seeded from the graph for everything else so the disambiguator
-            # sees the taken qns on a fresh updater.
-            flux_stems, survivors = self._reingest_flux_survivors(present, gone, hashes)
             existing_paths = self._existing_module_paths()
             if existing_paths is None:
                 # The sink claims a query surface but the read failed: the taken
@@ -12436,6 +12438,15 @@ class GraphUpdater:
                 # delete, as the inbound-edge capture does.
                 raise RuntimeError(ls.REINGEST_MODULE_PATHS_UNKNOWN)
             graph_paths = set(existing_paths)
+            known_paths = hashes.keys() | graph_paths
+            # Same-stem reconciliation, as the batch path does it (issue #1569):
+            # a stem with a sibling added or deleted by this call is in flux, its
+            # on-disk survivors re-parse unseeded, and the module-qn map is
+            # seeded from the graph for everything else so the disambiguator
+            # sees the taken qns on a fresh updater.
+            flux_stems, survivors = self._reingest_flux_survivors(
+                present, gone, known_paths
+            )
             self._seed_module_qns_from_graph(graph_paths - set(gone), flux_stems)
             # A gone file seeds regardless: its map entry is what the state drop
             # below keys on to free its qn and forget its rehydrated form.
@@ -12450,7 +12461,7 @@ class GraphUpdater:
             stable, held = self._reingest_interface_stable(
                 present, hashes, flux_stems, flipped_dirs
             )
-            created = {key for key in present if key not in hashes}
+            created = {key for key in present if key not in known_paths}
             affected = self._reingest_dependents(
                 {**present, **survivors}, gone, created=created, stable=stable
             )

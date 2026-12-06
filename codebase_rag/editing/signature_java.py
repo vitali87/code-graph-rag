@@ -316,22 +316,36 @@ def _own_type_var_bounds(node: Node, source: bytes) -> dict[str, str]:
     return bounds
 
 
-def _type_var_bounds(node: Node, source: bytes) -> dict[str, str]:
-    """Map every type variable in scope at `node` to its leftmost bound."""
-    owners: list[Node] = []
+_JAVA_NUMERIC_PRIMITIVES = frozenset(
+    {"byte", "short", "char", "int", "long", "float", "double"}
+)
+_JAVA_BOXED_BY_PRIMITIVE: dict[str, frozenset[str]] = {
+    "byte": frozenset({"Byte", "Number", "Comparable", "Serializable", "Object"}),
+    "short": frozenset({"Short", "Number", "Comparable", "Serializable", "Object"}),
+    "char": frozenset({"Character", "Comparable", "Serializable", "Object"}),
+    "int": frozenset({"Integer", "Number", "Comparable", "Serializable", "Object"}),
+    "long": frozenset({"Long", "Number", "Comparable", "Serializable", "Object"}),
+    "float": frozenset({"Float", "Number", "Comparable", "Serializable", "Object"}),
+    "double": frozenset({"Double", "Number", "Comparable", "Serializable", "Object"}),
+    "boolean": frozenset({"Boolean", "Comparable", "Serializable", "Object"}),
+}
+_JAVA_ARRAY_SUPERTYPES = frozenset({"Object", "Cloneable", "Serializable"})
+
+
+def _type_var_scopes(node: Node, source: bytes) -> tuple[dict[str, str], ...]:
+    """Return lexical `(innermost, ..., outermost)` type-variable bound scopes at `node`."""
+    scopes: list[dict[str, str]] = []
     cur: Node | None = node
     while cur is not None:
         if cur.type in _JAVA_TYPE_PARAM_OWNERS:
-            owners.append(cur)
+            if own := _own_type_var_bounds(cur, source):
+                scopes.append(own)
         cur = cur.parent
-    bounds: dict[str, str] = {}
-    for owner in reversed(owners):
-        bounds.update(_own_type_var_bounds(owner, source))
-    return bounds
+    return tuple(scopes)
 
 
-def _erase_java_type(type_text: str, bounds: Mapping[str, str]) -> str:
-    """Erase generic arguments and replace in-scope type variables by their bound."""
+def _erase_java_type(type_text: str, scopes: Sequence[Mapping[str, str]]) -> str:
+    """Erase generic arguments and resolve type variables in their declaring scope."""
     stripped = _strip_java_generics(type_text)
     suffix = ""
     base = stripped
@@ -341,11 +355,95 @@ def _erase_java_type(type_text: str, bounds: Mapping[str, str]) -> str:
     while base.endswith("[]"):
         suffix = "[]" + suffix
         base = base[:-2].strip()
-    seen: set[str] = set()
-    while base in bounds and base not in seen:
-        seen.add(base)
-        base = _strip_java_generics(bounds[base])
+    seen: set[tuple[int, str]] = set()
+    scope_idx = 0
+    while True:
+        found_idx = next(
+            (i for i in range(scope_idx, len(scopes)) if base in scopes[i]),
+            None,
+        )
+        if found_idx is None or (found_idx, base) in seen:
+            break
+        seen.add((found_idx, base))
+        base = _strip_java_generics(scopes[found_idx][base])
+        scope_idx = found_idx
     return base + suffix
+
+
+def _java_types_could_overlap(arg_type: str, param_type: str) -> bool:
+    """Whether an expression of `arg_type` could match a sibling overload's `param_type`."""
+    if arg_type == param_type:
+        return True
+    arg_is_prim = arg_type in _JAVA_BOXED_BY_PRIMITIVE
+    param_is_prim = param_type in _JAVA_BOXED_BY_PRIMITIVE
+    if arg_is_prim and param_is_prim:
+        return (
+            arg_type in _JAVA_NUMERIC_PRIMITIVES
+            and param_type in _JAVA_NUMERIC_PRIMITIVES
+        )
+    if arg_is_prim:
+        simple = param_type.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+        return simple in _JAVA_BOXED_BY_PRIMITIVE[arg_type]
+    if param_is_prim:
+        simple = arg_type.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+        return simple in _JAVA_BOXED_BY_PRIMITIVE[param_type]
+    arg_is_arr = arg_type.endswith("[]")
+    param_is_arr = param_type.endswith("[]")
+    if arg_is_arr != param_is_arr:
+        other = param_type if arg_is_arr else arg_type
+        return other.rsplit(cs.SEPARATOR_DOT, 1)[-1] in _JAVA_ARRAY_SUPERTYPES
+    return True
+
+
+def _sibling_could_capture_calls(
+    call_arg_types: Sequence[str], sib_erased: Sequence[str]
+) -> bool:
+    if sib_erased and sib_erased[-1].endswith("..."):
+        fixed = sib_erased[:-1]
+        elem = sib_erased[-1][:-3]
+        if len(call_arg_types) < len(fixed):
+            return False
+        if not all(
+            _java_types_could_overlap(a, p)
+            for a, p in zip(call_arg_types, fixed, strict=False)
+        ):
+            return False
+        tail = call_arg_types[len(fixed) :]
+        if len(tail) == 1 and _java_types_could_overlap(tail[0], f"{elem}[]"):
+            return True
+        return all(_java_types_could_overlap(a, elem) for a in tail)
+    return len(call_arg_types) == len(sib_erased) and all(
+        _java_types_could_overlap(a, p)
+        for a, p in zip(call_arg_types, sib_erased, strict=True)
+    )
+
+
+def _retype_call_arg_types(
+    header: _Header,
+    probed: tuple[Node, bytes],
+    target_scopes: Sequence[Mapping[str, str]],
+) -> tuple[str, ...] | None:
+    """Erased argument types existing calls still pass when any parameter was retyped."""
+    params_node = probed[0].child_by_field_name(cs.FIELD_PARAMETERS)
+    if params_node is None:
+        return None
+    new_specs = _params_of(params_node, probed[1], header.qn)
+    old_by_name = {
+        p.name: _erase_java_type(p.annotation or "", target_scopes)
+        for p in header.params
+    }
+    any_retyped = False
+    arg_types: list[str] = []
+    for spec in new_specs:
+        new_erased = _erase_java_type(spec.annotation or "", target_scopes)
+        if spec.name in old_by_name:
+            old_erased = old_by_name[spec.name]
+            if old_erased != new_erased:
+                any_retyped = True
+            arg_types.append(old_erased)
+        else:
+            arg_types.append(new_erased)
+    return tuple(arg_types) if any_retyped else None
 
 
 def _check_erasure_collision(
@@ -353,12 +451,14 @@ def _check_erasure_collision(
     parent_qn: str,
     method_name: str,
     new_param_types: Sequence[str],
+    probed: tuple[Node, bytes],
 ) -> None:
     container = header.function.parent
     if container is None:
         return
-    target_bounds = _type_var_bounds(header.function, header.source)
-    target_erased = tuple(_erase_java_type(p, target_bounds) for p in new_param_types)
+    target_scopes = _type_var_scopes(header.function, header.source)
+    target_erased = tuple(_erase_java_type(p, target_scopes) for p in new_param_types)
+    call_arg_types = _retype_call_arg_types(header, probed, target_scopes)
     for sibling in container.named_children:
         if sibling.type != "method_declaration" or sibling.id == header.function.id:
             continue
@@ -371,13 +471,20 @@ def _check_erasure_collision(
             if isinstance(sib_raw, list)
             else []
         )
-        sib_bounds = _type_var_bounds(sibling, header.source)
-        if tuple(_erase_java_type(p, sib_bounds) for p in sib_params) == target_erased:
-            sig = f"({','.join(sib_params)})" if sib_params else cs.EMPTY_PARENS
+        sib_scopes = _type_var_scopes(sibling, header.source)
+        sib_erased = tuple(_erase_java_type(p, sib_scopes) for p in sib_params)
+        sig = f"({','.join(sib_params)})" if sib_params else cs.EMPTY_PARENS
+        sibling_qn = f"{parent_qn}{cs.SEPARATOR_DOT}{method_name}{sig}"
+        if sib_erased == target_erased:
             raise SignatureRefused(
-                cs.SIGNATURE_OVERLOAD_COLLISION.format(
-                    qn=header.qn,
-                    target=f"{parent_qn}{cs.SEPARATOR_DOT}{method_name}{sig}",
+                cs.SIGNATURE_OVERLOAD_COLLISION.format(qn=header.qn, target=sibling_qn)
+            )
+        if call_arg_types is not None and _sibling_could_capture_calls(
+            call_arg_types, sib_erased
+        ):
+            raise SignatureRefused(
+                cs.SIGNATURE_JAVA_RETYPE_OVERLOAD_AMBIGUOUS.format(
+                    qn=header.qn, sibling=sibling_qn
                 )
             )
 
@@ -402,7 +509,7 @@ def _new_qn(header: _Header, params_text: str) -> str:
         else []
     )
     parent_qn = header.qn[:idx]
-    _check_erasure_collision(header, parent_qn, method_name, param_types)
+    _check_erasure_collision(header, parent_qn, method_name, param_types, probed)
     param_sig = f"({','.join(param_types)})" if param_types else cs.EMPTY_PARENS
     return f"{parent_qn}{cs.SEPARATOR_DOT}{method_name}{param_sig}"
 

@@ -805,6 +805,15 @@ class TestCppChangeSignature:
                 "dup.h": "static int amb_fn(int x);\n",
                 "include/dup.h": "static int amb_fn(int x);\n",
                 "src/ambig.c": ("#include <dup.h>\nint amb_fn(int x) { return x; }\n"),
+                # 2b. Another TU with ambiguous `<sh.h>` referencing `inc/sh.h` refuses.
+                "inc/sh.h": "static int sh_amb(int x);\n",
+                "alt/sh.h": "static int sh_amb(int x);\n",
+                "a_amb.c": (
+                    '#include "inc/sh.h"\nstatic int sh_amb(int x) { return x; }\n'
+                ),
+                "b_amb.c": (
+                    "#include <sh.h>\nstatic int sh_amb(int x) { return x + 1; }\n"
+                ),
                 # 3. C retype updates prototype too + rendered VLA dependency checks + C++ pack call.
                 "c_cases.c": (
                     "int retype_fn(int x);\n"
@@ -813,6 +822,8 @@ class TestCppChangeSignature:
                     "int diff_names(int n, int *a) { return *a; }\n"
                     "int unnamed_proto(int, int *n);\n"
                     "int unnamed_proto(int n, int *a) { return *a; }\n"
+                    "int arr_proto(int count, int *p);\n"
+                    "int arr_proto(int n, int *a) { return a[0]; }\n"
                     "enum { k = 4 };\n"
                     "int vla_proto(int k, int *a);\n"
                     "int vla_proto(int sz, int *a) { return *a; }\n"
@@ -830,8 +841,11 @@ class TestCppChangeSignature:
                     "template <typename... Args>\n"
                     "int call_pack(Args... xs) { return c_pack(xs...); }\n"
                 ),
-                # 4. C++ equivalent overload types, changed default owner, and trailing decl visibility.
+                # 4. C++ equivalent overload types, template-arg cv preservation, default owner, trailing decl.
                 "cpp_cases.cpp": (
+                    "template <typename T> struct TBox { T v; };\n"
+                    "int tpl_ov(TBox<unsigned const int> b);\n"
+                    "int tpl_ov(TBox<unsigned int> b) { return (int)b.v; }\n"
                     "int ov(long x) { return (int)x; }\n"
                     "int ov(signed int x) { return x; }\n"
                     "int def_fn(int x = 1);\n"
@@ -840,11 +854,26 @@ class TestCppChangeSignature:
                     "int use_after() { return after_fn(1); }\n"
                     "int after_fn(int x);\n"
                 ),
-                # 5. Java generic type-variable bound erasure collision.
+                # 5. Java generic type-variable bound erasure, lexical scope, and retype overload safety.
                 "Bounds.java": (
                     "public class Bounds {\n"
                     "    public void m(int x) {}\n"
                     "    public <T extends Number> void m(T x) {}\n"
+                    "}\n"
+                ),
+                "Scoped.java": (
+                    "public class Scoped<T extends Number, U extends T> {\n"
+                    "    public void m(int x) {}\n"
+                    "    public <T extends CharSequence> void m(U x) {}\n"
+                    "}\n"
+                ),
+                "Redirect.java": (
+                    "public class Redirect {\n"
+                    "    public int r(int x) { return 1; }\n"
+                    "    public int r(long x) { return 2; }\n"
+                    "    public int s(int x) { return 1; }\n"
+                    "    public int s(String x) { return 2; }\n"
+                    "    public int use() { return r(1) + s(1); }\n"
                     "}\n"
                 ),
             },
@@ -873,6 +902,18 @@ class TestCppChangeSignature:
                 fetch,
                 PROJECT,
                 f"{PROJECT}.src.ambig.amb_fn",
+                ["x", "int y"],
+                mapping={"y": "=1"},
+                dry_run=True,
+            )
+
+        # 2b. Private header also matched ambiguously by another TU (`<sh.h>`) refuses.
+        with pytest.raises(SignatureRefused, match="also included by"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.a_amb.sh_amb",
                 ["x", "int y"],
                 mapping={"y": "=1"},
                 dry_run=True,
@@ -943,6 +984,30 @@ class TestCppChangeSignature:
                 dry_run=True,
             )
 
+        # 3a3d. Retyping `a` to `int a[n]` refuses when prototype names `n` as `count`,
+        #       while independent `long *a` succeeds and preserves `count` and `p`.
+        with pytest.raises(SignatureRefused, match="cannot be updated safely"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.c_cases.arr_proto",
+                ["n", "int a[n]"],
+                dry_run=True,
+            )
+        arr_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.c_cases.arr_proto",
+            ["n", "long *a"],
+            reingest=updater.reingest,
+        )
+        assert arr_rep.applied, arr_rep.message
+        c_cases = (root / "c_cases.c").read_text(encoding="utf-8")
+        assert "int arr_proto(int count, long *p);" in c_cases
+        assert "int arr_proto(int n, long *a) { return a[0]; }" in c_cases
+
         # 3a4. C++ file with public `int pub_ov(int);` and unrelated `static int pub_ov(double)`
         #      still updates the public declaration while leaving the private overload alone.
         pub_rep = change_signature(
@@ -992,6 +1057,25 @@ class TestCppChangeSignature:
             dry_run=True,
         )
         assert len(pack_rep.unmapped) == 1
+
+        # 4a0. C++ template-argument cv-qualifier distinguishes `TBox<unsigned const int>`
+        #      from `TBox<unsigned int>`, leaving the const-arg forward decl untouched.
+        tpl_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.cpp_cases.tpl_ov",
+            ["b", "int extra"],
+            mapping={"extra": "=0"},
+            reingest=updater.reingest,
+        )
+        assert tpl_rep.applied, tpl_rep.message
+        cpp_src = (root / "cpp_cases.cpp").read_text(encoding="utf-8")
+        assert "int tpl_ov(TBox<unsigned const int> b);" in cpp_src
+        assert (
+            "int tpl_ov(TBox<unsigned int> b, int extra) { return (int)b.v; }"
+            in cpp_src
+        )
 
         # 4a. C++ equivalent canonical type collision (`int` vs `signed int`) refuses.
         with pytest.raises(
@@ -1046,6 +1130,88 @@ class TestCppChangeSignature:
                 ["Number x"],
                 dry_run=True,
             )
+
+        # 5b. Java class-level type var `U extends T` resolves `T` in class scope (`Number`),
+        #     not method-level `<T extends CharSequence>`.
+        with pytest.raises(
+            SignatureRefused, match="already has that parameter signature"
+        ):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.Scoped.Scoped.m(int)",
+                ["Number x"],
+                dry_run=True,
+            )
+
+        # 5c. Java retype refuses when a sibling overload (`r(long)`) could capture calls,
+        #     and succeeds when the sibling (`s(String)`) is type-disjoint.
+        with pytest.raises(SignatureRefused, match="could bind to sibling overload"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.Redirect.Redirect.r(int)",
+                ["double x"],
+                dry_run=True,
+            )
+        s_rep = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.Redirect.Redirect.s(int)",
+            ["double x"],
+            reingest=updater.reingest,
+        )
+        assert s_rep.applied, s_rep.message
+        assert "public int s(double x)" in (root / "Redirect.java").read_text(
+            encoding="utf-8"
+        )
+
+    def test_cpp_out_of_line_member_fresh_reingest_without_hash_cache(
+        self, temp_repo: Path
+    ) -> None:
+        """Fresh updater reingest without hash cache keeps `Box.scale` unrenamed."""
+        _require_language(cs.SupportedLanguage.CPP)
+        root, store, updater = _index(
+            temp_repo,
+            {
+                "box.hpp": "struct Box {\n    int scale(int a, int b);\n};\n",
+                "box.cpp": (
+                    '#include "box.hpp"\n'
+                    "int Box::scale(int a, int b) { return a * b; }\n"
+                ),
+            },
+        )
+        cache_file = updater.state_dir / cs.HASH_CACHE_FILENAME
+        if cache_file.exists():
+            cache_file.unlink()
+        parsers, queries = load_parsers()
+        fresh = GraphUpdater(
+            ingestor=store,
+            repo_path=root,
+            parsers=parsers,
+            queries=queries,
+            project_name=PROJECT,
+        )
+        report = change_signature(
+            root,
+            _fetch(store),
+            PROJECT,
+            f"{PROJECT}.box.hpp.Box.scale",
+            ["a", "b", "int extra"],
+            mapping={"extra": "=1"},
+            reingest=fresh.reingest,
+        )
+        assert report.applied, report.message
+        assert report.verdict is not None and report.verdict.ok, report.verdict
+        assert "int scale(int a, int b, int extra);" in (root / "box.hpp").read_text(
+            encoding="utf-8"
+        )
+        assert "int Box::scale(int a, int b, int extra)" in (
+            root / "box.cpp"
+        ).read_text(encoding="utf-8")
 
 
 def test_change_signature_descriptions_document_language_forms_and_limits() -> None:

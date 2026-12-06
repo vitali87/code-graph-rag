@@ -16,6 +16,7 @@ from .patcher import Patcher, PatcherError
 from .signature_bind import _text
 from .signature_c import (
     declarator_name_node,
+    has_identifier_skipping,
     is_void_only_params,
     param_declarator_name,
     refuse_param_order_dependencies,
@@ -134,6 +135,29 @@ def _canonical_cpp_base(base: str) -> str:
     return _CPP_INT_CANONICAL.get(key, base)
 
 
+def _split_top_level_words(type_str: str) -> list[str]:
+    """Split `type_str` on whitespace outside `<...>` and `(...)`."""
+    tokens: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in type_str:
+        if ch in "<(":
+            depth += 1
+            buf.append(ch)
+        elif ch in ">)" and depth:
+            depth -= 1
+            buf.append(ch)
+        elif ch.isspace() and depth == 0:
+            if buf:
+                tokens.append("".join(buf))
+                buf.clear()
+        else:
+            buf.append(ch)
+    if buf:
+        tokens.append("".join(buf))
+    return tokens
+
+
 def _canonical_cpp_type(type_str: str) -> str:
     """Canonicalize equivalent C++ parameter types for overload comparison."""
     suffix = ""
@@ -141,7 +165,7 @@ def _canonical_cpp_type(type_str: str) -> str:
     while core and core[-1] in "*&":
         suffix = core[-1] + suffix
         core = core[:-1].strip()
-    words = core.split()
+    words = _split_top_level_words(core)
     cv = [w for w in words if w in _CV_TOKENS]
     non_cv = [w for w in words if w not in _CV_TOKENS]
     base = _canonical_cpp_base(" ".join(non_cv))
@@ -372,10 +396,10 @@ def _other_includer_of(
 ) -> str | None:
     """First file outside `own_tu` that transitively includes `shared_header`, or None."""
     for other in sorted(eligible - own_tu):
-        other_tu, _amb = _translation_unit_paths(
+        other_tu, other_amb = _translation_unit_paths(
             plan.repo_root, other, eligible, plan.patcher, parser
         )
-        if shared_header in other_tu:
+        if shared_header in other_tu or shared_header in other_amb:
             return other
     return None
 
@@ -719,30 +743,62 @@ def _retarget_param_name(
     )
 
 
+class _ProtoRenderCtx(NamedTuple):
+    header: _Header
+    proto: _ProtoMatch
+    plan: PrototypePlan
+    parser: Parser
+    renamed_def_names: frozenset[str]
+    strip_defaults: bool
+
+
+def _refuse_renamed_param_ref(
+    ctx: _ProtoRenderCtx,
+    param_text: str,
+) -> None:
+    if not ctx.renamed_def_names:
+        return
+    probed = _probe_func_params(f"({param_text})", ctx.parser)
+    if probed is None or len(probed[0].named_children) != 1:
+        return
+    child = probed[0].named_children[0]
+    ident = param_declarator_name(child)
+    skip = frozenset({ident.id}) if ident is not None else frozenset()
+    ident_types = frozenset({"identifier"})
+    for name in sorted(ctx.renamed_def_names):
+        if has_identifier_skipping(child, name, ident_types, skip):
+            _refuse_unsafe_proto(
+                ctx.header, ctx.proto.path, ctx.proto.params_node, ctx.proto.source
+            )
+
+
 def _render_proto_slot(
-    proto: _ProtoMatch,
+    ctx: _ProtoRenderCtx,
     spec: ParamSpec,
     source: _Source | None,
-    plan: PrototypePlan,
-    parser: Parser,
-    *,
-    strip_defaults: bool,
 ) -> tuple[str, bool]:
-    if source is not None and source.index is not None and spec.name in plan.carried:
-        text = proto.param_texts[source.index]
-        has_default = proto.param_optional[source.index]
-        if strip_defaults and has_default:
+    if (
+        source is not None
+        and source.index is not None
+        and spec.name in ctx.plan.carried
+    ):
+        text = ctx.proto.param_texts[source.index]
+        has_default = ctx.proto.param_optional[source.index]
+        if ctx.strip_defaults and has_default:
             text = _strip_spec_default(
-                spec._replace(text=text, has_default=True), parser
+                spec._replace(text=text, has_default=True), ctx.parser
             )
             has_default = False
         return text, has_default
-    raw_text = _strip_spec_default(spec, parser) if strip_defaults else spec.text
+    raw_text = (
+        _strip_spec_default(spec, ctx.parser) if ctx.strip_defaults else spec.text
+    )
+    _refuse_renamed_param_ref(ctx, raw_text)
     if source is not None and source.index is not None:
         raw_text = _retarget_param_name(
-            raw_text, proto.param_names[source.index], parser
+            raw_text, ctx.proto.param_names[source.index], ctx.parser
         )
-    return raw_text, False if strip_defaults else spec.has_default
+    return raw_text, False if ctx.strip_defaults else spec.has_default
 
 
 def _refuse_duplicate_proto_names(
@@ -767,6 +823,7 @@ def _refuse_duplicate_proto_names(
 
 
 def _render_proto_params(
+    header: _Header,
     proto: _ProtoMatch,
     plan: PrototypePlan,
     parser: Parser,
@@ -778,12 +835,18 @@ def _render_proto_params(
         return (
             "(void)" if is_void_only_params(proto.params_node, proto.source) else "()"
         )
+    renamed_def_names = frozenset(
+        old_spec.name
+        for idx, old_spec in enumerate(header.params)
+        if idx < len(proto.param_names) and proto.param_names[idx] != old_spec.name
+    )
+    ctx = _ProtoRenderCtx(
+        header, proto, plan, parser, renamed_def_names, strip_defaults
+    )
     parts: list[str] = []
     seen_default = False
     for spec, source in zip(plan.new, plan.sources, strict=True):
-        text, has_default = _render_proto_slot(
-            proto, spec, source, plan, parser, strip_defaults=strip_defaults
-        )
+        text, has_default = _render_proto_slot(ctx, spec, source)
         if is_cpp:
             if has_default:
                 seen_default = True
@@ -858,7 +921,7 @@ def _apply_header_prototypes(
             continue
         seen_spans.add(key)
         rendered = _render_proto_params(
-            proto, plan, parser, is_cpp=is_cpp, strip_defaults=trailing_only
+            header, proto, plan, parser, is_cpp=is_cpp, strip_defaults=trailing_only
         )
         probed = _probe_func_params(rendered, parser)
         if probed is None:

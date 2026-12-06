@@ -1429,6 +1429,10 @@ SIGNATURE_OVERLOAD_COLLISION = (
     "Cannot change the signature of {qn}: another definition `{target}` "
     "already has that parameter signature"
 )
+SIGNATURE_JAVA_RETYPE_OVERLOAD_AMBIGUOUS = (
+    "Cannot retype parameters of {qn}: existing calls could bind to sibling "
+    "overload `{sibling}` instead"
+)
 SIGNATURE_C_PROTOTYPE_UNSAFE = (
     "Cannot change the signature of {qn}: matching declaration at {path}:{line} "
     "({text}) cannot be updated safely"
