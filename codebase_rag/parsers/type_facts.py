@@ -693,6 +693,88 @@ def _resolve_name_cached(
     return targets
 
 
+_STRING_LITERAL_RE = re.compile(
+    r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`(?:[^`\\]|\\.)*`"
+)
+_PY_SPECIAL_SUBSCRIPT_RE = re.compile(r"\b(Literal|Annotated)\s*\[")
+
+
+def _blank_span(chars: list[str], start: int, end: int) -> None:
+    for idx in range(start, end):
+        if chars[idx] != "\n":
+            chars[idx] = " "
+
+
+def _advance_string(text: str, idx: int) -> int:
+    quote = text[idx]
+    idx += 1
+    while idx < len(text):
+        ch = text[idx]
+        if ch == "\\":
+            idx += 2
+            continue
+        if ch == quote:
+            return idx + 1
+        idx += 1
+    return idx
+
+
+def _find_matching_bracket(text: str, open_idx: int) -> int:
+    depth = 1
+    idx = open_idx + 1
+    while idx < len(text):
+        ch = text[idx]
+        if ch in ("'", '"'):
+            idx = _advance_string(text, idx)
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return idx
+        idx += 1
+    return len(text)
+
+
+def _first_top_level_comma(text: str, start: int, end: int) -> int | None:
+    depth = 0
+    idx = start
+    while idx < end:
+        ch = text[idx]
+        if ch in ("'", '"'):
+            idx = _advance_string(text, idx)
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            return idx
+        idx += 1
+    return None
+
+
+def _mask_non_type_spans(raw_text: str, is_python: bool) -> str:
+    """Blank literal values and annotation metadata while preserving offsets."""
+    if not is_python:
+        return _STRING_LITERAL_RE.sub(
+            lambda m: "".join("\n" if c == "\n" else " " for c in m.group(0)),
+            raw_text,
+        )
+    chars = list(raw_text)
+    for match in _PY_SPECIAL_SUBSCRIPT_RE.finditer(raw_text):
+        open_idx = match.end() - 1
+        close_idx = _find_matching_bracket(raw_text, open_idx)
+        if match.group(1) == "Literal":
+            _blank_span(chars, open_idx + 1, close_idx)
+        else:
+            comma = _first_top_level_comma(raw_text, open_idx + 1, close_idx)
+            if comma is not None:
+                _blank_span(chars, comma, close_idx)
+    return "".join(chars)
+
+
 def _resolve_span_sites(
     resolver: TypeReferenceResolver,
     name_memo: _NameMemo,
@@ -704,8 +786,10 @@ def _resolve_span_sites(
 ) -> list[tuple[str, SiteSpan]]:
     raw_text, start_row, start_col = span
     is_csharp = path is not None and path.endswith(cs.EXT_CS)
+    is_python = path is None or path.endswith((cs.EXT_PY, cs.EXT_PYI))
+    searchable = _mask_non_type_spans(raw_text, is_python)
     found: list[tuple[str, SiteSpan]] = []
-    for match in _TYPE_NAME_RE.finditer(raw_text):
+    for match in _TYPE_NAME_RE.finditer(searchable):
         name = match.group(0).replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
         arity = (
             csharp_utils.type_argument_count(raw_text[match.end() :])

@@ -364,3 +364,35 @@ class TestMultiLanguageTypeEdgeSites:
         assert "impl crate::traits::Executor for Job {" in (
             temp_repo / "src" / "wire.rs"
         ).read_text(encoding="utf-8")
+
+    def test_python_literal_and_annotated_metadata_strings_are_not_renamed(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "store.py": (
+                "from typing import Annotated, Literal\n\n"
+                "class Store:\n"
+                "    pass\n\n"
+                'def mode(kind: Literal["Store"], tag: Annotated[int, "Store"]) -> "Store":\n'
+                "    return Store()\n\n"
+                'def wrapped(item: Annotated["Store", "Store"]) -> Annotated[Store, "Store"]:\n'
+                "    return item\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.store.Store",
+            "Repository",
+            dry_run=False,
+        )
+        assert report.applied
+        text = (temp_repo / "store.py").read_text(encoding="utf-8")
+        assert "class Repository:" in text
+        assert 'Literal["Store"]' in text
+        assert 'Annotated[int, "Store"]' in text
+        assert '-> "Repository":' in text
+        assert 'Annotated["Repository", "Store"]' in text
+        assert '-> Annotated[Repository, "Store"]:' in text
