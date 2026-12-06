@@ -137,18 +137,57 @@ def _js_reexports_name(root: Node, local: str, statement: str) -> bool:
     return False
 
 
-def _format_updated_all_container(
-    source: bytes, container: Node, kept_nodes: list[Node]
-) -> SpanEdit:
-    opener = b"[" if container.type == "list" else b"("
-    closer = b"]" if container.type == "list" else b")"
-    if not kept_nodes:
-        return SpanEdit(container.start_byte, container.end_byte, opener + closer)
-    items = [source[n.start_byte : n.end_byte] for n in kept_nodes]
-    body = b", ".join(items)
-    if container.type == "tuple" and len(items) == 1:
-        body += b","
-    return SpanEdit(container.start_byte, container.end_byte, opener + body + closer)
+def _delete_all_item_span(source: bytes, container: Node, elem: Node) -> SpanEdit:
+    """Compute an in-place byte span deleting `elem` while keeping comments intact."""
+    start, end = elem.start_byte, elem.end_byte
+    # Consume a trailing comma (and horizontal space after it on the same line).
+    tail = end
+    while tail < container.end_byte and source[tail : tail + 1] in (b" ", b"\t"):
+        tail += 1
+    if tail < container.end_byte and source[tail : tail + 1] == b",":
+        end = tail + 1
+        while end < container.end_byte and source[end : end + 1] in (b" ", b"\t"):
+            end += 1
+    else:
+        # No trailing comma: consume a preceding comma if one sits before `elem`.
+        head = start
+        while head > container.start_byte and source[head - 1 : head] in (
+            b" ",
+            b"\t",
+            b"\r",
+            b"\n",
+        ):
+            head -= 1
+        if head > container.start_byte and source[head - 1 : head] == b",":
+            start = head - 1
+    # If the whole line only held this entry (no other element or comment), drop it.
+    line_start = source.rfind(b"\n", 0, start) + 1
+    line_end = source.find(b"\n", end)
+    if line_end >= 0:
+        before_on_line = source[line_start:start]
+        after_on_line = source[end:line_end]
+        if (
+            line_start > container.start_byte
+            and not before_on_line.strip()
+            and not after_on_line.strip()
+        ):
+            start = line_start
+            end = line_end + 1
+    return SpanEdit(start, end, b"")
+
+
+def _edits_for_all_with_comments(
+    source: bytes, container: Node, removed: list[Node], kept: list[Node]
+) -> list[SpanEdit]:
+    edits = [_delete_all_item_span(source, container, elem) for elem in removed]
+    if container.type == "tuple" and len(kept) == 1:
+        sole = kept[0]
+        pos = sole.end_byte
+        while pos < container.end_byte and source[pos : pos + 1] in (b" ", b"\t"):
+            pos += 1
+        if pos >= container.end_byte or source[pos : pos + 1] != b",":
+            edits.append(SpanEdit(sole.end_byte, sole.end_byte, b","))
+    return edits
 
 
 UsageRecorder = Callable[[SymbolUsage], None]
@@ -373,10 +412,29 @@ class SymbolDeleter:
         edits: list[SpanEdit] = []
         for container in _py_dunder_all_containers(root):
             children = list(container.named_children)
-            kept = [c for c in children if _py_string_literal_value(c) != name]
-            if len(kept) == len(children):
+            has_comments = any(c.type == cs.TS_COMMENT for c in children)
+            elements = [c for c in children if c.type != cs.TS_COMMENT]
+            removed = [c for c in elements if _py_string_literal_value(c) == name]
+            if not removed:
                 continue
-            edits.append(_format_updated_all_container(source, container, kept))
+            kept = [c for c in elements if _py_string_literal_value(c) != name]
+            if has_comments:
+                edits.extend(
+                    _edits_for_all_with_comments(source, container, removed, kept)
+                )
+            else:
+                opener = b"[" if container.type == "list" else b"("
+                closer = b"]" if container.type == "list" else b")"
+                if not kept:
+                    payload = opener + closer
+                else:
+                    body = b", ".join(source[n.start_byte : n.end_byte] for n in kept)
+                    if container.type == "tuple" and len(kept) == 1:
+                        body += b","
+                    payload = opener + body + closer
+                edits.append(
+                    SpanEdit(container.start_byte, container.end_byte, payload)
+                )
         return edits
 
     def _plan_single_importer_clean(

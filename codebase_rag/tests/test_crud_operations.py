@@ -1397,3 +1397,56 @@ class TestCrudEdgeCasesFromReviews:
             assert cleared_projects == []
         finally:
             ingestor.__exit__(None, None, None)
+
+    def test_add_new_python_sibling_beside_js_and_delete_commented_all_export(
+        self, tmp_path: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.JS not in parsers:
+            pytest.skip("JavaScript tree-sitter grammar unavailable")
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "util.js").write_text(
+            "function jsHelper() { return 1; }\n", encoding="utf-8"
+        )
+        (repo / "exports.py").write_text(
+            "__all__ = [\n"
+            '    "obsolete",  # deprecated entry\n'
+            '    "keep",  # keep this comment\n'
+            "]\n\n"
+            "def obsolete():\n    return 1\n\n"
+            "def keep():\n    return 2\n",
+            encoding="utf-8",
+        )
+        ingestor, updater, project = _index_repo(repo, tmp_path / "graph.db")
+        try:
+            # Creating util.py beside util.js predicts `project.util.py.extra`
+            # and passes postcondition verification without rolling back.
+            added = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                "util.py",
+                "def extra():\n    return 42\n",
+                reingest=updater.reingest,
+            )
+            assert added.applied is True
+            assert (repo / "util.py").is_file()
+            assert f"{project}.util.py.extra" in added.added_symbols
+
+            # Deleting an exported symbol when `__all__` has comments must parse cleanly.
+            deleted = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.exports.obsolete",
+                reingest=updater.reingest,
+            )
+            assert deleted.applied is True
+            text = (repo / "exports.py").read_text(encoding="utf-8")
+            assert '"obsolete"' not in text
+            assert '"keep"' in text
+            assert "# keep this comment" in text
+            compile(text, "exports.py", "exec")
+        finally:
+            ingestor.__exit__(None, None, None)

@@ -16,9 +16,18 @@ from .. import cypher_queries as cq
 from .. import graph_query
 from ..graph_query import QueryFn
 from ..graph_updater import ReingestAborted
-from ..language_spec import get_language_for_extension
+from ..language_spec import (
+    get_language_for_extension,
+    has_other_language_sibling,
+    own_extension_module_qn,
+)
+from ..parsers.notebook import is_notebook_path
 from ..sensitive_paths import is_git_internal, is_sensitive_path
-from ..utils.path_utils import base_module_qn
+from ..utils.path_utils import (
+    base_module_qn,
+    declaration_extension,
+    has_implementation_sibling,
+)
 from .contract import Expectation, Reingest, Verdict, measure, verify
 from .crud_types import CrudRefused
 from .move import _IMPORT_TYPES, _WRAPPERS, _definition_at, _line_end, _prologue_end
@@ -206,6 +215,35 @@ def indexed_module_qn(fetch_all: QueryFn, project_name: str, rel_path: str) -> s
         if isinstance(qn, str) and qn and owns(qn):
             return qn
     return base_module_qn(Path(rel_path), project_name)
+
+
+def predicted_new_module_qn(
+    fetch_all: QueryFn, project_name: str, repo_root: Path, rel_path: str
+) -> tuple[str, bool]:
+    """Predict the Module qn `GraphUpdater` will assign to a new file `rel_path`.
+
+    Mirrors `DefinitionProcessor._disambiguate_module_qn` so collision checks
+    and postcondition verification agree with the indexer when a same-stem
+    sibling (`util.js` beside `util.py`, `.d.ts` beside `.ts`, notebooks) exists.
+    Returns `(module_qn, has_cross_language_sibling)`.
+    """
+    full = repo_root / rel_path
+    module_qn = base_module_qn(Path(rel_path), project_name)
+    if is_notebook_path(full):
+        module_qn = own_extension_module_qn(module_qn, full.name)
+    cross_lang = has_other_language_sibling(full, repo_root)
+    if cross_lang:
+        module_qn = own_extension_module_qn(module_qn, full.name)
+    elif (decl := declaration_extension(full.name)) and has_implementation_sibling(
+        full, repo_root
+    ):
+        module_qn = f"{module_qn}{cs.SEPARATOR_DOT}{decl.lstrip(cs.SEPARATOR_DOT)}"
+    existing = graph_query.definition(fetch_all, project_name, module_qn, None)
+    if existing["found"] and existing["path"] != rel_path:
+        module_qn = (
+            f"{module_qn}{cs.SEPARATOR_DOT}{full.suffix.lstrip(cs.SEPARATOR_DOT)}"
+        )
+    return module_qn, cross_lang
 
 
 def parse_source(

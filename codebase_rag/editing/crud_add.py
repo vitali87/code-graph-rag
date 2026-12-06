@@ -13,7 +13,6 @@ from .. import graph_query
 from ..graph_query import DefinitionRow, QueryFn
 from ..language_spec import get_language_for_extension
 from ..parser_loader import load_parsers
-from ..utils.path_utils import base_module_qn
 from .contract import Expectation, Reingest
 from .crud_shared import (
     CLASS_CONTAINER_LABELS,
@@ -26,6 +25,7 @@ from .crud_shared import (
     import_insertion_edit,
     indexed_module_qn,
     parse_source,
+    predicted_new_module_qn,
     reindent_block,
     validate_repo_path,
 )
@@ -41,6 +41,7 @@ class _TargetPlan(NamedTuple):
     is_class: bool
     class_node: Node | None
     is_new_file: bool
+    sibling_disambiguation: bool = False
 
 
 class SymbolAdder:
@@ -139,8 +140,10 @@ class SymbolAdder:
         if Path(rel).suffix:
             # Verify grammar exists before creating a new source file.
             parse_source(rel, b"", self._parsers)
-            module_qn = base_module_qn(Path(rel), self.project)
-            return _TargetPlan(rel, module_qn, False, None, True)
+            module_qn, cross_lang = predicted_new_module_qn(
+                self.fetch_all, self.project, self.repo_root, rel
+            )
+            return _TargetPlan(rel, module_qn, False, None, True, cross_lang)
         raise CrudRefused(
             cs.CRUD_TARGET_UNKNOWN.format(target=target, project=self.project)
         )
@@ -343,6 +346,8 @@ class SymbolAdder:
         expected_qns: list[str],
         allow_duplicates: bool,
         reingest: Reingest,
+        *,
+        sibling_disambiguation: bool = False,
     ) -> AddSymbolReport:
         expectation = Expectation(
             operation=cs.CONTRACT_OP_ADD_SYMBOL,
@@ -350,7 +355,9 @@ class SymbolAdder:
             require_added=True,
             symbol_count_unchanged=False,
             caller_count_unchanged=False,
-            no_unexpected_rename=True,
+            # Adding `util.py` beside an already-indexed `util.js` legitimately
+            # re-keys the sibling's module qn to `project.util.js`.
+            no_unexpected_rename=not sibling_disambiguation,
             no_dangling=True,
             no_new_cycle=True,
             no_new_duplicate=not allow_duplicates,
@@ -416,7 +423,13 @@ class SymbolAdder:
             message=msg,
         )
         if report.applied and (reingest := self.reingest) is not None:
-            return self._enforce_add(report, expected_qns, allow_duplicates, reingest)
+            return self._enforce_add(
+                report,
+                expected_qns,
+                allow_duplicates,
+                reingest,
+                sibling_disambiguation=plan.sibling_disambiguation,
+            )
         return report
 
     def preview(
