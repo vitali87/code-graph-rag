@@ -472,3 +472,94 @@ def test_cross_file_inline_in_latin1_python_caller_leaves_no_dangling_caller(
 
     assert delta["dangling_callers"] == []
     assert not has_findings(delta)
+
+
+def test_cross_file_renamed_barrel_reexport_and_whole_module_barrel_stay_dangling(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "pkg/__init__.py": "from .lib import helper as renamed\n",
+        "pkg/lib.py": "def helper(x):\n    return x + 1\n",
+        "m.py": (
+            "from pkg.lib import helper\n"
+            "from pkg import renamed\n\n\n"
+            "def run(x):\n    return helper(x) + renamed(x)\n"
+        ),
+        "mod_barrel.py": (
+            "from pkg.lib import helper\n"
+            "import pkg\n\n\n"
+            "def run_mod(x):\n    return helper(x) + pkg.renamed(x)\n"
+        ),
+        "util.js": "export function add(x) {\n  return x + 1;\n}\n",
+        "barrel.js": 'export { add as plus } from "./util.js";\n',
+        "app.js": (
+            'import { add } from "./util.js";\n'
+            'import { plus } from "./barrel.js";\n\n'
+            "export function runJs(x) {\n  return add(x) + plus(x);\n}\n"
+        ),
+    }
+    edits = {
+        "pkg/lib.py": "def other():\n    return 0\n",
+        "m.py": "from pkg import renamed\n\n\ndef run(x):\n    return renamed(x)\n",
+        "mod_barrel.py": "import pkg\n\n\ndef run_mod(x):\n    return pkg.renamed(x)\n",
+        "util.js": "export function other(x) {\n  return x;\n}\n",
+        "app.js": (
+            'import { plus } from "./barrel.js";\n\n'
+            "export function runJs(x) {\n  return plus(x);\n}\n"
+        ),
+    }
+
+    delta = _edit(temp_repo, files, edits)
+
+    dangling = _dangling(delta)
+    assert ("run", "helper") in dangling
+    assert ("run_mod", "helper") in dangling
+    assert ("runJs", "add") in dangling
+
+
+def test_cross_file_post_edit_import_realias_stays_dangling(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "lib.py": "def helper(x):\n    return x + 1\n",
+        "m.py": "from lib import helper\n\n\ndef run(x):\n    return helper(x)\n",
+    }
+    edits = {
+        "lib.py": "def other():\n    return 0\n",
+        "m.py": "from lib import helper as h\n\n\ndef run(x):\n    return h(x)\n",
+    }
+
+    delta = _edit(temp_repo, files, edits)
+
+    assert ("run", "helper") in _dangling(delta)
+
+
+def test_cross_file_deleted_module_realias_stays_dangling_while_clean_inline_passes(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "lib.py": "def helper(x):\n    return x + 1\n",
+        "realias.py": "from lib import helper\n\n\ndef kept(x):\n    return helper(x)\n",
+        "clean.py": "from lib import helper\n\n\ndef gone(x):\n    return helper(x)\n",
+    }
+    store, updater = _index(temp_repo, files)
+    (temp_repo / "lib.py").unlink()
+    (temp_repo / "realias.py").write_text(
+        "from lib import helper as h\n\n\ndef kept(x):\n    return h(x)\n",
+        encoding="utf-8",
+    )
+    (temp_repo / "clean.py").write_text(
+        "def gone(x):\n    return x + 1\n",
+        encoding="utf-8",
+    )
+    paths = ["clean.py", "lib.py", "realias.py"]
+
+    delta = observe(
+        store.fetch_all,
+        PROJECT,
+        paths,
+        lambda: updater.reingest(paths),
+        repo_root=temp_repo,
+    )
+
+    assert _dangling(delta) == [("kept", "helper")]

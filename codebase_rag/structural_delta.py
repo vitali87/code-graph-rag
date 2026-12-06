@@ -915,24 +915,90 @@ def _held(sites: Iterable[CallSite]) -> dict[str, set[_Position]]:
     return held
 
 
-def _with_reexport_aliases(
+def _reexport_modules(
+    callee_mod: str, imports: Mapping[str, frozenset[str]]
+) -> frozenset[str]:
+    """Every module that transitively imports `callee_mod` (potential barrels)."""
+    importers_of: dict[str, list[str]] = {}
+    for importer, targets in imports.items():
+        for target in targets:
+            importers_of.setdefault(target, []).append(importer)
+    seen: set[str] = set()
+    stack = list(importers_of.get(callee_mod, ()))
+    while stack:
+        mod = stack.pop()
+        if mod == callee_mod or mod in seen:
+            continue
+        seen.add(mod)
+        stack.extend(importers_of.get(mod, ()))
+    return frozenset(seen)
+
+
+def _caller_module(caller_path: str, snap: Snapshot) -> str | None:
+    for mod, path in snap.module_paths.items():
+        if path == caller_path:
+            return mod
+    return None
+
+
+def _collect_barrel_names(
     caller_path: str,
     callee_name: str,
     callee_mod: str,
-    before: Snapshot,
+    snap: Snapshot,
     names: set[str],
-) -> frozenset[str] | None:
-    """Include aliases from re-export barrels or bail on wildcard imports."""
-    for b in before.bindings:
+) -> bool:
+    """Add local bindings `caller_path` imports from potential re-export barrels
+    of `callee_mod` (including renamed re-exports like `export { add as plus }`).
+
+    Returns False when a wildcard, default, or whole-module barrel import makes
+    the spelling set incomplete.
+    """
+    reexporters = _reexport_modules(callee_mod, snap.imports)
+    caller_mod = _caller_module(caller_path, snap)
+    if caller_mod is not None:
+        imported_barrels = snap.imports.get(caller_mod, frozenset()) & reexporters
+        if any((caller_mod, mod, "") in snap.imported for mod in imported_barrels):
+            return False
+    for b in snap.bindings:
         if b.importer_path != caller_path or b.module == callee_mod:
             continue
         if b.imported_name == cs.IMPORTED_NAME_WILDCARD:
-            return None
+            return False
+        if b.module in reexporters or b.imported_name == callee_name:
+            if not b.bound or b.imported_name == cs.TS_EXPORT_DEFAULT:
+                return False
+            names.add(b.bound)
+    return True
+
+
+def _collect_direct_import_names(
+    caller_path: str,
+    callee_name: str,
+    callee_mod: str,
+    snap: Snapshot,
+    names: set[str],
+) -> tuple[bool, bool]:
+    """Inspect `caller_path`'s direct imports of `callee_mod` in `snap`.
+
+    Returns `(ok, saw_binding)`. `ok` is False when an untracked alias form
+    (wildcard, JS default, or non-Python whole-module import) is present.
+    """
+    is_python = Path(caller_path).suffix in cs.PY_EXTENSIONS
+    saw_binding = False
+    for b in snap.module_bindings:
+        if b.importer_path != caller_path or b.module != callee_mod:
+            continue
         if b.imported_name == callee_name:
             if not b.bound:
-                return None
+                return False, False
             names.add(b.bound)
-    return frozenset(names)
+            saw_binding = True
+        elif b.imported_name == "" and is_python:
+            saw_binding = True
+        elif b.imported_name in {"", cs.IMPORTED_NAME_WILDCARD, cs.TS_EXPORT_DEFAULT}:
+            return False, False
+    return True, saw_binding
 
 
 def _imported_names_for_callee(
@@ -940,33 +1006,33 @@ def _imported_names_for_callee(
     callee: Definition,
     callee_mod: str,
     before: Snapshot,
+    after: Snapshot,
+    repo_root: Path | None,
 ) -> frozenset[str] | None:
-    """Every identifier `caller_path` could spell `callee` by through imports,
-    or None when an untracked alias (wildcard, default, CJS require) may exist.
+    """Every identifier `caller_path` could spell `callee` by through imports
+    before or after the edit, or None when an untracked alias may exist.
     """
-    mod_imports = [
-        b
-        for b in before.module_bindings
-        if b.importer_path == caller_path and b.module == callee_mod
-    ]
-    if not mod_imports:
-        return None
-    is_python = Path(caller_path).suffix in cs.PY_EXTENSIONS
     names: set[str] = {callee.name}
-    saw_binding = False
-    for b in mod_imports:
-        if b.imported_name == callee.name:
-            if not b.bound:
-                return None
-            names.add(b.bound)
-            saw_binding = True
-        elif b.imported_name == "" and is_python:
-            saw_binding = True
-        elif b.imported_name in {"", cs.IMPORTED_NAME_WILDCARD, cs.TS_EXPORT_DEFAULT}:
-            return None
-    if not saw_binding:
+    ok_before, saw_before = _collect_direct_import_names(
+        caller_path, callee.name, callee_mod, before, names
+    )
+    if not ok_before or not saw_before:
         return None
-    return _with_reexport_aliases(caller_path, callee.name, callee_mod, before, names)
+    if not _collect_barrel_names(caller_path, callee.name, callee_mod, before, names):
+        return None
+    ok_after, _saw_after = _collect_direct_import_names(
+        caller_path, callee.name, callee_mod, after, names
+    )
+    if not ok_after:
+        return None
+    if not _collect_barrel_names(caller_path, callee.name, callee_mod, after, names):
+        return None
+    if callee_mod not in after.module_paths:
+        if repo_root is None or (text := _read_source(repo_root, caller_path)) is None:
+            return None
+        if re.search(_NAMED.format(name=re.escape(callee.name)), text) is not None:
+            return None
+    return frozenset(names)
 
 
 def _callable_names_in_caller(
@@ -974,6 +1040,8 @@ def _callable_names_in_caller(
     callee: Definition,
     held: dict[str, set[_Position]],
     before: Snapshot,
+    after: Snapshot,
+    repo_root: Path | None,
 ) -> frozenset[str] | None:
     """Every identifier `site.caller` could have spelled a call to `callee` by,
     or None when the call could have gone through an untracked alias.
@@ -995,7 +1063,9 @@ def _callable_names_in_caller(
     callee_mod = _module_of(site.callee)
     if not callee_mod:
         return None
-    return _imported_names_for_callee(site.caller_path, callee, callee_mod, before)
+    return _imported_names_for_callee(
+        site.caller_path, callee, callee_mod, before, after, repo_root
+    )
 
 
 def _still_names(
@@ -1077,7 +1147,11 @@ def _dangling(
         # Only a caller the edit touched is in the after-snapshot to read.
         if (
             site.caller_path in after.paths
-            and (names := _callable_names_in_caller(site, callee, held, before))
+            and (
+                names := _callable_names_in_caller(
+                    site, callee, held, before, after, repo_root
+                )
+            )
             is not None
             and not _still_names(site, names, after, repo_root)
         ):
