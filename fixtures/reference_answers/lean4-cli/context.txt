@@ -4,6 +4,8 @@ status: 0
 {
   "target": "lean4-cli.Cli.Basic.Cli.Cmd.help",
   "resolved": "lean4-cli.Cli.Basic.Cli.Cmd.help",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1055,
   "pieces": [
@@ -120,6 +122,8 @@ status: 0
   ],
   "omitted": [],
   "omitted_count": 0,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }
 --- stderr
