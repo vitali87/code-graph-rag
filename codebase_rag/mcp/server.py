@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
+import selectors
 import sys
-from collections.abc import Generator
+import threading
+from collections.abc import Buffer, Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import anyio
 import jsonschema
 from loguru import logger
 from mcp.server import Server, ServerRequestContext
@@ -364,18 +368,200 @@ def _service_lifecycle(ingestor: MemgraphIngestor) -> Generator[None]:
         close_qdrant_client()
 
 
+_STDIN_FD = 0
+_WAKE_SIGNAL = b"\x00"
+
+
+def _stdin_is_os_fd_zero() -> bool:
+    try:
+        return sys.stdin.buffer.fileno() == _STDIN_FD
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _dup_above_std(fd: int) -> int:
+    import fcntl
+
+    return fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+
+
+def _divert_stdin_fd() -> tuple[int, bool] | None:
+    """Duplicate fd 0 to a private fd and point fd 0 at /dev/null.
+
+    Matches mcp.server.stdio's fd-0 claim so handlers and children cannot read
+    from the JSON-RPC wire, while returning the private fd for an interruptible
+    reader. Returns None when fd 0 cannot be duplicated.
+    """
+    try:
+        private_fd = _dup_above_std(_STDIN_FD)
+    except OSError:
+        return None
+    diverted = False
+    try:
+        devnull = os.open(os.devnull, os.O_RDONLY)
+    except OSError:
+        return private_fd, False
+    try:
+        os.dup2(devnull, _STDIN_FD)
+        diverted = True
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.dup2(private_fd, _STDIN_FD)
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(devnull)
+    return private_fd, diverted
+
+
+class _InterruptibleRawStdin(io.RawIOBase):
+    """Raw stdin stream that returns EOF immediately when wake() is called.
+
+    `mcp.server.stdio.stdio_server` reads stdin through `anyio.wrap_file`,
+    which runs blocking `readline()` in a worker thread. On a terminal, Ctrl-C
+    cancels the asyncio task while that thread remains stuck in `read(0)`
+    until EOF (issue #3690). Polling the private stdin fd alongside a wakeup
+    pipe lets cancellation unblock the worker thread immediately.
+    """
+
+    def __init__(self, read_fd: int, diverted: bool, wake_r: int, wake_w: int) -> None:
+        super().__init__()
+        self._fd = read_fd
+        self._diverted = diverted
+        self._wake_r = wake_r
+        self._wake_w: int | None = wake_w
+        self._lock = threading.Lock()
+        self._fds_closed = False
+
+    def readable(self) -> bool:
+        return True
+
+    def wake(self) -> None:
+        """Unblock any pending read() and make future reads return EOF."""
+        with self._lock:
+            wake_w = self._wake_w
+            self._wake_w = None
+        if wake_w is not None:
+            with contextlib.suppress(OSError):
+                os.write(wake_w, _WAKE_SIGNAL)
+            with contextlib.suppress(OSError):
+                os.close(wake_w)
+
+    def _wait_ready(self) -> bool:
+        selector = (
+            selectors.PollSelector()
+            if hasattr(selectors, "PollSelector")
+            else selectors.SelectSelector()
+        )
+        try:
+            selector.register(self._fd, selectors.EVENT_READ)
+            selector.register(self._wake_r, selectors.EVENT_READ)
+            while True:
+                try:
+                    events = selector.select()
+                except InterruptedError:
+                    continue
+                ready = {key.fileobj for key, _ in events}
+                if self._wake_r in ready:
+                    return False
+                if self._fd in ready:
+                    return True
+        finally:
+            selector.close()
+
+    def readinto(self, buffer: Buffer, /) -> int:
+        if not self._wait_ready():
+            return 0
+        view = memoryview(buffer).cast("B")
+        while True:
+            try:
+                chunk = os.read(self._fd, len(view))
+                break
+            except InterruptedError:
+                continue
+            except OSError:
+                return 0
+        n = len(chunk)
+        view[:n] = chunk
+        return n
+
+    def release(self) -> None:
+        """Restore fd 0 and close private descriptors after the reader exits."""
+        self.wake()
+        with self._lock:
+            if self._fds_closed:
+                return
+            self._fds_closed = True
+        if self._diverted:
+            with contextlib.suppress(OSError):
+                os.dup2(self._fd, _STDIN_FD)
+        with contextlib.suppress(OSError):
+            os.close(self._fd)
+        with contextlib.suppress(OSError):
+            os.close(self._wake_r)
+
+
+class _UnownedTextWrapper(io.TextIOWrapper):
+    """Text wrapper whose close detaches rather than closing its raw stream."""
+
+    def close(self) -> None:
+        with contextlib.suppress(ValueError):
+            self.detach()
+
+
+@contextlib.contextmanager
+def _interruptible_stdio_stdin() -> Generator[
+    tuple[_InterruptibleRawStdin, io.TextIOWrapper] | None
+]:
+    if sys.platform == "win32" or not _stdin_is_os_fd_zero():
+        yield None
+        return
+    try:
+        wake_r, wake_w = os.pipe()
+    except OSError:
+        yield None
+        return
+    claimed = _divert_stdin_fd()
+    if claimed is None:
+        with contextlib.suppress(OSError):
+            os.close(wake_r)
+        with contextlib.suppress(OSError):
+            os.close(wake_w)
+        yield None
+        return
+    raw = _InterruptibleRawStdin(*claimed, wake_r, wake_w)
+    text = _UnownedTextWrapper(
+        io.BufferedReader(raw), encoding=cs.ENCODING_UTF8, errors="replace"
+    )
+    try:
+        yield raw, text
+    finally:
+        text.close()
+        raw.release()
+
+
 async def serve_stdio(workspace: str | None = None) -> None:
     logger.info(lg.MCP_SERVER_STARTING)
 
     server, ingestor = create_server(workspace)
     logger.info(lg.MCP_SERVER_CREATED)
 
-    with _service_lifecycle(ingestor):
+    with _service_lifecycle(ingestor), _interruptible_stdio_stdin() as claimed:
+        transport = (
+            stdio_server(stdin=anyio.wrap_file(claimed[1]))
+            if claimed is not None
+            else stdio_server()
+        )
         try:
-            async with stdio_server() as (read_stream, write_stream):
-                await server.run(
-                    read_stream, write_stream, server.create_initialization_options()
-                )
+            async with transport as (read_stream, write_stream):
+                try:
+                    await server.run(
+                        read_stream,
+                        write_stream,
+                        server.create_initialization_options(),
+                    )
+                finally:
+                    if claimed is not None:
+                        claimed[0].wake()
         except Exception as e:
             logger.error(lg.MCP_SERVER_FATAL_ERROR.format(error=e))
             raise
@@ -522,4 +708,7 @@ async def serve_http(
 if __name__ == "__main__":
     import asyncio
 
-    asyncio.run(serve_stdio())
+    try:
+        asyncio.run(serve_stdio())
+    except KeyboardInterrupt:
+        pass

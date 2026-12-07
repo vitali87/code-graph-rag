@@ -277,3 +277,39 @@ def test_go_frontend_reads_settings_file_with_non_utf8_bytes_without_crashing(
 
     assert frontend._modfile_flag(str(tmp_path)) == "alt.mod"
     assert frontend._host_build_env()[cs.GO_ENV_GOFLAGS] == "-modcacherw"
+
+
+def test_go_settings_merges_env_over_settings_file_matching_go_setting(
+    tmp_path: Path, clean_env: pytest.MonkeyPatch
+) -> None:
+    env_file = _write(
+        tmp_path / "env",
+        "GOPROXY=off\nGOSUMDB=off\nGOPRIVATE=corp.internal\nCC=clang\nEMPTY=\n",
+    )
+    env = {
+        "GOENV": str(env_file),
+        "GOPROXY": "https://proxy.golang.org",
+        "GOSUMDB": "",
+        "GOMODCACHE": "/cache",
+        "UNRELATED": "1",
+    }
+
+    effective = go_env.go_settings(str(tmp_path), env, prefix="GO")
+
+    assert effective == {
+        "GOENV": str(env_file),
+        "GOMODCACHE": "/cache",
+        "GOPRIVATE": "corp.internal",
+        "GOPROXY": "https://proxy.golang.org",
+        "GOSUMDB": "off",
+    }
+    for name in (
+        "GOENV",
+        "GOMODCACHE",
+        "GOPRIVATE",
+        "GOPROXY",
+        "GOSUMDB",
+        "EMPTY",
+        "GOABSENT",
+    ):
+        assert effective.get(name, "") == go_env.go_setting(name, str(tmp_path), env)
