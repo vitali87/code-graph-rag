@@ -1357,3 +1357,100 @@ def test_for_of_call_iterable_respects_shadowing_bindings(tmp_path: Path) -> Non
             ),
         ]
     ), got
+
+
+_TS_PAIR_RENAME_SRC = (
+    "export class Box {\n"
+    "  private _v = 0;\n"
+    "  get value(): number { return this._v; }\n"
+    "  set value(v: number) { this._v = v; }\n"
+    "}\n"
+    "export function readValue(b: Box): number {\n"
+    "  return b.value;\n"
+    "}\n"
+    "export function writeValue(b: Box, next: number): void {\n"
+    "  b.value = next;\n"
+    "}\n"
+    "export function bumpValue(b: Box, delta: number): void {\n"
+    "  b.value += delta;\n"
+    "}\n"
+)
+
+_JS_PAIR_RENAME_SRC = (
+    "export class Box {\n"
+    "  constructor() { this._v = 0; }\n"
+    "  get value() { return this._v; }\n"
+    "  set value(v) { this._v = v; }\n"
+    "}\n"
+    "export function readValue() {\n"
+    "  const b = new Box();\n"
+    "  return b.value;\n"
+    "}\n"
+    "export function writeValue(next) {\n"
+    "  const b = new Box();\n"
+    "  b.value = next;\n"
+    "}\n"
+    "export function bumpValue(delta) {\n"
+    "  const b = new Box();\n"
+    "  b.value += delta;\n"
+    "}\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("filename", "source", "target_qn"),
+    [
+        pytest.param(
+            "box.ts", _TS_PAIR_RENAME_SRC, f"{PROJECT}.box.Box.value", id="ts-getter"
+        ),
+        pytest.param(
+            "box.ts",
+            _TS_PAIR_RENAME_SRC,
+            f"{PROJECT}.box.Box.value{cs.DUP_QN_MARKER}4",
+            id="ts-setter",
+        ),
+        pytest.param(
+            "box.js", _JS_PAIR_RENAME_SRC, f"{PROJECT}.box.Box.value", id="js-getter"
+        ),
+        pytest.param(
+            "box.js",
+            _JS_PAIR_RENAME_SRC,
+            f"{PROJECT}.box.Box.value{cs.DUP_QN_MARKER}4",
+            id="js-setter",
+        ),
+    ],
+)
+def test_default_rename_of_js_ts_accessor_pair_rewrites_decls_and_read_write_sites(
+    tmp_path: Path, filename: str, source: str, target_qn: str
+) -> None:
+    from codebase_rag.editing.rename import rename
+    from evals.cgr_graph import _StatefulIngestor
+
+    root = tmp_path / PROJECT
+    root.mkdir(parents=True, exist_ok=True)
+    (root / filename).write_text(source, encoding="utf-8")
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        target_qn,
+        "amount",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    assert report.verdict is not None
+    assert report.verdict.ok
+    assert (root / filename).read_text(encoding="utf-8") == source.replace(
+        "value", "amount"
+    )
