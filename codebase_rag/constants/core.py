@@ -285,6 +285,10 @@ EMBEDDINGS_PENDING_PROJECT_TEMPLATE = ".cgr-embeddings-pending-{digest}"
 # The vector store backend a project's points were last settled in, one file
 # per project for the same reason; likewise never written into the tree.
 EMBEDDINGS_STORE_PROJECT_TEMPLATE = ".cgr-embeddings-store-{digest}"
+# Per-project callable-flow closure state (callable-field sites/calls/ctors and
+# Go/C++ call-site fingerprints, issue #3835); one file per project in
+# state_dir, never written into the working tree.
+FLOW_STATE_PROJECT_TEMPLATE = ".cgr-flow-state-{digest}.json"
 # The marker an earlier build shared between every project of a checkout: a
 # JSON list of the projects owing a pass, or an empty file. Read so that each
 # still retries once, then split into the per-project files above.

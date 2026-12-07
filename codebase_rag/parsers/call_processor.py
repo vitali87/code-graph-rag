@@ -2937,6 +2937,8 @@ class CallProcessor:
         "_callable_flow",
         "_flow_bucket",
         "_field_sites",
+        "_field_call_names",
+        "_ctor_classes_by_file",
         "failed_call_files",
         "_call_file",
         "_io_processor",
@@ -3090,6 +3092,8 @@ class CallProcessor:
         # (`Spec(handler=h)`), as (class, keyword or position, function), by
         # the file holding them, for the same reason (issue #3781).
         self._field_sites: dict[Path, list[tuple[str, int | str, str]]] = {}
+        self._field_call_names: dict[Path, set[str]] = {}
+        self._ctor_classes_by_file: dict[Path, set[str]] = {}
         # Files whose call pass failed this run, whole or in one caller, for
         # the sync summary (issue #3173); `_call_file` is the file being walked.
         self.failed_call_files: set[Path] = set()
@@ -3518,11 +3522,12 @@ class CallProcessor:
         if language != cs.SupportedLanguage.PYTHON:
             return
         sites = self._field_sites[file_path] = []
+        self._ctor_classes_by_file[file_path] = set()
         try:
             module_qn = self._module_qn(
                 file_path, cached_relative_path(file_path, self.repo_path)
             )
-            self._collect_ctor_field_metadata(root_node, module_qn)
+            self._collect_ctor_field_metadata(root_node, module_qn, file_path)
             call_nodes = (
                 func_class_captures_cache[file_path].get(cs.CAPTURE_CALL)
                 if func_class_captures_cache is not None
@@ -3573,7 +3578,9 @@ class CallProcessor:
             site for sites in self._field_sites.values() for site in sites
         )
 
-    def _collect_ctor_field_metadata(self, root_node: Node, module_qn: str) -> None:
+    def _collect_ctor_field_metadata(
+        self, root_node: Node, module_qn: str, file_path: Path
+    ) -> None:
         # For every class in this file, record the ordered ctor param names
         # (__init__ params, or annotated class-body fields for
         # NamedTuple/dataclass classes without __init__) and the
@@ -3591,7 +3598,7 @@ class CallProcessor:
             if node.type == cs.TS_PY_FUNCTION_DEFINITION:
                 continue
             if node.type == cs.TS_PY_CLASS_DEFINITION:
-                self._visit_ctor_class(node, enclosing_qn, module_qn, stack)
+                self._visit_ctor_class(node, enclosing_qn, module_qn, file_path, stack)
             else:
                 stack.extend((c, enclosing_qn) for c in node.children)
 
@@ -3600,6 +3607,7 @@ class CallProcessor:
         node: Node,
         enclosing_qn: str | None,
         module_qn: str,
+        file_path: Path,
         stack: list[tuple[Node, str | None]],
     ) -> None:
         name_node = node.child_by_field_name(cs.FIELD_NAME)
@@ -3612,6 +3620,7 @@ class CallProcessor:
         # its nested classes resolve; skip metadata when unresolved.
         stack.extend((c, class_qn) for c in body.children)
         if class_qn is not None:
+            self._ctor_classes_by_file.setdefault(file_path, set()).add(class_qn)
             self._record_class_ctor_metadata(body, class_qn)
 
     def _ctor_class_qn(
@@ -3754,6 +3763,7 @@ class CallProcessor:
         # A re-walk describes the file's current source; appending to the old
         # records kept a removed call site's callback edge alive forever.
         self._flow_bucket = self._callable_flow[file_path] = _FileCallableFlow()
+        self._field_call_names[file_path] = set()
         self._call_file = file_path
 
         module_qn: str | None = None
@@ -13781,6 +13791,8 @@ class CallProcessor:
         recv, sep, field = call_name.rpartition(cs.SEPARATOR_DOT)
         if not sep:
             return
+        if self._call_file is not None:
+            self._field_call_names.setdefault(self._call_file, set()).add(field)
         recv_type = local_var_types.get(recv) if local_var_types else None
         targets = self._resolver.callable_field_targets(field, recv_type)
         if not targets:
@@ -15037,6 +15049,8 @@ class CallProcessor:
         # (issue #3787).
         flow = self._callable_flow.pop(file_path, None)
         self._field_sites.pop(file_path, None)
+        self._field_call_names.pop(file_path, None)
+        self._ctor_classes_by_file.pop(file_path, None)
         for qn in flow.param_callers if flow is not None else ():
             self._flow_param_names.pop(qn, None)
 
@@ -15045,6 +15059,30 @@ class CallProcessor:
         # since the last pass would otherwise outlive it.
         self._callable_flow.clear()
         self._field_sites.clear()
+        self._field_call_names.clear()
+        self._ctor_classes_by_file.clear()
+
+    def raw_field_sites_for(self, file_path: Path) -> list[tuple[str, int | str]]:
+        """Raw `(class_qn, key)` construction sites recorded in `file_path`."""
+        return [
+            (class_qn, key)
+            for class_qn, key, _func_qn in self._field_sites.get(file_path, ())
+        ]
+
+    def field_call_names_for(self, file_path: Path) -> set[str]:
+        return set(self._field_call_names.get(file_path, ()))
+
+    def ctor_classes_for(self, file_path: Path) -> set[str]:
+        return set(self._ctor_classes_by_file.get(file_path, ()))
+
+    def ctor_class_details(
+        self, class_qn: str
+    ) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...], tuple[str, ...]]:
+        return (
+            self._resolver.ctor_params_for(class_qn),
+            self._resolver.ctor_param_attrs_for(class_qn),
+            tuple(self._resolver.class_inheritance.get(class_qn, ())),
+        )
 
     def reset_js_receiver_bindings(self) -> None:
         # Despite the historical name this clears ALL per-run JS call-pass

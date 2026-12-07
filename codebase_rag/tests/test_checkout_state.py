@@ -124,9 +124,12 @@ def _as_an_older_cgr_left_it(repo: Path) -> dict[str, bytes]:
             (directory / name).unlink()
         else:
             os.replace(directory / name, repo / name)
-    stamps = cs.EMBEDDINGS_STORE_PROJECT_TEMPLATE.format(digest="*")
-    for stamp in directory.glob(stamps):
-        stamp.unlink()
+    for template in (
+        cs.EMBEDDINGS_STORE_PROJECT_TEMPLATE,
+        cs.FLOW_STATE_PROJECT_TEMPLATE,
+    ):
+        for stamp in directory.glob(template.format(digest="*")):
+            stamp.unlink()
     if directory.is_dir():
         directory.rmdir()
     return {
