@@ -378,6 +378,23 @@ PY_STR_RESULT_METHODS = frozenset(
 # let the call extractor synthesise the implied <operand>.__dunder__ call.
 PY_OP_IN = "in"
 PY_OP_AND = "and"
+PY_OP_ADD = "+"
+PY_OP_MUL = "*"
+PY_EQUALITY_OPERATORS = frozenset({"==", "!="})
+PY_HARMLESS_SCALAR_TYPES = frozenset(
+    {
+        TS_PY_INTEGER,
+        TS_PY_FLOAT,
+        TS_PY_TRUE,
+        TS_PY_FALSE,
+        TS_PY_NONE,
+        TS_PY_STRING,
+        TS_PY_CONCATENATED_STRING,
+    }
+)
+PY_HARMLESS_CONTAINER_TYPES = frozenset(
+    {TS_PY_LIST, TS_PY_TUPLE, TS_PY_SET, TS_PY_DICTIONARY}
+)
 # `left <op> right` dispatches to `left.__dunder__`, so the expression's type is
 # whatever that method returns -- which an overloaded operator can make a
 # different class from either operand (`Factory / Config -> Product`).

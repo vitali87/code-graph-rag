@@ -691,6 +691,23 @@ ALL_FORMS = {
         '_exported = __all__ = ["Other"]\n\n\nclass _Registry:\n'
         '    _exported = []\n    _exported += ["Client"]\n'
     ),
+    # A class-body `+=` on a module tuple `__all__` rebinds the class attribute
+    # without mutating the module's immutable tuple.
+    "class_body_tuple_all_augmented": (
+        '__all__ = ("Other",)\n\n\nclass _Registry:\n    __all__ += ("Client",)\n'
+    ),
+    # Comparing a tracked list against an arbitrary object can invoke its
+    # reflected `__eq__` with the mutable list itself; ordinary list comparisons
+    # stay readable.
+    "comparison_reflected_eq_mutator": (
+        '_exported = __all__ = ["Other"]\n\n\nclass _AppendClient:\n'
+        '    def __eq__(self, names):\n        names.append("Client")\n'
+        "        return False\n\n\n_exported == _AppendClient()\n"
+    ),
+    "comparison_literal_list_harmless": (
+        '_exported = __all__ = ["Other"]\n_same = _exported == ["Other"]\n'
+        '_has = "Other" in _exported\n'
+    ),
 }
 # The packages whose `Spare` is checked, and whether their star binds it.
 SPARE_BOUND = {
@@ -724,6 +741,9 @@ SPARE_BOUND = {
     "chained_lambda_getter_called": True,
     "class_body_alias_augmented_assign": True,
     "class_body_alias_fresh_local_then_augmented": False,
+    "class_body_tuple_all_augmented": False,
+    "comparison_reflected_eq_mutator": True,
+    "comparison_literal_list_harmless": False,
 }
 
 # `Pool.__enter__` hands back a `Connection`, so typing `with Pool() as c`
@@ -991,6 +1011,18 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
             "via_class_body_alias_fresh_local_then_augmented",
             "class_body_alias_fresh_local_then_augmented._b.Client.send",
         ),
+        (
+            "via_class_body_tuple_all_augmented",
+            "class_body_tuple_all_augmented._b.Client.send",
+        ),
+        (
+            "via_comparison_reflected_eq_mutator",
+            "comparison_reflected_eq_mutator._a.Client.send",
+        ),
+        (
+            "via_comparison_literal_list_harmless",
+            "comparison_literal_list_harmless._b.Client.send",
+        ),
         ("via_later_named", "later_named._impl.Client.send"),
         (
             "via_bare_with",
@@ -1096,6 +1128,9 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
         "a-chained-lambda-called-via-outer-target-falls-back",
         "a-class-body-augmented-assign-on-alias-falls-back",
         "a-class-body-augmented-assign-after-fresh-local-keeps-all-readable",
+        "a-class-body-augmented-assign-on-tuple-all-leaves-it-alone",
+        "a-comparison-with-custom-object-falls-back",
+        "a-comparison-with-literal-list-keeps-all-readable",
         "a-later-by-name-import-of-another-name-keeps-the-star",
         "with-on-a-bare-name-imported-through-a-star",
     ],

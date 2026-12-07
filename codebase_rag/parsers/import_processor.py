@@ -1934,7 +1934,9 @@ def _python_names(statement: Node, name: str) -> Iterator[Node]:
             yield node
 
 
-def _python_dunder_all_writes(statement: Node) -> Iterator[Node]:
+def _python_dunder_all_writes(
+    statement: Node, *, mutable_list: bool = True
+) -> Iterator[Node]:
     """Each `__all__` the statement rebinds or mutates that is the module's.
     One a def, class body, lambda or comprehension binds as its own is not,
     so a helper's local `__all__` leaves the module's list alone."""
@@ -1956,7 +1958,11 @@ def _python_dunder_all_writes(statement: Node) -> Iterator[Node]:
             continue
         if (
             use is _NameUse.MUTATE
-            or (use is _NameUse.BIND and _is_augmented_assign_target(name))
+            or (
+                mutable_list
+                and use is _NameUse.BIND
+                and _is_augmented_assign_target(name)
+            )
         ) and _python_class_body_reaches_module(name, scope, found, uses):
             yield name
 
@@ -2224,7 +2230,127 @@ def _python_callable_may_run(callable_node: Node, root: Node) -> bool:
     return False
 
 
-def _python_read_is_harmless(identifier: Node, statement: Node, root: Node) -> bool:
+def _unwrap_python_parens(node: Node) -> Node:
+    cur = node
+    while (
+        cur.type == cs.TS_PY_PARENTHESIZED_EXPRESSION and len(cur.named_children) == 1
+    ):
+        cur = cur.named_children[0]
+    return cur
+
+
+def _python_harmless_value(node: Node, aliases: Collection[str] = ()) -> bool:
+    """Whether `node` evaluates to a built-in scalar/container literal (or a
+    tracked `list[str]` alias) whose comparisons cannot invoke user code."""
+    cur = _unwrap_python_parens(node)
+    if cur.type in cs.PY_HARMLESS_SCALAR_TYPES:
+        return True
+    if cur.type == cs.TS_PY_IDENTIFIER:
+        return cur.text is not None and cur.text.decode() in aliases
+    if cur.type == cs.TS_PY_UNARY_OPERATOR:
+        arg = cur.child_by_field_name(cs.TS_FIELD_ARGUMENT)
+        return arg is not None and _unwrap_python_parens(arg).type in (
+            cs.TS_PY_INTEGER,
+            cs.TS_PY_FLOAT,
+        )
+    if cur.type in (cs.TS_PY_LIST, cs.TS_PY_TUPLE, cs.TS_PY_SET):
+        return all(
+            child.type == cs.TS_COMMENT or _python_harmless_value(child, aliases)
+            for child in cur.named_children
+        )
+    if cur.type == cs.TS_PY_DICTIONARY:
+        for child in cur.named_children:
+            if child.type == cs.TS_COMMENT:
+                continue
+            if child.type != cs.TS_PY_PAIR or len(child.named_children) != 2:
+                return False
+            if not all(
+                _python_harmless_value(part, aliases) for part in child.named_children
+            ):
+                return False
+        return True
+    return False
+
+
+def _python_comparison_is_harmless(
+    comp: Node, child: Node, aliases: Collection[str] = ()
+) -> bool:
+    operators = comp.children_by_field_name(cs.TS_FIELD_OPERATORS)
+    operator_ids = {op.id for op in operators}
+    operands = [
+        c
+        for c in comp.named_children
+        if c.id not in operator_ids and c.type != cs.TS_COMMENT
+    ]
+    if len(operands) != len(operators) + 1:
+        return False
+    for left, operator, right in zip(operands, operators, operands[1:]):
+        if child.id not in {left.id, right.id}:
+            continue
+        text = operator.text.decode() if operator.text is not None else ""
+        if cs.PY_OP_IN in text.split():
+            if left.id == child.id and (
+                _unwrap_python_parens(right).type not in cs.PY_HARMLESS_CONTAINER_TYPES
+                or not _python_harmless_value(right, aliases)
+            ):
+                return False
+            continue
+        if text not in cs.PY_COMPARISON_DUNDERS or left.id == right.id:
+            continue
+        other = right if left.id == child.id else left
+        if text in cs.PY_EQUALITY_OPERATORS:
+            if not _python_harmless_value(other, aliases):
+                return False
+        else:
+            unwrapped = _unwrap_python_parens(other)
+            is_list_or_alias = unwrapped.type == cs.TS_PY_LIST or (
+                unwrapped.type == cs.TS_PY_IDENTIFIER
+                and unwrapped.text is not None
+                and unwrapped.text.decode() in aliases
+            )
+            if not (is_list_or_alias and _python_harmless_value(other, aliases)):
+                return False
+    return True
+
+
+def _python_binary_is_harmless(
+    bop: Node, child: Node, aliases: Collection[str] = ()
+) -> bool:
+    op_node = bop.child_by_field_name(cs.FIELD_OPERATOR)
+    op_text = (
+        op_node.text.decode()
+        if op_node is not None and op_node.text is not None
+        else ""
+    )
+    left = bop.child_by_field_name(cs.TS_FIELD_LEFT)
+    right = bop.child_by_field_name(cs.TS_FIELD_RIGHT)
+    if left is None or right is None:
+        return False
+    other = _unwrap_python_parens(right if left.id == child.id else left)
+    if op_text == cs.PY_OP_ADD:
+        is_list_or_alias = other.type == cs.TS_PY_LIST or (
+            other.type == cs.TS_PY_IDENTIFIER
+            and other.text is not None
+            and other.text.decode() in aliases
+        )
+        return is_list_or_alias and _python_harmless_value(other, aliases)
+    if op_text == cs.PY_OP_MUL:
+        if other.type in (cs.TS_PY_INTEGER, cs.TS_PY_TRUE, cs.TS_PY_FALSE):
+            return True
+        if other.type == cs.TS_PY_UNARY_OPERATOR:
+            arg = other.child_by_field_name(cs.TS_FIELD_ARGUMENT)
+            return (
+                arg is not None and _unwrap_python_parens(arg).type == cs.TS_PY_INTEGER
+            )
+    return False
+
+
+def _python_read_is_harmless(
+    identifier: Node,
+    statement: Node,
+    root: Node,
+    aliases: Collection[str] = (),
+) -> bool:
     """Whether reading `identifier` (a mutable `__all__` list or alias) cannot
     bind another reference to that list or pass it to code that mutates it."""
     if _python_never_runs(identifier, _python_name_scope(identifier)):
@@ -2250,12 +2376,12 @@ def _python_read_is_harmless(identifier: Node, statement: Node, root: Node) -> b
         child, parent = parent, parent.parent
     if parent is None or parent.type == cs.TS_PY_EXPRESSION_STATEMENT:
         return True
-    if parent.type in (
-        cs.TS_PY_COMPARISON_OPERATOR,
-        cs.TS_PY_NOT_OPERATOR,
-        cs.TS_PY_BINARY_OPERATOR,
-    ):
+    if parent.type == cs.TS_PY_NOT_OPERATOR:
         return True
+    if parent.type == cs.TS_PY_COMPARISON_OPERATOR:
+        return _python_comparison_is_harmless(parent, child, aliases)
+    if parent.type == cs.TS_PY_BINARY_OPERATOR:
+        return _python_binary_is_harmless(parent, child, aliases)
     if (
         parent.type == cs.TS_PY_ASSERT_STATEMENT
         and len(parent.named_children) > 0
@@ -2302,7 +2428,7 @@ def _python_alias_escapes_or_writes(
 ) -> list[Node]:
     """Writes to a tracked alias of `__all__`, raising _UnreadableDunderAll (or
     _LateDunderAll) when the mutable list escapes into another binding or call."""
-    writes = list(_python_dunder_all_writes(statement))
+    writes = list(_python_dunder_all_writes(statement, mutable_list=mutable_list))
     saw_unreadable = False
     for alias in aliases:
         found: list[tuple[Node, _NameUse, Node]] = []
@@ -2327,7 +2453,7 @@ def _python_alias_escapes_or_writes(
             if not owns and not class_reaches:
                 continue
             if use is _NameUse.READ:
-                if not _python_read_is_harmless(node, statement, root):
+                if not _python_read_is_harmless(node, statement, root, aliases):
                     if _runs_later(node, statement):
                         if deferred_unsafe_reads is not None:
                             deferred_unsafe_reads.add(alias)
