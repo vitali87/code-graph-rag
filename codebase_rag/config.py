@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import reprlib
+import stat
 import subprocess
 from collections.abc import Collection, Mapping
 from dataclasses import asdict, dataclass
@@ -859,7 +861,87 @@ def trim_ignore_line(line: str) -> str:
     return line[:end].lstrip()
 
 
-def _read_ignore_lines(ignore_file: Path) -> tuple[str, ...]:
+def _nofollow_opener(path: str, flags: int) -> int:
+    return os.open(
+        path,
+        flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+    )
+
+
+def _nonblock_opener(path: str, flags: int) -> int:
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+
+
+def _read_bounded_regular_text(
+    path: Path,
+    *,
+    max_bytes: int,
+    encoding: str,
+    repo_root: Path | None,
+    reject_symlinks: bool,
+    read_error_template: str,
+) -> str | None:
+    """Read a regular UTF-8 file up to ``max_bytes`` with optional symlink/root confinement."""
+    try:
+        st = os.lstat(path) if reject_symlinks else path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        logger.warning(read_error_template.format(path=path, error=e))
+        return None
+    if reject_symlinks and stat.S_ISLNK(st.st_mode):
+        logger.warning(logs.CGR_FILE_SKIPPED_SYMLINK.format(path=path))
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISDIR(st.st_mode):
+            logger.warning(logs.CGR_FILE_SKIPPED_NON_REGULAR.format(path=path))
+        return None
+    if repo_root is not None:
+        try:
+            resolved_path = path.resolve()
+            resolved_root = repo_root.resolve()
+        except OSError as e:
+            logger.warning(read_error_template.format(path=path, error=e))
+            return None
+        if not resolved_path.is_relative_to(resolved_root):
+            logger.warning(logs.CGR_FILE_SKIPPED_OUTSIDE_REPO.format(path=path))
+            return None
+    if st.st_size > max_bytes:
+        logger.warning(
+            logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
+        )
+        return None
+    opener = _nofollow_opener if reject_symlinks else _nonblock_opener
+    try:
+        with open(path, "rb", opener=opener) as f:
+            fst = os.fstat(f.fileno())
+            if not stat.S_ISREG(fst.st_mode):
+                logger.warning(logs.CGR_FILE_SKIPPED_NON_REGULAR.format(path=path))
+                return None
+            if fst.st_size > max_bytes:
+                logger.warning(
+                    logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
+                )
+                return None
+            raw = f.read(max_bytes + 1)
+    except OSError as e:
+        logger.warning(read_error_template.format(path=path, error=e))
+        return None
+    if len(raw) > max_bytes:
+        logger.warning(
+            logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
+        )
+        return None
+    try:
+        return raw.decode(encoding)
+    except ValueError as e:
+        logger.warning(read_error_template.format(path=path, error=e))
+        return None
+
+
+def _read_ignore_lines(
+    ignore_file: Path, repo_root: Path | None = None
+) -> tuple[str, ...]:
     """The file's pattern lines in order, comments and blank lines dropped.
 
     A UTF-8 byte-order mark, which some editors save and git skips, is not
@@ -869,14 +951,17 @@ def _read_ignore_lines(ignore_file: Path) -> tuple[str, ...]:
     whose unignore it refuses: `!!` is a valid line, but the bare `!` left
     once its first `!` is dropped negates nothing.
     """
-    if not ignore_file.is_file():
+    content = _read_bounded_regular_text(
+        ignore_file,
+        max_bytes=cs.CGR_IGNORE_FILE_MAX_BYTES,
+        encoding=cs.ENCODING_UTF8_SIG,
+        repo_root=repo_root if repo_root is not None else ignore_file.parent,
+        reject_symlinks=True,
+        read_error_template=logs.CGRIGNORE_READ_FAILED,
+    )
+    if content is None:
         return ()
-    try:
-        with ignore_file.open(encoding=cs.ENCODING_UTF8_SIG) as f:
-            trimmed = [trim_ignore_line(line) for line in f]
-    except (OSError, ValueError) as e:
-        logger.warning(logs.CGRIGNORE_READ_FAILED.format(path=ignore_file, error=e))
-        return ()
+    trimmed = [trim_ignore_line(line) for line in io.StringIO(content)]
     lines: list[str] = []
     for line_number, line in enumerate(trimmed, start=1):
         if not line or line.startswith("#"):
@@ -923,12 +1008,14 @@ def _split_ignore_lines(lines: tuple[str, ...], ignore_file: Path) -> CgrignoreP
     return patterns
 
 
-def _load_ignore_file(ignore_file: Path) -> CgrignorePatterns:
-    return _split_ignore_lines(_read_ignore_lines(ignore_file), ignore_file)
+def _load_ignore_file(
+    ignore_file: Path, repo_root: Path | None = None
+) -> CgrignorePatterns:
+    return _split_ignore_lines(_read_ignore_lines(ignore_file, repo_root), ignore_file)
 
 
 def load_cgrignore_patterns(repo_path: Path) -> CgrignorePatterns:
-    return _load_ignore_file(repo_path / CGRIGNORE_FILENAME)
+    return _load_ignore_file(repo_path / CGRIGNORE_FILENAME, repo_path)
 
 
 def _gitignore_excludes(lines: tuple[str, ...], cancelled: frozenset[str]) -> set[str]:
@@ -966,9 +1053,9 @@ def load_ignore_patterns(repo_path: Path) -> CgrignorePatterns:
     # exclude of the same string. .gitignore's own `!` lines follow git
     # (`_gitignore_excludes`), and also rescue built-in exclusions.
     # ponytail: root .gitignore only.
-    cgr = _load_ignore_file(repo_path / CGRIGNORE_FILENAME)
+    cgr = _load_ignore_file(repo_path / CGRIGNORE_FILENAME, repo_path)
     git_file = repo_path / GITIGNORE_FILENAME
-    git_lines = _read_ignore_lines(git_file)
+    git_lines = _read_ignore_lines(git_file, repo_path)
     git = _split_ignore_lines(git_lines, git_file)
     return CgrignorePatterns(
         exclude=cgr.exclude | _gitignore_excludes(git_lines, cgr.unignore),
@@ -985,8 +1072,10 @@ def excludes_once_kept(repo_path: Path, keeps: frozenset[str]) -> frozenset[str]
     cancels included, tells it which keeps another line still excludes
     before it reports them saved.
     """
-    cgr = _ignore_patterns(_read_ignore_lines(repo_path / CGRIGNORE_FILENAME))
-    git_lines = _read_ignore_lines(repo_path / GITIGNORE_FILENAME)
+    cgr = _ignore_patterns(
+        _read_ignore_lines(repo_path / CGRIGNORE_FILENAME, repo_path)
+    )
+    git_lines = _read_ignore_lines(repo_path / GITIGNORE_FILENAME, repo_path)
     return frozenset(
         (cgr.exclude - keeps) | _gitignore_excludes(git_lines, cgr.unignore | keeps)
     )
@@ -1090,15 +1179,20 @@ CGR_INSTRUCTIONS_FILENAME = ".cgr.md"
 GLOBAL_CGR_INSTRUCTIONS_PATH = Path.home() / CGR_INSTRUCTIONS_FILENAME
 
 
-def _read_cgr_instructions_file(path: Path) -> str | None:
-    if not path.is_file():
+def _read_cgr_instructions_file(
+    path: Path, *, repo_root: Path | None = None
+) -> str | None:
+    content = _read_bounded_regular_text(
+        path,
+        max_bytes=cs.CGR_INSTRUCTIONS_MAX_BYTES,
+        encoding=cs.ENCODING_UTF8,
+        repo_root=repo_root,
+        reject_symlinks=repo_root is not None,
+        read_error_template=logs.CGR_INSTRUCTIONS_READ_FAILED,
+    )
+    if content is None:
         return None
-    try:
-        with path.open(encoding="utf-8") as f:
-            body = f.read().strip()
-    except OSError as e:
-        logger.warning(logs.CGR_INSTRUCTIONS_READ_FAILED.format(path=path, error=e))
-        return None
+    body = content.strip()
     return body or None
 
 
@@ -1143,7 +1237,7 @@ def _trust_store() -> Path:
 def repo_instructions(repo_path: Path) -> RepoInstructions | None:
     """The repository's own .cgr.md with its approval state, if it has one."""
     path = repo_path / CGR_INSTRUCTIONS_FILENAME
-    if (body := _read_cgr_instructions_file(path)) is None:
+    if (body := _read_cgr_instructions_file(path, repo_root=repo_path)) is None:
         return None
     return RepoInstructions(
         path,

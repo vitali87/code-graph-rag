@@ -365,6 +365,9 @@ TRUST_STORE_FILE_MODE = 0o600
 TRUST_STORE_DIR_MODE = 0o700
 # Between ~/.cgr.md and the repository's .cgr.md in the system prompt.
 CGR_INSTRUCTIONS_SEPARATOR = "\n\n---\n\n"
+# Size caps for repository-supplied instruction and ignore files.
+CGR_INSTRUCTIONS_MAX_BYTES = 64 * 1024
+CGR_IGNORE_FILE_MAX_BYTES = 1024 * 1024
 # Read only from the environment cgr starts with, never from `.env` in the
 # working directory, which usually belongs to the repository being analysed.
 ENVIRONMENT_ONLY_SETTINGS = frozenset(
