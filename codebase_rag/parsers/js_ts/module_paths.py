@@ -43,10 +43,14 @@ def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
             continue
         package_dir = Path(directory)
         manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
-        # This walk is not the indexer's, so it must leave out a pipe of this
-        # name, or a link to one, itself: the read below would block on it for
-        # good (#3721).
-        if not is_regular_file(manifest):
+        # This walk is not the indexer's, so it must leave out symlinks, pipes,
+        # and manifests resolving outside repo_path (#3721).
+        if manifest.is_symlink() or not is_regular_file(manifest):
+            continue
+        try:
+            if not manifest.resolve().is_relative_to(repo_path.resolve()):
+                continue
+        except OSError:
             continue
         try:
             manifest_data = loads_json(
@@ -106,7 +110,7 @@ def _package_module(
     conditions: frozenset[str] = frozenset(),
 ) -> str | None:
     targets = _manifest_targets(
-        _read_manifest(package_dir), subpath, require, conditions
+        _read_manifest(package_dir, repo_path), subpath, require, conditions
     )
     for target in targets.paths:
         if (module := _source_module(package_dir, target, repo_path)) is not None:
@@ -128,13 +132,20 @@ def _package_module(
     return None
 
 
-def _read_manifest(package_dir: Path) -> dict[str, JsonValue]:
+def _read_manifest(
+    package_dir: Path, repo_path: Path | None = None
+) -> dict[str, JsonValue]:
     manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
     # The watcher keeps the packages it found at start-up and reads one's
-    # manifest again on a later import; by then it can be a pipe, which the
-    # read below would block on for good (#3721).
-    if not is_regular_file(manifest):
+    # manifest again on a later import; reject symlinks, pipes, and escapes.
+    if manifest.is_symlink() or not is_regular_file(manifest):
         return {}
+    if repo_path is not None:
+        try:
+            if not manifest.resolve().is_relative_to(repo_path.resolve()):
+                return {}
+        except OSError:
+            return {}
     try:
         data = loads_json(manifest.read_text(encoding=cs.ENCODING_UTF8_SIG))
     except (OSError, ValueError):

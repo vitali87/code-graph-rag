@@ -98,3 +98,84 @@ def test_loopback_bind_without_token_is_fine() -> None:
 
 def test_non_loopback_bind_with_token_is_fine() -> None:
     _validate_http_exposure("0.0.0.0", "sekrit")
+
+
+def test_websocket_and_unknown_scopes_fail_closed() -> None:
+    called = False
+
+    async def _recording_app(scope: dict, receive: Any, send: Any) -> None:
+        nonlocal called
+        called = True
+        await _inner_app(scope, receive, send)
+
+    app = _require_bearer_auth(_recording_app, "sekrit")
+    sent: list[dict] = []
+
+    async def receive() -> dict:
+        return {}
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    asyncio.run(
+        app({"type": "websocket", "path": "/mcp", "headers": []}, receive, send)
+    )
+    assert not called
+    assert sent == [{"type": "websocket.close", "code": 1008}]
+
+    sent.clear()
+    asyncio.run(app({"type": "custom", "path": "/mcp", "headers": []}, receive, send))
+    assert not called
+    assert sent == []
+
+
+@pytest.mark.parametrize("bad_token", ["", "   ", " sekrit", "sekrit ", "\tsekrit\n"])
+def test_whitespace_or_untrimmed_auth_token_rejected(bad_token: str) -> None:
+    from pydantic import ValidationError
+
+    from codebase_rag.config import AppConfig
+
+    with pytest.raises(ValidationError, match="MCP_HTTP_AUTH_TOKEN"):
+        AppConfig(MCP_HTTP_AUTH_TOKEN=bad_token)
+
+    with pytest.raises(ValueError, match="MCP_HTTP_AUTH_TOKEN"):
+        _validate_http_exposure("127.0.0.1", bad_token)
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="symlinks require POSIX")
+def test_extract_source_code_and_js_manifest_reject_symlinks(
+    tmp_path: Any,
+) -> None:
+    from pathlib import Path
+
+    from codebase_rag.graph_updater import GraphUpdater
+    from codebase_rag.parsers.js_ts.module_paths import (
+        _read_manifest,
+        discover_js_workspace_packages,
+    )
+
+    repo = Path(tmp_path) / "repo"
+    repo.mkdir()
+    outside = Path(tmp_path) / "outside"
+    outside.mkdir()
+    secret_py = outside / "secret.py"
+    secret_py.write_text("SECRET = 'top-secret'\n", encoding="utf-8")
+    (repo / "linked.py").symlink_to(secret_py)
+
+    updater = GraphUpdater.__new__(GraphUpdater)
+    updater.repo_path = repo
+    updater.ast_cache = {}
+    assert updater._extract_source_code("proj.linked.f", "linked.py", 1, 1) is None
+    assert (
+        updater._extract_source_code("proj.outside.f", "../outside/secret.py", 1, 1)
+        is None
+    )
+
+    secret_pkg = outside / "package.json"
+    secret_pkg.write_text('{"name": "escaped-pkg"}', encoding="utf-8")
+    pkg_dir = repo / "packages" / "a"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "package.json").symlink_to(secret_pkg)
+
+    assert discover_js_workspace_packages(repo) == []
+    assert _read_manifest(pkg_dir, repo) == {}
