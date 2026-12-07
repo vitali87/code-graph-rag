@@ -34,8 +34,9 @@ def _commit(
     patcher: Patcher,
     repo_root: Path,
     verifier: Callable[[StagedTree], VerificationResult | bool | None] | None,
+    project: str | None = None,
 ) -> tuple[TransactionOutcome | None, list[str]]:
-    tx = EditTransaction(repo_root)
+    tx = EditTransaction(repo_root, project=project)
     results = patcher.stage_into(tx)
     broken = [key for key, result in results.items() if result.parses is False]
     if broken:
