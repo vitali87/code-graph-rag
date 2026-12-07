@@ -18,11 +18,17 @@ from __future__ import annotations
 
 import bisect
 import json
+import os
+import posixpath
+import stat
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
+from os.path import normcase
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, cast
 from urllib.parse import unquote, urlsplit
+
+from .. import constants as cs
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -109,6 +115,117 @@ def _parse_mappings(mappings: str) -> list[list[_Segment]]:
     return lines
 
 
+def _unc_host_share(posix_path: str) -> tuple[str, str] | None:
+    if not posix_path.startswith(cs.TRACE_UNC_PREFIX):
+        return None
+    parts = normcase(posix_path[len(cs.TRACE_UNC_PREFIX) :]).split("/")
+    if len(parts) < 2 or not parts[0] or not parts[1]:
+        return ("", "")
+    return (parts[0], parts[1])
+
+
+def _has_disallowed_unc_host(path: Path, resolved_root: Path | None) -> bool:
+    """Reject UNC paths whose host/share does not match ``resolved_root``.
+
+    Checked before any ``stat`` or ``resolve`` call so an untrusted path
+    cannot trigger outbound Windows SMB/WebDAV requests.
+    """
+    host_share = _unc_host_share(path.as_posix())
+    if host_share is None:
+        return False
+    if resolved_root is None:
+        return True
+    root_host_share = _unc_host_share(resolved_root.as_posix())
+    return root_host_share is None or host_share != root_host_share
+
+
+def _is_contained(resolved_path: Path, resolved_root: Path) -> bool:
+    """Whether ``resolved_path`` lies strictly under ``resolved_root``."""
+    root_prefix = normcase(resolved_root.as_posix()).rstrip("/") + "/"
+    return normcase(resolved_path.as_posix()).startswith(root_prefix)
+
+
+def _read_regular_file_bytes(
+    path: Path,
+    *,
+    max_bytes: int,
+    tail_only: bool = False,
+    resolved_root: Path | None = None,
+) -> tuple[bytes | None, bool]:
+    """Safely read bytes from a contained, non-symlink regular file.
+
+    Returns ``(data, exists_in_root)`` where ``exists_in_root`` is True when a
+    regular in-root file was present (even if it exceeded ``max_bytes``) and
+    False when missing, symlinked, non-regular, or outside ``resolved_root``.
+    """
+    if "\x00" in str(path) or _has_disallowed_unc_host(path, resolved_root):
+        return None, False
+    try:
+        lst = os.lstat(path)
+    except OSError:
+        return None, False
+    if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+        return None, False
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return None, False
+    if resolved_root is not None and not _is_contained(resolved, resolved_root):
+        return None, False
+    if not tail_only and lst.st_size > max_bytes:
+        return None, True
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(resolved, flags)
+    except OSError:
+        return None, False
+    try:
+        fh = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        with fh:
+            fst = os.fstat(fh.fileno())
+            if not stat.S_ISREG(fst.st_mode):
+                return None, False
+            if tail_only:
+                if fst.st_size > max_bytes:
+                    fh.seek(fst.st_size - max_bytes)
+                return fh.read(max_bytes), True
+            if fst.st_size > max_bytes:
+                return None, True
+            data = fh.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                return None, True
+            return data, True
+    except OSError:
+        return None, False
+
+
+def _resolve_contained_source(
+    base_dir: Path, source: str, resolved_root: Path | None
+) -> Path | None:
+    """Resolve a source-map ``sources`` entry without escaping ``resolved_root``."""
+    if not source or "\x00" in source:
+        return None
+    joined = base_dir / source
+    if _has_disallowed_unc_host(joined, resolved_root):
+        return None
+    try:
+        resolved = joined.resolve()
+    except OSError:
+        return None
+    if resolved_root is not None and not _is_contained(resolved, resolved_root):
+        return None
+    return resolved
+
+
 @dataclass(slots=True)
 class SourceMap:
     """A parsed source map able to relocate a generated position."""
@@ -116,6 +233,7 @@ class SourceMap:
     sources: list[str]
     lines: list[list[_Segment]]
     base_dir: Path
+    resolved_root: Path | None = None
 
     def original_position(
         self, generated_line: int, generated_column: int
@@ -140,17 +258,36 @@ class SourceMap:
         _column, source_index, source_line, _source_column = segments[index]
         if not 0 <= source_index < len(self.sources):
             return None
-        source_path = (self.base_dir / self.sources[source_index]).resolve()
+        source_path = _resolve_contained_source(
+            self.base_dir, self.sources[source_index], self.resolved_root
+        )
+        if source_path is None:
+            return None
         return source_path.as_posix(), source_line + 1
 
 
-def load_source_map(map_path: Path) -> SourceMap | None:
-    """Parse a source map file, or None if it is missing or malformed."""
+def _load_source_map_detailed(
+    map_path: Path, resolved_root: Path | None = None
+) -> tuple[SourceMap | None, bool]:
+    data, exists = _read_regular_file_bytes(
+        map_path,
+        max_bytes=cs.TRACE_MAX_SOURCEMAP_BYTES,
+        resolved_root=resolved_root,
+    )
+    if data is None:
+        return None, exists
     try:
-        raw = json.loads(map_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return _from_document(raw, map_path.parent)
+        raw = json.loads(data.decode("utf-8"))
+    except ValueError:
+        return None, True
+    return _from_document(raw, map_path.parent, resolved_root), True
+
+
+def load_source_map(map_path: Path, repo_root: Path | None = None) -> SourceMap | None:
+    """Parse a source map file, or None if it is missing or malformed."""
+    resolved_root = repo_root.resolve() if repo_root is not None else None
+    loaded, _ = _load_source_map_detailed(map_path, resolved_root)
+    return loaded
 
 
 def _nonneg_int(value: object) -> bool:
@@ -158,7 +295,7 @@ def _nonneg_int(value: object) -> bool:
 
 
 def _parse_section(
-    raw_section: object, base_dir: Path
+    raw_section: object, base_dir: Path, resolved_root: Path | None = None
 ) -> tuple[int, int, SourceMap] | None:
     """The generated line, column, and inner map of one index-map section."""
     if not isinstance(raw_section, dict):
@@ -172,7 +309,7 @@ def _parse_section(
     offset_column = offset_fields.get("column")
     if not _nonneg_int(offset_line) or not _nonneg_int(offset_column):
         return None
-    inner = _from_document(section.get("map"), base_dir)
+    inner = _from_document(section.get("map"), base_dir, resolved_root)
     if inner is None:
         return None
     return cast("int", offset_line), cast("int", offset_column), inner
@@ -206,7 +343,9 @@ def _place_section(
             )
 
 
-def _from_sections(sections: list[object], base_dir: Path) -> SourceMap | None:
+def _from_sections(
+    sections: list[object], base_dir: Path, resolved_root: Path | None = None
+) -> SourceMap | None:
     """Flatten a Source Map v3 index map's ``sections`` into one map.
 
     Each section places an inner map at a generated ``offset`` (line, column)
@@ -216,27 +355,35 @@ def _from_sections(sections: list[object], base_dir: Path) -> SourceMap | None:
     combined_sources: list[str] = []
     combined_lines: list[list[_Segment]] = []
     for raw_section in sections:
-        parsed = _parse_section(raw_section, base_dir)
+        parsed = _parse_section(raw_section, base_dir, resolved_root)
         if parsed is None:
             return None
         offset_line, offset_column, inner = parsed
         source_base = len(combined_sources)
         for source in inner.sources:
-            combined_sources.append((inner.base_dir / source).resolve().as_posix())
+            resolved = _resolve_contained_source(inner.base_dir, source, resolved_root)
+            combined_sources.append(resolved.as_posix() if resolved is not None else "")
         _place_section(inner, offset_line, offset_column, source_base, combined_lines)
     for line in combined_lines:
         line.sort()
-    return SourceMap(sources=combined_sources, lines=combined_lines, base_dir=base_dir)
+    return SourceMap(
+        sources=combined_sources,
+        lines=combined_lines,
+        base_dir=base_dir,
+        resolved_root=resolved_root,
+    )
 
 
-def _from_document(raw: object, base_dir: Path) -> SourceMap | None:
+def _from_document(
+    raw: object, base_dir: Path, resolved_root: Path | None = None
+) -> SourceMap | None:
     if not isinstance(raw, dict):
         return None
     document = cast(_JsonObject, raw)
     sections = document.get("sections")
     if isinstance(sections, list):
         # A Source Map v3 index map (bundler output) nests maps under sections.
-        return _from_sections(cast("list[object]", sections), base_dir)
+        return _from_sections(cast("list[object]", sections), base_dir, resolved_root)
     mappings = document.get("mappings")
     sources = document.get("sources")
     if not isinstance(mappings, str) or not isinstance(sources, list):
@@ -253,20 +400,28 @@ def _from_document(raw: object, base_dir: Path) -> SourceMap | None:
         sources=[str(source) for source in sources],
         lines=lines,
         base_dir=resolved_base,
+        resolved_root=resolved_root,
     )
 
 
-def _sniff_map_reference(js_path: Path) -> Path | None:
+def _sniff_map_reference(
+    js_path: Path, resolved_root: Path | None = None
+) -> Path | None:
     """The ``sourceMappingURL`` target of a generated file, if any.
 
     An inline ``data:`` map is not followed here (the profile's own file paths
-    already point at the generated file on disk); only external ``.map`` files
-    beside the generated output are resolved.
+    already point at the generated file on disk); only external relative
+    ``.map`` files inside the repository are resolved.
     """
-    try:
-        tail = js_path.read_text(encoding="utf-8", errors="replace").splitlines()[-5:]
-    except OSError:
+    raw_tail, _ = _read_regular_file_bytes(
+        js_path,
+        max_bytes=cs.TRACE_SOURCEMAP_TAIL_BYTES,
+        tail_only=True,
+        resolved_root=resolved_root,
+    )
+    if raw_tail is None:
         return None
+    tail = raw_tail.decode("utf-8", errors="replace").splitlines()[-5:]
     for line in reversed(tail):
         stripped = line.strip()
         if stripped.startswith(_SOURCE_MAP_URL_MARKER):
@@ -274,22 +429,51 @@ def _sniff_map_reference(js_path: Path) -> Path | None:
             if url.startswith(_INLINE_MAP_PREFIX):
                 return None
             # The reference is a URL: drop any ?query / #fragment and
-            # percent-decode before treating it as a filesystem path. A
-            # malformed URL (urlsplit raises on bad brackets) is simply ignored.
+            # percent-decode before treating it as a filesystem path. Reject
+            # any explicit scheme/authority, absolute path, or drive prefix.
             try:
-                relative = unquote(urlsplit(url).path)
+                parsed = urlsplit(url)
             except ValueError:
                 return None
-            if not relative:
+            if parsed.scheme or parsed.netloc:
                 return None
-            return (js_path.parent / relative).resolve()
+            relative = unquote(parsed.path)
+            if (
+                not relative
+                or "\x00" in relative
+                or relative.startswith(("/", "\\"))
+                or PureWindowsPath(relative).drive
+            ):
+                return None
+            candidate = js_path.parent / relative
+            if resolved_root is not None:
+                norm_cand = posixpath.normpath(candidate.as_posix())
+                root_prefix = normcase(resolved_root.as_posix()).rstrip("/") + "/"
+                if not normcase(norm_cand).startswith(root_prefix):
+                    return None
+            try:
+                lst = os.lstat(candidate)
+            except OSError:
+                return None
+            if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+                return None
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                return None
+            if resolved_root is not None and not _is_contained(resolved, resolved_root):
+                return None
+            return resolved
     return None
 
 
 class SourceMapIndex:
     """Lazily loads and caches the source map for each generated file."""
 
-    def __init__(self) -> None:
+    def __init__(self, repo_root: Path | None = None) -> None:
+        self._resolved_root: Path | None = (
+            repo_root.resolve() if repo_root is not None else None
+        )
         self._cache: dict[str, tuple[SourceMap | None, SourceMapOutcome]] = {}
 
     def _map_for(self, js_path: str) -> tuple[SourceMap | None, SourceMapOutcome]:
@@ -297,19 +481,35 @@ class SourceMapIndex:
             self._cache[js_path] = self._load(Path(js_path))
         return self._cache[js_path]
 
-    @staticmethod
-    def _load(path: Path) -> tuple[SourceMap | None, SourceMapOutcome]:
-        referenced = _sniff_map_reference(path)
+    def _load(self, path: Path) -> tuple[SourceMap | None, SourceMapOutcome]:
+        if "\x00" in str(path) or _has_disallowed_unc_host(path, self._resolved_root):
+            return None, SourceMapOutcome.NO_MAP
+        target = path
+        if self._resolved_root is not None:
+            try:
+                lst = os.lstat(path)
+            except OSError:
+                return None, SourceMapOutcome.NO_MAP
+            if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+                return None, SourceMapOutcome.NO_MAP
+            try:
+                resolved_js = path.resolve()
+            except OSError:
+                return None, SourceMapOutcome.NO_MAP
+            if not _is_contained(resolved_js, self._resolved_root):
+                return None, SourceMapOutcome.NO_MAP
+            target = resolved_js
+        referenced = _sniff_map_reference(target, self._resolved_root)
         candidates: Iterable[Path] = (
-            [referenced] if referenced else [path.with_name(path.name + ".map")]
+            [referenced] if referenced else [target.with_name(target.name + ".map")]
         )
         found = False
         for candidate in candidates:
-            if candidate.is_file():
+            loaded, exists = _load_source_map_detailed(candidate, self._resolved_root)
+            if exists:
                 found = True
-                loaded = load_source_map(candidate)
-                if loaded is not None:
-                    return loaded, SourceMapOutcome.RESOLVED
+            if loaded is not None:
+                return loaded, SourceMapOutcome.RESOLVED
         # A map file was present but every candidate failed to parse; otherwise
         # no map is referenced or sitting beside the generated file at all.
         return None, (SourceMapOutcome.MALFORMED if found else SourceMapOutcome.NO_MAP)

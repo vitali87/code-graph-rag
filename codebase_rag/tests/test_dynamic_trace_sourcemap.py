@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -14,6 +15,7 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
+from codebase_rag import constants as cs
 from codebase_rag.trace.cpuprofile import convert_cpuprofile
 from codebase_rag.trace.records import read_trace_file
 from codebase_rag.trace.sourcemap import SourceMapIndex, load_source_map
@@ -342,3 +344,142 @@ def test_index_returns_none_without_a_map(tmp_path):
     plain = tmp_path / "plain.js"
     plain.write_text("function f() {}\n")
     assert SourceMapIndex().remap(str(plain), 0, 0) is None
+
+
+class TestSourceMapContainmentSecurity:
+    """Source-map loading must stay confined to repo_root and regular files."""
+
+    @pytest.mark.parametrize(
+        "map_url",
+        [
+            "/etc/passwd",
+            "../../outside/evil.js.map",
+            "file:///etc/passwd",
+            "//attacker.invalid/share/evil.js.map",
+            "http://attacker.invalid/evil.js.map",
+            "C:\\Windows\\win.ini",
+        ],
+    )
+    def test_escaping_source_mapping_url_is_rejected(
+        self, tmp_path: Path, map_url: str
+    ) -> None:
+        repo = tmp_path / "repo"
+        dist = repo / "dist"
+        dist.mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "evil.js.map").write_text(_APP_JS_MAP, encoding="utf-8")
+        js = dist / "app.js"
+        js.write_text(f"// code\n//# sourceMappingURL={map_url}\n", encoding="utf-8")
+
+        assert SourceMapIndex(repo_root=repo).remap(str(js), 10, 12) is None
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks require POSIX")
+    def test_symlinked_js_and_map_files_are_rejected(self, tmp_path: Path) -> None:
+        repo = tmp_path / "repo"
+        dist = repo / "dist"
+        dist.mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        real_map = outside / "secret.js.map"
+        real_map.write_text(_APP_JS_MAP, encoding="utf-8")
+        real_js = outside / "real.js"
+        real_js.write_text(
+            "// code\n//# sourceMappingURL=secret.js.map\n", encoding="utf-8"
+        )
+
+        # Case 1: in-repo JS with symlinked sibling .map pointing outside.
+        js1 = dist / "one.js"
+        js1.write_text("// code\n", encoding="utf-8")
+        (dist / "one.js.map").symlink_to(real_map)
+        assert SourceMapIndex(repo_root=repo).remap(str(js1), 10, 12) is None
+
+        # Case 2: in-repo JS with explicit sourceMappingURL to a symlinked map.
+        js2 = dist / "two.js"
+        js2.write_text("// code\n//# sourceMappingURL=link.map\n", encoding="utf-8")
+        (dist / "link.map").symlink_to(real_map)
+        assert SourceMapIndex(repo_root=repo).remap(str(js2), 10, 12) is None
+
+        # Case 3: in-repo symlinked JS file pointing outside.
+        link_js = dist / "link.js"
+        link_js.symlink_to(real_js)
+        assert SourceMapIndex(repo_root=repo).remap(str(link_js), 10, 12) is None
+
+        # Case 4: in-repo symlinked directory pointing outside.
+        link_dir = repo / "linkdir"
+        link_dir.symlink_to(outside)
+        assert (
+            SourceMapIndex(repo_root=repo).remap(str(link_dir / "real.js"), 10, 12)
+            is None
+        )
+
+    def test_source_map_sources_and_source_root_cannot_escape_repo(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "repo"
+        dist = repo / "dist"
+        dist.mkdir(parents=True)
+        (dist / "escape.js").write_text(
+            "// code\n//# sourceMappingURL=escape.js.map\n", encoding="utf-8"
+        )
+        (dist / "escape.js.map").write_text(
+            json.dumps(
+                {
+                    "version": 3,
+                    "sourceRoot": "../../outside",
+                    "sources": ["secret.ts"],
+                    "names": [],
+                    "mappings": "AAAA",
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert (
+            SourceMapIndex(repo_root=repo).remap(str(dist / "escape.js"), 0, 0) is None
+        )
+
+        # Index map sections escaping repo_root must also be refused.
+        (dist / "idx.js").write_text(
+            "// code\n//# sourceMappingURL=idx.js.map\n", encoding="utf-8"
+        )
+        (dist / "idx.js.map").write_text(
+            json.dumps(
+                {
+                    "version": 3,
+                    "sections": [
+                        {
+                            "offset": {"line": 0, "column": 0},
+                            "map": {
+                                "version": 3,
+                                "sources": ["../../outside/secret.ts"],
+                                "names": [],
+                                "mappings": "AAAA",
+                            },
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert SourceMapIndex(repo_root=repo).remap(str(dist / "idx.js"), 0, 0) is None
+
+    def test_oversized_map_is_rejected(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(cs, "TRACE_MAX_SOURCEMAP_BYTES", 32)
+        map_path = _write_map(tmp_path)
+        assert load_source_map(map_path, repo_root=tmp_path) is None
+
+    @pytest.mark.skipif(os.name == "nt", reason="mkfifo requires POSIX")
+    def test_fifo_map_and_js_rejected_without_blocking(self, tmp_path: Path) -> None:
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        fifo_js = repo / "pipe.js"
+        os.mkfifo(fifo_js)
+        assert SourceMapIndex(repo_root=repo).remap(str(fifo_js), 0, 0) is None
+
+        js = repo / "app.js"
+        js.write_text("// code\n//# sourceMappingURL=pipe.map\n", encoding="utf-8")
+        fifo_map = repo / "pipe.map"
+        os.mkfifo(fifo_map)
+        assert SourceMapIndex(repo_root=repo).remap(str(js), 0, 0) is None
