@@ -1,7 +1,13 @@
+import ast
 import json
 import os
 import subprocess
+import sys
+import sysconfig
+import tempfile
 import time
+import types
+from functools import lru_cache
 from pathlib import Path
 from typing import TypedDict
 
@@ -12,21 +18,116 @@ from .. import logs as ls
 from ..types_defs import FunctionRegistryTrieProtocol
 
 
-def _python_module_has_entity(module_name: str, entity_name: str) -> bool:
-    # Whether importing `module_name` exposes a non-module `entity_name`.
-    try:
-        import importlib
-        import inspect
+def _collect_stmt_exports(stmts: list[ast.stmt], names: set[str]) -> None:
+    for node in stmts:
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                names.add(node.name)
+            case ast.Assign():
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        names.add(target.id)
+                        if target.id == cs.PY_DUNDER_ALL and isinstance(
+                            node.value, (ast.List, ast.Tuple, ast.Set)
+                        ):
+                            names.update(
+                                el.value
+                                for el in node.value.elts
+                                if isinstance(el, ast.Constant)
+                                and isinstance(el.value, str)
+                            )
+            case ast.AnnAssign(target=ast.Name(id=target_name)):
+                names.add(target_name)
+            case ast.AugAssign(
+                target=ast.Name(id=target_name),
+                value=ast.List(elts=elts) | ast.Tuple(elts=elts) | ast.Set(elts=elts),
+            ) if target_name == cs.PY_DUNDER_ALL:
+                names.update(
+                    el.value
+                    for el in elts
+                    if isinstance(el, ast.Constant) and isinstance(el.value, str)
+                )
+            case ast.ImportFrom():
+                for alias in node.names:
+                    if alias.name != cs.PY_WILDCARD_IMPORT:
+                        names.add(alias.asname or alias.name)
+            case ast.If():
+                _collect_stmt_exports(node.body, names)
+                _collect_stmt_exports(node.orelse, names)
+            case ast.Try():
+                _collect_stmt_exports(node.body, names)
+                for handler in node.handlers:
+                    _collect_stmt_exports(handler.body, names)
+                _collect_stmt_exports(node.orelse, names)
 
-        module = importlib.import_module(module_name)
-        if not hasattr(module, entity_name):
-            return False
-        obj = getattr(module, entity_name)
-        return (
-            inspect.isclass(obj) or inspect.isfunction(obj) or not inspect.ismodule(obj)
-        )
-    except (ImportError, AttributeError):
+
+@lru_cache(maxsize=256)
+def _py_stdlib_source_info(
+    module_name: str,
+) -> tuple[frozenset[str], frozenset[str]] | None:
+    stdlib_path = sysconfig.get_paths().get(cs.PY_SYSCONFIG_STDLIB_KEY)
+    if not stdlib_path:
+        return None
+    stdlib_dir = Path(stdlib_path)
+    pkg_dir = stdlib_dir / module_name
+    init_file = pkg_dir / cs.PKG_INIT_PY
+    mod_file = stdlib_dir / f"{module_name}{cs.EXT_PY}"
+    src = (
+        init_file if init_file.is_file() else (mod_file if mod_file.is_file() else None)
+    )
+    if src is None:
+        return None
+
+    submodules: set[str] = set()
+    if pkg_dir.is_dir():
+        try:
+            for child in pkg_dir.iterdir():
+                if child.suffix == cs.EXT_PY and child.name != cs.PKG_INIT_PY:
+                    submodules.add(child.stem)
+                elif child.is_dir() and (child / cs.PKG_INIT_PY).is_file():
+                    submodules.add(child.name)
+        except OSError:
+            pass
+
+    names: set[str] = set()
+    try:
+        tree = ast.parse(src.read_text(encoding=cs.ENCODING_UTF8))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return frozenset(), frozenset(submodules)
+
+    _collect_stmt_exports(tree.body, names)
+    return frozenset(names - submodules), frozenset(submodules)
+
+
+def _python_module_has_entity(module_name: str, entity_name: str) -> bool:
+    # Static classification only: never call `importlib.import_module` on
+    # names extracted from an untrusted repository.
+    if module_name not in sys.stdlib_module_names:
         return False
+    if (module_name, entity_name) in cs.PY_STDLIB_SUBMODULE_ATTRS:
+        return False
+
+    info = _py_stdlib_source_info(module_name)
+    if info is not None:
+        names, submodules = info
+        if entity_name in submodules:
+            return False
+        if entity_name in names:
+            return True
+        if loaded := sys.modules.get(module_name):
+            # Covers star-imports from C builtins (e.g. `os` importing `posix`)
+            # without executing any new import.
+            if hasattr(loaded, entity_name):
+                return not isinstance(getattr(loaded, entity_name), types.ModuleType)
+        return False
+
+    if loaded := sys.modules.get(module_name):
+        if hasattr(loaded, entity_name):
+            return not isinstance(getattr(loaded, entity_name), types.ModuleType)
+        return False
+
+    # C-extension / builtin stdlib modules are leaf modules with no submodules.
+    return entity_name.isidentifier() and not entity_name.startswith(cs.CHAR_UNDERSCORE)
 
 
 class StdlibCacheStats(TypedDict):
@@ -49,7 +150,11 @@ def _is_tool_available(tool_name: str) -> bool:
 
     try:
         subprocess.run(
-            [tool_name, "--version"], check=False, capture_output=True, timeout=2
+            [tool_name, cs.TOOL_VERSION_FLAG],
+            check=False,
+            capture_output=True,
+            timeout=2,
+            cwd=tempfile.gettempdir(),
         )
         _EXTERNAL_TOOLS[tool_name] = True
         return True
@@ -225,13 +330,13 @@ class StdlibExtractor:
         module_name = parts[0]
         entity_name = parts[-1]
 
-        if len(parts) >= 3 and self.repo_path and self.project_name:
-            try:
-                import importlib
-
-                importlib.import_module(module_name)
-            except ImportError:
-                return self._python_unimportable_entity_path(parts, full_qualified_name)
+        if (
+            len(parts) >= 3
+            and self.repo_path
+            and self.project_name
+            and module_name not in sys.stdlib_module_names
+        ):
+            return self._python_unimportable_entity_path(parts, full_qualified_name)
 
         if _python_module_has_entity(module_name, entity_name):
             module_path = cs.SEPARATOR_DOT.join(parts[:-1])
@@ -296,67 +401,8 @@ class StdlibExtractor:
     def _resolve_js_entity_module_path(
         self, parts: list[str], full_qualified_name: str
     ) -> str:
-        module_name = parts[0]
-        entity_name = parts[-1]
-
-        if _is_tool_available("node"):
-            try:
-                import os
-
-                node_script = """
-                    const moduleName = process.env.MODULE_NAME;
-                    const entityName = process.env.ENTITY_NAME;
-
-                    if (!moduleName || !entityName) {
-                        console.log(JSON.stringify({hasEntity: false, entityType: null}));
-                        process.exit(0);
-                    }
-
-                    try {
-                        const module = require(moduleName);
-                        const hasEntity = entityName in module;
-                        const entityType = hasEntity ? typeof module[entityName] : null;
-                        console.log(JSON.stringify({hasEntity, entityType}));
-                    } catch (e) {
-                        console.log(JSON.stringify({hasEntity: false, entityType: null}));
-                    }
-                    """
-
-                env = os.environ.copy()
-                env["MODULE_NAME"] = module_name
-                env["ENTITY_NAME"] = entity_name
-
-                subprocess_result = subprocess.run(
-                    ["node", "-e", node_script],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                    encoding=cs.ENCODING_UTF8,
-                    timeout=5,
-                    env=env,
-                )
-
-                if subprocess_result.returncode == 0:
-                    data = json.loads(subprocess_result.stdout.strip())
-                    if data[cs.JSON_KEY_HAS_ENTITY] and data[
-                        cs.JSON_KEY_ENTITY_TYPE
-                    ] in {
-                        cs.TS_FIELD_FUNCTION,
-                        cs.TS_FIELD_OBJECT,
-                    }:
-                        module_path = cs.SEPARATOR_DOT.join(parts[:-1])
-                        _cache_stdlib_result(
-                            cs.SupportedLanguage.JS, full_qualified_name, module_path
-                        )
-                        return module_path
-
-            except (
-                subprocess.TimeoutExpired,
-                subprocess.CalledProcessError,
-                json.JSONDecodeError,
-            ):
-                pass
-
+        # Static resolution only: never spawn `node -e require(...)` against
+        # an untrusted repository's identifiers or working directory.
         result = cs.SEPARATOR_DOT.join(parts[:-1])
         _cache_stdlib_result(cs.SupportedLanguage.JS, full_qualified_name, result)
         return result
@@ -368,142 +414,12 @@ class StdlibExtractor:
             return cached
 
         parts = full_qualified_name.split(cs.SEPARATOR_SLASH)
-        if len(parts) >= 2:
-            try:
-                import os
-
-                package_path = cs.SEPARATOR_SLASH.join(parts[:-1])
-                entity_name = parts[-1]
-
-                resolve_result = subprocess.run(
-                    ["go", "list", "-f", "{{.Dir}}", package_path],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                    encoding=cs.ENCODING_UTF8,
-                    timeout=5,
-                )
-
-                if resolve_result.returncode != 0:
-                    raise subprocess.CalledProcessError(
-                        resolve_result.returncode, resolve_result.args
-                    )
-
-                package_dir = resolve_result.stdout.strip()
-                if not package_dir:
-                    raise subprocess.CalledProcessError(1, ["go", "list"])
-
-                go_script = """
-package main
-
-import (
-    "encoding/json"
-    "fmt"
-    "go/doc"
-    "go/parser"
-    "go/token"
-    "os"
-)
-
-func main() {
-    packagePath := os.Getenv("PACKAGE_PATH")
-    entityName := os.Getenv("ENTITY_NAME")
-
-    if packagePath == "" || entityName == "" {
-        fmt.Print("{\"hasEntity\": false}")
-        return
-    }
-
-    fset := token.NewFileSet()
-    pkgs, err := parser.ParseDir(fset, packagePath, nil, parser.ParseComments)
-    if err != nil {
-        fmt.Print("{\"hasEntity\": false}")
-        return
-    }
-
-    for _, pkg := range pkgs {
-        d := doc.New(pkg, packagePath, doc.AllDecls)
-
-        // Check functions
-        for _, f := range d.Funcs {
-            if f.Name == entityName {
-                fmt.Print("{\"hasEntity\": true, \"entityType\": \"function\"}")
-                return
-            }
-        }
-
-        // Check types (structs, interfaces, etc.)
-        for _, t := range d.Types {
-            if t.Name == entityName {
-                fmt.Print("{\"hasEntity\": true, \"entityType\": \"type\"}")
-                return
-            }
-        }
-
-        // Check constants and variables
-        for _, v := range d.Vars {
-            for _, name := range v.Names {
-                if name == entityName {
-                    fmt.Print("{\"hasEntity\": true, \"entityType\": \"variable\"}")
-                    return
-                }
-            }
-        }
-
-        for _, c := range d.Consts {
-            for _, name := range c.Names {
-                if name == entityName {
-                    fmt.Print("{\"hasEntity\": true, \"entityType\": \"constant\"}")
-                    return
-                }
-            }
-        }
-    }
-
-    fmt.Print("{\"hasEntity\": false}")
-}
-                """
-
-                env = os.environ.copy()
-                env["PACKAGE_PATH"] = package_dir
-                env["ENTITY_NAME"] = entity_name
-
-                with subprocess.Popen(
-                    ["go", "run", "-"],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    encoding=cs.ENCODING_UTF8,
-                    env=env,
-                ) as proc:
-                    stdout, _ = proc.communicate(go_script, timeout=10)
-
-                    if proc.returncode == 0:
-                        data = json.loads(stdout.strip())
-                        if data[cs.JSON_KEY_HAS_ENTITY]:
-                            _cache_stdlib_result(
-                                cs.SupportedLanguage.GO,
-                                full_qualified_name,
-                                package_path,
-                            )
-                            return package_path
-
-            except (
-                subprocess.TimeoutExpired,
-                subprocess.CalledProcessError,
-                json.JSONDecodeError,
-                FileNotFoundError,
-            ):
-                pass
-
-            entity_name = parts[-1]
-            if entity_name[:1].isupper():
-                result = cs.SEPARATOR_SLASH.join(parts[:-1])
-                _cache_stdlib_result(
-                    cs.SupportedLanguage.GO, full_qualified_name, result
-                )
-                return result
+        if len(parts) >= 2 and parts[-1][:1].isupper():
+            # Exported Go identifiers are capitalized; never spawn `go list` or
+            # `go run` inside an untrusted repository's module context.
+            result = cs.SEPARATOR_SLASH.join(parts[:-1])
+            _cache_stdlib_result(cs.SupportedLanguage.GO, full_qualified_name, result)
+            return result
 
         _cache_stdlib_result(
             cs.SupportedLanguage.GO, full_qualified_name, full_qualified_name
@@ -633,79 +549,32 @@ func main() {
         return result
 
     def _extract_lua_stdlib_path(self, full_qualified_name: str) -> str:
+        if cached := _get_cached_stdlib_result(
+            cs.SupportedLanguage.LUA, full_qualified_name
+        ):
+            return cached
+
         parts = full_qualified_name.split(cs.SEPARATOR_DOT)
         if len(parts) >= 2:
             module_name = parts[0]
             entity_name = parts[-1]
-
-            try:
-                import os
-
-                lua_script = """
--- Get module and entity names from environment
-local module_name = os.getenv("MODULE_NAME")
-local entity_name = os.getenv("ENTITY_NAME")
-
-if not module_name or not entity_name then
-    print("hasEntity=false")
-    return
-end
-
--- Check built-in modules first (they're global tables in Lua)
-local module_table = _G[module_name]
-if module_table and type(module_table) == "table" then
-    local hasEntity = module_table[entity_name] ~= nil
-    if hasEntity then
-        print("hasEntity=true")
-    else
-        print("hasEntity=false")
-    end
-else
-    -- Try require for user modules
-    local success, loaded_module = pcall(require, module_name)
-    if success and type(loaded_module) == "table" then
-        local hasEntity = loaded_module[entity_name] ~= nil
-        if hasEntity then
-            print("hasEntity=true")
-        else
-            print("hasEntity=false")
-        end
-    else
-        print("hasEntity=false")
-    end
-end
-                """
-
-                env = os.environ.copy()
-                env["MODULE_NAME"] = module_name
-                env["ENTITY_NAME"] = entity_name
-
-                result = subprocess.run(
-                    ["lua", "-e", lua_script],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                    encoding=cs.ENCODING_UTF8,
-                    timeout=5,
-                    env=env,
-                )
-
-                if result.returncode == 0:
-                    output = result.stdout.strip()
-                    if "hasEntity=true" in output:
-                        return cs.SEPARATOR_DOT.join(parts[:-1])
-
-            except (
-                subprocess.TimeoutExpired,
-                subprocess.CalledProcessError,
-                FileNotFoundError,
+            # Static stdlib lookup only: never spawn `lua -e require(...)`
+            # where cwd-relative package.path executes repository code.
+            members = cs.LUA_STDLIB_MEMBERS.get(module_name)
+            if (
+                (members is not None and entity_name in members)
+                or entity_name[:1].isupper()
+                or entity_name in cs.LUA_STDLIB_MODULES
             ):
-                pass
+                result = cs.SEPARATOR_DOT.join(parts[:-1])
+                _cache_stdlib_result(
+                    cs.SupportedLanguage.LUA, full_qualified_name, result
+                )
+                return result
 
-            entity_name = parts[-1]
-            if entity_name[:1].isupper() or entity_name in cs.LUA_STDLIB_MODULES:
-                return cs.SEPARATOR_DOT.join(parts[:-1])
-
+        _cache_stdlib_result(
+            cs.SupportedLanguage.LUA, full_qualified_name, full_qualified_name
+        )
         return full_qualified_name
 
     def _extract_generic_stdlib_path(self, full_qualified_name: str) -> str:

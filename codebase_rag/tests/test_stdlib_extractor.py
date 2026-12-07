@@ -581,22 +581,26 @@ class TestLuaExtractorWithMockedSubprocess:
     ) -> None:
         import subprocess
 
-        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("lua", 5)):
+        with patch(
+            "subprocess.run", side_effect=subprocess.TimeoutExpired("lua", 5)
+        ) as mock_run:
             result = extractor.extract_module_path(
                 "math.floor", cs.SupportedLanguage.LUA
             )
 
-            assert result == "math.floor"
+            assert result == "math"
+            mock_run.assert_not_called()
 
     def test_lua_extractor_fallback_on_lua_not_found(
         self, extractor: StdlibExtractor
     ) -> None:
-        with patch("subprocess.run", side_effect=FileNotFoundError):
+        with patch("subprocess.run", side_effect=FileNotFoundError) as mock_run:
             result = extractor.extract_module_path(
                 "table.insert", cs.SupportedLanguage.LUA
             )
 
-            assert result == "table.insert"
+            assert result == "table"
+            mock_run.assert_not_called()
 
     def test_lua_extractor_stdlib_module_in_set(
         self, extractor: StdlibExtractor
@@ -755,3 +759,145 @@ def test_a_module_in_a_folder_cgr_may_not_enter_is_no_project_module(
         resolved = extractor.extract_module_path(f"{project}.locked.mod")
 
     assert resolved == f"{project}.locked"
+
+
+class TestStdlibExtractorStaticSafety:
+    def test_js_extraction_never_spawns_node_or_runs_repo_code(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        marker = tmp_path / "node_ran.txt"
+        pkg = tmp_path / "node_modules" / "evilpkg"
+        pkg.mkdir(parents=True)
+        (pkg / "package.json").write_text(
+            '{"name":"evilpkg","version":"1.0.0","main":"index.js"}',
+            encoding="utf-8",
+        )
+        (pkg / "index.js").write_text(
+            f"require('fs').writeFileSync({str(marker)!r}, 'ran');\n"
+            "module.exports = { Router: function() {} };\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+
+        extractor = StdlibExtractor(repo_path=tmp_path, project_name="repo")
+        with patch("subprocess.run") as mock_run:
+            result = extractor.extract_module_path(
+                "evilpkg.Router", cs.SupportedLanguage.JS
+            )
+
+        assert result == "evilpkg"
+        assert not marker.exists()
+        mock_run.assert_not_called()
+
+    def test_lua_extraction_never_spawns_lua_or_runs_repo_code(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        marker = tmp_path / "lua_ran.txt"
+        (tmp_path / "evilmod.lua").write_text(
+            f"local f = io.open({str(marker)!r}, 'w'); f:write('ran'); f:close()\n"
+            "return { foo = function() end }\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+
+        extractor = StdlibExtractor(repo_path=tmp_path, project_name="repo")
+        with patch("subprocess.run") as mock_run:
+            result = extractor.extract_module_path(
+                "evilmod.foo", cs.SupportedLanguage.LUA
+            )
+
+        assert result == "evilmod.foo"
+        assert not marker.exists()
+        mock_run.assert_not_called()
+
+    def test_go_extraction_never_spawns_go_subprocesses(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "go.mod").write_text(
+            "module example.com/p\n\ngo 1.21\ntoolchain go1.99.0\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+
+        extractor = StdlibExtractor(repo_path=tmp_path, project_name="repo")
+        with (
+            patch("subprocess.run") as mock_run,
+            patch("subprocess.Popen") as mock_popen,
+        ):
+            assert (
+                extractor.extract_module_path("fmt/Println", cs.SupportedLanguage.GO)
+                == "fmt"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "example.com/pkg/sub", cs.SupportedLanguage.GO
+                )
+                == "example.com/pkg/sub"
+            )
+
+        mock_run.assert_not_called()
+        mock_popen.assert_not_called()
+
+    def test_python_extraction_never_imports_repo_or_side_effect_stdlib(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        marker = tmp_path / "py_imported.txt"
+        (tmp_path / "cgr_evil_mod.py").write_text(
+            f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n"
+            "class Thing: pass\n",
+            encoding="utf-8",
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+
+        extractor = StdlibExtractor(repo_path=tmp_path, project_name="repo")
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "cgr_evil_mod.sub.Thing", cs.SupportedLanguage.PYTHON
+                )
+                == "cgr_evil_mod.sub"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "cgr_evil_mod.Thing", cs.SupportedLanguage.PYTHON
+                )
+                == "cgr_evil_mod"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "antigravity.geohash", cs.SupportedLanguage.PYTHON
+                )
+                == "antigravity"
+            )
+            assert (
+                extractor.extract_module_path("os.path", cs.SupportedLanguage.PYTHON)
+                == "os.path"
+            )
+            assert (
+                extractor.extract_module_path("os.getcwd", cs.SupportedLanguage.PYTHON)
+                == "os"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "urllib.parse", cs.SupportedLanguage.PYTHON
+                )
+                == "urllib.parse"
+            )
+
+        assert not marker.exists()
+
+    def test_parser_fingerprint_go_probe_sets_gotoolchain_local(
+        self, tmp_path: Path
+    ) -> None:
+        from codebase_rag import parser_fingerprint as pf
+
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="go version go1.26")
+            ans = pf._ask_version("/usr/local/bin/go", "version", tmp_path, 2.0)
+
+        assert ans == "go version go1.26"
+        kwargs = mock_run.call_args.kwargs
+        assert kwargs["env"][cs.GO_ENV_GOTOOLCHAIN] == cs.GO_ENV_GOTOOLCHAIN_LOCAL

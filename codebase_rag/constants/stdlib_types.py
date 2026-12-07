@@ -203,6 +203,16 @@ JS_FUNCTION_PROTOTYPE_METHODS = frozenset(
     {JS_METHOD_BIND, JS_METHOD_CALL, JS_METHOD_APPLY}
 )
 
+# Python stdlib module attributes that are themselves submodules (not leaf entities).
+PY_STDLIB_SUBMODULE_ATTRS: frozenset[tuple[str, str]] = frozenset({("os", "path")})
+PY_DUNDER_ALL = "__all__"
+PY_SYSCONFIG_STDLIB_KEY = "stdlib"
+PY_WILDCARD_IMPORT = "*"
+TOOL_VERSION_FLAG = "--version"
+GO_TOOL_NAME = "go"
+GO_ENV_GOTOOLCHAIN = "GOTOOLCHAIN"
+GO_ENV_GOTOOLCHAIN_LOCAL = "local"
+
 # Lua stdlib module names
 LUA_STDLIB_MODULES = frozenset(
     {
@@ -218,6 +228,190 @@ LUA_STDLIB_MODULES = frozenset(
         "bit32",
     }
 )
+
+# Static Lua 5.1-5.4 stdlib table members so Lua classification never spawns `lua -e`.
+LUA_STDLIB_MEMBERS: dict[str, frozenset[str]] = {
+    "string": frozenset(
+        {
+            "byte",
+            "char",
+            "dump",
+            "find",
+            "format",
+            "gfind",
+            "gmatch",
+            "gsub",
+            "len",
+            "lower",
+            "match",
+            "pack",
+            "packsize",
+            "rep",
+            "reverse",
+            "sub",
+            "unpack",
+            "upper",
+        }
+    ),
+    "math": frozenset(
+        {
+            "abs",
+            "acos",
+            "asin",
+            "atan",
+            "atan2",
+            "ceil",
+            "cos",
+            "cosh",
+            "deg",
+            "exp",
+            "floor",
+            "fmod",
+            "frexp",
+            "huge",
+            "ldexp",
+            "log",
+            "log10",
+            "max",
+            "maxinteger",
+            "min",
+            "mininteger",
+            "modf",
+            "pi",
+            "pow",
+            "rad",
+            "random",
+            "randomseed",
+            "sin",
+            "sinh",
+            "sqrt",
+            "tan",
+            "tanh",
+            "tointeger",
+            "type",
+            "ult",
+        }
+    ),
+    "table": frozenset(
+        {
+            "concat",
+            "insert",
+            "maxn",
+            "move",
+            "pack",
+            "remove",
+            "sort",
+            "unpack",
+        }
+    ),
+    "os": frozenset(
+        {
+            "clock",
+            "date",
+            "difftime",
+            "execute",
+            "exit",
+            "getenv",
+            "remove",
+            "rename",
+            "setlocale",
+            "time",
+            "tmpname",
+        }
+    ),
+    "io": frozenset(
+        {
+            "close",
+            "flush",
+            "input",
+            "lines",
+            "open",
+            "output",
+            "popen",
+            "read",
+            "stderr",
+            "stdin",
+            "stdout",
+            "tmpfile",
+            "type",
+            "write",
+        }
+    ),
+    "debug": frozenset(
+        {
+            "debug",
+            "getfenv",
+            "gethook",
+            "getinfo",
+            "getlocal",
+            "getmetatable",
+            "getregistry",
+            "getupvalue",
+            "getuservalue",
+            "setfenv",
+            "sethook",
+            "setlocal",
+            "setmetatable",
+            "setupvalue",
+            "setuservalue",
+            "traceback",
+            "upvalueid",
+            "upvaluejoin",
+        }
+    ),
+    "package": frozenset(
+        {
+            "config",
+            "cpath",
+            "loaded",
+            "loaders",
+            "loadlib",
+            "path",
+            "preload",
+            "searchers",
+            "searchpath",
+            "seeall",
+        }
+    ),
+    "coroutine": frozenset(
+        {
+            "close",
+            "create",
+            "isyieldable",
+            "resume",
+            "running",
+            "status",
+            "wrap",
+            "yield",
+        }
+    ),
+    "utf8": frozenset(
+        {
+            "char",
+            "charpattern",
+            "codepoint",
+            "codes",
+            "len",
+            "offset",
+        }
+    ),
+    "bit32": frozenset(
+        {
+            "arshift",
+            "band",
+            "bnot",
+            "bor",
+            "btest",
+            "bxor",
+            "extract",
+            "lrotate",
+            "lshift",
+            "replace",
+            "rrotate",
+            "rshift",
+        }
+    ),
+}
 
 # C++ stdlib namespace and type inference prefixes
 CPP_STD_NAMESPACE = "std"
