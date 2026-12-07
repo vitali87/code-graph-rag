@@ -483,3 +483,30 @@ class TestSourceMapContainmentSecurity:
         fifo_map = repo / "pipe.map"
         os.mkfifo(fifo_map)
         assert SourceMapIndex(repo_root=repo).remap(str(js), 0, 0) is None
+
+    def test_windows_normcase_preserves_unc_and_containment_checks(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import ntpath
+        from pathlib import PureWindowsPath
+
+        import codebase_rag.trace.sourcemap as sm
+
+        monkeypatch.setattr(sm, "normcase", ntpath.normcase)
+        monkeypatch.setattr(sm.os, "sep", "\\")
+        monkeypatch.setattr(sm.os.path, "normpath", ntpath.normpath)
+
+        assert sm._unc_host_share("//SERVER/Share/repo/dist/app.js") == (
+            "server",
+            "share",
+        )
+        assert sm._unc_host_share("//SERVER") == ("", "")
+        assert sm._unc_host_share("C:/repo/dist/app.js") is None
+
+        root = PureWindowsPath(r"C:\Repo")
+        inside = PureWindowsPath(r"C:\repo\dist\app.js.map")
+        escaped = PureWindowsPath(r"C:\Repo\dist\..\..\outside\secret.map")
+        sibling = PureWindowsPath(r"C:\Repo2\dist\app.js.map")
+        assert sm._is_contained(inside, root)  # type: ignore[arg-type]
+        assert not sm._is_contained(escaped, root)  # type: ignore[arg-type]
+        assert not sm._is_contained(sibling, root)  # type: ignore[arg-type]

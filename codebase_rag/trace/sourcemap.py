@@ -19,7 +19,6 @@ from __future__ import annotations
 import bisect
 import json
 import os
-import posixpath
 import stat
 from dataclasses import dataclass
 from enum import StrEnum
@@ -118,10 +117,12 @@ def _parse_mappings(mappings: str) -> list[list[_Segment]]:
 def _unc_host_share(posix_path: str) -> tuple[str, str] | None:
     if not posix_path.startswith(cs.TRACE_UNC_PREFIX):
         return None
-    parts = normcase(posix_path[len(cs.TRACE_UNC_PREFIX) :]).split("/")
+    # Split on POSIX separators BEFORE normcase: on Windows, normcase turns
+    # `/` into `\` before splitting, which would collapse the host/share parts.
+    parts = posix_path[len(cs.TRACE_UNC_PREFIX) :].split("/")
     if len(parts) < 2 or not parts[0] or not parts[1]:
         return ("", "")
-    return (parts[0], parts[1])
+    return (normcase(parts[0]), normcase(parts[1]))
 
 
 def _has_disallowed_unc_host(path: Path, resolved_root: Path | None) -> bool:
@@ -133,7 +134,7 @@ def _has_disallowed_unc_host(path: Path, resolved_root: Path | None) -> bool:
     host_share = _unc_host_share(path.as_posix())
     if host_share is None:
         return False
-    if resolved_root is None:
+    if resolved_root is None or host_share == ("", ""):
         return True
     root_host_share = _unc_host_share(resolved_root.as_posix())
     return root_host_share is None or host_share != root_host_share
@@ -141,8 +142,10 @@ def _has_disallowed_unc_host(path: Path, resolved_root: Path | None) -> bool:
 
 def _is_contained(resolved_path: Path, resolved_root: Path) -> bool:
     """Whether ``resolved_path`` lies strictly under ``resolved_root``."""
-    root_prefix = normcase(resolved_root.as_posix()).rstrip("/") + "/"
-    return normcase(resolved_path.as_posix()).startswith(root_prefix)
+    root_str = normcase(os.path.normpath(str(resolved_root)))
+    path_str = normcase(os.path.normpath(str(resolved_path)))
+    root_prefix = root_str.rstrip(os.sep) + os.sep
+    return path_str.startswith(root_prefix)
 
 
 def _read_regular_file_bytes(
@@ -446,11 +449,12 @@ def _sniff_map_reference(
             ):
                 return None
             candidate = js_path.parent / relative
-            if resolved_root is not None:
-                norm_cand = posixpath.normpath(candidate.as_posix())
-                root_prefix = normcase(resolved_root.as_posix()).rstrip("/") + "/"
-                if not normcase(norm_cand).startswith(root_prefix):
-                    return None
+            if _has_disallowed_unc_host(candidate, resolved_root):
+                return None
+            if resolved_root is not None and not _is_contained(
+                candidate, resolved_root
+            ):
+                return None
             try:
                 lst = os.lstat(candidate)
             except OSError:
