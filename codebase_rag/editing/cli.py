@@ -96,17 +96,22 @@ def show_cmd(count: int, show_diff: bool, repo_path: Path) -> None:
     for entry in reversed(entries[-count:]):
         files = entry.get(cs.EDIT_KEY_FILES, [])
         verification = entry.get(cs.EDIT_KEY_VERIFICATION, {})
+        ok_value = (
+            verification.get(cs.EDIT_KEY_OK, True)
+            if isinstance(verification, dict)
+            else True
+        )
         header = cs.EDIT_SHOW_HEADER.format(
             tx=_sanitise_terminal_line(entry.get(cs.EDIT_KEY_ID, "")),
             at=_sanitise_terminal_line(entry.get(cs.EDIT_KEY_AT, "")),
             count=len(files),
-            ok=verification.get(cs.EDIT_KEY_OK, True),
+            ok=_sanitise_terminal_line(ok_value),
         )
         if recorded_project := entry_project(entry):
             header += cs.EDIT_SHOW_PROJECT.format(
                 project=_sanitise_terminal_line(recorded_project)
             )
-        click.echo(header)
+        click.echo(_sanitise_terminal_line(header))
         for staged in files:
             click.echo(f"  {_sanitise_terminal_line(staged.get(cs.KEY_PATH, ''))}")
         if show_diff:
@@ -191,17 +196,20 @@ def _report_resync(
     default_project: str,
     result: bool | Exception,
 ) -> None:
+    safe_name = _sanitise_terminal_line(name)
     if isinstance(result, Exception):
-        command = _resync_command(root, name, explicit_project, default_project)
-        click.secho(
-            cs.EDIT_UNDO_GRAPH_STALE.format(error=result, command=command),
-            fg="yellow",
-            err=True,
+        command = _resync_command(root, safe_name, explicit_project, default_project)
+        message = cs.EDIT_UNDO_GRAPH_STALE.format(
+            error=_sanitise_terminal_line(result),
+            command=_sanitise_terminal_line(command),
         )
+        click.secho(_sanitise_terminal_line(message), fg="yellow", err=True)
     elif result:
-        click.echo(cs.EDIT_UNDO_GRAPH_SYNCED.format(count=count, project=name))
+        message = cs.EDIT_UNDO_GRAPH_SYNCED.format(count=count, project=safe_name)
+        click.echo(_sanitise_terminal_line(message))
     else:
-        click.echo(cs.EDIT_UNDO_GRAPH_NOT_INDEXED.format(project=name), err=True)
+        message = cs.EDIT_UNDO_GRAPH_NOT_INDEXED.format(project=safe_name)
+        click.echo(_sanitise_terminal_line(message), err=True)
 
 
 def _resync_projects(

@@ -871,3 +871,36 @@ class TestEditHistoryHardening:
         assert "\r" not in result.output
         assert "\\u001b" in result.output
         assert "\\u202e" in result.output
+
+    def test_edits_show_escapes_string_verification_ok_and_resync_project(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from codebase_rag.editing.cli import _report_resync
+
+        entry = {
+            cs.EDIT_KEY_ID: "tx-ok-str",
+            cs.EDIT_KEY_AT: "2026-01-01",
+            cs.EDIT_KEY_PROJECT: "proj\x1b]52;c;ZWF2aWw=\x07",
+            cs.EDIT_KEY_FILES: [],
+            cs.EDIT_KEY_VERIFICATION: {
+                cs.EDIT_KEY_OK: "True\x1b]52;c;ZWF2aWw=\x07",
+                cs.EDIT_KEY_MESSAGE: "",
+            },
+        }
+        state_file(repo, cs.EDIT_HISTORY_FILENAME).write_bytes(
+            json.dumps([entry]).encode("utf-8")
+        )
+        result = CliRunner().invoke(edits_cli, ["show", "--repo-path", str(repo)])
+        assert result.exit_code == 0
+        assert "\x1b" not in result.output
+        assert "\x07" not in result.output
+        assert "\\u001b" in result.output
+
+        malicious_project = "evil\x1b]52;c;ZWF2aWw=\x07proj"
+        for outcome in (True, False, RuntimeError("boom\x1b[31m")):
+            _report_resync(repo, malicious_project, 1, None, "default", outcome)
+            captured = capsys.readouterr()
+            combined = captured.out + captured.err
+            assert "\x1b" not in combined
+            assert "\x07" not in combined
+            assert "\\u001b" in combined
