@@ -1998,3 +1998,41 @@ def test_cpp_same_named_methods_and_lambda_comments_fingerprint() -> None:
     )
     assert fp_before == fp_comment
     assert fp_before != fp_swapped
+
+
+def test_missing_sidecar_held_construction_site_triggers_python_recovery(
+    temp_repo: Path,
+) -> None:
+    # CodeRabbit, PR #3900: when the flow sidecar is missing, an edited
+    # Python construction site whose interface fingerprint holds (e.g. a local
+    # loop/alias binding passed to `Spec(handler=cb)`) must still trigger
+    # Python recovery so an unchanged `fire(obj): obj.handler()` updates.
+    root = temp_repo / PROJECT
+    before = {
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": (
+            "from cbs import h1, h2\nfrom spec import Spec\n\n\n"
+            "def make():\n    for cb in (h1,):\n        return Spec(handler=cb)\n"
+        ),
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    for flow_file in state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+        cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+    ):
+        flow_file.unlink()
+
+    after = {
+        **before,
+        "site.py": (
+            "from cbs import h1, h2\nfrom spec import Spec\n\n\n"
+            "def make():\n    for cb in (h2,):\n        return Spec(handler=cb)\n"
+        ),
+    }
+    _apply_files(root, before, after)
+    _updater(store, root).run()
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))

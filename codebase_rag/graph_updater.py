@@ -1108,7 +1108,7 @@ def _python_file_needs_field_fallback(
     if key not in edited:
         return False
     if key in held:
-        return any(h.name in flow.calls.assigned for h in flow.calls.handed)
+        return bool(flow.calls.handed)
     if flow.classes or flow.ctor_specs or flow.calls.handed:
         return True
     existing = existing_paths()
