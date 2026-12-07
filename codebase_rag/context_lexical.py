@@ -321,7 +321,7 @@ def fuse_rrf(
     _accumulate_rrf(fused, (qn for qn, _score in lexical_ranked))
     query_idents = _extract_query_identifiers(query)
     if query_idents:
-        for qn in list(fused):
+        for qn in fused:
             if raw_names_by_qn.get(qn, frozenset()) & query_idents:
                 fused[qn] += _EXACT_IDENT_BONUS
     best_qn = min(fused, key=lambda qn: (-fused[qn], len(qn), qn))
