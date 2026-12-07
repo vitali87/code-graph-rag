@@ -961,7 +961,8 @@ def _read_ignore_lines(
     )
     if content is None:
         return ()
-    trimmed = [trim_ignore_line(line) for line in io.StringIO(content)]
+    # `newline=None` matches text-mode `open()` universal newlines (`\r\n`, `\r`, `\n`).
+    trimmed = [trim_ignore_line(line) for line in io.StringIO(content, newline=None)]
     lines: list[str] = []
     for line_number, line in enumerate(trimmed, start=1):
         if not line or line.startswith("#"):
