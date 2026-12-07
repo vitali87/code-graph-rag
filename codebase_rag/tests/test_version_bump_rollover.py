@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import TypedDict
 
@@ -33,23 +34,26 @@ def _bump(
     if bash is None:
         pytest.skip("the Ubuntu workflow requires bash")
     script = _bump_step()["run"]
-    env = {
-        **os.environ,
-        "GITHUB_OUTPUT": os.devnull,
-        "CURRENT": current,
-        "BUMP_TYPE": bump_type,
-    }
-    env.pop("MERGED", None)
-    if merged is not None:
-        env["MERGED"] = merged
-    return subprocess.run(
-        [bash, "-e", "-c", script],
-        capture_output=True,
-        text=True,
-        encoding=cs.ENCODING_UTF8,
-        env=env,
-        check=False,
-    )
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        env = {
+            **os.environ,
+            "GITHUB_OUTPUT": "github_output",
+            "CURRENT": current,
+            "BUMP_TYPE": bump_type,
+        }
+        env.pop("MERGED", None)
+        if merged is not None:
+            env["MERGED"] = merged
+        return subprocess.run(
+            [bash, "-e", "-c", script],
+            cwd=tmp_dir,
+            capture_output=True,
+            text=True,
+            encoding=cs.ENCODING_UTF8,
+            env=env,
+            check=False,
+        )
 
 
 def _new_version(
