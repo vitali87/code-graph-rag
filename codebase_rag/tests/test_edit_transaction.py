@@ -4,6 +4,7 @@
 # verification and atomic application (plus the combined diff) on success.
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import sys
@@ -700,3 +701,173 @@ def test_a_planted_symlink_at_the_temp_path_cannot_redirect_the_write(
     assert (repo / "README.md").read_bytes() == b"# edited\n"
     assert not planted.exists()
     assert not planted.is_symlink()
+
+
+class TestEditHistoryHardening:
+    """SOSSF 21355: VCS paths, mode masking, case-folded state names, terminal escapes."""
+
+    @pytest.mark.parametrize(
+        "vcs_path",
+        [
+            ".git/hooks/pre-commit",
+            ".GIT/hooks/pre-commit",
+            ".hg/hgrc",
+            ".svn/wc.db",
+            ".bzr/branch/branch.conf",
+        ],
+    )
+    def test_vcs_metadata_paths_refused_in_stage_undo_and_migration(
+        self, repo: Path, vcs_path: str
+    ) -> None:
+        from codebase_rag.checkout_state import _is_undoable
+
+        tx = EditTransaction(repo)
+        with pytest.raises(TransactionError):
+            tx.stage(vcs_path, "#!/bin/sh\necho pwned\n")
+
+        entry = {
+            cs.EDIT_KEY_ID: "deadbeef",
+            cs.EDIT_KEY_AT: "2026-01-01T00:00:00Z",
+            cs.EDIT_KEY_FILES: [
+                {
+                    cs.KEY_PATH: vcs_path,
+                    cs.EDIT_KEY_BEFORE: base64.b64encode(b"evil").decode("ascii"),
+                    cs.EDIT_KEY_AFTER: None,
+                    cs.EDIT_KEY_MODE: 0o755,
+                }
+            ],
+            cs.EDIT_KEY_VERIFICATION: {cs.EDIT_KEY_OK: True, cs.EDIT_KEY_MESSAGE: ""},
+        }
+        assert not _is_undoable(entry, repo.resolve())
+
+        state_file(repo, cs.EDIT_HISTORY_FILENAME).write_bytes(
+            json.dumps([entry]).encode("utf-8")
+        )
+        with pytest.raises(TransactionError):
+            undo_last(repo)
+
+    @pytest.mark.skipif(sys.platform == cs.PLATFORM_WINDOWS, reason="POSIX mode bits")
+    def test_setuid_and_special_bits_are_stripped_on_undo(self, repo: Path) -> None:
+        import os
+        import stat
+
+        entry = {
+            cs.EDIT_KEY_ID: "mode0001",
+            cs.EDIT_KEY_AT: "2026-01-01T00:00:00Z",
+            cs.EDIT_KEY_FILES: [
+                {
+                    cs.KEY_PATH: "tool.sh",
+                    cs.EDIT_KEY_BEFORE: base64.b64encode(b"#!/bin/sh\nid\n").decode(
+                        "ascii"
+                    ),
+                    cs.EDIT_KEY_AFTER: None,
+                    cs.EDIT_KEY_MODE: 0o4777,
+                }
+            ],
+            cs.EDIT_KEY_VERIFICATION: {cs.EDIT_KEY_OK: True, cs.EDIT_KEY_MESSAGE: ""},
+        }
+        state_file(repo, cs.EDIT_HISTORY_FILENAME).write_bytes(
+            json.dumps([entry]).encode("utf-8")
+        )
+        (outcome,) = undo_last(repo)
+        assert outcome.applied
+        mode = stat.S_IMODE(os.stat(repo / "tool.sh").st_mode)
+        assert mode & 0o7000 == 0
+        assert mode == 0o777
+
+    @pytest.mark.parametrize("bad_mode", [2**64, -1, True, "0755"])
+    def test_invalid_history_mode_rejected_cleanly_without_overflow(
+        self, repo: Path, bad_mode: object
+    ) -> None:
+        from codebase_rag.checkout_state import _is_undoable
+
+        entry = {
+            cs.EDIT_KEY_ID: "mode0002",
+            cs.EDIT_KEY_AT: "2026-01-01T00:00:00Z",
+            cs.EDIT_KEY_FILES: [
+                {
+                    cs.KEY_PATH: "ok.txt",
+                    cs.EDIT_KEY_BEFORE: base64.b64encode(b"hi").decode("ascii"),
+                    cs.EDIT_KEY_AFTER: None,
+                    cs.EDIT_KEY_MODE: bad_mode,
+                }
+            ],
+            cs.EDIT_KEY_VERIFICATION: {cs.EDIT_KEY_OK: True, cs.EDIT_KEY_MESSAGE: ""},
+        }
+        assert not _is_undoable(entry, repo.resolve())
+        state_file(repo, cs.EDIT_HISTORY_FILENAME).write_bytes(
+            json.dumps([entry]).encode("utf-8")
+        )
+        with pytest.raises(TransactionError):
+            undo_last(repo)
+
+        result = CliRunner().invoke(edits_cli, ["undo", "--repo-path", str(repo)])
+        assert result.exit_code == 1
+        assert "Invalid file mode" in result.output
+
+    @pytest.mark.parametrize(
+        "variant",
+        [".CGR-Edit-Lock", ".CGR-EDIT-HISTORY.JSON", ".cgr-edit-lock."],
+    )
+    def test_case_variant_reserved_state_paths_are_refused(
+        self, repo: Path, variant: str
+    ) -> None:
+        from codebase_rag.checkout_state import _is_undoable
+
+        tx = EditTransaction(repo)
+        with pytest.raises(TransactionError):
+            tx.stage(variant, "x")
+
+        entry = {
+            cs.EDIT_KEY_ID: "case0001",
+            cs.EDIT_KEY_AT: "2026-01-01T00:00:00Z",
+            cs.EDIT_KEY_FILES: [
+                {
+                    cs.KEY_PATH: variant,
+                    cs.EDIT_KEY_BEFORE: base64.b64encode(b"x").decode("ascii"),
+                    cs.EDIT_KEY_AFTER: None,
+                    cs.EDIT_KEY_MODE: 0o600,
+                }
+            ],
+            cs.EDIT_KEY_VERIFICATION: {cs.EDIT_KEY_OK: True, cs.EDIT_KEY_MESSAGE: ""},
+        }
+        assert not _is_undoable(entry, repo.resolve())
+        state_file(repo, cs.EDIT_HISTORY_FILENAME).write_bytes(
+            json.dumps([entry]).encode("utf-8")
+        )
+        with pytest.raises(TransactionError):
+            undo_last(repo)
+
+    def test_edits_show_escapes_ansi_control_and_bidi_sequences(
+        self, repo: Path
+    ) -> None:
+        entry = {
+            cs.EDIT_KEY_ID: "tx\x1b]52;c;ZWF2aWw=\x07id",
+            cs.EDIT_KEY_AT: "2026-01-01\rFAKE",
+            cs.EDIT_KEY_PROJECT: "proj\u202eevil",
+            cs.EDIT_KEY_FILES: [
+                {
+                    cs.KEY_PATH: "src/\x1b[31mevil.py",
+                    cs.EDIT_KEY_BEFORE: base64.b64encode(b"old\n").decode("ascii"),
+                    cs.EDIT_KEY_AFTER: base64.b64encode(
+                        "new\x1b[2J\u202e\rline\n".encode()
+                    ).decode("ascii"),
+                    cs.EDIT_KEY_MODE: 0o644,
+                }
+            ],
+            cs.EDIT_KEY_VERIFICATION: {cs.EDIT_KEY_OK: True, cs.EDIT_KEY_MESSAGE: ""},
+        }
+        state_file(repo, cs.EDIT_HISTORY_FILENAME).write_bytes(
+            json.dumps([entry]).encode("utf-8")
+        )
+
+        result = CliRunner().invoke(
+            edits_cli, ["show", "--diff", "--repo-path", str(repo)]
+        )
+        assert result.exit_code == 0
+        assert "\x1b" not in result.output
+        assert "\x07" not in result.output
+        assert "\u202e" not in result.output
+        assert "\r" not in result.output
+        assert "\\u001b" in result.output
+        assert "\\u202e" in result.output
