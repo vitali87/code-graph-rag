@@ -688,3 +688,63 @@ def test_post_edit_module_value_alias_stays_dangling_while_sibling_inline_clears
     assert ("runJs", "compute") in dangling
     assert ("untouched", "helper") in dangling
     assert ("inlined", "helper") not in dangling
+
+
+def test_deleted_module_cjs_require_stays_dangling_while_clean_inline_clears(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "util.js": "export function compute(x) {\n  return x + 1;\n}\n",
+        "whole_req.ts": (
+            'import { compute } from "./util";\n\n'
+            "export function runWhole(x: number): number {\n  return compute(x);\n}\n"
+        ),
+        "ts_req.ts": (
+            'import { compute } from "./util";\n\n'
+            "export function runTsReq(x: number): number {\n  return compute(x);\n}\n"
+        ),
+        "destruct_req.ts": (
+            'import { compute } from "./util";\n\n'
+            "export function runDestruct(x: number): number {\n  return compute(x);\n}\n"
+        ),
+        "clean.ts": (
+            'import { compute } from "./util";\n\n'
+            "export function runClean(x: number): number {\n  return compute(x);\n}\n"
+        ),
+    }
+    store, updater = _index(temp_repo, files)
+    (temp_repo / "util.js").unlink()
+    (temp_repo / "whole_req.ts").write_text(
+        'const calc = require("./util");\n\n'
+        "export function runWhole(x: number): number {\n  return calc(x);\n}\n",
+        encoding="utf-8",
+    )
+    (temp_repo / "ts_req.ts").write_text(
+        'import calc = require("./util");\n\n'
+        "export function runTsReq(x: number): number {\n  return calc(x);\n}\n",
+        encoding="utf-8",
+    )
+    (temp_repo / "destruct_req.ts").write_text(
+        'const { compute: calc } = require("./util");\n\n'
+        "export function runDestruct(x: number): number {\n  return calc(x);\n}\n",
+        encoding="utf-8",
+    )
+    (temp_repo / "clean.ts").write_text(
+        "export function runClean(x: number): number {\n  return x + 1;\n}\n",
+        encoding="utf-8",
+    )
+    paths = ["clean.ts", "destruct_req.ts", "ts_req.ts", "util.js", "whole_req.ts"]
+
+    delta = observe(
+        store.fetch_all,
+        PROJECT,
+        paths,
+        lambda: updater.reingest(paths),
+        repo_root=temp_repo,
+    )
+
+    dangling = _dangling(delta)
+    assert ("runWhole", "compute") in dangling
+    assert ("runTsReq", "compute") in dangling
+    assert ("runDestruct", "compute") in dangling
+    assert ("runClean", "compute") not in dangling

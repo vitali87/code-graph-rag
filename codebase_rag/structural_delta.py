@@ -1040,7 +1040,7 @@ def _node_str(node: Node | None) -> str:
 def _record_import_node_alias(cur: Node, names: set[str]) -> bool:
     """Record an alias introduced by `cur` into `names`, or False if untracked."""
     kind = cur.type
-    if kind in ("wildcard_import", "namespace_import"):
+    if kind in ("wildcard_import", "namespace_import", "import_require_clause"):
         return False
     if kind == "import_clause" and any(
         child.type == "identifier" for child in cur.named_children
@@ -1073,16 +1073,76 @@ def _collect_import_stmt_aliases(stmt: Node, names: set[str]) -> bool:
     return True
 
 
+def _is_cjs_require_call(node: Node | None) -> bool:
+    if node is None or node.type != cs.TS_CALL_EXPRESSION:
+        return False
+    fn = node.child_by_field_name(cs.FIELD_FUNCTION)
+    return (
+        fn is not None
+        and fn.type == cs.TS_IDENTIFIER
+        and _node_str(fn) == cs.JS_REQUIRE_KEYWORD
+    )
+
+
+def _is_dynamic_import_call(node: Node | None) -> bool:
+    if node is None or node.type != cs.TS_CALL_EXPRESSION:
+        return False
+    fn = node.child_by_field_name(cs.FIELD_FUNCTION)
+    return fn is not None and fn.type == "import"
+
+
+def _record_cjs_destructured_aliases(pattern: Node, names: set[str]) -> bool:
+    """Record aliases from `const { a: b } = require(...)`, or False if untracked."""
+    for child in pattern.named_children:
+        if child.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN:
+            continue
+        if child.type != cs.TS_PAIR_PATTERN:
+            return False
+        key = _node_str(child.child_by_field_name(cs.FIELD_KEY))
+        if key not in names:
+            continue
+        val = child.child_by_field_name(cs.FIELD_VALUE)
+        alias = _node_str(val)
+        if val is None or val.type != cs.TS_IDENTIFIER or not alias:
+            return False
+        names.add(alias)
+    return True
+
+
+def _collect_cjs_declarator_aliases(declarator: Node, names: set[str]) -> bool:
+    name_node = declarator.child_by_field_name(cs.FIELD_NAME)
+    if name_node is None or name_node.type != cs.TS_OBJECT_PATTERN:
+        return False
+    return _record_cjs_destructured_aliases(name_node, names)
+
+
+def _inspect_deleted_module_node(cur: Node, names: set[str]) -> bool | None:
+    """Check `cur` for deleted-module import/require aliases.
+
+    Returns True when handled (do not descend), False when an untracked alias
+    form is present, or None to keep walking children.
+    """
+    if cur.type in _IMPORT_STMT_TYPES:
+        return _collect_import_stmt_aliases(cur, names)
+    if cur.type == cs.TS_VARIABLE_DECLARATOR and _is_cjs_require_call(
+        cur.child_by_field_name(cs.FIELD_VALUE)
+    ):
+        return _collect_cjs_declarator_aliases(cur, names)
+    if _is_cjs_require_call(cur) or _is_dynamic_import_call(cur):
+        return False
+    return None
+
+
 def _collect_deleted_module_import_aliases(root: Node, names: set[str]) -> bool:
     """Fallback import scan when `callee_mod` was deleted from the after graph."""
     stack = [root]
     while stack:
         cur = stack.pop()
-        if cur.type in _IMPORT_STMT_TYPES:
-            if not _collect_import_stmt_aliases(cur, names):
-                return False
-            continue
-        stack.extend(cur.named_children)
+        handled = _inspect_deleted_module_node(cur, names)
+        if handled is False:
+            return False
+        if handled is None:
+            stack.extend(cur.named_children)
     return True
 
 
