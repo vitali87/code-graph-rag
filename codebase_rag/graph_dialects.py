@@ -201,7 +201,9 @@ class MemgraphDialect:
         return None
 
     def apply_memory_limit(self, query: str, mb: int) -> str:
-        masked = mask_literals_and_comments(query, unquote_identifiers=False)
+        masked = mask_literals_and_comments(
+            query, unquote_identifiers=False, preserve_length=True
+        )
         if match := _TRAILING_MEMORY_LIMIT_RE.search(masked):
             raw_num, raw_unit = match.group(1), match.group(2)
             if raw_num is not None:

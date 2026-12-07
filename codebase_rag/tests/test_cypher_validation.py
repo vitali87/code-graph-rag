@@ -327,6 +327,8 @@ class TestCypherResourceLimitsHardening:
             "MATCH (a)-[:CALLS]->{1,6}(b) RETURN a, b;",
             "MATCH ((a)-[:CALLS]->(b)){1,5} RETURN a, b;",
             "MATCH (a)-[:CALLS]->(b) RETURN (a.x + b.y) * 2, (a.x - b.y) + 1;",
+            "MATCH (n) RETURN (n.end_line - (n.start_line)) + 1 AS lines;",
+            "MATCH (n) RETURN ((n.end_line + 1) - (n.start_line + 2)) + 3 AS lines;",
         ],
     )
     def test_bounded_quantified_paths_and_arithmetic_still_pass(

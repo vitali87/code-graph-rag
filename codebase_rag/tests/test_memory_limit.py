@@ -79,3 +79,16 @@ class TestApplyMemoryLimit:
         query = f"MATCH (n) RETURN n {clause}"
         result = _apply_memory_limit(query, 512)
         assert result == "MATCH (n) RETURN n QUERY MEMORY LIMIT 512 MB;"
+
+    def test_replacing_trailing_limit_preserves_prefix_with_literals_and_comments(
+        self,
+    ) -> None:
+        query = (
+            "MATCH (n) WHERE n.name = 'foo' /* note */ RETURN n "
+            "QUERY MEMORY LIMIT UNLIMITED;"
+        )
+        result = _apply_memory_limit(query, 512)
+        assert (
+            result
+            == "MATCH (n) WHERE n.name = 'foo' /* note */ RETURN n QUERY MEMORY LIMIT 512 MB;"
+        )
