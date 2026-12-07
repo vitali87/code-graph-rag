@@ -55,7 +55,9 @@ from .signature_bind import (
     _text,
 )
 from .signature_contract import enforce_contract
+from .signature_go import GO
 from .signature_js_bind import JAVASCRIPT
+from .signature_rust import RUST
 from .signature_spec import (
     _CALL,
     _DEFINITION,
@@ -76,6 +78,7 @@ from .signature_spec import (
     _Source,
     _Unmapped,
 )
+from .signature_ts import TSX, TYPESCRIPT
 from .sites import AMBIGUOUS, call_node_at, hierarchy
 from .transaction import EditTransaction
 
@@ -126,7 +129,17 @@ class SignatureChanger:
         disk after planning may have moved under the recorded offsets.
         """
         patcher = Patcher(self.repo_root, parsers=self._parsers)
-        members = hierarchy(self.fetch_all, self.project, qn).members
+        found_hierarchy = hierarchy(self.fetch_all, self.project, qn)
+        if found_hierarchy.guessed and not allow_heuristic:
+            raise SignatureRefused(
+                cs.SIGNATURE_GUESSED_HIERARCHY.format(
+                    qn=qn,
+                    members=cs.SEPARATOR_COMMA_SPACE.join(
+                        sorted(found_hierarchy.guessed)
+                    ),
+                )
+            )
+        members = found_hierarchy.members
         headers = [self._header(member, patcher) for member in members]
         dialect = _DIALECTS[headers[0].language]
         old = headers[0].params
@@ -173,7 +186,11 @@ class SignatureChanger:
                     header.line,
                     header.col,
                     header.qn,
-                    cs.EdgeResolution.EXACT,
+                    (
+                        cs.EdgeResolution.HEURISTIC
+                        if header.qn in found_hierarchy.guessed
+                        else cs.EdgeResolution.EXACT
+                    ),
                 )
             )
         unmapped = self._collect_sites(
@@ -361,8 +378,12 @@ class SignatureChanger:
         if resolution in AMBIGUOUS and not allow_heuristic:
             raise _Unmapped(cs.SIGNATURE_SITE_GUESSED.format(resolution=resolution))
         # A call from another language reaches the definition through some
-        # binding layer this operation cannot read.
-        if get_language_for_extension(Path(path).suffix) != header.language:
+        # binding layer this operation cannot read. `.ts` and `.tsx` share one
+        # TypeScript dialect and commonly call across files.
+        site_language = get_language_for_extension(Path(path).suffix)
+        if site_language is None or not _same_dialect_family(
+            site_language, header.language
+        ):
             raise _Unmapped(cs.SIGNATURE_SITE_OTHER_LANGUAGE.format(path=path))
         dialect = _DIALECTS[header.language]
         try:
@@ -377,7 +398,7 @@ class SignatureChanger:
             if end_line is not None and end_col is not None
             else None
         )
-        root = self._parsers[header.language].parse(source).root_node
+        root = self._parsers[site_language].parse(source).root_node
         call = call_node_at(root, line, col, recorded_end)
         if call is None:
             raise _Unmapped(cs.SIGNATURE_SITE_NO_CALL)
@@ -468,11 +489,19 @@ class SignatureChanger:
                     files=cs.SEPARATOR_COMMA_SPACE.join(broken)
                 ),
             )
+        pre_unmapped = report.unmapped
+        staged_after = {staged.path: staged.after for staged in tx.staged}
         outcome = tx.commit()
+        post_unmapped = (
+            _shift_unmapped(pre_unmapped, edits, planned, staged_after)
+            if outcome.applied
+            else pre_unmapped
+        )
         report = report._replace(
             applied=outcome.applied,
             transaction_id=outcome.transaction_id,
             files=outcome.files,
+            unmapped=post_unmapped,
             diff=outcome.diff,
             message=outcome.message,
         )
@@ -485,7 +514,55 @@ class SignatureChanger:
                 repo_root=self.repo_root,
                 reingest=self.reingest,
             )
+            if not report.applied:
+                report = report._replace(unmapped=pre_unmapped)
         return report
+
+
+def _line_col_to_byte(source: bytes, line: int, col: int) -> int | None:
+    if line < 1 or col < 0:
+        return None
+    lines = source.splitlines(keepends=True)
+    if line > len(lines):
+        return None
+    offset = sum(len(ln) for ln in lines[: line - 1]) + col
+    return offset if offset <= len(source) else None
+
+
+def _byte_to_line_col(source: bytes, offset: int) -> tuple[int, int]:
+    clamped = max(0, min(offset, len(source)))
+    prefix = source[:clamped]
+    line = prefix.count(b"\n") + 1
+    last_nl = prefix.rfind(b"\n")
+    return line, clamped - (last_nl + 1)
+
+
+def _shift_unmapped(
+    unmapped: Sequence[UnmappedSite],
+    edits: Sequence[_Edit],
+    planned: Patcher,
+    staged_after: Mapping[str, bytes | None],
+) -> tuple[UnmappedSite, ...]:
+    """Project each unmapped site's `(line, col)` past earlier edits in its file."""
+    by_path: dict[str, list[tuple[int, int]]] = {}
+    for edit in edits:
+        delta = len(edit.text.encode(cs.ENCODING_UTF8)) - (edit.span[1] - edit.span[0])
+        by_path.setdefault(edit.path, []).append((edit.span[1], delta))
+    shifted: list[UnmappedSite] = []
+    for site in unmapped:
+        path_edits = by_path.get(site.path)
+        after = staged_after.get(site.path)
+        if not path_edits or after is None or site.line is None or site.col is None:
+            shifted.append(site)
+            continue
+        offset = _line_col_to_byte(planned.source(site.path), site.line, site.col)
+        if offset is None:
+            shifted.append(site)
+            continue
+        new_offset = offset + sum(delta for end, delta in path_edits if end <= offset)
+        new_line, new_col = _byte_to_line_col(after, new_offset)
+        shifted.append(site._replace(line=new_line, col=new_col))
+    return tuple(shifted)
 
 
 def _python_site_arguments(header: _Header, call: Node, source: bytes) -> Node:
@@ -584,6 +661,20 @@ def _imported_as(node: Node, source: bytes, alias: str) -> str | None:
     return None
 
 
+_TS_FAMILY = frozenset({cs.SupportedLanguage.TS, cs.SupportedLanguage.TSX})
+
+
+def _same_dialect_family(
+    site_language: cs.SupportedLanguage | None,
+    header_language: cs.SupportedLanguage,
+) -> bool:
+    if site_language is None:
+        return False
+    return site_language == header_language or (
+        site_language in _TS_FAMILY and header_language in _TS_FAMILY
+    )
+
+
 _DIALECTS: dict[cs.SupportedLanguage, SignatureDialect] = {
     cs.SupportedLanguage.PYTHON: SignatureDialect(
         find_definition=_find_definition,
@@ -598,6 +689,10 @@ _DIALECTS: dict[cs.SupportedLanguage, SignatureDialect] = {
         render_arguments=_render_arguments,
     ),
     cs.SupportedLanguage.JS: JAVASCRIPT,
+    cs.SupportedLanguage.TS: TYPESCRIPT,
+    cs.SupportedLanguage.TSX: TSX,
+    cs.SupportedLanguage.GO: GO,
+    cs.SupportedLanguage.RUST: RUST,
 }
 
 
