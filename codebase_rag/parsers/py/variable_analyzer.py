@@ -269,13 +269,78 @@ else:
     _VarBase = object
 
 
+_UNION_WRAPPER_RE = re.compile(r"^(?:[\w.]+\.)?(?:Union|Optional)\[(.+)\]$")
+
+
+def _split_top_level(text: str, sep: str) -> list[str]:
+    """Split `text` on `sep` only outside `[...]` / `(...)` nesting."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(text):
+        if ch in "([":
+            depth += 1
+        elif ch in ")]" and depth > 0:
+            depth -= 1
+        elif ch == sep and depth == 0:
+            parts.append(text[start:idx])
+            start = idx + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _strip_outer_parens(text: str) -> str:
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        balanced = True
+        for idx, ch in enumerate(text[:-1]):
+            if ch in "([":
+                depth += 1
+            elif ch in ")]":
+                depth -= 1
+                if depth == 0:
+                    balanced = False
+                    break
+        if not balanced:
+            break
+        text = text[1:-1].strip()
+    return text
+
+
+def _collect_union_parts(text: str, out: list[str]) -> None:
+    cleaned = _strip_outer_parens(text.strip())
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
+        cleaned = _strip_outer_parens(cleaned[1:-1].strip())
+    if not cleaned or cleaned == cs.PY_NONE:
+        return
+    pipe_parts = _split_top_level(cleaned, cs.PY_UNION_SEPARATOR)
+    if len(pipe_parts) > 1:
+        for part in pipe_parts:
+            _collect_union_parts(part, out)
+        return
+    if match := _UNION_WRAPPER_RE.match(cleaned):
+        for part in _split_top_level(match.group(1), ","):
+            _collect_union_parts(part, out)
+        return
+    if cleaned not in out:
+        out.append(cleaned)
+
+
+def python_union_members(type_str: str) -> list[str]:
+    """Non-None members of a Python union annotation, preserving order (#3639).
+
+    Handles PEP 604 `A | B`, `A | None`, `Union[A, B]`, `typing.Union[A, B]`,
+    `Optional[A | B]`, quoted forward refs, and nested generics without
+    splitting inside brackets.
+    """
+    out: list[str] = []
+    _collect_union_parts(type_str, out)
+    return out
+
+
 def _union_members(type_str: str) -> list[str]:
     """The non-None members of a type as written, in order: `A | None | B` -> [A, B]."""
-    return [
-        member
-        for part in type_str.split(cs.PY_UNION_SEPARATOR)
-        if (member := part.strip()) and member != cs.PY_NONE
-    ]
+    return python_union_members(type_str)
 
 
 def _non_none_members(type_str: str) -> frozenset[str]:
@@ -401,6 +466,16 @@ class PythonVariableAnalyzerMixin(_VarBase):
     _available_classes_cache: dict[str, list[str]]
     _class_member_type_cache: dict[str, dict[str, str]]
     class_inheritance: dict[str, list[str]]
+
+    def annotated_parameter_types(self, caller_node: ASTNode) -> dict[str, str]:
+        """Declared parameter annotations on `caller_node` (excluding name guesses)."""
+        params_node = caller_node.child_by_field_name(cs.TS_FIELD_PARAMETERS)
+        if not params_node:
+            return {}
+        declared: dict[str, str] = {}
+        for param in params_node.children:
+            self._process_parameter(param, declared)
+        return declared
 
     def _infer_parameter_types(
         self, caller_node: ASTNode, local_var_types: dict[str, str], module_qn: str
