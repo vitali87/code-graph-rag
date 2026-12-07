@@ -4432,3 +4432,134 @@ async def test_the_rename_handler_uses_the_guarded_reingest(tmp_path: Path) -> N
         "the rename handler passed the updater's raw reingest, so a crash "
         "mid-run leaves a partial graph with no marker recording it"
     )
+
+
+class TestProjectionWhitelistAndPositiveOwnership:
+    """Scoped Cypher must reject non-plain projections and enforce positive QN ownership."""
+
+    @pytest.mark.parametrize(
+        "cypher",
+        [
+            # Map projections hide property reads without `<entity>.<prop>`.
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, b { .name } AS leak",
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, b { .* } AS leak",
+            # Subscript property access escapes dot-notation matching.
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, b['name'] AS leak",
+            'MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, b["name"] AS leak',
+            # Backtick-escaped property reads escape identifier regex.
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, b.`name` AS leak",
+            # Entity-inspecting functions and bare entity returns.
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, properties(b) AS leak",
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, labels(b) AS leak",
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, keys(b) AS leak",
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, b AS leak",
+            # Comprehensions and UNWIND.
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, [x IN [b] | x.name] AS leak",
+            "MATCH (b:Function) UNWIND [b.name] AS x RETURN x",
+            # Labels without a `qualified_name` property cannot attribute rows.
+            "MATCH (f:File) RETURN f.qualified_name AS qn, f.path AS path",
+            "MATCH (d:Folder) RETURN d.qualified_name AS qn, d.path AS path",
+            "MATCH (p:Project) RETURN p.qualified_name AS qn, p.name AS name",
+            "MATCH (e:ExternalPackage) RETURN e.qualified_name AS qn, e.name AS name",
+            "MATCH (r:Resource) RETURN r.qualified_name AS qn, r.name AS name",
+        ],
+    )
+    def test_bypass_projections_and_unqualified_labels_are_refused(
+        self, cypher: str
+    ) -> None:
+        from codebase_rag.tools.codebase_query import requires_project_evidence
+
+        assert not requires_project_evidence(cypher, ALPHA)
+
+    @pytest.mark.parametrize(
+        "cypher",
+        [
+            "MATCH (n:Function) RETURN DISTINCT n.qualified_name AS qn, n.name AS name",
+            "MATCH (n:Function) RETURN 'tag, with comma' AS tag, n.qualified_name AS qn",
+            "MATCH (f:File)-[:CONTAINS]->(m:Module) RETURN m.qualified_name AS qn",
+        ],
+    )
+    def test_legitimate_distinct_and_literal_queries_stay_allowed(
+        self, cypher: str
+    ) -> None:
+        from codebase_rag.tools.codebase_query import requires_project_evidence
+
+        evidence = requires_project_evidence(cypher, ALPHA)
+        assert evidence
+        assert evidence.required_qn_keys == ("qn",)
+
+    @pytest.mark.asyncio
+    async def test_unlabeled_null_qn_and_custom_project_names_are_dropped(
+        self,
+    ) -> None:
+        """Even if an unlabeled query returns File/Folder NULL QNs or a foreign
+        custom (non-derived) project name, positive ownership drops them."""
+        from unittest.mock import MagicMock
+
+        from codebase_rag.tools.codebase_query import create_query_tool
+
+        cypher_gen = MagicMock()
+
+        async def _generate(_query: str) -> str:
+            return "MATCH (n) RETURN n.qualified_name AS qn, n.path AS path"
+
+        cypher_gen.generate = _generate
+        ingestor = MagicMock()
+        ingestor.fetch_read_only = MagicMock(
+            return_value=[
+                {"qn": f"{ALPHA}.mod.fn", "path": "alpha/mod.py"},
+                # File/Folder/Project node with NULL qualified_name.
+                {"qn": None, "path": "/secret-beta/auth.py"},
+                # Foreign project with a custom CLI name (no `__<8hex>` digest).
+                {"qn": "custom_other_repo.auth.login", "path": "other/auth.py"},
+                # Foreign derived project.
+                {"qn": f"{BETA}.mod.fn", "path": "beta/mod.py"},
+            ]
+        )
+
+        tool = create_query_tool(ingestor, cypher_gen, project_name=ALPHA)
+        result = await tool.function("list all nodes")
+
+        assert result.results == [{"qn": f"{ALPHA}.mod.fn", "path": "alpha/mod.py"}]
+
+    @pytest.mark.asyncio
+    async def test_optional_match_null_second_entity_is_dropped(self) -> None:
+        from unittest.mock import MagicMock
+
+        from codebase_rag.tools.codebase_query import create_query_tool
+
+        cypher_gen = MagicMock()
+
+        async def _generate(_query: str) -> str:
+            return (
+                "MATCH (a:Function) OPTIONAL MATCH (b) "
+                "RETURN a.qualified_name AS a_qn, b.qualified_name AS b_qn, b.path AS path"
+            )
+
+        cypher_gen.generate = _generate
+        ingestor = MagicMock()
+        ingestor.fetch_read_only = MagicMock(
+            return_value=[
+                {
+                    "a_qn": f"{ALPHA}.mod.fn",
+                    "b_qn": None,
+                    "path": "/secret-beta/config.py",
+                },
+                {
+                    "a_qn": f"{ALPHA}.mod.fn",
+                    "b_qn": f"{ALPHA}.mod.helper",
+                    "path": "alpha/mod.py",
+                },
+            ]
+        )
+
+        tool = create_query_tool(ingestor, cypher_gen, project_name=ALPHA)
+        result = await tool.function("optional match")
+
+        assert result.results == [
+            {
+                "a_qn": f"{ALPHA}.mod.fn",
+                "b_qn": f"{ALPHA}.mod.helper",
+                "path": "alpha/mod.py",
+            }
+        ]

@@ -69,7 +69,22 @@ CYPHER_WHERE_KEYWORD = "WHERE"
 # inside "STARTS WITH" -- the predicate scoping requires -- and inside
 # "ENDS WITH", which prompts.py line 64 recommends for matching a symbol
 # by its short name. Both must survive.
-CYPHER_UNANALYSABLE_PATTERN = r"\bUNION\b|\bCALL\b|(?<!STARTS )(?<!ENDS )\bWITH\b"
+CYPHER_UNANALYSABLE_PATTERN = (
+    r"\bUNION\b|\bCALL\b|\bUNWIND\b|(?<!STARTS )(?<!ENDS )\bWITH\b"
+)
+# Characters that cannot appear outside string literals/comments in a plain
+# scoped RETURN projection: map projections (`b { .name }`), subscripts
+# (`b['name']`), comprehensions (`[...]`), and backtick-escaped identifiers.
+CYPHER_DISALLOWED_PROJECTION_CHARS = frozenset({"{", "}", "[", "]", "`"})
+CYPHER_IDENT_PATTERN = r"[A-Z_][A-Z0-9_]*"
+CYPHER_PLAIN_PROPERTY_PATTERN = r"[A-Z_][A-Z0-9_]*\.[A-Z_][A-Z0-9_]*"
+CYPHER_NUMERIC_LITERAL_PATTERN = r"-?[0-9]+(?:\.[0-9]+)?"
+CYPHER_QUOTED_STRING_PATTERN = r"(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")"
+# Graph node labels that never carry a `qualified_name` property; projecting
+# `<alias>.qualified_name` on one always returns NULL.
+CYPHER_UNQUALIFIED_NODE_LABELS = frozenset(
+    {"FILE", "FOLDER", "PROJECT", "EXTERNALPACKAGE", "RESOURCE"}
+)
 # Separates a projection term from its alias.
 CYPHER_ALIAS_KEYWORD = " AS "
 CYPHER_POST_RETURN_KEYWORDS = (" ORDER BY", " SKIP ", " LIMIT ", " UNION")
