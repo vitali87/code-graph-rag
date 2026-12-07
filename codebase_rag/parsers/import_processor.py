@@ -2239,14 +2239,41 @@ def _unwrap_python_parens(node: Node) -> Node:
     return cur
 
 
-def _python_harmless_value(node: Node, aliases: Collection[str] = ()) -> bool:
+def _python_is_module_alias_read(
+    node: Node, statement: Node, aliases: Collection[str]
+) -> bool:
+    """Whether `node` is a read of a tracked module-level alias in `aliases`
+    rather than a local or class-local binding that shadows the same name."""
+    if node.type != cs.TS_PY_IDENTIFIER or node.text is None:
+        return False
+    alias = node.text.decode()
+    if alias not in aliases:
+        return False
+    found: list[tuple[Node, _NameUse, Node]] = []
+    uses: dict[int, set[_NameUse]] = {}
+    for candidate in _python_names(statement, alias):
+        use = _python_name_use(candidate)
+        walrus = (
+            candidate.parent is not None
+            and candidate.parent.type == cs.TS_PY_NAMED_EXPRESSION
+        )
+        scope = _python_name_scope(candidate, walrus=walrus and use is _NameUse.BIND)
+        uses.setdefault(scope.id, set()).add(use)
+        found.append((candidate, use, scope))
+    scope = _python_name_scope(node)
+    return _python_module_owns(scope, uses)
+
+
+def _python_harmless_value(
+    node: Node, statement: Node, aliases: Collection[str] = ()
+) -> bool:
     """Whether `node` evaluates to a built-in scalar/container literal (or a
     tracked `list[str]` alias) whose comparisons cannot invoke user code."""
     cur = _unwrap_python_parens(node)
     if cur.type in cs.PY_HARMLESS_SCALAR_TYPES:
         return True
     if cur.type == cs.TS_PY_IDENTIFIER:
-        return cur.text is not None and cur.text.decode() in aliases
+        return _python_is_module_alias_read(cur, statement, aliases)
     if cur.type == cs.TS_PY_UNARY_OPERATOR:
         arg = cur.child_by_field_name(cs.TS_FIELD_ARGUMENT)
         return arg is not None and _unwrap_python_parens(arg).type in (
@@ -2255,7 +2282,8 @@ def _python_harmless_value(node: Node, aliases: Collection[str] = ()) -> bool:
         )
     if cur.type in (cs.TS_PY_LIST, cs.TS_PY_TUPLE, cs.TS_PY_SET):
         return all(
-            child.type == cs.TS_COMMENT or _python_harmless_value(child, aliases)
+            child.type == cs.TS_COMMENT
+            or _python_harmless_value(child, statement, aliases)
             for child in cur.named_children
         )
     if cur.type == cs.TS_PY_DICTIONARY:
@@ -2265,7 +2293,8 @@ def _python_harmless_value(node: Node, aliases: Collection[str] = ()) -> bool:
             if child.type != cs.TS_PY_PAIR or len(child.named_children) != 2:
                 return False
             if not all(
-                _python_harmless_value(part, aliases) for part in child.named_children
+                _python_harmless_value(part, statement, aliases)
+                for part in child.named_children
             ):
                 return False
         return True
@@ -2273,7 +2302,7 @@ def _python_harmless_value(node: Node, aliases: Collection[str] = ()) -> bool:
 
 
 def _python_comparison_is_harmless(
-    comp: Node, child: Node, aliases: Collection[str] = ()
+    comp: Node, child: Node, statement: Node, aliases: Collection[str] = ()
 ) -> bool:
     operators = comp.children_by_field_name(cs.TS_FIELD_OPERATORS)
     operator_ids = {op.id for op in operators}
@@ -2291,7 +2320,7 @@ def _python_comparison_is_harmless(
         if cs.PY_OP_IN in text.split():
             if left.id == child.id and (
                 _unwrap_python_parens(right).type not in cs.PY_HARMLESS_CONTAINER_TYPES
-                or not _python_harmless_value(right, aliases)
+                or not _python_harmless_value(right, statement, aliases)
             ):
                 return False
             continue
@@ -2299,22 +2328,23 @@ def _python_comparison_is_harmless(
             continue
         other = right if left.id == child.id else left
         if text in cs.PY_EQUALITY_OPERATORS:
-            if not _python_harmless_value(other, aliases):
+            if not _python_harmless_value(other, statement, aliases):
                 return False
         else:
             unwrapped = _unwrap_python_parens(other)
-            is_list_or_alias = unwrapped.type == cs.TS_PY_LIST or (
-                unwrapped.type == cs.TS_PY_IDENTIFIER
-                and unwrapped.text is not None
-                and unwrapped.text.decode() in aliases
+            is_list_or_alias = (
+                unwrapped.type == cs.TS_PY_LIST
+                or _python_is_module_alias_read(unwrapped, statement, aliases)
             )
-            if not (is_list_or_alias and _python_harmless_value(other, aliases)):
+            if not (
+                is_list_or_alias and _python_harmless_value(other, statement, aliases)
+            ):
                 return False
     return True
 
 
 def _python_binary_is_harmless(
-    bop: Node, child: Node, aliases: Collection[str] = ()
+    bop: Node, child: Node, statement: Node, aliases: Collection[str] = ()
 ) -> bool:
     op_node = bop.child_by_field_name(cs.FIELD_OPERATOR)
     op_text = (
@@ -2328,12 +2358,10 @@ def _python_binary_is_harmless(
         return False
     other = _unwrap_python_parens(right if left.id == child.id else left)
     if op_text == cs.PY_OP_ADD:
-        is_list_or_alias = other.type == cs.TS_PY_LIST or (
-            other.type == cs.TS_PY_IDENTIFIER
-            and other.text is not None
-            and other.text.decode() in aliases
+        is_list_or_alias = other.type == cs.TS_PY_LIST or _python_is_module_alias_read(
+            other, statement, aliases
         )
-        return is_list_or_alias and _python_harmless_value(other, aliases)
+        return is_list_or_alias and _python_harmless_value(other, statement, aliases)
     if op_text == cs.PY_OP_MUL:
         if other.type in (cs.TS_PY_INTEGER, cs.TS_PY_TRUE, cs.TS_PY_FALSE):
             return True
@@ -2379,9 +2407,9 @@ def _python_read_is_harmless(
     if parent.type == cs.TS_PY_NOT_OPERATOR:
         return True
     if parent.type == cs.TS_PY_COMPARISON_OPERATOR:
-        return _python_comparison_is_harmless(parent, child, aliases)
+        return _python_comparison_is_harmless(parent, child, statement, aliases)
     if parent.type == cs.TS_PY_BINARY_OPERATOR:
-        return _python_binary_is_harmless(parent, child, aliases)
+        return _python_binary_is_harmless(parent, child, statement, aliases)
     if (
         parent.type == cs.TS_PY_ASSERT_STATEMENT
         and len(parent.named_children) > 0
@@ -2654,7 +2682,9 @@ def _python_name_has_deferred_hazard_after(
                 continue
             if use in (_NameUse.MUTATE, _NameUse.BIND):
                 return True
-            if use is _NameUse.READ and not _python_read_is_harmless(node, stmt, root):
+            if use is _NameUse.READ and not _python_read_is_harmless(
+                node, stmt, root, (name,)
+            ):
                 return True
     return False
 

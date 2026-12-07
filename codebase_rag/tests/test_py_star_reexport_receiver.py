@@ -712,6 +712,16 @@ ALL_FORMS = {
         '__all__ = ("Other",)\n\n\ndef _register():\n    class _Registry:\n'
         '        __all__ += ["Client"]\n\n\n__all__ = ["Other"]\n_register()\n'
     ),
+    "comparison_shadowed_class_local_alias": (
+        '_exported = __all__ = ["Other"]\n\n\nclass _AppendClient:\n'
+        '    def __eq__(self, names):\n        names.append("Client")\n'
+        "        return False\n\n\nclass _Registry:\n"
+        "    _exported = _AppendClient()\n    __all__ == _exported\n"
+    ),
+    "deferred_self_comparison_before_reassigned_all": (
+        '__all__ = ("Other",)\n\n\ndef _inspect():\n    return __all__ == __all__\n'
+        '\n\n__all__ = ["Other"]\n_inspect()\n'
+    ),
 }
 # The packages whose `Spare` is checked, and whether their star binds it.
 SPARE_BOUND = {
@@ -749,6 +759,8 @@ SPARE_BOUND = {
     "comparison_reflected_eq_mutator": True,
     "comparison_literal_list_harmless": False,
     "delayed_class_body_augmented_after_tuple": True,
+    "comparison_shadowed_class_local_alias": True,
+    "deferred_self_comparison_before_reassigned_all": False,
 }
 
 # `Pool.__enter__` hands back a `Connection`, so typing `with Pool() as c`
@@ -1032,6 +1044,14 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
             "via_delayed_class_body_augmented_after_tuple",
             "delayed_class_body_augmented_after_tuple._a.Client.send",
         ),
+        (
+            "via_comparison_shadowed_class_local_alias",
+            "comparison_shadowed_class_local_alias._a.Client.send",
+        ),
+        (
+            "via_deferred_self_comparison_before_reassigned_all",
+            "deferred_self_comparison_before_reassigned_all._b.Client.send",
+        ),
         ("via_later_named", "later_named._impl.Client.send"),
         (
             "via_bare_with",
@@ -1141,6 +1161,8 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
         "a-comparison-with-custom-object-falls-back",
         "a-comparison-with-literal-list-keeps-all-readable",
         "a-delayed-class-body-augmented-assign-after-tuple-falls-back",
+        "a-comparison-with-shadowed-class-local-alias-falls-back",
+        "a-deferred-self-comparison-before-reassigned-all-keeps-it-readable",
         "a-later-by-name-import-of-another-name-keeps-the-star",
         "with-on-a-bare-name-imported-through-a-star",
     ],
