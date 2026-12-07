@@ -4461,7 +4461,15 @@ class TestProjectionWhitelistAndPositiveOwnership:
             "MATCH (d:Folder) RETURN d.qualified_name AS qn, d.path AS path",
             "MATCH (p:Project) RETURN p.qualified_name AS qn, p.name AS name",
             "MATCH (e:ExternalPackage) RETURN e.qualified_name AS qn, e.name AS name",
+            "MATCH (e:ExternalModule) RETURN e.qualified_name AS qn",
+            "MATCH (m:Module)-[:IMPORTS]->(e:ExternalModule) "
+            f"WHERE m.qualified_name STARTS WITH '{ALPHA}.' "
+            "RETURN e.qualified_name AS qn",
             "MATCH (r:Resource) RETURN r.qualified_name AS qn, r.name AS name",
+            # Multi-byte Unicode characters whose `.upper()` expands length
+            # (`'ß'.upper() == 'SS'`) must never shift RETURN slice offsets.
+            "MATCH (a), (b) WHERE a.name = 'ßßßßßßßßßßßßß' "
+            "RETURN b.name AS x, a.qualified_name AS qn",
         ],
     )
     def test_bypass_projections_and_unqualified_labels_are_refused(
@@ -4483,6 +4491,8 @@ class TestProjectionWhitelistAndPositiveOwnership:
             "MATCH (n:Function) RETURN n.qualified_name AS qn, 'trailing literal'",
             "MATCH (n:Function) RETURN n.qualified_name AS qn /* evidence */, n.name AS name",
             "MATCH (n:Function) RETURN n.qualified_name /* c */ AS /* c */ qn, n.name AS name",
+            "MATCH (n:Function) RETURN n.qualified_name AS qn;",
+            "MATCH (a:Function)-[r]->(b:Function) RETURN a.qualified_name AS qn, type(r) AS relationship;",
         ],
     )
     def test_legitimate_distinct_and_literal_queries_stay_allowed(
@@ -4493,6 +4503,15 @@ class TestProjectionWhitelistAndPositiveOwnership:
         evidence = requires_project_evidence(cypher, ALPHA)
         assert evidence
         assert evidence.required_qn_keys == ("qn",)
+
+    def test_trailing_semicolon_on_scoped_aggregate_stays_allowed(self) -> None:
+        from codebase_rag.tools.codebase_query import requires_project_evidence
+
+        cypher = (
+            f"MATCH (c:Function) WHERE c.qualified_name STARTS WITH '{ALPHA}.' "
+            "RETURN count(c) AS total;"
+        )
+        assert requires_project_evidence(cypher, ALPHA)
 
     @pytest.mark.asyncio
     async def test_unlabeled_null_qn_and_custom_project_names_are_dropped(

@@ -89,8 +89,21 @@ _AGGREGATE_OPERAND_RE = re.compile(r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\(([^)]*
 # RETURN clause must match one of these or a sole aggregate call.
 _IDENT_RE = re.compile(cs.CYPHER_IDENT_PATTERN)
 _PLAIN_PROPERTY_RE = re.compile(cs.CYPHER_PLAIN_PROPERTY_PATTERN)
+_REL_TYPE_CALL_RE = re.compile(cs.CYPHER_REL_TYPE_CALL_PATTERN)
 _NUMERIC_LITERAL_RE = re.compile(cs.CYPHER_NUMERIC_LITERAL_PATTERN)
 _QUOTED_STRING_RE = re.compile(cs.CYPHER_QUOTED_STRING_PATTERN)
+# 1-to-1 ASCII uppercasing table: guaranteed to preserve exact string length
+# for every Unicode character (unlike `str.upper()`, where `'ß'.upper() == 'SS'`
+# shifts character offsets across the query).
+_ASCII_UPPER_TABLE = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+)
+
+
+def _ascii_upper(text: str) -> str:
+    return text.translate(_ASCII_UPPER_TABLE)
+
+
 # Node bindings in MATCH patterns: `(alias:Label1|Label2 ...)` so entities
 # bound exclusively to labels that never carry `qualified_name` (`File`,
 # `Folder`, `Project`, etc.) can be refused up front.
@@ -320,7 +333,7 @@ def requires_project_evidence(
     if projection_span is None:
         return ProjectEvidence(cs.ScopeRefusal.NO_RETURN)
     proj_start, proj_end = projection_span
-    projection = executable[proj_start:proj_end].upper()
+    projection = _ascii_upper(executable[proj_start:proj_end])
     # `raw_projection` preserves original case and quoted literals while
     # blanking comments, so aliased column names never pick up inline comments.
     raw_projection = restrictable[proj_start:proj_end]
@@ -328,7 +341,7 @@ def requires_project_evidence(
         return ProjectEvidence(cs.ScopeRefusal.NO_RETURN)
     # Strip optional leading `RETURN DISTINCT` against `raw_projection` so
     # `\s+` stops before a blanked leading string literal.
-    if distinct_match := _LEADING_DISTINCT_RE.match(raw_projection.upper()):
+    if distinct_match := _LEADING_DISTINCT_RE.match(_ascii_upper(raw_projection)):
         offset = distinct_match.end()
         projection = projection[offset:]
         raw_projection = raw_projection[offset:]
@@ -596,7 +609,7 @@ def _every_term_is_plain(projection: str, raw_projection: str | None = None) -> 
             if not _SOLE_AGGREGATE_RE.fullmatch(bare):
                 return False
             continue
-        if _PLAIN_PROPERTY_RE.fullmatch(bare):
+        if _PLAIN_PROPERTY_RE.fullmatch(bare) or _REL_TYPE_CALL_RE.fullmatch(bare):
             continue
         if _NUMERIC_LITERAL_RE.fullmatch(bare) or bare in cs.CYPHER_LITERAL_OPERANDS:
             continue
@@ -846,8 +859,10 @@ def _alias_is_restricted(body: str, alias: str, project_upper: str) -> bool:
 def _return_clause_span(
     cypher_query: str, *, trim_source: str | None = None
 ) -> tuple[int, int] | None:
-    """The ``(start, end)`` slice of the RETURN projection, stripped of whitespace."""
-    upper = cypher_query.upper()
+    """The ``(start, end)`` slice of the RETURN projection, stripped of whitespace and `;`."""
+    # ASCII-only uppercasing keeps offsets 1-to-1 with `cypher_query` and
+    # `trim_source` even when non-ASCII characters like `ß` appear before RETURN.
+    upper = _ascii_upper(cypher_query)
     marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
     if marker < 0:
         return None
@@ -858,7 +873,10 @@ def _return_clause_span(
     trim_text = upper if trim_source is None else trim_source
     while start < end and trim_text[start].isspace():
         start += 1
-    while end > start and trim_text[end - 1].isspace():
+    while end > start and (
+        trim_text[end - 1].isspace()
+        or trim_text[end - 1] == cs.CYPHER_STATEMENT_TERMINATOR
+    ):
         end -= 1
     return start, end
 

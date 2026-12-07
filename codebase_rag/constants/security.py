@@ -78,12 +78,22 @@ CYPHER_UNANALYSABLE_PATTERN = (
 CYPHER_DISALLOWED_PROJECTION_CHARS = frozenset({"{", "}", "[", "]", "`"})
 CYPHER_IDENT_PATTERN = r"[A-Z_][A-Z0-9_]*"
 CYPHER_PLAIN_PROPERTY_PATTERN = r"[A-Z_][A-Z0-9_]*\.[A-Z_][A-Z0-9_]*"
+CYPHER_REL_TYPE_CALL_PATTERN = r"TYPE\(\s*[A-Z_][A-Z0-9_]*\s*\)"
+CYPHER_STATEMENT_TERMINATOR = ";"
 CYPHER_NUMERIC_LITERAL_PATTERN = r"-?[0-9]+(?:\.[0-9]+)?"
 CYPHER_QUOTED_STRING_PATTERN = r"(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")"
-# Graph node labels that never carry a `qualified_name` property; projecting
-# `<alias>.qualified_name` on one always returns NULL.
+# Graph node labels that carry no project-prefixed `qualified_name` property:
+# File/Folder/Project/ExternalPackage/Resource have NULL qualified_name, and
+# ExternalModule carries bare external names (e.g. `os`), never `<project>.`.
 CYPHER_UNQUALIFIED_NODE_LABELS = frozenset(
-    {"FILE", "FOLDER", "PROJECT", "EXTERNALPACKAGE", "RESOURCE"}
+    {
+        "FILE",
+        "FOLDER",
+        "PROJECT",
+        "EXTERNALPACKAGE",
+        "EXTERNALMODULE",
+        "RESOURCE",
+    }
 )
 # Separates a projection term from its alias.
 CYPHER_ALIAS_KEYWORD = " AS "
