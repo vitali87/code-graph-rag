@@ -641,6 +641,27 @@ PY_DUNDER_ALL = "__all__"
 PY_LIST_EXTEND = "extend"
 PY_LIST_APPEND = "append"
 PY_BUILTIN_LIST = "list"
+PY_AUG_ASSIGN_ADD = "+="
+# Builtins that inspect or copy a sequence without mutating it or returning
+# the same mutable list, so calling one on `__all__` keeps it readable (#3580).
+PY_READONLY_SEQUENCE_BUILTINS: frozenset[str] = frozenset(
+    {
+        PY_BUILTIN_LIST,
+        PY_TYPE_TUPLE,
+        PY_TYPE_SET,
+        "frozenset",
+        "len",
+        "sorted",
+        "reversed",
+        "iter",
+        "enumerate",
+        "bool",
+        "repr",
+        PY_TYPE_STR,
+        "any",
+        "all",
+    }
+)
 # The list methods that add to a module's declared API, `__all__`, so a name
 # they list is exported (issue #2855).
 PY_DUNDER_ALL_MUTATORS = frozenset({PY_LIST_APPEND, PY_LIST_EXTEND})

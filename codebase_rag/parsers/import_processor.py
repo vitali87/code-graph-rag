@@ -1637,44 +1637,93 @@ def _python_entries(node: Node) -> list[Node]:
     return [c for c in node.named_children if c.type != cs.TS_COMMENT]
 
 
+def _unwrap_py_parens(node: Node | None) -> Node | None:
+    while node is not None and node.type == cs.TS_PY_PARENTHESIZED_EXPRESSION:
+        node = next(iter(node.named_children), None)
+    return node
+
+
 def _python_literal_names(node: Node | None) -> list[str] | None:
     # The names a `__all__` list or tuple literal spells, None for anything
     # computed (`base.__all__ + [...]`), whose entries cannot be read here.
+    node = _unwrap_py_parens(node)
     if node is None or node.type not in (cs.TS_PY_LIST, cs.TS_PY_TUPLE):
         return None
     names = [_python_string_literal(c) for c in _python_entries(node)]
     return None if None in names else [n for n in names if n is not None]
 
 
-def _python_dunder_all_part(statement: Node) -> list[str] | None:
-    """What one module-level statement adds to `__all__`: its assignment, an
-    `+=`, an `.extend([...])` or an `.append("x")`. None when it does not
-    touch `__all__`; raises _UnreadableDunderAll when it sets it to something
-    the source does not spell out."""
+def _python_assignment_chain(assignment: Node) -> tuple[list[str], Node | None] | None:
+    """The bare target names and final RHS of `a = b = rhs`, or None when any
+    target is an unpacking, attribute, or subscript shape."""
+    targets: list[str] = []
+    current: Node | None = assignment
+    while current is not None and current.type == cs.TS_PY_ASSIGNMENT:
+        left = current.child_by_field_name(cs.TS_FIELD_LEFT)
+        if left is None or left.type != cs.TS_PY_IDENTIFIER or left.text is None:
+            return None
+        targets.append(left.text.decode())
+        current = current.child_by_field_name(cs.TS_FIELD_RIGHT)
+    return targets, current
+
+
+def _python_dunder_all_part(
+    statement: Node,
+    aliases: Collection[str] = (cs.PY_DUNDER_ALL,),
+    *,
+    mutable_list: bool = False,
+) -> list[str] | None:
+    """What one module-level statement adds to `__all__` (or a mutable list
+    alias of it): its assignment, an `+=`, an `.extend([...])` or an
+    `.append("x")`. None when it does not touch a tracked name; raises
+    _UnreadableDunderAll when it changes it in a way literals do not spell."""
     expression = next(iter(statement.named_children), None)
     if expression is None:
         return None
-    if expression.type in (cs.TS_PY_ASSIGNMENT, cs.TS_PY_AUGMENTED_ASSIGNMENT):
+    if expression.type == cs.TS_PY_ASSIGNMENT:
         if not _is_dunder_all_target(expression):
             return None
         return _readable(
             _python_literal_names(expression.child_by_field_name(cs.TS_FIELD_RIGHT))
         )
+    if expression.type == cs.TS_PY_AUGMENTED_ASSIGNMENT:
+        left = expression.child_by_field_name(cs.TS_FIELD_LEFT)
+        if left is None or left.type != cs.TS_PY_IDENTIFIER or left.text is None:
+            return None
+        target = left.text.decode()
+        allowed = aliases if mutable_list else (cs.PY_DUNDER_ALL,)
+        if target not in allowed:
+            return None
+        if not any(c.type == cs.PY_AUG_ASSIGN_ADD for c in expression.children):
+            raise _UnreadableDunderAll
+        return _readable(
+            _python_literal_names(expression.child_by_field_name(cs.TS_FIELD_RIGHT))
+        )
     if expression.type != cs.TS_PY_CALL:
         return None
-    return _python_dunder_all_call_part(expression)
+    allowed = aliases if mutable_list else (cs.PY_DUNDER_ALL,)
+    return _python_dunder_all_call_part(expression, allowed)
 
 
-def _python_dunder_all_call_part(call: Node) -> list[str] | None:
-    """What an `__all__.extend([...])` or `__all__.append("x")` call adds;
-    None when the call is not on `__all__`, raising _UnreadableDunderAll as
-    _python_dunder_all_part does."""
+def _python_dunder_all_call_part(
+    call: Node,
+    aliases: Collection[str] = (cs.PY_DUNDER_ALL,),
+) -> list[str] | None:
+    """What an `<alias>.extend([...])` or `<alias>.append("x")` call adds;
+    None when the call is not on a tracked alias, raising _UnreadableDunderAll
+    for any other method call on one."""
     func = call.child_by_field_name(cs.TS_FIELD_FUNCTION)
     if func is None or func.type != cs.TS_PY_ATTRIBUTE:
         return None
     owner = func.child_by_field_name(cs.FIELD_OBJECT)
     method = func.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE)
-    if owner is None or owner.text != cs.PY_DUNDER_ALL.encode() or method is None:
+    if (
+        owner is None
+        or owner.type != cs.TS_PY_IDENTIFIER
+        or owner.text is None
+        or owner.text.decode() not in aliases
+        or method is None
+    ):
         return None
     args = call.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
     arg = next(iter(_python_entries(args)), None) if args is not None else None
@@ -2097,17 +2146,191 @@ def _python_body_statement(node: Node, scope: Node) -> Node | None:
     return None
 
 
-def _python_dunder_all_change(statement: Node) -> list[str] | None:
+def _python_callable_may_run(callable_node: Node, root: Node) -> bool:
+    """Whether `callable_node`, a def or lambda, may be invoked while the
+    module runs. An uncalled `def __dir__()` or a `list = lambda: __all__`
+    bound after every call to `list()` never exposes `__all__` at import."""
+    parent = callable_node.parent
+    if parent is not None and parent.type == cs.TS_PY_DECORATED_DEFINITION:
+        return True
+    name_node: Node | None = None
+    if callable_node.type == cs.TS_PY_FUNCTION_DEFINITION:
+        name_node = callable_node.child_by_field_name(cs.FIELD_NAME)
+    elif (
+        callable_node.type == cs.TS_PY_LAMBDA
+        and parent is not None
+        and parent.type == cs.TS_PY_ASSIGNMENT
+        and _is_field(parent, cs.TS_FIELD_RIGHT, callable_node)
+    ):
+        left = parent.child_by_field_name(cs.TS_FIELD_LEFT)
+        if left is not None and left.type == cs.TS_PY_IDENTIFIER:
+            name_node = left
+    if name_node is None or name_node.text is None:
+        return True
+    scope = _python_name_scope(name_node)
+    if scope.type == cs.TS_PY_CLASS_DEFINITION:
+        return True
+    fn_name = name_node.text.decode()
+    for occ in _python_names(root, fn_name):
+        if occ.id == name_node.id:
+            continue
+        use = _python_name_use(occ)
+        if use not in (_NameUse.READ, _NameUse.MUTATE):
+            continue
+        if not _python_binds_after(name_node, occ, scope):
+            return True
+    return False
+
+
+def _python_read_is_harmless(identifier: Node, statement: Node, root: Node) -> bool:
+    """Whether reading `identifier` (a mutable `__all__` list or alias) cannot
+    bind another reference to that list or pass it to code that mutates it."""
+    if _python_never_runs(identifier, _python_name_scope(identifier)):
+        return True
+    if _runs_later(identifier, statement):
+        child_step, cur = identifier, identifier.parent
+        outer_callable: Node | None = None
+        while cur is not None and child_step.id != statement.id:
+            if cur.type in cs.PY_CALLABLE_CLOSURE_TYPES and _is_field(
+                cur, cs.FIELD_BODY, child_step
+            ):
+                outer_callable = cur
+            child_step, cur = cur, cur.parent
+        if outer_callable is not None and not _python_callable_may_run(
+            outer_callable, root
+        ):
+            return True
+    child, parent = identifier, identifier.parent
+    while parent is not None and parent.type == cs.TS_PY_PARENTHESIZED_EXPRESSION:
+        child, parent = parent, parent.parent
+    if parent is None or parent.type == cs.TS_PY_EXPRESSION_STATEMENT:
+        return True
+    if parent.type in (
+        cs.TS_PY_COMPARISON_OPERATOR,
+        cs.TS_PY_BOOLEAN_OPERATOR,
+        cs.TS_PY_NOT_OPERATOR,
+        cs.TS_PY_BINARY_OPERATOR,
+        cs.TS_PY_ASSERT_STATEMENT,
+    ):
+        return True
+    if parent.type in (
+        cs.TS_PY_IF_STATEMENT,
+        cs.TS_PY_ELIF_CLAUSE,
+        cs.TS_PY_WHILE_STATEMENT,
+        cs.TS_PY_IF_CLAUSE,
+    ) and _is_field(parent, cs.TS_FIELD_CONDITION, child):
+        return True
+    if parent.type in (cs.TS_PY_FOR_STATEMENT, cs.TS_PY_FOR_IN_CLAUSE) and _is_field(
+        parent, cs.TS_FIELD_RIGHT, child
+    ):
+        return True
+    if parent.type == cs.TS_PY_SUBSCRIPT and _is_field(parent, cs.FIELD_VALUE, child):
+        return True
+    if parent.type == cs.TS_ARGUMENT_LIST:
+        call = parent.parent
+        func = (
+            call.child_by_field_name(cs.TS_FIELD_FUNCTION)
+            if call is not None and call.type == cs.TS_PY_CALL
+            else None
+        )
+        return (
+            func is not None
+            and func.type == cs.TS_PY_IDENTIFIER
+            and func.text is not None
+            and func.text.decode() in cs.PY_READONLY_SEQUENCE_BUILTINS
+            and _python_names_builtin(func)
+        )
+    return False
+
+
+def _python_alias_escapes_or_writes(
+    statement: Node,
+    aliases: Collection[str],
+    root: Node,
+    *,
+    mutable_list: bool,
+) -> list[Node]:
+    """Writes to a tracked alias of `__all__`, raising _UnreadableDunderAll (or
+    _LateDunderAll) when the mutable list escapes into another binding or call."""
+    writes = list(_python_dunder_all_writes(statement))
+    if not mutable_list:
+        return writes
+    for alias in aliases:
+        found: list[tuple[Node, _NameUse, Node]] = []
+        uses: dict[int, set[_NameUse]] = {}
+        for node in _python_names(statement, alias):
+            use = _python_name_use(node)
+            walrus = (
+                node.parent is not None
+                and node.parent.type == cs.TS_PY_NAMED_EXPRESSION
+            )
+            scope = _python_name_scope(node, walrus=walrus and use is _NameUse.BIND)
+            uses.setdefault(scope.id, set()).add(use)
+            found.append((node, use, scope))
+        for node, use, scope in found:
+            if not _python_module_owns(scope, uses):
+                continue
+            if use is _NameUse.READ:
+                if not _python_read_is_harmless(node, statement, root):
+                    raise _UnreadableDunderAll
+            elif alias != cs.PY_DUNDER_ALL and use in (_NameUse.MUTATE, _NameUse.BIND):
+                if use is _NameUse.BIND and _is_top_level_rebind_target(
+                    node, statement
+                ):
+                    continue
+                if _runs_later(node, statement):
+                    raise _LateDunderAll
+                writes.append(node)
+    return writes
+
+
+def _is_top_level_rebind_target(identifier: Node, statement: Node) -> bool:
+    """Whether `identifier` is a bare target in a plain top-level `a = b = rhs`
+    assignment of `statement`, which rebinds the alias without mutating the list
+    it previously pointed to."""
+    if statement.type != cs.TS_PY_EXPRESSION_STATEMENT:
+        return False
+    parent = identifier.parent
+    if (
+        parent is None
+        or parent.type != cs.TS_PY_ASSIGNMENT
+        or not _is_field(parent, cs.TS_FIELD_LEFT, identifier)
+    ):
+        return False
+    cur: Node | None = parent
+    while cur is not None and cur.type == cs.TS_PY_ASSIGNMENT:
+        nxt = cur.parent
+        if (
+            nxt is not None
+            and nxt.type == cs.TS_PY_ASSIGNMENT
+            and not _is_field(nxt, cs.TS_FIELD_RIGHT, cur)
+        ):
+            return False
+        cur = nxt
+    return cur is not None and cur.id == statement.id
+
+
+def _python_dunder_all_change(
+    statement: Node,
+    aliases: Collection[str] = (cs.PY_DUNDER_ALL,),
+    root: Node | None = None,
+    *,
+    mutable_list: bool = False,
+) -> list[str] | None:
     """What one top-level statement adds to `__all__`, as
     _python_dunder_all_part reads it; None when it leaves `__all__` alone.
     A change the literals do not spell (inside a block, by a function,
-    through `del` or an import) raises _UnreadableDunderAll, or
+    through an alias, `del`, or an import) raises _UnreadableDunderAll, or
     _LateDunderAll when it runs in a def or lambda."""
     if statement.type == cs.TS_PY_EXPRESSION_STATEMENT and (
-        (part := _python_dunder_all_part(statement)) is not None
+        (part := _python_dunder_all_part(statement, aliases, mutable_list=mutable_list))
+        is not None
     ):
         return part
-    writes = list(_python_dunder_all_writes(statement))
+    module_root = root if root is not None else statement
+    writes = _python_alias_escapes_or_writes(
+        statement, aliases, module_root, mutable_list=mutable_list
+    )
     if any(_runs_later(write, statement) for write in writes):
         raise _LateDunderAll
     if not writes:
@@ -2117,7 +2340,7 @@ def _python_dunder_all_change(statement: Node) -> list[str] | None:
     # change here is one the literals do not spell.
     names: list[str] = []
     for write in sorted(writes, key=lambda w: w.start_byte):
-        names += _python_dunder_all_default_part(write, statement)
+        names += _python_dunder_all_default_part(write, statement, aliases)
     return names
 
 
@@ -2143,7 +2366,11 @@ def _python_dunder_all_default_runs(defined: Node, statement: Node) -> bool:
     )
 
 
-def _python_dunder_all_default_part(write: Node, statement: Node) -> list[str]:
+def _python_dunder_all_default_part(
+    write: Node,
+    statement: Node,
+    aliases: Collection[str] = (cs.PY_DUNDER_ALL,),
+) -> list[str]:
     """What a parameter default that is exactly an `__all__.append("x")` or
     `__all__.extend([...])` call adds, when its def or lambda runs exactly
     once as `statement` does; raises _UnreadableDunderAll for any other
@@ -2178,7 +2405,73 @@ def _python_dunder_all_default_part(write: Node, statement: Node) -> list[str]:
         or not _python_dunder_all_default_runs(defined, statement)
     ):
         raise _UnreadableDunderAll
-    return _readable(_python_dunder_all_call_part(call))
+    return _readable(_python_dunder_all_call_part(call, aliases))
+
+
+def _python_top_level_alias_step(
+    statement: Node,
+    defined: bool,
+    names: list[str] | None,
+    is_tuple: bool,
+    aliases: set[str],
+) -> tuple[bool, bool, list[str] | None, bool] | None:
+    """Handle a plain top-level `a = b = rhs` or `del x` when it binds or drops
+    module-level aliases of `__all__`. Returns `(handled, defined, names,
+    is_tuple)`, or None when the general statement analyzer should run."""
+    if statement.type == cs.TS_PY_DELETE_STATEMENT:
+        if all(
+            c.type == cs.TS_PY_IDENTIFIER and c.text != cs.PY_DUNDER_ALL.encode()
+            for c in statement.named_children
+        ):
+            for c in statement.named_children:
+                if c.text is not None:
+                    aliases.discard(c.text.decode())
+            return True, defined, names, is_tuple
+        return None
+    if statement.type != cs.TS_PY_EXPRESSION_STATEMENT:
+        return None
+    expression = next(iter(statement.named_children), None)
+    if expression is None or expression.type != cs.TS_PY_ASSIGNMENT:
+        return None
+    chain = _python_assignment_chain(expression)
+    if chain is None:
+        return None
+    targets, rhs = chain
+    unwrapped_rhs = _unwrap_py_parens(rhs)
+    rhs_alias = (
+        unwrapped_rhs.text.decode()
+        if unwrapped_rhs is not None
+        and unwrapped_rhs.type == cs.TS_PY_IDENTIFIER
+        and unwrapped_rhs.text is not None
+        else None
+    )
+    if cs.PY_DUNDER_ALL in targets:
+        if rhs_alias is not None and rhs_alias in aliases:
+            if not defined:
+                return True, True, None, False
+            if not is_tuple:
+                aliases.update(targets)
+            return True, defined, names, is_tuple
+        lit = _python_literal_names(rhs)
+        if lit is not None:
+            new_is_tuple = (
+                unwrapped_rhs is not None and unwrapped_rhs.type == cs.TS_PY_TUPLE
+            )
+            aliases.clear()
+            aliases.update({cs.PY_DUNDER_ALL} if new_is_tuple else targets)
+            return True, True, list(lit), new_is_tuple
+        if any(_runs_later(w, statement) for w in _python_dunder_all_writes(statement)):
+            raise _LateDunderAll
+        aliases.clear()
+        aliases.update(targets)
+        return True, True, None, False
+    if rhs_alias is not None and rhs_alias in aliases:
+        if defined and not is_tuple:
+            aliases.update(targets)
+        else:
+            aliases.difference_update(targets)
+        return True, defined, names, is_tuple
+    return None
 
 
 def _python_dunder_all(root: Node) -> frozenset[str] | None:
@@ -2192,14 +2485,35 @@ def _python_dunder_all(root: Node) -> frozenset[str] | None:
     # None once the source no longer spells what `__all__` holds.
     names: list[str] | None = []
     defined = False
+    is_tuple = False
+    aliases: set[str] = {cs.PY_DUNDER_ALL}
     for statement in root.named_children:
         try:
-            part = _python_dunder_all_change(statement)
+            step = _python_top_level_alias_step(
+                statement, defined, names, is_tuple, aliases
+            )
+            if step is not None:
+                _, defined, names, is_tuple = step
+                continue
+            part = _python_dunder_all_change(
+                statement,
+                aliases,
+                root,
+                mutable_list=defined and not is_tuple and names is not None,
+            )
         except _LateDunderAll:
             return None
         except _UnreadableDunderAll:
-            defined, names = True, None
+            defined, names, is_tuple = True, None, False
             continue
+        # When a plain assignment rebinds an old alias (`_exported = []`)
+        # without touching `__all__`, drop that name from `aliases` (#3580).
+        if statement.type == cs.TS_PY_EXPRESSION_STATEMENT:
+            expr = next(iter(statement.named_children), None)
+            if expr is not None and expr.type == cs.TS_PY_ASSIGNMENT:
+                rebound = _python_assignment_chain(expr)
+                if rebound is not None and cs.PY_DUNDER_ALL not in rebound[0]:
+                    aliases.difference_update(rebound[0])
         if part is None:
             continue
         defined = True

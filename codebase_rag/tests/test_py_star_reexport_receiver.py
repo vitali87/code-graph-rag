@@ -604,6 +604,48 @@ ALL_FORMS = {
         '        __all__.append("Client")\n'
         "    list = lambda: __all__\n"
     ),
+    # Bound to another name and mutated through that alias (#3580).
+    "aliased_appended": (
+        '__all__ = ["Other"]\n_exported = __all__\n_exported.append("Client")\n'
+    ),
+    "aliased_extended": (
+        '__all__ = ["Other"]\n_exported = (__all__)\n_exported.extend(["Client"])\n'
+    ),
+    "aliased_augmented": (
+        '__all__ = ["Other"]\n_exported = __all__\n_exported += ["Client"]\n'
+    ),
+    "chained_alias_appended": (
+        '_exported = __all__ = ["Other"]\n_exported.append("Client")\n'
+    ),
+    "transitive_alias_appended": (
+        '__all__ = ["Other"]\n_first = __all__\n_second = _first\n'
+        '_second.append("Client")\n'
+    ),
+    "aliased_tuple_augmented": (
+        '__all__ = ("Other",)\n_exported = __all__\n_exported += ("Client",)\n'
+    ),
+    "aliased_then_rebound_all": (
+        '__all__ = ["First"]\n_exported = __all__\n__all__ = ["Other"]\n'
+        '_exported.append("Client")\n'
+    ),
+    "aliased_then_rebound_alias": (
+        '__all__ = ["Other"]\n_exported = __all__\n_exported = []\n'
+        '_exported.append("Client")\n'
+    ),
+    "aliased_in_block": (
+        '__all__ = ["Other"]\n_exported = __all__\nif True:\n'
+        '    _exported.append("Client")\n'
+    ),
+    "walrus_aliased_appended": (
+        '__all__ = ["Other"]\n(_exported := __all__).append("Client")\n'
+    ),
+    "passed_to_mutating_helper": (
+        "def _register(items):\n    items.append('Client')\n\n\n"
+        '__all__ = ["Other"]\n_register(__all__)\n'
+    ),
+    "returned_from_called_lambda": (
+        '__all__ = ["Other"]\n_get = lambda: __all__\n_get().append("Client")\n'
+    ),
 }
 # The packages whose `Spare` is checked, and whether their star binds it.
 SPARE_BOUND = {
@@ -617,6 +659,15 @@ SPARE_BOUND = {
     "nested_default_appended": True,
     "skipped_branch_default": True,
     "class_body_default": True,
+    "aliased_appended": False,
+    "aliased_extended": False,
+    "aliased_augmented": False,
+    "chained_alias_appended": False,
+    "transitive_alias_appended": False,
+    "aliased_in_block": True,
+    "walrus_aliased_appended": True,
+    "passed_to_mutating_helper": True,
+    "returned_from_called_lambda": True,
 }
 
 # `Pool.__enter__` hands back a `Connection`, so typing `with Pool() as c`
@@ -822,6 +873,24 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
             "via_class_body_loop_rebound_list_call_then_appended",
             "class_body_loop_rebound_list_call_then_appended._a.Client.send",
         ),
+        ("via_aliased_appended", "aliased_appended._a.Client.send"),
+        ("via_aliased_extended", "aliased_extended._a.Client.send"),
+        ("via_aliased_augmented", "aliased_augmented._a.Client.send"),
+        ("via_chained_alias_appended", "chained_alias_appended._a.Client.send"),
+        ("via_transitive_alias_appended", "transitive_alias_appended._a.Client.send"),
+        ("via_aliased_tuple_augmented", "aliased_tuple_augmented._b.Client.send"),
+        ("via_aliased_then_rebound_all", "aliased_then_rebound_all._b.Client.send"),
+        (
+            "via_aliased_then_rebound_alias",
+            "aliased_then_rebound_alias._b.Client.send",
+        ),
+        ("via_aliased_in_block", "aliased_in_block._a.Client.send"),
+        ("via_walrus_aliased_appended", "walrus_aliased_appended._a.Client.send"),
+        ("via_passed_to_mutating_helper", "passed_to_mutating_helper._a.Client.send"),
+        (
+            "via_returned_from_called_lambda",
+            "returned_from_called_lambda._a.Client.send",
+        ),
         ("via_later_named", "later_named._impl.Client.send"),
         (
             "via_bare_with",
@@ -904,6 +973,18 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
         "a-class-body-append-after-a-class-rebound-list-call-falls-back",
         "a-class-body-append-before-a-later-list-rebinding-keeps-it-readable",
         "a-class-body-append-before-a-loop-list-rebinding-falls-back",
+        "an-alias-append-lists-it",
+        "an-alias-extend-lists-it",
+        "an-alias-plus-equals-lists-it",
+        "a-chained-alias-append-lists-it",
+        "a-transitive-alias-append-lists-it",
+        "an-alias-plus-equals-on-a-tuple-all-leaves-it-alone",
+        "an-alias-append-after-all-is-reassigned-leaves-it-alone",
+        "an-alias-append-after-the-alias-is-rebound-leaves-it-alone",
+        "an-alias-append-in-a-block-falls-back",
+        "a-walrus-alias-append-falls-back",
+        "passing-all-to-a-helper-falls-back",
+        "returning-all-from-a-called-lambda-falls-back",
         "a-later-by-name-import-of-another-name-keeps-the-star",
         "with-on-a-bare-name-imported-through-a-star",
     ],
