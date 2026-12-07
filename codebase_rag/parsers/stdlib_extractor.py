@@ -1,6 +1,9 @@
 import ast
+import importlib.machinery
+import importlib.util
 import json
 import os
+import site
 import subprocess
 import sys
 import sysconfig
@@ -17,117 +20,456 @@ from .. import constants as cs
 from .. import logs as ls
 from ..types_defs import FunctionRegistryTrieProtocol
 
+_EXT_SUFFIXES = tuple(importlib.machinery.EXTENSION_SUFFIXES)
 
-def _collect_stmt_exports(stmts: list[ast.stmt], names: set[str]) -> None:
+
+def _extract_string_literals(
+    expr: ast.expr, var_strings: dict[str, set[str]]
+) -> set[str]:
+    if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+        return {
+            el.value
+            for el in expr.elts
+            if isinstance(el, ast.Constant) and isinstance(el.value, str)
+        }
+    if isinstance(expr, ast.Name):
+        return set(var_strings.get(expr.id, ()))
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        return _extract_string_literals(
+            expr.left, var_strings
+        ) | _extract_string_literals(expr.right, var_strings)
+    return set()
+
+
+def _collect_assign_exports(
+    node: ast.Assign, names: set[str], var_strings: dict[str, set[str]]
+) -> None:
+    literals = _extract_string_literals(node.value, var_strings)
+    for target in node.targets:
+        if not isinstance(target, ast.Name):
+            continue
+        names.add(target.id)
+        if literals:
+            var_strings[target.id] = set(literals)
+        if target.id == cs.PY_DUNDER_ALL:
+            names.update(literals)
+
+
+def _collect_all_method_call(
+    node: ast.Expr, names: set[str], var_strings: dict[str, set[str]]
+) -> None:
+    call = node.value
+    if (
+        not isinstance(call, ast.Call)
+        or not isinstance(call.func, ast.Attribute)
+        or not isinstance(call.func.value, ast.Name)
+        or call.func.value.id != cs.PY_DUNDER_ALL
+        or len(call.args) != 1
+    ):
+        return
+    if call.func.attr == "extend":
+        names.update(_extract_string_literals(call.args[0], var_strings))
+    elif (
+        call.func.attr == "append"
+        and isinstance(call.args[0], ast.Constant)
+        and isinstance(call.args[0].value, str)
+    ):
+        names.add(call.args[0].value)
+
+
+def _collect_import_from_exports(
+    node: ast.ImportFrom,
+    names: set[str],
+    submodules: frozenset[str],
+    wildcards: list[tuple[int, str | None]],
+) -> None:
+    for alias in node.names:
+        if alias.name == cs.PY_WILDCARD_IMPORT:
+            wildcards.append((node.level, node.module))
+            continue
+        bound = alias.asname or alias.name
+        # `from . import submod` imports a sibling submodule; keep it classified
+        # as a submodule. `from .main import main` explicitly binds a symbol
+        # even when a submodule file of the same name exists (e.g. unittest.main).
+        if node.module is not None or bound not in submodules:
+            names.add(bound)
+
+
+def _collect_stmt_exports(
+    stmts: list[ast.stmt],
+    names: set[str],
+    submodules: frozenset[str],
+    wildcards: list[tuple[int, str | None]],
+    var_strings: dict[str, set[str]],
+) -> None:
     for node in stmts:
         match node:
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
                 names.add(node.name)
             case ast.Assign():
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        names.add(target.id)
-                        if target.id == cs.PY_DUNDER_ALL and isinstance(
-                            node.value, (ast.List, ast.Tuple, ast.Set)
-                        ):
-                            names.update(
-                                el.value
-                                for el in node.value.elts
-                                if isinstance(el, ast.Constant)
-                                and isinstance(el.value, str)
-                            )
+                _collect_assign_exports(node, names, var_strings)
             case ast.AnnAssign(target=ast.Name(id=target_name)):
                 names.add(target_name)
-            case ast.AugAssign(
-                target=ast.Name(id=target_name),
-                value=ast.List(elts=elts) | ast.Tuple(elts=elts) | ast.Set(elts=elts),
-            ) if target_name == cs.PY_DUNDER_ALL:
-                names.update(
-                    el.value
-                    for el in elts
-                    if isinstance(el, ast.Constant) and isinstance(el.value, str)
-                )
+            case ast.AugAssign(target=ast.Name(id=target_name)) if (
+                target_name == cs.PY_DUNDER_ALL
+            ):
+                names.update(_extract_string_literals(node.value, var_strings))
+            case ast.Expr():
+                _collect_all_method_call(node, names, var_strings)
             case ast.ImportFrom():
-                for alias in node.names:
-                    if alias.name != cs.PY_WILDCARD_IMPORT:
-                        names.add(alias.asname or alias.name)
+                _collect_import_from_exports(node, names, submodules, wildcards)
             case ast.If():
-                _collect_stmt_exports(node.body, names)
-                _collect_stmt_exports(node.orelse, names)
+                _collect_stmt_exports(
+                    node.body, names, submodules, wildcards, var_strings
+                )
+                _collect_stmt_exports(
+                    node.orelse, names, submodules, wildcards, var_strings
+                )
             case ast.Try():
-                _collect_stmt_exports(node.body, names)
+                _collect_stmt_exports(
+                    node.body, names, submodules, wildcards, var_strings
+                )
                 for handler in node.handlers:
-                    _collect_stmt_exports(handler.body, names)
-                _collect_stmt_exports(node.orelse, names)
+                    _collect_stmt_exports(
+                        handler.body, names, submodules, wildcards, var_strings
+                    )
+                _collect_stmt_exports(
+                    node.orelse, names, submodules, wildcards, var_strings
+                )
 
 
-@lru_cache(maxsize=256)
-def _py_stdlib_source_info(
-    module_name: str,
-) -> tuple[frozenset[str], frozenset[str]] | None:
+def _resolve_wildcard_target(
+    current_parts: tuple[str, ...],
+    is_pkg: bool,
+    level: int,
+    mod: str | None,
+) -> tuple[str, ...] | None:
+    if level == 0:
+        return tuple(mod.split(cs.SEPARATOR_DOT)) if mod else None
+    anchor = current_parts if is_pkg else current_parts[:-1]
+    climb = level - 1
+    if climb > len(anchor):
+        return None
+    base = anchor[: len(anchor) - climb]
+    extra = tuple(mod.split(cs.SEPARATOR_DOT)) if mod else ()
+    resolved = base + extra
+    return resolved or None
+
+
+@lru_cache(maxsize=1)
+def _stdlib_roots() -> tuple[Path, ...]:
     stdlib_path = sysconfig.get_paths().get(cs.PY_SYSCONFIG_STDLIB_KEY)
     if not stdlib_path:
-        return None
-    stdlib_dir = Path(stdlib_path)
-    pkg_dir = stdlib_dir / module_name
-    init_file = pkg_dir / cs.PKG_INIT_PY
-    mod_file = stdlib_dir / f"{module_name}{cs.EXT_PY}"
-    src = (
-        init_file if init_file.is_file() else (mod_file if mod_file.is_file() else None)
-    )
-    if src is None:
-        return None
+        return ()
+    root = Path(stdlib_path)
+    return (root,) if root.is_dir() else ()
 
-    submodules: set[str] = set()
-    if pkg_dir.is_dir():
+
+@lru_cache(maxsize=1)
+def _stdlib_dynload_dirs() -> tuple[str, ...]:
+    paths = sysconfig.get_paths()
+    candidates: list[Path] = []
+    for key in (cs.PY_SYSCONFIG_STDLIB_KEY, cs.PY_SYSCONFIG_PLATSTDLIB_KEY):
+        if val := paths.get(key):
+            candidates.append(Path(val) / cs.PY_LIB_DYNLOAD_DIR)
+    candidates.append(Path(sys.base_prefix) / cs.PY_WINDOWS_DLLS_DIR)
+    if destshared := sysconfig.get_config_var(cs.PY_SYSCONFIG_DESTSHARED_VAR):
+        candidates.append(Path(destshared))
+    return tuple(dict.fromkeys(str(p) for p in candidates if p.is_dir()))
+
+
+@lru_cache(maxsize=128)
+def _stdlib_c_extension_exports(mod_name: str) -> frozenset[str]:
+    """Read exports from a CPython builtin or lib-dynload stdlib C extension.
+
+    Never searches `sys.path`, `cwd`, `repo_path`, or `site-packages`, and
+    never loads `.py` files, so untrusted repository code cannot execute.
+    """
+    if mod_name not in sys.stdlib_module_names:
+        return frozenset()
+    spec = importlib.machinery.BuiltinImporter.find_spec(mod_name)
+    if spec is None:
+        spec = importlib.machinery.PathFinder.find_spec(
+            mod_name, list(_stdlib_dynload_dirs())
+        )
+    if spec is None or not (
+        spec.loader is importlib.machinery.BuiltinImporter
+        or isinstance(spec.loader, importlib.machinery.ExtensionFileLoader)
+    ):
+        return frozenset()
+    loaded = sys.modules.get(mod_name)
+    if loaded is not None and (
+        getattr(loaded, "__file__", None) == spec.origin
+        or spec.loader is importlib.machinery.BuiltinImporter
+    ):
+        mod = loaded
+    else:
         try:
-            for child in pkg_dir.iterdir():
-                if child.suffix == cs.EXT_PY and child.name != cs.PKG_INIT_PY:
-                    submodules.add(child.stem)
-                elif child.is_dir() and (child / cs.PKG_INIT_PY).is_file():
-                    submodules.add(child.name)
-        except OSError:
-            pass
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except Exception:
+            return frozenset()
+    return frozenset(
+        k for k, v in vars(mod).items() if not isinstance(v, types.ModuleType)
+    )
 
-    names: set[str] = set()
+
+def _installed_package_roots() -> tuple[Path, ...]:
+    """Trusted installed `site-packages` directories only (never `sys.path` or repo)."""
+    paths = sysconfig.get_paths()
+    raw: list[str] = []
+    for key in (cs.PY_SYSCONFIG_PURELIB_KEY, cs.PY_SYSCONFIG_PLATLIB_KEY):
+        if val := paths.get(key):
+            raw.append(val)
+    try:
+        raw.extend(site.getsitepackages())
+    except AttributeError:
+        pass
+    seen: list[Path] = []
+    seen_keys: set[str] = set()
+    for entry in raw:
+        p = Path(entry)
+        try:
+            resolved = p.resolve()
+        except OSError:
+            continue
+        key = str(resolved)
+        if key not in seen_keys and resolved.is_dir():
+            seen_keys.add(key)
+            seen.append(resolved)
+    return tuple(seen)
+
+
+def _has_extension_module(directory: Path, stem: str) -> bool:
+    return any((directory / f"{stem}{suffix}").is_file() for suffix in _EXT_SUFFIXES)
+
+
+def _list_submodules(pkg_dir: Path) -> frozenset[str]:
+    submodules: set[str] = set()
+    try:
+        entries = list(pkg_dir.iterdir())
+    except OSError:
+        return frozenset()
+    for child in entries:
+        name = child.name
+        if name in (cs.PKG_INIT_PY, cs.PY_PKG_INIT_PYI):
+            continue
+        if child.suffix in (cs.EXT_PY, cs.PY_EXT_PYI) and child.is_file():
+            submodules.add(child.stem)
+        elif name.endswith(_EXT_SUFFIXES) and child.is_file():
+            submodules.add(name.split(cs.SEPARATOR_DOT, 1)[0])
+        elif child.is_dir() and (
+            (child / cs.PKG_INIT_PY).is_file() or (child / cs.PY_PKG_INIT_PYI).is_file()
+        ):
+            submodules.add(name)
+    return frozenset(submodules)
+
+
+def _find_module_sources(
+    roots: tuple[Path, ...], mod_parts: tuple[str, ...]
+) -> tuple[list[Path], Path | None, bool]:
+    """Return `(source_files, pkg_dir, exists_as_module)` for `mod_parts` in `roots`."""
+    for root in roots:
+        pkg_dir = root.joinpath(*mod_parts)
+        pkg_inits = [
+            f
+            for f in (pkg_dir / cs.PKG_INIT_PY, pkg_dir / cs.PY_PKG_INIT_PYI)
+            if f.is_file()
+        ]
+        if pkg_inits:
+            return pkg_inits, pkg_dir, True
+        parent = root.joinpath(*mod_parts[:-1]) if len(mod_parts) > 1 else root
+        stem = mod_parts[-1]
+        mod_files = [
+            f
+            for f in (parent / f"{stem}{cs.EXT_PY}", parent / f"{stem}{cs.PY_EXT_PYI}")
+            if f.is_file()
+        ]
+        if mod_files:
+            return mod_files, None, True
+        if _has_extension_module(parent, stem):
+            return [], None, True
+    return [], None, False
+
+
+def _collect_class_public_methods(node: ast.ClassDef) -> set[str]:
+    return {
+        item.name
+        for item in node.body
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and not item.name.startswith(cs.CHAR_UNDERSCORE)
+    }
+
+
+def _collect_stdlib_extra_exports(
+    roots: tuple[Path, ...], mod_parts: tuple[str, ...]
+) -> set[str]:
+    """Static AST fallback for stdlib modules that synthesize globals dynamically."""
+    if mod_parts != (cs.PY_MULTIPROCESSING_MOD,):
+        return set()
+    extras: set[str] = set()
+    for root in roots:
+        ctx_file = root / cs.PY_MULTIPROCESSING_MOD / cs.PY_MULTIPROCESSING_CONTEXT_FILE
+        if not ctx_file.is_file():
+            continue
+        try:
+            tree = ast.parse(ctx_file.read_text(encoding=cs.ENCODING_UTF8))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        for node in tree.body:
+            if (
+                isinstance(node, ast.ClassDef)
+                and node.name in cs.PY_MULTIPROCESSING_CONTEXT_CLASSES
+            ):
+                extras.update(_collect_class_public_methods(node))
+    return extras
+
+
+def _parse_source_exports(
+    src: Path,
+    names: set[str],
+    submodules: frozenset[str],
+    wildcards: list[tuple[int, str | None]],
+) -> None:
     try:
         tree = ast.parse(src.read_text(encoding=cs.ENCODING_UTF8))
     except (OSError, SyntaxError, UnicodeDecodeError):
-        return frozenset(), frozenset(submodules)
-
-    _collect_stmt_exports(tree.body, names)
-    return frozenset(names - submodules), frozenset(submodules)
+        return
+    _collect_stmt_exports(tree.body, names, submodules, wildcards, {})
 
 
-def _python_module_has_entity(module_name: str, entity_name: str) -> bool:
+def _expand_wildcards(
+    roots: tuple[Path, ...],
+    mod_parts: tuple[str, ...],
+    is_pkg: bool,
+    wildcards: list[tuple[int, str | None]],
+    *,
+    allow_stdlib_c_ext: bool,
+    depth: int,
+    visited: set[tuple[str, ...]],
+) -> set[str]:
+    expanded: set[str] = set()
+    for level, mod in wildcards:
+        target = _resolve_wildcard_target(mod_parts, is_pkg, level, mod)
+        if target is None:
+            continue
+        w_names, _, _ = _collect_module_exports_recursive(
+            roots,
+            target,
+            allow_stdlib_c_ext=allow_stdlib_c_ext,
+            depth=depth + 1,
+            visited=visited,
+        )
+        expanded.update(w_names)
+    return expanded
+
+
+def _collect_module_exports_recursive(
+    roots: tuple[Path, ...],
+    mod_parts: tuple[str, ...],
+    *,
+    allow_stdlib_c_ext: bool,
+    depth: int,
+    visited: set[tuple[str, ...]],
+) -> tuple[set[str], frozenset[str], bool]:
+    if mod_parts in visited:
+        return set(), frozenset(), False
+    visited.add(mod_parts)
+
+    sources, pkg_dir, exists = _find_module_sources(roots, mod_parts)
+    if not exists:
+        c_exports = (
+            _stdlib_c_extension_exports(mod_parts[0])
+            if allow_stdlib_c_ext and len(mod_parts) == 1
+            else frozenset()
+        )
+        return (set(c_exports), frozenset(), bool(c_exports))
+
+    submodules = _list_submodules(pkg_dir) if pkg_dir is not None else frozenset()
+    names: set[str] = set()
+    wildcards: list[tuple[int, str | None]] = []
+    for src in sources:
+        _parse_source_exports(src, names, submodules, wildcards)
+
+    if allow_stdlib_c_ext:
+        names.update(_collect_stdlib_extra_exports(roots, mod_parts))
+
+    if depth < cs.PY_WILDCARD_MAX_DEPTH and wildcards:
+        names.update(
+            _expand_wildcards(
+                roots,
+                mod_parts,
+                pkg_dir is not None,
+                wildcards,
+                allow_stdlib_c_ext=allow_stdlib_c_ext,
+                depth=depth,
+                visited=visited,
+            )
+        )
+
+    return names, submodules, True
+
+
+@lru_cache(maxsize=512)
+def _static_module_info(
+    roots: tuple[Path, ...],
+    mod_parts: tuple[str, ...],
+    allow_stdlib_c_ext: bool,
+) -> tuple[frozenset[str], frozenset[str]] | None:
+    names, submodules, exists = _collect_module_exports_recursive(
+        roots,
+        mod_parts,
+        allow_stdlib_c_ext=allow_stdlib_c_ext,
+        depth=0,
+        visited=set(),
+    )
+    if not exists:
+        return None
+    return frozenset(names), submodules
+
+
+def _is_known_installed_root(module_name: str) -> bool:
+    if module_name in sys.stdlib_module_names:
+        return True
+    roots = _installed_package_roots()
+    _, _, exists = _find_module_sources(roots, (module_name,))
+    return exists
+
+
+def _python_module_has_entity(module_parts: tuple[str, ...], entity_name: str) -> bool:
     # Static classification only: never call `importlib.import_module` on
-    # names extracted from an untrusted repository.
-    if module_name not in sys.stdlib_module_names:
-        return False
-    if (module_name, entity_name) in cs.PY_STDLIB_SUBMODULE_ATTRS:
+    # names extracted from an untrusted repository or third-party package.
+    top = module_parts[0]
+    if len(module_parts) == 1 and (top, entity_name) in cs.PY_STDLIB_SUBMODULE_ATTRS:
         return False
 
-    info = _py_stdlib_source_info(module_name)
-    if info is not None:
-        names, submodules = info
-        if entity_name in submodules:
+    if top in sys.stdlib_module_names:
+        info = _static_module_info(_stdlib_roots(), module_parts, True)
+        if info is not None:
+            names, submodules = info
+            if entity_name in names:
+                return True
+            if entity_name in submodules:
+                return False
             return False
-        if entity_name in names:
-            return True
-        if loaded := sys.modules.get(module_name):
-            # Covers star-imports from C builtins (e.g. `os` importing `posix`)
-            # without executing any new import.
-            if hasattr(loaded, entity_name):
-                return not isinstance(getattr(loaded, entity_name), types.ModuleType)
+        if len(module_parts) == 1:
+            c_exports = _stdlib_c_extension_exports(top)
+            if c_exports:
+                return entity_name in c_exports
+            return entity_name.isidentifier() and not entity_name.startswith(
+                cs.CHAR_UNDERSCORE
+            )
         return False
 
-    if loaded := sys.modules.get(module_name):
-        if hasattr(loaded, entity_name):
-            return not isinstance(getattr(loaded, entity_name), types.ModuleType)
+    info = _static_module_info(_installed_package_roots(), module_parts, False)
+    if info is None:
         return False
-
-    # C-extension / builtin stdlib modules are leaf modules with no submodules.
-    return entity_name.isidentifier() and not entity_name.startswith(cs.CHAR_UNDERSCORE)
+    names, submodules = info
+    if entity_name in names:
+        return True
+    if entity_name in submodules:
+        return False
+    return False
 
 
 class StdlibCacheStats(TypedDict):
@@ -334,11 +676,11 @@ class StdlibExtractor:
             len(parts) >= 3
             and self.repo_path
             and self.project_name
-            and module_name not in sys.stdlib_module_names
+            and not _is_known_installed_root(module_name)
         ):
             return self._python_unimportable_entity_path(parts, full_qualified_name)
 
-        if _python_module_has_entity(module_name, entity_name):
+        if _python_module_has_entity(tuple(parts[:-1]), entity_name):
             module_path = cs.SEPARATOR_DOT.join(parts[:-1])
             _cache_stdlib_result(
                 cs.SupportedLanguage.PYTHON, full_qualified_name, module_path

@@ -889,6 +889,132 @@ class TestStdlibExtractorStaticSafety:
 
         assert not marker.exists()
 
+    def test_stdlib_reexports_and_shadowed_bindings_resolve_without_loading(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import sys
+
+        # Remove these stdlib modules from sys.modules to prove resolution is
+        # independent of import history and never falls back to import_module.
+        for mod_name in ("decimal", "sqlite3", "multiprocessing", "socket", "unittest"):
+            monkeypatch.delitem(sys.modules, mod_name, raising=False)
+
+        se._static_module_info.cache_clear()
+        extractor = StdlibExtractor()
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "decimal.localcontext", cs.SupportedLanguage.PYTHON
+                )
+                == "decimal"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "sqlite3.connect", cs.SupportedLanguage.PYTHON
+                )
+                == "sqlite3"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "multiprocessing.get_context", cs.SupportedLanguage.PYTHON
+                )
+                == "multiprocessing"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "socket.gethostname", cs.SupportedLanguage.PYTHON
+                )
+                == "socket"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "hashlib.sha256", cs.SupportedLanguage.PYTHON
+                )
+                == "hashlib"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "unittest.main", cs.SupportedLanguage.PYTHON
+                )
+                == "unittest"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "collections.abc", cs.SupportedLanguage.PYTHON
+                )
+                == "collections.abc"
+            )
+
+    def test_installed_third_party_packages_classify_statically_without_exec(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        acme_plugins = site_dir / "acme" / "plugins"
+        acme_plugins.mkdir(parents=True)
+        marker = tmp_path / "acme_ran.txt"
+        (site_dir / "acme" / "__init__.py").write_text(
+            f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n"
+            "def top_fn(): pass\n",
+            encoding="utf-8",
+        )
+        (acme_plugins / "__init__.py").write_text(
+            "def plugin_helper(): pass\n", encoding="utf-8"
+        )
+        (acme_plugins / "codec.py").write_text("def decode(): pass\n", encoding="utf-8")
+
+        repo = tmp_path / "app"
+        repo.mkdir()
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor(repo_path=repo, project_name="app")
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "acme.top_fn", cs.SupportedLanguage.PYTHON
+                )
+                == "acme"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "acme.plugins.codec", cs.SupportedLanguage.PYTHON
+                )
+                == "acme.plugins.codec"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "acme.plugins.plugin_helper", cs.SupportedLanguage.PYTHON
+                )
+                == "acme.plugins"
+            )
+        assert not marker.exists()
+
+    def test_real_installed_dependencies_classify_lowercase_exports(self) -> None:
+        se._static_module_info.cache_clear()
+        extractor = StdlibExtractor()
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "pytest.fixture", cs.SupportedLanguage.PYTHON
+                )
+                == "pytest"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "loguru.logger", cs.SupportedLanguage.PYTHON
+                )
+                == "loguru"
+            )
+
     def test_parser_fingerprint_go_probe_sets_gotoolchain_local(
         self, tmp_path: Path
     ) -> None:
