@@ -1454,3 +1454,138 @@ def test_default_rename_of_js_ts_accessor_pair_rewrites_decls_and_read_write_sit
     assert (root / filename).read_text(encoding="utf-8") == source.replace(
         "value", "amount"
     )
+
+
+def test_factory_chained_getter_argument_keeps_exact_getter_ref_and_renames(
+    tmp_path: Path,
+) -> None:
+    from codebase_rag.editing.rename import rename
+    from evals.cgr_graph import _StatefulIngestor
+
+    source = (
+        "export class Box {\n"
+        "  private _v = 0;\n"
+        "  get value(): number { return this._v; }\n"
+        "  set value(v: number) { this._v = v; }\n"
+        "}\n"
+        "export function makeBox(): Box { return new Box(); }\n"
+        "export function consume(n: number): number { return n; }\n"
+        "export function useFactory(): number {\n"
+        "  return consume(makeBox().value);\n"
+        "}\n"
+    )
+    root = tmp_path / PROJECT
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "factory.ts").write_text(source, encoding="utf-8")
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+
+    getter_qn = f"{PROJECT}.factory.Box.value"
+    setter_qn = f"{PROJECT}.factory.Box.value{cs.DUP_QN_MARKER}4"
+    refs = [
+        (
+            str(edge[1]),
+            str(edge[4]),
+            props.get(cs.KEY_LINE),
+            str(props.get(cs.KEY_RESOLUTION)),
+        )
+        for edge, props in store.edge_props.items()
+        if str(edge[2]) == _REFERENCES and str(edge[4]) in (getter_qn, setter_qn)
+    ]
+    assert refs == [
+        (
+            f"{PROJECT}.factory.useFactory",
+            getter_qn,
+            9,
+            cs.EdgeResolution.EXACT.value,
+        )
+    ], refs
+
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        getter_qn,
+        "amount",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    assert report.verdict is not None
+    assert report.verdict.ok
+    assert (root / "factory.ts").read_text(encoding="utf-8") == source.replace(
+        "value", "amount"
+    )
+
+
+def test_branch_condition_and_short_circuit_reassignment_updates_branch_receiver(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "branch_cond.ts": (
+            "export class A {\n"
+            "  get value(): number { return 1; }\n"
+            "}\n"
+            "export class B {\n"
+            "  get value(): number { return 2; }\n"
+            "}\n"
+            "export function ifCond(flag: boolean): void {\n"
+            "  let box: A | B = new A();\n"
+            "  if ((box = new B())) {\n"
+            "    void box.value;\n"
+            "  } else {\n"
+            "    void box.value;\n"
+            "  }\n"
+            "  let box2: A | B = new A();\n"
+            "  if ((box2 = new B())) {\n"
+            "    box2 = new A();\n"
+            "    void box2.value;\n"
+            "  } else {\n"
+            "    void box2.value;\n"
+            "  }\n"
+            "  let box3: A | B = new A();\n"
+            "  if (flag && (box3 = new B())) {\n"
+            "    void box3.value;\n"
+            "  }\n"
+            "}\n"
+            "export function shortCircuitAndTernary(): void {\n"
+            "  let box: A | B = new A();\n"
+            "  void ((box = new B()) && box.value);\n"
+            "  let box2: A | B = new A();\n"
+            "  void ((box2 = new B()) ? box2.value : box2.value);\n"
+            "  let box3: A | B = new A();\n"
+            "  switch ((box3 = new B())) {\n"
+            "    default:\n"
+            "      void box3.value;\n"
+            "  }\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    a_get = f"{PROJECT}.branch_cond.A.value"
+    b_get = f"{PROJECT}.branch_cond.B.value"
+    exact = cs.EdgeResolution.EXACT.value
+    got = sorted(
+        (caller, target, line, res)
+        for caller, target, line, _col, res in refs
+        if target in (a_get, b_get)
+    )
+    assert got == sorted(
+        [
+            (f"{PROJECT}.branch_cond.ifCond", b_get, 10, exact),
+            (f"{PROJECT}.branch_cond.ifCond", b_get, 12, exact),
+            (f"{PROJECT}.branch_cond.ifCond", a_get, 17, exact),
+            (f"{PROJECT}.branch_cond.ifCond", b_get, 19, exact),
+            (f"{PROJECT}.branch_cond.shortCircuitAndTernary", b_get, 28, exact),
+            (f"{PROJECT}.branch_cond.shortCircuitAndTernary", b_get, 30, exact),
+            (f"{PROJECT}.branch_cond.shortCircuitAndTernary", b_get, 30, exact),
+            (f"{PROJECT}.branch_cond.shortCircuitAndTernary", b_get, 34, exact),
+        ]
+    ), got

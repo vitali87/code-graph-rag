@@ -1472,11 +1472,13 @@ def _last_identifier(
         # or at its member name (issue #3166): never inside the arguments.
         end = callee[1]
     text = source[start:end].decode(cs.ENCODING_UTF8, errors="replace")
-    if callee is None:
+    if callee is None and (is_call or text.rstrip().endswith(cs.CHAR_PAREN_CLOSE)):
         # No call node to read (no grammar, or Dart's, whose call is only a
         # selector): cut where the argument list the span ends with opens,
         # so the arguments are excluded (`helper(helper=2)`), even a nested
         # call of the same name (`f(other.f(1))`, bot review on PR #2782).
+        # Skip non-call spans that do not end with `)` (e.g. `makeBox().value`
+        # or `(x as Box).value`), where an earlier `(` belongs to the receiver.
         paren = _call_paren(source, language, start, end)
         if paren >= 0:
             text = text[:paren]

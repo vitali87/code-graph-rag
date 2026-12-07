@@ -2682,6 +2682,11 @@ class _JsAfterBranch(NamedTuple):
     scope: _JsTsAccessorScope
 
 
+class _JsWalkBranch(NamedTuple):
+    node: Node
+    scope: _JsTsAccessorScope
+
+
 class _JsClearNames(NamedTuple):
     names: frozenset[str]
     var_types: dict[str, str]
@@ -2689,6 +2694,7 @@ class _JsClearNames(NamedTuple):
 
 _JsWalkFrame = (
     _JsWalkNode
+    | _JsWalkBranch
     | _JsAfterDecl
     | _JsAfterStmt
     | _JsAfterAssign
@@ -13380,26 +13386,103 @@ class CallProcessor:
         # write on every index (issue #2438; #652 for the call form).
         if res_qn not in registry:
             return
-        # A Dart or JS/TS property accessor in expression/argument position is
-        # a property access, not a callback tear-off: the property-access pass
-        # owns those edges with read/write distinction and exact resolution
-        # (issues #869, #3888).
-        if self._is_property_access_not_callback(res_qn, language):
+        # A Dart property accessor in expression/argument position is a
+        # property access, not a callback tear-off (#869). In JS/TS, the
+        # accessor pass owns `this`, cast, and identifier receivers with
+        # flow-sensitive read/write distinction (#3888); chained receivers
+        # (`makeBox().value`, `a.b.value`) keep their resolved getter read
+        # without fanning out to a paired setter as an overload.
+        handled, getters = self._resolve_property_access_callback(
+            arg_node, res_qn, language
+        )
+        if handled:
+            self._emit_getter_variants(
+                source_spec, res_type, getters, rel_type, ensure_rel
+            )
             return
         self._emit_callback_targets(
             source_spec, res_type, res_qn, rel_type, ensure_rel, module_qn, language
         )
 
-    def _is_property_access_not_callback(
-        self, res_qn: str, language: cs.SupportedLanguage | None
-    ) -> bool:
+    @staticmethod
+    def _js_ts_accessor_arg_owned(arg_node: Node) -> bool:
+        if arg_node.type != cs.TS_MEMBER_EXPRESSION:
+            return True
+        recv, cast_type = _peel_ts_getter_receiver(
+            arg_node.child_by_field_name(cs.FIELD_OBJECT)
+        )
+        return (
+            cast_type is not None
+            or recv is None
+            or recv.type in (cs.TS_THIS, cs.TS_IDENTIFIER)
+        )
+
+    def _js_ts_chained_getter_targets(
+        self, arg_node: Node, variants: list[str]
+    ) -> list[str]:
+        registry = self._resolver.function_registry
+        getters = [
+            v for v in variants if registry.is_property(v) and not registry.is_static(v)
+        ]
+        if getters:
+            return getters
+        recv, _ = _peel_ts_getter_receiver(
+            arg_node.child_by_field_name(cs.FIELD_OBJECT)
+        )
+        if recv is not None and recv.type == cs.TS_MEMBER_EXPRESSION:
+            return [v for v in variants if registry.is_property(v)]
+        return []
+
+    def _resolve_property_access_callback(
+        self,
+        arg_node: Node,
+        res_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> tuple[bool, list[str]]:
         registry = self._resolver.function_registry
         if language == cs.SupportedLanguage.DART and registry.is_property(res_qn):
-            return True
-        return language in _JS_TS_LANGUAGES and any(
-            registry.is_property(v) or registry.is_setter(v)
-            for v in registry.variants(res_qn)
+            return True, []
+        if language not in _JS_TS_LANGUAGES:
+            return False, []
+        variants = registry.variants(res_qn)
+        if not any(registry.is_property(v) or registry.is_setter(v) for v in variants):
+            return False, []
+        if self._js_ts_accessor_arg_owned(arg_node):
+            return True, []
+        return True, self._js_ts_chained_getter_targets(arg_node, variants)
+
+    def _emit_getter_variants(
+        self,
+        source_spec: tuple[str, str, str],
+        res_type: str,
+        getters: list[str],
+        rel_type: cs.RelationshipType,
+        ensure_rel: Callable[..., None],
+    ) -> None:
+        if not getters:
+            return
+        registry = self._resolver.function_registry
+        prev_resolution = self._resolution
+        self._resolution = (
+            cs.EdgeResolution.OVERLOAD
+            if len(getters) > 1
+            else self._resolver.last_resolution
         )
+        try:
+            for variant in getters:
+                kind = registry.get(variant)
+                target_type = (
+                    cs.NodeLabel(kind.value)
+                    if kind in (NodeType.FUNCTION, NodeType.METHOD)
+                    else res_type
+                )
+                ensure_rel(
+                    source_spec,
+                    rel_type,
+                    (target_type, cs.KEY_QUALIFIED_NAME, variant),
+                )
+        finally:
+            self._resolution = prev_resolution
 
     def _class_callback_target(
         self,
@@ -16305,16 +16388,7 @@ class CallProcessor:
         right = node.child_by_field_name(cs.FIELD_RIGHT)
         if right is not None:
             stack.append(_JsAfterBranch(right, scope))
-            stack.append(
-                _JsWalkNode(
-                    right,
-                    scope._replace(
-                        var_types=dict(scope.var_types),
-                        var_target=None,
-                        enclosing_blocks=(),
-                    ),
-                )
-            )
+            stack.append(_JsWalkBranch(right, scope))
         if left is not None:
             stack.append(_JsWalkNode(left, scope))
         return True
@@ -16329,18 +16403,13 @@ class CallProcessor:
         node_type = node.type
         if node_type in _JS_BRANCH_STMT_TYPES or node_type == "ternary_expression":
             stack.append(_JsAfterBranch(node, scope))
-            cond = node.child_by_field_name("condition")
+            cond_field = "value" if node_type == "switch_statement" else "condition"
+            cond = node.child_by_field_name(cond_field)
             for child in reversed(node.children):
-                child_scope = (
-                    scope
-                    if child == cond
-                    else scope._replace(
-                        var_types=dict(scope.var_types),
-                        var_target=None,
-                        enclosing_blocks=(),
-                    )
-                )
-                stack.append(_JsWalkNode(child, child_scope))
+                if child == cond:
+                    stack.append(_JsWalkNode(child, scope))
+                else:
+                    stack.append(_JsWalkBranch(child, scope))
             return True
         if node_type == "binary_expression":
             return self._js_ts_push_short_circuit_frames(stack, node, scope)
@@ -16462,6 +16531,13 @@ class CallProcessor:
             frame = stack.pop()
             if isinstance(frame, _JsWalkNode):
                 self._js_ts_visit_walk_node(stack, frame.node, ctx, frame.scope)
+            elif isinstance(frame, _JsWalkBranch):
+                branch_scope = frame.scope._replace(
+                    var_types=dict(frame.scope.var_types),
+                    var_target=None,
+                    enclosing_blocks=(),
+                )
+                self._js_ts_visit_walk_node(stack, frame.node, ctx, branch_scope)
             elif isinstance(frame, _JsAfterDecl):
                 self._js_ts_apply_declarator_shadow(
                     frame.decl, frame.dctx, frame.block_types, frame.var_target
