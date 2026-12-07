@@ -55,8 +55,9 @@ _QUAL_TYPES = frozenset({"type_qualifier", "ref_qualifier"})
 _CV_TOKENS = frozenset({"const", "volatile"})
 _IDENT_TYPES = frozenset({"identifier"})
 _TYPE_IDENT_TYPES = frozenset({"type_identifier"})
-_SEP_WS = re.compile(r"\s*([*&\[\]<>,]|::)\s*")
+_SEP_WS = re.compile(r" ?([*&\[\]<>,]|::) ?")
 _DEFINITION = "definition"
+_LONG_LONG = "long long"
 _CPP_INT_CANONICAL: dict[tuple[str, ...], str] = {
     ("signed",): "int",
     ("int", "signed"): "int",
@@ -69,9 +70,9 @@ _CPP_INT_CANONICAL: dict[tuple[str, ...], str] = {
     ("long", "signed"): "long",
     ("int", "long", "signed"): "long",
     ("int", "long", "unsigned"): "unsigned long",
-    ("int", "long", "long"): "long long",
-    ("long", "long", "signed"): "long long",
-    ("int", "long", "long", "signed"): "long long",
+    ("int", "long", "long"): _LONG_LONG,
+    ("long", "long", "signed"): _LONG_LONG,
+    ("int", "long", "long", "signed"): _LONG_LONG,
     ("int", "long", "long", "unsigned"): "unsigned long long",
 }
 
@@ -620,11 +621,17 @@ def _file_declares_private(
         node = stack.pop()
         if node.type in _DECL_TYPES or node.type == "function_definition":
             found = _node_matches_symbol(node, source, identity)
-            if found is not None and found[1]:
-                if not is_cpp or _decl_matches_cpp_overload(
-                    found[0], source, identity, fail_closed=fail_closed
-                ):
-                    return True
+            if (
+                found is not None
+                and found[1]
+                and (
+                    not is_cpp
+                    or _decl_matches_cpp_overload(
+                        found[0], source, identity, fail_closed=fail_closed
+                    )
+                )
+            ):
+                return True
         stack.extend(reversed(node.named_children))
     return False
 
@@ -706,15 +713,15 @@ def _scan_file_decls(
     stack: list[Node] = [root]
     while stack:
         node = stack.pop()
-        if node.type in _DECL_TYPES or (
-            target.is_cpp and node.type == "function_definition"
-        ):
-            if (
-                found := _classify_decl_node(
-                    path, node, source, target, skip_exact_match=has_private
-                )
-            ) is not None:
-                matches.append(found)
+        if (
+            node.type in _DECL_TYPES
+            or (target.is_cpp and node.type == "function_definition")
+        ) and (
+            found := _classify_decl_node(
+                path, node, source, target, skip_exact_match=has_private
+            )
+        ) is not None:
+            matches.append(found)
         stack.extend(reversed(node.named_children))
     return matches
 
@@ -776,17 +783,21 @@ def _find_prototypes(
         root = parser.parse(raw).root_node
         found.extend(_scan_file_decls(rel_path, root, raw, target))
     for proto in found:
-        if proto.is_file_local and proto.path != header.path:
-            if (
+        if (
+            proto.is_file_local
+            and proto.path != header.path
+            and (
                 other := _other_includer_of(
                     proto.path, tu_paths, eligible, plan, parser
                 )
-            ) is not None:
-                raise SignatureRefused(
-                    cs.SIGNATURE_C_SHARED_PRIVATE_PROTO.format(
-                        qn=header.qn, path=proto.path, other=other
-                    )
+            )
+            is not None
+        ):
+            raise SignatureRefused(
+                cs.SIGNATURE_C_SHARED_PRIVATE_PROTO.format(
+                    qn=header.qn, path=proto.path, other=other
                 )
+            )
     return found
 
 

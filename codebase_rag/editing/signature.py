@@ -289,16 +289,14 @@ class SignatureChanger:
         name = definition["name"] or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         root = self._parsers[language].parse(source).root_node
         node = dialect.find_definition(root, name, start, end)
+        if node is None:
+            raise SignatureRefused(cs.SIGNATURE_NO_HEADER.format(qn=qn, path=path))
         params = (
-            (
-                dialect.params_node(node)
-                if dialect.params_node is not None
-                else node.child_by_field_name(cs.FIELD_PARAMETERS)
-            )
-            if node is not None
-            else None
+            dialect.params_node(node)
+            if dialect.params_node is not None
+            else node.child_by_field_name(cs.FIELD_PARAMETERS)
         )
-        if node is None or params is None:
+        if params is None:
             raise SignatureRefused(cs.SIGNATURE_NO_HEADER.format(qn=qn, path=path))
         specs = dialect.params_of(params, source, qn)
         receiver = dialect.take_receiver(qn, definition["label"], specs, node, source)
