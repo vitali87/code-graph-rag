@@ -833,18 +833,20 @@ def _read_jsonc_object(
     return raw if isinstance(raw, dict) else None
 
 
+def _ts_extends_entries(extends_val: JsonValue) -> list[str]:
+    if isinstance(extends_val, str):
+        return [extends_val]
+    if isinstance(extends_val, list):
+        return [e for e in extends_val if isinstance(e, str)]
+    return []
+
+
 def _resolve_ts_extends_paths(
     ctx: _AnalyzerContext, cfg_rel: str, extends_val: JsonValue
 ) -> list[str]:
     if ctx.repo_root is None:
         return []
-    entries = (
-        [extends_val]
-        if isinstance(extends_val, str)
-        else [e for e in extends_val if isinstance(e, str)]
-        if isinstance(extends_val, list)
-        else []
-    )
+    entries = _ts_extends_entries(extends_val)
     repo_resolved = ctx.repo_root.resolve()
     cfg_dir = (ctx.repo_root / cfg_rel).parent
     out: list[str] = []
