@@ -4091,3 +4091,99 @@ def test_xargs_destructive_programs_are_the_ones_the_pattern_names() -> None:
         assert _check_segment_patterns(f"xargs {program} x") == (
             cs.SHELL_XARGS_DESTRUCTIVE_REASON
         ), program
+
+
+class TestInteractiveLauncherConfinementAndSortExec:
+    @pytest.mark.parametrize(
+        "command",
+        (
+            "uv run python -c \"import subprocess; subprocess.call(['id'])\"",
+            "uv run sh -c id",
+            "uv run bash -c id",
+            "uv run ./script.py",
+            "uv run --with evil ruff check .",
+            "uv run --script evil.py",
+            "uv run -m http.server",
+            "uv tool run ruff check .",
+            "uv sync",
+            "uv pip install evil",
+            "uvx evil",
+            "xargs uv run python -c 1",
+            "pytest -p evil_plugin",
+            "pytest",
+            "pre-commit run",
+            'find . -name x -exec python3 -c "1" \\;',
+            'find . -name x -execdir sh -c "id" +',
+            "find . -exec rm -rf / \\;",
+            "find . -exec cat {}",
+            "xargs find . -exec python3 -c 1 \\;",
+        ),
+    )
+    @pytest.mark.parametrize("yolo", (False, True))
+    def test_unconfined_launchers_blocked_in_both_modes(
+        self, command: str, yolo: bool, tmp_path: Path
+    ) -> None:
+        commander = ShellCommander(str(tmp_path), is_yolo=lambda: yolo)
+        assert commander.refusal(command) is not None, (
+            f"launcher bypassed confinement (yolo={yolo}): {command}"
+        )
+
+    @pytest.mark.parametrize(
+        "command",
+        (
+            "uv --version",
+            "uv tree",
+            "uv pip list",
+            "uv run ruff check .",
+            "uv run --frozen --extra dev ruff check .",
+            "uv run -- git status",
+            "find . -name '*.py' -exec cat {} +",
+            "find . -name '*.py' -exec rg foo {} \\;",
+        ),
+    )
+    def test_confined_launchers_still_allowed_interactively(
+        self, command: str, tmp_path: Path
+    ) -> None:
+        commander = ShellCommander(str(tmp_path), is_yolo=lambda: False)
+        assert commander.refusal(command) is None, (
+            f"safe interactive launcher over-blocked: {command}"
+        )
+
+    @pytest.mark.parametrize(
+        "command",
+        (
+            "sort --compress-program=sh f",
+            "sort --compress-program sh f",
+            "sort -S 1 --compress-program=./evil big.txt",
+            "sort --comp=sh f",
+            "sort --co=sh f",
+            "sort --compress-p sh f",
+            "xargs sort --compress-program=sh",
+            "uv run sort --compress-program=sh f",
+        ),
+    )
+    @pytest.mark.parametrize("yolo", (False, True))
+    def test_sort_compress_program_blocked_in_both_modes(
+        self, command: str, yolo: bool, tmp_path: Path
+    ) -> None:
+        commander = ShellCommander(str(tmp_path), is_yolo=lambda: yolo)
+        assert commander.refusal(command) is not None, (
+            f"sort exec flag bypassed guard (yolo={yolo}): {command}"
+        )
+
+    @pytest.mark.parametrize(
+        "command",
+        (
+            "sort -u f",
+            "sort --check f",
+            "sort -- --compress-program",
+        ),
+    )
+    @pytest.mark.parametrize("yolo", (False, True))
+    def test_safe_sort_flags_remain_allowed(
+        self, command: str, yolo: bool, tmp_path: Path
+    ) -> None:
+        commander = ShellCommander(str(tmp_path), is_yolo=lambda: yolo)
+        assert commander.refusal(command) is None, (
+            f"safe sort command over-blocked (yolo={yolo}): {command}"
+        )

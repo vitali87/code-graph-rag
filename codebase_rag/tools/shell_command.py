@@ -1339,6 +1339,112 @@ def _rg_exec_flag(cmd_parts: list[str]) -> str | None:
     return _program_naming_flag(cmd_parts, cs.SHELL_RG_EXEC_FLAGS)
 
 
+def _sort_exec_flag(cmd_parts: list[str]) -> str | None:
+    """Return a sort flag naming a program sort would execute (incl. GNU prefixes)."""
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_SORT:
+        return None
+
+    options: list[str] = []
+    for arg in cmd_parts[1:]:
+        if arg == "--":
+            break
+        options.append(arg)
+        if not arg.startswith("--"):
+            continue
+        flag = _flag_name(arg)
+        if len(flag) >= cs.SHELL_SORT_EXEC_FLAG_MIN_ABBREV and any(
+            known.startswith(flag) for known in cs.SHELL_SORT_EXEC_FLAGS
+        ):
+            return flag
+
+    return _program_naming_flag([cmd_parts[0], *options], cs.SHELL_SORT_EXEC_FLAGS)
+
+
+def _uv_launched_parts(cmd_parts: list[str]) -> tuple[bool, list[str] | None]:
+    """Parse `uv` args into `(allowed_without_launch, launched_cmd_parts)`.
+
+    Returns `(True, None)` for safe read-only uv subcommands (`uv --version`,
+    `uv tree`, `uv pip list`), `(True, parts)` when `uv run` launches a
+    vettable command, and `(False, None)` when any unmodeled or exec-capable
+    flag/subcommand is present (fail-closed).
+    """
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_UV:
+        return True, None
+
+    args = cmd_parts[1:]
+    index = 0
+    while index < len(args) and args[index].startswith("-"):
+        if args[index] not in cs.SHELL_UV_SAFE_GLOBAL_FLAGS:
+            return False, None
+        index += 1
+
+    if index >= len(args):
+        return True, None
+
+    subcmd = args[index]
+    rest = args[index + 1 :]
+    if subcmd in cs.SHELL_UV_SAFE_READ_SUBCOMMANDS:
+        return True, None
+    if subcmd == cs.SHELL_UV_SUBCMD_PIP:
+        return bool(rest and rest[0] in cs.SHELL_UV_SAFE_PIP_SUBCOMMANDS), None
+    if subcmd != cs.SHELL_UV_SUBCMD_RUN:
+        return False, None
+
+    pos = 0
+    while pos < len(rest):
+        tok = rest[pos]
+        if tok == "--":
+            pos += 1
+            break
+        if not tok.startswith("-"):
+            break
+        flag = _flag_name(tok)
+        if flag in cs.SHELL_UV_SAFE_RUN_BOOLEAN_FLAGS and "=" not in tok:
+            pos += 1
+            continue
+        if flag in cs.SHELL_UV_SAFE_RUN_VALUE_FLAGS:
+            if "=" in tok:
+                pos += 1
+                continue
+            if pos + 1 >= len(rest):
+                return False, None
+            pos += 2
+            continue
+        return False, None
+
+    if pos >= len(rest):
+        return False, None
+    return True, rest[pos:]
+
+
+def _find_exec_commands(cmd_parts: list[str]) -> list[list[str]] | None:
+    """Extract every `-exec`/`-execdir`/`-ok`/`-okdir` command block from `find`.
+
+    Returns `None` if an exec action is empty or lacks a `;`/`+` terminator.
+    """
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_FIND:
+        return []
+
+    blocks: list[list[str]] = []
+    index = 1
+    while index < len(cmd_parts):
+        if cmd_parts[index] not in cs.SHELL_FIND_EXEC_ACTIONS:
+            index += 1
+            continue
+        index += 1
+        start = index
+        while (
+            index < len(cmd_parts)
+            and cmd_parts[index] not in cs.SHELL_FIND_EXEC_TERMINATORS
+        ):
+            index += 1
+        if index >= len(cmd_parts) or index == start:
+            return None
+        blocks.append(cmd_parts[start:index])
+        index += 1
+    return blocks
+
+
 def _is_dangerous_command(
     cmd_parts: list[str], full_segment: str, bypass_allowlist: bool = False
 ) -> tuple[bool, str]:
@@ -1365,6 +1471,9 @@ def _is_dangerous_command(
     if flag := _rg_exec_flag(cmd_parts):
         return True, f"rg {flag} names a program rg will run"
 
+    if flag := _sort_exec_flag(cmd_parts):
+        return True, f"sort {flag} names a program sort will run"
+
     if construct := _sed_exec_construct(cmd_parts):
         return True, f"sed can run a command or write a file via {construct}"
 
@@ -1387,26 +1496,53 @@ def _unconfined_launcher_reason(
     cmd_parts: list[str], bypass_allowlist: bool
 ) -> str | None:
     base_cmd = cmd_parts[0]
-    if not bypass_allowlist or base_cmd not in cs.SHELL_LAUNCHER_COMMANDS:
+    if base_cmd not in cs.SHELL_LAUNCHER_COMMANDS:
         return None
 
-    # Two launchers state what they will run and can be vetted even here;
-    # the rest take no inspectable argument and are blocked outright.
-    # `find` launches a program only via a mutating action, so read-only
-    # find stays usable under yolo -- the point of yolo is unattended work.
+    # Launcher confinement applies in BOTH interactive and YOLO modes: an
+    # allowlisted launcher must never reach an unvetted interpreter.
     if base_cmd == cs.SHELL_CMD_XARGS:
         confined = _xargs_launch_confined(cmd_parts, bypass_allowlist)
     elif base_cmd == cs.SHELL_CMD_FIND:
-        confined = not _find_requires_approval(cmd_parts)
+        if bypass_allowlist:
+            confined = not _find_requires_approval(cmd_parts)
+        else:
+            confined = _find_exec_confined(cmd_parts, bypass_allowlist)
+    elif base_cmd == cs.SHELL_CMD_UV and not bypass_allowlist:
+        confined = _uv_launch_confined(cmd_parts, bypass_allowlist)
     else:
         confined = False
 
     if not confined:
         return (
-            f"{base_cmd} launches arbitrary programs; blocked when the "
-            "allowlist is bypassed"
+            f"{base_cmd} launches arbitrary programs; blocked by launcher confinement"
         )
     return None
+
+
+def _uv_launch_confined(cmd_parts: list[str], bypass_allowlist: bool) -> bool:
+    ok, launched = _uv_launched_parts(cmd_parts)
+    if not ok:
+        return False
+    if launched is None:
+        return True
+    nested_dangerous, _ = _is_dangerous_command(
+        launched, shlex.join(launched), bypass_allowlist
+    )
+    return launched[0] in settings.SHELL_COMMAND_ALLOWLIST and not nested_dangerous
+
+
+def _find_exec_confined(cmd_parts: list[str], bypass_allowlist: bool) -> bool:
+    blocks = _find_exec_commands(cmd_parts)
+    if blocks is None:
+        return False
+    for block in blocks:
+        nested_dangerous, _ = _is_dangerous_command(
+            block, shlex.join(block), bypass_allowlist
+        )
+        if block[0] not in settings.SHELL_COMMAND_ALLOWLIST or nested_dangerous:
+            return False
+    return True
 
 
 def _xargs_launch_confined(cmd_parts: list[str], bypass_allowlist: bool) -> bool:
@@ -1485,6 +1621,16 @@ def _validate_segment(
     ):
         return refusal
 
+    if refusal := _validate_uv_launch(
+        cmd_parts, available_commands, bypass_allowlist, _depth, project_root
+    ):
+        return refusal
+
+    if refusal := _validate_find_exec_launch(
+        cmd_parts, available_commands, bypass_allowlist, _depth, project_root
+    ):
+        return refusal
+
     is_dangerous, reason = _is_dangerous_command(cmd_parts, segment, bypass_allowlist)
     if is_dangerous:
         return te.COMMAND_DANGEROUS_BLOCKED.format(cmd=base_cmd, reason=reason)
@@ -1546,6 +1692,57 @@ def _validate_xargs_launch(
         depth + 1,
         project_root,
     )
+
+
+def _validate_uv_launch(
+    cmd_parts: list[str],
+    available_commands: str,
+    bypass_allowlist: bool,
+    depth: int,
+    project_root: Path | None,
+) -> str | None:
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_UV or bypass_allowlist:
+        return None
+    ok, launched = _uv_launched_parts(cmd_parts)
+    if not ok:
+        return te.COMMAND_DANGEROUS_BLOCKED.format(
+            cmd=cmd_parts[0], reason=cs.SHELL_UV_UNCONFINED_REASON
+        )
+    if launched is None:
+        return None
+    return _validate_segment(
+        shlex.join(launched),
+        available_commands,
+        bypass_allowlist,
+        depth + 1,
+        project_root,
+    )
+
+
+def _validate_find_exec_launch(
+    cmd_parts: list[str],
+    available_commands: str,
+    bypass_allowlist: bool,
+    depth: int,
+    project_root: Path | None,
+) -> str | None:
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_FIND or bypass_allowlist:
+        return None
+    blocks = _find_exec_commands(cmd_parts)
+    if blocks is None:
+        return te.COMMAND_DANGEROUS_BLOCKED.format(
+            cmd=cmd_parts[0], reason=cs.SHELL_FIND_UNTERMINATED_EXEC_REASON
+        )
+    for block in blocks:
+        if refusal := _validate_segment(
+            shlex.join(block),
+            available_commands,
+            bypass_allowlist,
+            depth + 1,
+            project_root,
+        ):
+            return refusal
+    return None
 
 
 def _has_redirect_operators(parts: list[str]) -> bool:
