@@ -314,6 +314,8 @@ class TestCypherResourceLimitsHardening:
             "MATCH ((a)-[:CALLS]->(b)){1,} RETURN a, b;",
             "MATCH ((a)-[:CALLS]->(b)){1,100} RETURN a, b;",
             "MATCH ((a)-->(b))+ RETURN a, b;",
+            "MATCH((a)-[:CALLS]->(b))+ RETURN a, b;",
+            "MATCH SHORTEST 1 ((a)-[:CALLS]->(b))+ RETURN a, b;",
         ],
     )
     def test_excessive_and_quantified_paths_are_rejected(self, query: str) -> None:
@@ -329,6 +331,11 @@ class TestCypherResourceLimitsHardening:
             "MATCH (a)-[:CALLS]->(b) RETURN (a.x + b.y) * 2, (a.x - b.y) + 1;",
             "MATCH (n) RETURN (n.end_line - (n.start_line)) + 1 AS lines;",
             "MATCH (n) RETURN ((n.end_line + 1) - (n.start_line + 2)) + 3 AS lines;",
+            "MATCH (a) RETURN size([(a)-[:CALLS]->(b) | b]) * 2 AS score;",
+            "MATCH (a) RETURN size([(a)-[:CALLS]->(b) | b]) + 1 AS score;",
+            "MATCH (a) RETURN (size([(a)-[:CALLS]->(b) | b])) * 2 AS score;",
+            "MATCH (a) RETURN size((a)-[:CALLS]->(b)) * 2 AS score;",
+            "MATCH (a) RETURN size ((a)-[:CALLS]->(b)) + 1 AS score;",
         ],
     )
     def test_bounded_quantified_paths_and_arithmetic_still_pass(

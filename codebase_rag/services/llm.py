@@ -134,6 +134,40 @@ _QPP_RELATIONSHIP_PATTERN = re.compile(
 _QPP_QUANTIFIER_PATTERN = re.compile(
     r"\s*(?:([+*])|\{\s*(\d*)\s*(?:(,\s*(\d*)\s*))?\})"
 )
+_QPP_PRECEDING_KEYWORDS = frozenset(
+    {
+        "MATCH",
+        "OPTIONAL",
+        "WHERE",
+        "AND",
+        "OR",
+        "XOR",
+        "NOT",
+        "CASE",
+        "WHEN",
+        "THEN",
+        "ELSE",
+        "RETURN",
+        "WITH",
+        "DISTINCT",
+        "AS",
+        "BY",
+        "IN",
+        "ON",
+        "UNION",
+        "UNWIND",
+        "YIELD",
+        "CALL",
+        "EXISTS",
+        "SHORTEST",
+        "ALL",
+        "ANY",
+        "GROUPS",
+        "PATH",
+        "PATHS",
+    }
+)
+_PRECEDING_IDENTIFIER = re.compile(r"([A-Za-z_]\w*)\s*$")
 _MEMORY_LIMIT_CLAUSE_PATTERN = _build_keyword_pattern(cs.CYPHER_MEMORY_LIMIT_TOKEN)
 # Runs on masked text, where comments are spaces and backtick identifiers
 # are bare, so `CALL /*x*/ `mg.x`()` is seen as `CALL mg.x()`. Whitespace
@@ -175,24 +209,38 @@ def _check_quantifier_bounds(
         raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
 
 
+def _is_function_call_open(masked: str, open_idx: int) -> bool:
+    # A Cypher QPP can follow punctuation or a clause keyword (`MATCH ((a)...)+`),
+    # whereas an arbitrary identifier right before `(` (`size((a)...)*2`) is a call.
+    match = _PRECEDING_IDENTIFIER.search(masked, 0, open_idx)
+    return match is not None and match.group(1).upper() not in _QPP_PRECEDING_KEYWORDS
+
+
+def _check_qpp_span(masked: str, open_idx: int, close_idx: int, query: str) -> None:
+    inner = masked[open_idx + 1 : close_idx]
+    if not inner.lstrip().startswith("("):
+        return
+    if _is_function_call_open(masked, open_idx):
+        return
+    if not _QPP_RELATIONSHIP_PATTERN.search(inner):
+        return
+    if quant := _QPP_QUANTIFIER_PATTERN.match(masked, close_idx + 1):
+        _check_quantifier_bounds(
+            quant.group(1),
+            quant.group(2),
+            quant.group(3),
+            quant.group(4),
+            query,
+        )
+
+
 def _check_quantified_path_patterns(masked: str, query: str) -> None:
     stack: list[int] = []
     for idx, ch in enumerate(masked):
         if ch == "(":
             stack.append(idx)
         elif ch == ")" and stack:
-            open_idx = stack.pop()
-            inner = masked[open_idx + 1 : idx]
-            if not _QPP_RELATIONSHIP_PATTERN.search(inner):
-                continue
-            if quant := _QPP_QUANTIFIER_PATTERN.match(masked, idx + 1):
-                _check_quantifier_bounds(
-                    quant.group(1),
-                    quant.group(2),
-                    quant.group(3),
-                    quant.group(4),
-                    query,
-                )
+            _check_qpp_span(masked, stack.pop(), idx, query)
 
 
 def _validate_no_unbounded_paths(query: str) -> None:
