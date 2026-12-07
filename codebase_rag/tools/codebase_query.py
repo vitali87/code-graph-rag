@@ -98,6 +98,9 @@ _NODE_LABELS_RE = re.compile(
     r"\(\s*([A-Z_][A-Z0-9_]*)\s*((?::[A-Z_][A-Z0-9_]*(?:\|[A-Z_][A-Z0-9_]*)*)+)"
 )
 _LEADING_DISTINCT_RE = re.compile(rf"^{cs.CYPHER_DISTINCT_KEYWORD}\s+")
+# Match a single whitespace character before `AS` so leading blanked string
+# literals in `projection` are not consumed into the `AS` separator span.
+_ALIAS_SPLIT_RE = re.compile(rf"\s{re.escape(cs.CYPHER_ALIAS_KEYWORD.strip())}\s+")
 
 # A term that is NOTHING BUT one aggregate call, alias already stripped. Used
 # to reject an aggregate sharing its term with anything else.
@@ -308,22 +311,27 @@ def requires_project_evidence(
         {match.group(0) for match in _UNANALYSABLE_RE.finditer(executable.upper())}
     ):
         return ProjectEvidence(cs.ScopeRefusal.UNANALYSABLE, tuple(constructs))
-    projection_span = _return_clause_span(restrictable)
+    # Locate the RETURN projection on `executable` (both comments and quoted
+    # literals blanked, same offsets) so strings like `'return value'` or
+    # `'a LIMIT clause'` are never misread as clause boundaries, while trimming
+    # outer whitespace against `restrictable` so leading/trailing string
+    # literals are preserved.
+    projection_span = _return_clause_span(executable, trim_source=restrictable)
     if projection_span is None:
         return ProjectEvidence(cs.ScopeRefusal.NO_RETURN)
     proj_start, proj_end = projection_span
     projection = executable[proj_start:proj_end].upper()
+    # `raw_projection` preserves original case and quoted literals while
+    # blanking comments, so aliased column names never pick up inline comments.
     raw_projection = restrictable[proj_start:proj_end]
-    orig_projection = cypher_query[proj_start:proj_end]
     if not raw_projection.strip():
         return ProjectEvidence(cs.ScopeRefusal.NO_RETURN)
-    # Strip optional leading `RETURN DISTINCT` so plain property projections
-    # work with DISTINCT without letting DISTINCT mask transformed terms.
-    if distinct_match := _LEADING_DISTINCT_RE.match(projection):
+    # Strip optional leading `RETURN DISTINCT` against `raw_projection` so
+    # `\s+` stops before a blanked leading string literal.
+    if distinct_match := _LEADING_DISTINCT_RE.match(raw_projection.upper()):
         offset = distinct_match.end()
         projection = projection[offset:]
         raw_projection = raw_projection[offset:]
-        orig_projection = orig_projection[offset:]
     # A projection term must be a bare property read, a sole aggregate, or a
     # plain constant literal. Map projections (`b { .name }`), subscripts
     # (`b['name']`), backtick properties, bare entities, and function calls
@@ -381,7 +389,7 @@ def requires_project_evidence(
                 cs.ScopeRefusal.UNATTRIBUTED_ENTITY,
                 _as_written(executable, unattributed),
             )
-        required_keys = _projected_qualified_name_keys(projection, orig_projection)
+        required_keys = _projected_qualified_name_keys(projection, raw_projection)
         return ProjectEvidence(required_qn_keys=required_keys)
     # An aggregate exposes no NAMES but does expose a MAGNITUDE: a scoped
     # caller receiving `count(n)` over every indexed project learns the
@@ -534,20 +542,19 @@ def _unqualified_label_aliases(body_upper: str) -> set[str]:
 
 
 def _projected_qualified_name_keys(
-    projection: str, orig_projection: str
+    projection: str, raw_projection: str
 ) -> tuple[str, ...]:
     """Result dict column key(s) carrying plain ``<entity>.qualified_name``."""
     keys: list[str] = []
     for start, end in _projection_term_spans(projection):
         term = projection[start:end]
-        orig_term = orig_projection[start:end]
-        alias_idx = term.find(cs.CYPHER_ALIAS_KEYWORD)
-        if alias_idx >= 0:
-            bare = term[:alias_idx].strip()
-            col_key = orig_term[alias_idx + len(cs.CYPHER_ALIAS_KEYWORD) :].strip()
+        raw_term = raw_projection[start:end]
+        if alias_match := _ALIAS_SPLIT_RE.search(term):
+            bare = term[: alias_match.start()].strip()
+            col_key = raw_term[alias_match.end() :].strip()
         else:
             bare = term.strip()
-            col_key = orig_term.strip()
+            col_key = raw_term.strip()
         if any(agg in term for agg in cs.CYPHER_AGGREGATE_TOKENS):
             continue
         if match := _PLAIN_PROPERTY_RE.fullmatch(bare):
@@ -570,11 +577,10 @@ def _every_term_is_plain(projection: str, raw_projection: str | None = None) -> 
     for start, end in _projection_term_spans(projection):
         term = projection[start:end]
         raw_term = source_raw[start:end]
-        alias_idx = term.find(cs.CYPHER_ALIAS_KEYWORD)
-        if alias_idx >= 0:
-            bare = term[:alias_idx].strip()
-            raw_bare = raw_term[:alias_idx].strip()
-            alias = term[alias_idx + len(cs.CYPHER_ALIAS_KEYWORD) :].strip()
+        if alias_match := _ALIAS_SPLIT_RE.search(term):
+            bare = term[: alias_match.start()].strip()
+            raw_bare = raw_term[: alias_match.start()].strip()
+            alias = term[alias_match.end() :].strip()
             if not _IDENT_RE.fullmatch(alias):
                 return False
         else:
@@ -837,7 +843,9 @@ def _alias_is_restricted(body: str, alias: str, project_upper: str) -> bool:
     return pattern.search(body) is not None
 
 
-def _return_clause_span(cypher_query: str) -> tuple[int, int] | None:
+def _return_clause_span(
+    cypher_query: str, *, trim_source: str | None = None
+) -> tuple[int, int] | None:
     """The ``(start, end)`` slice of the RETURN projection, stripped of whitespace."""
     upper = cypher_query.upper()
     marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
@@ -847,9 +855,10 @@ def _return_clause_span(cypher_query: str) -> tuple[int, int] | None:
     end = len(upper)
     if cut := _POST_RETURN_RE.search(upper[start:end]):
         end = start + cut.start()
-    while start < end and upper[start].isspace():
+    trim_text = upper if trim_source is None else trim_source
+    while start < end and trim_text[start].isspace():
         start += 1
-    while end > start and upper[end - 1].isspace():
+    while end > start and trim_text[end - 1].isspace():
         end -= 1
     return start, end
 

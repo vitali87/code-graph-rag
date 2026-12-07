@@ -4477,6 +4477,12 @@ class TestProjectionWhitelistAndPositiveOwnership:
             "MATCH (n:Function) RETURN DISTINCT n.qualified_name AS qn, n.name AS name",
             "MATCH (n:Function) RETURN 'tag, with comma' AS tag, n.qualified_name AS qn",
             "MATCH (f:File)-[:CONTAINS]->(m:Module) RETURN m.qualified_name AS qn",
+            "MATCH (n:Function) RETURN n.qualified_name AS qn, 'return value' AS tag",
+            "MATCH (n:Function) RETURN n.qualified_name AS qn, 'a LIMIT clause' AS note",
+            "MATCH (n:Function) RETURN DISTINCT 'a label' AS tag, n.qualified_name AS qn",
+            "MATCH (n:Function) RETURN n.qualified_name AS qn, 'trailing literal'",
+            "MATCH (n:Function) RETURN n.qualified_name AS qn /* evidence */, n.name AS name",
+            "MATCH (n:Function) RETURN n.qualified_name /* c */ AS /* c */ qn, n.name AS name",
         ],
     )
     def test_legitimate_distinct_and_literal_queries_stay_allowed(
