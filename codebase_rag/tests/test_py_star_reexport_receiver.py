@@ -675,6 +675,22 @@ ALL_FORMS = {
         '    print(__all__)\n    __all__.append("Client")\n\n\n'
         '__all__ = ["Other"]\n_register()\n'
     ),
+    "append_extra_starred_side_effect": (
+        '__all__ = ["Other"]\n_exported = __all__\n'
+        '_exported.append("Other", *(__all__.append("Client") or ()))\n'
+    ),
+    "chained_lambda_getter_called": (
+        '_exported = __all__ = ["Other"]\n_first = _second = lambda: __all__\n'
+        '_first().append("Client")\n'
+    ),
+    "class_body_alias_augmented_assign": (
+        '_exported = __all__ = ["Other"]\n\n\nclass _Registry:\n'
+        '    _exported += ["Client"]\n'
+    ),
+    "class_body_alias_fresh_local_then_augmented": (
+        '_exported = __all__ = ["Other"]\n\n\nclass _Registry:\n'
+        '    _exported = []\n    _exported += ["Client"]\n'
+    ),
 }
 # The packages whose `Spare` is checked, and whether their star binds it.
 SPARE_BOUND = {
@@ -704,6 +720,10 @@ SPARE_BOUND = {
     "class_body_alias_fresh_local_bind_then_appended": False,
     "called_getter_before_reassigned_all": True,
     "deferred_read_and_write_before_reassigned_all": True,
+    "append_extra_starred_side_effect": True,
+    "chained_lambda_getter_called": True,
+    "class_body_alias_augmented_assign": True,
+    "class_body_alias_fresh_local_then_augmented": False,
 }
 
 # `Pool.__enter__` hands back a `Connection`, so typing `with Pool() as c`
@@ -955,6 +975,22 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
             "via_deferred_read_and_write_before_reassigned_all",
             "deferred_read_and_write_before_reassigned_all._a.Client.send",
         ),
+        (
+            "via_append_extra_starred_side_effect",
+            "append_extra_starred_side_effect._a.Client.send",
+        ),
+        (
+            "via_chained_lambda_getter_called",
+            "chained_lambda_getter_called._a.Client.send",
+        ),
+        (
+            "via_class_body_alias_augmented_assign",
+            "class_body_alias_augmented_assign._a.Client.send",
+        ),
+        (
+            "via_class_body_alias_fresh_local_then_augmented",
+            "class_body_alias_fresh_local_then_augmented._b.Client.send",
+        ),
         ("via_later_named", "later_named._impl.Client.send"),
         (
             "via_bare_with",
@@ -1056,6 +1092,10 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
         "a-class-body-alias-append-after-its-own-fresh-binding-keeps-all-readable",
         "a-called-getter-defined-before-a-reassigned-all-falls-back",
         "a-deferred-read-and-write-before-a-reassigned-all-falls-back",
+        "an-append-with-extra-starred-arg-falls-back",
+        "a-chained-lambda-called-via-outer-target-falls-back",
+        "a-class-body-augmented-assign-on-alias-falls-back",
+        "a-class-body-augmented-assign-after-fresh-local-keeps-all-readable",
         "a-later-by-name-import-of-another-name-keeps-the-star",
         "with-on-a-bare-name-imported-through-a-star",
     ],

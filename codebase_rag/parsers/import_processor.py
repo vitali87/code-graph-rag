@@ -1726,8 +1726,11 @@ def _python_dunder_all_call_part(
     ):
         return None
     args = call.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
-    arg = next(iter(_python_entries(args)), None) if args is not None else None
-    if method.text == cs.PY_LIST_APPEND.encode() and arg is not None:
+    entries = _python_entries(args) if args is not None else []
+    if len(entries) != 1:
+        raise _UnreadableDunderAll
+    arg = entries[0]
+    if method.text == cs.PY_LIST_APPEND.encode():
         name = _python_string_literal(arg)
         return _readable(None if name is None else [name])
     if method.text == cs.PY_LIST_EXTEND.encode():
@@ -1951,10 +1954,24 @@ def _python_dunder_all_writes(statement: Node) -> Iterator[Node]:
         if _python_module_owns(scope, uses):
             yield name
             continue
-        if use is _NameUse.MUTATE and _python_class_body_reaches_module(
-            name, scope, found, uses
-        ):
+        if (
+            use is _NameUse.MUTATE
+            or (use is _NameUse.BIND and _is_augmented_assign_target(name))
+        ) and _python_class_body_reaches_module(name, scope, found, uses):
             yield name
+
+
+def _is_augmented_assign_target(identifier: Node) -> bool:
+    """Whether `identifier` is the left-hand target of an augmented assignment
+    (`x += ...`), which reads and mutates an existing list before rebinding."""
+    child, cur = identifier, identifier.parent
+    while cur is not None and cur.type == cs.TS_PY_PARENTHESIZED_EXPRESSION:
+        child, cur = cur, cur.parent
+    return (
+        cur is not None
+        and cur.type == cs.TS_PY_AUGMENTED_ASSIGNMENT
+        and _is_field(cur, cs.TS_FIELD_LEFT, child)
+    )
 
 
 def _python_class_body_reaches_module(
@@ -2161,32 +2178,49 @@ def _python_callable_may_run(callable_node: Node, root: Node) -> bool:
     parent = callable_node.parent
     if parent is not None and parent.type == cs.TS_PY_DECORATED_DEFINITION:
         return True
-    name_node: Node | None = None
+    name_nodes: list[Node] = []
     if callable_node.type == cs.TS_PY_FUNCTION_DEFINITION:
-        name_node = callable_node.child_by_field_name(cs.FIELD_NAME)
-    elif (
-        callable_node.type == cs.TS_PY_LAMBDA
-        and parent is not None
-        and parent.type == cs.TS_PY_ASSIGNMENT
-        and _is_field(parent, cs.TS_FIELD_RIGHT, callable_node)
-    ):
-        left = parent.child_by_field_name(cs.TS_FIELD_LEFT)
-        if left is not None and left.type == cs.TS_PY_IDENTIFIER:
-            name_node = left
-    if name_node is None or name_node.text is None:
-        return True
-    scope = _python_name_scope(name_node)
-    if scope.type == cs.TS_PY_CLASS_DEFINITION:
-        return True
-    fn_name = name_node.text.decode()
-    for occ in _python_names(root, fn_name):
-        if occ.id == name_node.id:
-            continue
-        use = _python_name_use(occ)
-        if use not in (_NameUse.READ, _NameUse.MUTATE):
-            continue
-        if not _python_binds_after(name_node, occ, scope):
+        fn_node = callable_node.child_by_field_name(cs.FIELD_NAME)
+        if fn_node is not None:
+            name_nodes.append(fn_node)
+    elif callable_node.type == cs.TS_PY_LAMBDA:
+        cur_child = callable_node
+        cur_parent = cur_child.parent
+        while (
+            cur_parent is not None
+            and cur_parent.type == cs.TS_PY_PARENTHESIZED_EXPRESSION
+        ):
+            cur_child, cur_parent = cur_parent, cur_parent.parent
+        while (
+            cur_parent is not None
+            and cur_parent.type == cs.TS_PY_ASSIGNMENT
+            and _is_field(cur_parent, cs.TS_FIELD_RIGHT, cur_child)
+        ):
+            left = cur_parent.child_by_field_name(cs.TS_FIELD_LEFT)
+            if left is None or left.type != cs.TS_PY_IDENTIFIER:
+                return True
+            name_nodes.append(left)
+            cur_child, cur_parent = cur_parent, cur_parent.parent
+        if cur_parent is None or cur_parent.type != cs.TS_PY_EXPRESSION_STATEMENT:
             return True
+    if not name_nodes or any(n.text is None for n in name_nodes):
+        return True
+    name_ids = {n.id for n in name_nodes}
+    for name_node in name_nodes:
+        if name_node.text is None:
+            return True
+        scope = _python_name_scope(name_node)
+        if scope.type == cs.TS_PY_CLASS_DEFINITION:
+            return True
+        fn_name = name_node.text.decode()
+        for occ in _python_names(root, fn_name):
+            if occ.id in name_ids:
+                continue
+            use = _python_name_use(occ)
+            if use not in (_NameUse.READ, _NameUse.MUTATE):
+                continue
+            if not _python_binds_after(name_node, occ, scope):
+                return True
     return False
 
 
@@ -2284,9 +2318,10 @@ def _python_alias_escapes_or_writes(
             found.append((node, use, scope))
         for node, use, scope in found:
             owns = _python_module_owns(scope, uses)
+            is_aug_bind = use is _NameUse.BIND and _is_augmented_assign_target(node)
             class_reaches = (
                 not owns
-                and use in (_NameUse.READ, _NameUse.MUTATE)
+                and (use in (_NameUse.READ, _NameUse.MUTATE) or is_aug_bind)
                 and _python_class_body_reaches_module(node, scope, found, uses)
             )
             if not owns and not class_reaches:
@@ -2355,12 +2390,24 @@ def _python_dunder_all_change(
     A change the literals do not spell (inside a block, by a function,
     through an alias, `del`, or an import) raises _UnreadableDunderAll, or
     _LateDunderAll when it runs in a def or lambda."""
-    if statement.type == cs.TS_PY_EXPRESSION_STATEMENT and (
-        (part := _python_dunder_all_part(statement, aliases, mutable_list=mutable_list))
-        is not None
-    ):
-        return part
     module_root = root if root is not None else statement
+    if statement.type == cs.TS_PY_EXPRESSION_STATEMENT:
+        try:
+            if (
+                part := _python_dunder_all_part(
+                    statement, aliases, mutable_list=mutable_list
+                )
+            ) is not None:
+                return part
+        except _UnreadableDunderAll:
+            _python_alias_escapes_or_writes(
+                statement,
+                aliases,
+                module_root,
+                mutable_list=mutable_list,
+                deferred_unsafe_reads=deferred_unsafe_reads,
+            )
+            raise
     writes = _python_alias_escapes_or_writes(
         statement,
         aliases,
