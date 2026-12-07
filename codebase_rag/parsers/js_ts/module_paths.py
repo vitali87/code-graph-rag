@@ -28,9 +28,9 @@ def _read_workspace_package_name(package_dir: Path, resolved_root: Path) -> str 
     manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
     # This walk is not the indexer's, so it must leave out symlinks, pipes,
     # and manifests resolving outside repo_path (#3721).
-    if manifest.is_symlink() or not is_regular_file(manifest):
-        return None
     try:
+        if manifest.is_symlink() or not is_regular_file(manifest):
+            return None
         if not manifest.resolve().is_relative_to(resolved_root):
             return None
         manifest_data = loads_json(manifest.read_text(encoding=cs.ENCODING_UTF8_SIG))

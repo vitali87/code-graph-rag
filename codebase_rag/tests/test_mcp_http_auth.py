@@ -142,17 +142,39 @@ def test_whitespace_or_untrimmed_auth_token_rejected(bad_token: str) -> None:
         _validate_http_exposure("127.0.0.1", bad_token)
 
 
+@pytest.mark.parametrize("raw_env", ["", "   ", " padded ", "sekrit ", " sekrit"])
 def test_empty_env_auth_token_rejected_before_serving(
     monkeypatch: pytest.MonkeyPatch,
+    raw_env: str,
 ) -> None:
     import asyncio
 
     import codebase_rag.mcp.server as srv
 
     monkeypatch.setattr(srv.settings, "MCP_HTTP_AUTH_TOKEN", None)
-    monkeypatch.setenv("MCP_HTTP_AUTH_TOKEN", "")
+    monkeypatch.setenv("MCP_HTTP_AUTH_TOKEN", raw_env)
     with pytest.raises(ValueError, match="MCP_HTTP_AUTH_TOKEN"):
         asyncio.run(srv.serve_http(host="127.0.0.1", port=8080))
+
+
+def test_workspace_package_name_handles_permission_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    from pathlib import Path
+
+    from codebase_rag.parsers.js_ts.module_paths import _read_workspace_package_name
+
+    pkg_dir = Path(tmp_path) / "pkg"
+    pkg_dir.mkdir()
+    manifest = pkg_dir / "package.json"
+    manifest.write_text('{"name": "demo"}', encoding="utf-8")
+
+    def _boom(self: Path) -> bool:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "is_symlink", _boom)
+    assert _read_workspace_package_name(pkg_dir, Path(tmp_path).resolve()) is None
 
 
 @pytest.mark.skipif(__import__("os").name == "nt", reason="symlinks require POSIX")

@@ -610,23 +610,23 @@ async def serve_http(
     port: int = settings.MCP_HTTP_PORT,
     workspace: str | None = None,
 ) -> None:
+    auth_token = settings.MCP_HTTP_AUTH_TOKEN
+    # AppConfig uses env_ignore_empty=True and load_settings() falls back to
+    # defaults on ValidationError, so an invalid `MCP_HTTP_AUTH_TOKEN` in the
+    # environment (empty, blank, or whitespace-padded) can reach here as None.
+    # Refuse starting unauthenticated whenever the env var is malformed.
+    if auth_token is None and any(
+        k.upper() == "MCP_HTTP_AUTH_TOKEN" and (not v or v != v.strip())
+        for k, v in os.environ.items()
+    ):
+        raise ValueError(ex.MCP_HTTP_AUTH_TOKEN_INVALID)
+    _validate_http_exposure(host, auth_token)
+
     import uvicorn
     from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
     from mcp.server.transport_security import TransportSecuritySettings
     from starlette.applications import Starlette
     from starlette.routing import Mount
-
-    auth_token = settings.MCP_HTTP_AUTH_TOKEN
-    # AppConfig uses env_ignore_empty=True for optional settings, so an explicit
-    # `MCP_HTTP_AUTH_TOKEN=""` in the environment coerces to None before field
-    # validation. Refuse starting unauthenticated when the variable is explicitly
-    # present with an empty/blank value.
-    if auth_token is None and any(
-        k.upper() == "MCP_HTTP_AUTH_TOKEN" and not v.strip()
-        for k, v in os.environ.items()
-    ):
-        raise ValueError(ex.MCP_HTTP_AUTH_TOKEN_INVALID)
-    _validate_http_exposure(host, auth_token)
 
     logger.info(lg.MCP_HTTP_SERVER_STARTING.format(host=host, port=port))
 
