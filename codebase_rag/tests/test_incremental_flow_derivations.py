@@ -1405,7 +1405,7 @@ def test_flow_state_save_failure_surfaces_and_holds_hash_cache(
 
     cache = state_file(root, cs.HASH_CACHE_FILENAME)
     before_hashes = cache.read_bytes()
-    _apply_files(root, before, {**before, "site.py": _SITE.replace("h1", "h2")})
+    _apply_files(root, before, {**before, "site.py": "def make():\n    return None\n"})
 
     def fail_save(_path: Path, _state: object) -> None:
         raise OSError("disk full")
@@ -1444,7 +1444,9 @@ def test_save_flow_state_uses_exclusive_temp_and_ignores_planted_pid_symlink(
 
     assert victim.read_text(encoding="utf-8") == "untouched"
     assert state_path.is_file()
-    assert gu._load_flow_state(state_path).call_site_fps == {"a.go": "abc"}
+    loaded = gu._load_flow_state(state_path)
+    assert loaded is not None
+    assert loaded.call_site_fps == {"a.go": "abc"}
 
 
 def test_cacheless_full_build_survives_unwritable_flow_state_without_hash_cache(
@@ -1823,3 +1825,176 @@ def test_scoped_reingest_checks_same_stem_python_survivor_when_sidecar_missing(
     with pytest.raises(ReingestAborted, match="callable-flow state unavailable"):
         synced.reingest([stub])
     assert not synced.reingest_mutated
+
+
+@pytest.mark.usefixtures("treesitter_go")
+def test_single_file_run_does_not_mark_incomplete_python_flow_complete(
+    temp_repo: Path,
+) -> None:
+    # CodeRabbit, PR #3900: when `python_complete` is False, a single-file
+    # `run()` on `util.py` must refuse before deletion instead of claiming a
+    # complete Python rebuild; a subsequent whole-project sync of `fire.py`
+    # then still recovers the callable-field edge.
+    import json
+
+    root = temp_repo / PROJECT
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "main.go": "package main\n\nfunc Run() {}\n",
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": _SITE,
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+        "util.py": "def helper():\n    return 1\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    flow_files = list(
+        state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+            cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+        )
+    )
+    assert len(flow_files) == 1
+    flow_files[0].unlink()
+
+    mid = {**before, "main.go": "package main\n\n// comment\nfunc Run() {}\n"}
+    _apply_files(root, before, mid)
+    _updater(store, root).run()
+    saved = json.loads(flow_files[0].read_text(encoding="utf-8"))
+    assert saved["python_complete"] is False
+
+    util_edited = {**mid, "util.py": "def helper():\n    return 2\n"}
+    _apply_files(root, mid, util_edited)
+    single = _updater(store, root / "util.py")
+    with pytest.raises(RuntimeError, match="callable-flow state unavailable"):
+        single.run()
+    saved_after = json.loads(flow_files[0].read_text(encoding="utf-8"))
+    assert saved_after["python_complete"] is False
+
+    after = {
+        **util_edited,
+        "fire.py": "def fire(obj):\n    # comment\n    return obj.handler()\n",
+    }
+    _apply_files(root, util_edited, after)
+    _updater(store, root).run()
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+    saved_recovered = json.loads(flow_files[0].read_text(encoding="utf-8"))
+    assert saved_recovered["python_complete"] is True
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_go_same_named_methods_swap_updates_receiver_edges(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: `Left.Forward` and `Right.Forward` in one Go file
+    # share simple name `Forward`; including the receiver type in caller
+    # identity distinguishes them without line numbers so swapping callees
+    # updates both receivers while comment-only edits keep the fingerprint.
+    from codebase_rag.parser_loader import load_parsers
+    from codebase_rag.parsers.callable_flow_scope import (
+        call_site_fingerprint,
+        extract_file_calls,
+    )
+
+    before_wrap = (
+        "package wrap\n\nimport (\n"
+        '\t"example.com/m/a"\n'
+        '\t"example.com/m/b"\n'
+        ")\n\ntype Left struct{}\n\ntype Right struct{}\n\n"
+        "func (Left) Forward(cb func()) { a.RunA(cb) }\n\n"
+        "func (Right) Forward(cb func()) { b.RunB(cb) }\n"
+    )
+    comment_wrap = "// leading comment\n" + before_wrap
+    swapped_wrap = (
+        "package wrap\n\nimport (\n"
+        '\t"example.com/m/a"\n'
+        '\t"example.com/m/b"\n'
+        ")\n\ntype Left struct{}\n\ntype Right struct{}\n\n"
+        "func (Left) Forward(cb func()) { b.RunB(cb) }\n\n"
+        "func (Right) Forward(cb func()) { a.RunA(cb) }\n"
+    )
+    parsers, _ = load_parsers()
+    go_parser = parsers[cs.SupportedLanguage.GO]
+    fp_before = call_site_fingerprint(
+        extract_file_calls(
+            go_parser.parse(before_wrap.encode()).root_node, cs.SupportedLanguage.GO
+        ),
+        set(),
+    )
+    fp_comment = call_site_fingerprint(
+        extract_file_calls(
+            go_parser.parse(comment_wrap.encode()).root_node, cs.SupportedLanguage.GO
+        ),
+        set(),
+    )
+    fp_swapped = call_site_fingerprint(
+        extract_file_calls(
+            go_parser.parse(swapped_wrap.encode()).root_node, cs.SupportedLanguage.GO
+        ),
+        set(),
+    )
+    assert fp_before == fp_comment
+    assert fp_before != fp_swapped
+
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "a/a.go": "package a\n\nfunc RunA(cb func()) { cb() }\n",
+        "b/b.go": "package b\n\nfunc RunB(cb func()) { cb() }\n",
+        "wrap/wrap.go": before_wrap,
+        "entry/entry.go": (
+            'package entry\n\nimport "example.com/m/wrap"\n\n'
+            "func First() {}\n\nfunc Second() {}\n\n"
+            "func Main() {\n\twrap.Left{}.Forward(First)\n"
+            "\twrap.Right{}.Forward(Second)\n}\n"
+        ),
+    }
+    _resync(temp_repo, before, {"wrap/wrap.go": swapped_wrap}, mode)
+
+
+def test_cpp_same_named_methods_and_lambda_comments_fingerprint() -> None:
+    # CodeRabbit, PR #3900: C++ same-named methods (inline and out-of-line)
+    # include enclosing class/namespace in caller identity, and lambdas do not
+    # leak line numbers into the digest.
+    from codebase_rag.parser_loader import load_parsers
+    from codebase_rag.parsers.callable_flow_scope import (
+        call_site_fingerprint,
+        extract_file_calls,
+    )
+
+    parsers, _ = load_parsers()
+    cpp_parser = parsers[cs.SupportedLanguage.CPP]
+    src_before = (
+        "struct Left { void Forward(void (*cb)()) { run_a(cb); } };\n"
+        "struct Right { void Forward(void (*cb)()) { run_b(cb); } };\n"
+        "void call_lambda() { auto fn = []() { run_a(h1); }; fn(); }\n"
+    )
+    src_comment = "// top comment\n\n" + src_before
+    src_swapped = (
+        "struct Left { void Forward(void (*cb)()) { run_b(cb); } };\n"
+        "struct Right { void Forward(void (*cb)()) { run_a(cb); } };\n"
+        "void call_lambda() { auto fn = []() { run_a(h1); }; fn(); }\n"
+    )
+    callables = {"h1"}
+    fp_before = call_site_fingerprint(
+        extract_file_calls(
+            cpp_parser.parse(src_before.encode()).root_node, cs.SupportedLanguage.CPP
+        ),
+        callables,
+    )
+    fp_comment = call_site_fingerprint(
+        extract_file_calls(
+            cpp_parser.parse(src_comment.encode()).root_node, cs.SupportedLanguage.CPP
+        ),
+        callables,
+    )
+    fp_swapped = call_site_fingerprint(
+        extract_file_calls(
+            cpp_parser.parse(src_swapped.encode()).root_node, cs.SupportedLanguage.CPP
+        ),
+        callables,
+    )
+    assert fp_before == fp_comment
+    assert fp_before != fp_swapped

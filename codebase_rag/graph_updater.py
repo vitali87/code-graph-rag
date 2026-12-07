@@ -1063,8 +1063,23 @@ def _load_flow_state(state_path: Path) -> FlowState | None:
     return FlowState.from_json_dict(loaded)
 
 
+def _serialize_flow_state(state: FlowState) -> str:
+    return json.dumps(state.to_json_dict(), sort_keys=True)
+
+
+def _flow_state_unchanged(flow_path: Path, state: FlowState) -> bool:
+    if flow_path.is_symlink():
+        return False
+    try:
+        return flow_path.read_text(encoding=cs.ENCODING_UTF8) == _serialize_flow_state(
+            state
+        )
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def _save_flow_state(state_path: Path, state: FlowState) -> None:
-    payload = json.dumps(state.to_json_dict(), sort_keys=True)
+    payload = _serialize_flow_state(state)
     state_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = _open_exclusive_temp(state_path)
     tmp_path = Path(tmp_name)
@@ -1077,6 +1092,27 @@ def _save_flow_state(state_path: Path, state: FlowState) -> None:
         with suppress(OSError):
             tmp_path.unlink(missing_ok=True)
         raise
+
+
+def _python_file_needs_field_fallback(
+    key: str,
+    flow: FileFlowFunctions,
+    edited: Collection[str],
+    held: Collection[str],
+    existing_paths: Callable[[], frozenset[str] | None],
+) -> bool:
+    if flow.language != cs.SupportedLanguage.PYTHON:
+        return False
+    if flow.calls.attr_calls:
+        return True
+    if key not in edited:
+        return False
+    if key in held:
+        return any(h.name in flow.calls.assigned for h in flow.calls.handed)
+    if flow.classes or flow.ctor_specs or flow.calls.handed:
+        return True
+    existing = existing_paths()
+    return existing is None or key in existing
 
 
 def _stamp_names_selected_store(stamp: Path) -> bool:
@@ -9350,6 +9386,9 @@ class GraphUpdater:
                 reindexed_keys,
                 held,
             )
+        self._require_flow_state_for_single_file(
+            present, deleted_before_parse, baseline.pristine_hashes
+        )
         # Pass 2 order decides which same-stem file claims the bare module
         # qn; a clean build processes files in walk order, so the re-parse
         # set follows it too instead of the order the dependents were found.
@@ -10234,7 +10273,9 @@ class GraphUpdater:
             deleted_keys,
             read,
             held_keys,
-            tuple(k for k in eligible_by_key if k.endswith(".py")),
+            tuple(k for k in eligible_by_key if k.endswith(".py"))
+            if self._single_file is None
+            else None,
         )
         while True:
             reindexed_keys = self._queue_callable_flow_passers(
@@ -10526,15 +10567,30 @@ class GraphUpdater:
     ) -> list[str]:
         """When the persisted flow-state file is missing, corrupt, or has an
         incomplete Python baseline on a batch incremental sync, bring in all
-        eligible Python files whenever a Python file is touched so
-        callable-field metadata rebuilds completely instead of dropping edges
-        (Greptile + CodeRabbit, PR #3900)."""
+        eligible Python files whenever a re-parsed or deleted Python file can
+        affect callable-field edges so metadata rebuilds completely without
+        forcing a full rebuild on a neutral upgrade edit or brand-new/retried
+        plain file (Greptile + CodeRabbit, PR #3900)."""
         if moves is None or moves.fallback_py_keys is None:
             return []
-        touches_python = any(
-            flow.language == cs.SupportedLanguage.PYTHON for flow in files.values()
-        ) or any(key.endswith(".py") for key in moves.gone)
-        if not touches_python:
+        existing_cache: list[frozenset[str] | None] = []
+
+        def existing_paths() -> frozenset[str] | None:
+            if not existing_cache:
+                existing_cache.append(
+                    self._existing_module_paths()
+                    if isinstance(self.ingestor, QueryProtocol)
+                    else None
+                )
+            return existing_cache[0]
+
+        needs_fallback = any(key.endswith(".py") for key in moves.gone) or any(
+            _python_file_needs_field_fallback(
+                key, flow, moves.edited, moves.held, existing_paths
+            )
+            for key, flow in files.items()
+        )
+        if not needs_fallback:
             return []
         self._python_flow_rebuilt_this_run = True
         gone = set(moves.gone)
@@ -10651,8 +10707,11 @@ class GraphUpdater:
         self, state: FlowState, *, force_write: bool = False
     ) -> None:
         flow_path = _flow_state_file(self.state_dir, self.project_name)
-        if force_write or state.is_non_empty() or flow_path.is_file():
-            _save_flow_state(flow_path, state)
+        if not (force_write or state.is_non_empty() or flow_path.is_file()):
+            return
+        if not force_write and _flow_state_unchanged(flow_path, state):
+            return
+        _save_flow_state(flow_path, state)
 
     def _flow_callee_keys(
         self,
@@ -12216,6 +12275,19 @@ class GraphUpdater:
                 cs.CYPHER_DELETE_FOLDER if is_package_now else cs.CYPHER_DELETE_PACKAGE
             )
             self.ingestor.execute_write(stale, {cs.KEY_PATH: absolute})
+
+    def _require_flow_state_for_single_file(
+        self,
+        present: Collection[str],
+        deleted: Collection[str],
+        pristine_hashes: FileHashCache,
+    ) -> None:
+        """Refuse a single-file `run()` on a Python file before any deletion
+        when other Python files are cached and the persisted flow-state
+        baseline is missing, corrupt, or incomplete (CodeRabbit, PR #3900)."""
+        if self._single_file is None:
+            return
+        self._require_flow_state_for_reingest((*present, *deleted), pristine_hashes)
 
     def _require_flow_state_for_reingest(
         self,

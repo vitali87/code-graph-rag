@@ -36,6 +36,7 @@ from tree_sitter import Node
 from .. import constants as cs
 from ..language_spec import LANGUAGE_SPECS
 from ..types_defs import JsonValue, ResultRow
+from .cpp import utils as cpp_utils
 from .go import utils as go_utils
 from .handlers import get_handler
 from .utils import (
@@ -1136,6 +1137,63 @@ def _collect_scope_aliases(
         cur = state.parent_scope.get(cur)
 
 
+def _cpp_namespace_name(namespace: Node) -> str | None:
+    if (name_node := namespace.child_by_field_name(cs.KEY_NAME)) is not None:
+        return safe_decode_text(name_node)
+    for child in namespace.children:
+        if child.type in (
+            cs.CppNodeType.NAMESPACE_IDENTIFIER,
+            cs.CppNodeType.IDENTIFIER,
+        ):
+            return safe_decode_text(child)
+    return None
+
+
+def _cpp_enclosing_scopes(node: Node) -> list[str]:
+    parts: list[str] = []
+    cur = node.parent
+    while cur is not None and cur.type != cs.CppNodeType.TRANSLATION_UNIT:
+        if cur.type == cs.CppNodeType.NAMESPACE_DEFINITION:
+            if ns := _cpp_namespace_name(cur):
+                parts.extend(reversed(ns.split(cs.SEPARATOR_DOUBLE_COLON)))
+        elif (
+            cur.type in cs.CPP_TYPE_SPECIFIER_NODE_TYPES
+            and (name := cur.child_by_field_name(cs.FIELD_NAME)) is not None
+            and (text := cpp_utils.type_name_text(name))
+        ):
+            parts.append(text)
+        cur = cur.parent
+    parts.reverse()
+    return parts
+
+
+def _cpp_caller_identity(node: Node, fn_name: str) -> str:
+    parts = _cpp_enclosing_scopes(node)
+    if (qid := cpp_utils.out_of_class_qualified_name(node)) is not None and (
+        owner := cpp_utils.extract_class_name_from_out_of_class_method_qualified(qid)
+    ):
+        parts.append(owner)
+    parts.append(fn_name)
+    return cs.SEPARATOR_DOUBLE_COLON.join(parts)
+
+
+def _caller_identity(node: Node, language: cs.SupportedLanguage) -> str | None:
+    if node.type in _FUNCTION_LITERALS:
+        return None
+    fn_name = get_handler(language).extract_function_name(node)
+    if not fn_name:
+        return None
+    if language == cs.SupportedLanguage.GO:
+        if go_utils.is_receiver_method(node) and (
+            recv := go_utils.extract_receiver_type_name(node)
+        ):
+            return f"{recv}{cs.SEPARATOR_DOT}{fn_name}"
+        return fn_name
+    if language == cs.SupportedLanguage.CPP:
+        return _cpp_caller_identity(node, fn_name)
+    return fn_name
+
+
 def _record_scope_metadata(
     node: Node,
     scope_id: int,
@@ -1147,7 +1205,7 @@ def _record_scope_metadata(
         return
     if (param_reader := _PARAMETER_NAMES.get(language)) is not None:
         state.params_by_scope[scope_id] = set(param_reader(node))
-    if fn_name := get_handler(language).extract_function_name(node):
+    if fn_name := _caller_identity(node, language):
         state.fn_name_by_scope[scope_id] = fn_name
 
 
