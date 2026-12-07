@@ -45,14 +45,20 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          claude_args: "--disallowedTools Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch"
+          claude_args: >-
+            --allowedTools "Read,Glob,Grep,mcp__github__get_pull_request,mcp__github__get_pull_request_files,mcp__github__get_pull_request_diff,mcp__github__add_issue_comment,mcp__github_inline_comment__create_inline_comment"
+            --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch"
 
           # Optional: Specify model (defaults to Claude Sonnet 4, uncomment for Claude Opus 4.8)
           # model: "claude-opus-4-8"
 
           # Prompt for automated review (no @claude mention needed)
           prompt: |
-            Please review this Python pull request against our CONTRIBUTING.md standards:
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            Please review this Python pull request against our CONTRIBUTING.md standards.
+            Use the GitHub MCP tools (`get_pull_request`, `get_pull_request_files`, `get_pull_request_diff`) to inspect the pull request and `create_inline_comment` / `add_issue_comment` to publish your feedback:
 
             **Code Quality:**
             - Follow type hints and type safety (no Any, cast, or type: ignore)

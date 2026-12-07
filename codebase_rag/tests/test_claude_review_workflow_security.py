@@ -52,6 +52,21 @@ def test_claude_review_workflow_drops_oidc_and_restricts_tools() -> None:
     assert with_block.get("github_token") == "${{ secrets.GITHUB_TOKEN }}"
 
     claude_args = str(with_block.get("claude_args", ""))
+    assert "--allowedTools" in claude_args
+    for allowed_tool in (
+        "Read",
+        "Glob",
+        "Grep",
+        "mcp__github__get_pull_request",
+        "mcp__github__get_pull_request_files",
+        "mcp__github__get_pull_request_diff",
+        "mcp__github__add_issue_comment",
+        "mcp__github_inline_comment__create_inline_comment",
+    ):
+        assert allowed_tool in claude_args
+    assert "merge_pull_request" not in claude_args
+    assert "create_and_submit_pull_request_review" not in claude_args
+
     assert "--disallowedTools" in claude_args
     for tool in ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"):
         assert tool in claude_args
