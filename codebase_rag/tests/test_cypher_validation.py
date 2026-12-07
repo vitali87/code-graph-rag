@@ -8,6 +8,7 @@ from codebase_rag.services.llm import (
     _build_keyword_pattern,
     _validate_call_procedures,
     _validate_cypher_read_only,
+    _validate_no_memory_limit_override,
     _validate_no_unbounded_paths,
 )
 
@@ -292,3 +293,57 @@ class TestValidateCallProcedures:
             _validate_call_procedures(
                 "CALL refactor.merge_nodes([a, b]) YIELD n RETURN n;"
             )
+
+
+class TestCypherResourceLimitsHardening:
+    """SOSSF 21357: huge hop bounds, quantified relationships/QPPs, memory overrides."""
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "MATCH (a)-[:CALLS*1..1000000000]->(b) RETURN a, b;",
+            "MATCH (a)-[:CALLS*50]->(b) RETURN a, b;",
+            "MATCH (a)-[:CALLS*..25]->(b) RETURN a, b;",
+            "MATCH (a)-[:CALLS]->+(b) RETURN a, b;",
+            "MATCH (a)-[:CALLS]->*(b) RETURN a, b;",
+            "MATCH (a)-[:CALLS]->{1,}(b) RETURN a, b;",
+            "MATCH (a)-[:CALLS]->{1,500}(b) RETURN a, b;",
+            "MATCH (a)<-[:CALLS]-+(b) RETURN a, b;",
+            "MATCH ((a)-[:CALLS]->(b))+ RETURN a, b;",
+            "MATCH ((a)-[:CALLS]->(b))* RETURN a, b;",
+            "MATCH ((a)-[:CALLS]->(b)){1,} RETURN a, b;",
+            "MATCH ((a)-[:CALLS]->(b)){1,100} RETURN a, b;",
+            "MATCH ((a)-->(b))+ RETURN a, b;",
+        ],
+    )
+    def test_excessive_and_quantified_paths_are_rejected(self, query: str) -> None:
+        with pytest.raises(ex.LLMGenerationError):
+            _validate_no_unbounded_paths(query)
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "MATCH (a)-[:CALLS*1..20]->(b) RETURN a, b;",
+            "MATCH (a)-[:CALLS]->{1,6}(b) RETURN a, b;",
+            "MATCH ((a)-[:CALLS]->(b)){1,5} RETURN a, b;",
+            "MATCH (a)-[:CALLS]->(b) RETURN (a.x + b.y) * 2, (a.x - b.y) + 1;",
+        ],
+    )
+    def test_bounded_quantified_paths_and_arithmetic_still_pass(
+        self, query: str
+    ) -> None:
+        _validate_no_unbounded_paths(query)
+
+    def test_memory_limit_override_in_llm_query_is_rejected(self) -> None:
+        with pytest.raises(ex.LLMGenerationError, match="QUERY MEMORY LIMIT"):
+            _validate_no_memory_limit_override(
+                "MATCH (n) RETURN n QUERY MEMORY LIMIT UNLIMITED;"
+            )
+        with pytest.raises(ex.LLMGenerationError, match="QUERY MEMORY LIMIT"):
+            _validate_no_memory_limit_override(
+                "MATCH (n) RETURN n QUERY /*bypass*/ MEMORY LIMIT 99999 MB;"
+            )
+        # Inside a string literal it is inert data, not a clause.
+        _validate_no_memory_limit_override(
+            "MATCH (n) WHERE n.name = 'QUERY MEMORY LIMIT' RETURN n;"
+        )

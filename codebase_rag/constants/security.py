@@ -91,6 +91,14 @@ CYPHER_DANGEROUS_KEYWORDS: frozenset[str] = frozenset(
         "FOREACH",
     }
 )
+# Upper bound for variable-length and quantified Cypher path hops.
+CYPHER_MAX_PATH_HOPS = 20
+CYPHER_MEMORY_LIMIT_UNIT_MB: dict[str, float] = {
+    "B": 1.0 / (1024 * 1024),
+    "KB": 1.0 / 1024.0,
+    "MB": 1.0,
+    "GB": 1024.0,
+}
 
 CYPHER_ALLOWED_PROCEDURE_PREFIXES: frozenset[str] = frozenset(
     {

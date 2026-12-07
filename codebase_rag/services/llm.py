@@ -119,6 +119,16 @@ _CYPHER_DANGEROUS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 # the bounds (`*1..3 {w: 1}`), so only its leading bounds are inspected.
 _VARLEN_PATTERN = re.compile(r"-\s*\[[^\]*]*\*([^\]]*)\]")
 _VARLEN_BOUNDS = re.compile(r"\s*(\d*)\s*(\.\.\s*(\d*))?")
+# Quantified relationship syntax (`-[:R]->+`, `-[:R]->*`, `-[:R]->{1,}`,
+# `-[:R]->{1,500}`, and undirected/incoming equivalents).
+_QUANTIFIED_REL_PATTERN = re.compile(
+    r"\]\s*(?:->|-)\s*(?:([+*])|\{\s*(\d*)\s*(?:(,\s*(\d*)\s*))?\})"
+)
+_QPP_RELATIONSHIP_PATTERN = re.compile(r"-\s*\[|<-\s*\[|-->|<--|-\s*\(")
+_QPP_QUANTIFIER_PATTERN = re.compile(
+    r"\s*(?:([+*])|\{\s*(\d*)\s*(?:(,\s*(\d*)\s*))?\})"
+)
+_MEMORY_LIMIT_CLAUSE_PATTERN = _build_keyword_pattern(cs.CYPHER_MEMORY_LIMIT_TOKEN)
 # Runs on masked text, where comments are spaces and backtick identifiers
 # are bare, so `CALL /*x*/ `mg.x`()` is seen as `CALL mg.x()`. Whitespace
 # around the dots is legal Cypher and removed before the allowlist check.
@@ -135,19 +145,78 @@ def _validate_cypher_read_only(query: str) -> None:
             )
 
 
+def _validate_no_memory_limit_override(query: str) -> None:
+    upper_query = mask_literals_and_comments(query).upper()
+    if _MEMORY_LIMIT_CLAUSE_PATTERN.search(upper_query):
+        raise ex.LLMGenerationError(ex.LLM_MEMORY_LIMIT_OVERRIDE.format(query=query))
+
+
+def _check_quantifier_bounds(
+    star_or_plus: str | None,
+    lower_raw: str | None,
+    has_comma: str | None,
+    upper_raw: str | None,
+    query: str,
+) -> None:
+    if star_or_plus is not None:
+        raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
+    upper_str = upper_raw if has_comma is not None else lower_raw
+    if not upper_str:
+        raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
+    if int(upper_str) > cs.CYPHER_MAX_PATH_HOPS:
+        raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
+    if lower_raw and int(lower_raw) > cs.CYPHER_MAX_PATH_HOPS:
+        raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
+
+
+def _check_quantified_path_patterns(masked: str, query: str) -> None:
+    stack: list[int] = []
+    for idx, ch in enumerate(masked):
+        if ch == "(":
+            stack.append(idx)
+        elif ch == ")" and stack:
+            open_idx = stack.pop()
+            inner = masked[open_idx + 1 : idx]
+            if not _QPP_RELATIONSHIP_PATTERN.search(inner):
+                continue
+            if quant := _QPP_QUANTIFIER_PATTERN.match(masked, idx + 1):
+                _check_quantifier_bounds(
+                    quant.group(1),
+                    quant.group(2),
+                    quant.group(3),
+                    quant.group(4),
+                    query,
+                )
+
+
 def _validate_no_unbounded_paths(query: str) -> None:
     # Masked text, so a `*` inside a string literal or a backtick name is never
     # read as the operator, nor a `]` in one as the bracket closing. A bare
-    # `*`, an open range (`*1..`, `*..`) or a `*` followed only by a
-    # properties map (`*{w: 1}`) is unbounded; a lone hop count (`*5`) or a
-    # range with an upper bound (`*1..3`, `*..3`) is not.
+    # `*`, an open range (`*1..`, `*..`), a huge upper bound (> CYPHER_MAX_PATH_HOPS),
+    # a quantified relationship, or a quantified path pattern without a small
+    # upper bound is refused.
     masked = mask_literals_and_comments(query, unquote_identifiers=False)
     for match in _VARLEN_PATTERN.finditer(masked):
         bounds = _VARLEN_BOUNDS.match(match.group(1))
-        if bounds is None or not (
-            bounds.group(3) if bounds.group(2) else bounds.group(1)
-        ):
+        upper_str = (
+            bounds.group(3)
+            if bounds and bounds.group(2)
+            else (bounds.group(1) if bounds else "")
+        )
+        lower_str = bounds.group(1) if bounds else ""
+        if not upper_str or int(upper_str) > cs.CYPHER_MAX_PATH_HOPS:
             raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
+        if lower_str and int(lower_str) > cs.CYPHER_MAX_PATH_HOPS:
+            raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
+    for match in _QUANTIFIED_REL_PATTERN.finditer(masked):
+        _check_quantifier_bounds(
+            match.group(1),
+            match.group(2),
+            match.group(3),
+            match.group(4),
+            query,
+        )
+    _check_quantified_path_patterns(masked, query)
 
 
 def _validate_call_procedures(query: str) -> None:
@@ -205,6 +274,7 @@ class CypherGenerator:
 
             query = _clean_cypher_response(result.output)
             _validate_cypher_read_only(query)
+            _validate_no_memory_limit_override(query)
             _validate_no_unbounded_paths(query)
             _validate_call_procedures(query)
             logger.info(ls.CYPHER_GENERATED.format(query=query))

@@ -25,14 +25,69 @@ trivially testable without a server.
 
 from __future__ import annotations
 
+import re
 from typing import Protocol, runtime_checkable
 
 from .constants import (
     CYPHER_MEMORY_LIMIT_SUFFIX,
-    CYPHER_MEMORY_LIMIT_TOKEN,
+    CYPHER_MEMORY_LIMIT_UNIT_MB,
     CYPHER_SEMICOLON,
 )
+from .services.cypher_guard import mask_literals_and_comments
 from .types_defs import ResultRow
+
+_TRAILING_MEMORY_LIMIT_RE = re.compile(
+    r"\bQUERY\s+MEMORY\s+LIMIT\s+(?:UNLIMITED|(\d+)\s*(KB|MB|GB|B)?)\s*;?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _ends_with_line_comment(text: str) -> bool:
+    """Whether ``text`` terminates inside an unclosed ``//`` line comment."""
+    i = 0
+    length = len(text)
+    quote: str | None = None
+    in_block = False
+    in_line = False
+    while i < length:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < length else ""
+        if in_line:
+            if ch == "\n":
+                in_line = False
+            i += 1
+            continue
+        if in_block:
+            if ch == "*" and nxt == "/":
+                in_block = False
+                i += 2
+            else:
+                i += 1
+            continue
+        if quote is not None:
+            if ch == "\\" and quote != "`" and i + 1 < length:
+                i += 2
+                continue
+            if ch == quote:
+                if quote == "`" and nxt == "`":
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            i += 1
+        elif ch == "/" and nxt == "/":
+            in_line = True
+            i += 2
+        elif ch == "/" and nxt == "*":
+            in_block = True
+            i += 2
+        else:
+            i += 1
+    return in_line
+
 
 # Engine identifiers, used by settings and by the registry below.
 DIALECT_MEMGRAPH = "memgraph"
@@ -146,12 +201,21 @@ class MemgraphDialect:
         return None
 
     def apply_memory_limit(self, query: str, mb: int) -> str:
-        if CYPHER_MEMORY_LIMIT_TOKEN in query.upper():
-            return query
+        masked = mask_literals_and_comments(query, unquote_identifiers=False)
+        if match := _TRAILING_MEMORY_LIMIT_RE.search(masked):
+            raw_num, raw_unit = match.group(1), match.group(2)
+            if raw_num is not None:
+                unit_key = (raw_unit or "MB").upper()
+                limit_mb = int(raw_num) * CYPHER_MEMORY_LIMIT_UNIT_MB.get(unit_key, 1.0)
+                if limit_mb <= mb:
+                    return query
+            query = query[: match.start()].rstrip()
         stripped = query.rstrip()
         if stripped.endswith(CYPHER_SEMICOLON):
             stripped = stripped[: -len(CYPHER_SEMICOLON)].rstrip()
         suffix = CYPHER_MEMORY_LIMIT_SUFFIX.format(mb=mb)
+        if _ends_with_line_comment(stripped):
+            return f"{stripped}\n{suffix.lstrip()}{CYPHER_SEMICOLON}"
         return f"{stripped}{suffix}{CYPHER_SEMICOLON}"
 
 
