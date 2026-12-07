@@ -1061,8 +1061,13 @@ def _callee_span(
     if best is None:
         return None
     func = best.child_by_field_name(cs.FIELD_FUNCTION)
-    assert func is not None
-    return func.start_byte, func.end_byte
+    if func is not None:
+        return func.start_byte, func.end_byte
+    if best.type == cs.TS_JAVA_METHOD_INVOCATION:
+        name_node = best.child_by_field_name(cs.FIELD_NAME)
+        if name_node is not None:
+            return best.start_byte, name_node.end_byte
+    return None
 
 
 def _calls_start_at(
