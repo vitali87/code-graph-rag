@@ -1951,36 +1951,44 @@ def _python_dunder_all_writes(statement: Node) -> Iterator[Node]:
         if _python_module_owns(scope, uses):
             yield name
             continue
-        # A class body reads a name from the scopes around it until it binds
-        # it, so a mutation there can change the module's list before the
-        # class's own `__all__` exists (CodeRabbit, PR #3624). One after a
-        # plain class-body assignment of `__all__` changes the class's list;
-        # one inside that assignment's value runs before the target binds,
-        # and a `del` of it between them sends the lookup back out.
-        seen = uses.get(scope.id, set())
-        if (
-            use is _NameUse.MUTATE
-            and scope.type == cs.TS_PY_CLASS_DEFINITION
-            and _NameUse.BIND in seen
-            and _NameUse.GLOBAL not in seen
-            and _python_module_owns(_python_name_scope(scope), uses)
-            and not any(
-                bound_scope.id == scope.id
-                and _python_class_assigns(bound, scope)
-                and _python_statement_end(bound) <= name.start_byte
-                and not any(
-                    gone_scope.id == scope.id
-                    and _python_deletes(gone)
-                    and not _python_never_runs(gone, scope)
-                    and _python_statement_end(bound) <= gone.start_byte
-                    and gone.start_byte < name.start_byte
-                    for gone, _, gone_scope in found
-                )
-                for bound, bound_use, bound_scope in found
-                if bound_use is _NameUse.BIND
-            )
+        if use is _NameUse.MUTATE and _python_class_body_reaches_module(
+            name, scope, found, uses
         ):
             yield name
+
+
+def _python_class_body_reaches_module(
+    name: Node,
+    scope: Node,
+    found: Sequence[tuple[Node, _NameUse, Node]],
+    uses: Mapping[int, set[_NameUse]],
+) -> bool:
+    """Whether `name` in a class body `scope` that also binds that identifier
+    still resolves to the module's binding when `name` runs: before a plain
+    class-body fresh-list assignment finishes, or after a `del` unbinds it
+    (CodeRabbit & Greptile, PR #3624 / #3904)."""
+    seen = uses.get(scope.id, set())
+    return (
+        scope.type == cs.TS_PY_CLASS_DEFINITION
+        and _NameUse.BIND in seen
+        and _NameUse.GLOBAL not in seen
+        and _python_module_owns(_python_name_scope(scope), uses)
+        and not any(
+            bound_scope.id == scope.id
+            and _python_class_assigns(bound, scope)
+            and _python_statement_end(bound) <= name.start_byte
+            and not any(
+                gone_scope.id == scope.id
+                and _python_deletes(gone)
+                and not _python_never_runs(gone, scope)
+                and _python_statement_end(bound) <= gone.start_byte
+                and gone.start_byte < name.start_byte
+                for gone, _, gone_scope in found
+            )
+            for bound, bound_use, bound_scope in found
+            if bound_use is _NameUse.BIND
+        )
+    )
 
 
 def _python_deletes(name: Node) -> bool:
@@ -2201,16 +2209,23 @@ def _python_read_is_harmless(identifier: Node, statement: Node, root: Node) -> b
         ):
             return True
     child, parent = identifier, identifier.parent
-    while parent is not None and parent.type == cs.TS_PY_PARENTHESIZED_EXPRESSION:
+    while parent is not None and parent.type in (
+        cs.TS_PY_PARENTHESIZED_EXPRESSION,
+        cs.TS_PY_BOOLEAN_OPERATOR,
+    ):
         child, parent = parent, parent.parent
     if parent is None or parent.type == cs.TS_PY_EXPRESSION_STATEMENT:
         return True
     if parent.type in (
         cs.TS_PY_COMPARISON_OPERATOR,
-        cs.TS_PY_BOOLEAN_OPERATOR,
         cs.TS_PY_NOT_OPERATOR,
         cs.TS_PY_BINARY_OPERATOR,
-        cs.TS_PY_ASSERT_STATEMENT,
+    ):
+        return True
+    if (
+        parent.type == cs.TS_PY_ASSERT_STATEMENT
+        and len(parent.named_children) > 0
+        and parent.named_children[0].id == child.id
     ):
         return True
     if parent.type in (
@@ -2249,12 +2264,12 @@ def _python_alias_escapes_or_writes(
     root: Node,
     *,
     mutable_list: bool,
+    deferred_unsafe_reads: set[str] | None = None,
 ) -> list[Node]:
     """Writes to a tracked alias of `__all__`, raising _UnreadableDunderAll (or
     _LateDunderAll) when the mutable list escapes into another binding or call."""
     writes = list(_python_dunder_all_writes(statement))
-    if not mutable_list:
-        return writes
+    saw_unreadable = False
     for alias in aliases:
         found: list[tuple[Node, _NameUse, Node]] = []
         uses: dict[int, set[_NameUse]] = {}
@@ -2268,11 +2283,23 @@ def _python_alias_escapes_or_writes(
             uses.setdefault(scope.id, set()).add(use)
             found.append((node, use, scope))
         for node, use, scope in found:
-            if not _python_module_owns(scope, uses):
+            owns = _python_module_owns(scope, uses)
+            class_reaches = (
+                not owns
+                and use in (_NameUse.READ, _NameUse.MUTATE)
+                and _python_class_body_reaches_module(node, scope, found, uses)
+            )
+            if not owns and not class_reaches:
                 continue
             if use is _NameUse.READ:
                 if not _python_read_is_harmless(node, statement, root):
-                    raise _UnreadableDunderAll
+                    if _runs_later(node, statement):
+                        if deferred_unsafe_reads is not None:
+                            deferred_unsafe_reads.add(alias)
+                        if mutable_list:
+                            raise _LateDunderAll
+                    elif mutable_list:
+                        saw_unreadable = True
             elif alias != cs.PY_DUNDER_ALL and use in (_NameUse.MUTATE, _NameUse.BIND):
                 if use is _NameUse.BIND and _is_top_level_rebind_target(
                     node, statement
@@ -2280,7 +2307,12 @@ def _python_alias_escapes_or_writes(
                     continue
                 if _runs_later(node, statement):
                     raise _LateDunderAll
-                writes.append(node)
+                if mutable_list:
+                    writes.append(node)
+    if any(_runs_later(write, statement) for write in writes):
+        raise _LateDunderAll
+    if saw_unreadable:
+        raise _UnreadableDunderAll
     return writes
 
 
@@ -2316,6 +2348,7 @@ def _python_dunder_all_change(
     root: Node | None = None,
     *,
     mutable_list: bool = False,
+    deferred_unsafe_reads: set[str] | None = None,
 ) -> list[str] | None:
     """What one top-level statement adds to `__all__`, as
     _python_dunder_all_part reads it; None when it leaves `__all__` alone.
@@ -2329,7 +2362,11 @@ def _python_dunder_all_change(
         return part
     module_root = root if root is not None else statement
     writes = _python_alias_escapes_or_writes(
-        statement, aliases, module_root, mutable_list=mutable_list
+        statement,
+        aliases,
+        module_root,
+        mutable_list=mutable_list,
+        deferred_unsafe_reads=deferred_unsafe_reads,
     )
     if any(_runs_later(write, statement) for write in writes):
         raise _LateDunderAll
@@ -2408,12 +2445,44 @@ def _python_dunder_all_default_part(
     return _readable(_python_dunder_all_call_part(call, aliases))
 
 
+def _python_name_has_deferred_hazard_after(
+    root: Node, name: str, after_byte: int
+) -> bool:
+    """Whether an earlier statement in `root` defines a callable that may still
+    run at or after `after_byte` and mutates, rebinds, or unsafely reads the
+    module's `name`."""
+    for stmt in root.named_children:
+        if stmt.start_byte >= after_byte:
+            break
+        found: list[tuple[Node, _NameUse, Node]] = []
+        uses: dict[int, set[_NameUse]] = {}
+        for node in _python_names(stmt, name):
+            use = _python_name_use(node)
+            walrus = (
+                node.parent is not None
+                and node.parent.type == cs.TS_PY_NAMED_EXPRESSION
+            )
+            scope = _python_name_scope(node, walrus=walrus and use is _NameUse.BIND)
+            uses.setdefault(scope.id, set()).add(use)
+            found.append((node, use, scope))
+        for node, use, scope in found:
+            if not _runs_later(node, stmt) or not _python_module_owns(scope, uses):
+                continue
+            if use in (_NameUse.MUTATE, _NameUse.BIND):
+                return True
+            if use is _NameUse.READ and not _python_read_is_harmless(node, stmt, root):
+                return True
+    return False
+
+
 def _python_top_level_alias_step(
     statement: Node,
     defined: bool,
     names: list[str] | None,
     is_tuple: bool,
     aliases: set[str],
+    root: Node,
+    deferred_unsafe_reads: set[str],
 ) -> tuple[bool, bool, list[str] | None, bool] | None:
     """Handle a plain top-level `a = b = rhs` or `del x` when it binds or drops
     module-level aliases of `__all__`. Returns `(handled, defined, names,
@@ -2450,6 +2519,11 @@ def _python_top_level_alias_step(
             if not defined:
                 return True, True, None, False
             if not is_tuple:
+                for target in targets:
+                    if target not in aliases and _python_name_has_deferred_hazard_after(
+                        root, target, statement.end_byte
+                    ):
+                        raise _LateDunderAll
                 aliases.update(targets)
             return True, defined, names, is_tuple
         lit = _python_literal_names(rhs)
@@ -2457,16 +2531,35 @@ def _python_top_level_alias_step(
             new_is_tuple = (
                 unwrapped_rhs is not None and unwrapped_rhs.type == cs.TS_PY_TUPLE
             )
+            if not new_is_tuple:
+                for target in targets:
+                    if (
+                        target in deferred_unsafe_reads
+                        or _python_name_has_deferred_hazard_after(
+                            root, target, statement.end_byte
+                        )
+                    ):
+                        raise _LateDunderAll
             aliases.clear()
             aliases.update({cs.PY_DUNDER_ALL} if new_is_tuple else targets)
             return True, True, list(lit), new_is_tuple
-        if any(_runs_later(w, statement) for w in _python_dunder_all_writes(statement)):
-            raise _LateDunderAll
+        _python_alias_escapes_or_writes(
+            statement,
+            aliases,
+            root,
+            mutable_list=False,
+            deferred_unsafe_reads=deferred_unsafe_reads,
+        )
         aliases.clear()
         aliases.update(targets)
         return True, True, None, False
     if rhs_alias is not None and rhs_alias in aliases:
         if defined and not is_tuple:
+            for target in targets:
+                if target not in aliases and _python_name_has_deferred_hazard_after(
+                    root, target, statement.end_byte
+                ):
+                    raise _LateDunderAll
             aliases.update(targets)
         else:
             aliases.difference_update(targets)
@@ -2487,10 +2580,17 @@ def _python_dunder_all(root: Node) -> frozenset[str] | None:
     defined = False
     is_tuple = False
     aliases: set[str] = {cs.PY_DUNDER_ALL}
+    deferred_unsafe_reads: set[str] = set()
     for statement in root.named_children:
         try:
             step = _python_top_level_alias_step(
-                statement, defined, names, is_tuple, aliases
+                statement,
+                defined,
+                names,
+                is_tuple,
+                aliases,
+                root,
+                deferred_unsafe_reads,
             )
             if step is not None:
                 _, defined, names, is_tuple = step
@@ -2500,6 +2600,7 @@ def _python_dunder_all(root: Node) -> frozenset[str] | None:
                 aliases,
                 root,
                 mutable_list=defined and not is_tuple and names is not None,
+                deferred_unsafe_reads=deferred_unsafe_reads,
             )
         except _LateDunderAll:
             return None
@@ -2522,8 +2623,15 @@ def _python_dunder_all(root: Node) -> frozenset[str] | None:
         first = statement.named_children[0]
         if first.type == cs.TS_PY_ASSIGNMENT and _is_dunder_all_target(first):
             names = list(part)
+            rhs_node = first.child_by_field_name(cs.TS_FIELD_RIGHT)
+            unwrapped = _unwrap_py_parens(rhs_node) if rhs_node is not None else None
+            is_tuple = unwrapped is not None and unwrapped.type == cs.TS_PY_TUPLE
+            aliases.clear()
+            aliases.add(cs.PY_DUNDER_ALL)
         elif names is not None:
             names += part
+        if not is_tuple and names is not None and (aliases & deferred_unsafe_reads):
+            return None
     return frozenset(names) if defined and names is not None else None
 
 

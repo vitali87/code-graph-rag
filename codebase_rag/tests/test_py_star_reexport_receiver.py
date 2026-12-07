@@ -646,6 +646,35 @@ ALL_FORMS = {
     "returned_from_called_lambda": (
         '__all__ = ["Other"]\n_get = lambda: __all__\n_get().append("Client")\n'
     ),
+    "boolean_or_alias_escaped": (
+        '_exported = __all__ = ["Other"]\n_escaped = _exported or []\n'
+        '_escaped.append("Client")\n'
+    ),
+    "boolean_condition_harmless": (
+        '_exported = __all__ = ["Other"]\nif _exported and len(_exported) > 0:\n'
+        "    pass\n"
+    ),
+    "class_body_alias_copied_then_appended": (
+        '__all__ = ["Other"]\n_exported = __all__\n\n\nclass _Registry:\n'
+        "    _exported = _exported\n    _exported.append('Client')\n"
+    ),
+    "class_body_alias_appended_before_local_bind": (
+        '_exported = __all__ = ["Other"]\n\n\nclass _Registry:\n'
+        "    _exported.append('Client')\n    _exported = []\n"
+    ),
+    "class_body_alias_fresh_local_bind_then_appended": (
+        '_exported = __all__ = ["Other"]\n\n\nclass _Registry:\n'
+        "    _exported = []\n    _exported.append('Client')\n"
+    ),
+    "called_getter_before_reassigned_all": (
+        '__all__ = ["Other"]\n\n\ndef _get():\n    return __all__\n\n\n'
+        '__all__ = ["Other"]\n_get().append("Client")\n'
+    ),
+    "deferred_read_and_write_before_reassigned_all": (
+        '__all__ = ["Other"]\n\n\ndef _register():\n    len(__all__ or [])\n'
+        '    print(__all__)\n    __all__.append("Client")\n\n\n'
+        '__all__ = ["Other"]\n_register()\n'
+    ),
 }
 # The packages whose `Spare` is checked, and whether their star binds it.
 SPARE_BOUND = {
@@ -668,6 +697,13 @@ SPARE_BOUND = {
     "walrus_aliased_appended": True,
     "passed_to_mutating_helper": True,
     "returned_from_called_lambda": True,
+    "boolean_or_alias_escaped": True,
+    "boolean_condition_harmless": False,
+    "class_body_alias_copied_then_appended": True,
+    "class_body_alias_appended_before_local_bind": True,
+    "class_body_alias_fresh_local_bind_then_appended": False,
+    "called_getter_before_reassigned_all": True,
+    "deferred_read_and_write_before_reassigned_all": True,
 }
 
 # `Pool.__enter__` hands back a `Connection`, so typing `with Pool() as c`
@@ -891,6 +927,34 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
             "via_returned_from_called_lambda",
             "returned_from_called_lambda._a.Client.send",
         ),
+        (
+            "via_boolean_or_alias_escaped",
+            "boolean_or_alias_escaped._a.Client.send",
+        ),
+        (
+            "via_boolean_condition_harmless",
+            "boolean_condition_harmless._b.Client.send",
+        ),
+        (
+            "via_class_body_alias_copied_then_appended",
+            "class_body_alias_copied_then_appended._a.Client.send",
+        ),
+        (
+            "via_class_body_alias_appended_before_local_bind",
+            "class_body_alias_appended_before_local_bind._a.Client.send",
+        ),
+        (
+            "via_class_body_alias_fresh_local_bind_then_appended",
+            "class_body_alias_fresh_local_bind_then_appended._b.Client.send",
+        ),
+        (
+            "via_called_getter_before_reassigned_all",
+            "called_getter_before_reassigned_all._a.Client.send",
+        ),
+        (
+            "via_deferred_read_and_write_before_reassigned_all",
+            "deferred_read_and_write_before_reassigned_all._a.Client.send",
+        ),
         ("via_later_named", "later_named._impl.Client.send"),
         (
             "via_bare_with",
@@ -985,6 +1049,13 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
         "a-walrus-alias-append-falls-back",
         "passing-all-to-a-helper-falls-back",
         "returning-all-from-a-called-lambda-falls-back",
+        "a-boolean-or-alias-that-escapes-falls-back",
+        "a-boolean-condition-read-keeps-all-readable",
+        "a-class-body-alias-copy-then-append-falls-back",
+        "a-class-body-alias-append-before-its-own-binding-falls-back",
+        "a-class-body-alias-append-after-its-own-fresh-binding-keeps-all-readable",
+        "a-called-getter-defined-before-a-reassigned-all-falls-back",
+        "a-deferred-read-and-write-before-a-reassigned-all-falls-back",
         "a-later-by-name-import-of-another-name-keeps-the-star",
         "with-on-a-bare-name-imported-through-a-star",
     ],
