@@ -13435,6 +13435,21 @@ class CallProcessor:
             return True, (resolved[1] if resolved is not None else None)
         return False, None
 
+    def _is_accessor_variant(self, qn: str) -> bool:
+        registry = self._resolver.function_registry
+        return registry.is_property(qn) or registry.is_setter(qn)
+
+    def _js_ts_non_accessor_side(
+        self, variants: list[str], is_static: bool | None
+    ) -> list[str]:
+        if is_static is None:
+            return []
+        registry = self._resolver.function_registry
+        side = [v for v in variants if registry.is_static(v) == is_static]
+        if side and not any(self._is_accessor_variant(v) for v in side):
+            return side
+        return []
+
     def _resolve_property_access_callback(
         self,
         arg_node: Node,
@@ -13449,23 +13464,15 @@ class CallProcessor:
         if language not in _JS_TS_LANGUAGES:
             return False, []
         variants = registry.variants(res_qn)
-        if not any(registry.is_property(v) or registry.is_setter(v) for v in variants):
+        if not any(self._is_accessor_variant(v) for v in variants):
             return False, []
         owned, is_static = self._js_ts_owned_arg_static_side(
             arg_node, module_qn, local_var_types
         )
         if owned:
-            if is_static is not None:
-                side = [v for v in variants if registry.is_static(v) == is_static]
-                if side and not any(
-                    registry.is_property(v) or registry.is_setter(v) for v in side
-                ):
-                    return True, side
-            return True, []
+            return True, self._js_ts_non_accessor_side(variants, is_static)
         sides = {registry.is_static(v) for v in variants}
-        if len(sides) == 1 and all(
-            registry.is_property(v) or registry.is_setter(v) for v in variants
-        ):
+        if len(sides) == 1 and all(self._is_accessor_variant(v) for v in variants):
             return True, [v for v in variants if registry.is_property(v)]
         return False, []
 
@@ -16411,6 +16418,21 @@ class CallProcessor:
             stack.append(_JsWalkNode(left, scope))
         return True
 
+    @staticmethod
+    def _js_ts_push_branch_children(
+        stack: list[_JsWalkFrame], node: Node, scope: _JsTsAccessorScope
+    ) -> None:
+        stack.append(_JsAfterBranch(node, scope))
+        cond_field = "value" if node.type == "switch_statement" else "condition"
+        cond = node.child_by_field_name(cond_field)
+        for child in reversed(node.children):
+            frame: _JsWalkFrame = (
+                _JsWalkNode(child, scope)
+                if child == cond
+                else _JsWalkBranch(child, scope)
+            )
+            stack.append(frame)
+
     def _js_ts_push_branch_or_expr_frames(
         self,
         stack: list[_JsWalkFrame],
@@ -16420,14 +16442,7 @@ class CallProcessor:
     ) -> bool:
         node_type = node.type
         if node_type in _JS_BRANCH_STMT_TYPES or node_type == "ternary_expression":
-            stack.append(_JsAfterBranch(node, scope))
-            cond_field = "value" if node_type == "switch_statement" else "condition"
-            cond = node.child_by_field_name(cond_field)
-            for child in reversed(node.children):
-                if child == cond:
-                    stack.append(_JsWalkNode(child, scope))
-                else:
-                    stack.append(_JsWalkBranch(child, scope))
+            self._js_ts_push_branch_children(stack, node, scope)
             return True
         if node_type == "binary_expression":
             return self._js_ts_push_short_circuit_frames(stack, node, scope)
