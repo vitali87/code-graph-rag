@@ -233,10 +233,14 @@ def test_branches_of_different_types_behave_like_a_union_annotation(
     )
 
     assert any(t.endswith("engine.Widget.run") for t in direct), direct
-    assert ternary == annotated, (ternary, annotated)
-    assert not (
-        len(ternary) == 1 and next(iter(ternary)).endswith("engine.Engine.run")
-    ), "the bare-name fallback picked one branch arbitrarily"
+
+    def strip_proj(calls: set[str]) -> set[str]:
+        return {c.split(".", 1)[1] for c in calls}
+
+    assert strip_proj(annotated) == {"engine.Widget.run", "engine.Engine.run"}, (
+        annotated
+    )
+    assert strip_proj(ternary) == strip_proj(annotated), (ternary, annotated)
 
 
 def test_an_overloaded_operator_yields_its_return_type(tmp_path: Path) -> None:
