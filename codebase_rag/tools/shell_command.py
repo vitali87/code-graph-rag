@@ -1344,12 +1344,12 @@ def _sort_exec_flag(cmd_parts: list[str]) -> str | None:
     if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_SORT:
         return None
 
-    options: list[str] = []
+    # Do not stop at `--`: GNU sort treats `--` as the value of a preceding
+    # value-taking option (`sort -o -- --compress-program=sh f`) and keeps
+    # parsing options after it. Scanning every argument matches
+    # `_program_naming_flag` and fails closed on every option-value form.
     for arg in cmd_parts[1:]:
-        if arg == "--":
-            break
-        options.append(arg)
-        if not arg.startswith("--"):
+        if not arg.startswith("--") or arg == "--":
             continue
         flag = _flag_name(arg)
         if len(flag) >= cs.SHELL_SORT_EXEC_FLAG_MIN_ABBREV and any(
@@ -1357,7 +1357,7 @@ def _sort_exec_flag(cmd_parts: list[str]) -> str | None:
         ):
             return flag
 
-    return _program_naming_flag([cmd_parts[0], *options], cs.SHELL_SORT_EXEC_FLAGS)
+    return _program_naming_flag(cmd_parts, cs.SHELL_SORT_EXEC_FLAGS)
 
 
 def _uv_launched_parts(cmd_parts: list[str]) -> tuple[bool, list[str] | None]:

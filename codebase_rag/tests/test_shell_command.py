@@ -4158,6 +4158,11 @@ class TestInteractiveLauncherConfinementAndSortExec:
             "sort --comp=sh f",
             "sort --co=sh f",
             "sort --compress-p sh f",
+            "sort -o -- --compress-program=sh f",
+            "sort -T -- --compress-program sh f",
+            "sort -k -- --compress-program=sh f",
+            "sort -fo -- --comp=sh f",
+            "sort --output -- --compress-program=sh f",
             "xargs sort --compress-program=sh",
             "uv run sort --compress-program=sh f",
         ),
@@ -4176,7 +4181,7 @@ class TestInteractiveLauncherConfinementAndSortExec:
         (
             "sort -u f",
             "sort --check f",
-            "sort -- --compress-program",
+            "sort -- --some-file",
         ),
     )
     @pytest.mark.parametrize("yolo", (False, True))
