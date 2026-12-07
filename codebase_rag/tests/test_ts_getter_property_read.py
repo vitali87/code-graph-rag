@@ -1589,3 +1589,42 @@ def test_branch_condition_and_short_circuit_reassignment_updates_branch_receiver
             (f"{PROJECT}.branch_cond.shortCircuitAndTernary", b_get, 34, exact),
         ]
     ), got
+
+
+def test_static_method_not_replaced_by_same_name_instance_getter_in_callback_arg(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "mixed.ts": (
+            "export class Box {\n"
+            "  static self() { return this; }\n"
+            "  static value() { return 1; }\n"
+            "  get value() { return 2; }\n"
+            "}\n"
+            "export function consume(x: unknown): void { void x; }\n"
+            "export function run(b: Box): void {\n"
+            "  consume(Box.self().value);\n"
+            "  consume(Box.value);\n"
+            "  consume(b.value);\n"
+            "}\n"
+        ),
+    }
+    _root, refs = _index_stateful(tmp_path, files)
+    static_fn = f"{PROJECT}.mixed.Box.value"
+    inst_get = f"{PROJECT}.mixed.Box.value{cs.DUP_QN_MARKER}4"
+    exact = cs.EdgeResolution.EXACT.value
+    overload = cs.EdgeResolution.OVERLOAD.value
+
+    got = sorted(
+        (caller, target, line, res)
+        for caller, target, line, _col, res in refs
+        if target in (static_fn, inst_get)
+    )
+    assert got == sorted(
+        [
+            (f"{PROJECT}.mixed.run", static_fn, 8, overload),
+            (f"{PROJECT}.mixed.run", inst_get, 8, overload),
+            (f"{PROJECT}.mixed.run", static_fn, 9, exact),
+            (f"{PROJECT}.mixed.run", inst_get, 10, exact),
+        ]
+    ), got

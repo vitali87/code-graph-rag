@@ -13389,11 +13389,12 @@ class CallProcessor:
         # A Dart property accessor in expression/argument position is a
         # property access, not a callback tear-off (#869). In JS/TS, the
         # accessor pass owns `this`, cast, and identifier receivers with
-        # flow-sensitive read/write distinction (#3888); chained receivers
-        # (`makeBox().value`, `a.b.value`) keep their resolved getter read
-        # without fanning out to a paired setter as an overload.
+        # flow-sensitive read/write distinction (#3888); single-side chained
+        # getter reads (`makeBox().value`) emit only the getter variant so a
+        # paired setter does not fan out as overload, while mixed static/
+        # instance families keep their side intact.
         handled, getters = self._resolve_property_access_callback(
-            arg_node, res_qn, language
+            arg_node, res_qn, language, module_qn, local_var_types
         )
         if handled:
             self._emit_getter_variants(
@@ -13404,40 +13405,43 @@ class CallProcessor:
             source_spec, res_type, res_qn, rel_type, ensure_rel, module_qn, language
         )
 
-    @staticmethod
-    def _js_ts_accessor_arg_owned(arg_node: Node) -> bool:
+    def _js_ts_owned_arg_static_side(
+        self,
+        arg_node: Node,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+    ) -> tuple[bool, bool | None]:
+        """Return (owned_by_accessor_pass, is_static_side_if_known)."""
         if arg_node.type != cs.TS_MEMBER_EXPRESSION:
-            return True
+            return True, None
         recv, cast_type = _peel_ts_getter_receiver(
             arg_node.child_by_field_name(cs.FIELD_OBJECT)
         )
-        return (
-            cast_type is not None
-            or recv is None
-            or recv.type in (cs.TS_THIS, cs.TS_IDENTIFIER)
-        )
-
-    def _js_ts_chained_getter_targets(
-        self, arg_node: Node, variants: list[str]
-    ) -> list[str]:
-        registry = self._resolver.function_registry
-        getters = [
-            v for v in variants if registry.is_property(v) and not registry.is_static(v)
-        ]
-        if getters:
-            return getters
-        recv, _ = _peel_ts_getter_receiver(
-            arg_node.child_by_field_name(cs.FIELD_OBJECT)
-        )
-        if recv is not None and recv.type == cs.TS_MEMBER_EXPRESSION:
-            return [v for v in variants if registry.is_property(v)]
-        return []
+        if cast_type is not None:
+            return True, False
+        if recv is None:
+            return True, None
+        if recv.type == cs.TS_THIS:
+            return True, self._js_ts_is_static_context(arg_node)
+        if recv.type == cs.TS_IDENTIFIER:
+            recv_name = safe_decode_text(recv)
+            resolved = (
+                self._js_ts_resolve_identifier_receiver(
+                    recv_name, module_qn, local_var_types or {}
+                )
+                if recv_name
+                else None
+            )
+            return True, (resolved[1] if resolved is not None else None)
+        return False, None
 
     def _resolve_property_access_callback(
         self,
         arg_node: Node,
         res_qn: str,
         language: cs.SupportedLanguage | None,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
     ) -> tuple[bool, list[str]]:
         registry = self._resolver.function_registry
         if language == cs.SupportedLanguage.DART and registry.is_property(res_qn):
@@ -13447,9 +13451,23 @@ class CallProcessor:
         variants = registry.variants(res_qn)
         if not any(registry.is_property(v) or registry.is_setter(v) for v in variants):
             return False, []
-        if self._js_ts_accessor_arg_owned(arg_node):
+        owned, is_static = self._js_ts_owned_arg_static_side(
+            arg_node, module_qn, local_var_types
+        )
+        if owned:
+            if is_static is not None:
+                side = [v for v in variants if registry.is_static(v) == is_static]
+                if side and not any(
+                    registry.is_property(v) or registry.is_setter(v) for v in side
+                ):
+                    return True, side
             return True, []
-        return True, self._js_ts_chained_getter_targets(arg_node, variants)
+        sides = {registry.is_static(v) for v in variants}
+        if len(sides) == 1 and all(
+            registry.is_property(v) or registry.is_setter(v) for v in variants
+        ):
+            return True, [v for v in variants if registry.is_property(v)]
+        return False, []
 
     def _emit_getter_variants(
         self,
