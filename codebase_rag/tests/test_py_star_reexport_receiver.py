@@ -708,6 +708,10 @@ ALL_FORMS = {
         '_exported = __all__ = ["Other"]\n_same = _exported == ["Other"]\n'
         '_has = "Other" in _exported\n'
     ),
+    "delayed_class_body_augmented_after_tuple": (
+        '__all__ = ("Other",)\n\n\ndef _register():\n    class _Registry:\n'
+        '        __all__ += ["Client"]\n\n\n__all__ = ["Other"]\n_register()\n'
+    ),
 }
 # The packages whose `Spare` is checked, and whether their star binds it.
 SPARE_BOUND = {
@@ -744,6 +748,7 @@ SPARE_BOUND = {
     "class_body_tuple_all_augmented": False,
     "comparison_reflected_eq_mutator": True,
     "comparison_literal_list_harmless": False,
+    "delayed_class_body_augmented_after_tuple": True,
 }
 
 # `Pool.__enter__` hands back a `Connection`, so typing `with Pool() as c`
@@ -1023,6 +1028,10 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
             "via_comparison_literal_list_harmless",
             "comparison_literal_list_harmless._b.Client.send",
         ),
+        (
+            "via_delayed_class_body_augmented_after_tuple",
+            "delayed_class_body_augmented_after_tuple._a.Client.send",
+        ),
         ("via_later_named", "later_named._impl.Client.send"),
         (
             "via_bare_with",
@@ -1131,6 +1140,7 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
         "a-class-body-augmented-assign-on-tuple-all-leaves-it-alone",
         "a-comparison-with-custom-object-falls-back",
         "a-comparison-with-literal-list-keeps-all-readable",
+        "a-delayed-class-body-augmented-assign-after-tuple-falls-back",
         "a-later-by-name-import-of-another-name-keeps-the-star",
         "with-on-a-bare-name-imported-through-a-star",
     ],

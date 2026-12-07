@@ -1959,7 +1959,7 @@ def _python_dunder_all_writes(
         if (
             use is _NameUse.MUTATE
             or (
-                mutable_list
+                (mutable_list or _runs_later(name, statement))
                 and use is _NameUse.BIND
                 and _is_augmented_assign_target(name)
             )
@@ -2639,7 +2639,18 @@ def _python_name_has_deferred_hazard_after(
             uses.setdefault(scope.id, set()).add(use)
             found.append((node, use, scope))
         for node, use, scope in found:
-            if not _runs_later(node, stmt) or not _python_module_owns(scope, uses):
+            if not _runs_later(node, stmt):
+                continue
+            owns = _python_module_owns(scope, uses)
+            class_reaches = (
+                not owns
+                and (
+                    use in (_NameUse.READ, _NameUse.MUTATE)
+                    or (use is _NameUse.BIND and _is_augmented_assign_target(node))
+                )
+                and _python_class_body_reaches_module(node, scope, found, uses)
+            )
+            if not owns and not class_reaches:
                 continue
             if use in (_NameUse.MUTATE, _NameUse.BIND):
                 return True
