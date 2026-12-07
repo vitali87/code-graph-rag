@@ -12,11 +12,16 @@ from ..parsers.java import utils as java_utils
 from .signature_bind import _text
 from .signature_positional import (
     bind_positional_arguments,
+    collect_typed_params,
     find_named_definition,
+    first_node_of_type,
     format_header_params,
     has_identifier,
+    no_receiver,
     refuse_positional_body_conflicts,
-    render_positional_arguments,
+    render_plain_positional_arguments,
+    site_argument_list,
+    uses_in_signature_or_body,
 )
 from .signature_spec import (
     ParamSpec,
@@ -25,8 +30,6 @@ from .signature_spec import (
     _Binding,
     _Edit,
     _Header,
-    _Source,
-    _Unmapped,
 )
 
 _DEFINITIONS = frozenset({"method_declaration"})
@@ -70,43 +73,20 @@ def _find_definition(root: Node, name: str, start: int, end: int) -> Node | None
     return find_named_definition(root, name, start, end, _DEFINITIONS)
 
 
+def _extract_java_param(child: Node, source: bytes) -> tuple[str, str, bool] | None:
+    if child.type != "formal_parameter":
+        return None
+    name_node = child.child_by_field_name(cs.FIELD_NAME)
+    type_node = child.child_by_field_name(_FIELD_TYPE)
+    if name_node is None or type_node is None:
+        return None
+    return _text(name_node, source), _text(type_node, source), False
+
+
 def _params_of(params: Node, source: bytes, qn: str) -> list[ParamSpec]:
     if params.parent is not None and params.parent.type in _CONSTRUCTORS:
         raise SignatureRefused(cs.SIGNATURE_JS_CONSTRUCTOR.format(qn=qn))
-    specs: list[ParamSpec] = []
-    for child in params.named_children:
-        if child.type != "formal_parameter":
-            raise SignatureRefused(
-                cs.SIGNATURE_JS_UNSUPPORTED_PARAMS.format(
-                    qn=qn, text=_text(child, source)
-                )
-            )
-        name_node = child.child_by_field_name(cs.FIELD_NAME)
-        type_node = child.child_by_field_name(_FIELD_TYPE)
-        if name_node is None or type_node is None:
-            raise SignatureRefused(
-                cs.SIGNATURE_JS_UNSUPPORTED_PARAMS.format(
-                    qn=qn, text=_text(child, source)
-                )
-            )
-        name = _text(name_node, source)
-        if any(seen.name == name for seen in specs):
-            raise SignatureRefused(
-                cs.SIGNATURE_JS_DUPLICATE_PARAM.format(qn=qn, name=name)
-            )
-        specs.append(
-            ParamSpec(name, _text(child, source), _text(type_node, source), False)
-        )
-    return specs
-
-
-def _take_receiver(
-    qn: str, label: str, specs: list[ParamSpec], node: Node, source: bytes
-) -> str | None:
-    # Java binds `this` implicitly outside `formal_parameters` (explicit
-    # `receiver_parameter` is rejected in `_params_of`).
-    _ = qn, label, specs, node, source
-    return None
+    return collect_typed_params(params, source, qn, extract=_extract_java_param)
 
 
 def _probe_method(method_name: str, params: str) -> tuple[Node, bytes] | None:
@@ -117,18 +97,8 @@ def _probe_method(method_name: str, params: str) -> tuple[Node, bytes] | None:
     root = _parser().parse(probe).root_node
     if root.has_error:
         return None
-    method = _first_node_of_type(root, "method_declaration")
+    method = first_node_of_type(root, "method_declaration")
     return (method, probe) if method is not None else None
-
-
-def _first_node_of_type(root: Node, node_type: str) -> Node | None:
-    stack: list[Node] = [root]
-    while stack:
-        node = stack.pop()
-        if node.type == node_type:
-            return node
-        stack.extend(reversed(node.children))
-    return None
 
 
 def _parse_new_param(text: str, old: Mapping[str, ParamSpec]) -> ParamSpec:
@@ -169,7 +139,7 @@ def _check_literal(spec: ParamSpec, literal: str) -> None:
         f"class __CgrProbe {{ void __cgr_probe() {{ __cgr_call({literal}); }} }}\n"
     ).encode(cs.ENCODING_UTF8)
     root = _parser().parse(probe).root_node
-    call = _first_node_of_type(root, cs.TS_JAVA_METHOD_INVOCATION)
+    call = first_node_of_type(root, cs.TS_JAVA_METHOD_INVOCATION)
     args = call.child_by_field_name(cs.FIELD_ARGUMENTS) if call is not None else None
     values = args.named_children if args is not None else []
     if (
@@ -191,19 +161,13 @@ def _uses(header: _Header, name: str) -> bool:
 
 
 def _uses_type_or_value(header: _Header, name: str) -> bool:
-    for field in (cs.FIELD_BODY, _FIELD_TYPE, _FIELD_TYPE_PARAMETERS):
-        part = header.function.child_by_field_name(field)
-        if part is not None and has_identifier(part, name, _ADDED_IDENT_TYPES):
-            return True
-    params = header.function.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is not None:
-        for child in params.named_children:
-            type_node = child.child_by_field_name(_FIELD_TYPE)
-            if type_node is not None and has_identifier(
-                type_node, name, _ADDED_IDENT_TYPES
-            ):
-                return True
-    return False
+    return uses_in_signature_or_body(
+        header,
+        name,
+        (cs.FIELD_BODY, _FIELD_TYPE, _FIELD_TYPE_PARAMETERS),
+        _ADDED_IDENT_TYPES,
+        _FIELD_TYPE,
+    )
 
 
 def _refuse_body_conflicts(
@@ -240,30 +204,12 @@ def _definition_edits(
     return [_Edit(header.path, header.span, params)]
 
 
-def _site_arguments(header: _Header, call: Node, source: bytes) -> Node:
-    _ = header
-    args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
-    if args is None or args.type != "argument_list":
-        raise _Unmapped(
-            cs.SIGNATURE_SITE_UNREADABLE.format(text=_text(args or call, source))
-        )
-    return args
-
-
 def _bind_arguments(
     args: Node, source: bytes, old: Sequence[ParamSpec]
 ) -> dict[int, _Binding]:
     return bind_positional_arguments(
         args, source, old, forbidden_types=_FORBIDDEN_ARGS, inert_types=_INERT
     )
-
-
-def _render_arguments(
-    new: Sequence[ParamSpec],
-    sources: Sequence[_Source | None],
-    bound: Mapping[int, _Binding],
-) -> str:
-    return render_positional_arguments(new, sources, bound, skipped_token=None)
 
 
 _JAVA_TYPE_PARAM_OWNERS = frozenset(
@@ -418,32 +364,31 @@ def _sibling_could_capture_calls(
     )
 
 
-def _retype_call_arg_types(
+def _changed_call_arg_types(
     header: _Header,
     probed: tuple[Node, bytes],
     target_scopes: Sequence[Mapping[str, str]],
 ) -> tuple[str, ...] | None:
-    """Erased argument types existing calls still pass when any parameter was retyped."""
+    """Erased argument types existing calls pass when the parameter signature changes."""
     params_node = probed[0].child_by_field_name(cs.FIELD_PARAMETERS)
     if params_node is None:
         return None
     new_specs = _params_of(params_node, probed[1], header.qn)
+    old_erased = tuple(
+        _erase_java_type(p.annotation or "", target_scopes) for p in header.params
+    )
+    new_erased = tuple(
+        _erase_java_type(spec.annotation or "", target_scopes) for spec in new_specs
+    )
+    if new_erased == old_erased:
+        return None
     old_by_name = {
-        p.name: _erase_java_type(p.annotation or "", target_scopes)
-        for p in header.params
+        p.name: erased for p, erased in zip(header.params, old_erased, strict=True)
     }
-    any_retyped = False
-    arg_types: list[str] = []
-    for spec in new_specs:
-        new_erased = _erase_java_type(spec.annotation or "", target_scopes)
-        if spec.name in old_by_name:
-            old_erased = old_by_name[spec.name]
-            if old_erased != new_erased:
-                any_retyped = True
-            arg_types.append(old_erased)
-        else:
-            arg_types.append(new_erased)
-    return tuple(arg_types) if any_retyped else None
+    return tuple(
+        old_by_name.get(spec.name, erased)
+        for spec, erased in zip(new_specs, new_erased, strict=True)
+    )
 
 
 def _check_java_sibling_collision(
@@ -477,9 +422,7 @@ def _check_java_sibling_collision(
         or _sibling_could_capture_calls(target_erased, sib_erased)
     ):
         raise SignatureRefused(
-            cs.SIGNATURE_JAVA_RETYPE_OVERLOAD_AMBIGUOUS.format(
-                qn=header.qn, sibling=sibling_qn
-            )
+            cs.SIGNATURE_OVERLOAD_AMBIGUOUS.format(qn=header.qn, sibling=sibling_qn)
         )
 
 
@@ -495,7 +438,7 @@ def _check_erasure_collision(
         return
     target_scopes = _type_var_scopes(header.function, header.source)
     target_erased = tuple(_erase_java_type(p, target_scopes) for p in new_param_types)
-    call_arg_types = _retype_call_arg_types(header, probed, target_scopes)
+    call_arg_types = _changed_call_arg_types(header, probed, target_scopes)
     for sibling in container.named_children:
         _check_java_sibling_collision(
             header, parent_qn, method_name, sibling, target_erased, call_arg_types
@@ -530,14 +473,14 @@ def _new_qn(header: _Header, params_text: str) -> str:
 JAVA = SignatureDialect(
     find_definition=_find_definition,
     params_of=_params_of,
-    take_receiver=_take_receiver,
+    take_receiver=no_receiver,
     parse_new_param=_parse_new_param,
     check_literal=_check_literal,
     refuse_body_conflicts=_refuse_body_conflicts,
     definition_edits=_definition_edits,
-    site_arguments=_site_arguments,
+    site_arguments=site_argument_list,
     bind_arguments=_bind_arguments,
-    render_arguments=_render_arguments,
+    render_arguments=render_plain_positional_arguments,
     defaults_last=True,
     new_qn=_new_qn,
 )

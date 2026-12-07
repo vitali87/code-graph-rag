@@ -1350,6 +1350,90 @@ class TestCppChangeSignature:
             row["qualified_name"] == f"{PROJECT}.solo.src_caller" for row in callers
         )
 
+    def test_java_drop_and_csharp_retype_or_drop_overload_capture_guards(
+        self, temp_repo: Path
+    ) -> None:
+        """Java parameter drops and C# retypes/drops refuse when a sibling overload could capture calls."""
+        _require_language(cs.SupportedLanguage.JAVA)
+        _require_language(cs.SupportedLanguage.CSHARP)
+        root, store, updater = _index(
+            temp_repo,
+            {
+                "DropOverload.java": (
+                    "public class DropOverload {\n"
+                    "    public int f(long x, long unused) { return 1; }\n"
+                    "    public int f(int x) { return 2; }\n"
+                    "    public int g(long x, long unused) { return 1; }\n"
+                    "    public int g(String s) { return 2; }\n"
+                    "    public int run() { return f(1, 2) + g(1, 2); }\n"
+                    "}\n"
+                ),
+                "Overloads.cs": (
+                    "public class Overloads {\n"
+                    "    public int M(int x) { return 1; }\n"
+                    "    public int M(long x) { return 2; }\n"
+                    "    public int D(long x, long unused) { return 1; }\n"
+                    "    public int D(int x) { return 2; }\n"
+                    "    public int S(long x, long unused) { return 1; }\n"
+                    "    public int S(string s) { return 2; }\n"
+                    "    public int Run() { return M(1) + D(1, 2) + S(1, 2); }\n"
+                    "}\n"
+                ),
+            },
+        )
+        fetch = _fetch(store)
+        with pytest.raises(SignatureRefused, match="could bind to sibling overload"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.DropOverload.DropOverload.f(long,long)",
+                ["x"],
+                dry_run=True,
+            )
+        java_ok = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.DropOverload.DropOverload.g(long,long)",
+            ["x"],
+            reingest=updater.reingest,
+        )
+        assert java_ok.applied, java_ok.message
+        assert "public int g(long x)" in (root / "DropOverload.java").read_text(
+            encoding="utf-8"
+        )
+        with pytest.raises(SignatureRefused, match="could bind to sibling overload"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.Overloads.Overloads.M(int)",
+                ["double x"],
+                dry_run=True,
+            )
+        with pytest.raises(SignatureRefused, match="could bind to sibling overload"):
+            change_signature(
+                root,
+                fetch,
+                PROJECT,
+                f"{PROJECT}.Overloads.Overloads.D(long, long)",
+                ["x"],
+                dry_run=True,
+            )
+        cs_ok = change_signature(
+            root,
+            fetch,
+            PROJECT,
+            f"{PROJECT}.Overloads.Overloads.S(long, long)",
+            ["x"],
+            reingest=updater.reingest,
+        )
+        assert cs_ok.applied, cs_ok.message
+        assert "public int S(long x)" in (root / "Overloads.cs").read_text(
+            encoding="utf-8"
+        )
+
 
 def test_change_signature_descriptions_document_language_forms_and_limits() -> None:
     """Issue #3671: tool and parameter descriptions match accepted syntax and limits."""

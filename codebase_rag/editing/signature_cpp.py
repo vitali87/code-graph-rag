@@ -8,22 +8,22 @@ from tree_sitter import Node, Parser
 
 from .. import constants as cs
 from ..parser_loader import load_parsers
-from .signature_bind import _text
 from .signature_c import (
+    c_like_definition_edits,
+    check_c_like_literal,
     declarator_name_node,
+    extract_c_like_params,
     find_c_definition,
-    function_uses_outside_dropped,
-    is_void_only_params,
-    param_declarator_name,
     params_node,
-    refuse_param_order_dependencies,
+    parse_c_like_new_param,
+    refuse_c_like_body_conflicts,
     unwrap_function_declarator,
 )
 from .signature_positional import (
     bind_positional_arguments,
-    format_header_params,
-    refuse_positional_body_conflicts,
-    render_positional_arguments,
+    no_receiver,
+    render_plain_positional_arguments,
+    site_argument_list,
 )
 from .signature_spec import (
     ParamSpec,
@@ -32,12 +32,8 @@ from .signature_spec import (
     _Binding,
     _Edit,
     _Header,
-    _Source,
-    _Unmapped,
 )
 
-_IDENT_TYPES = frozenset({"identifier"})
-_ADDED_IDENT_TYPES = frozenset({"identifier", "type_identifier", "field_identifier"})
 _FORBIDDEN_ARGS = frozenset({"parameter_pack_expansion", "comment"})
 _INERT = frozenset(
     {
@@ -86,119 +82,24 @@ def _check_supported_function(params: Node, qn: str) -> None:
 
 def _params_of(params: Node, source: bytes, qn: str) -> list[ParamSpec]:
     _check_supported_function(params, qn)
-    if is_void_only_params(params, source):
-        return []
-    specs: list[ParamSpec] = []
-    for child in params.named_children:
-        if child.type not in _PARAM_TYPES:
-            raise SignatureRefused(
-                cs.SIGNATURE_JS_UNSUPPORTED_PARAMS.format(
-                    qn=qn, text=_text(child, source)
-                )
-            )
-        ident = param_declarator_name(child)
-        type_node = child.child_by_field_name(_FIELD_TYPE)
-        if ident is None or type_node is None:
-            raise SignatureRefused(
-                cs.SIGNATURE_JS_UNSUPPORTED_PARAMS.format(
-                    qn=qn, text=_text(child, source)
-                )
-            )
-        name = _text(ident, source)
-        if any(seen.name == name for seen in specs):
-            raise SignatureRefused(
-                cs.SIGNATURE_JS_DUPLICATE_PARAM.format(qn=qn, name=name)
-            )
-        specs.append(
-            ParamSpec(
-                name,
-                _text(child, source),
-                _text(type_node, source),
-                child.type == "optional_parameter_declaration",
-            )
-        )
-    return specs
-
-
-def _take_receiver(
-    qn: str, label: str, specs: list[ParamSpec], node: Node, source: bytes
-) -> str | None:
-    _ = qn, label, specs, node, source
-    return None
-
-
-def _probe_params(params: str) -> tuple[Node, bytes] | None:
-    probe = f"void _{params} {{}}\n".encode(cs.ENCODING_UTF8)
-    root = _parser().parse(probe).root_node
-    if root.has_error:
-        return None
-    funcs = [c for c in root.named_children if c.type == "function_definition"]
-    if len(funcs) != 1:
-        return None
-    node = params_node(funcs[0])
-    return (node, probe) if node is not None else None
+    return extract_c_like_params(params, source, qn, _PARAM_TYPES)
 
 
 def _parse_new_param(text: str, old: Mapping[str, ParamSpec]) -> ParamSpec:
-    stripped = text.strip()
-    if stripped in old:
-        return old[stripped]
-    probed = _probe_params(f"({stripped})")
-    children = probed[0].named_children if probed is not None else []
-    if (
-        probed is None
-        or len(children) != 1
-        or children[0].type not in _PARAM_TYPES
-        or is_void_only_params(probed[0], probed[1])
-    ):
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_BAD_PARAM.format(
-                language="C++", text=stripped, expected=_EXPECTED_PARAM
-            )
-        )
-    ident = param_declarator_name(children[0])
-    type_node = children[0].child_by_field_name(_FIELD_TYPE)
-    if ident is None or type_node is None:
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_BAD_PARAM.format(
-                language="C++", text=stripped, expected=_EXPECTED_PARAM
-            )
-        )
-    return ParamSpec(
-        _text(ident, probed[1]),
-        _text(children[0], probed[1]),
-        _text(type_node, probed[1]),
-        children[0].type == "optional_parameter_declaration",
+    return parse_c_like_new_param(
+        _parser(),
+        text,
+        old,
+        param_types=_PARAM_TYPES,
+        language="C++",
+        expected=_EXPECTED_PARAM,
     )
 
 
-def _first_call(root: Node) -> Node | None:
-    stack: list[Node] = [root]
-    while stack:
-        node = stack.pop()
-        if node.type == "call_expression":
-            return node
-        stack.extend(reversed(node.children))
-    return None
-
-
 def _check_literal(spec: ParamSpec, literal: str) -> None:
-    probe = f"void _() {{ _({literal}); }}\n".encode(cs.ENCODING_UTF8)
-    root = _parser().parse(probe).root_node
-    call = _first_call(root)
-    args = call.child_by_field_name(cs.FIELD_ARGUMENTS) if call is not None else None
-    values = args.named_children if args is not None else []
-    if (
-        root.has_error
-        or len(values) != 1
-        or values[0].type in _FORBIDDEN_ARGS
-        or _text(values[0], probe) != literal.strip()
-    ):
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_BAD_LITERAL.format(
-                literal=literal, name=spec.name, language="C++"
-            )
-        )
+    check_c_like_literal(
+        _parser(), spec, literal, forbidden_args=_FORBIDDEN_ARGS, language="C++"
+    )
 
 
 def _refuse_body_conflicts(
@@ -207,20 +108,7 @@ def _refuse_body_conflicts(
     new: Sequence[ParamSpec],
     renamed: Sequence[tuple[str, str]],
 ) -> None:
-    dropped = frozenset(old_names) - {spec.name for spec in new}
-    refuse_positional_body_conflicts(
-        headers,
-        old_names,
-        new,
-        renamed,
-        language_label="C++",
-        uses_fn=lambda header, name: function_uses_outside_dropped(
-            header, name, dropped, _IDENT_TYPES
-        ),
-        added_uses_fn=lambda header, name: function_uses_outside_dropped(
-            header, name, dropped, _ADDED_IDENT_TYPES
-        ),
-    )
+    refuse_c_like_body_conflicts(headers, old_names, new, renamed, language="C++")
 
 
 def _definition_edits(
@@ -230,30 +118,7 @@ def _definition_edits(
     renamed: Sequence[tuple[str, str]],
 ) -> list[_Edit]:
     _ = renamed
-    pnode = params_node(header.function)
-    if not new and pnode is not None and is_void_only_params(pnode, header.source):
-        params = "(void)"
-    else:
-        params = format_header_params(header, new, carried)
-    probed = _probe_params(params)
-    if probed is None:
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_INVALID_HEADER.format(
-                qn=header.qn, language="C++", text=params
-            )
-        )
-    refuse_param_order_dependencies(header.qn, probed[0], probed[1])
-    return [_Edit(header.path, header.span, params)]
-
-
-def _site_arguments(header: _Header, call: Node, source: bytes) -> Node:
-    _ = header
-    args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
-    if args is None or args.type != "argument_list":
-        raise _Unmapped(
-            cs.SIGNATURE_SITE_UNREADABLE.format(text=_text(args or call, source))
-        )
-    return args
+    return c_like_definition_edits(_parser(), header, new, carried, language="C++")
 
 
 def _bind_arguments(
@@ -264,25 +129,17 @@ def _bind_arguments(
     )
 
 
-def _render_arguments(
-    new: Sequence[ParamSpec],
-    sources: Sequence[_Source | None],
-    bound: Mapping[int, _Binding],
-) -> str:
-    return render_positional_arguments(new, sources, bound, skipped_token=None)
-
-
 CPP = SignatureDialect(
     find_definition=find_c_definition,
     params_of=_params_of,
-    take_receiver=_take_receiver,
+    take_receiver=no_receiver,
     parse_new_param=_parse_new_param,
     check_literal=_check_literal,
     refuse_body_conflicts=_refuse_body_conflicts,
     definition_edits=_definition_edits,
-    site_arguments=_site_arguments,
+    site_arguments=site_argument_list,
     bind_arguments=_bind_arguments,
-    render_arguments=_render_arguments,
+    render_arguments=render_plain_positional_arguments,
     defaults_last=True,
     params_node=params_node,
 )
