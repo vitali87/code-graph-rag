@@ -2261,7 +2261,36 @@ def _python_is_module_alias_read(
         uses.setdefault(scope.id, set()).add(use)
         found.append((candidate, use, scope))
     scope = _python_name_scope(node)
-    return _python_module_owns(scope, uses)
+    if _python_module_owns(scope, uses):
+        return True
+    seen = uses.get(scope.id, set())
+    if (
+        scope.type != cs.TS_PY_CLASS_DEFINITION
+        or _NameUse.GLOBAL in seen
+        or not _python_module_owns(_python_name_scope(scope), uses)
+    ):
+        return False
+    for bound, bound_use, bound_scope in found:
+        if bound_scope.id != scope.id or bound_use is not _NameUse.BIND:
+            continue
+        cur = bound.parent
+        in_loop = False
+        while cur is not None and cur.id != scope.id:
+            if cur.type in (cs.TS_PY_FOR_STATEMENT, cs.TS_PY_WHILE_STATEMENT):
+                in_loop = True
+                break
+            cur = cur.parent
+        is_walrus = (
+            bound.parent is not None and bound.parent.type == cs.TS_PY_NAMED_EXPRESSION
+        )
+        bound_ready = (
+            bound.start_byte <= node.start_byte
+            if is_walrus
+            else _python_statement_end(bound) <= node.start_byte
+        )
+        if in_loop or bound_ready:
+            return False
+    return True
 
 
 def _python_harmless_value(
