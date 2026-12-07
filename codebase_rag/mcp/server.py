@@ -617,6 +617,15 @@ async def serve_http(
     from starlette.routing import Mount
 
     auth_token = settings.MCP_HTTP_AUTH_TOKEN
+    # AppConfig uses env_ignore_empty=True for optional settings, so an explicit
+    # `MCP_HTTP_AUTH_TOKEN=""` in the environment coerces to None before field
+    # validation. Refuse starting unauthenticated when the variable is explicitly
+    # present with an empty/blank value.
+    if auth_token is None and any(
+        k.upper() == "MCP_HTTP_AUTH_TOKEN" and not v.strip()
+        for k, v in os.environ.items()
+    ):
+        raise ValueError(ex.MCP_HTTP_AUTH_TOKEN_INVALID)
     _validate_http_exposure(host, auth_token)
 
     logger.info(lg.MCP_HTTP_SERVER_STARTING.format(host=host, port=port))

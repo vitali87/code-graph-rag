@@ -142,6 +142,19 @@ def test_whitespace_or_untrimmed_auth_token_rejected(bad_token: str) -> None:
         _validate_http_exposure("127.0.0.1", bad_token)
 
 
+def test_empty_env_auth_token_rejected_before_serving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    import codebase_rag.mcp.server as srv
+
+    monkeypatch.setattr(srv.settings, "MCP_HTTP_AUTH_TOKEN", None)
+    monkeypatch.setenv("MCP_HTTP_AUTH_TOKEN", "")
+    with pytest.raises(ValueError, match="MCP_HTTP_AUTH_TOKEN"):
+        asyncio.run(srv.serve_http(host="127.0.0.1", port=8080))
+
+
 @pytest.mark.skipif(__import__("os").name == "nt", reason="symlinks require POSIX")
 def test_extract_source_code_and_js_manifest_reject_symlinks(
     tmp_path: Any,
