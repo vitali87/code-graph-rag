@@ -555,9 +555,87 @@ def _text_or_none(node: Node | None) -> str | None:
     return node.text.decode(cs.ENCODING_UTF8, errors="replace")
 
 
-def _python_root(source: bytes) -> Node | None:
-    parser = load_parsers()[0].get(cs.SupportedLanguage.PYTHON)
+def _lang_root(language: cs.SupportedLanguage, source: bytes) -> Node | None:
+    parser = load_parsers()[0].get(language)
     return None if parser is None else parser.parse(source).root_node
+
+
+def _python_root(source: bytes) -> Node | None:
+    return _lang_root(cs.SupportedLanguage.PYTHON, source)
+
+
+def _marker_col(qn: str) -> int | None:
+    marker = qn[len(qn_markers.strip_dup_marker(qn)) :]
+    if cs.DUP_QN_COLUMN_MARKER not in marker:
+        return None
+    col = marker.split(cs.DUP_QN_COLUMN_MARKER, 1)[1]
+    return int(col) if col.isdigit() else None
+
+
+def _js_ts_method_first_pos(node: Node) -> tuple[int, int]:
+    first = (node.start_point[0] + 1, node.start_point[1])
+    sibling = node.prev_named_sibling
+    while sibling is not None and sibling.type == cs.TS_DECORATOR:
+        first = (sibling.start_point[0] + 1, sibling.start_point[1])
+        sibling = sibling.prev_named_sibling
+    return first
+
+
+def _js_ts_method_first_line(node: Node) -> int:
+    return _js_ts_method_first_pos(node)[0]
+
+
+def _js_ts_method_matches_col(node: Node, col: int) -> bool:
+    if node.start_point[1] == col or _js_ts_method_first_pos(node)[1] == col:
+        return True
+    name_node = node.child_by_field_name(cs.FIELD_NAME)
+    return name_node is not None and name_node.start_point[1] == col
+
+
+def _js_ts_method_kind_and_static(node: Node) -> tuple[str | None, bool]:
+    kind: str | None = None
+    is_static = False
+    for child in node.children:
+        if child.is_named:
+            continue
+        if child.type in (cs.TS_GET_ACCESSOR_KEYWORD, cs.TS_SET_ACCESSOR_KEYWORD):
+            kind = child.type
+        elif child.type == cs.TS_STATIC:
+            is_static = True
+    return kind, is_static
+
+
+def _js_ts_accessor_info(
+    root: Node | None,
+    start_line: int,
+    name: str,
+    col: int | None = None,
+) -> tuple[str | None, bool]:
+    """`(kind, is_static)` of the JS/TS `method_definition` named `name` at `start_line`."""
+    matches: list[Node] = []
+    stack: list[Node] = [root] if root is not None else []
+    while stack:
+        node = stack.pop()
+        if (
+            node.type == cs.TS_METHOD_DEFINITION
+            and _text_or_none(node.child_by_field_name(cs.FIELD_NAME)) == name
+            and _js_ts_method_first_line(node) <= start_line <= node.start_point[0] + 1
+        ):
+            matches.append(node)
+        if node.start_point[0] < start_line <= node.end_point[0] + 1 or (
+            node.type in (cs.TS_CLASS_BODY, cs.TS_PROGRAM)
+            and node.start_point[0] <= start_line <= node.end_point[0] + 1
+        ):
+            stack.extend(reversed(node.children))
+    if not matches:
+        return None, False
+    chosen = matches[0]
+    if col is not None and len(matches) > 1:
+        chosen = next(
+            (m for m in matches if _js_ts_method_matches_col(m, col)),
+            matches[0],
+        )
+    return _js_ts_method_kind_and_static(chosen)
 
 
 def _def_line(definition: graph_query.DefinitionRow) -> int:
@@ -1486,8 +1564,8 @@ class Renamer:
         # Read once per rename: planning asks per property accessor and the
         # contract once more (Copilot review on PR #2725).
         self._longer_prefixes: tuple[str, ...] | None = None
-        # One parse per Python source, however many `def`s it is asked about.
-        self._python_roots: dict[bytes, Node | None] = {}
+        # One parse per (language, source), however many members it is asked about.
+        self._parsed_roots: dict[tuple[cs.SupportedLanguage, bytes], Node | None] = {}
 
     def _project_prefixes(self) -> tuple[str, ...]:
         if self._longer_prefixes is None:
@@ -1496,10 +1574,15 @@ class Renamer:
             )
         return self._longer_prefixes
 
-    def _parsed(self, source: bytes) -> Node | None:
-        if source not in self._python_roots:
-            self._python_roots[source] = _python_root(source)
-        return self._python_roots[source]
+    def _parsed(
+        self,
+        source: bytes,
+        language: cs.SupportedLanguage = cs.SupportedLanguage.PYTHON,
+    ) -> Node | None:
+        key = (language, source)
+        if key not in self._parsed_roots:
+            self._parsed_roots[key] = _lang_root(language, source)
+        return self._parsed_roots[key]
 
     def _module_of(self, qn: str) -> tuple[str, str | None]:
         # The defining module's qn and path, from the definition's own path:
@@ -1513,28 +1596,99 @@ class Renamer:
 
     def _rename_set(self, qn: str) -> Hierarchy:
         """`qn`, its override hierarchy, and the other accessors of any
-        Python property among them, with their hierarchies in turn."""
+        Python or JS/TS property among them, with their hierarchies in turn."""
         return _hierarchy(
             self.fetch_all, self.project, qn, self.repo_root, self._property_accessors
         )
 
+    def _js_ts_method_col(self, qn: str, known_col: int | None = None) -> int | None:
+        if known_col is not None:
+            return known_col
+        col = graph_query.definition(self.fetch_all, self.project, qn, None)[
+            "start_col"
+        ]
+        return col if col is not None else _marker_col(qn)
+
+    def _js_ts_property_accessors(
+        self,
+        qn: str,
+        path: str,
+        name: str,
+        language: cs.SupportedLanguage,
+        own_line: int,
+        own_col: int | None = None,
+    ) -> list[str]:
+        """The paired `get`/`set` accessor(s) of a concrete JS/TS class property (#2457)."""
+        try:
+            source = Patcher(self.repo_root).source(path)
+        except PatcherError:
+            return []
+        root = self._parsed(source, language)
+        own_kind, own_static = _js_ts_accessor_info(
+            root, own_line, name, col=self._js_ts_method_col(qn, own_col)
+        )
+        if own_kind is None:
+            return []
+        natural = qn_markers.natural_qn(qn)
+        twins = self._same_named_methods(path, natural)
+        if len(twins) < 2:
+            return []
+        same_space = {
+            other: (kind, line)
+            for other, line in twins.items()
+            for kind, is_static in [
+                _js_ts_accessor_info(
+                    root,
+                    line,
+                    name,
+                    col=self._js_ts_method_col(other, own_col if other == qn else None),
+                )
+            ]
+            if is_static == own_static
+        }
+        if not any(
+            kind is not None and kind != own_kind for kind, _line in same_space.values()
+        ):
+            return []
+        accessors = sorted(
+            other for other, (kind, _line) in same_space.items() if other != qn and kind
+        )
+        plain = sorted(
+            (line, other)
+            for other, (kind, line) in same_space.items()
+            if other != qn and kind is None
+        )
+        if plain and natural in (qn, *accessors):
+            raise RenameRefused(
+                cs.RENAME_PROPERTY_REDEFINED.format(qn=natural, line=plain[0][0]),
+                [],
+                [],
+            )
+        return accessors
+
     def _property_accessors(self, qn: str) -> list[str]:
-        """The other accessors of the Python property `qn` is one of.
+        """The other accessors of the Python or JS/TS property `qn` is one of.
 
         A property with a setter or deleter is several methods sharing one
         name (`balance`, `balance@10`) that no OVERRIDES edge links. Renaming
         one alone leaves `@balance.setter` naming a property that is gone, or
-        makes a second property beside it (issue #2667).
+        splits a JS/TS `get`/`set` pair into two properties (issues #2667, #2457).
         """
         definition = graph_query.definition(self.fetch_all, self.project, qn, None)
         path, name = definition["path"], definition["name"]
-        if (
-            not path
-            or not name
-            or definition["label"] != cs.NodeLabel.METHOD.value
-            or get_language_for_extension(Path(path).suffix)
-            != cs.SupportedLanguage.PYTHON
-        ):
+        if not path or not name or definition["label"] != cs.NodeLabel.METHOD.value:
+            return []
+        language = get_language_for_extension(Path(path).suffix)
+        if language in cs.JS_TS_LANGUAGES:
+            return self._js_ts_property_accessors(
+                qn,
+                path,
+                name,
+                language,
+                _def_line(definition),
+                definition["start_col"],
+            )
+        if language != cs.SupportedLanguage.PYTHON:
             return []
         try:
             source = Patcher(self.repo_root).source(path)
@@ -3315,7 +3469,7 @@ class Renamer:
             offsets = rewriter.rename_in_all(path, old_name, new_name)
             if offsets:
                 self._all_rewrites[path] = offsets
-        tx = EditTransaction(self.repo_root)
+        tx = EditTransaction(self.repo_root, project=self.project)
         try:
             results = patcher.stage_into(tx)
         except PatcherError as error:
