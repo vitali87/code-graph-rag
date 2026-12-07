@@ -1221,7 +1221,8 @@ SIGNATURE_CLI_WRONG_ROOT = (
 )
 SIGNATURE_UNSUPPORTED_LANGUAGE = (
     "Cannot change the signature of {qn}: {path} is in a language it does not "
-    "support yet; Python and JavaScript are supported (issue #{issue})"
+    "support yet; Python, JavaScript, TypeScript, Go and Rust are supported "
+    "(issue #{issue})"
 )
 SIGNATURE_DEFINITION_UNREADABLE = (
     "Cannot change the signature of {qn}: its file {path} cannot be read "
@@ -1278,6 +1279,10 @@ SIGNATURE_NEW_NAME_TAKEN = (
 SIGNATURE_HIERARCHY_MISMATCH = (
     "Cannot change the signature of {qn}: its override {member} declares "
     "({theirs}) where {qn} declares ({ours}); make the hierarchy agree first"
+)
+SIGNATURE_GUESSED_HIERARCHY = (
+    "Cannot change the signature of {qn}: its override hierarchy includes "
+    "guessed member(s) ({members}); pass allow_heuristic to rewrite them"
 )
 SIGNATURE_MAPPING_UNKNOWN_NEW = (
     "The mapping names {name}, which is not a new parameter ({names})"
@@ -1385,6 +1390,41 @@ SIGNATURE_JS_STRICT_DEFAULTS = (
     "directive, and JavaScript refuses that directive in a function with a "
     "default parameter, so the new header would not load"
 )
+SIGNATURE_DIALECT_RENAME = (
+    "Cannot rename parameter {old} of {qn} to {new}: renaming is not supported "
+    "for {language} yet (issue #{issue})"
+)
+SIGNATURE_DIALECT_BAD_LITERAL = (
+    "The value `{literal}` mapped to {name} is not one {language} expression; "
+    "written into a call it would not be exactly one argument"
+)
+SIGNATURE_DIALECT_BAD_PARAM = (
+    "Not one plain {language} parameter: `{text}` (expected {expected})"
+)
+SIGNATURE_DIALECT_INVALID_HEADER = (
+    "The new parameter list of {qn} is not valid {language}: `{text}`"
+)
+SIGNATURE_DIALECT_DROPPED_STILL_READ = (
+    "Cannot drop parameter {name} of {qn}: its body still uses `{name}`; "
+    "remove that use by hand first"
+)
+SIGNATURE_TS_OVERLOADED = (
+    "Cannot change the signature of {qn}: it has TypeScript overload "
+    "declarations whose parameter lists must be updated together"
+)
+SIGNATURE_TS_DROPPED_EFFECTFUL_DEFAULT = (
+    "Cannot drop parameter {name} of {qn}: its default `{default}` may run "
+    "code when callers omit `{name}`; remove that side effect by hand first"
+)
+SIGNATURE_GO_RECEIVER_CONFLICT = (
+    "Cannot add parameter {name} to {qn}: its receiver is already named `{name}`"
+)
+SIGNATURE_GO_RETURN_CONFLICT = (
+    "Cannot add parameter {name} to {qn}: a named result is already named `{name}`"
+)
+SIGNATURE_RUST_SELF_CONFLICT = (
+    "Cannot add parameter `self` to {qn}: `self` is reserved for the method receiver"
+)
 SIGNATURE_PLANNED = "{count} site(s) would be rewritten, {skipped} left unmapped"
 SIGNATURE_PARSE_FAILED = "Signature change rolled back: {files} would no longer parse"
 SIGNATURE_CONTRACT_FAILED = (
@@ -1425,6 +1465,7 @@ CONTEXT_WHY_ACCEPTS = "type it accepts"
 CONTEXT_WHY_TEST = "test reaching it at depth {depth} through {through}"
 CONTEXT_WHY_DOC = "documentation section whose file links to it"
 CONTEXT_UNRESOLVED = "Nothing in the graph matches {target}"
+CONTEXT_AMBIGUOUS = "Ambiguous target {target}; specify one of: {candidates}"
 CONTEXT_TARGET_OVER_BUDGET = (
     "The first line of {target} does not fit in {budget} tokens, so the slice "
     "is empty; raise --budget"
