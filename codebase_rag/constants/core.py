@@ -20,6 +20,8 @@ ENCODING_UTF16_BE = "utf-16-be"
 ENCODING_UTF32_LE = "utf-32-le"
 ENCODING_UTF32_BE = "utf-32-be"
 ENCODING_ASCII = "ascii"
+ENCODING_LATIN1 = "latin-1"
+DECODE_ERRORS_STRICT = "strict"
 # The decode error handler a name that is not valid UTF-8 is logged with: each
 # byte that does not decode reads as `\xff` (issue #3722).
 DECODE_ERRORS_BACKSLASHREPLACE = "backslashreplace"
@@ -30,6 +32,34 @@ DECODE_ERRORS_SURROGATEESCAPE = "surrogateescape"
 # The decode error handler that substitutes U+FFFD for undecodable bytes,
 # matching Rust's `String::from_utf8_lossy` (issue #3817).
 DECODE_ERRORS_REPLACE = "replace"
+# Refusal messages when a source file's declared or expected encoding cannot
+# be honoured by a reader or editor (issues #3334, #3152).
+SOURCE_ENCODING_UNKNOWN = (
+    "{path} declares unknown encoding {codec!r}, so it cannot be edited safely"
+)
+SOURCE_ENCODING_UNSUPPORTED = (
+    "{path} declares encoding {codec!r}, which is not an ASCII-compatible text "
+    "encoding as PEP 263 requires"
+)
+SOURCE_ENCODING_BOM_CONFLICT = (
+    "{path} has a UTF-8 byte-order mark that conflicts with its declared "
+    "encoding {codec!r}"
+)
+SOURCE_ENCODING_UNDECODABLE = "{path} could not be decoded as {codec!r}: {error}"
+SOURCE_ENCODING_NON_ROUNDTRIP = (
+    "{path} declares encoding {codec!r}, which does not round-trip its bytes "
+    "cleanly, so it cannot be edited safely"
+)
+SOURCE_ENCODING_LOSSY_WRITE = (
+    "{path} contains non-UTF-8 bytes that cannot be round-tripped safely from "
+    "the supplied replacement text"
+)
+SOURCE_ENCODING_BINARY = (
+    "{path} appears to be a binary file and cannot be edited as text"
+)
+EDIT_ROLLBACK_CONFLICT = (
+    "Write failed ({error}); rollback skipped concurrently modified file(s): {paths}"
+)
 # Codec names (as `codecs.lookup` normalises them) whose bytes the grammar
 # already reads as they are, so a source declaring one needs no transcoding.
 UTF8_CODEC_NAMES: frozenset[str] = frozenset({ENCODING_UTF8, ENCODING_UTF8_SIG})
@@ -430,6 +460,7 @@ EDIT_KEY_VERIFICATION = "verification"
 EDIT_KEY_OK = "ok"
 EDIT_KEY_MESSAGE = "message"
 EDIT_KEY_MODE = "mode"
+EDIT_KEY_PROJECT = "project"
 
 # Inputs to the parser fingerprint: everything that changes how source files
 # become graph nodes and edges, plus the installed grammar wheels. Paths are

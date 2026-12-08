@@ -56,6 +56,7 @@ from ..utils import qn_markers
 from ..utils.path_utils import (
     base_module_qn,
     declaration_implementations,
+    is_eligible_rel_file,
     is_regular_file,
     python_stub_implementations,
     walk_eligible_files,
@@ -79,7 +80,13 @@ from .occurrences import (
     declares_target,
     find_occurrences,
 )
-from .patcher import Patcher, PatcherError, byte_to_line_col, line_col_to_byte
+from .patcher import (
+    Patcher,
+    PatcherError,
+    byte_to_line_col,
+    line_col_to_byte,
+)
+from .pyi_stubs import StubSite, stub_declaration_sites, stub_reexport_sites
 from .sites import AMBIGUOUS, Hierarchy, call_node_at, calls_starting_at, hierarchy
 from .transaction import (
     EditTransaction,
@@ -555,9 +562,87 @@ def _text_or_none(node: Node | None) -> str | None:
     return node.text.decode(cs.ENCODING_UTF8, errors="replace")
 
 
-def _python_root(source: bytes) -> Node | None:
-    parser = load_parsers()[0].get(cs.SupportedLanguage.PYTHON)
+def _lang_root(language: cs.SupportedLanguage, source: bytes) -> Node | None:
+    parser = load_parsers()[0].get(language)
     return None if parser is None else parser.parse(source).root_node
+
+
+def _python_root(source: bytes) -> Node | None:
+    return _lang_root(cs.SupportedLanguage.PYTHON, source)
+
+
+def _marker_col(qn: str) -> int | None:
+    marker = qn[len(qn_markers.strip_dup_marker(qn)) :]
+    if cs.DUP_QN_COLUMN_MARKER not in marker:
+        return None
+    col = marker.split(cs.DUP_QN_COLUMN_MARKER, 1)[1]
+    return int(col) if col.isdigit() else None
+
+
+def _js_ts_method_first_pos(node: Node) -> tuple[int, int]:
+    first = (node.start_point[0] + 1, node.start_point[1])
+    sibling = node.prev_named_sibling
+    while sibling is not None and sibling.type == cs.TS_DECORATOR:
+        first = (sibling.start_point[0] + 1, sibling.start_point[1])
+        sibling = sibling.prev_named_sibling
+    return first
+
+
+def _js_ts_method_first_line(node: Node) -> int:
+    return _js_ts_method_first_pos(node)[0]
+
+
+def _js_ts_method_matches_col(node: Node, col: int) -> bool:
+    if node.start_point[1] == col or _js_ts_method_first_pos(node)[1] == col:
+        return True
+    name_node = node.child_by_field_name(cs.FIELD_NAME)
+    return name_node is not None and name_node.start_point[1] == col
+
+
+def _js_ts_method_kind_and_static(node: Node) -> tuple[str | None, bool]:
+    kind: str | None = None
+    is_static = False
+    for child in node.children:
+        if child.is_named:
+            continue
+        if child.type in (cs.TS_GET_ACCESSOR_KEYWORD, cs.TS_SET_ACCESSOR_KEYWORD):
+            kind = child.type
+        elif child.type == cs.TS_STATIC:
+            is_static = True
+    return kind, is_static
+
+
+def _js_ts_accessor_info(
+    root: Node | None,
+    start_line: int,
+    name: str,
+    col: int | None = None,
+) -> tuple[str | None, bool]:
+    """`(kind, is_static)` of the JS/TS `method_definition` named `name` at `start_line`."""
+    matches: list[Node] = []
+    stack: list[Node] = [root] if root is not None else []
+    while stack:
+        node = stack.pop()
+        if (
+            node.type == cs.TS_METHOD_DEFINITION
+            and _text_or_none(node.child_by_field_name(cs.FIELD_NAME)) == name
+            and _js_ts_method_first_line(node) <= start_line <= node.start_point[0] + 1
+        ):
+            matches.append(node)
+        if node.start_point[0] < start_line <= node.end_point[0] + 1 or (
+            node.type in (cs.TS_CLASS_BODY, cs.TS_PROGRAM)
+            and node.start_point[0] <= start_line <= node.end_point[0] + 1
+        ):
+            stack.extend(reversed(node.children))
+    if not matches:
+        return None, False
+    chosen = matches[0]
+    if col is not None and len(matches) > 1:
+        chosen = next(
+            (m for m in matches if _js_ts_method_matches_col(m, col)),
+            matches[0],
+        )
+    return _js_ts_method_kind_and_static(chosen)
 
 
 def _def_line(definition: graph_query.DefinitionRow) -> int:
@@ -1061,8 +1146,13 @@ def _callee_span(
     if best is None:
         return None
     func = best.child_by_field_name(cs.FIELD_FUNCTION)
-    assert func is not None
-    return func.start_byte, func.end_byte
+    if func is not None:
+        return func.start_byte, func.end_byte
+    if best.type == cs.TS_JAVA_METHOD_INVOCATION:
+        name_node = best.child_by_field_name(cs.FIELD_NAME)
+        if name_node is not None:
+            return best.start_byte, name_node.end_byte
+    return None
 
 
 def _calls_start_at(
@@ -1394,11 +1484,13 @@ def _last_identifier(
         # or at its member name (issue #3166): never inside the arguments.
         end = callee[1]
     text = source[start:end].decode(cs.ENCODING_UTF8, errors="replace")
-    if callee is None:
+    if callee is None and (is_call or text.rstrip().endswith(cs.CHAR_PAREN_CLOSE)):
         # No call node to read (no grammar, or Dart's, whose call is only a
         # selector): cut where the argument list the span ends with opens,
         # so the arguments are excluded (`helper(helper=2)`), even a nested
         # call of the same name (`f(other.f(1))`, bot review on PR #2782).
+        # Skip non-call spans that do not end with `)` (e.g. `makeBox().value`
+        # or `(x as Box).value`), where an earlier `(` belongs to the receiver.
         paren = _call_paren(source, language, start, end)
         if paren >= 0:
             text = text[:paren]
@@ -1486,8 +1578,8 @@ class Renamer:
         # Read once per rename: planning asks per property accessor and the
         # contract once more (Copilot review on PR #2725).
         self._longer_prefixes: tuple[str, ...] | None = None
-        # One parse per Python source, however many `def`s it is asked about.
-        self._python_roots: dict[bytes, Node | None] = {}
+        # One parse per (language, source), however many members it is asked about.
+        self._parsed_roots: dict[tuple[cs.SupportedLanguage, bytes], Node | None] = {}
 
     def _project_prefixes(self) -> tuple[str, ...]:
         if self._longer_prefixes is None:
@@ -1496,10 +1588,15 @@ class Renamer:
             )
         return self._longer_prefixes
 
-    def _parsed(self, source: bytes) -> Node | None:
-        if source not in self._python_roots:
-            self._python_roots[source] = _python_root(source)
-        return self._python_roots[source]
+    def _parsed(
+        self,
+        source: bytes,
+        language: cs.SupportedLanguage = cs.SupportedLanguage.PYTHON,
+    ) -> Node | None:
+        key = (language, source)
+        if key not in self._parsed_roots:
+            self._parsed_roots[key] = _lang_root(language, source)
+        return self._parsed_roots[key]
 
     def _module_of(self, qn: str) -> tuple[str, str | None]:
         # The defining module's qn and path, from the definition's own path:
@@ -1513,28 +1610,99 @@ class Renamer:
 
     def _rename_set(self, qn: str) -> Hierarchy:
         """`qn`, its override hierarchy, and the other accessors of any
-        Python property among them, with their hierarchies in turn."""
+        Python or JS/TS property among them, with their hierarchies in turn."""
         return _hierarchy(
             self.fetch_all, self.project, qn, self.repo_root, self._property_accessors
         )
 
+    def _js_ts_method_col(self, qn: str, known_col: int | None = None) -> int | None:
+        if known_col is not None:
+            return known_col
+        col = graph_query.definition(self.fetch_all, self.project, qn, None)[
+            "start_col"
+        ]
+        return col if col is not None else _marker_col(qn)
+
+    def _js_ts_property_accessors(
+        self,
+        qn: str,
+        path: str,
+        name: str,
+        language: cs.SupportedLanguage,
+        own_line: int,
+        own_col: int | None = None,
+    ) -> list[str]:
+        """The paired `get`/`set` accessor(s) of a concrete JS/TS class property (#2457)."""
+        try:
+            source = Patcher(self.repo_root).source(path)
+        except PatcherError:
+            return []
+        root = self._parsed(source, language)
+        own_kind, own_static = _js_ts_accessor_info(
+            root, own_line, name, col=self._js_ts_method_col(qn, own_col)
+        )
+        if own_kind is None:
+            return []
+        natural = qn_markers.natural_qn(qn)
+        twins = self._same_named_methods(path, natural)
+        if len(twins) < 2:
+            return []
+        same_space = {
+            other: (kind, line)
+            for other, line in twins.items()
+            for kind, is_static in [
+                _js_ts_accessor_info(
+                    root,
+                    line,
+                    name,
+                    col=self._js_ts_method_col(other, own_col if other == qn else None),
+                )
+            ]
+            if is_static == own_static
+        }
+        if not any(
+            kind is not None and kind != own_kind for kind, _line in same_space.values()
+        ):
+            return []
+        accessors = sorted(
+            other for other, (kind, _line) in same_space.items() if other != qn and kind
+        )
+        plain = sorted(
+            (line, other)
+            for other, (kind, line) in same_space.items()
+            if other != qn and kind is None
+        )
+        if plain and natural in (qn, *accessors):
+            raise RenameRefused(
+                cs.RENAME_PROPERTY_REDEFINED.format(qn=natural, line=plain[0][0]),
+                [],
+                [],
+            )
+        return accessors
+
     def _property_accessors(self, qn: str) -> list[str]:
-        """The other accessors of the Python property `qn` is one of.
+        """The other accessors of the Python or JS/TS property `qn` is one of.
 
         A property with a setter or deleter is several methods sharing one
         name (`balance`, `balance@10`) that no OVERRIDES edge links. Renaming
         one alone leaves `@balance.setter` naming a property that is gone, or
-        makes a second property beside it (issue #2667).
+        splits a JS/TS `get`/`set` pair into two properties (issues #2667, #2457).
         """
         definition = graph_query.definition(self.fetch_all, self.project, qn, None)
         path, name = definition["path"], definition["name"]
-        if (
-            not path
-            or not name
-            or definition["label"] != cs.NodeLabel.METHOD.value
-            or get_language_for_extension(Path(path).suffix)
-            != cs.SupportedLanguage.PYTHON
-        ):
+        if not path or not name or definition["label"] != cs.NodeLabel.METHOD.value:
+            return []
+        language = get_language_for_extension(Path(path).suffix)
+        if language in cs.JS_TS_LANGUAGES:
+            return self._js_ts_property_accessors(
+                qn,
+                path,
+                name,
+                language,
+                _def_line(definition),
+                definition["start_col"],
+            )
+        if language != cs.SupportedLanguage.PYTHON:
             return []
         try:
             source = Patcher(self.repo_root).source(path)
@@ -2280,7 +2448,10 @@ class Renamer:
     def _doc_mentions(self, old_name: str) -> list[str]:
         pattern = re.compile(_IDENTIFIER_RE % re.escape(old_name))
         found: list[str] = []
-        for path in sorted(self.repo_root.rglob("*.md")):
+        doc_files = sorted(
+            {*self.repo_root.rglob("*.md"), *self.repo_root.rglob("*.rst")}
+        )
+        for path in doc_files:
             # This scan lists the repository itself, and opening a named pipe
             # it finds blocks until something writes to it (issue #3737).
             if not is_regular_file(path) or any(
@@ -2323,6 +2494,9 @@ class Renamer:
             for s in sites
             if s.resolution != _CHAIN or (s.path, s.line, s.col) not in covered
         ]
+        self._stub_preserved: set[tuple[str, int, int]] = set()
+        self._stub_reexport_all_paths: set[str] = set()
+        sites.extend(self._pyi_stub_sites(qn, members, old_name, new_name, sites))
         self._refuse_unrewritable_sites(qn, members, old_name, sites, unlocatable)
         ambiguous = [
             s for s in sites if s.resolution in AMBIGUOUS or s.resolution == _CHAIN
@@ -2397,6 +2571,7 @@ class Renamer:
             )
             for site, module in imports
         )
+        doc_mentions = tuple(self._doc_mentions(old_name))
         return RenameReport(
             qualified_name=qn,
             old_name=old_name,
@@ -2411,13 +2586,113 @@ class Renamer:
             sites=tuple(sites),
             ambiguous=tuple(ambiguous),
             unlocatable=tuple(unlocatable),
-            doc_mentions=tuple(self._doc_mentions(old_name)),
+            doc_mentions=doc_mentions,
             hierarchy=tuple(members),
             diff="",
             message=cs.RENAME_PLANNED.format(count=len(sites)),
             unplanned=tuple(unplanned),
             companions=companions,
         )
+
+    @staticmethod
+    def _stub_site_kind(item: StubSite) -> str:
+        if item.in_string:
+            return cs.RENAME_SITE_KIND_STRING
+        if item.keep_alias:
+            return "stub_keep_alias"
+        return "stub" if item.rebinds_local else "stub_alias"
+
+    def _collect_stub_sites(
+        self,
+        items: Iterable[StubSite],
+        seen: set[tuple[str, int, int]],
+        planned: list[RenameSite],
+    ) -> None:
+        for item in items:
+            key = (item.path, item.line, item.col)
+            if item.preserve_only:
+                self._stub_preserved.add(key)
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            planned.append(
+                RenameSite(
+                    self._stub_site_kind(item),
+                    item.path,
+                    item.line,
+                    item.col,
+                    item.owner,
+                    cs.EdgeResolution.EXACT,
+                )
+            )
+
+    def _pyi_stub_sites(
+        self,
+        qn: str,
+        members: list[str],
+        old_name: str,
+        new_name: str,
+        existing: list[RenameSite],
+    ) -> list[RenameSite]:
+        """Exact sites in skipped sibling `.pyi` stubs and cross-stub re-exports (#3333)."""
+        py_parser = load_parsers()[0].get(cs.SupportedLanguage.PYTHON)
+        if py_parser is None:
+            return []
+        seen = {(s.path, s.line, s.col) for s in existing}
+        planned: list[RenameSite] = []
+        issues: list[str] = []
+        unmatched_stubs: set[str] = set()
+        for member in members:
+            module_qn, module_path = self._module_of(member)
+            if (
+                not module_qn
+                or not module_path
+                or Path(module_path).suffix != cs.EXT_PY
+            ):
+                continue
+            stubs = _stubs_of(self.repo_root, module_path)
+            decl_scan = stub_declaration_sites(
+                self.repo_root,
+                stubs,
+                member,
+                module_qn,
+                py_parser,
+                new_name=new_name,
+            )
+            unmatched_stubs.update(decl_scan.unmatched)
+            issues.extend(decl_scan.issues)
+            reexport_scan = stub_reexport_sites(
+                self.repo_root,
+                self.project,
+                module_qn,
+                module_path,
+                member,
+                old_name,
+                py_parser,
+                new_name=new_name,
+            )
+            self._stub_reexport_all_paths.update(reexport_scan.reexporting_paths)
+            issues.extend(reexport_scan.issues)
+            self._collect_stub_sites(
+                (*decl_scan.sites, *reexport_scan.sites), seen, planned
+            )
+        if issues:
+            raise RenameRefused(
+                f"Refusing to rename {qn} to {new_name}: {'; '.join(issues)}",
+                [],
+                [],
+            )
+        if unmatched_stubs:
+            stub_list = ", ".join(sorted(unmatched_stubs))
+            raise RenameRefused(
+                f"Refusing to rename {qn}: sibling stub(s) {stub_list} contain no "
+                f"matching declaration for `{old_name}`; update the stub manually "
+                "before renaming",
+                [],
+                [],
+            )
+        return planned
 
     def _refuse_go_implementers_unknown(self, qn: str, members: list[str]) -> None:
         """Refuse when a Go interface whose implementers cgr cannot tell
@@ -3010,7 +3285,9 @@ class Renamer:
             else frozenset(),
             frozenset((s.path, s.line, s.col) for s in definitions),
         )
-        planned = {(s.path, s.line, s.col) for s in sites}
+        planned = {(s.path, s.line, s.col) for s in sites} | getattr(
+            self, "_stub_preserved", set()
+        )
         statements = [_statement(site) for site in imports]
         leftover = [
             occurrence
@@ -3284,6 +3561,15 @@ class Renamer:
             if site.kind == cs.RENAME_SITE_KIND_STRING:
                 _replace_in_string(patcher, site, old_name, new_name)
                 continue
+            if site.kind == "stub_keep_alias":
+                patcher.replace_identifier_at(
+                    site.path,
+                    site.line,
+                    site.col,
+                    old_name,
+                    f"{new_name} as {old_name}",
+                )
+                continue
             patcher.replace_identifier_at(
                 site.path, site.line, site.col, old_name, new_name
             )
@@ -3311,11 +3597,15 @@ class Renamer:
         # complete one when the new name was ALREADY exported before the
         # rename ran (Greptile and CGR-3, PR #1547).
         self._all_rewrites = {}
-        for path in sorted(self._all_paths(list(report.hierarchy), old_name)):
+        all_paths = self._all_paths(list(report.hierarchy), old_name)
+        if all_paths:
+            all_paths.update(s.path for s in report.sites if s.kind == "stub")
+            all_paths.update(self._stub_reexport_all_paths)
+        for path in sorted(all_paths):
             offsets = rewriter.rename_in_all(path, old_name, new_name)
             if offsets:
                 self._all_rewrites[path] = offsets
-        tx = EditTransaction(self.repo_root)
+        tx = EditTransaction(self.repo_root, project=self.project)
         try:
             results = patcher.stage_into(tx)
         except PatcherError as error:
@@ -3966,8 +4256,11 @@ def _declares_one_of(path: str, implementations: frozenset[str]) -> bool:
 
 
 def _stubs_of(repo_root: Path, path: str) -> set[str]:
-    """The `.pyi` stubs on disk that declare the module `path` implements:
+    """The eligible `.pyi` stubs on disk that declare the module `path` implements:
     `x.pyi` for `x.py`, and `x/__init__.pyi` or `x.pyi` for `x/__init__.py`."""
+    ignore = load_ignore_patterns(repo_root)
+    exclude = ignore.exclude or None
+    unignore = ignore.unignore or None
     implementation = PurePosixPath(path)
     candidates = [implementation.with_suffix(cs.EXT_PYI)]
     if implementation.parent.name:
@@ -3977,6 +4270,7 @@ def _stubs_of(repo_root: Path, path: str) -> set[str]:
         for stub in candidates
         if implementation in python_stub_implementations(stub)
         and (repo_root / stub).is_file()
+        and is_eligible_rel_file(stub.as_posix(), exclude, unignore)
     }
 
 

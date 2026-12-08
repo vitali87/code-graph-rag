@@ -5008,6 +5008,32 @@
       "needs_extra": null
     },
     {
+      "name": "check",
+      "input_schema": {
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "isolated": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
       "name": "context",
       "input_schema": {
         "properties": {
@@ -5024,6 +5050,45 @@
         "required": [
           "target"
         ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "dead_code",
+      "input_schema": {
+        "properties": {
+          "exclude": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "include_classes": {
+            "type": "boolean"
+          },
+          "include_tests": {
+            "type": "boolean"
+          },
+          "limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          },
+          "public_roots": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
         "type": "object"
       },
       "annotations": {
@@ -5058,6 +5123,31 @@
         "open_world_hint": false
       },
       "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "delete_gloss",
+      "input_schema": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "qualified_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "qualified_name"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": true,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
       "needs_extra": null
     },
     {
@@ -5231,6 +5321,75 @@
       "needs_extra": null
     },
     {
+      "name": "find_files",
+      "input_schema": {
+        "properties": {
+          "directory": {
+            "type": "string"
+          },
+          "include_ignored": {
+            "type": "boolean"
+          },
+          "max_results": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pattern": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "find_path",
+      "input_schema": {
+        "properties": {
+          "max_depth": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          },
+          "rel_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sink": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "sink"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
       "name": "flow_verdict",
       "input_schema": {
         "properties": {
@@ -5317,6 +5476,26 @@
         "required": [
           "target"
         ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "graph_stats",
+      "input_schema": {
+        "properties": {
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [],
         "type": "object"
       },
       "annotations": {
@@ -5722,6 +5901,73 @@
         },
         "required": [
           "target"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "run_cypher",
+      "input_schema": {
+        "properties": {
+          "cypher": {
+            "type": "string"
+          },
+          "limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cypher"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "search_text",
+      "input_schema": {
+        "properties": {
+          "case_sensitive": {
+            "type": "boolean"
+          },
+          "directory": {
+            "type": "string"
+          },
+          "file_glob": {
+            "type": "string"
+          },
+          "max_results": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pattern": {
+            "type": "string"
+          },
+          "regex": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pattern"
         ],
         "type": "object"
       },

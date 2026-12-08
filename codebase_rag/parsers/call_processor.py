@@ -85,6 +85,7 @@ from .py.receiver_rebinding import (
     receiver_rebinding,
 )
 from .py.type_inference import PythonTypeInferenceEngine
+from .py.variable_analyzer import python_union_members
 from .rpc_exposure import GoRpcExposureProcessor
 from .rs import utils as rs_utils
 from .scala import utils as scala_utils
@@ -258,6 +259,7 @@ class _CallScanContext:
     php_scope_classes: php_class_names.ScopeCache | None = None
     cpp_indirection: dict[str, int] | None = None
     py_flow: FlowBindings | None = None
+    py_param_types: dict[str, str] | None = None
     span_bindings_by_name: dict[str, list[tuple[int, int, str]]] | None = None
 
     @property
@@ -273,6 +275,7 @@ class _FlowTargets(NamedTuple):
     # callee carries the resolver's verdict on the binding that names it.
     callees: tuple[tuple[str, str, str], ...]
     views: tuple[dict[str, str], ...]
+    incomplete: bool = False
 
 
 # A binding a bare call goes through names something callable.
@@ -2612,6 +2615,99 @@ def _peel_ts_getter_receiver(recv: Node | None) -> tuple[Node | None, str | None
     return recv, None
 
 
+class _FieldInitCtx(NamedTuple):
+    caller_qn: str
+    caller_label: str
+    module_qn: str
+    language: cs.SupportedLanguage
+    queries: Mapping[cs.SupportedLanguage, LanguageQueries]
+    class_context: str | None
+    lang_config: LanguageSpec
+    call_name_cache: dict[int, str | None] | None
+
+
+class _JsTsAccessorWalkCtx(NamedTuple):
+    caller_spec: tuple[str, str, str]
+    caller_qn: str | None
+    module_qn: str
+    local_var_types: dict[str, str] | None
+    outer_names: set[str]
+    lang_config: LanguageSpec
+    prop_names: set[str]
+
+
+class _JsTsAccessorScope(NamedTuple):
+    var_types: dict[str, str]
+    type_params: set[str]
+    class_ctx: str | None
+    reassigned: frozenset[str] = frozenset()
+    var_target: dict[str, str] | None = None
+    own_lexical: frozenset[str] = frozenset()
+    enclosing_blocks: tuple[tuple[frozenset[str], dict[str, str]], ...] = ()
+    visible_names: frozenset[str] = frozenset()
+
+
+class _JsTsDeclCtx(NamedTuple):
+    module_qn: str
+    caller_local_types: dict[str, str] | None
+    outer_names: set[str]
+    visible_names: set[str]
+    type_params: set[str]
+    reassigned: frozenset[str]
+    is_program: bool
+
+
+class _JsWalkNode(NamedTuple):
+    node: Node
+    scope: _JsTsAccessorScope
+
+
+class _JsAfterDecl(NamedTuple):
+    decl: Node
+    dctx: _JsTsDeclCtx
+    block_types: dict[str, str]
+    var_target: dict[str, str] | None
+
+
+class _JsAfterStmt(NamedTuple):
+    stmt: Node
+    dctx: _JsTsDeclCtx
+    block_types: dict[str, str]
+
+
+class _JsAfterAssign(NamedTuple):
+    expr: Node
+    scope: _JsTsAccessorScope
+
+
+class _JsAfterBranch(NamedTuple):
+    node: Node
+    scope: _JsTsAccessorScope
+
+
+class _JsWalkBranch(NamedTuple):
+    node: Node
+    scope: _JsTsAccessorScope
+
+
+class _JsClearNames(NamedTuple):
+    names: frozenset[str]
+    var_types: dict[str, str]
+
+
+_JsWalkFrame = (
+    _JsWalkNode
+    | _JsWalkBranch
+    | _JsAfterDecl
+    | _JsAfterStmt
+    | _JsAfterAssign
+    | _JsAfterBranch
+    | _JsClearNames
+)
+_JS_SHORT_CIRCUIT_OPS = frozenset({"&&", "||", "??"})
+_JS_BRANCH_STMT_TYPES = frozenset({"if_statement", "switch_statement", "try_statement"})
+
+
 def _start_byte(node: Node) -> int:
     return node.start_byte
 
@@ -2919,6 +3015,7 @@ class CallProcessor:
         "_site_cache",
         "_py_flow_cache",
         "_py_assign_cache",
+        "_js_ts_program_env_cache",
         "repo_path",
         "project_name",
         "module_qn_to_file_path",
@@ -2998,6 +3095,12 @@ class CallProcessor:
         # How often each name is assigned in that body, as its text shows:
         # the test that decides whether the analysis can help at all.
         self._py_assign_cache: tuple[Node, dict[str, int]] | None = None
+        # Single-file cache for module-level JS/TS accessor scope summaries
+        # (declarations + reassignments), avoiding O(N^2) program scans across
+        # top-level functions in the same file.
+        self._js_ts_program_env_cache: (
+            tuple[str, Node, dict[str, str], frozenset[str]] | None
+        ) = None
         self.repo_path = repo_path
         self.project_name = project_name
         # Dispatchers that name their callee in a string argument, declared in
@@ -3736,6 +3839,7 @@ class CallProcessor:
         self._c_include_closures = {}
         # A re-parsed factory may construct something else now.
         self._js_factory_classes = {}
+        self._js_ts_program_env_cache = None
         # The C# per-class member index (issue #2453) is read off the
         # registry, which a re-parse just changed.
         if (csharp := self._resolver.type_inference._csharp_type_inference) is not None:
@@ -3755,6 +3859,7 @@ class CallProcessor:
         # records kept a removed call site's callback edge alive forever.
         self._flow_bucket = self._callable_flow[file_path] = _FileCallableFlow()
         self._call_file = file_path
+        self._js_ts_program_env_cache = None
 
         module_qn: str | None = None
         try:
@@ -5244,6 +5349,38 @@ class CallProcessor:
                 )
         return attributed
 
+    def _process_single_field_initializer(
+        self,
+        field_node: Node,
+        fctx: _FieldInitCtx,
+        all_call_nodes: list[Node],
+        call_starts: list[int],
+    ) -> set[int]:
+        field_attributed: set[int] = set()
+        for value_node in self._field_initializer_values(field_node, fctx.language):
+            calls = self._initializer_calls(
+                value_node, all_call_nodes, call_starts, fctx.lang_config
+            )
+            if not calls:
+                continue
+            field_attributed.update(call.start_byte for call in calls)
+            try:
+                self._ingest_function_calls(
+                    field_node,
+                    fctx.caller_qn,
+                    fctx.caller_label,
+                    fctx.module_qn,
+                    fctx.language,
+                    fctx.queries,
+                    fctx.class_context,
+                    call_nodes=calls,
+                    call_name_cache=fctx.call_name_cache,
+                )
+            except Exception as e:
+                # Contained to this field, as for a single method (#3173).
+                self._record_caller_failure(ls.CALLER_CALLS_FAILED, fctx.caller_qn, e)
+        return field_attributed
+
     def _process_field_initializers_in_class(
         self,
         body_node: Node,
@@ -5269,8 +5406,6 @@ class CallProcessor:
         # its own caller pass. Returns the attributed calls' start bytes.
         if language not in _FIELD_INITIALIZER_LANGUAGES:
             return set()
-        if all_call_nodes is None or call_starts is None:
-            return set()
         lang_config = queries[language][cs.QUERY_CONFIG]
         target = self._field_initializer_target(
             body_node,
@@ -5282,33 +5417,75 @@ class CallProcessor:
             lang_config,
         )
         caller_qn, caller_label, class_context = target
+        fctx = _FieldInitCtx(
+            caller_qn=caller_qn,
+            caller_label=caller_label,
+            module_qn=module_qn,
+            language=language,
+            queries=queries,
+            class_context=class_context,
+            lang_config=lang_config,
+            call_name_cache=call_name_cache,
+        )
         attributed: set[int] = set()
-        for field_node in body_node.children:
-            if not self._is_instance_field_node(field_node, language):
-                continue
-            for value_node in self._field_initializer_values(field_node, language):
-                calls = self._initializer_calls(
-                    value_node, all_call_nodes, call_starts, lang_config
-                )
-                if not calls:
+        ingested_fields: set[int] = set()
+        if all_call_nodes is not None and call_starts is not None:
+            for field_node in body_node.children:
+                if not self._is_instance_field_node(field_node, language):
                     continue
-                attributed.update(call.start_byte for call in calls)
-                try:
-                    self._ingest_function_calls(
-                        field_node,
-                        caller_qn,
-                        caller_label,
-                        module_qn,
-                        language,
-                        queries,
-                        class_context,
-                        call_nodes=calls,
-                        call_name_cache=call_name_cache,
-                    )
-                except Exception as e:
-                    # Contained to this field, as for a single method (#3173).
-                    self._record_caller_failure(ls.CALLER_CALLS_FAILED, caller_qn, e)
+                if field_hits := self._process_single_field_initializer(
+                    field_node, fctx, all_call_nodes, call_starts
+                ):
+                    attributed.update(field_hits)
+                    ingested_fields.add(field_node.start_byte)
+        if language in _JS_TS_LANGUAGES:
+            self._ingest_js_ts_field_accessor_refs(
+                body_node,
+                (caller_label, cs.KEY_QUALIFIED_NAME, caller_qn),
+                module_qn,
+                class_context,
+                lang_config,
+                ingested_fields,
+            )
         return attributed
+
+    def _ingest_js_ts_field_accessor_refs(
+        self,
+        body_node: Node,
+        caller_spec: tuple[str, str, str],
+        module_qn: str,
+        class_context: str,
+        lang_config: LanguageSpec,
+        ingested_fields: set[int],
+    ) -> None:
+        # Emit per-site REFERENCES edges for JS/TS getter/setter accesses inside
+        # class field initializers (instance or static) that did not already run
+        # through `_ingest_function_calls` (#3888).
+        registry = self._resolver.function_registry
+        if not (registry.property_names() or registry.setter_names()):
+            return
+        module_spec = (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module_qn)
+        for field_node in body_node.children:
+            if (
+                field_node.type not in _JS_TS_FIELD_NODE_TYPES
+                or field_node.start_byte in ingested_fields
+            ):
+                continue
+            is_instance = not any(
+                child.type == cs.TS_STATIC for child in field_node.children
+            )
+            spec = caller_spec if is_instance else module_spec
+            value_node = field_node.child_by_field_name(cs.FIELD_VALUE)
+            if value_node is not None:
+                self._ingest_js_ts_getter_reads(
+                    value_node,
+                    spec,
+                    module_qn,
+                    None,
+                    class_context,
+                    lang_config,
+                    include_root=True,
+                )
 
     def _field_initializer_target(
         self,
@@ -6982,7 +7159,8 @@ class CallProcessor:
         # condition, or binary expression emitted nothing and dead-code flagged
         # it (TypeORM's JoinAttribute.relation, LoadMap.mainLoadMapItem).
         if language in _JS_TS_LANGUAGES and (
-            js_ts_prop_names := self._resolver.function_registry.property_names()
+            self._resolver.function_registry.property_names()
+            or self._resolver.function_registry.setter_names()
         ):
             self._ingest_js_ts_getter_reads(
                 caller_node,
@@ -6991,8 +7169,6 @@ class CallProcessor:
                 local_var_types,
                 class_context,
                 queries[language][cs.QUERY_CONFIG],
-                js_ts_prop_names,
-                caller_qn=caller_qn,
             )
 
     def _ingest_caller_references(
@@ -7756,10 +7932,139 @@ class CallProcessor:
                 # last; give it the one on the binding that named this callee.
                 self._resolver.last_resolution = verdict
                 self._ingest_resolved_call(ctx, call_node, call_name, (label, qn))
-            for var_types in flow.views:
-                self._ingest_call_with_types(ctx, call_node, call_name, var_types)
+            if flow.views:
+                self._ingest_python_multi_view_call(
+                    ctx, call_node, call_name, flow.views, incomplete=flow.incomplete
+                )
+            return
+        if ctx.is_python and (
+            union_views := self._python_union_receiver_views(call_name, call_var_types)
+        ):
+            self._ingest_python_multi_view_call(
+                ctx, call_node, call_name, union_views, incomplete=False
+            )
             return
         self._ingest_call_with_types(ctx, call_node, call_name, call_var_types)
+
+    def _python_union_receiver_views(
+        self, call_name: str, call_var_types: dict[str, str] | None
+    ) -> tuple[dict[str, str], ...] | None:
+        """Per-member type views when a Python receiver holds a union annotation
+        (`s: Circle | Square`, `Union[Circle, Square]`, ternary union) (#3639)."""
+        if not call_var_types or cs.SEPARATOR_DOT not in call_name:
+            return None
+        parts = call_name.split(cs.SEPARATOR_DOT)
+        if len(parts) >= 3 and parts[0] == cs.PY_KEYWORD_SELF:
+            attr_key = f"{parts[0]}{cs.SEPARATOR_DOT}{parts[1]}"
+            if attr_key in call_var_types:
+                key = attr_key
+            else:
+                key = parts[0]
+        else:
+            key = parts[0]
+        raw = call_var_types.get(key)
+        if not raw:
+            return None
+        members = python_union_members(raw)
+        if len(members) >= 2:
+            return tuple({**call_var_types, key: member} for member in members)
+        if len(members) == 1 and members[0] != raw:
+            return ({**call_var_types, key: members[0]},)
+        return None
+
+    def _emit_multi_view_targets(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        resolved: dict[tuple[str, str], str],
+        callable_fields: dict[tuple[str, str], str],
+        ambiguous: bool,
+    ) -> None:
+        for callee, verdict in resolved.items():
+            self._resolver.last_resolution = (
+                cs.EdgeResolution.OVERLOAD
+                if ambiguous and verdict == cs.EdgeResolution.EXACT
+                else verdict
+            )
+            self._ingest_resolved_call(ctx, call_node, call_name, callee)
+        if not callable_fields:
+            return
+        prev_resolution = self._resolution
+        try:
+            for (target_type, target_qn), verdict in callable_fields.items():
+                self._resolution = (
+                    cs.EdgeResolution.OVERLOAD
+                    if ambiguous and verdict == cs.EdgeResolution.EXACT
+                    else verdict
+                )
+                ctx.ensure_rel(
+                    ctx.caller_spec,
+                    cs.RelationshipType.CALLS,
+                    (target_type, cs.KEY_QUALIFIED_NAME, target_qn),
+                )
+        finally:
+            self._resolution = prev_resolution
+        if not resolved:
+            self._ingest_unresolved_call(ctx, call_node, call_name)
+
+    def _record_multi_view_candidate(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        var_types: dict[str, str],
+        targets: tuple[dict[tuple[str, str], str], dict[tuple[str, str], str]],
+    ) -> bool:
+        """Record one receiver-type view's targets; True when the view stayed unresolved."""
+        resolved, callable_fields = targets
+        callee = self._resolve_call_callee(ctx, call_node, call_name, var_types)
+        if callee is not None:
+            verdict = self._resolver.last_resolution
+            prev = resolved.get(callee)
+            if prev is None or prev == cs.EdgeResolution.EXACT:
+                resolved[callee] = verdict
+            return False
+        field_targets, used_fallback = self._resolve_callable_field_targets(
+            call_name, var_types
+        )
+        verdict = (
+            cs.EdgeResolution.HEURISTIC if used_fallback else cs.EdgeResolution.EXACT
+        )
+        for target in field_targets:
+            if target not in callable_fields or verdict == cs.EdgeResolution.EXACT:
+                callable_fields[target] = verdict
+        return used_fallback or not field_targets
+
+    def _ingest_python_multi_view_call(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        views: tuple[dict[str, str], ...],
+        *,
+        incomplete: bool,
+    ) -> None:
+        """Resolve a Python call across candidate receiver types, marking
+        multi-target or incomplete dispatch as `overload` rather than `exact`."""
+        resolved: dict[tuple[str, str], str] = {}
+        callable_fields: dict[tuple[str, str], str] = {}
+        unresolved = sum(
+            self._record_multi_view_candidate(
+                ctx, call_node, call_name, var_types, (resolved, callable_fields)
+            )
+            for var_types in views
+        )
+        total_targets = len(resolved) + len(callable_fields)
+        if total_targets == 0:
+            self._ingest_unresolved_call(ctx, call_node, call_name)
+            return
+        ambiguous = (
+            incomplete or total_targets > 1 or (len(views) > 1 and unresolved > 0)
+        )
+        self._emit_multi_view_targets(
+            ctx, call_node, call_name, resolved, callable_fields, ambiguous
+        )
 
     def _ingest_call_with_types(
         self,
@@ -7830,12 +8135,14 @@ class CallProcessor:
         if not dot:
             callees = self._flow_callees(ctx, bindings, set())
             return _FlowTargets(tuple(callees), ()) if callees else None
-        if base not in ctx.py_flow.rebound:
+        if base not in ctx.py_flow.rebound and base not in ctx.caller_params:
             # One binding: the flat map's passes type it from annotations and
             # with-targets too, which a lone value expression cannot.
             return None
-        views = self._flow_views(bindings, base, call_var_types or {}, ctx.module_qn)
-        return _FlowTargets((), views) if views else None
+        views, incomplete = self._flow_call_views(
+            ctx, bindings, base, call_var_types or {}
+        )
+        return _FlowTargets((), views, incomplete) if views else None
 
     def _assignments(self, caller_node: Node, name: str) -> int:
         """How many times the body's text assigns `name` (`name = `, `a,
@@ -7870,9 +8177,10 @@ class CallProcessor:
         too) and assigned twice, or a bare name the function binds itself
         and assigns (a nested def resolves without the analysis)."""
         if receiver:
-            return base in (call_var_types or {}) and (
-                self._assignments(ctx.caller_node, base) >= 2
-            )
+            if base not in (call_var_types or {}):
+                return False
+            assigns = self._assignments(ctx.caller_node, base)
+            return assigns >= 2 or (base in ctx.caller_params and assigns >= 1)
         if ctx.caller_node.type != cs.TS_PY_MODULE and (
             base not in self._resolver.python_local_names.get(ctx.caller_qn, ())
         ):
@@ -7885,6 +8193,62 @@ class CallProcessor:
             cached = (caller_node, FlowBindings.of(caller_node))
             self._py_flow_cache = cached
         return cached[1]
+
+    def _caller_param_type(self, ctx: _CallScanContext, name: str) -> str | None:
+        if ctx.py_param_types is None:
+            engine = self._resolver.type_inference.python_type_inference
+            ctx.py_param_types = engine.annotated_parameter_types(ctx.caller_node)
+        return ctx.py_param_types.get(name)
+
+    def _binding_type(
+        self,
+        ctx: _CallScanContext,
+        binding: Binding,
+        name: str,
+        flat: dict[str, str],
+    ) -> str | None:
+        if binding.kind == BindingKind.ENTRY:
+            return self._caller_param_type(ctx, name)
+        if binding.kind == BindingKind.ASSIGN and binding.value is not None:
+            engine = self._resolver.type_inference.python_type_inference
+            return engine.expression_type(binding.value, ctx.module_qn, flat)
+        return None
+
+    @staticmethod
+    def _append_union_members(types: list[str], type_str: str) -> None:
+        for member in python_union_members(type_str):
+            if member not in types:
+                types.append(member)
+
+    def _flow_call_views(
+        self,
+        ctx: _CallScanContext,
+        bindings: frozenset[Binding],
+        name: str,
+        var_types: dict[str, str],
+    ) -> tuple[tuple[dict[str, str], ...], bool]:
+        """Per-type views for a Python receiver call from its reaching bindings.
+
+        Expands declared parameter annotations on `ENTRY` and union types on
+        assignments, and flags `incomplete=True` when another reaching binding
+        cannot be typed (so emitted edges are marked `overload`, never `exact`).
+        """
+        types: list[str] = []
+        has_unknown = False
+        flat = {k: v for k, v in var_types.items() if k != name}
+        for binding in sorted(bindings, key=lambda b: b.site):
+            bound = self._binding_type(ctx, binding, name, flat)
+            if not bound:
+                has_unknown = True
+                continue
+            self._append_union_members(types, bound)
+        if not types:
+            return (), False
+        if has_unknown and (fallback := var_types.get(name)):
+            self._append_union_members(types, fallback)
+        if not has_unknown and types == [var_types.get(name)]:
+            return (), False
+        return tuple({**flat, name: t} for t in types), has_unknown
 
     def _flow_views(
         self,
@@ -13213,15 +13577,128 @@ class CallProcessor:
         # write on every index (issue #2438; #652 for the call form).
         if res_qn not in registry:
             return
-        # A Dart getter in argument position is a VALUE READ, not a tear-off:
-        # the getter-read pass owns those edges (with shadow handling), so
-        # emitting here would fabricate liveness for a local that hides the
-        # getter (issue #869).
-        if language == cs.SupportedLanguage.DART and registry.is_property(res_qn):
+        # A Dart property accessor in expression/argument position is a
+        # property access, not a callback tear-off (#869). In JS/TS, the
+        # accessor pass owns `this`, cast, and identifier receivers with
+        # flow-sensitive read/write distinction (#3888); single-side chained
+        # getter reads (`makeBox().value`) emit only the getter variant so a
+        # paired setter does not fan out as overload, while mixed static/
+        # instance families keep their side intact.
+        handled, getters = self._resolve_property_access_callback(
+            arg_node, res_qn, language, module_qn, local_var_types
+        )
+        if handled:
+            self._emit_getter_variants(
+                source_spec, res_type, getters, rel_type, ensure_rel
+            )
             return
         self._emit_callback_targets(
             source_spec, res_type, res_qn, rel_type, ensure_rel, module_qn, language
         )
+
+    def _js_ts_owned_arg_static_side(
+        self,
+        arg_node: Node,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+    ) -> tuple[bool, bool | None]:
+        """Return (owned_by_accessor_pass, is_static_side_if_known)."""
+        if arg_node.type != cs.TS_MEMBER_EXPRESSION:
+            return True, None
+        recv, cast_type = _peel_ts_getter_receiver(
+            arg_node.child_by_field_name(cs.FIELD_OBJECT)
+        )
+        if cast_type is not None:
+            return True, False
+        if recv is None:
+            return True, None
+        if recv.type == cs.TS_THIS:
+            return True, self._js_ts_is_static_context(arg_node)
+        if recv.type == cs.TS_IDENTIFIER:
+            recv_name = safe_decode_text(recv)
+            resolved = (
+                self._js_ts_resolve_identifier_receiver(
+                    recv_name, module_qn, local_var_types or {}
+                )
+                if recv_name
+                else None
+            )
+            return True, (resolved[1] if resolved is not None else None)
+        return False, None
+
+    def _is_accessor_variant(self, qn: str) -> bool:
+        registry = self._resolver.function_registry
+        return registry.is_property(qn) or registry.is_setter(qn)
+
+    def _js_ts_non_accessor_side(
+        self, variants: list[str], is_static: bool | None
+    ) -> list[str]:
+        if is_static is None:
+            return []
+        registry = self._resolver.function_registry
+        side = [v for v in variants if registry.is_static(v) == is_static]
+        if side and not any(self._is_accessor_variant(v) for v in side):
+            return side
+        return []
+
+    def _resolve_property_access_callback(
+        self,
+        arg_node: Node,
+        res_qn: str,
+        language: cs.SupportedLanguage | None,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+    ) -> tuple[bool, list[str]]:
+        registry = self._resolver.function_registry
+        if language == cs.SupportedLanguage.DART and registry.is_property(res_qn):
+            return True, []
+        if language not in _JS_TS_LANGUAGES:
+            return False, []
+        variants = registry.variants(res_qn)
+        if not any(self._is_accessor_variant(v) for v in variants):
+            return False, []
+        owned, is_static = self._js_ts_owned_arg_static_side(
+            arg_node, module_qn, local_var_types
+        )
+        if owned:
+            return True, self._js_ts_non_accessor_side(variants, is_static)
+        sides = {registry.is_static(v) for v in variants}
+        if len(sides) == 1 and all(self._is_accessor_variant(v) for v in variants):
+            return True, [v for v in variants if registry.is_property(v)]
+        return False, []
+
+    def _emit_getter_variants(
+        self,
+        source_spec: tuple[str, str, str],
+        res_type: str,
+        getters: list[str],
+        rel_type: cs.RelationshipType,
+        ensure_rel: Callable[..., None],
+    ) -> None:
+        if not getters:
+            return
+        registry = self._resolver.function_registry
+        prev_resolution = self._resolution
+        self._resolution = (
+            cs.EdgeResolution.OVERLOAD
+            if len(getters) > 1
+            else self._resolver.last_resolution
+        )
+        try:
+            for variant in getters:
+                kind = registry.get(variant)
+                target_type = (
+                    cs.NodeLabel(kind.value)
+                    if kind in (NodeType.FUNCTION, NodeType.METHOD)
+                    else res_type
+                )
+                ensure_rel(
+                    source_spec,
+                    rel_type,
+                    (target_type, cs.KEY_QUALIFIED_NAME, variant),
+                )
+        finally:
+            self._resolution = prev_resolution
 
     def _class_callback_target(
         self,
@@ -13771,6 +14248,21 @@ class CallProcessor:
                         site,
                     )
 
+    def _resolve_callable_field_targets(
+        self, call_name: str, local_var_types: dict[str, str] | None
+    ) -> tuple[list[tuple[str, str]], bool]:
+        recv, sep, field = call_name.rpartition(cs.SEPARATOR_DOT)
+        if not sep:
+            return [], False
+        recv_type = local_var_types.get(recv) if local_var_types else None
+        targets, used_fallback = self._resolver.callable_field_targets_with_provenance(
+            field, recv_type
+        )
+        if not targets:
+            return [], False
+        registry = self._resolver.function_registry
+        return [(registry[qn], qn) for qn in targets if qn in registry], used_fallback
+
     def _ingest_callable_field_calls(
         self,
         call_name: str,
@@ -13778,21 +14270,15 @@ class CallProcessor:
         local_var_types: dict[str, str] | None,
         ensure_rel,
     ) -> None:
-        recv, sep, field = call_name.rpartition(cs.SEPARATOR_DOT)
-        if not sep:
-            return
-        recv_type = local_var_types.get(recv) if local_var_types else None
-        targets = self._resolver.callable_field_targets(field, recv_type)
-        if not targets:
-            return
-        registry = self._resolver.function_registry
-        for target_qn in targets:
-            if target_qn in registry:
-                ensure_rel(
-                    caller_spec,
-                    cs.RelationshipType.CALLS,
-                    (registry[target_qn], cs.KEY_QUALIFIED_NAME, target_qn),
-                )
+        targets, _used_fallback = self._resolve_callable_field_targets(
+            call_name, local_var_types
+        )
+        for target_type, target_qn in targets:
+            ensure_rel(
+                caller_spec,
+                cs.RelationshipType.CALLS,
+                (target_type, cs.KEY_QUALIFIED_NAME, target_qn),
+            )
 
     @_preserves_verdict
     def _ingest_higher_order_builtin_calls(
@@ -14692,38 +15178,67 @@ class CallProcessor:
         return recv_type
 
     @staticmethod
-    def _js_ts_member_is_write_target(node: Node) -> bool:
-        # True when a member read is the WRITE target of a plain assignment
-        # (`this.thing = v`, and destructuring forms `[this.thing] = a`,
-        # `({x: this.thing} = o)` where the member is nested in the left pattern
-        # but is not its direct `left` child); those invoke the SETTER, not the
-        # getter. An augmented assignment (`this.thing += 1`) reads first, so it
-        # is NOT a write target. The walk stops at the nearest assignment or at a
-        # function/class boundary so an outer assignment cannot misjudge a member
-        # that actually sits in a nested scope or on the right-hand side.
-        current = node.parent
-        while current is not None:
-            node_type = current.type
-            if node_type == cs.TS_JS_ASSIGNMENT_EXPRESSION:
-                left = current.child_by_field_name(cs.FIELD_LEFT)
-                return (
-                    left is not None
-                    and left.start_byte <= node.start_byte
-                    and node.end_byte <= left.end_byte
-                )
-            if (
-                node_type
-                in (
-                    cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
-                    cs.TS_METHOD_DEFINITION,
-                    cs.TS_ARROW_FUNCTION,
-                )
-                or node_type in _JS_THIS_REBINDING_FUNC_TYPES
-                or node_type in cs.JS_TS_CLASS_NODES
-            ):
-                return False
-            current = current.parent
+    def _js_ts_is_write_pattern_wrapper(parent: Node, child: Node) -> bool:
+        kind = parent.type
+        if kind in (
+            cs.TS_PARENTHESIZED_EXPRESSION,
+            cs.TS_ARRAY_PATTERN,
+            cs.TS_OBJECT_PATTERN,
+            cs.TS_REST_PATTERN,
+        ):
+            return True
+        if kind in (
+            cs.TS_NON_NULL_EXPRESSION,
+            cs.TS_AS_EXPRESSION,
+            cs.TS_SATISFIES_EXPRESSION,
+        ):
+            return parent.named_child(0) == child
+        if kind == cs.TS_TYPE_ASSERTION:
+            return bool(parent.named_children) and parent.named_children[-1] == child
+        if kind == cs.TS_PAIR_PATTERN:
+            return parent.child_by_field_name(cs.FIELD_VALUE) == child
+        if kind == cs.TS_ASSIGNMENT_PATTERN:
+            return parent.child_by_field_name(cs.FIELD_LEFT) == child
         return False
+
+    @staticmethod
+    def _js_ts_direct_write_access(
+        parent: Node, child: Node
+    ) -> tuple[bool, bool] | None:
+        node_type = parent.type
+        if node_type in (
+            cs.TS_JS_ASSIGNMENT_EXPRESSION,
+            cs.TS_JS_FOR_IN_STATEMENT,
+        ):
+            is_left = parent.child_by_field_name(cs.FIELD_LEFT) == child
+            return (False, True) if is_left else (True, False)
+        if node_type == cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION:
+            is_left = parent.child_by_field_name(cs.FIELD_LEFT) == child
+            return (True, True) if is_left else (True, False)
+        if node_type == cs.TS_JS_UPDATE_EXPRESSION:
+            is_arg = parent.child_by_field_name(cs.TS_JS_FIELD_ARGUMENT) == child
+            return (True, True) if is_arg else (True, False)
+        return None
+
+    @classmethod
+    def _js_ts_member_access_kind(cls, node: Node) -> tuple[bool, bool]:
+        """Return `(reads, writes)` for a JS/TS `member_expression` access.
+
+        Plain assignment targets (`this.thing = v`, `[this.thing] = a`,
+        `({x: this.thing} = o)`, `for (this.thing of xs)`) invoke the setter
+        only; augmented assignments (`this.thing += 1`) and update expressions
+        (`this.thing++`) invoke both getter and setter; nested reads inside a
+        larger LHS (`this.thing.nested = 1`, `arr[this.thing] = 1`) and all
+        other positions invoke the getter only (#984, #3888).
+        """
+        child, current = node, node.parent
+        while current is not None:
+            if (access := cls._js_ts_direct_write_access(current, child)) is not None:
+                return access
+            if not cls._js_ts_is_write_pattern_wrapper(current, child):
+                return True, False
+            child, current = current, current.parent
+        return True, False
 
     @staticmethod
     def _js_this_binds_to_enclosing_class(read_node: Node) -> bool:
@@ -14746,57 +15261,1538 @@ class CallProcessor:
             current = current.parent
         return False
 
+    @staticmethod
+    def _js_ts_is_static_context(read_node: Node) -> bool:
+        current = read_node.parent
+        while current is not None:
+            node_type = current.type
+            if node_type == "class_static_block":
+                return True
+            if (
+                node_type == cs.TS_METHOD_DEFINITION
+                or node_type in _JS_TS_FIELD_NODE_TYPES
+            ):
+                parent = current.parent
+                if parent is not None and parent.type == cs.TS_CLASS_BODY:
+                    return any(c.type == cs.TS_STATIC for c in current.children)
+            if (
+                node_type in cs.JS_TS_CLASS_NODES
+                or node_type in _JS_THIS_REBINDING_FUNC_TYPES
+            ):
+                return False
+            current = current.parent
+        return False
+
+    def _js_ts_resolve_identifier_receiver(
+        self, recv_name: str, module_qn: str, var_types: dict[str, str]
+    ) -> tuple[str, bool] | None:
+        recv_type = var_types.get(recv_name)
+        is_static = recv_type is None
+        target_type = recv_name if is_static else recv_type
+        if not target_type:
+            return None
+        import_map = self._resolver.import_processor.import_mapping.get(module_qn, {})
+        cls_qn = (
+            self._resolver._resolve_class_qn_from_type(
+                target_type, import_map, module_qn
+            )
+            or ""
+        )
+        return (cls_qn, is_static) if cls_qn else None
+
     def _js_ts_getter_read_class_qn(
         self,
         member_node: Node,
-        class_context: str | None,
-        local_var_types: dict[str, str] | None,
         module_qn: str,
-    ) -> str | None:
-        # The class that owns a getter read `recv.getter`, resolved from the
-        # RECEIVER's type only: `this`/`super` is the enclosing class, and a
-        # plain identifier is typed via local_var_types then resolved to its
-        # class qn. Any other receiver (an unknown local, a chained expression)
-        # yields None so no edge is fabricated. Resolving by receiver type (not
-        # the name-global trie) is what keeps a same-named getter on an
-        # unrelated class from being falsely revived.
+        scope: _JsTsAccessorScope,
+    ) -> tuple[str, bool] | None:
+        # The (class_qn, is_static_side) that owns a getter/setter access
+        # `recv.prop`, resolved from the RECEIVER's type only: `this`/`super` is
+        # the enclosing class (static or instance per enclosing member), a typed
+        # identifier resolves to the instance side, and a bare class-name
+        # receiver (`Box.thing`) resolves to the static side.
         recv, cast_type = _peel_ts_getter_receiver(
             member_node.child_by_field_name(cs.FIELD_OBJECT)
         )
         if cast_type is not None:
-            return (
-                self._resolver._resolve_class_name(cast_type, module_qn)
-                if cast_type
-                else None
+            cls_qn = self._js_ts_resolve_class_type_name(
+                cast_type, module_qn, scope.type_params, site=member_node
             )
+            return (cls_qn, False) if cls_qn else None
         if recv is None:
             return None
         if recv.type == cs.TS_THIS:
-            # `this` binds to the class instance only when the read is lexically
-            # inside a CLASS method or class-field (arrows are transparent);
-            # inside a nested plain `function`/function-expression, or an
-            # object-literal method, `this` rebinds, so it is NOT the class and
-            # must not link (issue #971's rebinding rule, extended to reject an
-            # object-literal method whose method_definition binds `this` to the
-            # object, not the class). `super.getter` is deliberately NOT handled:
-            # it reads the BASE class's getter, and class_context is the current
-            # class, so mapping it here would target the wrong (or a missing)
-            # method; a conservative miss is preferred to a wrong edge.
+            if not scope.class_ctx or not self._js_this_binds_to_enclosing_class(
+                member_node
+            ):
+                return None
+            return (scope.class_ctx, self._js_ts_is_static_context(member_node))
+        if recv.type == cs.TS_IDENTIFIER and (recv_name := safe_decode_text(recv)):
+            return self._js_ts_resolve_identifier_receiver(
+                recv_name, module_qn, scope.var_types
+            )
+        return None
+
+    @classmethod
+    def _collect_js_ts_pattern_names(cls, node: Node | None, names: set[str]) -> None:
+        if node is None:
+            return
+        kind = node.type
+        if kind in (cs.TS_IDENTIFIER, cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN):
+            if text := safe_decode_text(node):
+                names.add(text)
+            return
+        if kind == cs.TS_PAIR_PATTERN:
+            cls._collect_js_ts_pattern_names(
+                node.child_by_field_name(cs.FIELD_VALUE), names
+            )
+            return
+        if kind in (cs.TS_ASSIGNMENT_PATTERN, cs.TS_OBJECT_ASSIGNMENT_PATTERN):
+            cls._collect_js_ts_pattern_names(
+                node.child_by_field_name(cs.FIELD_LEFT), names
+            )
+            return
+        if (pattern := node.child_by_field_name(cs.TS_FIELD_PATTERN)) is not None:
+            cls._collect_js_ts_pattern_names(pattern, names)
+            return
+        if kind in (cs.TS_ARRAY_PATTERN, cs.TS_OBJECT_PATTERN, cs.TS_REST_PATTERN):
+            for child in node.named_children:
+                cls._collect_js_ts_pattern_names(child, names)
+
+    @classmethod
+    def _js_ts_param_names(cls, callable_node: Node) -> set[str]:
+        """Identifier names bound by `callable_node`'s parameters."""
+        names: set[str] = set()
+        if (
+            single := callable_node.child_by_field_name(cs.FIELD_PARAMETER)
+        ) is not None:
+            cls._collect_js_ts_pattern_names(single, names)
+            return names
+        params = callable_node.child_by_field_name(cs.FIELD_PARAMETERS)
+        if params is None:
+            return names
+        for param in params.named_children:
+            cls._collect_js_ts_pattern_names(param, names)
+        return names
+
+    @staticmethod
+    def _js_ts_type_param_names(node: Node) -> set[str]:
+        tp_list = node.child_by_field_name("type_parameters")
+        if tp_list is None:
+            return set()
+        names: set[str] = set()
+        for child in tp_list.named_children:
+            if child.type == "type_parameter":
+                if nm := safe_decode_text(child.child_by_field_name(cs.FIELD_NAME)):
+                    names.add(nm)
+        return names
+
+    @classmethod
+    def _js_ts_enclosing_type_params(cls, node: Node) -> set[str]:
+        names: set[str] = set()
+        cur: Node | None = node
+        while cur is not None:
+            names.update(cls._js_ts_type_param_names(cur))
+            cur = cur.parent
+        return names
+
+    @staticmethod
+    def _js_ts_is_class_expr(node: Node | None) -> bool:
+        while node is not None and node.type == "parenthesized_expression":
+            node = node.named_children[0] if node.named_children else None
+        return node is not None and node.type == "class"
+
+    def _js_ts_annotated_class_params(
+        self,
+        callable_node: Node,
+        module_qn: str,
+        type_params: set[str] | None = None,
+    ) -> dict[str, str]:
+        """First-party class annotations on `callable_node`'s parameters.
+
+        Unannotated, type-parameter, or non-class parameters map to `""` so
+        they shadow any outer typed local or same-named class.
+        """
+        typed: dict[str, str] = dict.fromkeys(
+            self._js_ts_param_names(callable_node), ""
+        )
+        params = js_ts_utils.annotated_parameter_types(callable_node)
+        if not params:
+            return typed
+        active_tps = (
+            type_params
+            if type_params is not None
+            else self._js_ts_enclosing_type_params(callable_node)
+        )
+        params_site = (
+            callable_node.child_by_field_name(cs.FIELD_PARAMETERS)
+            or callable_node.child_by_field_name(cs.FIELD_PARAMETER)
+            or callable_node
+        )
+        for name, type_name in params:
+            if cls_qn := self._js_ts_resolve_class_type_name(
+                type_name, module_qn, active_tps, site=params_site
+            ):
+                typed[name] = cls_qn
+        return typed
+
+    def _js_ts_owns_accessor_pass(self, node: Node, module_qn: str) -> bool:
+        """Whether `node` gets its own caller pass in `_ingest_function_calls`."""
+        if self._get_node_name(node) or self._js_ts_arrow_binding_name(node):
+            return True
+        recorded = self._recorded_caller(node, module_qn)
+        return recorded is not None and recorded.is_named
+
+    def _js_ts_resolve_class_type_name(
+        self,
+        type_name: str,
+        module_qn: str,
+        type_params: set[str] | None = None,
+        *,
+        site: Node | None = None,
+    ) -> str:
+        root = type_name.split(cs.SEPARATOR_DOT, 1)[0].split("<", 1)[0].strip()
+        if not root or (type_params and root in type_params):
+            return ""
+        if (
+            site is not None
+            and js_ts_utils.enclosing_type_declaration(site, root) is not None
+        ):
+            return ""
+        import_map = self._resolver.import_processor.import_mapping.get(module_qn, {})
+        class_qn = self._resolver._resolve_class_qn_from_type(
+            type_name, import_map, module_qn
+        )
+        if (
+            class_qn
+            and self._resolver.function_registry.get(class_qn) == NodeType.CLASS
+        ):
+            return class_qn
+        return ""
+
+    def _js_ts_new_expr_class_type(
+        self, val: Node | None, module_qn: str, visible_names: set[str]
+    ) -> str:
+        while val is not None and val.type == "parenthesized_expression":
+            val = val.named_children[0] if val.named_children else None
+        if val is None or val.type != cs.TS_NEW_EXPRESSION:
+            return ""
+        ctor = val.child_by_field_name(cs.FIELD_CONSTRUCTOR)
+        ctor_text = (safe_decode_text(ctor) or "").strip() if ctor is not None else ""
+        ctor_root = ctor_text.split(cs.SEPARATOR_DOT, 1)[0]
+        if not ctor_text or ctor_root in visible_names:
+            return ""
+        return self._js_ts_resolve_class_type_name(ctor_text, module_qn)
+
+    def _js_ts_declared_annotation_class(
+        self, type_node: Node, dctx: _JsTsDeclCtx
+    ) -> str | None:
+        raw = (safe_decode_text(type_node) or "").lstrip(":").strip()
+        raw_root = raw.split(cs.SEPARATOR_DOT, 1)[0].split("<", 1)[0].strip()
+        if (
+            raw_root in dctx.type_params
+            or js_ts_utils.enclosing_type_declaration(type_node, raw_root) is not None
+        ):
+            return ""
+        return (
+            self._js_ts_resolve_class_type_name(
+                raw, dctx.module_qn, dctx.type_params, site=type_node
+            )
+            or None
+        )
+
+    def _js_ts_declarator_type(
+        self,
+        decl: Node,
+        name: str,
+        dctx: _JsTsDeclCtx,
+        current_types: dict[str, str],
+    ) -> str:
+        val = decl.child_by_field_name(cs.FIELD_VALUE)
+        # Concrete `new Ctor(...)` takes precedence over interface/supertype
+        # annotations, unless `Ctor` is shadowed by a visible local/parameter.
+        if val is not None and val.type == cs.TS_NEW_EXPRESSION:
+            return self._js_ts_new_expr_class_type(
+                val, dctx.module_qn, dctx.visible_names
+            )
+        if (type_node := decl.child_by_field_name("type")) is not None:
+            ann_cls = self._js_ts_declared_annotation_class(type_node, dctx)
+            if ann_cls is not None:
+                return ann_cls
+        if val is None:
+            return ""
+        if (
+            val.type == cs.TS_IDENTIFIER
+            and (rhs_name := safe_decode_text(val))
+            and rhs_name in current_types
+        ):
+            return current_types[rhs_name]
+        if (
+            dctx.caller_local_types
+            and name in dctx.caller_local_types
+            and name not in dctx.outer_names
+            and name not in dctx.reassigned
+        ):
+            return dctx.caller_local_types[name]
+        return ""
+
+    def _js_ts_block_bound_names(
+        self, block: Node, *, lexical_only: bool = False
+    ) -> set[str]:
+        bound: set[str] = set()
+        is_program = block.type == "program"
+        var_kinds = (
+            ("lexical_declaration",)
+            if lexical_only
+            else ("lexical_declaration", "variable_declaration")
+        )
+        for child in block.named_children:
+            stmt = (
+                child.child_by_field_name("declaration")
+                if child.type == "export_statement"
+                else child
+            )
+            if stmt is None:
+                continue
+            if stmt.type in var_kinds:
+                self._js_ts_collect_var_decl_names(stmt, bound, is_program=is_program)
+            elif stmt.type in (
+                "function_declaration",
+                "generator_function_declaration",
+            ) or (stmt.type == "class_declaration" and not is_program):
+                if nm := self._get_node_name(stmt):
+                    bound.add(nm)
+        return bound
+
+    def _js_ts_collect_var_decl_names(
+        self, stmt: Node, bound: set[str], *, is_program: bool
+    ) -> None:
+        for decl in stmt.named_children:
+            if decl.type != "variable_declarator":
+                continue
+            if is_program and self._js_ts_is_class_expr(
+                decl.child_by_field_name(cs.FIELD_VALUE)
+            ):
+                continue
+            self._collect_js_ts_pattern_names(
+                decl.child_by_field_name(cs.FIELD_NAME), bound
+            )
+
+    def _js_ts_apply_declarator_shadow(
+        self,
+        decl: Node,
+        dctx: _JsTsDeclCtx,
+        target: dict[str, str],
+        var_target: dict[str, str] | None = None,
+    ) -> None:
+        if dctx.is_program and self._js_ts_is_class_expr(
+            decl.child_by_field_name(cs.FIELD_VALUE)
+        ):
+            return
+        name_node = decl.child_by_field_name(cs.FIELD_NAME)
+        names: set[str] = set()
+        if name_node is not None:
+            self._collect_js_ts_pattern_names(name_node, names)
+        is_ident = name_node is not None and name_node.type == cs.TS_IDENTIFIER
+        for nm in names:
+            inferred = (
+                self._js_ts_declarator_type(decl, nm, dctx, target) if is_ident else ""
+            )
+            target[nm] = inferred
+            if var_target is not None:
+                var_target[nm] = inferred
+
+    def _js_ts_var_decl_shadows(
+        self,
+        stmt: Node,
+        dctx: _JsTsDeclCtx,
+        target: dict[str, str],
+    ) -> None:
+        for decl in stmt.named_children:
+            if decl.type == "variable_declarator":
+                self._js_ts_apply_declarator_shadow(decl, dctx, target)
+
+    def _js_ts_replay_var_decl_into_shadows(
+        self,
+        stmt: Node,
+        dctx: _JsTsDeclCtx,
+        shadows: dict[str, str],
+        function_types: tuple[str, ...],
+        class_types: tuple[str, ...],
+    ) -> None:
+        for decl in stmt.named_children:
+            if decl.type != "variable_declarator":
+                continue
+            if (val := decl.child_by_field_name(cs.FIELD_VALUE)) is not None:
+                self._js_ts_apply_expr_writes(
+                    val, dctx, shadows, function_types, class_types
+                )
+            self._js_ts_apply_declarator_shadow(decl, dctx, shadows)
+
+    def _js_ts_replay_stmt_into_shadows(
+        self,
+        stmt: Node,
+        dctx: _JsTsDeclCtx,
+        shadows: dict[str, str],
+        function_types: tuple[str, ...],
+        class_types: tuple[str, ...],
+    ) -> None:
+        if stmt.type in ("lexical_declaration", "variable_declaration"):
+            self._js_ts_replay_var_decl_into_shadows(
+                stmt, dctx, shadows, function_types, class_types
+            )
+            return
+        if stmt.type in (
+            "function_declaration",
+            "generator_function_declaration",
+        ) or (stmt.type == "class_declaration" and not dctx.is_program):
+            if nm := self._get_node_name(stmt):
+                shadows[nm] = ""
+            return
+        if stmt.type == "expression_statement" and stmt.named_children:
+            self._js_ts_apply_expr_writes(
+                stmt.named_children[0], dctx, shadows, function_types, class_types
+            )
+            return
+        for nm in self._js_ts_reassigned_names(
+            stmt, function_types, class_types, include_invoked=True
+        ):
+            shadows[nm] = ""
+
+    def _js_ts_apply_expr_writes(
+        self,
+        expr: Node,
+        dctx: _JsTsDeclCtx,
+        shadows: dict[str, str],
+        function_types: tuple[str, ...],
+        class_types: tuple[str, ...],
+    ) -> None:
+        cur: Node | None = expr
+        while cur is not None and cur.type == "parenthesized_expression":
+            cur = cur.named_children[0] if cur.named_children else None
+        if cur is not None and cur.type == cs.TS_ASSIGNMENT_EXPRESSION:
+            rhs = cur.child_by_field_name(cs.FIELD_RIGHT)
+            if rhs is not None:
+                for nm in self._js_ts_reassigned_names(
+                    rhs, function_types, class_types, include_invoked=True
+                ):
+                    shadows[nm] = ""
+            self._js_ts_apply_assignment_effect(
+                cur, dctx.module_qn, dctx.visible_names, shadows
+            )
+            return
+        for nm in self._js_ts_reassigned_names(
+            expr, function_types, class_types, include_invoked=True
+        ):
+            shadows[nm] = ""
+
+    def _js_ts_replay_enclosing_block(
+        self,
+        block: Node,
+        module_qn: str,
+        type_params: set[str],
+        inherited: dict[str, str],
+        function_types: tuple[str, ...],
+        class_types: tuple[str, ...],
+    ) -> dict[str, str]:
+        """Replay enclosing block statements in order so captured bindings see their reaching type."""
+        is_program = block.type == "program"
+        dctx = _JsTsDeclCtx(
+            module_qn=module_qn,
+            caller_local_types=None,
+            outer_names=set(),
+            visible_names=set(inherited) | self._js_ts_block_bound_names(block),
+            type_params=type_params,
+            reassigned=frozenset(),
+            is_program=is_program,
+        )
+        shadows: dict[str, str] = dict(inherited)
+        for child in block.named_children:
+            stmt = (
+                child.child_by_field_name("declaration")
+                if child.type == "export_statement"
+                else child
+            )
+            if stmt is None:
+                continue
+            self._js_ts_replay_stmt_into_shadows(
+                stmt, dctx, shadows, function_types, class_types
+            )
+        for nm in self._js_ts_reassigned_names(
+            block, function_types, class_types, include_invoked=True
+        ):
+            shadows[nm] = ""
+        return shadows
+
+    def _js_ts_catch_shadows(self, node: Node) -> dict[str, str]:
+        param = node.child_by_field_name(cs.FIELD_PARAMETER)
+        if param is None:
+            return {}
+        names: set[str] = set()
+        self._collect_js_ts_pattern_names(param, names)
+        return dict.fromkeys(names, "")
+
+    def _js_ts_array_elem_class_type(
+        self, rhs: Node | None, module_qn: str, visible: set[str]
+    ) -> str:
+        while rhs is not None and rhs.type == "parenthesized_expression":
+            rhs = rhs.named_children[0] if rhs.named_children else None
+        if rhs is None or rhs.type != "array" or not rhs.named_children:
+            return ""
+        elem_cls = ""
+        for elem in rhs.named_children:
+            cls_qn = self._js_ts_new_expr_class_type(elem, module_qn, visible)
+            if not cls_qn or (elem_cls and cls_qn != elem_cls):
+                return ""
+            elem_cls = cls_qn
+        return elem_cls
+
+    def _js_ts_for_loop_names(self, node: Node) -> set[str]:
+        names: set[str] = set()
+        if node.type == "for_in_statement":
+            self._collect_js_ts_pattern_names(node.child_by_field_name("left"), names)
+        elif node.type == "for_statement":
+            init = node.child_by_field_name("initializer")
+            if init is not None and init.type in (
+                "lexical_declaration",
+                "variable_declaration",
+            ):
+                self._js_ts_collect_var_decl_names(init, names, is_program=False)
+        return names
+
+    def _js_ts_const_callable_init(
+        self, stmt: Node, name: str
+    ) -> tuple[bool, Node | None]:
+        names: set[str] = set()
+        self._js_ts_collect_var_decl_names(stmt, names, is_program=False)
+        if name not in names:
+            return False, None
+        if (
+            stmt.type != "lexical_declaration"
+            or not stmt.children
+            or safe_decode_text(stmt.children[0]) != "const"
+        ):
+            return True, None
+        for decl in stmt.named_children:
+            if (
+                decl.type == "variable_declarator"
+                and safe_decode_text(decl.child_by_field_name(cs.FIELD_NAME)) == name
+            ):
+                rhs = self._js_ts_peel_parens(decl.child_by_field_name(cs.FIELD_VALUE))
+                if rhs is not None and rhs.type in (
+                    "arrow_function",
+                    "function_expression",
+                    "generator_function",
+                ):
+                    return True, rhs
+                return True, None
+        return True, None
+
+    def _js_ts_stmt_visible_fn(
+        self, stmt: Node, name: str, call_start: int
+    ) -> tuple[bool, bool, Node | None]:
+        if (
+            stmt.type in ("function_declaration", "generator_function_declaration")
+            and self._get_node_name(stmt) == name
+        ):
+            return True, False, stmt
+        if stmt.type in ("lexical_declaration", "variable_declaration"):
+            hit, fn_rhs = self._js_ts_const_callable_init(stmt, name)
+            if not hit:
+                return False, False, None
+            if fn_rhs is not None and stmt.end_byte <= call_start:
+                return True, False, fn_rhs
+            return True, True, None
+        if stmt.type == "class_declaration" and self._get_node_name(stmt) == name:
+            return True, True, None
+        return False, False, None
+
+    def _js_ts_block_visible_fn(
+        self, block: Node, name: str, call_start: int
+    ) -> tuple[bool, Node | None]:
+        bound = False
+        non_fn = False
+        fn_matches: list[Node] = []
+        for child in block.named_children:
+            stmt = (
+                child.child_by_field_name("declaration")
+                if child.type == "export_statement"
+                else child
+            )
+            if stmt is None:
+                continue
+            stmt_bound, stmt_non_fn, stmt_fn = self._js_ts_stmt_visible_fn(
+                stmt, name, call_start
+            )
+            if not stmt_bound:
+                continue
+            bound = True
+            non_fn = non_fn or stmt_non_fn
+            if stmt_fn is not None:
+                fn_matches.append(stmt_fn)
+        if not bound:
+            return False, None
+        if non_fn or len(fn_matches) != 1:
+            return True, None
+        return True, fn_matches[0]
+
+    def _js_ts_scope_reassigned(
+        self, block: Node, name: str, dctx: _JsTsDeclCtx
+    ) -> bool:
+        if name in dctx.reassigned:
+            return True
+        if block.type == "program":
+            return name in self._js_ts_program_reassigned(block, dctx.module_qn)
+        return name in self._js_ts_reassigned_names(
+            block,
+            cs.JS_TS_FUNCTION_NODES,
+            cs.JS_TS_CLASS_NODES,
+            include_invoked=True,
+        )
+
+    def _js_ts_nonblock_binding(self, cur: Node, name: str) -> tuple[bool, Node | None]:
+        cur_type = cur.type
+        if cur_type in ("for_in_statement", "for_statement"):
+            return (name in self._js_ts_for_loop_names(cur)), None
+        if cur_type == "catch_clause":
+            return (name in self._js_ts_catch_shadows(cur)), None
+        if cur_type in cs.JS_TS_FUNCTION_NODES:
+            if name in self._js_ts_param_names(cur):
+                return True, None
+            if (
+                cur_type in ("function_expression", "generator_function")
+                and self._get_node_name(cur) == name
+            ):
+                return True, cur
+            return False, None
+        if (
+            cur_type in ("class_declaration", "class")
+            and self._get_node_name(cur) == name
+        ):
+            return True, None
+        return False, None
+
+    def _js_ts_resolve_visible_fn_decl(
+        self, call_node: Node, name: str, dctx: _JsTsDeclCtx
+    ) -> Node | None:
+        cur = call_node.parent
+        while cur is not None:
+            if cur.type in ("statement_block", "program"):
+                bound, fn_node = self._js_ts_block_visible_fn(
+                    cur, name, call_node.start_byte
+                )
+                if bound:
+                    if fn_node is None or self._js_ts_scope_reassigned(cur, name, dctx):
+                        return None
+                    return fn_node
+            else:
+                bound, fn_node = self._js_ts_nonblock_binding(cur, name)
+                if bound:
+                    return fn_node
+            cur = cur.parent
+        return None
+
+    @staticmethod
+    def _js_ts_type_node_shadowed_root(cur: Node) -> str | None:
+        if cur.type == cs.TS_NESTED_TYPE_IDENTIFIER:
+            return (safe_decode_text(cur) or "").split(cs.SEPARATOR_DOT, 1)[0]
+        if cur.type == cs.TS_TYPE_IDENTIFIER:
+            return safe_decode_text(cur) or ""
+        return None
+
+    @staticmethod
+    def _js_ts_annotation_has_shadowed_type(
+        ret_ann: Node, fn_tparams: set[str]
+    ) -> bool:
+        stack = [ret_ann]
+        while stack:
+            cur = stack.pop()
+            root = CallProcessor._js_ts_type_node_shadowed_root(cur)
+            if root is not None:
+                if root and (
+                    root in fn_tparams
+                    or js_ts_utils.enclosing_type_declaration(ret_ann, root) is not None
+                ):
+                    return True
+                continue
+            stack.extend(cur.named_children)
+        return False
+
+    def _js_ts_fn_visible_names(self, fn_node: Node) -> set[str]:
+        names = set(self._js_ts_param_names(fn_node))
+        if (body := fn_node.child_by_field_name(cs.FIELD_BODY)) is not None and (
+            body.type == "statement_block"
+        ):
+            names.update(self._js_ts_block_bound_names(body))
+        cur = fn_node.parent
+        while cur is not None:
+            if cur.type in ("statement_block", "program"):
+                names.update(self._js_ts_block_bound_names(cur))
+            elif cur.type in ("for_in_statement", "for_statement"):
+                names.update(self._js_ts_for_loop_names(cur))
+            elif cur.type == "catch_clause":
+                names.update(self._js_ts_catch_shadows(cur))
+            elif cur.type in cs.JS_TS_FUNCTION_NODES:
+                names.update(self._js_ts_param_names(cur))
+            cur = cur.parent
+        return names
+
+    def _js_ts_fn_body_elem_class_type(
+        self,
+        fn_node: Node,
+        callee: str,
+        fn_tparams: set[str],
+        module_qn: str,
+    ) -> str:
+        fn_visible = self._js_ts_fn_visible_names(fn_node)
+        if fn_node.type == "arrow_function":
+            body = self._js_ts_peel_parens(fn_node.child_by_field_name(cs.FIELD_BODY))
+            if body is not None and body.type == "array":
+                return self._js_ts_array_elem_class_type(body, module_qn, fn_visible)
+        js_ti = self._resolver.type_inference.js_type_inference
+        ret = js_ti._analyze_return_statements(
+            fn_node, f"{module_qn}{cs.SEPARATOR_DOT}{callee}"
+        )
+        if ret and ret.startswith(cs.JS_LIST_TYPE_PREFIX) and ret.endswith("]"):
+            elem = ret[len(cs.JS_LIST_TYPE_PREFIX) : -1]
+            if elem.rsplit(cs.SEPARATOR_DOT, 1)[-1] in fn_visible:
+                return ""
+            return self._js_ts_resolve_class_type_name(
+                elem, module_qn, fn_tparams, site=fn_node
+            )
+        return ""
+
+    def _js_ts_fn_array_elem_class_type(
+        self, fn_node: Node, callee: str, dctx: _JsTsDeclCtx
+    ) -> str:
+        js_ti = self._resolver.type_inference.js_type_inference
+        fn_tparams = self._js_ts_enclosing_type_params(fn_node)
+        ret_ann = fn_node.child_by_field_name(cs.FIELD_RETURN_TYPE)
+        if ret_ann is not None:
+            if self._js_ts_annotation_has_shadowed_type(ret_ann, fn_tparams):
+                return ""
+            ret = js_ti._annotation_type(ret_ann, dctx.module_qn)
+            if ret and ret.startswith(cs.JS_LIST_TYPE_PREFIX) and ret.endswith("]"):
+                elem = ret[len(cs.JS_LIST_TYPE_PREFIX) : -1]
+                return self._js_ts_resolve_class_type_name(
+                    elem, dctx.module_qn, fn_tparams, site=fn_node
+                )
+        return self._js_ts_fn_body_elem_class_type(
+            fn_node, callee, fn_tparams, dctx.module_qn
+        )
+
+    def _js_ts_member_iterable_method(
+        self, func: Node, dctx: _JsTsDeclCtx
+    ) -> tuple[Node, str] | None:
+        obj = self._js_ts_peel_parens(func.child_by_field_name(cs.FIELD_OBJECT))
+        if obj is None or obj.type != cs.TS_IDENTIFIER:
+            return None
+        obj_name = safe_decode_text(obj)
+        if (
+            not obj_name
+            or obj_name in dctx.visible_names
+            or obj_name in dctx.outer_names
+            or obj_name in dctx.reassigned
+        ):
+            return None
+        method_call = js_ts_utils.extract_method_call(func)
+        if not method_call:
+            return None
+        parts = method_call.split(cs.SEPARATOR_DOT)
+        if len(parts) != 2:
+            return None
+        js_ti = self._resolver.type_inference.js_type_inference
+        cls_qn = js_ti._resolve_js_class_name(parts[0], dctx.module_qn)
+        if not cls_qn:
+            return None
+        method_node = js_ti._find_method_ast_node(
+            f"{cls_qn}{cs.SEPARATOR_DOT}{parts[1]}"
+        )
+        return (method_node, parts[1]) if method_node is not None else None
+
+    def _js_ts_call_iterable_class_type(
+        self, call_node: Node, dctx: _JsTsDeclCtx
+    ) -> str:
+        func = self._js_ts_peel_parens(call_node.child_by_field_name(cs.FIELD_FUNCTION))
+        if func is None:
+            return ""
+        if func.type == cs.TS_MEMBER_EXPRESSION:
+            resolved = self._js_ts_member_iterable_method(func, dctx)
+            if resolved is None:
+                return ""
+            method_node, method_name = resolved
+            return self._js_ts_fn_array_elem_class_type(method_node, method_name, dctx)
+        if func.type != cs.TS_IDENTIFIER or not (callee := safe_decode_text(func)):
+            return ""
+        fn_node = self._js_ts_resolve_visible_fn_decl(call_node, callee, dctx)
+        if fn_node is None:
+            return ""
+        return self._js_ts_fn_array_elem_class_type(fn_node, callee, dctx)
+
+    def _js_ts_for_of_iterable_class_type(
+        self,
+        right: Node | None,
+        dctx: _JsTsDeclCtx,
+        current_types: dict[str, str],
+    ) -> str:
+        unwrapped = self._js_ts_peel_parens(right)
+        if unwrapped is None:
+            return ""
+        if unwrapped.type == "array":
+            return self._js_ts_array_elem_class_type(
+                unwrapped, dctx.module_qn, dctx.visible_names
+            )
+        if unwrapped.type == cs.TS_CALL_EXPRESSION:
+            return self._js_ts_call_iterable_class_type(unwrapped, dctx)
+        if unwrapped.type == cs.TS_IDENTIFIER and (
+            arr_name := safe_decode_text(unwrapped)
+        ):
+            marker = current_types.get(arr_name)
+            if (
+                not marker
+                and dctx.caller_local_types
+                and arr_name not in dctx.outer_names
+                and arr_name not in dctx.reassigned
+            ):
+                marker = dctx.caller_local_types.get(arr_name)
+            if (
+                marker
+                and marker.startswith(cs.JS_LIST_TYPE_PREFIX)
+                and marker.endswith("]")
+            ):
+                elem = marker[len(cs.JS_LIST_TYPE_PREFIX) : -1]
+                return self._js_ts_resolve_class_type_name(
+                    elem, dctx.module_qn, dctx.type_params, site=unwrapped
+                )
+        return ""
+
+    def _js_ts_for_loop_bindings(
+        self,
+        node: Node,
+        dctx: _JsTsDeclCtx,
+        current_types: dict[str, str],
+    ) -> dict[str, str]:
+        if node.type == "for_in_statement":
+            left = node.child_by_field_name("left")
+            names: set[str] = set()
+            self._collect_js_ts_pattern_names(left, names)
+            bindings = dict.fromkeys(names, "")
+            is_for_of = (
+                safe_decode_text(node.child_by_field_name("operator"))
+                == cs.TS_JS_OPERATOR_OF
+            )
+            if is_for_of and left is not None and left.type == cs.TS_IDENTIFIER:
+                if nm := safe_decode_text(left):
+                    if elem_cls := self._js_ts_for_of_iterable_class_type(
+                        node.child_by_field_name("right"), dctx, current_types
+                    ):
+                        bindings[nm] = elem_cls
+            return bindings
+        if node.type == "for_statement":
+            init = node.child_by_field_name("initializer")
+            if init is not None and init.type in (
+                "lexical_declaration",
+                "variable_declaration",
+            ):
+                bindings = {}
+                self._js_ts_var_decl_shadows(init, dctx, bindings)
+                return bindings
+        return {}
+
+    @staticmethod
+    def _js_ts_peel_parens(node: Node | None) -> Node | None:
+        while node is not None and node.type == "parenthesized_expression":
+            node = node.named_children[0] if node.named_children else None
+        return node
+
+    @classmethod
+    def _js_ts_invoked_callbacks(
+        cls, call_node: Node, function_types: tuple[str, ...]
+    ) -> list[Node]:
+        callbacks: list[Node] = []
+        callee = cls._js_ts_peel_parens(
+            call_node.child_by_field_name(cs.FIELD_FUNCTION)
+        )
+        if callee is not None and callee.type in function_types:
+            callbacks.append(callee)
+        if (args := call_node.child_by_field_name(cs.FIELD_ARGUMENTS)) is not None:
+            for arg in args.named_children:
+                unwrapped = cls._js_ts_peel_parens(arg)
+                if unwrapped is not None and unwrapped.type in function_types:
+                    callbacks.append(unwrapped)
+        return callbacks
+
+    def _js_ts_record_pattern_reassigned(
+        self, target: Node | None, shadowed: frozenset[str], reassigned: set[str]
+    ) -> None:
+        if target is None or target.type == cs.TS_MEMBER_EXPRESSION:
+            return
+        found: set[str] = set()
+        self._collect_js_ts_pattern_names(target, found)
+        reassigned.update(found - shadowed)
+
+    def _js_ts_record_reassigned(
+        self, cur: Node, shadowed: frozenset[str], reassigned: set[str]
+    ) -> None:
+        if cur.type in (
+            cs.TS_ASSIGNMENT_EXPRESSION,
+            cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
+        ):
+            self._js_ts_record_pattern_reassigned(
+                cur.child_by_field_name(cs.FIELD_LEFT), shadowed, reassigned
+            )
+        elif cur.type == "for_in_statement":
+            kind = safe_decode_text(cur.child_by_field_name("kind"))
+            if kind not in ("let", "const"):
+                self._js_ts_record_pattern_reassigned(
+                    cur.child_by_field_name("left"), shadowed, reassigned
+                )
+        elif cur.type == cs.TS_JS_UPDATE_EXPRESSION:
+            arg = cur.child_by_field_name(cs.TS_JS_FIELD_ARGUMENT)
+            if (
+                arg is not None
+                and arg.type == cs.TS_IDENTIFIER
+                and (nm := safe_decode_text(arg))
+                and nm not in shadowed
+            ):
+                reassigned.add(nm)
+        elif cur.type == "variable_declaration":
+            found: set[str] = set()
+            self._js_ts_collect_var_decl_names(cur, found, is_program=False)
+            reassigned.update(found - shadowed)
+
+    def _js_ts_extend_reassigned_shadow(
+        self, cur: Node, shadowed: frozenset[str]
+    ) -> frozenset[str]:
+        if cur.type == "statement_block":
+            return shadowed | self._js_ts_block_bound_names(cur, lexical_only=True)
+        if cur.type == "for_in_statement":
+            kind = safe_decode_text(cur.child_by_field_name("kind"))
+            if kind in ("let", "const"):
+                return shadowed | self._js_ts_for_loop_names(cur)
+        elif cur.type == "for_statement":
+            init = cur.child_by_field_name("initializer")
+            if init is not None and init.type == "lexical_declaration":
+                return shadowed | self._js_ts_for_loop_names(cur)
+        elif cur.type == "catch_clause":
+            return shadowed | set(self._js_ts_catch_shadows(cur))
+        return shadowed
+
+    def _js_ts_push_invoked_callback_bodies(
+        self,
+        call_node: Node,
+        function_types: tuple[str, ...],
+        shadowed: frozenset[str],
+        stack: list[tuple[Node, frozenset[str]]],
+    ) -> None:
+        for cb in self._js_ts_invoked_callbacks(call_node, function_types):
+            cb_shadow = shadowed | self._js_ts_param_names(cb)
+            if (body := cb.child_by_field_name(cs.FIELD_BODY)) is not None:
+                stack.append((body, cb_shadow))
+
+    def _js_ts_reassigned_names(
+        self,
+        root: Node,
+        function_types: tuple[str, ...],
+        class_types: tuple[str, ...],
+        *,
+        include_invoked: bool = False,
+    ) -> set[str]:
+        """Identifiers reassigned inside `root` (and optionally invoked callbacks)."""
+        reassigned: set[str] = set()
+        stack: list[tuple[Node, frozenset[str]]] = [(root, frozenset())]
+        while stack:
+            cur, shadowed = stack.pop()
+            if cur is not root:
+                if cur.type in function_types or cur.type in class_types:
+                    continue
+                shadowed = self._js_ts_extend_reassigned_shadow(cur, shadowed)
+            self._js_ts_record_reassigned(cur, shadowed, reassigned)
+            if include_invoked and cur.type == cs.TS_CALL_EXPRESSION:
+                self._js_ts_push_invoked_callback_bodies(
+                    cur, function_types, shadowed, stack
+                )
+            for child in cur.named_children:
+                stack.append((child, shadowed))
+        return reassigned
+
+    def _js_ts_program_env(
+        self,
+        program: Node,
+        module_qn: str,
+        function_types: tuple[str, ...],
+        class_types: tuple[str, ...],
+    ) -> dict[str, str]:
+        cached = self._js_ts_program_env_cache
+        if cached is not None and cached[0] == module_qn and cached[1] is program:
+            return dict(cached[2])
+        summary = self._js_ts_replay_enclosing_block(
+            program, module_qn, set(), {}, function_types, class_types
+        )
+        reassigned = frozenset(
+            self._js_ts_reassigned_names(
+                program, function_types, class_types, include_invoked=True
+            )
+        )
+        self._js_ts_program_env_cache = (module_qn, program, summary, reassigned)
+        return dict(summary)
+
+    def _js_ts_program_reassigned(
+        self, program: Node, module_qn: str
+    ) -> frozenset[str]:
+        cached = self._js_ts_program_env_cache
+        if cached is not None and cached[0] == module_qn and cached[1] is program:
+            return cached[3]
+        return frozenset(
+            self._js_ts_reassigned_names(
+                program,
+                cs.JS_TS_FUNCTION_NODES,
+                cs.JS_TS_CLASS_NODES,
+                include_invoked=True,
+            )
+        )
+
+    def _js_ts_enclosing_class_params(
+        self,
+        caller_node: Node,
+        module_qn: str,
+        function_types: tuple[str, ...],
+        class_types: tuple[str, ...],
+    ) -> tuple[dict[str, str], set[str]]:
+        """Captured class-typed parameters/locals and type params from enclosing scopes."""
+        ancestors: list[Node] = []
+        cur = caller_node.parent
+        while cur is not None:
+            ancestors.append(cur)
+            cur = cur.parent
+        inherited: dict[str, str] = {}
+        type_params: set[str] = set()
+        for anc in reversed(ancestors):
+            type_params.update(self._js_ts_type_param_names(anc))
+            if anc.type == "program":
+                inherited = self._js_ts_program_env(
+                    anc, module_qn, function_types, class_types
+                )
+            elif anc.type in function_types:
+                inherited.update(
+                    self._js_ts_annotated_class_params(anc, module_qn, type_params)
+                )
+            elif anc.type == "statement_block":
+                inherited = self._js_ts_replay_enclosing_block(
+                    anc,
+                    module_qn,
+                    type_params,
+                    inherited,
+                    function_types,
+                    class_types,
+                )
+            elif anc.type == "catch_clause":
+                inherited.update(self._js_ts_catch_shadows(anc))
+            elif anc.type in ("for_in_statement", "for_statement"):
+                loop_dctx = _JsTsDeclCtx(
+                    module_qn=module_qn,
+                    caller_local_types=None,
+                    outer_names=set(inherited),
+                    visible_names=set(inherited) | self._js_ts_for_loop_names(anc),
+                    type_params=type_params,
+                    reassigned=frozenset(),
+                    is_program=False,
+                )
+                inherited.update(
+                    self._js_ts_for_loop_bindings(anc, loop_dctx, inherited)
+                )
+                for nm in self._js_ts_reassigned_names(
+                    anc, function_types, class_types, include_invoked=True
+                ):
+                    inherited[nm] = ""
+        return inherited, type_params
+
+    def _js_ts_assignment_rhs_type(
+        self,
+        expr: Node,
+        module_qn: str,
+        visible: set[str],
+        block_types: dict[str, str],
+    ) -> str:
+        rhs = self._js_ts_peel_parens(expr.child_by_field_name(cs.FIELD_RIGHT))
+        if new_type := self._js_ts_new_expr_class_type(rhs, module_qn, visible):
+            return new_type
+        if rhs is not None and rhs.type == cs.TS_IDENTIFIER:
+            if rhs_name := safe_decode_text(rhs):
+                return block_types.get(rhs_name, "")
+        return ""
+
+    @staticmethod
+    def _js_ts_write_binding(scope: _JsTsAccessorScope, name: str, value: str) -> None:
+        scope.var_types[name] = value
+        if name in scope.own_lexical:
+            return
+        for enc_lex, enc_types in scope.enclosing_blocks:
+            enc_types[name] = value
+            if name in enc_lex:
+                return
+        if scope.var_target is not None:
+            scope.var_target[name] = value
+
+    def _js_ts_apply_assignment_effect(
+        self,
+        expr: Node,
+        module_qn: str,
+        visible: set[str],
+        block_types: dict[str, str],
+        *,
+        scope: _JsTsAccessorScope | None = None,
+    ) -> None:
+        def _set(nm: str, val: str) -> None:
+            if scope is not None:
+                self._js_ts_write_binding(scope, nm, val)
+            else:
+                block_types[nm] = val
+
+        left = expr.child_by_field_name(cs.FIELD_LEFT)
+        if expr.type == cs.TS_JS_UPDATE_EXPRESSION:
+            arg = expr.child_by_field_name(cs.TS_JS_FIELD_ARGUMENT)
+            if (
+                arg is not None
+                and arg.type == cs.TS_IDENTIFIER
+                and (nm := safe_decode_text(arg))
+            ):
+                _set(nm, "")
+            return
+        if left is None or left.type == cs.TS_MEMBER_EXPRESSION:
+            return
+        if expr.type == cs.TS_ASSIGNMENT_EXPRESSION and left.type == cs.TS_IDENTIFIER:
+            if nm := safe_decode_text(left):
+                _set(
+                    nm,
+                    self._js_ts_assignment_rhs_type(
+                        expr, module_qn, visible, block_types
+                    ),
+                )
+            return
+        names: set[str] = set()
+        self._collect_js_ts_pattern_names(left, names)
+        for nm in names:
+            _set(nm, "")
+
+    def _js_ts_update_block_types_after_stmt(
+        self,
+        child: Node,
+        dctx: _JsTsDeclCtx,
+        block_types: dict[str, str],
+    ) -> None:
+        stmt = (
+            child.child_by_field_name("declaration")
+            if child.type == "export_statement"
+            else child
+        )
+        if stmt is None:
+            return
+        if stmt.type in (
+            "function_declaration",
+            "generator_function_declaration",
+        ) or (stmt.type == "class_declaration" and not dctx.is_program):
+            if nm := self._get_node_name(stmt):
+                block_types[nm] = ""
+
+    @staticmethod
+    def _js_ts_block_var_lineage(
+        block: Node,
+        block_types: dict[str, str],
+        function_types: tuple[str, ...],
+        scope: _JsTsAccessorScope,
+    ) -> tuple[
+        dict[str, str] | None, tuple[tuple[frozenset[str], dict[str, str]], ...]
+    ]:
+        parent_type = block.parent.type if block.parent is not None else ""
+        if block.type == "program" or parent_type in function_types:
+            return block_types, ()
+        if parent_type in ("statement_block", "program"):
             return (
-                class_context
-                if self._js_this_binds_to_enclosing_class(member_node)
+                scope.var_target,
+                ((scope.own_lexical, scope.var_types), *scope.enclosing_blocks),
+            )
+        return None, ()
+
+    @staticmethod
+    def _js_ts_push_stmt_frame(
+        stack: list[_JsWalkFrame],
+        stmt: Node,
+        dctx: _JsTsDeclCtx,
+        stmt_scope: _JsTsAccessorScope,
+    ) -> None:
+        unwrapped = (
+            stmt.child_by_field_name("declaration")
+            if stmt.type == "export_statement"
+            else stmt
+        )
+        if unwrapped is not None and unwrapped.type in (
+            "lexical_declaration",
+            "variable_declaration",
+        ):
+            decl_var_target = (
+                stmt_scope.var_target
+                if unwrapped.type == "variable_declaration"
                 else None
             )
-        if recv.type == cs.TS_IDENTIFIER and (recv_name := safe_decode_text(recv)):
-            # A typed local already stores its resolved class qn; a bare
-            # class-name receiver (a static getter read, `Box.thing`) resolves
-            # through the class registry. An unknown receiver (an untyped
-            # parameter) matches neither and yields None, so the name-global
-            # trie never fires and an unrelated same-named getter is not revived.
-            if (recv_type := (local_var_types or {}).get(recv_name)) is not None:
-                return recv_type
-            return self._resolver._resolve_class_name(recv_name, module_qn)
-        return None
+            for decl in reversed(unwrapped.named_children):
+                if decl.type == "variable_declarator":
+                    stack.append(
+                        _JsAfterDecl(decl, dctx, stmt_scope.var_types, decl_var_target)
+                    )
+                stack.append(_JsWalkNode(decl, stmt_scope))
+            return
+        stack.append(_JsAfterStmt(stmt, dctx, stmt_scope.var_types))
+        stack.append(_JsWalkNode(stmt, stmt_scope))
+
+    def _js_ts_push_block_frames(
+        self,
+        stack: list[_JsWalkFrame],
+        block: Node,
+        ctx: _JsTsAccessorWalkCtx,
+        scope: _JsTsAccessorScope,
+    ) -> None:
+        is_program = block.type == "program"
+        block_types = dict(scope.var_types)
+        own_lexical = frozenset(self._js_ts_block_bound_names(block, lexical_only=True))
+        var_target, enclosing_blocks = self._js_ts_block_var_lineage(
+            block, block_types, ctx.lang_config.function_node_types, scope
+        )
+        visible = set(scope.var_types) | self._js_ts_block_bound_names(block)
+        block_reassigned = scope.reassigned | frozenset(
+            self._js_ts_reassigned_names(
+                block,
+                ctx.lang_config.function_node_types,
+                ctx.lang_config.class_node_types,
+                include_invoked=True,
+            )
+        )
+        dctx = _JsTsDeclCtx(
+            module_qn=ctx.module_qn,
+            caller_local_types=ctx.local_var_types,
+            outer_names=ctx.outer_names,
+            visible_names=visible,
+            type_params=scope.type_params,
+            reassigned=block_reassigned,
+            is_program=is_program,
+        )
+        stmt_scope = _JsTsAccessorScope(
+            var_types=block_types,
+            type_params=scope.type_params,
+            class_ctx=scope.class_ctx,
+            reassigned=block_reassigned,
+            var_target=var_target,
+            own_lexical=own_lexical,
+            enclosing_blocks=enclosing_blocks,
+            visible_names=frozenset(visible),
+        )
+        for stmt in reversed(block.named_children):
+            self._js_ts_push_stmt_frame(stack, stmt, dctx, stmt_scope)
+
+    def _js_ts_loop_nested_scope(
+        self,
+        node: Node,
+        ctx: _JsTsAccessorWalkCtx,
+        scope: _JsTsAccessorScope,
+    ) -> _JsTsAccessorScope:
+        fn_types = ctx.lang_config.function_node_types
+        cls_types = ctx.lang_config.class_node_types
+        loop_reassigned = frozenset(
+            self._js_ts_reassigned_names(
+                node, fn_types, cls_types, include_invoked=True
+            )
+        )
+        visible = set(scope.var_types) | self._js_ts_for_loop_names(node)
+        loop_dctx = _JsTsDeclCtx(
+            module_qn=ctx.module_qn,
+            caller_local_types=ctx.local_var_types,
+            outer_names=ctx.outer_names,
+            visible_names=visible,
+            type_params=scope.type_params,
+            reassigned=scope.reassigned | loop_reassigned,
+            is_program=False,
+        )
+        loop_updates = self._js_ts_for_loop_bindings(node, loop_dctx, scope.var_types)
+        is_for_in = node.type == "for_in_statement"
+        for nm in loop_reassigned:
+            if not is_for_in or nm not in loop_updates:
+                loop_updates[nm] = ""
+        if is_for_in and (body := node.child_by_field_name(cs.FIELD_BODY)) is not None:
+            for nm in self._js_ts_reassigned_names(
+                body, fn_types, cls_types, include_invoked=True
+            ):
+                loop_updates[nm] = ""
+        return scope._replace(
+            var_types={**scope.var_types, **loop_updates},
+            var_target=None,
+            enclosing_blocks=(),
+            visible_names=frozenset(visible),
+        )
+
+    def _js_ts_nested_scope(
+        self,
+        node: Node,
+        ctx: _JsTsAccessorWalkCtx,
+        scope: _JsTsAccessorScope,
+    ) -> _JsTsAccessorScope:
+        node_type = node.type
+        if node_type == "catch_clause":
+            if shadows := self._js_ts_catch_shadows(node):
+                return scope._replace(
+                    var_types={**scope.var_types, **shadows},
+                    var_target=None,
+                    enclosing_blocks=(),
+                )
+        elif node_type in ("for_in_statement", "while_statement", "do_statement"):
+            return self._js_ts_loop_nested_scope(node, ctx, scope)
+        return scope
+
+    def _js_ts_push_for_stmt_frames(
+        self,
+        stack: list[_JsWalkFrame],
+        node: Node,
+        ctx: _JsTsAccessorWalkCtx,
+        scope: _JsTsAccessorScope,
+    ) -> None:
+        stack.append(_JsAfterBranch(node, scope))
+        init = node.child_by_field_name("initializer")
+        body_reassigned: set[str] = set()
+        for child in node.named_children:
+            if child != init:
+                body_reassigned.update(
+                    self._js_ts_reassigned_names(
+                        child,
+                        ctx.lang_config.function_node_types,
+                        ctx.lang_config.class_node_types,
+                        include_invoked=True,
+                    )
+                )
+        loop_types = dict(scope.var_types)
+        visible = set(scope.var_types) | self._js_ts_for_loop_names(node)
+        loop_scope = scope._replace(
+            var_types=loop_types,
+            var_target=None,
+            own_lexical=frozenset(),
+            enclosing_blocks=(),
+            visible_names=frozenset(visible),
+        )
+        for child in reversed(node.children):
+            if child != init:
+                stack.append(_JsWalkNode(child, loop_scope))
+        if body_reassigned:
+            stack.append(_JsClearNames(frozenset(body_reassigned), loop_types))
+        if init is None:
+            return
+        if init.type in ("lexical_declaration", "variable_declaration"):
+            init_dctx = _JsTsDeclCtx(
+                module_qn=ctx.module_qn,
+                caller_local_types=ctx.local_var_types,
+                outer_names=ctx.outer_names,
+                visible_names=visible,
+                type_params=scope.type_params,
+                reassigned=scope.reassigned | frozenset(body_reassigned),
+                is_program=False,
+            )
+            for decl in reversed(init.named_children):
+                if decl.type == "variable_declarator":
+                    stack.append(_JsAfterDecl(decl, init_dctx, loop_types, None))
+                stack.append(_JsWalkNode(decl, loop_scope))
+        else:
+            stack.append(_JsWalkNode(init, loop_scope))
+
+    @staticmethod
+    def _js_ts_push_short_circuit_frames(
+        stack: list[_JsWalkFrame], node: Node, scope: _JsTsAccessorScope
+    ) -> bool:
+        if (
+            safe_decode_text(node.child_by_field_name("operator"))
+            not in _JS_SHORT_CIRCUIT_OPS
+        ):
+            return False
+        left = node.child_by_field_name(cs.FIELD_LEFT)
+        right = node.child_by_field_name(cs.FIELD_RIGHT)
+        if right is not None:
+            stack.append(_JsAfterBranch(right, scope))
+            stack.append(_JsWalkBranch(right, scope))
+        if left is not None:
+            stack.append(_JsWalkNode(left, scope))
+        return True
+
+    @staticmethod
+    def _js_ts_push_branch_children(
+        stack: list[_JsWalkFrame], node: Node, scope: _JsTsAccessorScope
+    ) -> None:
+        stack.append(_JsAfterBranch(node, scope))
+        cond_field = "value" if node.type == "switch_statement" else "condition"
+        cond = node.child_by_field_name(cond_field)
+        for child in reversed(node.children):
+            frame: _JsWalkFrame = (
+                _JsWalkNode(child, scope)
+                if child == cond
+                else _JsWalkBranch(child, scope)
+            )
+            stack.append(frame)
+
+    def _js_ts_push_branch_or_expr_frames(
+        self,
+        stack: list[_JsWalkFrame],
+        node: Node,
+        ctx: _JsTsAccessorWalkCtx,
+        scope: _JsTsAccessorScope,
+    ) -> bool:
+        node_type = node.type
+        if node_type in _JS_BRANCH_STMT_TYPES or node_type == "ternary_expression":
+            self._js_ts_push_branch_children(stack, node, scope)
+            return True
+        if node_type == "binary_expression":
+            return self._js_ts_push_short_circuit_frames(stack, node, scope)
+        if node_type == "for_statement":
+            self._js_ts_push_for_stmt_frames(stack, node, ctx, scope)
+            return True
+        if node_type in ("for_in_statement", "while_statement", "do_statement"):
+            stack.append(_JsAfterBranch(node, scope))
+            next_scope = self._js_ts_nested_scope(node, ctx, scope)
+            for child in reversed(node.children):
+                stack.append(_JsWalkNode(child, next_scope))
+            return True
+        if node_type == cs.TS_CALL_EXPRESSION:
+            stack.append(_JsAfterBranch(node, scope))
+            for child in reversed(node.children):
+                stack.append(_JsWalkNode(child, scope))
+            return True
+        return False
+
+    def _js_ts_apply_branch_exit(
+        self,
+        node: Node,
+        ctx: _JsTsAccessorWalkCtx,
+        scope: _JsTsAccessorScope,
+    ) -> None:
+        for nm in self._js_ts_reassigned_names(
+            node,
+            ctx.lang_config.function_node_types,
+            ctx.lang_config.class_node_types,
+            include_invoked=True,
+        ):
+            self._js_ts_write_binding(scope, nm, "")
+        if node.type != "for_in_statement":
+            return
+        if safe_decode_text(node.child_by_field_name("kind")) != "var":
+            return
+        if (
+            safe_decode_text(node.child_by_field_name("operator"))
+            != cs.TS_JS_OPERATOR_OF
+        ):
+            return
+        left = node.child_by_field_name("left")
+        if (
+            left is None
+            or left.type != cs.TS_IDENTIFIER
+            or not (nm := safe_decode_text(left))
+        ):
+            return
+        body = node.child_by_field_name(cs.FIELD_BODY)
+        if body is not None and nm in self._js_ts_reassigned_names(
+            body,
+            ctx.lang_config.function_node_types,
+            ctx.lang_config.class_node_types,
+            include_invoked=True,
+        ):
+            return
+        visible = set(scope.visible_names) | set(scope.var_types)
+        if elem_cls := self._js_ts_array_elem_class_type(
+            node.child_by_field_name("right"), ctx.module_qn, visible
+        ):
+            self._js_ts_write_binding(scope, nm, elem_cls)
+
+    def _js_ts_visit_walk_node(
+        self,
+        stack: list[_JsWalkFrame],
+        node: Node,
+        ctx: _JsTsAccessorWalkCtx,
+        scope: _JsTsAccessorScope,
+    ) -> None:
+        self._site_node = node
+        node_type = node.type
+        if node_type in ctx.lang_config.class_node_types:
+            return
+        if node_type in ctx.lang_config.function_node_types:
+            if self._js_ts_owns_accessor_pass(node, ctx.module_qn):
+                return
+            next_tps = scope.type_params | self._js_ts_type_param_names(node)
+            cb_params = self._js_ts_annotated_class_params(
+                node, ctx.module_qn, next_tps
+            )
+            cleared = dict.fromkeys(scope.reassigned, "")
+            next_types = {**scope.var_types, **cleared, **cb_params}
+            next_ctx = scope.class_ctx if node_type == cs.TS_ARROW_FUNCTION else None
+            cb_scope = _JsTsAccessorScope(
+                var_types=next_types,
+                type_params=next_tps,
+                class_ctx=next_ctx,
+            )
+            for child in reversed(node.children):
+                stack.append(_JsWalkNode(child, cb_scope))
+            return
+        if node_type in ("statement_block", "program"):
+            self._js_ts_push_block_frames(stack, node, ctx, scope)
+            return
+        if self._js_ts_push_branch_or_expr_frames(stack, node, ctx, scope):
+            return
+        next_scope = self._js_ts_nested_scope(node, ctx, scope)
+        if node_type == cs.TS_MEMBER_EXPRESSION:
+            self._emit_js_ts_getter_read(node, ctx, next_scope)
+        if node_type in (
+            cs.TS_ASSIGNMENT_EXPRESSION,
+            cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
+            cs.TS_JS_UPDATE_EXPRESSION,
+        ):
+            stack.append(_JsAfterAssign(node, next_scope))
+        for child in reversed(node.children):
+            stack.append(_JsWalkNode(child, next_scope))
+
+    def _walk_js_ts_accessor_roots(
+        self,
+        roots: list[Node],
+        ctx: _JsTsAccessorWalkCtx,
+        scope: _JsTsAccessorScope,
+    ) -> None:
+        stack: list[_JsWalkFrame] = [
+            _JsWalkNode(root, scope) for root in reversed(roots)
+        ]
+        while stack:
+            frame = stack.pop()
+            if isinstance(frame, _JsWalkNode):
+                self._js_ts_visit_walk_node(stack, frame.node, ctx, frame.scope)
+            elif isinstance(frame, _JsWalkBranch):
+                branch_scope = frame.scope._replace(
+                    var_types=dict(frame.scope.var_types),
+                    var_target=None,
+                    enclosing_blocks=(),
+                )
+                self._js_ts_visit_walk_node(stack, frame.node, ctx, branch_scope)
+            elif isinstance(frame, _JsAfterDecl):
+                self._js_ts_apply_declarator_shadow(
+                    frame.decl, frame.dctx, frame.block_types, frame.var_target
+                )
+            elif isinstance(frame, _JsAfterStmt):
+                self._js_ts_update_block_types_after_stmt(
+                    frame.stmt, frame.dctx, frame.block_types
+                )
+            elif isinstance(frame, _JsAfterAssign):
+                visible = set(frame.scope.visible_names) | set(frame.scope.var_types)
+                self._js_ts_apply_assignment_effect(
+                    frame.expr,
+                    ctx.module_qn,
+                    visible,
+                    frame.scope.var_types,
+                    scope=frame.scope,
+                )
+            elif isinstance(frame, _JsClearNames):
+                for nm in frame.names:
+                    frame.var_types[nm] = ""
+            else:
+                self._js_ts_apply_branch_exit(frame.node, ctx, frame.scope)
 
     @_site_scoped
     def _ingest_js_ts_getter_reads(
@@ -14807,86 +16803,142 @@ class CallProcessor:
         local_var_types: dict[str, str] | None,
         class_context: str | None,
         lang_config: LanguageSpec,
-        prop_names: set[str],
-        caller_qn: str | None = None,
+        *,
+        include_root: bool = False,
     ) -> None:
-        # Emit a REFERENCES edge (a read invokes the getter but is not a call, so
-        # the call graph stays invocation-only) for every member_expression whose
-        # property resolves to a getter ON THE RECEIVER'S OWN CLASS, wherever it
-        # appears in the body. The walk is position-agnostic, so a getter read
-        # inside a ternary, member chain (`loadMap.mainLoadMapItem.entity` visits
-        # the inner `loadMap.mainLoadMapItem`), or `if` condition links the same
-        # as a bare read. The candidate qn is built from the receiver's class and
-        # emitted only when it is a registered property, so a same-named data
-        # field, a same-named regular method, or a same-named getter on an
-        # unrelated class never fabricates an edge.
+        # Emit a REFERENCES edge (a read/write invokes the accessor but is not
+        # a call, so the call graph stays invocation-only) for every
+        # member_expression whose property resolves to a getter/setter ON THE
+        # RECEIVER'S OWN CLASS, wherever it appears in the body (#984, #3888).
+        # Every site is emitted (not deduplicated per caller) so multi-site
+        # operations like `rename` see every read and write occurrence.
+        registry = self._resolver.function_registry
+        prop_names = registry.property_names() | registry.setter_names()
+        if not prop_names:
+            return
         function_types = lang_config.function_node_types
         class_types = lang_config.class_node_types
-        seen: set[str] = set()
-        stack = list(caller_node.children)
-        while stack:
-            node = self._site_node = stack.pop()
-            node_type = node.type
-            # A nested class or NON-arrow function owns its own reads (and
-            # rebinds `this`), so it is processed as its own caller; do not
-            # descend. An arrow is transparent (it captures the enclosing `this`
-            # and shares the outer locals), so descend into it or getter reads in
-            # `.map`/`.find`/`.forEach` callbacks are missed.
-            if (
-                node_type in function_types and node_type != cs.TS_ARROW_FUNCTION
-            ) or node_type in class_types:
-                continue
-            if node_type == cs.TS_MEMBER_EXPRESSION:
-                self._emit_js_ts_getter_read(
-                    node,
+        enclosing, enclosing_tps = self._js_ts_enclosing_class_params(
+            caller_node, module_qn, function_types, class_types
+        )
+        active_tps = enclosing_tps | self._js_ts_type_param_names(caller_node)
+        own_params = self._js_ts_annotated_class_params(
+            caller_node, module_qn, active_tps
+        )
+        base_types = {
+            **enclosing,
+            **own_params,
+        }
+        ctx = _JsTsAccessorWalkCtx(
+            caller_spec=caller_spec,
+            caller_qn=caller_spec[2],
+            module_qn=module_qn,
+            local_var_types=local_var_types,
+            outer_names=set(enclosing) | set(own_params),
+            lang_config=lang_config,
+            prop_names=prop_names,
+        )
+        scope = _JsTsAccessorScope(
+            var_types=base_types,
+            type_params=active_tps,
+            class_ctx=class_context,
+        )
+        roots = (
+            [caller_node]
+            if (include_root or caller_node.type == "program")
+            else list(caller_node.children)
+        )
+        self._walk_js_ts_accessor_roots(roots, ctx, scope)
+
+    def _emit_js_ts_accessor_targets(
+        self,
+        caller_spec: tuple[str, str, str],
+        caller_qn: str | None,
+        res_label: str,
+        targets: list[str],
+    ) -> None:
+        self._resolution = (
+            cs.EdgeResolution.OVERLOAD if len(targets) > 1 else cs.EdgeResolution.EXACT
+        )
+        for target_qn in targets:
+            if target_qn != caller_qn:
+                self._emit_rel(
                     caller_spec,
-                    caller_qn,
-                    module_qn,
-                    local_var_types,
-                    class_context,
-                    prop_names,
-                    seen,
+                    cs.RelationshipType.REFERENCES,
+                    (res_label, cs.KEY_QUALIFIED_NAME, target_qn),
                 )
-            stack.extend(node.children)
+
+    def _resolve_js_ts_accessor(
+        self,
+        node: Node,
+        name: str,
+        module_qn: str,
+        scope: _JsTsAccessorScope,
+    ) -> tuple[str, str, bool] | None:
+        recv, cast_type = _peel_ts_getter_receiver(
+            node.child_by_field_name(cs.FIELD_OBJECT)
+        )
+        if cast_type is None and recv is not None and recv.type == cs.TS_SUPER:
+            if not scope.class_ctx or not self._js_this_binds_to_enclosing_class(node):
+                return None
+            resolved = self._resolver._resolve_inherited_method(scope.class_ctx, name)
+            if resolved is None:
+                return None
+            return resolved[0], resolved[1], self._js_ts_is_static_context(node)
+        target = self._js_ts_getter_read_class_qn(node, module_qn, scope)
+        if target is None:
+            return None
+        class_qn, is_static = target
+        resolved = self._resolver._try_resolve_method(class_qn, name)
+        if resolved is None:
+            return None
+        registry = self._resolver.function_registry
+        variants = registry.variants(resolved[1])
+        if not any(registry.is_static(v) == is_static for v in variants):
+            inherited = self._resolver._resolve_inherited_method(class_qn, name)
+            if inherited is not None:
+                return inherited[0], inherited[1], is_static
+        return resolved[0], resolved[1], is_static
 
     def _emit_js_ts_getter_read(
         self,
         node: Node,
-        caller_spec: tuple[str, str, str],
-        caller_qn: str | None,
-        module_qn: str,
-        local_var_types: dict[str, str] | None,
-        class_context: str | None,
-        prop_names: set[str],
-        seen: set[str],
+        ctx: _JsTsAccessorWalkCtx,
+        scope: _JsTsAccessorScope,
     ) -> None:
         registry = self._resolver.function_registry
         prop = node.child_by_field_name(cs.FIELD_PROPERTY)
-        if (
-            not self._js_ts_member_is_write_target(node)
-            and prop is not None
-            and (name := safe_decode_text(prop)) in prop_names
-            and (
-                class_qn := self._js_ts_getter_read_class_qn(
-                    node, class_context, local_var_types, module_qn
-                )
+        if prop is None or (name := safe_decode_text(prop)) not in ctx.prop_names:
+            return
+        # Resolve the accessor on the receiver's class OR an ancestor (or the
+        # base class alone for `super.prop`); emit only when the resolved
+        # target has getter/setter variants on the matching static/instance side.
+        resolved = self._resolve_js_ts_accessor(node, name, ctx.module_qn, scope)
+        if resolved is None:
+            return
+        res_label, res_qn, is_static = resolved
+        variants = registry.variants(res_qn)
+        getters = [
+            v
+            for v in variants
+            if registry.is_property(v) and registry.is_static(v) == is_static
+        ]
+        setters = [
+            v
+            for v in variants
+            if registry.is_setter(v) and registry.is_static(v) == is_static
+        ]
+        if not getters and not setters:
+            return
+        reads, writes = self._js_ts_member_access_kind(node)
+        if reads and getters:
+            self._emit_js_ts_accessor_targets(
+                ctx.caller_spec, ctx.caller_qn, res_label, getters
             )
-        ):
-            # Resolve the getter on the receiver's class OR an ancestor
-            # (an inherited getter still invokes real code); emit only
-            # when the resolved target is a registered property, so a
-            # same-named data field or regular method never links.
-            resolved = self._resolver._try_resolve_method(class_qn, name)
-            if resolved is not None and registry.is_property(resolved[1]):
-                res_label, res_qn = resolved
-                for target_qn in registry.variants(res_qn):
-                    if target_qn != caller_qn and target_qn not in seen:
-                        seen.add(target_qn)
-                        self._emit_rel(
-                            caller_spec,
-                            cs.RelationshipType.REFERENCES,
-                            (res_label, cs.KEY_QUALIFIED_NAME, target_qn),
-                        )
+        if writes and setters:
+            self._emit_js_ts_accessor_targets(
+                ctx.caller_spec, ctx.caller_qn, res_label, setters
+            )
 
     def _ancestor_function_name(
         self, function_node: Node, lang_config: LanguageSpec

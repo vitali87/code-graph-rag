@@ -1397,6 +1397,22 @@ class _StatefulIngestor:
                         }
                     )
             return rows
+        if query == cq.CYPHER_CONTEXT_LEXICAL_CANDIDATES:
+            for (label, node_qn), props in self.nodes.items():
+                if label not in _DEFINITION_LABELS:
+                    continue
+                if not _str(node_qn).startswith(prefix):
+                    continue
+                rows.append(
+                    {
+                        cs.KEY_LABEL: label,
+                        cs.KEY_QUALIFIED_NAME: _result(node_qn),
+                        cs.KEY_NAME: _result(props.get(cs.KEY_NAME)),
+                        cs.KEY_PATH: _result(props.get(cs.KEY_PATH)),
+                        cs.KEY_DOCSTRING: _result(props.get(cs.KEY_DOCSTRING)),
+                    }
+                )
+            return rows
         absolute = _str(params.get(cs.KEY_ABSOLUTE_PATH))
         module = cs.NodeLabel.MODULE.value
         for doc_id, edges in self._out.items():
@@ -1622,6 +1638,7 @@ class _StatefulIngestor:
                 cq.CYPHER_CONTEXT_HOTNESS
                 | cq.CYPHER_CONTEXT_TYPES
                 | cq.CYPHER_CONTEXT_DOC_SECTIONS
+                | cq.CYPHER_CONTEXT_LEXICAL_CANDIDATES
             ):
                 return self._context_rows(query, params or {})
             case cs.CYPHER_ALL_FOLDER_PATHS:
