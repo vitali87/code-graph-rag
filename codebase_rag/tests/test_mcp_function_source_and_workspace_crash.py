@@ -1,4 +1,4 @@
-"""Issues #2758 and #3009: gate get_function_source on semantic extra and workspace crash/flow tools."""
+"""Issues #2758 and #3009: get_function_source by qualified_name/node_id and workspace crash/flow tools."""
 
 from __future__ import annotations
 
@@ -8,11 +8,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag import tool_errors as te
+from codebase_rag.config import settings
 from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.mcp.tools import MCPToolsRegistry
+from codebase_rag.mcp.tools import MCPToolsRegistry, _plain_function
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tools.semantic_search import create_semantic_search_tool
 from codebase_rag.workspaces import WorkspaceConfig, WorkspaceRepo
 
 pytestmark = [pytest.mark.anyio]
@@ -31,37 +34,116 @@ def _make_workspace(
     return WorkspaceConfig(name="wsdbg", repos=repos)
 
 
-class TestGetFunctionSourceGating:
-    def test_get_function_source_and_semantic_search_advertised_together(
-        self, tmp_path: Path
+class TestGetFunctionSourceAndSemanticNodeId:
+    async def test_get_function_source_works_by_qualified_name_without_semantic_extra(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        (tmp_path / "app.py").write_text("def main(): pass\n", encoding="utf-8")
+        monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "1")
+        monkeypatch.setattr(settings, "SKIP_EMBEDDINGS", True)
+        repo = tmp_path / "sample_repo"
+        repo.mkdir()
+        (repo / "math_ops.py").write_text(
+            "def add_numbers(a: int, b: int) -> int:\n    return a + b\n",
+            encoding="utf-8",
+        )
+        other = tmp_path / "other_repo"
+        other.mkdir()
+        (other / "secret.py").write_text(
+            "def hidden():\n    return 0\n", encoding="utf-8"
+        )
 
-        with patch(
-            "codebase_rag.mcp.tools.has_semantic_dependencies", return_value=False
-        ):
-            reg_off = MCPToolsRegistry(
-                project_root=str(tmp_path),
-                ingestor=MagicMock(),
-                cypher_gen=MagicMock(),
-            )
-        off_names = {s.name for s in reg_off.get_tool_schemas()}
-        assert cs.MCPToolName.SEMANTIC_SEARCH not in off_names
-        assert cs.MCPToolName.GET_FUNCTION_SOURCE not in off_names
-        assert reg_off.get_tool_handler(cs.MCPToolName.GET_FUNCTION_SOURCE) is None
+        parsers, queries = load_parsers()
+        with MemgraphIngestor(
+            "localhost",
+            7687,
+            dialect=get_dialect(DIALECT_SQLITE),
+            sqlite_path=str(tmp_path / "src.sqlite"),
+        ) as ingestor:
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name="sample_repo",
+            ).run(force=True)
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=other,
+                parsers=parsers,
+                queries=queries,
+                project_name="other_repo",
+            ).run(force=True)
 
-        with patch(
-            "codebase_rag.mcp.tools.has_semantic_dependencies", return_value=True
-        ):
-            reg_on = MCPToolsRegistry(
-                project_root=str(tmp_path),
-                ingestor=MagicMock(),
-                cypher_gen=MagicMock(),
+            with patch(
+                "codebase_rag.mcp.tools.has_semantic_dependencies", return_value=False
+            ):
+                reg = MCPToolsRegistry(
+                    project_root=str(repo),
+                    ingestor=ingestor,
+                    cypher_gen=MagicMock(),
+                )
+            names = {s.name for s in reg.get_tool_schemas()}
+            assert cs.MCPToolName.SEMANTIC_SEARCH not in names
+            assert cs.MCPToolName.GET_FUNCTION_SOURCE in names
+
+            # Works by qualified_name (from resolve/callers/definition/etc.) without semantic_search.
+            src = await reg.get_function_source(
+                qualified_name="sample_repo.math_ops.add_numbers"
             )
-        on_names = {s.name for s in reg_on.get_tool_schemas()}
-        assert cs.MCPToolName.SEMANTIC_SEARCH in on_names
-        assert cs.MCPToolName.GET_FUNCTION_SOURCE in on_names
-        assert reg_on.get_tool_handler(cs.MCPToolName.GET_FUNCTION_SOURCE) is not None
+            assert not isinstance(src, te.ToolFailure)
+            assert "def add_numbers(a: int, b: int) -> int:" in src
+            assert "return a + b" in src
+
+            # Missing target or passing both returns ToolFailure.
+            missing = await reg.get_function_source()
+            assert isinstance(missing, te.ToolFailure)
+            both = await reg.get_function_source(
+                node_id=1, qualified_name="sample_repo.math_ops.add_numbers"
+            )
+            assert isinstance(both, te.ToolFailure)
+
+            # Unknown qualified_name returns ToolFailure.
+            unknown = await reg.get_function_source(
+                qualified_name="sample_repo.math_ops.does_not_exist"
+            )
+            assert isinstance(unknown, te.ToolFailure)
+
+            # Workspace scoping refuses definitions outside the workspace.
+            ws = WorkspaceConfig(
+                name="only_sample",
+                repos=[
+                    WorkspaceRepo(path=str(repo.resolve()), project_name="sample_repo")
+                ],
+            )
+            ws_reg = MCPToolsRegistry(
+                project_root=str(repo),
+                ingestor=ingestor,
+                cypher_gen=MagicMock(),
+                workspace=ws,
+            )
+            refused = await ws_reg.get_function_source(
+                qualified_name="other_repo.secret.hidden"
+            )
+            assert isinstance(refused, te.ToolFailure)
+
+    async def test_semantic_search_output_includes_node_id(self) -> None:
+        fake_results = [
+            {
+                "node_id": 42,
+                "qualified_name": "proj.mod.verify",
+                "name": "verify",
+                "type": "Function",
+                "score": 0.912,
+            }
+        ]
+        tool = create_semantic_search_tool(MagicMock())
+        with patch(
+            "codebase_rag.tools.semantic_search.semantic_code_search",
+            return_value=fake_results,
+        ):
+            output = await _plain_function(tool)(query="verify token")
+        assert "proj.mod.verify" in output
+        assert "node_id: 42" in output
 
 
 class TestWorkspaceCrashAndFlowTools:
@@ -84,6 +166,7 @@ class TestWorkspaceCrashAndFlowTools:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "1")
+        monkeypatch.setattr(settings, "SKIP_EMBEDDINGS", True)
         pytb = tmp_path / "pytb"
         (pytb / "shop").mkdir(parents=True)
         (pytb / "shop" / "__init__.py").write_text("", encoding="utf-8")
@@ -191,6 +274,18 @@ class TestWorkspaceCrashAndFlowTools:
             assert any(
                 f["qualified_name"] == "pytb2_p.billing.calc.ratio"
                 for f in explained_explicit["frames"]
+            )
+
+            # Relative path_prefix_map target (".") infers the unique matching workspace repo
+            # rather than resolving against the server's outside CWD.
+            explained_relative = await reg_outside.explain_traceback(
+                container_tb,
+                path_prefix_map={"/app": "."},
+            )
+            assert cs.DICT_KEY_ERROR not in explained_relative, explained_relative
+            assert any(
+                f["qualified_name"] == "pytb2_p.billing.calc.ratio"
+                for f in explained_relative["frames"]
             )
 
             # 3. Unknown project outside the workspace is refused cleanly.

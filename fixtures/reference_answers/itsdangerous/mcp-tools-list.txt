@@ -855,11 +855,12 @@
       "properties": {
         "node_id": {
           "type": "integer"
+        },
+        "qualified_name": {
+          "type": "string"
         }
       },
-      "required": [
-        "node_id"
-      ],
+      "required": [],
       "type": "object"
     },
     "name": "get_function_source"
@@ -881,6 +882,9 @@
   {
     "inputSchema": {
       "properties": {
+        "project": {
+          "type": "string"
+        },
         "sink_qualified_name": {
           "type": "string"
         },
@@ -905,6 +909,9 @@
           },
           "type": "object"
         },
+        "project": {
+          "type": "string"
+        },
         "traceback_text": {
           "type": "string"
         }
@@ -924,6 +931,9 @@
             "type": "string"
           },
           "type": "object"
+        },
+        "project": {
+          "type": "string"
         },
         "traceback_text": {
           "type": "string"

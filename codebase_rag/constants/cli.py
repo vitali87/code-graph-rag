@@ -1855,7 +1855,10 @@ MSG_SEMANTIC_SOURCE_UNAVAILABLE = (
 )
 MSG_SEMANTIC_SOURCE_FORMAT = "Source code for node ID {id}:\n\n```\n{code}\n```"
 MSG_SEMANTIC_RESULT_HEADER = "Found {count} semantic matches for '{query}':\n\n"
-MSG_SEMANTIC_RESULT_FOOTER = "\n\nUse the qualified names above with other tools to get more details or source code."
+MSG_SEMANTIC_RESULT_FOOTER = (
+    "\n\nUse the qualified names or node IDs above with get_function_source or "
+    "other tools to get more details or source code."
+)
 SEMANTIC_BATCH_SIZE = 100
 SEMANTIC_TYPE_UNKNOWN = "Unknown"
 

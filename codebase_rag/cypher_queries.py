@@ -965,6 +965,13 @@ ORDER BY coalesce(n.path, m.path)
 LIMIT 1
 """
 
+CYPHER_GET_DEFINITION_NODE_ID = f"""
+MATCH (n) WHERE n.qualified_name = $qn AND {_any_label("n", _GRAPH_DEFINITION_LABELS)}
+RETURN id(n) AS node_id
+ORDER BY id(n)
+LIMIT 1
+"""
+
 
 # Trace-ingestion fetches: every callable (plus Module, for module-level
 # callers) of one project, and the statically discovered CALLS pairs so

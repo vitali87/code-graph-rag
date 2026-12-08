@@ -1032,25 +1032,6 @@ class MCPToolsRegistry:
                 handler=self.semantic_search,
                 returns_json=False,
             )
-            # Companion to semantic_search (#2758): its node_id comes from
-            # semantic_search results, so only advertise it when semantic
-            # search is available.
-            self._tools[cs.MCPToolName.GET_FUNCTION_SOURCE] = ToolMetadata(
-                name=cs.MCPToolName.GET_FUNCTION_SOURCE,
-                description=td.MCP_TOOLS[cs.MCPToolName.GET_FUNCTION_SOURCE],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={
-                        cs.MCPParamName.NODE_ID: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.INTEGER,
-                            description=td.MCP_PARAM_NODE_ID,
-                        )
-                    },
-                    required=[cs.MCPParamName.NODE_ID],
-                ),
-                handler=self.get_function_source,
-                returns_json=False,
-            )
 
         if self._structural_available:
             self._tools[cs.MCPToolName.STRUCTURAL_SEARCH] = ToolMetadata(
@@ -1133,6 +1114,29 @@ class MCPToolsRegistry:
                 required=[],
             ),
             handler=self.find_duplicate_code,
+            returns_json=False,
+        )
+        # Unconditional: reads the graph only, accepting either a graph node_id
+        # (from run_cypher or semantic_search) or a qualified_name (from
+        # resolve, callers, definition, find_duplicate_code, etc.; #2758).
+        self._tools[cs.MCPToolName.GET_FUNCTION_SOURCE] = ToolMetadata(
+            name=cs.MCPToolName.GET_FUNCTION_SOURCE,
+            description=td.MCP_TOOLS[cs.MCPToolName.GET_FUNCTION_SOURCE],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.NODE_ID: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.INTEGER,
+                        description=td.MCP_PARAM_NODE_ID,
+                    ),
+                    cs.MCPParamName.QUALIFIED_NAME: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.STRING,
+                        description=td.MCP_PARAM_QUALIFIED_NAME,
+                    ),
+                },
+                required=[],
+            ),
+            handler=self.get_function_source,
             returns_json=False,
         )
 
@@ -2774,22 +2778,74 @@ class MCPToolsRegistry:
             return result
         return str(result)
 
-    async def get_function_source(self, node_id: int) -> str:
-        """Fetch a function's source by graph node id (issue #1342).
+    def _function_source_guard_project(self, qualified_name: str | None) -> str:
+        if qualified_name is not None and self.workspace is not None:
+            for name in sorted(self.workspace.project_names(), key=len, reverse=True):
+                if qualified_name == name or qualified_name.startswith(
+                    f"{name}{cs.SEPARATOR_DOT}"
+                ):
+                    return name
+        if self.workspace is not None and (
+            default := self._workspace_default_project()
+        ):
+            return default
+        return derive_project_name(Path(self.project_root))
+
+    def _resolve_function_source_node_id(
+        self, qualified_name: str
+    ) -> tuple[int | None, str | None]:
+        """Resolve a definition `qualified_name` to its graph `node_id` (#2758)."""
+        if (refusal := self._workspace_source_refusal(qualified_name)) is not None:
+            return None, te.ToolFailure(refusal)
+        rows = self.ingestor.fetch_all(
+            cq.CYPHER_GET_DEFINITION_NODE_ID,
+            {cs.KEY_QN: qualified_name},
+        )
+        node_id = rows[0].get(cs.KEY_NODE_ID) if rows else None
+        if type(node_id) is not int:
+            return None, te.failure(
+                cs.MCP_FUNCTION_SOURCE_QN_NOT_FOUND.format(
+                    qualified_name=qualified_name
+                )
+            )
+        return node_id, None
+
+    async def get_function_source(
+        self,
+        node_id: int | None = None,
+        qualified_name: str | None = None,
+    ) -> str:
+        """Fetch a definition's source by graph node id or qualified name (#1342, #2758).
 
         A node id is only meaningful within one generation of the graph, so
         the lookup must not straddle a rebuild that could reassign it.
         """
-        # A node id from a partial graph may name a node that the completed
-        # index would not have produced at all.
+        if node_id is None and not qualified_name:
+            return te.failure(cs.MCP_FUNCTION_SOURCE_TARGET_REQUIRED)
+        if node_id is not None and qualified_name is not None:
+            return te.failure(cs.MCP_FUNCTION_SOURCE_TARGET_EXCLUSIVE)
+        guard_project = self._function_source_guard_project(qualified_name)
+        # A node id or name from a partial graph may name a node that the
+        # completed index would not have produced at all.
         async with self._ingestor_lock:
             if refusal := await _run_in_thread(
                 self._incomplete_refusal,
-                derive_project_name(Path(self.project_root)),
+                guard_project,
                 cs.MCPToolName.GET_FUNCTION_SOURCE,
             ):
                 return refusal
-            result = await _plain_function(self._function_source_tool)(node_id=node_id)
+            resolved_id = node_id
+            if resolved_id is None:
+                assert qualified_name is not None
+                resolved_id, err = await _run_in_thread(
+                    self._resolve_function_source_node_id, qualified_name
+                )
+                if err is not None:
+                    return err
+                assert resolved_id is not None
+            result = await _plain_function(self._function_source_tool)(
+                node_id=resolved_id
+            )
         if isinstance(result, te.ToolFailure):
             return result
         return str(result)
@@ -3339,24 +3395,36 @@ class MCPToolsRegistry:
                     return repo.repo_path()
         return Path(self.project_root)
 
-    def _match_workspace_repo_for_path(
+    def _match_workspace_repos_for_path(
         self, raw_path: str, path_prefix_map: dict[str, str] | None
-    ) -> tuple[str, Path] | None:
+    ) -> list[tuple[str, Path]]:
         assert self.workspace is not None
         candidate_str = _apply_prefix_map(raw_path, path_prefix_map)
-        try:
-            candidate = Path(candidate_str).resolve()
-        except OSError:
-            return None
-        matches: list[tuple[int, str, Path]] = []
+        candidate_path = Path(candidate_str)
+        if candidate_path.is_absolute():
+            try:
+                resolved = candidate_path.resolve()
+            except OSError:
+                return []
+            matches = [
+                (len(root.parts), repo.project_name, root)
+                for repo in self.workspace.repos
+                if resolved.is_relative_to(root := repo.repo_path().resolve())
+            ]
+            if not matches:
+                return []
+            _depth, proj, root = max(matches, key=lambda item: item[0])
+            return [(proj, root)]
+        relative_matches: list[tuple[str, Path]] = []
         for repo in self.workspace.repos:
-            repo_root = repo.repo_path().resolve()
-            if candidate.is_relative_to(repo_root):
-                matches.append((len(repo_root.parts), repo.project_name, repo_root))
-        if not matches:
-            return None
-        _depth, proj, root = max(matches, key=lambda item: item[0])
-        return proj, root
+            root = repo.repo_path().resolve()
+            try:
+                resolved = (root / candidate_path).resolve()
+            except OSError:
+                continue
+            if resolved.is_relative_to(root) and resolved.is_file():
+                relative_matches.append((repo.project_name, root))
+        return relative_matches
 
     def _infer_workspace_traceback_repo(
         self, traceback_text: str, path_prefix_map: dict[str, str] | None
@@ -3368,9 +3436,10 @@ class MCPToolsRegistry:
         parsed = parse_python_traceback(traceback_text)
         found: dict[str, Path] = {}
         for frame in _every_frame(parsed):
-            matched = self._match_workspace_repo_for_path(frame.path, path_prefix_map)
-            if matched is not None:
-                found[matched[0]] = matched[1]
+            for proj, root in self._match_workspace_repos_for_path(
+                frame.path, path_prefix_map
+            ):
+                found[proj] = root
         if len(found) == 1:
             return next(iter(found.items()))
         return None

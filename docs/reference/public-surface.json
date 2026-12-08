@@ -5446,11 +5446,12 @@
         "properties": {
           "node_id": {
             "type": "integer"
+          },
+          "qualified_name": {
+            "type": "string"
           }
         },
-        "required": [
-          "node_id"
-        ],
+        "required": [],
         "type": "object"
       },
       "annotations": {
@@ -5460,7 +5461,7 @@
         "open_world_hint": false
       },
       "served_read_only": true,
-      "needs_extra": "semantic"
+      "needs_extra": null
     },
     {
       "name": "glosses",
