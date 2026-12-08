@@ -121,9 +121,7 @@ _CYPHER_DANGEROUS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 # (`-[r:R WHERE 1 IN [1]]->+`) do not terminate the bracket early.
 _REL_BRACKET_OPEN = re.compile(r"-\s*\[")
 _VARLEN_BOUNDS = re.compile(r"\s*(\d*)\s*(\.\.\s*(\d*))?")
-_REL_ARROW_QUANTIFIER = re.compile(
-    r"\s*(?:->|-)\s*(?:([+*])|\{\s*(\d*)\s*(?:(,\s*(\d*)\s*))?\})"
-)
+_REL_ARROW_QUANTIFIER = re.compile(r"\s*->?\s*(?:([+*])|\{([0-9,\s]*)\})")
 # Match a Cypher relationship between node patterns inside a QPP:
 # `(a)-[:R]->(b)`, `(a)<-[:R]-(b)`, `(a)-[:R]-(b)`, `(a)-->(b)`, `(a)<--(b)`,
 # `(a)--(b)`. Uses `-{2}` rather than a literal HTML-comment closer so static
@@ -131,9 +129,7 @@ _REL_ARROW_QUANTIFIER = re.compile(
 _QPP_BARE_REL_PATTERN = re.compile(r"\)\s*<?-{2}>?\s*\(")
 _QPP_NODE_REL_OPEN = re.compile(r"\)\s*<?-\s*\[")
 _QPP_REL_CLOSE_NODE = re.compile(r"\s*->?\s*\(")
-_QPP_QUANTIFIER_PATTERN = re.compile(
-    r"\s*(?:([+*])|\{\s*(\d*)\s*(?:(,\s*(\d*)\s*))?\})"
-)
+_QPP_QUANTIFIER_PATTERN = re.compile(r"\s*(?:([+*])|\{([0-9,\s]*)\})")
 _QPP_PRECEDING_KEYWORDS = frozenset(
     {
         "MATCH",
@@ -193,17 +189,19 @@ def _validate_no_memory_limit_override(query: str) -> None:
 
 def _check_quantifier_bounds(
     star_or_plus: str | None,
-    lower_raw: str | None,
-    has_comma: str | None,
-    upper_raw: str | None,
+    braced_body: str | None,
     query: str,
 ) -> None:
     if star_or_plus is not None:
         raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
-    upper_str = upper_raw if has_comma is not None else lower_raw
-    if not upper_str:
-        raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
-    if int(upper_str) > cs.CYPHER_MAX_PATH_HOPS:
+    if braced_body is None:
+        return
+    parts = [part.strip() for part in braced_body.split(",")]
+    if len(parts) > 2 or any(part and not part.isdigit() for part in parts):
+        return
+    lower_raw = parts[0]
+    upper_raw = parts[1] if len(parts) == 2 else parts[0]
+    if not upper_raw or int(upper_raw) > cs.CYPHER_MAX_PATH_HOPS:
         raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
     if lower_raw and int(lower_raw) > cs.CYPHER_MAX_PATH_HOPS:
         raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
@@ -236,12 +234,12 @@ def _first_top_level_star(body: str) -> int:
 
 def _check_varlen_bounds(body: str, star_idx: int, query: str) -> None:
     bounds = _VARLEN_BOUNDS.match(body, star_idx + 1)
-    upper_str = (
-        bounds.group(3)
-        if bounds and bounds.group(2)
-        else (bounds.group(1) if bounds else "")
-    )
-    lower_str = bounds.group(1) if bounds else ""
+    if bounds is None:
+        lower_str = ""
+        upper_str = ""
+    else:
+        lower_str = bounds.group(1)
+        upper_str = bounds.group(3) if bounds.group(2) else bounds.group(1)
     if not upper_str or int(upper_str) > cs.CYPHER_MAX_PATH_HOPS:
         raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
     if lower_str and int(lower_str) > cs.CYPHER_MAX_PATH_HOPS:
@@ -286,13 +284,7 @@ def _check_qpp_span(
     if not _has_qpp_relationship(masked, open_idx + 1, close_idx, bracket_pairs):
         return
     if quant := _QPP_QUANTIFIER_PATTERN.match(masked, close_idx + 1):
-        _check_quantifier_bounds(
-            quant.group(1),
-            quant.group(2),
-            quant.group(3),
-            quant.group(4),
-            query,
-        )
+        _check_quantifier_bounds(quant.group(1), quant.group(2), query)
 
 
 def _check_quantified_path_patterns(
@@ -324,13 +316,7 @@ def _validate_no_unbounded_paths(query: str) -> None:
         if star_idx != -1:
             _check_varlen_bounds(body, star_idx, query)
         if quant := _REL_ARROW_QUANTIFIER.match(masked, close_idx + 1):
-            _check_quantifier_bounds(
-                quant.group(1),
-                quant.group(2),
-                quant.group(3),
-                quant.group(4),
-                query,
-            )
+            _check_quantifier_bounds(quant.group(1), quant.group(2), query)
     _check_quantified_path_patterns(masked, bracket_pairs, query)
 
 

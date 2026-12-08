@@ -37,56 +37,50 @@ from .services.cypher_guard import mask_literals_and_comments
 from .types_defs import ResultRow
 
 _TRAILING_MEMORY_LIMIT_RE = re.compile(
-    r"\bQUERY\s+MEMORY\s+LIMIT\s+(?:UNLIMITED|(\d+)\s*(KB|MB|GB|B)?)\s*;?\s*$",
+    r"\bQUERY\s+MEMORY\s+LIMIT\s+(?:UNLIMITED|(\d+)(?:\s*(KB|MB|GB|B))?)$",
     re.IGNORECASE,
 )
+
+
+def _skip_quoted(text: str, start: int) -> int:
+    """Advance past a single-, double-, or backtick-quoted span from ``start``."""
+    quote = text[start]
+    i = start + 1
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        if ch == "\\" and quote != "`" and i + 1 < length:
+            i += 2
+            continue
+        if ch == quote:
+            if quote == "`" and i + 1 < length and text[i + 1] == "`":
+                i += 2
+                continue
+            return i + 1
+        i += 1
+    return length
 
 
 def _ends_with_line_comment(text: str) -> bool:
     """Whether ``text`` terminates inside an unclosed ``//`` line comment."""
     i = 0
     length = len(text)
-    quote: str | None = None
-    in_block = False
-    in_line = False
     while i < length:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < length else ""
-        if in_line:
-            if ch == "\n":
-                in_line = False
-            i += 1
-            continue
-        if in_block:
-            if ch == "*" and nxt == "/":
-                in_block = False
-                i += 2
-            else:
-                i += 1
-            continue
-        if quote is not None:
-            if ch == "\\" and quote != "`" and i + 1 < length:
-                i += 2
-                continue
-            if ch == quote:
-                if quote == "`" and nxt == "`":
-                    i += 2
-                    continue
-                quote = None
-            i += 1
-            continue
-        if ch in ("'", '"', "`"):
-            quote = ch
-            i += 1
-        elif ch == "/" and nxt == "/":
-            in_line = True
-            i += 2
-        elif ch == "/" and nxt == "*":
-            in_block = True
-            i += 2
+        if text[i] in ("'", '"', "`"):
+            i = _skip_quoted(text, i)
+        elif text.startswith("//", i):
+            newline = text.find("\n", i + 2)
+            if newline == -1:
+                return True
+            i = newline + 1
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end == -1:
+                return False
+            i = end + 2
         else:
             i += 1
-    return in_line
+    return False
 
 
 # Engine identifiers, used by settings and by the registry below.
@@ -204,7 +198,10 @@ class MemgraphDialect:
         masked = mask_literals_and_comments(
             query, unquote_identifiers=False, preserve_length=True
         )
-        if match := _TRAILING_MEMORY_LIMIT_RE.search(masked):
+        trimmed = masked.rstrip()
+        if trimmed.endswith(CYPHER_SEMICOLON):
+            trimmed = trimmed[: -len(CYPHER_SEMICOLON)].rstrip()
+        if match := _TRAILING_MEMORY_LIMIT_RE.search(trimmed):
             raw_num, raw_unit = match.group(1), match.group(2)
             if raw_num is not None:
                 unit_key = (raw_unit or "MB").upper()
