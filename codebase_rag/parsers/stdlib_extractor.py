@@ -436,40 +436,28 @@ def _is_known_installed_root(module_name: str) -> bool:
     return exists
 
 
+def _stdlib_module_has_entity(module_parts: tuple[str, ...], entity_name: str) -> bool:
+    info = _static_module_info(_stdlib_roots(), module_parts, True)
+    if info is not None:
+        return entity_name in info[0]
+    if len(module_parts) != 1:
+        return False
+    c_exports = _stdlib_c_extension_exports(module_parts[0])
+    if c_exports:
+        return entity_name in c_exports
+    return entity_name.isidentifier() and not entity_name.startswith(cs.CHAR_UNDERSCORE)
+
+
 def _python_module_has_entity(module_parts: tuple[str, ...], entity_name: str) -> bool:
     # Static classification only: never call `importlib.import_module` on
     # names extracted from an untrusted repository or third-party package.
     top = module_parts[0]
     if len(module_parts) == 1 and (top, entity_name) in cs.PY_STDLIB_SUBMODULE_ATTRS:
         return False
-
     if top in sys.stdlib_module_names:
-        info = _static_module_info(_stdlib_roots(), module_parts, True)
-        if info is not None:
-            names, submodules = info
-            if entity_name in names:
-                return True
-            if entity_name in submodules:
-                return False
-            return False
-        if len(module_parts) == 1:
-            c_exports = _stdlib_c_extension_exports(top)
-            if c_exports:
-                return entity_name in c_exports
-            return entity_name.isidentifier() and not entity_name.startswith(
-                cs.CHAR_UNDERSCORE
-            )
-        return False
-
+        return _stdlib_module_has_entity(module_parts, entity_name)
     info = _static_module_info(_installed_package_roots(), module_parts, False)
-    if info is None:
-        return False
-    names, submodules = info
-    if entity_name in names:
-        return True
-    if entity_name in submodules:
-        return False
-    return False
+    return info is not None and entity_name in info[0]
 
 
 class StdlibCacheStats(TypedDict):
