@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from loguru import logger
@@ -52,7 +53,7 @@ _PROPERTY_READ_RE = re.compile(r"\b([A-Z_][A-Z0-9_]*)\.([A-Z_][A-Z0-9_]*)")
 # MEASURED without any property being read, so it needs attributing too.
 # `count(b.name)` is caught by the property-read pattern instead.
 _AGGREGATED_ENTITY_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\(\s*(?:DISTINCT\s+)?([A-Z_][A-Z0-9_]*)\s*\)"
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(\s*(?:DISTINCT\s+)?([A-Z_][A-Z0-9_]*)\s*\)"
 )
 
 # Any entity MEASURED by an aggregate, in either spelling: `count(b)` and
@@ -60,7 +61,7 @@ _AGGREGATED_ENTITY_RE = re.compile(
 # optional tail on one pattern rather than a second alternative, so the two
 # forms cannot drift apart and the captured group is the entity either way.
 _AGGREGATED_READ_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\(\s*(?:DISTINCT\s+)?"
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(\s*(?:DISTINCT\s+)?"
     r"([A-Z_][A-Z0-9_]*)(?:\.[A-Z_][A-Z0-9_]*)?\s*\)"
 )
 
@@ -69,7 +70,7 @@ _AGGREGATED_READ_RE = re.compile(
 # themselves, so the restriction that bounds a count does not make a
 # collect safe to exempt (issue #1843).
 _MAGNITUDE_AGGREGATED_ENTITY_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX)\(\s*(?:DISTINCT\s+)?([A-Z_][A-Z0-9_]*)\s*\)"
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX)\s*\(\s*(?:DISTINCT\s+)?([A-Z_][A-Z0-9_]*)\s*\)"
 )
 
 # Every aggregate and whatever it is applied to, so the operand can be
@@ -83,11 +84,11 @@ _MAGNITUDE_AGGREGATED_ENTITY_RE = re.compile(
 # DISTINCT, so removing the prefix removes the ambiguity rather than tuning
 # around it. The sibling patterns do not share the defect: their captures are
 # `[A-Z_][A-Z0-9_]*`, which cannot match whitespace, so nothing overlaps.
-_AGGREGATE_OPERAND_RE = re.compile(r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\(([^)]*)\)")
+_AGGREGATE_OPERAND_RE = re.compile(r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(([^)]*)\)")
 
 # A term that is NOTHING BUT one aggregate call, alias already stripped. Used
 # to reject an aggregate sharing its term with anything else.
-_SOLE_AGGREGATE_RE = re.compile(r"\s*(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\([^)]*\)\s*")
+_SOLE_AGGREGATE_RE = re.compile(r"\s*(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\([^)]*\)\s*")
 
 # What an operand must BE for its contributors to be checkable: an alias this
 # analysis can bind, optionally with one property. Cypher's boolean and null
@@ -143,9 +144,62 @@ _PROJECT_NAME_RE = re.compile(
     rf".+{cs.PROJECT_NAME_DIGEST_MARKER}[0-9a-f]{{{cs.PROJECT_NAME_DIGEST_LEN}}}"
 )
 
+_NODE_ALIAS_RE = re.compile(r"^\s*([A-Za-z_]\w*)\b", re.ASCII)
+_MATCH_CLAUSE_SPLIT_RE = re.compile(
+    r"\b(OPTIONAL\s+MATCH|MATCH|WHERE)\b", re.IGNORECASE
+)
+_AGGREGATE_CALL_RE = re.compile(
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(", re.IGNORECASE
+)
+_AGGREGATED_READ_CI_RE = re.compile(
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(\s*(?:DISTINCT\s+)?"
+    r"([A-Za-z_][A-Za-z0-9_]*)(?:\.[A-Za-z_][A-Za-z0-9_]*)?\s*\)",
+    re.IGNORECASE,
+)
+_AGGREGATED_ENTITY_CI_RE = re.compile(
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(\s*(?:DISTINCT\s+)?"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*\)",
+    re.IGNORECASE,
+)
+_MAGNITUDE_AGGREGATED_ENTITY_CI_RE = re.compile(
+    r"\b(?:COUNT|SUM|AVG|MIN|MAX)\s*\(\s*(?:DISTINCT\s+)?"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*\)",
+    re.IGNORECASE,
+)
+
+
+def has_aggregate_call(text: str) -> bool:
+    """Whether `text` contains a Cypher aggregate call, allowing whitespace before `(`."""
+    return _AGGREGATE_CALL_RE.search(text) is not None
+
+
+_PROPERTY_READ_CI_RE = re.compile(r"\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\b", re.ASCII)
+_PAGINATION_RE = re.compile(r"\b(?:SKIP|LIMIT)\b", re.IGNORECASE)
+_POST_RETURN_CI_RE = re.compile(_POST_RETURN_RE.pattern, re.IGNORECASE)
+_PLAIN_RETURN_TERM_RE = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)"
+    r"(?:\s+[Aa][Ss]\s+([A-Za-z_][A-Za-z0-9_]*))?\s*$"
+)
+_TARGET_QN_TOKEN = "TARGET_QN"
+
+
+@dataclass(frozen=True)
+class EntityAttribution:
+    """Columns projected for one entity in a plain RETURN clause."""
+
+    qn_column: str
+    target_qn_column: str | None = None
+    other_columns: tuple[str, ...] = ()
+    optional: bool = False
+
 
 def scope_rows_to_project(
-    rows: list[ResultRow], project_name: str | None
+    rows: list[ResultRow],
+    project_name: str | None,
+    known_projects: Sequence[str] | None = None,
+    *,
+    require_positive: bool = False,
+    entity_columns: Sequence[EntityAttribution] | None = None,
 ) -> list[ResultRow]:
     """`rows` restricted to one project, or unchanged when none is given.
 
@@ -177,9 +231,27 @@ def scope_rows_to_project(
     # `alpha__11912daa` and `alpha__11912daa_extra__f71503af` -- a genuine
     # strict prefix, both in the generator's own shape.
     prefix = f"{project_name}{cs.SEPARATOR_DOT}"
+    longest_projects = tuple(
+        sorted(set(known_projects or ()) | {project_name}, key=len, reverse=True)
+    )
     kept: list[ResultRow] = []
     for row in rows:
-        if _row_is_outside(row, prefix):
+        if _row_is_outside(row, prefix, project_name, longest_projects):
+            continue
+        if entity_columns:
+            if not _row_attributes_entities(
+                row,
+                entity_columns,
+                prefix,
+                project_name,
+                longest_projects,
+                require_positive=require_positive,
+            ):
+                continue
+        elif require_positive and (
+            not _row_names_project(row, prefix, project_name, longest_projects)
+            or _contains_gloss_id(row)
+        ):
             continue
         kept.append(row)
     return kept
@@ -272,13 +344,12 @@ def requires_project_evidence(
     if not _every_aggregate_operand_is_bindable(projection):
         return ProjectEvidence(cs.ScopeRefusal.UNBOUND_AGGREGATE)
     aggregated_only = _entities_only_ever_aggregated(projection)
-    if unrestricted := _unrestricted_aliases(
-        restrictable, project_name, aggregated_only
-    ):
-        return ProjectEvidence(
-            cs.ScopeRefusal.UNRESTRICTED_AGGREGATE,
-            _as_written(executable, unrestricted),
+    if (
+        aggregate_refusal := _aggregate_restriction_refusal(
+            executable, restrictable, projection, project_name, aggregated_only
         )
+    ) is not None:
+        return aggregate_refusal
     # A PROJECTED PROPERTY (`x.qualified_name`), not the bare token: an
     # ALIAS containing it -- `RETURN n.name AS qualified_name_of_thing` --
     # returns no qualified name at all, yet satisfied a substring match.
@@ -291,10 +362,15 @@ def requires_project_evidence(
     if _PROJECTED_QUALIFIED_NAME_RE.search(projection):
         # `aggregated_only` reaches here only when `_restricts_to_project`
         # above returned True for it, so these aliases are proven confined.
-        if unattributed := _unattributed_entities(projection, aggregated_only):
+        # Check exact-case aliases against the raw RETURN clause so distinct
+        # variables differing only in case (`a` vs `A`) each require their own
+        # qualified_name attribution.
+        if unattributed := _unattributed_entities(
+            _raw_return_clause(executable), aggregated_only
+        ):
             return ProjectEvidence(
                 cs.ScopeRefusal.UNATTRIBUTED_ENTITY,
-                _as_written(executable, unattributed),
+                tuple(unattributed),
             )
         return ProjectEvidence()
     # An aggregate exposes no NAMES but does expose a MAGNITUDE: a scoped
@@ -303,9 +379,7 @@ def requires_project_evidence(
     # only when the QUERY ITSELF restricts by qualified name -- then the
     # number is attributable and counting stays usable when scoped.
     terms = [term.strip() for term in projection.split(cs.CHAR_COMMA)]
-    all_aggregates = bool(terms) and all(
-        any(agg in term for agg in cs.CYPHER_AGGREGATE_TOKENS) for term in terms
-    )
+    all_aggregates = bool(terms) and all(has_aggregate_call(term) for term in terms)
     if not all_aggregates:
         return ProjectEvidence(cs.ScopeRefusal.NO_QUALIFIED_NAME)
     # The restriction must constrain the alias being COUNTED, not merely
@@ -436,7 +510,7 @@ def _every_term_is_plain(projection: str) -> bool:
         if not reads:
             continue
         bare = term.split(cs.CYPHER_ALIAS_KEYWORD, 1)[0].strip()
-        if any(agg in term for agg in cs.CYPHER_AGGREGATE_TOKENS):
+        if has_aggregate_call(term):
             # An aggregate excuses ITSELF, not whatever shares its term. This
             # skipped the whole term, so `count(a.qualified_name) +
             # left(b.qualified_name, 3)` rode along and returned a truncated
@@ -476,6 +550,257 @@ def _every_aggregate_operand_is_bindable(projection: str) -> bool:
     return True
 
 
+def _raw_return_clause(executable: str) -> str:
+    """Case-preserving text of the final RETURN clause, post-RETURN clauses stripped."""
+    upper = executable.upper()
+    marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
+    if marker < 0:
+        return ""
+    raw = executable[marker + len(cs.CYPHER_RETURN_KEYWORD) :]
+    if cut := _POST_RETURN_CI_RE.search(raw):
+        raw = raw[: cut.start()]
+    return raw
+
+
+def _plain_qn_aliases_exact(raw_projection: str) -> set[str]:
+    """Case-sensitive aliases projected as `<alias>.qualified_name` outside aggregates."""
+    plain: set[str] = set()
+    for term in raw_projection.split(cs.CHAR_COMMA):
+        if has_aggregate_call(term):
+            continue
+        for entity, prop in _PROPERTY_READ_CI_RE.findall(term):
+            if prop.upper() == cs.CYPHER_QUALIFIED_NAME_TOKEN:
+                plain.add(entity)
+    return plain
+
+
+def _has_case_colliding_aliases(aliases: set[str]) -> bool:
+    """True when distinct Cypher aliases fold to the same uppercase identifier."""
+    return len({alias.upper() for alias in aliases}) != len(aliases)
+
+
+def _strip_nested_delimiters(
+    text: str, open_ch: str, close_ch: str
+) -> tuple[str, bool]:
+    """Blank balanced `{...}` or `[...]` spans; return `False` if unbalanced."""
+    out: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth < 0:
+                return "", False
+        elif depth == 0:
+            out.append(ch)
+    return ("".join(out), depth == 0)
+
+
+def _aggregate_restriction_refusal(
+    executable: str,
+    restrictable: str,
+    projection: str,
+    project_name: str | None,
+    aggregated_only: set[str],
+) -> ProjectEvidence | None:
+    aliases_to_restrict = set(aggregated_only)
+    if has_aggregate_call(projection):
+        matched_aliases, has_anonymous = _match_node_aliases(executable)
+        if has_anonymous or _has_case_colliding_aliases(matched_aliases):
+            return ProjectEvidence(cs.ScopeRefusal.UNBOUND_AGGREGATE)
+        plain_exact = _plain_qn_aliases_exact(_raw_return_clause(executable))
+        aliases_to_restrict |= {
+            alias.upper() for alias in matched_aliases - plain_exact
+        }
+    if unrestricted := _unrestricted_aliases(
+        restrictable, project_name, aliases_to_restrict
+    ):
+        return ProjectEvidence(
+            cs.ScopeRefusal.UNRESTRICTED_AGGREGATE,
+            _as_written(executable, unrestricted),
+        )
+    return None
+
+
+def _extract_paren_groups(cleaned: str) -> tuple[list[str], bool]:
+    groups: list[str] = []
+    depth = 0
+    start = -1
+    for idx, ch in enumerate(cleaned):
+        if ch == "(":
+            if depth == 0:
+                start = idx + 1
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return [], False
+            if depth == 0:
+                groups.append(cleaned[start:idx])
+    return (groups, depth == 0)
+
+
+def _scan_match_node_patterns(clause: str) -> tuple[set[str], bool]:
+    """Return `(aliases, has_anonymous_or_unbalanced)` for one MATCH clause."""
+    cleaned, ok_braces = _strip_nested_delimiters(clause, "{", "}")
+    if not ok_braces:
+        return set(), True
+    cleaned, ok_brackets = _strip_nested_delimiters(cleaned, "[", "]")
+    if not ok_brackets:
+        return set(), True
+    groups, ok_parens = _extract_paren_groups(cleaned)
+    if not ok_parens:
+        return set(), True
+    aliases: set[str] = set()
+    has_anonymous = False
+    for inner in groups:
+        if match := _NODE_ALIAS_RE.match(inner):
+            aliases.add(match.group(1))
+        else:
+            has_anonymous = True
+    return aliases, has_anonymous
+
+
+def _match_node_aliases_split(
+    executable: str,
+) -> tuple[set[str], set[str], bool]:
+    """Return case-sensitive `(mandatory_aliases, optional_aliases, has_anonymous)`."""
+    upper = executable.upper()
+    marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
+    pre_return = executable if marker < 0 else executable[:marker]
+    parts = _MATCH_CLAUSE_SPLIT_RE.split(pre_return)
+    mandatory: set[str] = set()
+    optional: set[str] = set()
+    has_anonymous = False
+    for idx in range(1, len(parts) - 1, 2):
+        keyword = parts[idx].upper()
+        if keyword == "WHERE":
+            continue
+        clause_aliases, clause_anon = _scan_match_node_patterns(parts[idx + 1])
+        if keyword.startswith("OPTIONAL"):
+            optional.update(clause_aliases)
+        else:
+            mandatory.update(clause_aliases)
+        if clause_anon:
+            has_anonymous = True
+    return mandatory, optional, has_anonymous
+
+
+def _match_node_aliases(executable: str) -> tuple[set[str], bool]:
+    """Return `(matched_node_aliases, has_anonymous)` across every MATCH clause."""
+    mandatory, optional, has_anonymous = _match_node_aliases_split(executable)
+    return mandatory | optional, has_anonymous
+
+
+def has_cypher_pagination(cypher_query: str) -> bool:
+    """Whether `cypher_query` uses Cypher `SKIP` or `LIMIT`."""
+    return _PAGINATION_RE.search(_without_inert_text(cypher_query)) is not None
+
+
+def aggregate_is_grouped_by_all_matches(cypher_query: str) -> bool:
+    """Whether every matched node in an aggregate query is a plain qn grouping key."""
+    executable = _without_inert_text(cypher_query)
+    matched, has_anon = _match_node_aliases(executable)
+    if has_anon or not matched or _has_case_colliding_aliases(matched):
+        return False
+    return matched.issubset(_plain_qn_aliases_exact(_raw_return_clause(executable)))
+
+
+def every_matched_entity_restricted(cypher_query: str, project_name: str) -> bool:
+    """Whether every matched node pattern is proven restricted to `project_name`."""
+    executable = _without_inert_text(cypher_query)
+    matched, has_anon = _match_node_aliases(executable)
+    if has_anon or not matched or _has_case_colliding_aliases(matched):
+        return False
+    restrictable = _without_comments(cypher_query)
+    return not _unrestricted_aliases(
+        restrictable, project_name, {alias.upper() for alias in matched}
+    )
+
+
+_AS_KEYWORDS = frozenset({"as", "AS", "As", "aS"})
+
+
+def _extract_term_alias(term: str) -> str | None:
+    tokens = term.rstrip().split()
+    if len(tokens) < 2:
+        return None
+    if len(tokens) == 2 and not term[0].isspace():
+        return None
+    keyword, alias = tokens[-2], tokens[-1]
+    if keyword not in _AS_KEYWORDS:
+        return None
+    if not (alias.isascii() and alias.isidentifier()):
+        return None
+    return alias
+
+
+def _record_aggregate_columns(term: str, other_cols: dict[str, list[str]]) -> None:
+    alias = _extract_term_alias(term)
+    col = alias if alias is not None else term.strip()
+    for ent in _AGGREGATED_READ_CI_RE.findall(term):
+        other_cols.setdefault(ent, []).append(col)
+
+
+def has_duplicate_return_columns(cypher_query: str) -> bool:
+    """Whether two RETURN terms map to the same output column name."""
+    raw_projection = _raw_return_clause(_without_inert_text(cypher_query))
+    if not raw_projection:
+        return False
+    seen: set[str] = set()
+    for term in raw_projection.split(cs.CHAR_COMMA):
+        stripped = term.strip()
+        if not stripped:
+            continue
+        alias = _extract_term_alias(stripped)
+        col = (alias if alias is not None else stripped).strip("`").casefold()
+        if col in seen:
+            return True
+        seen.add(col)
+    return False
+
+
+def projected_entity_attribution(
+    cypher_query: str,
+) -> tuple[EntityAttribution, ...]:
+    """Return attribution column metadata for each plain entity in RETURN."""
+    executable = _without_inert_text(cypher_query)
+    raw_projection = _raw_return_clause(executable)
+    if not raw_projection:
+        return ()
+    mandatory, optional, _ = _match_node_aliases_split(executable)
+    optional_only = optional - mandatory
+    qn_cols: dict[str, str] = {}
+    target_qn_cols: dict[str, str] = {}
+    other_cols: dict[str, list[str]] = {}
+    for term in raw_projection.split(cs.CHAR_COMMA):
+        if has_aggregate_call(term):
+            _record_aggregate_columns(term, other_cols)
+            continue
+        match = _PLAIN_RETURN_TERM_RE.match(term)
+        if match is None:
+            continue
+        entity, prop, alias = match.group(1), match.group(2), match.group(3)
+        col = alias or f"{entity}.{prop}"
+        prop_upper = prop.upper()
+        if prop_upper == cs.CYPHER_QUALIFIED_NAME_TOKEN:
+            qn_cols[entity] = col
+        elif prop_upper == _TARGET_QN_TOKEN:
+            target_qn_cols[entity] = col
+        else:
+            other_cols.setdefault(entity, []).append(col)
+    return tuple(
+        EntityAttribution(
+            qn_column=col,
+            target_qn_column=target_qn_cols.get(ent),
+            other_columns=tuple(other_cols.get(ent, ())),
+            optional=ent in optional_only,
+        )
+        for ent, col in qn_cols.items()
+    )
+
+
 def _entities_only_ever_aggregated(projection: str) -> set[str]:
     """Entities the projection MEASURES but never returns a plain value for.
 
@@ -494,7 +819,7 @@ def _entities_only_ever_aggregated(projection: str) -> set[str]:
     plain: set[str] = set()
     aggregated: set[str] = set()
     for term in projection.split(cs.CHAR_COMMA):
-        if any(agg in term for agg in cs.CYPHER_AGGREGATE_TOKENS):
+        if has_aggregate_call(term):
             aggregated.update(_AGGREGATED_READ_RE.findall(term))
             continue
         for entity, prop in _PROPERTY_READ_RE.findall(term):
@@ -547,9 +872,9 @@ def _unattributed_entities(
     entity and the row filter must be able to judge it.
     """
     reads: dict[str, set[str]] = {}
-    for entity, prop in _PROPERTY_READ_RE.findall(projection):
-        reads.setdefault(entity, set()).add(prop)
-    for entity in _AGGREGATED_ENTITY_RE.findall(projection):
+    for entity, prop in _PROPERTY_READ_CI_RE.findall(projection):
+        reads.setdefault(entity, set()).add(prop.upper())
+    for entity in _AGGREGATED_ENTITY_CI_RE.findall(projection):
         reads.setdefault(entity, set())
     # Only an alias that reads NO properties may be exempted: one appearing
     # both as `c.name` and inside `count(c)` exposes a name that still has to
@@ -559,11 +884,14 @@ def _unattributed_entities(
     # attributable -- and the row filter, which cannot inspect a driver Node,
     # drops the whole row, turning a valid query into an empty result rather
     # than a refusal (issue #1843).
-    measured = set(_MAGNITUDE_AGGREGATED_ENTITY_RE.findall(projection))
+    measured = set(_MAGNITUDE_AGGREGATED_ENTITY_CI_RE.findall(projection))
+    restricted_upper = {alias.upper() for alias in restricted or ()}
     vouched = {
         entity
-        for entity in restricted or ()
-        if entity in reads and not reads[entity] and entity in measured
+        for entity in reads
+        if entity.upper() in restricted_upper
+        and not reads[entity]
+        and entity in measured
     }
     return sorted(
         entity
@@ -724,7 +1052,154 @@ def _looks_like_a_qualified_name(value: str) -> bool:
     return _PROJECT_NAME_RE.fullmatch(head) is not None
 
 
-def _row_is_outside(row: ResultRow, prefix: str) -> bool:
+def _foreign_known_project(
+    value: str, project_name: str, longest_projects: tuple[str, ...]
+) -> bool:
+    for name in longest_projects:
+        if value.startswith(f"{name}{cs.SEPARATOR_DOT}") or (
+            cs.SEPARATOR_DOT in name and value == name
+        ):
+            return name != project_name
+    return False
+
+
+def _value_names_project(
+    value: object,
+    prefix: str,
+    project_name: str,
+    longest_projects: tuple[str, ...],
+) -> bool:
+    if isinstance(value, str):
+        if not value.startswith(prefix):
+            return False
+        return not (
+            longest_projects
+            and _foreign_known_project(value, project_name, longest_projects)
+        )
+    if isinstance(value, dict):
+        return any(
+            _value_names_project(item, prefix, project_name, longest_projects)
+            for pair in value.items()
+            for item in pair
+        )
+    if isinstance(value, list | tuple | set | frozenset):
+        return any(
+            _value_names_project(item, prefix, project_name, longest_projects)
+            for item in value
+        )
+    return False
+
+
+def _lookup_row_column(row: ResultRow, column: str) -> tuple[bool, object]:
+    if column in row:
+        return True, row[column]
+    target = column.casefold()
+    for key, value in row.items():
+        if key.casefold() == target:
+            return True, value
+    return False, None
+
+
+def _contains_gloss_id(value: object) -> bool:
+    if isinstance(value, str):
+        return value.startswith(cs.GLOSS_ID_PREFIX)
+    if isinstance(value, dict):
+        return any(_contains_gloss_id(item) for pair in value.items() for item in pair)
+    if isinstance(value, list | tuple | set | frozenset):
+        return any(_contains_gloss_id(item) for item in value)
+    return False
+
+
+def _is_empty_optional_value(value: object) -> bool:
+    if value is None or value == []:
+        return True
+    return type(value) is int and value == 0
+
+
+def _optional_entity_is_empty(row: ResultRow, entity: EntityAttribution) -> bool:
+    if not entity.optional:
+        return False
+    extra = (
+        (*entity.other_columns, entity.target_qn_column)
+        if entity.target_qn_column is not None
+        else entity.other_columns
+    )
+    for col in extra:
+        found, val = _lookup_row_column(row, col)
+        if found and not _is_empty_optional_value(val):
+            return False
+    return True
+
+
+def _entity_attribution_status(
+    row: ResultRow,
+    entity: EntityAttribution,
+    prefix: str,
+    project_name: str,
+    longest_projects: tuple[str, ...],
+) -> int:
+    """1 = owned by project, 0 = unmatched optional null, -1 = unattributed."""
+    found, qn_val = _lookup_row_column(row, entity.qn_column)
+    if not found:
+        return -1
+    if qn_val is None:
+        return 0 if _optional_entity_is_empty(row, entity) else -1
+    if _value_names_project(qn_val, prefix, project_name, longest_projects):
+        return 1
+    if (
+        isinstance(qn_val, str)
+        and qn_val.startswith(cs.GLOSS_ID_PREFIX)
+        and entity.target_qn_column is not None
+    ):
+        t_found, t_val = _lookup_row_column(row, entity.target_qn_column)
+        return (
+            1
+            if t_found
+            and _value_names_project(t_val, prefix, project_name, longest_projects)
+            else -1
+        )
+    return -1
+
+
+def _row_attributes_entities(
+    row: ResultRow,
+    entity_columns: Sequence[EntityAttribution],
+    prefix: str,
+    project_name: str,
+    longest_projects: tuple[str, ...],
+    *,
+    require_positive: bool,
+) -> bool:
+    any_attributed = False
+    for entity in entity_columns:
+        status = _entity_attribution_status(
+            row, entity, prefix, project_name, longest_projects
+        )
+        if status < 0:
+            return False
+        if status > 0:
+            any_attributed = True
+    return any_attributed or not require_positive
+
+
+def _row_names_project(
+    row: ResultRow,
+    prefix: str,
+    project_name: str,
+    longest_projects: tuple[str, ...],
+) -> bool:
+    return any(
+        _value_names_project(value, prefix, project_name, longest_projects)
+        for value in row.values()
+    )
+
+
+def _row_is_outside(
+    row: ResultRow,
+    prefix: str,
+    project_name: str = "",
+    longest_projects: tuple[str, ...] = (),
+) -> bool:
     """Whether `row` names any project other than the one `prefix` selects.
 
     Every string VALUE is inspected, not a fixed list of key names. The
@@ -735,10 +1210,18 @@ def _row_is_outside(row: ResultRow, prefix: str) -> bool:
     A row naming no project at all -- `RETURN count(n)` -- is kept, since
     it identifies nothing belonging to anyone else.
     """
-    return any(_names_another_project(value, prefix) for value in row.values())
+    return any(
+        _names_another_project(value, prefix, project_name, longest_projects)
+        for value in row.values()
+    )
 
 
-def _names_another_project(value: object, prefix: str) -> bool:
+def _names_another_project(
+    value: object,
+    prefix: str,
+    project_name: str = "",
+    longest_projects: tuple[str, ...] = (),
+) -> bool:
     """Whether `value`, at any depth, carries a foreign qualified name.
 
     Cypher returns lists and maps -- `collect(m.qualified_name)`, a map
@@ -746,17 +1229,24 @@ def _names_another_project(value: object, prefix: str) -> bool:
     another project's names ride through untouched.
     """
     if isinstance(value, str):
+        if longest_projects and _foreign_known_project(
+            value, project_name, longest_projects
+        ):
+            return True
         return _looks_like_a_qualified_name(value) and not value.startswith(prefix)
     if isinstance(value, dict):
         # KEYS as well as values: a map projection keyed BY qualified name
         # carries foreign names in a position `.values()` never reaches.
         return any(
-            _names_another_project(item, prefix)
+            _names_another_project(item, prefix, project_name, longest_projects)
             for pair in value.items()
             for item in pair
         )
     if isinstance(value, list | tuple | set | frozenset):
-        return any(_names_another_project(item, prefix) for item in value)
+        return any(
+            _names_another_project(item, prefix, project_name, longest_projects)
+            for item in value
+        )
     # Scalars carry no name and are safe to keep -- `RETURN count(n)` must
     # survive scoping, and a number identifies nobody.
     if value is None or isinstance(value, bool | int | float):
