@@ -1015,6 +1015,100 @@ class TestStdlibExtractorStaticSafety:
                 == "loguru"
             )
 
+    def test_companion_stub_package_classifies_native_extension_exports(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        site_dir.mkdir()
+        ext_suffix = se._EXT_SUFFIXES[0]
+        (site_dir / f"fastjson{ext_suffix}").write_bytes(b"not-a-real-so")
+        stubs_dir = site_dir / "fastjson-stubs"
+        stubs_dir.mkdir()
+        (stubs_dir / "__init__.pyi").write_text(
+            "def dumps(obj: object) -> str: ...\ndef loads(s: str) -> object: ...\n",
+            encoding="utf-8",
+        )
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor()
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "fastjson.dumps", cs.SupportedLanguage.PYTHON
+                )
+                == "fastjson"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "fastjson.submod", cs.SupportedLanguage.PYTHON
+                )
+                == "fastjson.submod"
+            )
+
+    def test_inaccessible_package_directory_treated_as_absent(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        site_dir = tmp_path / "site-packages"
+        locked = site_dir / "locked_pkg"
+        locked.mkdir(parents=True)
+        (locked / "__init__.py").write_text("def helper(): pass\n", encoding="utf-8")
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        real_stat = os.stat
+
+        def deny_locked(path: object, *args: object, **kwargs: object) -> object:
+            if "locked_pkg" in str(path):
+                raise PermissionError("permission denied")
+            return real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(os, "stat", deny_locked)
+        extractor = StdlibExtractor()
+        assert (
+            extractor.extract_module_path(
+                "locked_pkg.helper", cs.SupportedLanguage.PYTHON
+            )
+            == "locked_pkg.helper"
+        )
+        assert (
+            extractor.extract_module_path(
+                "locked_pkg.Helper", cs.SupportedLanguage.PYTHON
+            )
+            == "locked_pkg"
+        )
+
+    def test_wildcard_import_honors_source_module_dunder_all(self) -> None:
+        se._static_module_info.cache_clear()
+        extractor = StdlibExtractor()
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "asyncio.events", cs.SupportedLanguage.PYTHON
+                )
+                == "asyncio.events"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "asyncio.BaseEventLoop", cs.SupportedLanguage.PYTHON
+                )
+                == "asyncio"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "asyncio.create_task", cs.SupportedLanguage.PYTHON
+                )
+                == "asyncio"
+            )
+
     def test_parser_fingerprint_go_probe_sets_gotoolchain_local(
         self, tmp_path: Path
     ) -> None:
