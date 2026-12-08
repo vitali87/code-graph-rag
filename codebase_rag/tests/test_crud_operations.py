@@ -26,6 +26,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.mcp.tools import MCPToolsRegistry
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.types_defs import ReingestReport
 from codebase_rag.utils.path_utils import derive_project_name
 
 
@@ -638,7 +639,7 @@ class TestCrudCliAndMcp:
             registry = MCPToolsRegistry(
                 project_root=str(repo),
                 ingestor=ingestor,
-                cypher_gen=None,
+                cypher_gen=MagicMock(),
             )
             add_res = await registry.add_symbol(
                 target=f"{project}.mod",
@@ -1103,7 +1104,8 @@ class TestCrudEdgeCasesFromReviews:
             exec((repo / "mod.py").read_text(encoding="utf-8"), ns)
             box_cls = ns["Box"]
             assert callable(box_cls)
-            assert box_cls().show() == "line1\nline2\n   \nline3"  # type: ignore[attr-defined]
+            show_fn = getattr(box_cls(), "show")
+            assert show_fn() == "line1\nline2\n   \nline3"
 
             # If source no longer defines `early` on those lines, refuse instead of editing `keep`.
             updated = (
@@ -1262,7 +1264,7 @@ class TestCrudEdgeCasesFromReviews:
             )
 
             # Aborted reingest in strict mode rolls back files cleanly.
-            def aborting_reingest(_paths: list[str]) -> object:
+            def aborting_reingest(_paths: list[str]) -> ReingestReport:
                 raise ReingestAborted("sync refused")
 
             aborted = replace_symbol(
@@ -1272,7 +1274,7 @@ class TestCrudEdgeCasesFromReviews:
                 f"{project}.mod.target",
                 "def target(x):\n    return x + 5\n",
                 strict=True,
-                reingest=aborting_reingest,  # type: ignore[arg-type]
+                reingest=aborting_reingest,
             )
             assert aborted.applied is False
             assert aborted.rollback_failed is False
@@ -1286,7 +1288,7 @@ class TestCrudEdgeCasesFromReviews:
                 f"{project}.mod.target",
                 "def target(x):\n    return x + 5\n",
                 strict=False,
-                reingest=aborting_reingest,  # type: ignore[arg-type]
+                reingest=aborting_reingest,
             )
             assert adv_aborted.applied is True
             assert adv_aborted.graph_incomplete is True
@@ -1297,7 +1299,7 @@ class TestCrudEdgeCasesFromReviews:
 
             # When rollback conflicts (file edited externally during reingest), applied stays True
             # and rollback_failed is True.
-            def reingest_then_conflict(paths: list[str]) -> object:
+            def reingest_then_conflict(paths: list[str]) -> ReingestReport:
                 res = updater.reingest(paths)
                 (repo / "mod.py").write_text(
                     "def target(x, y):\n    return x + y  # external edit\n",
@@ -1312,7 +1314,7 @@ class TestCrudEdgeCasesFromReviews:
                 f"{project}.mod.target",
                 "def target(x, y):\n    return x + y\n",
                 strict=True,
-                reingest=reingest_then_conflict,  # type: ignore[arg-type]
+                reingest=reingest_then_conflict,
             )
             assert conflicted.applied is True
             assert conflicted.rollback_failed is True
@@ -1342,7 +1344,7 @@ class TestCrudEdgeCasesFromReviews:
             registry = MCPToolsRegistry(
                 project_root=str(repo),
                 ingestor=ingestor,
-                cypher_gen=None,  # type: ignore[arg-type]
+                cypher_gen=MagicMock(),
             )
             # Incomplete graph must refuse delete_symbol even for dry_run=True.
             registry._graph_incomplete = True
@@ -1607,7 +1609,8 @@ class TestCrudEdgeCasesFromReviews:
             # Strict replace_symbol rollback keeps :IncompleteRun down between
             # initial re-ingest and rollback re-ingest, clearing only once at the end.
             events: list[str] = []
-            orig_reingest = registry._live_updater.reingest  # type: ignore[union-attr]
+            assert registry._live_updater is not None
+            orig_reingest = registry._live_updater.reingest
             orig_clear = registry._require_marker_cleared
 
             def spy_reingest(paths: list[str], **kwargs):
