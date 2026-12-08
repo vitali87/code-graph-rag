@@ -362,3 +362,23 @@ class TestWorkspaceCrashAndFlowTools:
             )
             assert outside_proj is None
             assert outside_err is not None
+
+    def test_path_rebase_preserves_windows_absolute_targets(
+        self, tmp_path: Path
+    ) -> None:
+        from codebase_rag.trace.records import FramePoint
+        from codebase_rag.trace.resolution import PathRebase
+
+        rebase = PathRebase.from_prefix_map(
+            tmp_path,
+            {
+                "/app": r"D:\a\workspace\pytb2",
+                "/sub": "pkg",
+            },
+        )
+        assert dict(rebase.rules)["/app/"] == "D:/a/workspace/pytb2/"
+        rebased = rebase.apply(
+            FramePoint(path="/app/billing/calc.py", qualname="ratio", line=2)
+        )
+        assert rebased.path == "D:/a/workspace/pytb2/billing/calc.py"
+        assert dict(rebase.rules)["/sub/"].endswith("/pkg/")
