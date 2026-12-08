@@ -27,13 +27,13 @@ isError: false
     "INSTANTIATES": 21,
     "OVERRIDES": 20,
     "CONTAINS_MODULE": 20,
-    "ACCEPTS": 14,
+    "ACCEPTS": 16,
     "CONTAINS_FOLDER": 8,
     "RETURNS": 4,
     "REFERENCES": 3,
     "CONTAINS_SECTION": 3,
     "CONTAINS_PACKAGE": 3
   },
-  "total_relationships": 613,
+  "total_relationships": 615,
   "per_project": []
 }
