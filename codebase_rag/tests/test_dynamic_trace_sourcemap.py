@@ -510,3 +510,73 @@ class TestSourceMapContainmentSecurity:
         assert sm._is_contained(inside, root)  # type: ignore[arg-type]
         assert not sm._is_contained(escaped, root)  # type: ignore[arg-type]
         assert not sm._is_contained(sibling, root)  # type: ignore[arg-type]
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks require POSIX")
+    def test_intermediate_dir_symlink_stops_before_lstat_reaches_child(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import codebase_rag.trace.sourcemap as sm
+
+        repo = tmp_path / "repo"
+        dist = repo / "dist"
+        dist.mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "evil.map").write_text(_APP_JS_MAP, encoding="utf-8")
+        (dist / "maps").symlink_to(outside)
+        js = dist / "app.js"
+        js.write_text("// code\n//# sourceMappingURL=maps/evil.map\n", encoding="utf-8")
+
+        probed: list[str] = []
+        real_lstat = os.lstat
+
+        def tracking_lstat(p: object, *args: object, **kwargs: object) -> object:
+            probed.append(str(p))
+            return real_lstat(p, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(sm.os, "lstat", tracking_lstat)
+        assert SourceMapIndex(repo_root=repo).remap(str(js), 10, 12) is None
+        assert not any(p.endswith("evil.map") for p in probed), probed
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks require POSIX")
+    def test_symlinked_source_entry_is_rejected_before_resolve(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import codebase_rag.trace.sourcemap as sm
+
+        repo = tmp_path / "repo"
+        dist = repo / "dist"
+        src = repo / "src"
+        dist.mkdir(parents=True)
+        src.mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        secret = outside / "secret.ts"
+        secret.write_text("export const x = 1;\n", encoding="utf-8")
+        alias = src / "alias.ts"
+        alias.symlink_to(secret)
+
+        js = dist / "app.js"
+        js.write_text("// code\n", encoding="utf-8")
+        (dist / "app.js.map").write_text(
+            json.dumps(
+                {
+                    "version": 3,
+                    "sources": ["../src/alias.ts"],
+                    "names": [],
+                    "mappings": "AAAA",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        resolved_paths: list[str] = []
+        real_resolve = Path.resolve
+
+        def tracking_resolve(self: Path, strict: bool = False) -> Path:
+            resolved_paths.append(str(self))
+            return real_resolve(self, strict=strict)
+
+        monkeypatch.setattr(sm.Path, "resolve", tracking_resolve)
+        assert SourceMapIndex(repo_root=repo).remap(str(js), 0, 0) is None
+        assert not any(p.endswith("alias.ts") for p in resolved_paths), resolved_paths

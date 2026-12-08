@@ -149,20 +149,69 @@ def _is_contained(resolved_path: Path, resolved_root: Path) -> bool:
     return path_str.startswith(root_prefix)
 
 
+def _is_symlink_or_reparse(st: os.stat_result) -> bool:
+    """Whether ``st`` (from ``os.lstat``) is a symlink or Windows reparse point."""
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return bool(reparse_flag and (getattr(st, "st_file_attributes", 0) & reparse_flag))
+
+
+def _verify_no_link_components(
+    anchor: Path, norm_target: Path, *, must_exist: bool
+) -> tuple[bool, os.stat_result | None]:
+    """Walk components strictly below ``anchor`` and reject links before following."""
+    rel_parts = norm_target.parts[len(anchor.parts) :]
+    if not rel_parts:
+        return False, None
+    current = anchor
+    last_st: os.stat_result | None = None
+    last_idx = len(rel_parts) - 1
+    for idx, part in enumerate(rel_parts):
+        current = current / part
+        try:
+            st = os.lstat(current)
+        except FileNotFoundError:
+            return (False, None) if must_exist else (True, None)
+        except OSError:
+            return False, None
+        if _is_symlink_or_reparse(st):
+            return False, None
+        if idx < last_idx and not stat.S_ISDIR(st.st_mode):
+            return False, None
+        last_st = st
+    return True, last_st
+
+
+def _lstat_regular_unlinked(
+    norm_path: Path, resolved_root: Path | None
+) -> os.stat_result | None:
+    if resolved_root is not None:
+        if not _is_contained(norm_path, resolved_root):
+            return None
+        ok, lst = _verify_no_link_components(resolved_root, norm_path, must_exist=True)
+        return lst if ok and lst is not None and stat.S_ISREG(lst.st_mode) else None
+    try:
+        lst = os.lstat(norm_path)
+    except OSError:
+        return None
+    if _is_symlink_or_reparse(lst) or not stat.S_ISREG(lst.st_mode):
+        return None
+    return lst
+
+
 def _resolve_contained_regular_file(
     path: Path, resolved_root: Path | None
 ) -> tuple[Path, os.stat_result] | None:
     """Resolve a non-symlink regular file, enforcing root containment if set."""
     if "\x00" in str(path) or _has_disallowed_unc_host(path, resolved_root):
         return None
-    try:
-        lst = os.lstat(path)
-    except OSError:
-        return None
-    if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+    norm_path = Path(os.path.normpath(os.path.abspath(str(path))))
+    lst = _lstat_regular_unlinked(norm_path, resolved_root)
+    if lst is None:
         return None
     try:
-        resolved = path.resolve()
+        resolved = norm_path.resolve()
     except OSError:
         return None
     if resolved_root is not None and not _is_contained(resolved, resolved_root):
@@ -238,8 +287,23 @@ def _resolve_contained_source(
     joined = base_dir / source
     if _has_disallowed_unc_host(joined, resolved_root):
         return None
+    norm_joined = Path(os.path.normpath(os.path.abspath(str(joined))))
+    if resolved_root is not None:
+        if not _is_contained(norm_joined, resolved_root):
+            return None
+        anchor = resolved_root
+    else:
+        try:
+            anchor = Path(
+                os.path.commonpath([os.path.normpath(str(base_dir)), str(norm_joined)])
+            )
+        except ValueError:
+            return None
+    ok, _ = _verify_no_link_components(anchor, norm_joined, must_exist=False)
+    if not ok:
+        return None
     try:
-        resolved = joined.resolve()
+        resolved = norm_joined.resolve()
     except OSError:
         return None
     if resolved_root is not None and not _is_contained(resolved, resolved_root):
@@ -304,10 +368,28 @@ def _load_source_map_detailed(
     return _from_document(raw, map_path.parent, resolved_root), True
 
 
+def _rebase_under_root(
+    path: Path, raw_root: Path | None, resolved_root: Path | None
+) -> Path:
+    if raw_root is None or resolved_root is None:
+        return path
+    norm = Path(os.path.normpath(os.path.abspath(str(path))))
+    if _is_contained(norm, raw_root) and not _is_contained(norm, resolved_root):
+        rel = norm.parts[len(raw_root.parts) :]
+        return resolved_root.joinpath(*rel)
+    return norm
+
+
 def load_source_map(map_path: Path, repo_root: Path | None = None) -> SourceMap | None:
     """Parse a source map file, or None if it is missing or malformed."""
+    raw_root = (
+        Path(os.path.normpath(os.path.abspath(str(repo_root))))
+        if repo_root is not None
+        else None
+    )
     resolved_root = repo_root.resolve() if repo_root is not None else None
-    loaded, _ = _load_source_map_detailed(map_path, resolved_root)
+    target = _rebase_under_root(map_path, raw_root, resolved_root)
+    loaded, _ = _load_source_map_detailed(target, resolved_root)
     return loaded
 
 
@@ -455,9 +537,22 @@ def _resolve_map_url_target(
     candidate = js_path.parent / relative
     if _has_disallowed_unc_host(candidate, resolved_root):
         return None
-    if resolved_root is not None and not _is_contained(candidate, resolved_root):
+    norm_candidate = Path(os.path.normpath(os.path.abspath(str(candidate))))
+    if resolved_root is not None and not _is_contained(norm_candidate, resolved_root):
         return None
-    resolved_info = _resolve_contained_regular_file(candidate, resolved_root)
+    if resolved_root is None:
+        try:
+            anchor = Path(
+                os.path.commonpath(
+                    [os.path.normpath(str(js_path.parent)), str(norm_candidate)]
+                )
+            )
+        except ValueError:
+            return None
+        ok, _ = _verify_no_link_components(anchor, norm_candidate, must_exist=True)
+        if not ok:
+            return None
+    resolved_info = _resolve_contained_regular_file(norm_candidate, resolved_root)
     return resolved_info[0] if resolved_info is not None else None
 
 
@@ -491,6 +586,11 @@ class SourceMapIndex:
     """Lazily loads and caches the source map for each generated file."""
 
     def __init__(self, repo_root: Path | None = None) -> None:
+        self._raw_root: Path | None = (
+            Path(os.path.normpath(os.path.abspath(str(repo_root))))
+            if repo_root is not None
+            else None
+        )
         self._resolved_root: Path | None = (
             repo_root.resolve() if repo_root is not None else None
         )
@@ -504,9 +604,9 @@ class SourceMapIndex:
     def _load(self, path: Path) -> tuple[SourceMap | None, SourceMapOutcome]:
         if "\x00" in str(path) or _has_disallowed_unc_host(path, self._resolved_root):
             return None, SourceMapOutcome.NO_MAP
-        target = path
+        target = _rebase_under_root(path, self._raw_root, self._resolved_root)
         if self._resolved_root is not None:
-            resolved_info = _resolve_contained_regular_file(path, self._resolved_root)
+            resolved_info = _resolve_contained_regular_file(target, self._resolved_root)
             if resolved_info is None:
                 return None, SourceMapOutcome.NO_MAP
             target = resolved_info[0]
