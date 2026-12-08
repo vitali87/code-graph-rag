@@ -1928,7 +1928,8 @@ _DELTA_DEFINITION_FIELDS = """RETURN labels(n)[0] AS label, n.qualified_name AS 
        n.ast_fingerprint AS ast_fingerprint,
        n.ast_fingerprint_nodes AS ast_fingerprint_nodes,
        n.ast_branch_fingerprints AS ast_branch_fingerprints,
-       n.decorators AS decorators, n.modifiers AS modifiers"""
+       n.decorators AS decorators, n.modifiers AS modifiers,
+       n.namespace AS namespace"""
 CYPHER_DELTA_DEFINITIONS = f"""MATCH (n)
 WHERE {_any_label("n", _DELTA_DEFINITION_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
@@ -2282,12 +2283,13 @@ def build_trace_confirm_calls_query(from_label: str, to_label: str) -> str:
 # Both are scoped to the renamed node's label: a TS `type input` and `function
 # input` are two nodes under one qualified name (issue #2520), and the return
 # annotation naming the type is not a site of the function.
-CYPHER_GRAPH_TYPE_EDGES = """MATCH (src)-[r:INHERITS|ACCEPTS|RETURNS]->(target)
+CYPHER_GRAPH_TYPE_EDGES = """MATCH (src)-[r:INHERITS|IMPLEMENTS|ACCEPTS|RETURNS]->(target)
 WHERE target.qualified_name = $qn AND $label IN labels(target)
   AND src.qualified_name STARTS WITH $project_prefix
 RETURN labels(src)[0] AS label, src.qualified_name AS qualified_name,
-       src.path AS path, type(r) AS rel_type, r.line AS line, r.col AS col,
-       r.end_line AS end_line, r.end_col AS end_col, r.resolution AS resolution"""
+       coalesce(r.path, src.path) AS path, type(r) AS rel_type, r.line AS line,
+       r.col AS col, r.end_line AS end_line, r.end_col AS end_col,
+       r.resolution AS resolution"""
 
 CYPHER_GRAPH_REFERENCES = """MATCH (src)-[r:REFERENCES|INSTANTIATES]->(target)
 WHERE target.qualified_name = $qn AND $label IN labels(target)

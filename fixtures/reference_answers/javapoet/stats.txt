@@ -27,8 +27,8 @@ Scoped to: javapoet
 │ CALLS               │ 1,466 │
 │ DEFINES_METHOD      │   829 │
 │ IMPORTS             │   540 │
-│ RETURNS             │   285 │
-│ ACCEPTS             │   167 │
+│ RETURNS             │   287 │
+│ ACCEPTS             │   170 │
 │ DEFINES             │   119 │
 │ INSTANTIATES        │   117 │
 │ CONTAINS_SECTION    │    62 │
@@ -40,7 +40,7 @@ Scoped to: javapoet
 │ IMPLEMENTS          │     6 │
 │ REFERENCES          │     5 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 3,733 │
+│ Total Relationships │ 3,738 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...
