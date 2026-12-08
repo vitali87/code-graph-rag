@@ -4,6 +4,8 @@ isError: false
 {
   "target": "anyhow.src.error.Error.downcast",
   "resolved": "anyhow.src.error.Error.downcast",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1484,
   "pieces": [
@@ -172,5 +174,7 @@ isError: false
     "anyhow.tests.test_downcast.test_unsuccessful_downcast (test reaching it at depth 1 through anyhow.src.error.Error.downcast)"
   ],
   "omitted_count": 7,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }
