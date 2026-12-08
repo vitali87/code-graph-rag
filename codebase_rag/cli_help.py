@@ -220,10 +220,10 @@ HELP_RENAME_ALLOW_EXTERNAL_OVERRIDE = (
 )
 HELP_RENAME_DRY_RUN = "Print the plan and diff without writing anything."
 CMD_CHANGE_SIGNATURE = (
-    "Change a Python or JavaScript definition's parameter list and rewrite "
-    "every call site "
-    "the graph knows; sites the mapping cannot complete are listed, not touched; "
-    "refuses on a graph a stopped sync left partial."
+    "Change a definition's parameter list (Python, JS/TS, Go, Rust, Java, "
+    "C#, C, C++) and rewrite every call site the graph knows; sites the "
+    "mapping cannot complete are listed, not touched; refuses on a graph a "
+    "stopped sync left partial."
 )
 EXAMPLES_CHANGE_SIGNATURE = (
     "Examples:\n"
@@ -234,8 +234,10 @@ EXAMPLES_CHANGE_SIGNATURE = (
 )
 HELP_CHANGE_SIGNATURE_QN = "Qualified name of the function or method to change."
 HELP_CHANGE_SIGNATURE_PARAMS = (
-    "The new parameters in order: NAME, 'NAME: TYPE', 'NAME = DEFAULT' or "
-    "'NAME: TYPE = DEFAULT'; a bare old name carries it over unchanged."
+    "The new parameters in order using the definition's language syntax "
+    "(e.g. 'name: type = default' in Python/TS, 'name = default' in JS, "
+    "'name type' in Go, 'name: Type' in Rust, 'Type name' in Java/C/C#/C++); "
+    "a bare old name carries it over unchanged."
 )
 HELP_CHANGE_SIGNATURE_MAP = (
     "NEW=SOURCE, repeatable: SOURCE is an old parameter name, its 0-based "
