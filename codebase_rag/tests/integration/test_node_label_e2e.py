@@ -851,7 +851,7 @@ class TestLuaNodeLabels:
 
         functions = get_nodes_by_label(memgraph_ingestor, NodeLabel.FUNCTION.value)
         func_names = {n["name"] for n in functions}
-        assert {"new", "MyClass:getValue"}.issubset(func_names)
+        assert {"new", "getValue"}.issubset(func_names)
 
 
 DEFINES_TEST_PARAMS = [

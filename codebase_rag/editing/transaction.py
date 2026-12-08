@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import uuid
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager, nullcontext
@@ -36,7 +37,12 @@ from .. import logs as ls
 from .. import tool_errors as te
 from ..checkout_state import EditLock, state_file, write_history
 from ..config import load_ignore_patterns
-from ..sensitive_paths import is_git_internal
+from ..sensitive_paths import (
+    is_cgr_state_name,
+    is_cgr_state_path,
+    is_git_internal,
+    is_vcs_internal,
+)
 from ..utils.path_utils import should_skip_path
 from ..utils.source_encoding import decode_source
 
@@ -87,12 +93,43 @@ class TransactionError(ValueError):
     """The transaction could not be prepared (bad path, unreadable file)."""
 
 
+_THREAD_LOCKS = threading.local()
+
+
+def _held_repo_locks() -> dict[Path, tuple[EditLock, int]]:
+    held = getattr(_THREAD_LOCKS, "repo_locks", None)
+    if held is None:
+        held = {}
+        _THREAD_LOCKS.repo_locks = held
+    return held
+
+
 @contextmanager
 def _repo_lock(root: Path) -> Generator[EditLock]:
-    """Hold the checkout's edit lock (see `EditLock`) until the block ends."""
-    with EditLock(root) as lock:
+    """Hold the checkout's edit lock (see `EditLock`) until the block ends.
+
+    Reentrant within the same thread for the same resolved checkout root so
+    nested `repo_write_lock` callers share one OS-level lock without
+    self-deadlocking, while other threads and processes still serialise on
+    `EditLock`.
+    """
+    key = root.resolve()
+    held = _held_repo_locks()
+    if (existing := held.get(key)) is not None:
+        lock, depth = existing
+        held[key] = (lock, depth + 1)
+        try:
+            yield lock
+        finally:
+            held[key] = (lock, depth)
+        return
+    with EditLock(key) as lock:
         lock.acquire()
-        yield lock
+        held[key] = (lock, 1)
+        try:
+            yield lock
+        finally:
+            held.pop(key, None)
 
 
 @contextmanager
@@ -182,7 +219,7 @@ class StagedTree:
                 # a verifier write through the copy into the live tree or
                 # beyond it; ignored directories are not part of the tree.
                 if (
-                    name in cs.CGR_STATE_FILENAMES
+                    is_cgr_state_name(name)
                     or (
                         candidate.is_symlink() and not _inside(candidate, resolved_root)
                     )
@@ -265,6 +302,10 @@ class EditTransaction:
             raise TransactionError(
                 te.GIT_INTERNAL_WRITE_REFUSED.format(path=inside.as_posix())
             )
+        if is_vcs_internal(resolved, self.repo_root):
+            raise TransactionError(
+                cs.EDIT_VCS_INTERNAL_REFUSED.format(path=inside.as_posix())
+            )
         return inside.as_posix()
 
     def _current(self, rel_path: str) -> bytes | None:
@@ -291,7 +332,7 @@ class EditTransaction:
         """Set a file's full content; `None` deletes it. Later stages win."""
         self._check_open()
         key = self._relative(rel_path)
-        if key in cs.CGR_STATE_FILENAMES:
+        if is_cgr_state_path(key):
             # The lock file and the history are the transaction's own
             # machinery; replacing the lock's inode would let another
             # process lock the new one without waiting.
@@ -458,9 +499,20 @@ def _run_verifier(verify: Verifier | None, tree: StagedTree) -> VerificationResu
     return result
 
 
+def _sanitise_mode(raw: object) -> int | None:
+    """Validate an edit-history permission mode and strip special bits (0o7000)."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise TransactionError(cs.EDIT_INVALID_MODE.format(mode=raw))
+    if not 0 <= raw <= cs.EDIT_MODE_MASK:
+        raise TransactionError(cs.EDIT_INVALID_MODE.format(mode=raw))
+    return raw & cs.EDIT_SAFE_MODE_MASK
+
+
 def _mode_of(path: Path) -> int | None:
     try:
-        return path.stat().st_mode & cs.EDIT_MODE_MASK
+        return path.stat().st_mode & cs.EDIT_SAFE_MODE_MASK
     except OSError:
         return None
 
@@ -496,8 +548,9 @@ def _write_file(path: Path, content: bytes | None, mode: int | None = None) -> N
         with os.fdopen(fd, "wb") as handle:
             handle.write(content)
         # The replacement keeps the target's mode (an executable stays
-        # executable); a re-created file takes the mode it was staged with.
-        current = _mode_of(path) if mode is None else mode
+        # executable); a re-created file takes the mode it was staged with,
+        # stripped of setuid/setgid/sticky bits.
+        current = _sanitise_mode(_mode_of(path) if mode is None else mode)
         if current is not None:
             os.chmod(temp_path, current)
         os.replace(temp_path, path)
@@ -592,7 +645,7 @@ def record_file_mutation(
         return None
     root = repo_root.resolve()
     tx_id = uuid.uuid4().hex[: cs.EDIT_TRANSACTION_ID_LENGTH]
-    staged = (StagedFile(rel_path, before, after, mode),)
+    staged = (StagedFile(rel_path, before, after, _sanitise_mode(mode)),)
     with _repo_lock(root) if _lock else nullcontext():
         record_transaction(
             root, tx_id, staged, VerificationResult(True), project=project
@@ -605,16 +658,24 @@ def entry_project(entry: dict) -> str | None:
     return raw.strip() if isinstance(raw, str) and raw.strip() else None
 
 
+def _safe_mode_or_none(raw: object) -> int | None:
+    if (
+        isinstance(raw, int)
+        and not isinstance(raw, bool)
+        and 0 <= raw <= cs.EDIT_MODE_MASK
+    ):
+        return raw & cs.EDIT_SAFE_MODE_MASK
+    return None
+
+
 def entry_files(entry: dict) -> list[StagedFile]:
     return [
         StagedFile(
             f[cs.KEY_PATH],
             _unb64(f.get(cs.EDIT_KEY_BEFORE)),
             _unb64(f.get(cs.EDIT_KEY_AFTER)),
-            mode if isinstance(mode := f.get(cs.EDIT_KEY_MODE), int) else None,
-            after_mode
-            if isinstance(after_mode := f.get(cs.EDIT_KEY_AFTER_MODE), int)
-            else None,
+            _safe_mode_or_none(f.get(cs.EDIT_KEY_MODE)),
+            _safe_mode_or_none(f.get(cs.EDIT_KEY_AFTER_MODE)),
         )
         for f in entry.get(cs.EDIT_KEY_FILES, [])
     ]
@@ -688,6 +749,16 @@ def undo_transaction(repo_root: Path, transaction_id: str) -> TransactionOutcome
     return outcome
 
 
+def _validate_entry_modes(entry: dict) -> None:
+    raw_files = entry.get(cs.EDIT_KEY_FILES, [])
+    if not isinstance(raw_files, list):
+        return
+    for raw_record in raw_files:
+        if isinstance(raw_record, dict):
+            _sanitise_mode(raw_record.get(cs.EDIT_KEY_MODE))
+            _sanitise_mode(raw_record.get(cs.EDIT_KEY_AFTER_MODE))
+
+
 def _undo_newest(
     root: Path, *, expected_id: str | None = None
 ) -> TransactionOutcome | None:
@@ -706,17 +777,21 @@ def _undo_newest(
             cs.EDIT_NOT_NEWEST.format(transaction_id=expected_id, newest=newest)
         )
     reverse = EditTransaction(root, record=False)
+    _validate_entry_modes(entry)
     for staged in entry_files(entry):
         key = reverse._relative(staged.path)
-        if key in cs.CGR_STATE_FILENAMES:
+        if is_cgr_state_path(key):
             # The history is data on disk: an entry naming the lock or the
             # history itself must not replace their inodes.
             raise TransactionError(cs.EDIT_RESERVED_PATH.format(path=key))
+        safe_mode = _sanitise_mode(staged.mode)
         forward_mode = (
-            staged.after_mode if staged.after_mode is not None else staged.mode
+            _sanitise_mode(staged.after_mode)
+            if staged.after_mode is not None
+            else safe_mode
         )
         reverse._overlay[key] = StagedFile(
-            key, staged.after, staged.before, mode=forward_mode, after_mode=staged.mode
+            key, staged.after, staged.before, mode=forward_mode, after_mode=safe_mode
         )
     reversed_files = reverse.staged
     outcome = reverse.commit(_lock=False)
