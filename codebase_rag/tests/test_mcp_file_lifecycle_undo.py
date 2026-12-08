@@ -590,3 +590,278 @@ class TestFileLifecycleReviewEdgeCases:
             assert _js_specifier_for("app.js", "fresh.mjs", "./old.js") == "./fresh.mjs"
         finally:
             ingestor.__exit__(None, None, None)
+
+    async def test_move_and_delete_handle_same_stem_src_layout_and_descendant_dest(
+        self, tmp_path: Path
+    ) -> None:
+        # 1. Same-stem multi-language modules (`util.py` + `util.js`): graph lookup
+        #    must resolve `project.util.py` by path so importers are not missed.
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "util.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (repo / "util.js").write_text("export const VALUE = 2;\n", encoding="utf-8")
+        (repo / "consumer.py").write_text(
+            "import util\n\nX = util.VALUE\n", encoding="utf-8"
+        )
+        (repo / "notes.txt").write_text("hello\n", encoding="utf-8")
+        # 2. `src/`-layout Python package (no `src/__init__.py`).
+        (repo / "src" / "pkg").mkdir(parents=True)
+        (repo / "src" / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+        (repo / "src" / "pkg" / "dep.py").write_text("VAL = 9\n", encoding="utf-8")
+        (repo / "src" / "pkg" / "old.py").write_text(
+            "from .dep import VAL\n\ndef read() -> int:\n    return VAL\n",
+            encoding="utf-8",
+        )
+        (repo / "src" / "pkg" / "caller.py").write_text(
+            "from .old import read\n\ndef go() -> int:\n    return read()\n",
+            encoding="utf-8",
+        )
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            refused_del = await registry.delete_file("util.py")
+            assert isinstance(refused_del, dict)
+            assert cs.DICT_KEY_ERROR in refused_del
+            assert (repo / "util.py").exists()
+
+            moved_util = await registry.move_file("util.py", "helpers/util.py")
+            assert isinstance(moved_util, dict)
+            assert moved_util["applied"] is True
+            assert "helpers.util" in (repo / "consumer.py").read_text(encoding="utf-8")
+
+            # Reject destination beneath source file (`notes.txt/archive.txt`).
+            bad_dest = await registry.move_file("notes.txt", "notes.txt/archive.txt")
+            assert isinstance(bad_dest, dict)
+            assert cs.DICT_KEY_ERROR in bad_dest
+            assert (repo / "notes.txt").is_file()
+
+            # `src/`-layout move preserves `pkg.dep` / `pkg.sub.old`, never `src.pkg.*`.
+            moved_src = await registry.move_file("src/pkg/old.py", "src/pkg/sub/old.py")
+            assert isinstance(moved_src, dict)
+            assert moved_src["applied"] is True
+            moved_text = (repo / "src" / "pkg" / "sub" / "old.py").read_text(
+                encoding="utf-8"
+            )
+            caller_text = (repo / "src" / "pkg" / "caller.py").read_text(
+                encoding="utf-8"
+            )
+            assert "from pkg.dep import VAL" in moved_text
+            assert "src.pkg" not in moved_text
+            assert "from pkg.sub.old import read" in caller_text
+            assert "src.pkg" not in caller_text
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_undo_rollback_preserves_after_mode_and_concurrent_commit_guard(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import importlib
+        import os
+        import stat
+
+        tx_mod = importlib.import_module("codebase_rag.editing.transaction")
+
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "src.sh").write_text("#!/bin/sh\necho new\n", encoding="utf-8")
+        (repo / "dst.sh").write_text("#!/bin/sh\necho old\n", encoding="utf-8")
+        if os.name != "nt":
+            (repo / "src.sh").chmod(0o755)
+            (repo / "dst.sh").chmod(0o644)
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            moved = await registry.move_file("src.sh", "dst.sh", overwrite=True)
+            assert isinstance(moved, dict)
+            assert moved["applied"] is True
+            if os.name != "nt":
+                assert stat.S_IMODE((repo / "dst.sh").stat().st_mode) & stat.S_IXUSR
+                # Simulate `_save_history` failing during undo -> rollback restores 0755.
+                orig_save = tx_mod._save_history
+
+                def boom(_root: Path, _entries: list[dict]) -> None:
+                    raise OSError("disk full")
+
+                monkeypatch.setattr(tx_mod, "_save_history", boom)
+                failed_undo = await registry.edits_undo(count=1)
+                assert isinstance(failed_undo, dict)
+                assert cs.DICT_KEY_ERROR in failed_undo
+                assert stat.S_IMODE((repo / "dst.sh").stat().st_mode) & stat.S_IXUSR
+
+                # Normal undo restores 0644 on `dst.sh`.
+                monkeypatch.setattr(tx_mod, "_save_history", orig_save)
+                ok_undo = await registry.edits_undo(count=1)
+                assert isinstance(ok_undo, dict)
+                assert cs.DICT_KEY_ERROR not in ok_undo
+                assert not (
+                    stat.S_IMODE((repo / "dst.sh").stat().st_mode) & stat.S_IXUSR
+                )
+
+            # Multi-step undo refuses a concurrent commit arriving between steps.
+            await registry.write_file("one.py", "A = 1\n")
+            await registry.write_file("two.py", "B = 2\n")
+            orig_undo_newest = tx_mod._undo_newest
+            injected = {"done": False}
+
+            def interleave(
+                root: Path, *, expected_id: str | None = None
+            ) -> tx_mod.TransactionOutcome | None:
+                res = orig_undo_newest(root, expected_id=expected_id)
+                if not injected["done"]:
+                    injected["done"] = True
+                    (root / "concurrent.py").write_text("C = 3\n", encoding="utf-8")
+                    tx_mod.record_file_mutation(
+                        root, "concurrent.py", None, b"C = 3\n", _lock=False
+                    )
+                return res
+
+            monkeypatch.setattr(tx_mod, "_undo_newest", interleave)
+            conflict = await registry.edits_undo(count=2)
+            assert isinstance(conflict, dict)
+            assert cs.DICT_KEY_ERROR in conflict
+            assert not (repo / "two.py").exists()
+            assert (repo / "concurrent.py").read_text(encoding="utf-8") == "C = 3\n"
+            assert (repo / "one.py").read_text(encoding="utf-8") == "A = 1\n"
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_lifecycle_project_validation_redaction_and_unindexed_undo(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 1. Unknown explicit project refused; custom rooted project auto-discovered;
+        #    sensitive lifecycle diffs redacted even on dry_run.
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "lib.py").write_text("def f(): return 1\n", encoding="utf-8")
+        (repo / "app.py").write_text(
+            "from lib import f\n\ndef main(): return f()\n", encoding="utf-8"
+        )
+        (repo / ".env").write_text("TOKEN=super_secret_token\n", encoding="utf-8")
+        ingestor = MemgraphIngestor(
+            host="localhost", port=7687, sqlite_path=tmp_path / "custom.sqlite"
+        )
+        ingestor.__enter__()
+        try:
+            parsers, queries = load_parsers()
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name="custom_name",
+            ).run()
+            registry = MCPToolsRegistry(
+                project_root=str(repo),
+                ingestor=ingestor,
+                cypher_gen=None,  # type: ignore[arg-type]
+            )
+            bad_proj = await registry.delete_file("lib.py", project="misspelled")
+            assert isinstance(bad_proj, dict)
+            assert cs.DICT_KEY_ERROR in bad_proj
+            assert (repo / "lib.py").exists()
+
+            # Omitting `project` discovers `custom_name` rooted at `repo` and blocks delete.
+            discovered = await registry.delete_file("lib.py")
+            assert isinstance(discovered, dict)
+            assert cs.DICT_KEY_ERROR in discovered
+            assert discovered.get(cs.KEY_USAGES)
+            assert (repo / "lib.py").exists()
+
+            # Sensitive diffs are redacted on dry_run and applied delete/move.
+            monkeypatch.setattr(settings, "ALLOW_SENSITIVE_WRITES", True)
+            monkeypatch.setattr(settings, "ALLOW_SENSITIVE_READS", False)
+            dry_del = await registry.delete_file(".env", dry_run=True)
+            assert isinstance(dry_del, dict)
+            assert "super_secret_token" not in dry_del["diff"]
+            assert "redacted" in dry_del["diff"]
+
+            dry_move = await registry.move_file(".env", ".env.bak", dry_run=True)
+            assert isinstance(dry_move, dict)
+            assert "super_secret_token" not in dry_move["diff"]
+            assert "redacted" in dry_move["diff"]
+
+            # Retained updater for `custom_name` is not reused under derived project name.
+            await registry.delete_file(".env", project="custom_name")
+            assert registry._live_updater is not None
+            assert registry._live_updater.project_name == "custom_name"
+            assert registry._retained_updater_for(derive_project_name(repo)) is None
+
+            # 2. Unindexed checkout: `edits_undo()` succeeds with graph_synced=False and no error.
+            unindexed = tmp_path / "unindexed_repo"
+            unindexed.mkdir()
+            unindexed_reg = MCPToolsRegistry(
+                project_root=str(unindexed),
+                ingestor=ingestor,
+                cypher_gen=None,  # type: ignore[arg-type]
+            )
+            await unindexed_reg.write_file("hello.txt", "hi\n")
+            undone = await unindexed_reg.edits_undo(count=1)
+            assert isinstance(undone, dict)
+            assert cs.DICT_KEY_ERROR not in undone
+            assert undone[cs.KEY_GRAPH_SYNCED] is False
+            assert "hello.txt" in undone[cs.KEY_RESTORED_FILES]
+            assert not (unindexed / "hello.txt").exists()
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_strict_baseline_and_cancellation_safe_surgical_replace(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+        import threading
+
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        target = repo / "app.py"
+        target.write_text("def f():\n    return 1\n", encoding="utf-8")
+        ingestor, registry, _project = _setup_registry(repo)
+        try:
+            # 1. Unreadable existing file aborts before mutating anything.
+            orig_read_bytes = Path.read_bytes
+
+            def deny_app(self: Path) -> bytes:
+                if self.resolve() == target.resolve():
+                    raise PermissionError("unreadable")
+                return orig_read_bytes(self)
+
+            monkeypatch.setattr(Path, "read_bytes", deny_app)
+            denied = await registry.write_file("app.py", "def f():\n    return 99\n")
+            assert "Error" in denied or "unreadable" in denied
+            monkeypatch.setattr(Path, "read_bytes", orig_read_bytes)
+            assert target.read_text(encoding="utf-8") == "def f():\n    return 1\n"
+
+            # 2. Cancelling `surgical_replace_code` mid-worker waits for history record.
+            entered = threading.Event()
+            release = threading.Event()
+            orig_apply = type(registry.file_editor).apply_code_block
+
+            def slow_apply(
+                editor_self: object,
+                file_path: str,
+                target_block: str,
+                replacement_block: str,
+            ) -> object:
+                entered.set()
+                release.wait(timeout=5.0)
+                return orig_apply(
+                    editor_self, file_path, target_block, replacement_block
+                )
+
+            monkeypatch.setattr(
+                type(registry.file_editor), "apply_code_block", slow_apply
+            )
+            task = asyncio.create_task(
+                registry.surgical_replace_code("app.py", "return 1", "return 2")
+            )
+            await asyncio.to_thread(entered.wait, 5.0)
+            task.cancel()
+            await asyncio.sleep(0.05)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+            assert "return 2" in target.read_text(encoding="utf-8")
+            shown = await registry.edits_show(count=1)
+            assert isinstance(shown, dict)
+            assert shown["count"] == 1
+            assert shown[cs.KEY_TRANSACTIONS][0][cs.EDIT_KEY_FILES] == ["app.py"]
+        finally:
+            ingestor.__exit__(None, None, None)

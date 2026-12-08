@@ -1014,6 +1014,7 @@ FILE_OP_RESTRICTED = "Refusing to modify restricted or sensitive path {path!r}"
 FILE_OP_NOT_FOUND = "File {path!r} does not exist"
 FILE_OP_IS_DIR = "Path {path!r} is a directory, not a regular file"
 FILE_OP_SAME_PATH = "Source and destination paths are identical: {path!r}"
+FILE_OP_DEST_INSIDE_SOURCE = "Destination {dest!r} cannot be inside source path {src!r}"
 FILE_OP_DEST_EXISTS = (
     "Destination {path!r} already exists; pass overwrite=true to replace it"
 )
@@ -1026,6 +1027,14 @@ FILE_OP_MOVE_PARSE_FAILED = (
 FILE_OP_MOVE_UNREWRITABLE_IMPORTS = (
     "Move aborted: cannot safely retarget import(s) in {sites}; "
     "update them manually or pass rewrite_imports=false"
+)
+FILE_OP_MOVE_UNVERIFIABLE_PY_IMPORT = (
+    "Move aborted: cannot verify Python import path for {src!r} -> {dst!r}; "
+    "update imports manually or pass rewrite_imports=false"
+)
+FILE_OP_AMBIGUOUS_PROJECTS = (
+    "Multiple indexed projects match this repository ({projects}); "
+    "pass project explicitly"
 )
 MCP_DIFF_SENSITIVE_REDACTED = "[diff redacted: sensitive path {path!r}]"
 EDIT_KEY_AFTER_MODE = "after_mode"

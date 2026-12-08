@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
@@ -106,10 +107,33 @@ def _validate_repo_file_path(
     return posix, candidate
 
 
+def _indexed_module_qn(fetch_all: QueryFn, project_name: str, rel_path: str) -> str:
+    """Look up the recorded Module qualified name for `rel_path` in the graph.
+
+    Files that share a stem across languages (for example `util.py` and
+    `util.js`) receive an extension-qualified Module node such as
+    `project.util.py` rather than `project.util`, so graph lookups must key
+    on the indexed path instead of reconstructing the base stem.
+    """
+    rows = fetch_all(
+        cq.CYPHER_MODULE_QN_BY_PATH,
+        {
+            cs.KEY_PATH: rel_path,
+            cs.KEY_PROJECT_NAME: project_name,
+            cs.KEY_PROJECT_PREFIX: f"{project_name}{cs.SEPARATOR_DOT}",
+        },
+    )
+    if rows:
+        qn = rows[0].get(cs.KEY_QUALIFIED_NAME)
+        if isinstance(qn, str) and qn:
+            return qn
+    return base_module_qn(Path(rel_path), project_name)
+
+
 def _collect_file_usages(
     fetch_all: QueryFn, project_name: str, rel_path: str
 ) -> list[FileUsage]:
-    module_qn = base_module_qn(Path(rel_path), project_name)
+    module_qn = _indexed_module_qn(fetch_all, project_name, rel_path)
     usages: list[FileUsage] = []
     seen: set[tuple[str, str, str | None, int | None, int | None]] = set()
 
@@ -170,7 +194,41 @@ def _dotted_module(rel_path: str, project_name: str) -> str:
     return full.removeprefix(prefix) if full.startswith(prefix) else full
 
 
-def _resolve_py_relative(importer_path: str, module: str) -> str | None:
+def _py_source_root_prefix(repo_root: Path, rel_path: str) -> tuple[str, ...] | None:
+    """Return the non-package source-root prefix above `rel_path`'s top package.
+
+    Returns `()` for flat-layout packages (`pkg/__init__.py` at repo root),
+    `('src',)` for `src/pkg/__init__.py`, or `None` when no enclosing directory
+    has `__init__.py`.
+    """
+    parts = Path(rel_path).parent.parts
+    top_pkg_idx: int | None = None
+    for i in range(len(parts), 0, -1):
+        if (repo_root / Path(*parts[:i]) / cs.INIT_PY).is_file():
+            top_pkg_idx = i - 1
+        elif top_pkg_idx is not None:
+            break
+    return parts[:top_pkg_idx] if top_pkg_idx is not None else None
+
+
+def _py_dotted_module(
+    repo_root: Path, rel_path: str, project_name: str
+) -> tuple[str, tuple[str, ...] | None]:
+    dotted = _dotted_module(rel_path, project_name)
+    src_root = _py_source_root_prefix(repo_root, rel_path)
+    if src_root:
+        prefix = ".".join(src_root) + "."
+        if dotted.startswith(prefix):
+            return dotted.removeprefix(prefix), src_root
+    return dotted, src_root
+
+
+def _resolve_py_relative(
+    importer_path: str,
+    module: str,
+    *,
+    src_root: tuple[str, ...] = (),
+) -> str | None:
     """Resolve a Python relative module (`.old`, `..pkg.old`) to a dotted name."""
     dots = len(module) - len(module.lstrip("."))
     if dots == 0:
@@ -180,9 +238,49 @@ def _resolve_py_relative(importer_path: str, module: str) -> str | None:
     if dots - 1 > len(pkg_parts):
         return None
     base = pkg_parts[: len(pkg_parts) - (dots - 1)]
+    if src_root:
+        if len(base) <= len(src_root) or tuple(base[: len(src_root)]) != src_root:
+            return None
+        base = base[len(src_root) :]
     if rest:
         base.extend(rest.split("."))
     return ".".join(base)
+
+
+def _rebase_py_relative(
+    repo_root: Path, src_rel: str, dst_rel: str, spelled: str
+) -> str | None:
+    """Rebase a relative Python import from `src_rel` to `dst_rel`.
+
+    Uses the verified package source root when `__init__.py` identifies one
+    (so `src/pkg/old.py` -> `src/pkg/sub/old.py` rewrites `.dep` to `pkg.dep`,
+    never `src.pkg.dep`), or computes a relative import when both files stay
+    inside the same namespace tree. Returns `None` when neither can be verified.
+    """
+    dots = len(spelled) - len(spelled.lstrip("."))
+    src_pkg = list(Path(src_rel).parent.parts)
+    if dots == 0 or dots - 1 > len(src_pkg):
+        return None
+    anchor = src_pkg[: len(src_pkg) - (dots - 1)]
+    rest = spelled[dots:].split(".") if spelled[dots:] else []
+    src_root = _py_source_root_prefix(repo_root, src_rel)
+    if src_root is not None:
+        if len(anchor) <= len(src_root) or tuple(anchor[: len(src_root)]) != src_root:
+            return None
+        target = anchor[len(src_root) :] + rest
+        return ".".join(target) if target else None
+    dst_pkg = list(Path(dst_rel).parent.parts)
+    common = 0
+    while (
+        common < len(dst_pkg)
+        and common < len(anchor)
+        and dst_pkg[common] == anchor[common]
+    ):
+        common += 1
+    if common == 0:
+        return None
+    up = len(dst_pkg) - common + 1
+    return "." * up + ".".join(anchor[common:] + rest)
 
 
 def _rewrite_py_from_parent(
@@ -241,10 +339,11 @@ def _rewrite_py_module_import(
     new_mod: str,
     *,
     line_prefix: str = "",
+    src_root: tuple[str, ...] = (),
 ) -> str | None:
     if parsed := _match_py_from(statement):
         lead, module, mid, names = parsed
-        resolved = _resolve_py_relative(importer_path, module)
+        resolved = _resolve_py_relative(importer_path, module, src_root=src_root)
         if resolved == old_mod:
             return f"{lead}{new_mod}{mid}{names}"
         old_parent, _, old_leaf = old_mod.rpartition(".")
@@ -323,14 +422,81 @@ def _rewrite_import_statement(
     dest_path: str,
     *,
     line_prefix: str = "",
+    py_src_root: tuple[str, ...] = (),
 ) -> str | None:
     if language == cs.SupportedLanguage.PYTHON:
         return _rewrite_py_module_import(
-            statement, importer_path, old_dotted, new_dotted, line_prefix=line_prefix
+            statement,
+            importer_path,
+            old_dotted,
+            new_dotted,
+            line_prefix=line_prefix,
+            src_root=py_src_root,
         )
     if language in cs.JS_TS_LANGUAGES:
         return _rewrite_js_module_import(statement, importer_path, dest_path)
     return None
+
+
+@dataclass(frozen=True)
+class _ImportRewriteTarget:
+    root: Path
+    src_rel: str
+    dst_rel: str
+    old_dotted: str
+    new_dotted: str
+    py_src_root: tuple[str, ...]
+    py_roots_mismatch: bool
+
+
+def _rewrite_single_importer(
+    patcher: Patcher,
+    imp: graph_query.ImporterRow,
+    target: _ImportRewriteTarget,
+    seen_spans: set[tuple[str, int, int]],
+) -> tuple[str | None, str | None]:
+    """Queue one importer rewrite; return `(rewritten_file, unrewritable_site)`."""
+    imp_path = imp["path"]
+    line, col = imp["line"], imp["col"]
+    end_line, end_col = imp["end_line"], imp["end_col"]
+    if not imp_path or imp_path == target.src_rel:
+        return None, None
+    if line is None or col is None or end_line is None or end_col is None:
+        return None, f"{imp_path}:{line or '?'}"
+    span_key = (imp_path, line, col)
+    if span_key in seen_spans:
+        return None, None
+    seen_spans.add(span_key)
+    raw = patcher.source(imp_path)
+    start = line_col_to_byte(raw, line, col)
+    end = line_col_to_byte(raw, end_line, end_col)
+    line_start = raw.rfind(b"\n", 0, start) + 1
+    line_prefix = raw[line_start:start].decode(cs.ENCODING_UTF8, errors="replace")
+    statement = raw[start:end].decode(cs.ENCODING_UTF8, errors="replace")
+    language = get_language_for_extension(Path(imp_path).suffix)
+    if language == cs.SupportedLanguage.PYTHON and target.py_roots_mismatch:
+        return None, f"{imp_path}:{line}"
+    imp_src_root = (
+        (_py_source_root_prefix(target.root, imp_path) or target.py_src_root)
+        if language == cs.SupportedLanguage.PYTHON
+        else ()
+    )
+    updated = _rewrite_import_statement(
+        language,
+        statement,
+        imp_path,
+        target.old_dotted,
+        target.new_dotted,
+        target.dst_rel,
+        line_prefix=line_prefix,
+        py_src_root=imp_src_root,
+    )
+    if updated is None:
+        return None, f"{imp_path}:{line}"
+    if updated != statement:
+        patcher.replace_span(imp_path, (start, end), updated)
+        return imp_path, None
+    return None, None
 
 
 def _plan_import_rewrites(
@@ -339,48 +505,37 @@ def _plan_import_rewrites(
     project_name: str,
     src_rel: str,
     dst_rel: str,
+    *,
+    repo_root: Path | None = None,
 ) -> tuple[list[str], list[str]]:
     """Queue importer rewrites; return `(rewritten_files, unrewritable_sites)`."""
-    old_qn = base_module_qn(Path(src_rel), project_name)
-    old_dotted = _dotted_module(src_rel, project_name)
-    new_dotted = _dotted_module(dst_rel, project_name)
+    old_qn = _indexed_module_qn(fetch_all, project_name, src_rel)
+    root = (repo_root or patcher.repo_root).resolve()
+    old_dotted, src_root = _py_dotted_module(root, src_rel, project_name)
+    new_dotted, dst_root = _py_dotted_module(root, dst_rel, project_name)
+    target = _ImportRewriteTarget(
+        root=root,
+        src_rel=src_rel,
+        dst_rel=dst_rel,
+        old_dotted=old_dotted,
+        new_dotted=new_dotted,
+        py_src_root=src_root or (),
+        py_roots_mismatch=(
+            get_language_for_extension(Path(src_rel).suffix)
+            == cs.SupportedLanguage.PYTHON
+            and bool(src_root)
+            and dst_root != src_root
+        ),
+    )
     rewritten_files: set[str] = set()
     unrewritable: list[str] = []
     seen_spans: set[tuple[str, int, int]] = set()
     for imp in graph_query.importers(fetch_all, project_name, old_qn):
-        imp_path = imp["path"]
-        line, col = imp["line"], imp["col"]
-        end_line, end_col = imp["end_line"], imp["end_col"]
-        if not imp_path or imp_path == src_rel:
-            continue
-        if line is None or col is None or end_line is None or end_col is None:
-            unrewritable.append(f"{imp_path}:{line or '?'}")
-            continue
-        span_key = (imp_path, line, col)
-        if span_key in seen_spans:
-            continue
-        seen_spans.add(span_key)
-        raw = patcher.source(imp_path)
-        start = line_col_to_byte(raw, line, col)
-        end = line_col_to_byte(raw, end_line, end_col)
-        line_start = raw.rfind(b"\n", 0, start) + 1
-        line_prefix = raw[line_start:start].decode(cs.ENCODING_UTF8, errors="replace")
-        statement = raw[start:end].decode(cs.ENCODING_UTF8, errors="replace")
-        language = get_language_for_extension(Path(imp_path).suffix)
-        updated = _rewrite_import_statement(
-            language,
-            statement,
-            imp_path,
-            old_dotted,
-            new_dotted,
-            dst_rel,
-            line_prefix=line_prefix,
-        )
-        if updated is None:
-            unrewritable.append(f"{imp_path}:{line}")
-        elif updated != statement:
-            patcher.replace_span(imp_path, (start, end), updated)
-            rewritten_files.add(imp_path)
+        rewritten, bad_site = _rewrite_single_importer(patcher, imp, target, seen_spans)
+        if rewritten is not None:
+            rewritten_files.add(rewritten)
+        if bad_site is not None:
+            unrewritable.append(bad_site)
     return sorted(rewritten_files), sorted(set(unrewritable))
 
 
@@ -440,35 +595,47 @@ def _queue_js_rebase(
         )
 
 
-def _rebase_py_moved_imports(raw: bytes, root: Node, src_rel: str) -> bytes:
-    """Rebase outgoing relative Python imports (`from .x import y`) to absolute."""
+def _py_relative_rebase_edit(
+    repo_root: Path, node: Node, src_rel: str, dst_rel: str
+) -> SpanEdit | None:
+    rel_node = node.child_by_field_name("module_name")
+    if rel_node is None or rel_node.type != "relative_import" or not rel_node.text:
+        return None
+    spelled = rel_node.text.decode(cs.ENCODING_UTF8, errors="replace")
+    rebased = _rebase_py_relative(repo_root, src_rel, dst_rel, spelled)
+    if not rebased:
+        raise FileOpRefused(
+            cs.FILE_OP_MOVE_UNVERIFIABLE_PY_IMPORT.format(src=src_rel, dst=dst_rel)
+        )
+    if rebased == spelled:
+        return None
+    return SpanEdit(
+        rel_node.start_byte,
+        rel_node.end_byte,
+        rebased.encode(cs.ENCODING_UTF8),
+    )
+
+
+def _rebase_py_moved_imports(
+    repo_root: Path, raw: bytes, root: Node, src_rel: str, dst_rel: str
+) -> bytes:
+    """Rebase outgoing relative Python imports (`from .x import y`) safely."""
     edits: list[SpanEdit] = []
     stack = [root]
     while stack:
         node = stack.pop()
         if node.type == cs.TS_PY_IMPORT_FROM_STATEMENT:
-            rel_node = node.child_by_field_name("module_name")
             if (
-                rel_node is not None
-                and rel_node.type == "relative_import"
-                and rel_node.text
-            ):
-                spelled = rel_node.text.decode(cs.ENCODING_UTF8, errors="replace")
-                resolved = _resolve_py_relative(src_rel, spelled)
-                if resolved:
-                    edits.append(
-                        SpanEdit(
-                            rel_node.start_byte,
-                            rel_node.end_byte,
-                            resolved.encode(cs.ENCODING_UTF8),
-                        )
-                    )
+                edit := _py_relative_rebase_edit(repo_root, node, src_rel, dst_rel)
+            ) is not None:
+                edits.append(edit)
             continue
         stack.extend(reversed(node.children))
     return apply_span_edits(raw, edits) if edits else raw
 
 
 def _rebase_moved_file_bytes(
+    repo_root: Path,
     raw: bytes,
     src_rel: str,
     dst_rel: str,
@@ -484,7 +651,7 @@ def _rebase_moved_file_bytes(
     if language in cs.JS_TS_LANGUAGES:
         return _rebase_js_moved_imports(raw, root, src_rel, dst_rel)
     if language == cs.SupportedLanguage.PYTHON:
-        return _rebase_py_moved_imports(raw, root, src_rel)
+        return _rebase_py_moved_imports(repo_root, raw, root, src_rel, dst_rel)
     return raw
 
 
@@ -552,6 +719,10 @@ def _validate_move_paths(
     )
     if src_rel == dst_rel:
         raise FileOpRefused(cs.FILE_OP_SAME_PATH.format(path=src_rel))
+    if dst_full.is_relative_to(src_full):
+        raise FileOpRefused(
+            cs.FILE_OP_DEST_INSIDE_SOURCE.format(dest=dst_rel, src=src_rel)
+        )
     if src_full.is_dir():
         raise FileOpRefused(cs.FILE_OP_IS_DIR.format(path=src_rel))
     if not src_full.is_file():
@@ -583,10 +754,15 @@ def move_file(
     patcher = Patcher(ctx.repo_root, parsers=parsers)
     rewritten: list[str] = []
     if rewrite_imports:
-        raw = _rebase_moved_file_bytes(raw, src_rel, dst_rel, parsers)
+        raw = _rebase_moved_file_bytes(ctx.repo_root, raw, src_rel, dst_rel, parsers)
         if ctx.fetch_all is not None and ctx.project_name is not None:
             rewritten, unrewritable = _plan_import_rewrites(
-                patcher, ctx.fetch_all, ctx.project_name, src_rel, dst_rel
+                patcher,
+                ctx.fetch_all,
+                ctx.project_name,
+                src_rel,
+                dst_rel,
+                repo_root=ctx.repo_root,
             )
             if unrewritable:
                 raise FileOpRefused(

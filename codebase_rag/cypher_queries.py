@@ -1137,6 +1137,15 @@ _DEAD_CODE_REL_TYPES = "|".join(
     )
 )
 
+CYPHER_MODULE_QN_BY_PATH = """
+MATCH (m:Module)
+WHERE m.path = $path
+  AND (m.qualified_name = $project_name OR m.qualified_name STARTS WITH $project_prefix)
+RETURN m.qualified_name AS qualified_name
+ORDER BY m.qualified_name
+LIMIT 1
+"""
+
 CYPHER_DEAD_CODE_NODES = f"""MATCH (n)
 WHERE {_any_label("n", _DEAD_CODE_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
 RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,

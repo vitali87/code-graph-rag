@@ -555,6 +555,11 @@ def record_transaction(
                 cs.EDIT_KEY_BEFORE: _b64(s.before),
                 cs.EDIT_KEY_AFTER: _b64(s.after),
                 cs.EDIT_KEY_MODE: s.mode,
+                **(
+                    {cs.EDIT_KEY_AFTER_MODE: s.after_mode}
+                    if s.after_mode is not None
+                    else {}
+                ),
             }
             for s in staged
         ],
@@ -607,6 +612,9 @@ def entry_files(entry: dict) -> list[StagedFile]:
             _unb64(f.get(cs.EDIT_KEY_BEFORE)),
             _unb64(f.get(cs.EDIT_KEY_AFTER)),
             mode if isinstance(mode := f.get(cs.EDIT_KEY_MODE), int) else None,
+            after_mode
+            if isinstance(after_mode := f.get(cs.EDIT_KEY_AFTER_MODE), int)
+            else None,
         )
         for f in entry.get(cs.EDIT_KEY_FILES, [])
     ]
@@ -628,24 +636,44 @@ def undo_last(repo_root: Path, count: int = 1) -> list[TransactionOutcome]:
     return list(undo_steps(repo_root, count))
 
 
+def _undo_locked_step(
+    root: Path, count: int, step: int, planned_ids: list[str] | None
+) -> tuple[TransactionOutcome | None, list[str]]:
+    with _repo_lock(root):
+        if planned_ids is None:
+            entries = load_history(root)
+            if not entries:
+                return None, []
+            planned_ids = [
+                str(e.get(cs.EDIT_KEY_ID, "")) for e in reversed(entries[-count:])
+            ]
+        outcome = _undo_newest(root, expected_id=planned_ids[step])
+    return outcome, planned_ids
+
+
 def undo_steps(repo_root: Path, count: int = 1) -> Iterator[TransactionOutcome]:
     """`undo_last`, one outcome at a time.
 
     A conflict raised by a later step would otherwise lose the outcomes of
     the steps that already landed, and a caller that must follow the
     restored files (the graph re-ingest of `cgr edits undo`) needs them.
+    For multi-step undos, the remaining target transaction IDs are captured
+    on the first locked step so a concurrent commit landing between steps
+    raises `TransactionConflict` instead of being silently reversed.
     """
     root = repo_root.resolve()
-    for _ in range(count):
+    planned_ids: list[str] | None = None
+    for step in range(count):
         # The history read, the reversal and the truncation share one lock
         # window: a commit landing in between would otherwise be dropped
         # from the history by a truncation of a stale snapshot.
-        with _repo_lock(root):
-            outcome = _undo_newest(root)
+        outcome, planned_ids = _undo_locked_step(root, count, step, planned_ids)
         if outcome is None:
             return
         yield outcome
         if not outcome.applied and outcome.message != cs.EDIT_NOTHING_STAGED:
+            return
+        if step + 1 >= len(planned_ids):
             return
 
 
@@ -655,23 +683,28 @@ def undo_transaction(repo_root: Path, transaction_id: str) -> TransactionOutcome
     an older entry, so that case refuses instead of undoing the wrong edit."""
     root = repo_root.resolve()
     with _repo_lock(root):
-        entries = load_history(root)
-        newest = str(entries[-1].get(cs.EDIT_KEY_ID, "")) if entries else ""
-        if newest != transaction_id:
-            raise TransactionConflict(
-                cs.EDIT_NOT_NEWEST.format(transaction_id=transaction_id, newest=newest)
-            )
-        outcome = _undo_newest(root)
+        outcome = _undo_newest(root, expected_id=transaction_id)
     assert outcome is not None
     return outcome
 
 
-def _undo_newest(root: Path) -> TransactionOutcome | None:
+def _undo_newest(
+    root: Path, *, expected_id: str | None = None
+) -> TransactionOutcome | None:
     """Reverse the newest history entry under the caller's lock; None if empty."""
     entries = load_history(root)
     if not entries:
+        if expected_id is not None:
+            raise TransactionConflict(
+                cs.EDIT_NOT_NEWEST.format(transaction_id=expected_id, newest="")
+            )
         return None
     entry = entries[-1]
+    newest = str(entry.get(cs.EDIT_KEY_ID, ""))
+    if expected_id is not None and newest != expected_id:
+        raise TransactionConflict(
+            cs.EDIT_NOT_NEWEST.format(transaction_id=expected_id, newest=newest)
+        )
     reverse = EditTransaction(root, record=False)
     for staged in entry_files(entry):
         key = reverse._relative(staged.path)
@@ -679,8 +712,11 @@ def _undo_newest(root: Path) -> TransactionOutcome | None:
             # The history is data on disk: an entry naming the lock or the
             # history itself must not replace their inodes.
             raise TransactionError(cs.EDIT_RESERVED_PATH.format(path=key))
+        forward_mode = (
+            staged.after_mode if staged.after_mode is not None else staged.mode
+        )
         reverse._overlay[key] = StagedFile(
-            key, staged.after, staged.before, staged.mode
+            key, staged.after, staged.before, mode=forward_mode, after_mode=staged.mode
         )
     reversed_files = reverse.staged
     outcome = reverse.commit(_lock=False)
@@ -693,7 +729,7 @@ def _undo_newest(root: Path) -> TransactionOutcome | None:
             _restore(root, list(reversed_files))
             raise
     return outcome._replace(
-        transaction_id=str(entry.get(cs.EDIT_KEY_ID, "")),
+        transaction_id=newest,
         project=entry_project(entry),
     )
 
