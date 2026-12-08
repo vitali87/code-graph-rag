@@ -68,6 +68,13 @@ def _member_name_start_point(node: Node) -> tuple[int, int]:
     rehydrate both the span key and Go's name-token alias, whose name can
     sit on a later line than the declaration start)."""
     name_node = node.child_by_field_name(cs.FIELD_NAME)
+    if name_node is not None:
+        if name_node.type == cs.TS_LUA_METHOD_INDEX_EXPRESSION:
+            name_node = (
+                name_node.child_by_field_name(cs.TS_LUA_FIELD_METHOD) or name_node
+            )
+        elif name_node.type == cs.TS_DOT_INDEX_EXPRESSION:
+            name_node = name_node.child_by_field_name(cs.FIELD_FIELD) or name_node
     anchor = name_node if name_node is not None else node
     return anchor.start_point[0] + 1, anchor.start_point[1]
 
