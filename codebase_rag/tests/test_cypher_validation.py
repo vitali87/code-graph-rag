@@ -316,6 +316,11 @@ class TestCypherResourceLimitsHardening:
             "MATCH ((a)-->(b))+ RETURN a, b;",
             "MATCH((a)-[:CALLS]->(b))+ RETURN a, b;",
             "MATCH SHORTEST 1 ((a)-[:CALLS]->(b))+ RETURN a, b;",
+            "MATCH (a)-[r:CALLS WHERE 1 IN [1]]->+(b) RETURN a, b;",
+            "MATCH (a)-[r:CALLS WHERE 1 IN [1]]->{1,}(b) RETURN a, b;",
+            "MATCH (a)-[r:CALLS*1.. WHERE 1 IN [1]]->(b) RETURN a, b;",
+            "MATCH (a)-[r:CALLS {tags: [1]} *1..]->(b) RETURN a, b;",
+            "MATCH ((a)-[r:CALLS WHERE 1 IN [1]]->(b))+ RETURN a, b;",
         ],
     )
     def test_excessive_and_quantified_paths_are_rejected(self, query: str) -> None:
@@ -337,6 +342,9 @@ class TestCypherResourceLimitsHardening:
             "MATCH (a) RETURN size((a)-[:CALLS]->(b)) * 2 AS score;",
             "MATCH (a) RETURN size ((a)-[:CALLS]->(b)) + 1 AS score;",
             "MATCH (n) RETURN n.items[0] - +1 AS delta;",
+            "MATCH (a)-[r:CALLS WHERE 1 IN [1]]->{1,5}(b) RETURN a, b;",
+            "MATCH (a)-[r:CALLS*1..5 WHERE 1 IN [1]]->(b) RETURN a, b;",
+            "MATCH ((a)-[r:CALLS WHERE 1 IN [1]]->(b)){1,5} RETURN a, b;",
         ],
     )
     def test_bounded_quantified_paths_and_arithmetic_still_pass(
