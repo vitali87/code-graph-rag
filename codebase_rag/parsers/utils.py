@@ -2059,6 +2059,26 @@ def _language_method_props(
     return {}
 
 
+def _mark_registered_method(
+    function_registry: FunctionRegistryTrieProtocol,
+    method_qn: str,
+    method_node: ASTNode,
+    language: cs.SupportedLanguage,
+    decorators: list[str],
+    modifiers: list[str],
+    is_property: bool,
+) -> None:
+    if is_property:
+        function_registry.mark_property(method_qn)
+    if language in cs.JS_TS_LANGUAGES:
+        if cs.TS_SET_ACCESSOR_KEYWORD in modifiers:
+            function_registry.mark_setter(method_qn)
+        if cs.TS_STATIC in modifiers:
+            function_registry.mark_static(method_qn)
+    if _is_abstract_member(decorators, method_node, language):
+        function_registry.mark_abstract(method_qn)
+
+
 def ingest_method(
     method_node: ASTNode,
     container_qn: str,
@@ -2204,10 +2224,15 @@ def ingest_method(
         module_qn,
     )
     function_registry[method_qn] = NodeType.METHOD
-    if is_property:
-        function_registry.mark_property(method_qn)
-    if _is_abstract_member(decorators, method_node, language):
-        function_registry.mark_abstract(method_qn)
+    _mark_registered_method(
+        function_registry,
+        method_qn,
+        method_node,
+        language,
+        decorators,
+        modifiers,
+        is_property,
+    )
     function_registry.mark_callable_params(
         method_qn, callable_parameter_indices(method_node, language)
     )
