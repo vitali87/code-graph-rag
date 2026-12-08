@@ -309,6 +309,7 @@ class TestFileLifecycleReviewEdgeCases:
     async def test_move_preserves_permissions_retargets_relative_and_rebases_outgoing(
         self, tmp_path: Path
     ) -> None:
+        import os
         import stat
 
         repo = tmp_path / "proj"
@@ -333,7 +334,8 @@ class TestFileLifecycleReviewEdgeCases:
         )
         script = repo / "run.sh"
         script.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
-        script.chmod(0o755)
+        if os.name != "nt":
+            script.chmod(0o755)
 
         ingestor, registry, _project = _setup_registry(repo)
         try:
@@ -357,8 +359,9 @@ class TestFileLifecycleReviewEdgeCases:
             moved_sh = await registry.move_file("run.sh", "bin/run.sh")
             assert isinstance(moved_sh, dict)
             assert moved_sh["applied"] is True
-            mode = stat.S_IMODE((repo / "bin/run.sh").stat().st_mode)
-            assert mode & stat.S_IXUSR
+            if os.name != "nt":
+                mode = stat.S_IMODE((repo / "bin/run.sh").stat().st_mode)
+                assert mode & stat.S_IXUSR
         finally:
             ingestor.__exit__(None, None, None)
 
