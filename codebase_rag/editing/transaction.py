@@ -36,7 +36,12 @@ from .. import logs as ls
 from .. import tool_errors as te
 from ..checkout_state import EditLock, state_file, write_history
 from ..config import load_ignore_patterns
-from ..sensitive_paths import is_git_internal
+from ..sensitive_paths import (
+    is_cgr_state_name,
+    is_cgr_state_path,
+    is_git_internal,
+    is_vcs_internal,
+)
 from ..utils.path_utils import should_skip_path
 from ..utils.source_encoding import decode_source
 
@@ -179,7 +184,7 @@ class StagedTree:
                 # a verifier write through the copy into the live tree or
                 # beyond it; ignored directories are not part of the tree.
                 if (
-                    name in cs.CGR_STATE_FILENAMES
+                    is_cgr_state_name(name)
                     or (
                         candidate.is_symlink() and not _inside(candidate, resolved_root)
                     )
@@ -262,6 +267,10 @@ class EditTransaction:
             raise TransactionError(
                 te.GIT_INTERNAL_WRITE_REFUSED.format(path=inside.as_posix())
             )
+        if is_vcs_internal(resolved, self.repo_root):
+            raise TransactionError(
+                cs.EDIT_VCS_INTERNAL_REFUSED.format(path=inside.as_posix())
+            )
         return inside.as_posix()
 
     def _current(self, rel_path: str) -> bytes | None:
@@ -282,7 +291,7 @@ class EditTransaction:
         """Set a file's full content; `None` deletes it. Later stages win."""
         self._check_open()
         key = self._relative(rel_path)
-        if key in cs.CGR_STATE_FILENAMES:
+        if is_cgr_state_path(key):
             # The lock file and the history are the transaction's own
             # machinery; replacing the lock's inode would let another
             # process lock the new one without waiting.
@@ -445,9 +454,20 @@ def _run_verifier(verify: Verifier | None, tree: StagedTree) -> VerificationResu
     return result
 
 
+def _sanitise_mode(raw: object) -> int | None:
+    """Validate an edit-history permission mode and strip special bits (0o7000)."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise TransactionError(cs.EDIT_INVALID_MODE.format(mode=raw))
+    if not 0 <= raw <= cs.EDIT_MODE_MASK:
+        raise TransactionError(cs.EDIT_INVALID_MODE.format(mode=raw))
+    return raw & cs.EDIT_SAFE_MODE_MASK
+
+
 def _mode_of(path: Path) -> int | None:
     try:
-        return path.stat().st_mode & cs.EDIT_MODE_MASK
+        return path.stat().st_mode & cs.EDIT_SAFE_MODE_MASK
     except OSError:
         return None
 
@@ -483,8 +503,9 @@ def _write_file(path: Path, content: bytes | None, mode: int | None = None) -> N
         with os.fdopen(fd, "wb") as handle:
             handle.write(content)
         # The replacement keeps the target's mode (an executable stays
-        # executable); a re-created file takes the mode it was staged with.
-        current = _mode_of(path) if mode is None else mode
+        # executable); a re-created file takes the mode it was staged with,
+        # stripped of setuid/setgid/sticky bits.
+        current = _sanitise_mode(_mode_of(path) if mode is None else mode)
         if current is not None:
             os.chmod(temp_path, current)
         os.replace(temp_path, path)
@@ -564,13 +585,23 @@ def entry_project(entry: dict) -> str | None:
     return raw.strip() if isinstance(raw, str) and raw.strip() else None
 
 
+def _safe_mode_or_none(raw: object) -> int | None:
+    if (
+        isinstance(raw, int)
+        and not isinstance(raw, bool)
+        and 0 <= raw <= cs.EDIT_MODE_MASK
+    ):
+        return raw & cs.EDIT_SAFE_MODE_MASK
+    return None
+
+
 def entry_files(entry: dict) -> list[StagedFile]:
     return [
         StagedFile(
             f[cs.KEY_PATH],
             _unb64(f.get(cs.EDIT_KEY_BEFORE)),
             _unb64(f.get(cs.EDIT_KEY_AFTER)),
-            mode if isinstance(mode := f.get(cs.EDIT_KEY_MODE), int) else None,
+            _safe_mode_or_none(f.get(cs.EDIT_KEY_MODE)),
         )
         for f in entry.get(cs.EDIT_KEY_FILES, [])
     ]
@@ -637,14 +668,19 @@ def _undo_newest(root: Path) -> TransactionOutcome | None:
         return None
     entry = entries[-1]
     reverse = EditTransaction(root, record=False)
+    raw_files = entry.get(cs.EDIT_KEY_FILES, [])
+    if isinstance(raw_files, list):
+        for raw_record in raw_files:
+            if isinstance(raw_record, dict):
+                _sanitise_mode(raw_record.get(cs.EDIT_KEY_MODE))
     for staged in entry_files(entry):
         key = reverse._relative(staged.path)
-        if key in cs.CGR_STATE_FILENAMES:
+        if is_cgr_state_path(key):
             # The history is data on disk: an entry naming the lock or the
             # history itself must not replace their inodes.
             raise TransactionError(cs.EDIT_RESERVED_PATH.format(path=key))
         reverse._overlay[key] = StagedFile(
-            key, staged.after, staged.before, staged.mode
+            key, staged.after, staged.before, _sanitise_mode(staged.mode)
         )
     reversed_files = reverse.staged
     outcome = reverse.commit(_lock=False)
