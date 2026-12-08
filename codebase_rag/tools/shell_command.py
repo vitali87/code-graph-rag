@@ -1360,6 +1360,37 @@ def _sort_exec_flag(cmd_parts: list[str]) -> str | None:
     return _program_naming_flag(cmd_parts, cs.SHELL_SORT_EXEC_FLAGS)
 
 
+def _consume_uv_run_flag(rest: list[str], pos: int) -> int | None:
+    """Return the next index after a safe `uv run` option, or None if unsafe."""
+    tok = rest[pos]
+    flag = _flag_name(tok)
+    if flag in cs.SHELL_UV_SAFE_RUN_BOOLEAN_FLAGS and "=" not in tok:
+        return pos + 1
+    if flag not in cs.SHELL_UV_SAFE_RUN_VALUE_FLAGS:
+        return None
+    if "=" in tok:
+        return pos + 1
+    return pos + 2 if pos + 1 < len(rest) else None
+
+
+def _uv_run_launched_parts(rest: list[str]) -> tuple[bool, list[str] | None]:
+    pos = 0
+    while pos < len(rest):
+        tok = rest[pos]
+        if tok == "--":
+            pos += 1
+            break
+        if not tok.startswith("-"):
+            break
+        next_pos = _consume_uv_run_flag(rest, pos)
+        if next_pos is None:
+            return False, None
+        pos = next_pos
+    if pos >= len(rest):
+        return False, None
+    return True, rest[pos:]
+
+
 def _uv_launched_parts(cmd_parts: list[str]) -> tuple[bool, list[str] | None]:
     """Parse `uv` args into `(allowed_without_launch, launched_cmd_parts)`.
 
@@ -1389,32 +1420,7 @@ def _uv_launched_parts(cmd_parts: list[str]) -> tuple[bool, list[str] | None]:
         return bool(rest and rest[0] in cs.SHELL_UV_SAFE_PIP_SUBCOMMANDS), None
     if subcmd != cs.SHELL_UV_SUBCMD_RUN:
         return False, None
-
-    pos = 0
-    while pos < len(rest):
-        tok = rest[pos]
-        if tok == "--":
-            pos += 1
-            break
-        if not tok.startswith("-"):
-            break
-        flag = _flag_name(tok)
-        if flag in cs.SHELL_UV_SAFE_RUN_BOOLEAN_FLAGS and "=" not in tok:
-            pos += 1
-            continue
-        if flag in cs.SHELL_UV_SAFE_RUN_VALUE_FLAGS:
-            if "=" in tok:
-                pos += 1
-                continue
-            if pos + 1 >= len(rest):
-                return False, None
-            pos += 2
-            continue
-        return False, None
-
-    if pos >= len(rest):
-        return False, None
-    return True, rest[pos:]
+    return _uv_run_launched_parts(rest)
 
 
 def _find_exec_commands(cmd_parts: list[str]) -> list[list[str]] | None:
@@ -1567,6 +1573,25 @@ def _xargs_launch_confined(cmd_parts: list[str], bypass_allowlist: bool) -> bool
     )
 
 
+def _validate_launcher_launches(
+    cmd_parts: list[str],
+    available_commands: str,
+    bypass_allowlist: bool,
+    depth: int,
+    project_root: Path | None,
+) -> str | None:
+    for validator in (
+        _validate_xargs_launch,
+        _validate_uv_launch,
+        _validate_find_exec_launch,
+    ):
+        if refusal := validator(
+            cmd_parts, available_commands, bypass_allowlist, depth, project_root
+        ):
+            return refusal
+    return None
+
+
 def _validate_segment(
     segment: str,
     available_commands: str,
@@ -1616,17 +1641,7 @@ def _validate_segment(
             cmd=base_cmd, suggestion=suggestion, available=available_commands
         )
 
-    if refusal := _validate_xargs_launch(
-        cmd_parts, available_commands, bypass_allowlist, _depth, project_root
-    ):
-        return refusal
-
-    if refusal := _validate_uv_launch(
-        cmd_parts, available_commands, bypass_allowlist, _depth, project_root
-    ):
-        return refusal
-
-    if refusal := _validate_find_exec_launch(
+    if refusal := _validate_launcher_launches(
         cmd_parts, available_commands, bypass_allowlist, _depth, project_root
     ):
         return refusal
