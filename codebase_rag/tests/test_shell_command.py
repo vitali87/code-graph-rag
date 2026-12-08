@@ -4117,6 +4117,11 @@ class TestInteractiveLauncherConfinementAndSortExec:
             "find . -exec rm -rf / \\;",
             "find . -exec cat {}",
             "xargs find . -exec python3 -c 1 \\;",
+            "find input -maxdepth 0 -exec sort -S 1 + --compress-program=./evil input \\;",
+            "find /tmp/evil.git -maxdepth 0 -exec git --git-dir={} pwn \\;",
+            "find /tmp/evil.git -maxdepth 0 -exec git -C {} pwn \\;",
+            "find /tmp/evil.git -maxdepth 0 -execdir git status \\;",
+            "find /tmp/evil.git -maxdepth 0 -exec uv run git --git-dir={} pwn \\;",
         ),
     )
     @pytest.mark.parametrize("yolo", (False, True))

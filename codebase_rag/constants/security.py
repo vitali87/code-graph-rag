@@ -589,7 +589,14 @@ SHELL_LAUNCHER_COMMANDS = frozenset(
 )
 
 SHELL_FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
-SHELL_FIND_EXEC_TERMINATORS = frozenset({";", "+"})
+SHELL_FIND_EXEC_SEMICOLON = ";"
+SHELL_FIND_EXEC_PLUS = "+"
+SHELL_FIND_EXEC_PLACEHOLDER = "{}"
+SHELL_FIND_PLUS_ACTIONS = frozenset({"-exec", "-execdir"})
+SHELL_FIND_CWD_ACTIONS = frozenset({"-execdir", "-okdir"})
+SHELL_FIND_EXEC_TERMINATORS = frozenset(
+    {SHELL_FIND_EXEC_SEMICOLON, SHELL_FIND_EXEC_PLUS}
+)
 
 SHELL_UV_SUBCMD_RUN = "run"
 SHELL_UV_SUBCMD_PIP = "pip"
