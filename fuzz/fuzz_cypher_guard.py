@@ -75,7 +75,7 @@ CODE_WORDS: tuple[str, ...] = (
     "MATCH",
     "(n)",
     "(m:Function)",
-    "-[:CALLS]->",
+    "(n)-[:CALLS]->(m)",
     "RETURN",
     "n.name",
     "WHERE",
@@ -99,7 +99,7 @@ CODE_WORDS: tuple[str, ...] = (
     "/",
     "-",
     "1.5",
-    "[1, 2]",
+    "x IN [1, 2]",
     "OFFSET",
     "SETTINGS",
 )
@@ -118,8 +118,9 @@ PROCEDURES: tuple[str, ...] = (
     "db.create.setNodeVectorProperty",
 )
 
-# (bounds, unbounded). A bare `*`, an open range, or a properties map with no
-# hop count is unbounded; a hop count or an upper-bounded range is not.
+# (bounds, unbounded). A bare `*`, an open range, a properties map with no
+# hop count, or a bound above CYPHER_MAX_PATH_HOPS is rejected; a small hop
+# count or upper-bounded range is not.
 VARLEN_BOUNDS: tuple[tuple[str, bool], ...] = (
     ("*", True),
     ("*1..", True),
@@ -131,6 +132,7 @@ VARLEN_BOUNDS: tuple[tuple[str, bool], ...] = (
     ("*..3", False),
     ("* 1 .. 3", False),
     ("*1..3 {w: 1}", False),
+    ("*1..50", True),
 )
 
 READ_OPERATORS: tuple[str, ...] = tuple(sorted(cs.CYPHER_PLAN_READ_OPERATORS))
@@ -305,8 +307,8 @@ def _relationship(record: Record) -> Token:
         name = _text(record.payload)
         variable, masked_variable = _backticked(name), name
     return Token(
-        "-[" + variable + bounds + "]->",
-        "-[" + masked_variable + bounds + "]->",
+        "-[" + variable + bounds + "]->(m)",
+        "-[" + masked_variable + bounds + "]->(m)",
         unbounded=unbounded,
     )
 

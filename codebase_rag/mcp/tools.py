@@ -3860,7 +3860,11 @@ class MCPToolsRegistry:
                 properties={
                     cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
                         type=cs.MCPSchemaType.STRING,
-                        description=td.MCP_PARAM_PROJECT,
+                        description=(
+                            self._project_default_description()
+                            if self.workspace is None
+                            else td.MCP_PARAM_PROJECT
+                        ),
                     ),
                 },
                 required=[],
@@ -3868,6 +3872,17 @@ class MCPToolsRegistry:
             handler=self.graph_stats,
             returns_json=True,
         )
+
+    @staticmethod
+    def _empty_stats_payload() -> dict[str, object]:
+        return {
+            "scope": [],
+            "nodes": {},
+            "total_nodes": 0,
+            "relationships": {},
+            "total_relationships": 0,
+            "per_project": [],
+        }
 
     def _resolve_stats_scope(
         self, project: str | None, projects: list[str]
@@ -3888,36 +3903,33 @@ class MCPToolsRegistry:
             allowed = set(self.workspace.project_names())
             requested = [p for p in projects if p in allowed]
             if not requested:
-                return [], {
-                    "scope": [],
-                    "nodes": {},
-                    "total_nodes": 0,
-                    "relationships": {},
-                    "total_relationships": 0,
-                    "per_project": [],
-                }
+                return [], self._empty_stats_payload()
             return requested, None
-        return [], None
+        default_project = derive_project_name(Path(self.project_root))
+        if default_project not in projects:
+            if refusal := self._incomplete_refusal(
+                default_project, cs.MCPToolName.GRAPH_STATS
+            ):
+                return [], {cs.DICT_KEY_ERROR: refusal}
+            return [], self._empty_stats_payload()
+        return [default_project], None
 
     def _fetch_stats_rows(
-        self, requested: list[str], projects: list[str]
+        self, requested: list[str]
     ) -> tuple[list[ResultRow], list[ResultRow], list[ResultRow]]:
-        if requested:
-            params = {cs.KEY_PROJECT_NAMES: requested}
-            node_rows = self.ingestor.fetch_all(
-                cq.CYPHER_STATS_PROJECT_NODE_COUNTS, params
-            )
-            rel_rows = self.ingestor.fetch_all(
-                cq.CYPHER_STATS_PROJECT_RELATIONSHIP_COUNTS, params
-            )
-            return node_rows, rel_rows, []
-        node_rows = self.ingestor.fetch_all(cq.CYPHER_STATS_NODE_COUNTS)
-        rel_rows = self.ingestor.fetch_all(cq.CYPHER_STATS_RELATIONSHIP_COUNTS)
-        breakdown = (
-            self.ingestor.fetch_all(cq.CYPHER_STATS_PER_PROJECT)
-            if len(projects) > 1
-            else []
+        params = {cs.KEY_PROJECT_NAMES: requested}
+        node_rows = self.ingestor.fetch_all(cq.CYPHER_STATS_PROJECT_NODE_COUNTS, params)
+        rel_rows = self.ingestor.fetch_all(
+            cq.CYPHER_STATS_PROJECT_RELATIONSHIP_COUNTS, params
         )
+        if len(requested) <= 1:
+            return node_rows, rel_rows, []
+        allowed = set(requested)
+        breakdown = [
+            row
+            for row in self.ingestor.fetch_all(cq.CYPHER_STATS_PER_PROJECT)
+            if row.get(cs.KEY_PROJECT) in allowed
+        ]
         return node_rows, rel_rows, breakdown
 
     @staticmethod
@@ -3950,14 +3962,14 @@ class MCPToolsRegistry:
         requested, early = self._resolve_stats_scope(project, projects)
         if early is not None:
             return early
-        for target in requested or projects:
+        for target in requested:
             if refusal := self._incomplete_refusal(target, cs.MCPToolName.GRAPH_STATS):
                 return {cs.DICT_KEY_ERROR: refusal}
-        node_rows, rel_rows, breakdown = self._fetch_stats_rows(requested, projects)
+        node_rows, rel_rows, breakdown = self._fetch_stats_rows(requested)
         nodes = self._format_stats_node_counts(node_rows)
         rels = self._format_stats_rel_counts(rel_rows)
         return {
-            "scope": requested or projects,
+            "scope": requested,
             "nodes": nodes,
             "total_nodes": sum(nodes.values()),
             "relationships": rels,

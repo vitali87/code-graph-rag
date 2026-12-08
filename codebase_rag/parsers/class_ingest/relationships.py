@@ -7,7 +7,13 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ...function_registry import TYPE_SPACE_KINDS
-from ...types_defs import DeferredCppInherit, DeferredInherit, NodeType, PropertyDict
+from ...types_defs import (
+    DeferredCppInherit,
+    DeferredInherit,
+    NodeType,
+    PropertyDict,
+    SiteSpan,
+)
 from ..cpp import utils as cpp_utils
 from . import parent_extraction as pe
 
@@ -34,14 +40,17 @@ def create_class_relationships(
     defer_inherits: list[DeferredInherit] | None = None,
     csharp_base_kinds: dict[str, str] | None = None,
 ) -> None:
-    cpp_bases: list[tuple[str, str]] | None = None
+    cpp_bases: list[tuple[str, str, SiteSpan | None]] | None = None
     if class_node.type in cs.CPP_CLASS_TYPES:
-        cpp_bases = pe.extract_cpp_parent_bases(class_node, module_qn)
-        parent_classes = [guess for _, guess in cpp_bases]
+        cpp_bases = pe.extract_cpp_parent_bases_with_sites(class_node, module_qn)
+        parent_entries: list[tuple[str, SiteSpan | None]] = [
+            (guess, site) for _, guess, site in cpp_bases
+        ]
     else:
-        parent_classes = pe.extract_parent_classes(
+        parent_entries = pe.extract_parent_classes_with_sites(
             class_node, module_qn, import_processor, resolve_to_qn, csharp_base_kinds
         )
+    parent_classes = [qn for qn, _ in parent_entries]
     base_offset = 0
     if function_registry.type_kind(class_qn) != function_registry.get(class_qn):
         # A TS class and an interface merged under one name (issue #2520)
@@ -82,7 +91,7 @@ def create_class_relationships(
         _defer_cpp_bases(class_node, class_qn, node_type, cpp_bases, defer_cpp_inherits)
     else:
         _link_parent_classes(
-            parent_classes,
+            parent_entries,
             class_qn,
             module_qn,
             node_type,
@@ -113,7 +122,7 @@ def create_class_relationships(
         cs.TS_PHP_ANONYMOUS_CLASS,
     ):
         _link_implemented_interfaces(
-            pe.extract_implemented_interfaces(
+            pe.extract_implemented_interfaces_with_sites(
                 class_node, module_qn, resolve_to_qn, csharp_base_kinds
             ),
             class_qn,
@@ -131,8 +140,24 @@ def _written_ref(written_refs: list[str], index: int) -> str | None:
     return written_refs[index] if index < len(written_refs) else None
 
 
+def site_properties(
+    site: SiteSpan | None, path: str | None = None
+) -> PropertyDict | None:
+    if site is None:
+        return None
+    props: PropertyDict = {
+        cs.KEY_LINE: site[0],
+        cs.KEY_COL: site[1],
+        cs.KEY_END_LINE: site[2],
+        cs.KEY_END_COL: site[3],
+    }
+    if path is not None:
+        props[cs.KEY_PATH] = path
+    return props
+
+
 def _link_parent_classes(
-    parent_classes: list[str],
+    parent_entries: list[tuple[str, SiteSpan | None]],
     class_qn: str,
     module_qn: str,
     node_type: NodeType,
@@ -144,7 +169,9 @@ def _link_parent_classes(
     base_offset: int = 0,
 ) -> None:
     if defer_inherits is None:
-        for base_index, parent_class_qn in enumerate(parent_classes, base_offset):
+        for base_index, (parent_class_qn, site) in enumerate(
+            parent_entries, base_offset
+        ):
             create_inheritance_relationship(
                 node_type,
                 class_qn,
@@ -152,6 +179,7 @@ def _link_parent_classes(
                 function_registry,
                 ingestor,
                 base_index,
+                site_props=site_properties(site),
             )
         return
     # A non-C++ parent may live in a file not yet parsed, in which case the qn
@@ -160,7 +188,7 @@ def _link_parent_classes(
     # (an unresolvable parent emits no edge).
     # The written refs follow this clause's own list, so they are indexed by
     # position in it; base_index continues a merged declaration's list.
-    for position, parent_class_qn in enumerate(parent_classes):
+    for position, (parent_class_qn, site) in enumerate(parent_entries):
         defer_inherits.append(
             DeferredInherit(
                 rel_type=cs.RelationshipType.INHERITS,
@@ -171,12 +199,13 @@ def _link_parent_classes(
                 language=language,
                 child_label=str(node_type),
                 written_ref=_written_ref(written_refs, position),
+                site=site,
             )
         )
 
 
 def _link_implemented_interfaces(
-    interface_qns: list[str],
+    interface_entries: list[tuple[str, SiteSpan | None]],
     class_qn: str,
     module_qn: str,
     node_type: NodeType,
@@ -186,7 +215,7 @@ def _link_implemented_interfaces(
     defer_inherits: list[DeferredInherit] | None,
     written_refs: list[str],
 ) -> None:
-    for position, interface_qn in enumerate(interface_qns):
+    for position, (interface_qn, site) in enumerate(interface_entries):
         if defer_inherits is not None:
             defer_inherits.append(
                 DeferredInherit(
@@ -198,10 +227,17 @@ def _link_implemented_interfaces(
                     language=language,
                     child_label=str(node_type),
                     written_ref=_written_ref(written_refs, position),
+                    site=site,
                 )
             )
         else:
-            create_implements_relationship(node_type, class_qn, interface_qn, ingestor)
+            create_implements_relationship(
+                node_type,
+                class_qn,
+                interface_qn,
+                ingestor,
+                site_props=site_properties(site),
+            )
         # Record implementers so the resolver can dispatch an interface-typed
         # call to the concrete method when the interface has exactly one impl.
         # A deferred C# base records the interface it resolves to instead:
@@ -217,7 +253,7 @@ def _defer_cpp_bases(
     class_node: Node,
     class_qn: str,
     node_type: NodeType,
-    cpp_bases: list[tuple[str, str]],
+    cpp_bases: list[tuple[str, str, SiteSpan | None]],
     defer_cpp_inherits: list[DeferredCppInherit],
 ) -> None:
     # A C++ base often lives in another header, so its qn cannot resolve until
@@ -225,7 +261,7 @@ def _defer_cpp_bases(
     # resolve_deferred_cpp_inherits instead of emitting the module-anchored
     # guess (a phantom the database drops for every cross-file base).
     namespace_path = cs.SEPARATOR_DOT.join(cpp_utils.extract_namespace_path(class_node))
-    for base_index, (written_name, guess_qn) in enumerate(cpp_bases):
+    for base_index, (written_name, guess_qn, site) in enumerate(cpp_bases):
         defer_cpp_inherits.append(
             DeferredCppInherit(
                 child_label=str(node_type),
@@ -234,6 +270,7 @@ def _defer_cpp_bases(
                 guess_qn=guess_qn,
                 namespace_path=namespace_path,
                 base_index=base_index,
+                site=site,
             )
         )
 
@@ -263,6 +300,7 @@ def create_inheritance_relationship(
     base_index: int = 0,
     parent_label: str | None = None,
     resolution: cs.EdgeResolution | None = None,
+    site_props: PropertyDict | None = None,
 ) -> None:
     parent_type = parent_label or get_node_type_for_inheritance(
         parent_qn,
@@ -273,6 +311,8 @@ def create_inheritance_relationship(
     properties: PropertyDict = {cs.KEY_BASE_INDEX: base_index}
     if resolution is not None:
         properties[cs.KEY_RESOLUTION] = resolution
+    if site_props is not None:
+        properties.update(site_props)
     # Persist the base's position in the child's base list. An incremental run
     # rehydrates class_inheritance from these edges; ordering by base_index
     # restores the original source order, which method resolution (Pass 3) and
@@ -292,6 +332,7 @@ def create_implements_relationship(
     ingestor: IngestorProtocol,
     interface_label: str | None = None,
     resolution: cs.EdgeResolution | None = None,
+    site_props: PropertyDict | None = None,
 ) -> None:
     source = (class_type, cs.KEY_QUALIFIED_NAME, class_qn)
     target = (
@@ -299,7 +340,12 @@ def create_implements_relationship(
         cs.KEY_QUALIFIED_NAME,
         interface_qn,
     )
-    if resolution is None:
+    properties: PropertyDict = {}
+    if resolution is not None:
+        properties[cs.KEY_RESOLUTION] = resolution
+    if site_props is not None:
+        properties.update(site_props)
+    if not properties:
         ingestor.ensure_relationship_batch(
             source, cs.RelationshipType.IMPLEMENTS, target
         )
@@ -308,5 +354,5 @@ def create_implements_relationship(
         source,
         cs.RelationshipType.IMPLEMENTS,
         target,
-        {cs.KEY_RESOLUTION: resolution},
+        properties,
     )

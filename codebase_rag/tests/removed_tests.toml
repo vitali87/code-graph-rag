@@ -39,3 +39,12 @@ replaced_by = [
 ]
 reason = "Checked that renaming a Python symbol with a companion .pyi stub did not silently leave the stub stale by refusing by default until allow_heuristic was passed. Issue #3333 now plans skipped sibling .pyi declarations, in-stub references, and __all__ entries as exact sites by default; the replacement verifies the stub is planned and updated alongside the .py module without allow_heuristic."
 pull_request = 3880
+
+[[removed]]
+test = "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_named_by_a_parameter_refuses_and_writes_nothing"
+replaced_by = [
+    "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_named_by_a_parameter_renames_every_part_and_parameter",
+    "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_with_siteless_parameter_edge_still_refuses",
+]
+reason = "Checked that renaming a C# partial class named by a parameter refused because ACCEPTS edges carried no source site. With ACCEPTS site properties (#2651), the first replacement verifies renaming either part updates every part and parameter annotation cleanly, and the second preserves the refusal check when an ACCEPTS edge lacks site properties."
+pull_request = 3885

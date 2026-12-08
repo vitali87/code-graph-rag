@@ -149,6 +149,7 @@ from .parsers.parameter_nodes import PendingParameterType
 from .parsers.py.ast_analyzer import clear_scope_facts
 from .parsers.rs import utils as rs_utils
 from .parsers.structure_processor import StructureProcessor
+from .parsers.type_facts import TypeFacts, recover_type_facts_at_line
 from .parsers.utils import (
     has_internal_linkage,
     mark_js_ts_module_private,
@@ -2191,6 +2192,10 @@ class GraphUpdater:
         # qn -> relationship type -> the types its RETURNS / ACCEPTS reach,
         # read once per incremental rehydration (issue #3007).
         self._resolved_type_targets: dict[str, dict[str, set[str]]] = {}
+        # Same mapping for inbound RETURNS / ACCEPTS actually restored by
+        # `_restore_inbound_edges`, so requeued type facts do not emit duplicate
+        # site-less edges beside the restored located ones (issue #2651).
+        self._restored_type_targets: dict[str, dict[str, set[str]]] = {}
         if repo_path.is_file():
             resolved = repo_path.resolve()
             self._single_file = resolved
@@ -3185,14 +3190,34 @@ class GraphUpdater:
         if linked:
             logger.info("Resolved {} deferred containment parents", linked)
         self._ungroup_rehydrated_non_partials()
+        return known_module_paths
+
+    def _recover_requeued_type_facts(self, fact: PendingTypeFact) -> TypeFacts | None:
+        """Recover AST annotation spans for a requeued unchanged definition."""
+        if fact.path is None or fact.start_line is None:
+            return None
+        module_paths = self.factory.definition_processor.module_qn_to_file_path
+        file_path = module_paths.get(fact.module_qn) or (self.repo_path / fact.path)
+        if self._imports_language(file_path) is None:
+            return None
+        entry = self.ast_cache.load(file_path)
+        if entry is None:
+            return None
+        root_node, language = entry
+        return recover_type_facts_at_line(root_node, language, fact)
+
+    def _emit_deferred_type_edges(self) -> None:
         # Return/parameter annotations resolve against the complete registry
-        # (issue #1527), so a type defined in a later file still gets its edge.
+        # (issue #1527), after inbound restoration so restored located edges
+        # suppress duplicate site-less emissions while un-restored facts still
+        # rebuild their edges (issues #1892, #2651).
+        self._keep_restored_type_targets()
         typed = self.factory.definition_processor.emit_type_edges(
-            self._restore_requeued_imports
+            self._restore_requeued_imports,
+            self._recover_requeued_type_facts,
         )
         if typed:
             logger.info(ls.TYPE_EDGES_EMITTED, count=typed)
-        return known_module_paths
 
     def _restore_reached_import_state(self, carried: Sequence[ResultRow] = ()) -> None:
         """Parse the imports of the unchanged modules re-parsed files reach.
@@ -3960,6 +3985,7 @@ class GraphUpdater:
             # their targets' subtrees are already gone, so it restores them
             # on the way out, Go receiver methods included.
             self._restore_pending_inbound_edges()
+        self._emit_deferred_type_edges()
 
         logger.info(ls.FOUND_FUNCTIONS, count=len(self.function_registry))
         # The resolver memoises name -> qn answers and module languages
@@ -4846,6 +4872,8 @@ class GraphUpdater:
         param_types = row.get(cs.KEY_PARAM_TYPES)
         if not return_type and not param_types:
             return
+        start_line = _persisted_int(row.get(cs.KEY_START_LINE))
+        start_col = _persisted_int(row.get(cs.KEY_START_COL))
         self.factory.definition_processor.pending_type_facts.append(
             PendingTypeFact(
                 node_type.value,
@@ -4857,6 +4885,8 @@ class GraphUpdater:
                 else None,
                 path,
                 *self._resolved_targets_of(qn),
+                start_line=start_line,
+                start_col=start_col,
             )
         )
 
@@ -4867,6 +4897,40 @@ class GraphUpdater:
             frozenset(by_rel.get(cs.RelationshipType.RETURNS.value, ())),
             frozenset(by_rel.get(cs.RelationshipType.ACCEPTS.value, ())),
         )
+
+    def _keep_restored_type_targets(self) -> None:
+        # An unchanged file's RETURNS/ACCEPTS edge into a re-parsed file was
+        # just restored with its site properties by `_restore_inbound_edges`.
+        # Mark those actually-restored targets as resolved on requeued facts so
+        # `emit_type_edges` does not emit a duplicate site-less edge beside the
+        # restored located one, while keeping the fact fallback live whenever
+        # restore did not run or skipped an edge (issues #1892, #2651).
+        restored = self._restored_type_targets
+        self._restored_type_targets = {}
+        if not restored:
+            return
+        pending = self.factory.definition_processor.pending_type_facts
+        for index, fact in enumerate(pending):
+            if fact.return_span is not None or fact.param_spans is not None:
+                continue
+            by_rel = restored.get(fact.qualified_name)
+            if not by_rel:
+                continue
+            kept_returns = {
+                target
+                for target in by_rel.get(cs.RelationshipType.RETURNS.value, ())
+                if target in self.function_registry
+            }
+            kept_accepts = {
+                target
+                for target in by_rel.get(cs.RelationshipType.ACCEPTS.value, ())
+                if target in self.function_registry
+            }
+            if kept_returns or kept_accepts:
+                pending[index] = fact._replace(
+                    resolved_returns=fact.resolved_returns | kept_returns,
+                    resolved_accepts=fact.resolved_accepts | kept_accepts,
+                )
 
     def _read_resolved_type_targets(self, project_params: PropertyParams) -> None:
         # What each unchanged definition's annotations already resolved to,
@@ -7724,37 +7788,54 @@ class GraphUpdater:
             case _:
                 return qualified_name in self.function_registry
 
+    def _restore_single_inbound_edge(self, row: ResultRow) -> bool:
+        edge = self._restorable_edge(row)
+        if edge is None:
+            return False
+        caller_spec, rel, target_spec = edge
+        is_type_rel = rel in (
+            cs.RelationshipType.ACCEPTS.value,
+            cs.RelationshipType.RETURNS.value,
+        )
+        if is_type_rel:
+            # If a type changed kind at the same QN (e.g. Interface -> Class),
+            # the old-label MATCH would write nothing; skip restoring and let
+            # `_emit_deferred_type_edges` rebuild the edge against the new node.
+            current_kind = self.function_registry.type_kind(target_spec[2])
+            if current_kind is None or str(current_kind) != target_spec[0]:
+                return False
+        # The edge's own properties (its site, issue #1522) come back with
+        # it: per-site edges are keyed by them, so a bare re-emission
+        # would land beside the original instead of restoring it.
+        props = row.get(cs.KEY_PROPS)
+        # A gloss edge goes to the RAW ingestor. The filtering sink admits
+        # what the capture selection lets a parser EMIT, and glosses are
+        # never emitted from source: their group is off by default so
+        # indexing cannot invent them. Restoring an edge that already
+        # existed is not emitting one, and through the sink it would be
+        # dropped, orphaning the note (issue #1808).
+        writer = self.ingestor if rel in _GLOSS_RELS else self._sink
+        writer.ensure_relationship_batch(
+            caller_spec,
+            rel,
+            target_spec,
+            properties=cast(PropertyDict, props)
+            if isinstance(props, dict) and props
+            else None,
+        )
+        if is_type_rel:
+            self._restored_type_targets.setdefault(caller_spec[2], {}).setdefault(
+                rel, set()
+            ).add(target_spec[2])
+        return True
+
     def _restore_inbound_edges(self, captured: list[ResultRow]) -> None:
         # Re-emit each captured inbound edge whose target still exists after the
         # re-index (see `_restorable_edge` for what is dropped).
+        self._restored_type_targets = {}
         if not captured:
             return
-        restored = 0
-        for row in captured:
-            edge = self._restorable_edge(row)
-            if edge is None:
-                continue
-            caller_spec, rel, target_spec = edge
-            # The edge's own properties (its site, issue #1522) come back with
-            # it: per-site edges are keyed by them, so a bare re-emission
-            # would land beside the original instead of restoring it.
-            props = row.get(cs.KEY_PROPS)
-            # A gloss edge goes to the RAW ingestor. The filtering sink admits
-            # what the capture selection lets a parser EMIT, and glosses are
-            # never emitted from source: their group is off by default so
-            # indexing cannot invent them. Restoring an edge that already
-            # existed is not emitting one, and through the sink it would be
-            # dropped, orphaning the note (issue #1808).
-            writer = self.ingestor if rel in _GLOSS_RELS else self._sink
-            writer.ensure_relationship_batch(
-                caller_spec,
-                rel,
-                target_spec,
-                properties=cast(PropertyDict, props)
-                if isinstance(props, dict) and props
-                else None,
-            )
-            restored += 1
+        restored = sum(1 for row in captured if self._restore_single_inbound_edge(row))
         if restored:
             logger.info(ls.INCREMENTAL_REBUILD_INBOUND, count=restored)
 
@@ -12249,6 +12330,7 @@ class GraphUpdater:
         # cleanup but never settle one owed from elsewhere.
         self._record_exposes_cleanup(cleared_by_this_run=False)
         self._restore_inbound_edges(captured)
+        self._emit_deferred_type_edges()
         if isinstance(self.ingestor, QueryProtocol):
             self.ingestor.execute_write(cs.CYPHER_DELETE_ORPHAN_EXTERNAL_MODULES)
         # Flush FIRST: the re-parsed definitions are still buffered in the
@@ -13528,6 +13610,15 @@ class GraphUpdater:
             return None
 
         file_path_obj = self.repo_path / file_path
+        if file_path_obj.is_symlink():
+            return None
+        try:
+            resolved_file = file_path_obj.resolve()
+            resolved_root = self.repo_path.resolve()
+        except OSError:
+            return None
+        if not resolved_file.is_relative_to(resolved_root):
+            return None
 
         ast_extractor = None
         if file_path_obj in self.ast_cache:

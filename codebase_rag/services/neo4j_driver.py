@@ -72,10 +72,18 @@ class _Result(Protocol):
     def consume(self) -> _Summary: ...
 
 
+class _TimedQuery(Protocol):
+    @property
+    def text(self) -> str: ...
+
+    @property
+    def timeout(self) -> float | None: ...
+
+
 class _Session(Protocol):
     def run(
         self,
-        query: str,
+        query: str | _TimedQuery,
         parameters: Mapping[str, PropertyValue] | BatchWrapper | None = None,
     ) -> _Result: ...
 
@@ -97,6 +105,12 @@ class _Column:
         self.name = name
 
 
+def _build_timed_query(query: str, timeout_s: float) -> _TimedQuery:
+    neo4j = importlib.import_module(cs.NEO4J_MODULE)
+    timed: _TimedQuery = neo4j.Query(query, timeout=timeout_s)
+    return timed
+
+
 class Neo4jCursor:
     """One statement's execution, buffered to look like a DB-API cursor."""
 
@@ -114,6 +128,8 @@ class Neo4jCursor:
         | Sequence[BatchParams]
         | BatchWrapper
         | None = None,
+        *,
+        timeout_s: float | None = None,
     ) -> None:
         # `BatchWrapper` is a TypedDict (`{"batch": [...]}`), which is a
         # plain dict at runtime and is exactly the parameter map the
@@ -129,8 +145,10 @@ class Neo4jCursor:
                 f"got {type(params).__name__}. Batched writes pass "
                 "BatchWrapper({'batch': rows})."
             )
-        # `_Session.run` takes a plain `str`; see the protocols above.
-        result = self._session.run(query, parameters)
+        statement: str | _TimedQuery = (
+            _build_timed_query(query, timeout_s) if timeout_s is not None else query
+        )
+        result = self._session.run(statement, parameters)
         self._keys = list(result.keys())
         # Materialise before the result is invalidated by the next
         # statement on this session; the ingestor reads rows after the
