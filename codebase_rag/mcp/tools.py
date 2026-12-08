@@ -81,6 +81,7 @@ from codebase_rag.types_defs import (
     QueryResultDict,
     ReingestReport,
     ReingestToolResult,
+    ResultRow,
     SemanticSearchResult,
     StructuralReplaceChange,
 )
@@ -187,6 +188,8 @@ _NOT_GRAPH_READERS = frozenset(
         cs.MCPToolName.EDITS_SHOW,
         cs.MCPToolName.EDITS_UNDO,
         cs.MCPToolName.LIST_DIRECTORY,
+        cs.MCPToolName.FIND_FILES,
+        cs.MCPToolName.SEARCH_TEXT,
         cs.MCPToolName.STRUCTURAL_SEARCH,
         cs.MCPToolName.STRUCTURAL_REPLACE,
         cs.MCPToolName.ASK_AGENT,
@@ -216,6 +219,9 @@ _READS_THE_GRAPH = frozenset(
         # definition with no refusal. Guarded like the readers (#1808).
         cs.MCPToolName.ANNOTATE,
         cs.MCPToolName.GLOSSES,
+        cs.MCPToolName.DELETE_GLOSS,
+        cs.MCPToolName.DEAD_CODE,
+        cs.MCPToolName.FIND_PATH,
         # A pure READER, unlike the edit operations in `_NOT_GRAPH_READERS`:
         # it ranks and excerpts, and writes nothing. It is routed through
         # `_graph_query` like the deterministic readers above, so it belongs
@@ -807,6 +813,19 @@ class MCPToolsRegistry:
                 [cs.MCPParamName.TARGET],
                 self.glosses,
             ),
+            cs.MCPToolName.DELETE_GLOSS: self._graph_tool(
+                cs.MCPToolName.DELETE_GLOSS,
+                {cs.MCPParamName.QUALIFIED_NAME: td.MCP_PARAM_GLOSS_QN},
+                [cs.MCPParamName.QUALIFIED_NAME],
+                self.delete_gloss,
+            ),
+            cs.MCPToolName.DEAD_CODE: self._dead_code_tool(),
+            cs.MCPToolName.CHECK: self._check_tool(),
+            cs.MCPToolName.GRAPH_STATS: self._graph_stats_tool(),
+            cs.MCPToolName.FIND_PATH: self._find_path_tool(),
+            cs.MCPToolName.RUN_CYPHER: self._run_cypher_tool(),
+            cs.MCPToolName.FIND_FILES: self._find_files_tool(),
+            cs.MCPToolName.SEARCH_TEXT: self._search_text_tool(),
             cs.MCPToolName.IMPORTERS: self._graph_tool(
                 cs.MCPToolName.IMPORTERS,
                 {
@@ -3295,6 +3314,14 @@ class MCPToolsRegistry:
         names = self.workspace.project_names()
         return names[0] if len(names) == 1 else None
 
+    def _candidate_root_for(self, project_name: str) -> Path:
+        candidate = Path(self.project_root)
+        if self.workspace is not None:
+            for repo in self.workspace.repos:
+                if repo.project_name == project_name:
+                    return repo.repo_path()
+        return candidate
+
     def _source_root_for(self, project_name: str) -> Path | None:
         # Source is read from disk only when the selected project was indexed
         # from this server's repository (its Project node's stored root):
@@ -3303,14 +3330,10 @@ class MCPToolsRegistry:
         # does not prove the root, so its span is answered without source.
         # A workspace names each repo's root, so its projects are answered
         # from their own checkouts under the same stored-root proof.
-        candidate = Path(self.project_root)
-        if self.workspace is not None:
-            for repo in self.workspace.repos:
-                if repo.project_name == project_name:
-                    candidate = repo.repo_path()
-                    break
         return graph_query.source_root_for(
-            self.ingestor.fetch_all, project_name, candidate
+            self.ingestor.fetch_all,
+            project_name,
+            self._candidate_root_for(project_name),
         )
 
     def _uncaptured_refusal[T](
@@ -3592,6 +3615,690 @@ class MCPToolsRegistry:
             lambda name: gloss.glosses_for(self.ingestor.fetch_all, name, target),
         )
 
+    async def delete_gloss(
+        self, qualified_name: str, project: str | None = None
+    ) -> object:
+        return await self._graph_query(
+            cs.MCPToolName.DELETE_GLOSS,
+            project,
+            lambda name: gloss.delete_gloss(
+                self.ingestor.fetch_all,
+                self.ingestor.execute_write,
+                name,
+                qualified_name,
+                nested_projects=tuple(self._nested_projects(name)),
+            ),
+        )
+
+    def _dead_code_tool(self) -> ToolMetadata:
+        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
+            return MCPInputSchemaProperty(type=kind, description=description)
+
+        return ToolMetadata(
+            name=cs.MCPToolName.DEAD_CODE,
+            description=td.MCP_TOOLS[cs.MCPToolName.DEAD_CODE],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.INCLUDE_TESTS: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_INCLUDE_TESTS
+                    ),
+                    cs.MCPParamName.INCLUDE_CLASSES: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_INCLUDE_CLASSES
+                    ),
+                    cs.MCPParamName.PUBLIC_ROOTS: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_PUBLIC_ROOTS
+                    ),
+                    cs.MCPParamName.EXCLUDE: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.ARRAY,
+                        description=td.MCP_PARAM_EXCLUDE_GLOBS,
+                        items={cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING},
+                    ),
+                    cs.MCPParamName.LIMIT: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.INTEGER,
+                        description=td.MCP_PARAM_GRAPH_LIMIT,
+                        minimum=1,
+                    ),
+                    cs.MCPParamName.PROJECT: prop(
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
+                    ),
+                },
+                required=[],
+            ),
+            handler=self.dead_code,
+            returns_json=True,
+        )
+
+    def _run_dead_code(
+        self,
+        project_name: str,
+        include_tests: bool,
+        include_classes: bool,
+        public_roots: bool,
+        exclude: list[str],
+        limit: int,
+    ) -> object:
+        from fnmatch import fnmatch
+
+        from codebase_rag.dead_code import (
+            DeadCodeConfig,
+            collect_dead_code_with_coverage,
+        )
+
+        if limit < 1:
+            return {cs.DICT_KEY_ERROR: cs.REPO_SEARCH_LIMIT_INVALID.format(limit=limit)}
+        config = DeadCodeConfig(
+            include_tests=include_tests,
+            include_classes=include_classes,
+            root_decorators=frozenset(d.lower() for d in cs.DEFAULT_ROOT_DECORATORS),
+            entry_points=(),
+            public_roots=public_roots,
+        )
+        nested = tuple(
+            p
+            for p in self.ingestor.list_projects()
+            if p.startswith(f"{project_name}{cs.SEPARATOR_DOT}")
+        )
+        rows, skipped = collect_dead_code_with_coverage(
+            self.ingestor, project_name, config, nested_projects=nested
+        )
+        if exclude:
+            rows = [
+                row
+                for row in rows
+                if not any(
+                    fnmatch(str(row.get(cs.KEY_PATH) or ""), pat) for pat in exclude
+                )
+            ]
+        formatted = [
+            {
+                cs.KEY_LABEL: str(row.get(cs.KEY_LABEL, "")),
+                cs.KEY_NAME: str(row.get(cs.KEY_NAME, "")),
+                cs.KEY_QUALIFIED_NAME: str(row.get(cs.KEY_QUALIFIED_NAME, "")),
+                cs.KEY_PATH: str(row.get(cs.KEY_PATH) or ""),
+                cs.KEY_START_LINE: row.get(cs.KEY_START_LINE, 0),
+                cs.KEY_END_LINE: row.get(cs.KEY_END_LINE, 0),
+            }
+            for row in rows
+        ]
+        return {
+            cs.KEY_PROJECT: project_name,
+            "candidates": formatted[:limit],
+            "total": len(formatted),
+            "truncated": len(formatted) > limit,
+            "structural_tier_skipped": skipped,
+        }
+
+    async def dead_code(
+        self,
+        include_tests: bool = True,
+        include_classes: bool = False,
+        public_roots: bool = True,
+        exclude: list[str] | None = None,
+        limit: int = cs.MCP_GRAPH_ROW_LIMIT,
+        project: str | None = None,
+    ) -> object:
+        return await self._graph_query(
+            cs.MCPToolName.DEAD_CODE,
+            project,
+            lambda name: self._run_dead_code(
+                name, include_tests, include_classes, public_roots, exclude or [], limit
+            ),
+        )
+
+    def _check_tool(self) -> ToolMetadata:
+        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
+            return MCPInputSchemaProperty(type=kind, description=description)
+
+        return ToolMetadata(
+            name=cs.MCPToolName.CHECK,
+            description=td.MCP_TOOLS[cs.MCPToolName.CHECK],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.BASE: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_CHECK_BASE
+                    ),
+                    cs.MCPParamName.ISOLATED: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_CHECK_ISOLATED
+                    ),
+                    cs.MCPParamName.PROJECT: prop(
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
+                    ),
+                },
+                required=[],
+            ),
+            handler=self.check,
+            returns_json=True,
+        )
+
+    def _resolve_check_target(
+        self, project: str | None
+    ) -> tuple[Path, str] | dict[str, str]:
+        scoped, scope_error = self._workspace_scope(project)
+        if scope_error is not None:
+            return {cs.DICT_KEY_ERROR: scope_error}
+        name = scoped or derive_project_name(Path(self.project_root).resolve())
+        if name not in self.ingestor.list_projects():
+            return {cs.DICT_KEY_ERROR: cs.CHECK_NOT_INDEXED.format(project=name)}
+        if refusal := self._incomplete_refusal(name, cs.MCPToolName.CHECK):
+            return {cs.DICT_KEY_ERROR: refusal}
+        verified_root = self._source_root_for(name)
+        if verified_root is None:
+            return {cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=name)}
+        return verified_root, name
+
+    def _run_check_sync(self, base: str, isolated: bool, project: str | None) -> object:
+        from codebase_rag.structural_check import CheckError, indexed_scope, run_check
+
+        resolved = self._resolve_check_target(project)
+        if isinstance(resolved, dict):
+            return resolved
+        root, name = resolved
+        marked = False
+        marker_refusal: str | None = None
+
+        def _mark_before_write() -> None:
+            nonlocal marked, marker_refusal
+            if (refusal := self._require_marker(name, writing=True)) is not None:
+                marker_refusal = refusal
+                raise CheckError(refusal)
+            marked = True
+
+        try:
+            exclude_paths, unignore_paths = indexed_scope(
+                root, name, explicit=project is not None
+            )
+            delta = run_check(
+                root,
+                base,
+                name,
+                self.ingestor,
+                self.parsers,
+                self.queries,
+                exclude_paths=exclude_paths,
+                unignore_paths=unignore_paths,
+                project_named=project is not None,
+                isolated=isolated,
+                before_write=None if isolated else _mark_before_write,
+            )
+        except CheckError as error:
+            if marked:
+                self._invalidate_graph_for(name)
+            return {cs.DICT_KEY_ERROR: marker_refusal or str(error)}
+        except Exception:
+            if marked:
+                self._invalidate_graph_for(name)
+            raise
+        finally:
+            self._live_updater = None
+        if marked and (stuck := self._require_marker_cleared(name)) is not None:
+            return {cs.DICT_KEY_ERROR: stuck}
+        return delta
+
+    async def check(
+        self,
+        base: str = "HEAD",
+        isolated: bool = True,
+        project: str | None = None,
+    ) -> object:
+        async with self._ingestor_lock:
+            return await _run_in_thread(self._run_check_sync, base, isolated, project)
+
+    def _graph_stats_tool(self) -> ToolMetadata:
+        return ToolMetadata(
+            name=cs.MCPToolName.GRAPH_STATS,
+            description=td.MCP_TOOLS[cs.MCPToolName.GRAPH_STATS],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.STRING,
+                        description=td.MCP_PARAM_PROJECT,
+                    ),
+                },
+                required=[],
+            ),
+            handler=self.graph_stats,
+            returns_json=True,
+        )
+
+    def _resolve_stats_scope(
+        self, project: str | None, projects: list[str]
+    ) -> tuple[list[str], dict[str, object] | None]:
+        if project is not None:
+            scoped, scope_error = self._workspace_scope(project)
+            if scope_error is not None:
+                return [], {cs.DICT_KEY_ERROR: scope_error}
+            target = scoped or project
+            if target not in projects:
+                return [], {
+                    cs.DICT_KEY_ERROR: te.MCP_PROJECT_NOT_FOUND.format(
+                        project_name=target, projects=self._nameable(projects)
+                    )
+                }
+            return [target], None
+        if self.workspace is not None:
+            allowed = set(self.workspace.project_names())
+            requested = [p for p in projects if p in allowed]
+            if not requested:
+                return [], {
+                    "scope": [],
+                    "nodes": {},
+                    "total_nodes": 0,
+                    "relationships": {},
+                    "total_relationships": 0,
+                    "per_project": [],
+                }
+            return requested, None
+        return [], None
+
+    def _fetch_stats_rows(
+        self, requested: list[str], projects: list[str]
+    ) -> tuple[list[ResultRow], list[ResultRow], list[ResultRow]]:
+        if requested:
+            params = {cs.KEY_PROJECT_NAMES: requested}
+            node_rows = self.ingestor.fetch_all(
+                cq.CYPHER_STATS_PROJECT_NODE_COUNTS, params
+            )
+            rel_rows = self.ingestor.fetch_all(
+                cq.CYPHER_STATS_PROJECT_RELATIONSHIP_COUNTS, params
+            )
+            return node_rows, rel_rows, []
+        node_rows = self.ingestor.fetch_all(cq.CYPHER_STATS_NODE_COUNTS)
+        rel_rows = self.ingestor.fetch_all(cq.CYPHER_STATS_RELATIONSHIP_COUNTS)
+        breakdown = (
+            self.ingestor.fetch_all(cq.CYPHER_STATS_PER_PROJECT)
+            if len(projects) > 1
+            else []
+        )
+        return node_rows, rel_rows, breakdown
+
+    @staticmethod
+    def _format_stats_node_counts(node_rows: list[ResultRow]) -> dict[str, int]:
+        nodes: dict[str, int] = {}
+        for row in node_rows:
+            raw_labels = row.get("labels")
+            label_key = (
+                ":".join(str(lbl) for lbl in raw_labels)
+                if isinstance(raw_labels, list) and raw_labels
+                else cs.CLI_STATS_UNKNOWN
+            )
+            raw_count = row.get("count", 0)
+            nodes[label_key] = (
+                int(raw_count) if isinstance(raw_count, int | float) else 0
+            )
+        return nodes
+
+    @staticmethod
+    def _format_stats_rel_counts(rel_rows: list[ResultRow]) -> dict[str, int]:
+        return {
+            str(row.get("type", cs.CLI_STATS_UNKNOWN)): int(c)
+            if isinstance(c := row.get("count", 0), int | float)
+            else 0
+            for row in rel_rows
+        }
+
+    def _graph_stats_sync(self, project: str | None) -> object:
+        projects = list(self.ingestor.list_projects())
+        requested, early = self._resolve_stats_scope(project, projects)
+        if early is not None:
+            return early
+        for target in requested or projects:
+            if refusal := self._incomplete_refusal(target, cs.MCPToolName.GRAPH_STATS):
+                return {cs.DICT_KEY_ERROR: refusal}
+        node_rows, rel_rows, breakdown = self._fetch_stats_rows(requested, projects)
+        nodes = self._format_stats_node_counts(node_rows)
+        rels = self._format_stats_rel_counts(rel_rows)
+        return {
+            "scope": requested or projects,
+            "nodes": nodes,
+            "total_nodes": sum(nodes.values()),
+            "relationships": rels,
+            "total_relationships": sum(rels.values()),
+            "per_project": breakdown,
+        }
+
+    async def graph_stats(self, project: str | None = None) -> object:
+        async with self._ingestor_lock:
+            return await _run_in_thread(self._graph_stats_sync, project)
+
+    def _find_path_tool(self) -> ToolMetadata:
+        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
+            return MCPInputSchemaProperty(type=kind, description=description)
+
+        return ToolMetadata(
+            name=cs.MCPToolName.FIND_PATH,
+            description=td.MCP_TOOLS[cs.MCPToolName.FIND_PATH],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.SOURCE: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_PATH_SOURCE
+                    ),
+                    cs.MCPParamName.SINK: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_PATH_SINK
+                    ),
+                    cs.MCPParamName.MAX_DEPTH: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.INTEGER,
+                        description=td.MCP_PARAM_PATH_MAX_DEPTH,
+                        minimum=1,
+                    ),
+                    cs.MCPParamName.REL_TYPES: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.ARRAY,
+                        description=td.MCP_PARAM_REL_TYPES,
+                        items={cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING},
+                    ),
+                    cs.MCPParamName.PROJECT: prop(
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
+                    ),
+                },
+                required=[cs.MCPParamName.SOURCE, cs.MCPParamName.SINK],
+            ),
+            handler=self.find_path,
+            returns_json=True,
+        )
+
+    async def find_path(
+        self,
+        source: str,
+        sink: str,
+        max_depth: int = 6,
+        rel_types: list[str] | None = None,
+        project: str | None = None,
+    ) -> object:
+        return await self._graph_query(
+            cs.MCPToolName.FIND_PATH,
+            project,
+            lambda name: graph_query.find_path(
+                self.ingestor.fetch_all,
+                name,
+                source,
+                sink,
+                max_depth=max_depth,
+                rel_types=rel_types,
+            ),
+        )
+
+    def _run_cypher_tool(self) -> ToolMetadata:
+        return ToolMetadata(
+            name=cs.MCPToolName.RUN_CYPHER,
+            description=td.MCP_TOOLS[cs.MCPToolName.RUN_CYPHER],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.CYPHER: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.STRING,
+                        description=td.MCP_PARAM_CYPHER,
+                    ),
+                    cs.MCPParamName.LIMIT: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.INTEGER,
+                        description=td.MCP_PARAM_CYPHER_LIMIT,
+                        minimum=1,
+                    ),
+                    cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.STRING,
+                        description=self._project_default_description(),
+                    ),
+                },
+                required=[cs.MCPParamName.CYPHER],
+            ),
+            handler=self.run_cypher,
+            returns_json=True,
+        )
+
+    @staticmethod
+    def _cypher_scope_refusal(
+        query: str,
+        target: str,
+        nested_projects: tuple[str, ...],
+        has_other_projects: bool,
+    ) -> str | None:
+        from codebase_rag.tools.codebase_query import (
+            _return_clause,
+            _without_inert_text,
+            aggregate_is_grouped_by_all_matches,
+            every_matched_entity_restricted,
+            has_aggregate_call,
+            has_cypher_pagination,
+            has_duplicate_return_columns,
+            requires_project_evidence,
+            unscopeable_message,
+        )
+
+        if has_duplicate_return_columns(query):
+            return cs.MCP_RUN_CYPHER_DUPLICATE_COLUMN
+        evidence = requires_project_evidence(query, target)
+        if not evidence:
+            return unscopeable_message(evidence, target)
+        if nested_projects:
+            projection = _return_clause(_without_inert_text(query))
+            has_agg = has_aggregate_call(projection)
+            if has_agg and not aggregate_is_grouped_by_all_matches(query):
+                return cs.MCP_RUN_CYPHER_NESTED_AGGREGATE_REFUSED.format(
+                    project=target, nested=", ".join(nested_projects)
+                )
+        if has_other_projects and has_cypher_pagination(query):
+            if nested_projects or not every_matched_entity_restricted(query, target):
+                return cs.MCP_RUN_CYPHER_PAGINATION_UNSCOPED.format(project=target)
+        return None
+
+    def _validate_run_cypher_query(
+        self,
+        query: str,
+        limit: int,
+        target: str,
+        nested_projects: tuple[str, ...],
+        has_other_projects: bool,
+    ) -> str | None:
+        from codebase_rag.services.llm import (
+            _validate_call_procedures,
+            _validate_cypher_read_only,
+            _validate_no_unbounded_paths,
+        )
+
+        if not query:
+            return cs.MCP_RUN_CYPHER_EMPTY
+        if limit < 1 or limit > 1000:
+            return cs.MCP_RUN_CYPHER_LIMIT_INVALID.format(limit=limit)
+        try:
+            _validate_cypher_read_only(query)
+            _validate_no_unbounded_paths(query)
+            _validate_call_procedures(query)
+        except Exception as error:  # noqa: BLE001
+            return str(error)
+        return self._cypher_scope_refusal(
+            query, target, nested_projects, has_other_projects
+        )
+
+    def _run_cypher_sync(
+        self, cypher: str, limit: int, project: str | None = None
+    ) -> object:
+        from codebase_rag.tools.codebase_query import (
+            _return_clause,
+            _without_inert_text,
+            has_aggregate_call,
+            projected_entity_attribution,
+            scope_rows_to_project,
+        )
+
+        if self.workspace is not None:
+            return {cs.DICT_KEY_ERROR: cs.MCP_RUN_CYPHER_WORKSPACE_DISABLED}
+        known = list(self.ingestor.list_projects())
+        target = project or derive_project_name(Path(self.project_root))
+        if target not in known:
+            err = (
+                self._unknown_project_error(target, known)
+                if project is not None
+                else self._root_not_indexed_error(
+                    target, known, cs.MCP_FIXED_ROOT_NOT_INDEXED
+                )
+            )
+            return {cs.DICT_KEY_ERROR: err}
+        nested = tuple(p for p in known if p.startswith(f"{target}{cs.SEPARATOR_DOT}"))
+        query = cypher.strip()
+        if err := self._validate_run_cypher_query(
+            query, limit, target, nested, has_other_projects=len(known) > 1
+        ):
+            return {cs.DICT_KEY_ERROR: err}
+        if refusal := self._incomplete_refusal(target, cs.MCPToolName.RUN_CYPHER):
+            return {cs.DICT_KEY_ERROR: refusal}
+        try:
+            rows = self.ingestor.fetch_read_only(query)
+        except Exception as error:  # noqa: BLE001
+            return {cs.DICT_KEY_ERROR: str(error)}
+        projection = _return_clause(_without_inert_text(query))
+        terms = [t.strip() for t in projection.split(cs.CHAR_COMMA) if t.strip()]
+        # `requires_project_evidence` already proved every contributing alias of
+        # an all-aggregate projection is restricted to `target` in WHERE.
+        all_aggs = bool(terms) and all(has_aggregate_call(term) for term in terms)
+        entity_cols = projected_entity_attribution(query)
+        scoped_rows = scope_rows_to_project(
+            rows,
+            target,
+            known_projects=known,
+            require_positive=not all_aggs,
+            entity_columns=entity_cols or None,
+        )
+        return {
+            cs.KEY_PROJECT: target,
+            "rows": scoped_rows[:limit],
+            "total": len(scoped_rows),
+            "truncated": len(scoped_rows) > limit,
+        }
+
+    async def run_cypher(
+        self,
+        cypher: str,
+        limit: int = cs.MCP_GRAPH_ROW_LIMIT,
+        project: str | None = None,
+    ) -> object:
+        async with self._ingestor_lock:
+            return await _run_in_thread(self._run_cypher_sync, cypher, limit, project)
+
+    def _find_files_tool(self) -> ToolMetadata:
+        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
+            return MCPInputSchemaProperty(type=kind, description=description)
+
+        return ToolMetadata(
+            name=cs.MCPToolName.FIND_FILES,
+            description=td.MCP_TOOLS[cs.MCPToolName.FIND_FILES],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.PATTERN: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_FILE_PATTERN
+                    ),
+                    cs.MCPParamName.DIRECTORY: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_SEARCH_DIR
+                    ),
+                    cs.MCPParamName.MAX_RESULTS: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.INTEGER,
+                        description=td.MCP_PARAM_MAX_RESULTS,
+                        minimum=1,
+                    ),
+                    cs.MCPParamName.INCLUDE_IGNORED: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_INCLUDE_IGNORED
+                    ),
+                },
+                required=[],
+            ),
+            handler=self.find_files,
+            returns_json=True,
+        )
+
+    async def find_files(
+        self,
+        pattern: str = "**/*",
+        directory: str = cs.MCP_DEFAULT_DIRECTORY,
+        max_results: int = cs.MCP_GRAPH_ROW_LIMIT,
+        include_ignored: bool = False,
+    ) -> object:
+        from codebase_rag.tools.repo_search import RepoSearchError, find_files
+
+        try:
+            return await _run_in_thread(
+                find_files,
+                Path(self.project_root),
+                pattern,
+                directory=directory,
+                max_results=max_results,
+                include_ignored=include_ignored,
+                allow_sensitive=settings.ALLOW_SENSITIVE_READS,
+            )
+        except RepoSearchError as error:
+            return {cs.DICT_KEY_ERROR: str(error)}
+
+    def _search_text_tool(self) -> ToolMetadata:
+        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
+            return MCPInputSchemaProperty(type=kind, description=description)
+
+        return ToolMetadata(
+            name=cs.MCPToolName.SEARCH_TEXT,
+            description=td.MCP_TOOLS[cs.MCPToolName.SEARCH_TEXT],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.PATTERN: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_SEARCH_PATTERN
+                    ),
+                    cs.MCPParamName.DIRECTORY: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_SEARCH_DIR
+                    ),
+                    cs.MCPParamName.FILE_GLOB: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_FILE_GLOB
+                    ),
+                    cs.MCPParamName.REGEX: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_REGEX
+                    ),
+                    cs.MCPParamName.CASE_SENSITIVE: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_CASE_SENSITIVE
+                    ),
+                    cs.MCPParamName.MAX_RESULTS: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.INTEGER,
+                        description=td.MCP_PARAM_MAX_RESULTS,
+                        minimum=1,
+                    ),
+                },
+                required=[cs.MCPParamName.PATTERN],
+            ),
+            handler=self.search_text,
+            returns_json=True,
+        )
+
+    async def search_text(
+        self,
+        pattern: str,
+        directory: str = cs.MCP_DEFAULT_DIRECTORY,
+        file_glob: str | None = None,
+        regex: bool = False,
+        case_sensitive: bool = True,
+        max_results: int = 100,
+    ) -> object:
+        from codebase_rag.tools.repo_search import (
+            RepoSearchError,
+            SearchTextOptions,
+            search_text,
+        )
+
+        opts = SearchTextOptions(
+            directory=directory,
+            file_glob=file_glob,
+            regex=regex,
+            case_sensitive=case_sensitive,
+            max_results=max_results,
+            allow_sensitive=settings.ALLOW_SENSITIVE_READS,
+        )
+        try:
+            return await _run_in_thread(
+                search_text, Path(self.project_root), pattern, opts
+            )
+        except RepoSearchError as error:
+            return {cs.DICT_KEY_ERROR: str(error)}
+
     def _context_tool(self) -> ToolMetadata:
         def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
             return MCPInputSchemaProperty(type=kind, description=description)
@@ -3653,13 +4360,28 @@ class MCPToolsRegistry:
         def search(text: str) -> list[SemanticSearchResult]:
             return semantic_code_search(self.ingestor, text, project=project_name)
 
+        candidate_root = self._candidate_root_for(project_name)
+        source_root = graph_query.read_source_root_for(
+            self.ingestor.fetch_all, project_name, candidate_root
+        )
+        source_warning: str | None = None
+        if source_root is None and (
+            stored := graph_query.stored_root_for(self.ingestor.fetch_all, project_name)
+        ):
+            source_warning = cs.CONTEXT_SOURCE_UNAVAILABLE_WARNING.format(
+                repo_path=candidate_root.resolve(),
+                project=project_name,
+                stored_root=stored,
+            )
+
         return build_context(
             self.ingestor.fetch_all,
             project_name,
             target,
             budget_tokens,
-            self._source_root_for(project_name),
+            source_root,
             search=search if self._semantic_search_tool is not None else None,
+            source_warning=source_warning,
         )
 
     def _rename_tool(self) -> ToolMetadata:
@@ -4692,8 +5414,15 @@ class MCPToolsRegistry:
         before = bases.get(rel)
         if before == after:
             return
+        recorded_project = (
+            self._workspace_default_project()
+            if self.workspace is not None
+            else derive_project_name(root)
+        )
         try:
-            record_file_mutation(root, rel, before, after, _lock=False)
+            record_file_mutation(
+                root, rel, before, after, _lock=False, project=recorded_project
+            )
         except Exception:
             _write_file(target, before)
             raise
@@ -4977,7 +5706,7 @@ class MCPToolsRegistry:
         return "".join(parts)
 
     def _edits_show_sync(self, count: int, include_diff: bool) -> object:
-        from codebase_rag.editing.transaction import load_history
+        from codebase_rag.editing.transaction import entry_project, load_history
 
         root = Path(self.project_root).resolve()
         entries = load_history(root)
@@ -4995,6 +5724,8 @@ class MCPToolsRegistry:
                 cs.EDIT_KEY_OK: verification.get(cs.EDIT_KEY_OK, True),
                 cs.EDIT_KEY_MESSAGE: verification.get(cs.EDIT_KEY_MESSAGE, ""),
             }
+            if recorded_project := entry_project(entry):
+                item[cs.EDIT_KEY_PROJECT] = recorded_project
             if include_diff:
                 item["diff"] = self._safe_entry_diff(root, entry)
             items.append(item)
@@ -5052,6 +5783,38 @@ class MCPToolsRegistry:
             )
         return delta, delta is not None and sync_error is None, sync_error
 
+    def _resolve_undo_sync_project(
+        self, explicit: str | None, recorded: str | None, default_name: str
+    ) -> str:
+        if explicit is not None:
+            return explicit
+        if recorded is None:
+            return default_name
+        if self.workspace is not None:
+            scoped, scope_error = self._workspace_scope(recorded)
+            return scoped if scope_error is None and scoped else default_name
+        return recorded
+
+    def _sync_undone_by_project(
+        self, root: Path, restored_by_project: dict[str, set[str]]
+    ) -> tuple[sd.StructuralDelta | None, bool, str | None]:
+        if not restored_by_project:
+            return None, False, None
+        delta: sd.StructuralDelta | None = None
+        all_synced = True
+        first_error: str | None = None
+        for target, paths in restored_by_project.items():
+            proj_delta, synced, err = self._sync_undone_files(
+                root, target, sorted(paths)
+            )
+            if proj_delta is not None:
+                delta = proj_delta
+            if not synced:
+                all_synced = False
+            if err is not None and first_error is None:
+                first_error = err
+        return delta, all_synced, first_error
+
     def _edits_undo_sync(self, count: int, project: str | None) -> object:
         from codebase_rag.editing.transaction import (
             TransactionConflict,
@@ -5066,30 +5829,39 @@ class MCPToolsRegistry:
         if scope_error is not None:
             return {cs.DICT_KEY_ERROR: scope_error}
         root = Path(self.project_root).resolve()
-        name = scoped or derive_project_name(root)
+        default_name = scoped or derive_project_name(root)
+        explicit_target = scoped if project is not None else None
         if (
-            project is not None
-            and (wrong_root := self._undo_target_belongs_elsewhere(root, name))
+            explicit_target is not None
+            and (
+                wrong_root := self._undo_target_belongs_elsewhere(root, explicit_target)
+            )
             is not None
         ):
             return {cs.DICT_KEY_ERROR: wrong_root}
         undone = []
         restored: set[str] = set()
+        restored_by_project: dict[str, set[str]] = {}
         error_msg: str | None = None
         graph_synced = False
         delta: sd.StructuralDelta | None = None
         restored_sorted: list[str] = []
         try:
             for outcome in undo_steps(root, count):
-                undone.append(
-                    {
-                        cs.EDIT_KEY_ID: outcome.transaction_id,
-                        "applied": outcome.applied,
-                        cs.EDIT_KEY_FILES: list(outcome.files),
-                        cs.EDIT_KEY_MESSAGE: outcome.message,
-                    }
-                )
+                item: dict[str, object] = {
+                    cs.EDIT_KEY_ID: outcome.transaction_id,
+                    "applied": outcome.applied,
+                    cs.EDIT_KEY_FILES: list(outcome.files),
+                    cs.EDIT_KEY_MESSAGE: outcome.message,
+                }
+                if outcome.project is not None:
+                    item[cs.EDIT_KEY_PROJECT] = outcome.project
+                undone.append(item)
                 if outcome.applied:
+                    target = self._resolve_undo_sync_project(
+                        explicit_target, outcome.project, default_name
+                    )
+                    restored_by_project.setdefault(target, set()).update(outcome.files)
                     restored.update(outcome.files)
                 else:
                     error_msg = outcome.message
@@ -5097,8 +5869,8 @@ class MCPToolsRegistry:
             error_msg = str(error)
         finally:
             restored_sorted = sorted(restored)
-            delta, graph_synced, sync_error = self._sync_undone_files(
-                root, name, restored_sorted
+            delta, graph_synced, sync_error = self._sync_undone_by_project(
+                root, restored_by_project
             )
             if sync_error is not None and error_msg is None:
                 error_msg = sync_error

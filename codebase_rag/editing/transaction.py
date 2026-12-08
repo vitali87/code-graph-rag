@@ -76,6 +76,7 @@ class TransactionOutcome(NamedTuple):
     diff: str
     verification: VerificationResult
     message: str
+    project: str | None = None
 
 
 class TransactionConflict(ValueError):
@@ -235,9 +236,14 @@ def _inside(path: Path, root: Path) -> bool:
 class EditTransaction:
     """Stage, verify, then apply a set of file edits atomically."""
 
-    def __init__(self, repo_root: Path, record: bool = True) -> None:
+    def __init__(
+        self, repo_root: Path, record: bool = True, project: str | None = None
+    ) -> None:
         self.repo_root = repo_root.resolve()
         self.transaction_id = uuid.uuid4().hex[: cs.EDIT_TRANSACTION_ID_LENGTH]
+        self.project = (
+            project.strip() if isinstance(project, str) and project.strip() else None
+        )
         self._overlay: dict[str, StagedFile] = {}
         self._record = record
         self._finished = False
@@ -358,6 +364,7 @@ class EditTransaction:
                 "",
                 VerificationResult(True),
                 cs.EDIT_NOTHING_STAGED,
+                self.project,
             )
         with _repo_lock(self.repo_root) if _lock else nullcontext() as lock:
             self._check_unchanged()
@@ -380,6 +387,7 @@ class EditTransaction:
                     diff,
                     verification,
                     cs.EDIT_VERIFICATION_FAILED.format(reason=verification.message),
+                    self.project,
                 )
             if lock is not None and lock.join_tree_lock():
                 # An older cgr made its first edit of this tree while the
@@ -395,6 +403,7 @@ class EditTransaction:
             diff,
             verification,
             cs.EDIT_APPLIED.format(count=len(files)),
+            self.project,
         )
 
     def _apply_all(self, verification: VerificationResult) -> None:
@@ -414,7 +423,11 @@ class EditTransaction:
                 done.append(staged)
             if self._record:
                 record_transaction(
-                    self.repo_root, self.transaction_id, self.staged, verification
+                    self.repo_root,
+                    self.transaction_id,
+                    self.staged,
+                    verification,
+                    project=self.project,
                 )
         except Exception:
             _restore(self.repo_root, done)
@@ -530,27 +543,32 @@ def record_transaction(
     transaction_id: str,
     staged: tuple[StagedFile, ...],
     verification: VerificationResult,
+    project: str | None = None,
 ) -> None:
     entries = load_history(repo_root)
-    entries.append(
-        {
-            cs.EDIT_KEY_ID: transaction_id,
-            cs.EDIT_KEY_AT: datetime.now(UTC).isoformat(timespec="seconds"),
-            cs.EDIT_KEY_FILES: [
-                {
-                    cs.KEY_PATH: s.path,
-                    cs.EDIT_KEY_BEFORE: _b64(s.before),
-                    cs.EDIT_KEY_AFTER: _b64(s.after),
-                    cs.EDIT_KEY_MODE: s.mode,
-                }
-                for s in staged
-            ],
-            cs.EDIT_KEY_VERIFICATION: {
-                cs.EDIT_KEY_OK: verification.ok,
-                cs.EDIT_KEY_MESSAGE: verification.message,
-            },
-        }
-    )
+    entry = {
+        cs.EDIT_KEY_ID: transaction_id,
+        cs.EDIT_KEY_AT: datetime.now(UTC).isoformat(timespec="seconds"),
+        cs.EDIT_KEY_FILES: [
+            {
+                cs.KEY_PATH: s.path,
+                cs.EDIT_KEY_BEFORE: _b64(s.before),
+                cs.EDIT_KEY_AFTER: _b64(s.after),
+                cs.EDIT_KEY_MODE: s.mode,
+            }
+            for s in staged
+        ],
+        cs.EDIT_KEY_VERIFICATION: {
+            cs.EDIT_KEY_OK: verification.ok,
+            cs.EDIT_KEY_MESSAGE: verification.message,
+        },
+        **(
+            {cs.EDIT_KEY_PROJECT: project.strip()}
+            if project is not None and project.strip()
+            else {}
+        ),
+    }
+    entries.append(entry)
     _save_history(repo_root, entries)
 
 
@@ -562,6 +580,7 @@ def record_file_mutation(
     mode: int | None = None,
     *,
     _lock: bool = True,
+    project: str | None = None,
 ) -> str | None:
     """Append an already-applied single-file write to edit history for undo (#3868)."""
     if before == after:
@@ -570,8 +589,15 @@ def record_file_mutation(
     tx_id = uuid.uuid4().hex[: cs.EDIT_TRANSACTION_ID_LENGTH]
     staged = (StagedFile(rel_path, before, after, mode),)
     with _repo_lock(root) if _lock else nullcontext():
-        record_transaction(root, tx_id, staged, VerificationResult(True))
+        record_transaction(
+            root, tx_id, staged, VerificationResult(True), project=project
+        )
     return tx_id
+
+
+def entry_project(entry: dict) -> str | None:
+    raw = entry.get(cs.EDIT_KEY_PROJECT)
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None
 
 
 def entry_files(entry: dict) -> list[StagedFile]:
@@ -666,13 +692,18 @@ def _undo_newest(root: Path) -> TransactionOutcome | None:
             # back as the entry says, so history and tree agree.
             _restore(root, list(reversed_files))
             raise
-    return outcome._replace(transaction_id=str(entry.get(cs.EDIT_KEY_ID, "")))
+    return outcome._replace(
+        transaction_id=str(entry.get(cs.EDIT_KEY_ID, "")),
+        project=entry_project(entry),
+    )
 
 
 @contextmanager
-def transaction(repo_root: Path) -> Generator[EditTransaction]:
+def transaction(
+    repo_root: Path, project: str | None = None
+) -> Generator[EditTransaction]:
     """`with transaction(root) as tx: tx.stage(...)`; rolls back on exception."""
-    tx = EditTransaction(repo_root)
+    tx = EditTransaction(repo_root, project=project)
     try:
         yield tx
     except BaseException:

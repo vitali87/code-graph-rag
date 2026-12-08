@@ -48,6 +48,7 @@ from ..utils.path_utils import (
     walk_eligible_files,
 )
 from ..utils.qn_markers import strip_arity_marker, strip_dup_marker
+from ..utils.source_encoding import grammar_bytes
 from .import_paths import (
     ImportRead,
     ImportReader,
@@ -218,8 +219,9 @@ def find_occurrences(repo_root: Path, target: Target) -> list[Occurrence]:
         language = get_language_for_extension(Path(filename).suffix)
         if language not in family or (parser := parsers.get(language)) is None:
             continue
+        full_path = Path(directory) / filename
         try:
-            source = (Path(directory) / filename).read_bytes()
+            source = grammar_bytes(full_path.read_bytes(), language, full_path)
         except OSError:
             continue
         # A plain substring test first: most files never mention the name,
@@ -323,8 +325,9 @@ def declares_target(
     parsers, _queries = load_parsers()
     if not implementations or language is None or language not in parsers:
         return False
+    full_path = repo_root / path
     try:
-        source = (repo_root / path).read_bytes()
+        source = grammar_bytes(full_path.read_bytes(), language, full_path)
         start = line_col_to_byte(source, line, col)
     except (OSError, PatcherError):
         return False
@@ -353,8 +356,9 @@ def _declared(
     width = len(target.name.encode(cs.ENCODING_UTF8))
     found: set[tuple[str, tuple[str, ...]]] = set()
     for path, line, col in target.definitions:
+        full_path = repo_root / path
         try:
-            source = (repo_root / path).read_bytes()
+            source = grammar_bytes(full_path.read_bytes(), target.language, full_path)
             start = line_col_to_byte(source, line, col)
         except (OSError, PatcherError):
             continue
@@ -376,8 +380,9 @@ def _script_global(repo_root: Path, target: Target) -> bool:
         return False
     parsers, _queries = load_parsers()
     parser = parsers.get(target.language)
+    full_path = repo_root / target.path
     try:
-        source = (repo_root / target.path).read_bytes()
+        source = grammar_bytes(full_path.read_bytes(), target.language, full_path)
     except OSError:
         return False
     if parser is None:
@@ -1368,8 +1373,9 @@ def binding_scope(
     parsers, _queries = load_parsers()
     if language is None or (parser := parsers.get(language)) is None:
         return None
+    full_path = repo_root / path
     try:
-        source = (repo_root / path).read_bytes()
+        source = grammar_bytes(full_path.read_bytes(), language, full_path)
     except OSError:
         return None
     root = parser.parse(source).root_node

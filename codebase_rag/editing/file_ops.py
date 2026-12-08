@@ -515,7 +515,7 @@ def delete_file(
             usages=usages,
         )
 
-    tx = EditTransaction(ctx.repo_root)
+    tx = EditTransaction(ctx.repo_root, project=ctx.project_name)
     tx.stage(rel, None)
     if dry_run:
         diff = tx.diff()
@@ -595,7 +595,7 @@ def move_file(
                     )
                 )
 
-    tx = EditTransaction(ctx.repo_root)
+    tx = EditTransaction(ctx.repo_root, project=ctx.project_name)
     results = patcher.stage_into(tx)
     broken = [k for k, r in results.items() if r.parses is False]
     if broken:

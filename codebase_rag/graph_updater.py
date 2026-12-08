@@ -265,6 +265,42 @@ def _stored_language(path: object) -> cs.SupportedLanguage | None:
     )
 
 
+def _julia_module_name(node: Node) -> str | None:
+    for child in node.named_children:
+        if child.type == cs.TS_JULIA_IDENTIFIER:
+            return parser_utils.safe_decode_text(child)
+    return None
+
+
+def _julia_has_nested_module(
+    root: Node, target_chains: Collection[tuple[str, ...]]
+) -> bool:
+    pending: list[tuple[Node, tuple[str, ...]]] = [(root, ())]
+    while pending:
+        node, scope = pending.pop()
+        if node.type == cs.TS_JULIA_MODULE_DEFINITION:
+            name = _julia_module_name(node)
+            if name is None:
+                continue
+            scope = (*scope, name)
+            if scope in target_chains:
+                return True
+        pending.extend((child, scope) for child in node.named_children)
+    return False
+
+
+def _strict_qn_prefixes(
+    qn: str, project_prefix: str
+) -> list[tuple[str, tuple[str, ...]]]:
+    if not qn.startswith(project_prefix):
+        return []
+    parts = qn[len(project_prefix) :].split(cs.SEPARATOR_DOT)
+    return [
+        (f"{project_prefix}{cs.SEPARATOR_DOT.join(parts[:i])}", tuple(parts[i:]))
+        for i in range(1, len(parts))
+    ]
+
+
 def _owning_module_qn(qn: str, module_qns: Collection[str]) -> str | None:
     # The longest module qn `qn` sits under. Read off `qn`'s own prefixes, so
     # a lookup costs its depth whatever the number of modules: the
@@ -2212,6 +2248,7 @@ class GraphUpdater:
         # Module-qn claims `_forget_flux_stem_qns` dropped this run, by file
         # key, so a survivor that turns out unreadable gets its claim back.
         self._forgotten_flux_claims: dict[str, tuple[str, Path]] = {}
+        self._pending_flux_sweep: dict[str, tuple[str, Path]] = {}
         # Hybrid-mode macro uses awaiting a caller: attribution needs the
         # tree-sitter definition spans, which exist only after Pass 2.
         self._pending_cpp_macro_calls: list[PendingMacroCall] = []
@@ -5915,6 +5952,7 @@ class GraphUpdater:
             )
         else:
             self._forgotten_flux_claims.setdefault(path, (qn, survivor))
+            self._pending_flux_sweep.setdefault(path, (qn, survivor))
             # A scoped re-ingest read the module qns back before this, and the
             # survivor's old one need not come back: beside a sibling in another
             # language neither file keeps the bare qn, so left here it is
@@ -6707,6 +6745,93 @@ class GraphUpdater:
         # which passes `svc.v2`'s modules as `svc`'s: wait on none, as when
         # the lookup itself fails.
         return set() if self._registry_unread else waiters
+
+    def _julia_nested_scope_waiters(self, deleted_keys: Collection[str]) -> set[str]:
+        """Julia files holding a nested `module` whose scope key a deleted file
+        owned (issue #3837).
+
+        A nested `module B` in `src/a.jl` keys its imports under `demo.src.a.B`,
+        which the file module `src/a/B.jl` shadows while it exists. Deleting
+        `src/a/B.jl` hands that key to `src/a.jl`, whose calls inside `module B`
+        need re-resolving against its own bindings even though no graph edge
+        links `src/a.jl` to `src/a/B.jl`.
+        """
+        if self._is_full_build or not deleted_keys:
+            return set()
+        deleted_set = set(deleted_keys)
+        gone_qns = self._deleted_module_qns(deleted_set)
+        candidates = self._julia_nested_scope_candidates(gone_qns, deleted_set)
+        if not candidates:
+            return set()
+        return {
+            key
+            for key, (path, chains) in candidates.items()
+            if self._julia_file_has_nested_module(path, chains)
+        }
+
+    def _deleted_module_qns(self, deleted_keys: set[str]) -> set[str]:
+        qns = {base_module_qn(Path(key), self.project_name) for key in deleted_keys}
+        deleted_paths = {self.repo_path / key for key in deleted_keys}
+        dp = self.factory.definition_processor
+        qns.update(
+            qn
+            for qn, path in dp.module_qn_to_file_path.items()
+            if path in deleted_paths
+        )
+        return qns
+
+    def _julia_nested_scope_candidates(
+        self, gone_qns: set[str], deleted_keys: set[str]
+    ) -> dict[str, tuple[Path, set[tuple[str, ...]]]]:
+        project_prefix = self.project_name + cs.SEPARATOR_DOT
+        module_paths = self.factory.definition_processor.module_qn_to_file_path
+        candidates: dict[str, tuple[Path, set[tuple[str, ...]]]] = {}
+        for gone_qn in gone_qns:
+            for ancestor_qn, chain in _strict_qn_prefixes(gone_qn, project_prefix):
+                path = self._julia_ancestor_path(
+                    ancestor_qn, project_prefix, module_paths
+                )
+                if path is None:
+                    continue
+                key = cached_relative_path(path, self.repo_path).as_posix()
+                if key in deleted_keys:
+                    continue
+                candidates.setdefault(key, (path, set()))[1].add(chain)
+        return candidates
+
+    def _julia_ancestor_path(
+        self,
+        ancestor_qn: str,
+        project_prefix: str,
+        module_paths: Mapping[str, Path],
+    ) -> Path | None:
+        if (path := module_paths.get(ancestor_qn)) is not None:
+            if path.suffix != cs.EXT_JL:
+                return None
+            try:
+                key = cached_relative_path(path, self.repo_path).as_posix()
+            except ValueError:
+                return None
+            return self._member_file_on_disk(key)
+        rel = PurePosixPath(
+            *ancestor_qn[len(project_prefix) :].split(cs.SEPARATOR_DOT)
+        ).with_suffix(cs.EXT_JL)
+        return self._member_file_on_disk(rel.as_posix())
+
+    def _julia_file_has_nested_module(
+        self, path: Path, chains: Collection[tuple[str, ...]]
+    ) -> bool:
+        if (cached := self.ast_cache.peek(path)) is not None:
+            return _julia_has_nested_module(cached[0], chains)
+        lang_queries = self.queries.get(cs.SupportedLanguage.JULIA)
+        parser = lang_queries.get(cs.KEY_PARSER) if lang_queries else None
+        if parser is None:
+            return False
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            return False
+        return _julia_has_nested_module(parser.parse(raw).root_node, chains)
 
     def _unresolved_reference_waiters(
         self,
@@ -7706,6 +7831,11 @@ class GraphUpdater:
         # redo (issue #2463). Such a file owns no module state to sweep.
         module_map = self.factory.definition_processor.module_qn_to_file_path
         recorded_qns = {qn for qn, path in module_map.items() if path == file_path}
+        if (
+            pending := self._pending_flux_sweep.pop(relative_path.as_posix(), None)
+        ) is not None and pending[1] == file_path:
+            if module_map.get(pending[0]) in (None, file_path):
+                recorded_qns.add(pending[0])
         if recorded_qns:
             # With the bodied inline `mod`s the seed read back for the file and
             # kept out of the map (issue #3810): the function spans read back
@@ -9062,6 +9192,7 @@ class GraphUpdater:
             *self._unresolved_reference_waiters(added_entries, modified_entries),
             *self._dart_package_waiters({*present, *deleted_before_parse}),
             *self._lean_lakefile_waiters({*present, *deleted_before_parse}),
+            *self._julia_nested_scope_waiters(deleted_before_parse),
             # Dispatch dependents join the waiters, not the affected
             # callers: a new override or conformer rebinds callers the
             # caller query cannot see, and a waiter re-parses even when
@@ -9460,6 +9591,7 @@ class GraphUpdater:
         # Per run: a full build forgets nothing, and a reused updater must not
         # restore a claim an earlier run recorded.
         self._forgotten_flux_claims = {}
+        self._pending_flux_sweep = {}
         if not is_full_build:
             self._forget_flux_stem_qns(flux_stems)
             self._seed_module_qns_from_graph(eligible_keys, flux_stems)
@@ -11305,14 +11437,17 @@ class GraphUpdater:
         ) or not is_utf8_name(cached_relative_path(path, self.repo_path).as_posix())
 
     def _reingest_flux_survivors(
-        self, present: dict[str, Path], gone: dict[str, Path], hashes: FileHashCache
+        self,
+        present: dict[str, Path],
+        gone: dict[str, Path],
+        known: Collection[str],
     ) -> tuple[set[str], dict[str, Path]]:
-        # Stems with a same-stem sibling added (a present key the cache has
-        # never seen) or deleted by this call, and the on-disk files that
-        # share them and are not named in the call. Those survivors re-parse
+        # Stems with a same-stem sibling added (a present key neither the cache
+        # nor the graph has seen) or deleted by this call, and the on-disk files
+        # that share them and are not named in the call. Those survivors re-parse
         # in walk order so the bare module qn goes to the file a clean index
         # gives it rather than to the file indexed first (issue #1569).
-        added = [key for key in present if key not in hashes]
+        added = [key for key in present if key not in known]
         flux_stems = {stem for key in (*added, *gone) for stem in _flux_stems_of(key)}
         survivors: dict[str, Path] = {}
         for stem in flux_stems:
@@ -11858,6 +11993,7 @@ class GraphUpdater:
             *self._unresolved_reference_waiters(created_entries, modified_entries),
             *self._dart_package_waiters(keys),
             *self._lean_lakefile_waiters(keys),
+            *self._julia_nested_scope_waiters(sorted(gone)),
             # Dispatch dependents join the waiters, as on the batch
             # path: a new override or conformer rebinds callers the
             # caller query cannot see, and a waiter re-parses even when
@@ -12275,6 +12411,8 @@ class GraphUpdater:
         self.reingest_scope = ()
         self._missing_grammar_files.clear()
         self._reingest_pinned_sources = {}
+        self._forgotten_flux_claims = {}
+        self._pending_flux_sweep = {}
         self.ast_grep_tier.reset_unparsed()
         present, gone, skipped = self._reingest_split(paths, deleted)
         if skipped:
@@ -12297,12 +12435,6 @@ class GraphUpdater:
             cache_path = self.state_dir / cs.HASH_CACHE_FILENAME
             hashes = _load_hash_cache(cache_path)
 
-            # Same-stem reconciliation, as the batch path does it (issue #1569):
-            # a stem with a sibling added or deleted by this call is in flux, its
-            # on-disk survivors re-parse unseeded, and the module-qn map is
-            # seeded from the graph for everything else so the disambiguator
-            # sees the taken qns on a fresh updater.
-            flux_stems, survivors = self._reingest_flux_survivors(present, gone, hashes)
             existing_paths = self._existing_module_paths()
             if existing_paths is None:
                 # The sink claims a query surface but the read failed: the taken
@@ -12311,6 +12443,15 @@ class GraphUpdater:
                 # delete, as the inbound-edge capture does.
                 raise RuntimeError(ls.REINGEST_MODULE_PATHS_UNKNOWN)
             graph_paths = set(existing_paths)
+            known_paths = hashes.keys() | graph_paths
+            # Same-stem reconciliation, as the batch path does it (issue #1569):
+            # a stem with a sibling added or deleted by this call is in flux, its
+            # on-disk survivors re-parse unseeded, and the module-qn map is
+            # seeded from the graph for everything else so the disambiguator
+            # sees the taken qns on a fresh updater.
+            flux_stems, survivors = self._reingest_flux_survivors(
+                present, gone, known_paths
+            )
             self._seed_module_qns_from_graph(graph_paths - set(gone), flux_stems)
             # A gone file seeds regardless: its map entry is what the state drop
             # below keys on to free its qn and forget its rehydrated form.

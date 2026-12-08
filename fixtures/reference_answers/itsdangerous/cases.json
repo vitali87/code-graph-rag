@@ -44,5 +44,11 @@
   {"name": "mcp-get-code-snippet", "tool": "get_code_snippet", "arguments": {"qualified_name": "itsdangerous.src.itsdangerous.signer.Signer.sign"}},
   {"name": "mcp-get-function-source", "tool": "get_function_source", "arguments": {"node_id": "<node_id:itsdangerous.src.itsdangerous.encoding.want_bytes>"}},
   {"name": "mcp-get-function-source-method", "tool": "get_function_source", "arguments": {"node_id": "<node_id:itsdangerous.src.itsdangerous.signer.Signer.sign>"}},
+  {"name": "mcp-dead-code", "tool": "dead_code"},
+  {"name": "mcp-graph-stats", "tool": "graph_stats"},
+  {"name": "mcp-find-path", "tool": "find_path", "arguments": {"source": "itsdangerous.src.itsdangerous.signer.Signer.sign", "sink": "itsdangerous.src.itsdangerous.encoding.want_bytes"}},
+  {"name": "mcp-run-cypher", "tool": "run_cypher", "arguments": {"cypher": "MATCH (f:Function) RETURN f.qualified_name AS qn ORDER BY qn", "limit": 5}},
+  {"name": "mcp-find-files", "tool": "find_files", "arguments": {"pattern": "*.py", "directory": "src/itsdangerous"}},
+  {"name": "mcp-search-text", "tool": "search_text", "arguments": {"pattern": "def want_bytes", "directory": "src/itsdangerous"}},
   {"name": "mcp-edits-show", "tool": "edits_show"}
 ]

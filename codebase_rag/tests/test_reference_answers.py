@@ -570,6 +570,8 @@ def test_the_cases_cover_every_read_only_surface_the_rewrite_must_answer() -> No
         cs.MCPToolName.EDITS_UNDO,
         cs.MCPToolName.STRUCTURAL_REPLACE,
         cs.MCPToolName.ANNOTATE,
+        cs.MCPToolName.DELETE_GLOSS,
+        cs.MCPToolName.CHECK,
         # A model or embeddings.
         cs.MCPToolName.ASK_AGENT,
         cs.MCPToolName.QUERY_CODE_GRAPH,
