@@ -142,6 +142,7 @@ _POST_RETURN_RE = re.compile(
 # tabs and newlines separate as Cypher treats them, and so an identifier
 # containing "and" is not mistaken for the operator.
 _CONJUNCT_RE = re.compile(cs.CYPHER_CONJUNCT_PATTERN)
+_LABEL_CONJUNCT_RE = re.compile(cs.CYPHER_LABEL_CONJUNCT_PATTERN)
 _CONJUNCTION_SEPARATOR_RE = re.compile(cs.CYPHER_CONJUNCTION_SEPARATOR)
 
 # Constructs a scoped query may not use, matched as whole words.
@@ -761,7 +762,10 @@ def _where_is_a_plain_conjunction(body: str) -> bool:
         return False
     clause = body[marker + len(cs.CYPHER_WHERE_KEYWORD) :]
     conjuncts = _CONJUNCTION_SEPARATOR_RE.split(clause)
-    return all(_CONJUNCT_RE.match(conjunct) for conjunct in conjuncts)
+    return all(
+        _CONJUNCT_RE.match(conjunct) or _LABEL_CONJUNCT_RE.match(conjunct)
+        for conjunct in conjuncts
+    )
 
 
 def _restricts_to_project(

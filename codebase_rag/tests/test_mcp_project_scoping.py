@@ -4588,3 +4588,37 @@ class TestProjectionWhitelistAndPositiveOwnership:
                 "path": "alpha/mod.py",
             }
         ]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"MATCH (n) WHERE (n:Function OR n:Method) AND n.qualified_name STARTS WITH '{ALPHA}.' RETURN count(n)",
+        f"MATCH (n) WHERE n.qualified_name STARTS WITH '{ALPHA}.' AND (n:Function OR n:Method OR n:Class) RETURN count(n)",
+        f"MATCH (n) WHERE n:Function AND n.qualified_name STARTS WITH '{ALPHA}.' RETURN count(n)",
+        f"MATCH (n) WHERE n:Function:Async AND n.qualified_name STARTS WITH '{ALPHA}.' RETURN count(n)",
+    ],
+)
+def test_scoped_aggregate_accepts_parenthesized_label_disjunction(query: str) -> None:
+    from codebase_rag.tools.codebase_query import requires_project_evidence
+
+    assert requires_project_evidence(query, ALPHA).refusal is None
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"MATCH (n) WHERE n:Function OR n.qualified_name STARTS WITH '{ALPHA}.' RETURN count(n)",
+        f"MATCH (n) WHERE (n:Function) OR (n:Method) AND n.qualified_name STARTS WITH '{ALPHA}.' RETURN count(n)",
+        f"MATCH (n) WHERE (n:Function OR TRUE) AND n.qualified_name STARTS WITH '{ALPHA}.' RETURN count(n)",
+        f"MATCH (n) WHERE NOT (n:Function OR n:Method) AND n.qualified_name STARTS WITH '{ALPHA}.' RETURN count(n)",
+        f"MATCH (n) WHERE (n:Function OR n:Method) AND n.qualified_name STARTS WITH '{BETA}.' RETURN count(n)",
+        f"MATCH (n) WHERE (n:Function OR (n:Method AND n.qualified_name STARTS WITH '{ALPHA}.')) RETURN count(n)",
+    ],
+)
+def test_scoped_aggregate_still_rejects_unrestricted_label_or_bypasses(
+    query: str,
+) -> None:
+    from codebase_rag.tools.codebase_query import requires_project_evidence
+
+    assert requires_project_evidence(query, ALPHA).refusal is not None
