@@ -44,11 +44,18 @@ from .. import graph_query
 from ..config import load_ignore_patterns
 from ..function_registry import TYPE_SPACE_KINDS
 from ..graph_updater import ReingestAborted
-from ..language_spec import csharp_partial_key_from_graph, get_language_for_extension
+from ..language_spec import (
+    LANGUAGE_SPECS,
+    csharp_namespaced_from_graph,
+    csharp_partial_key_from_graph,
+    get_language_for_extension,
+)
 from ..parser_loader import load_parsers
+from ..parsers.csharp import utils as csharp_utils
 from ..parsers.go import utils as go_utils
 from ..parsers.go.builds import GoBuilds
 from ..parsers.go.module_paths import read_package_clause
+from ..parsers.java import utils as java_utils
 from ..parsers.js_ts.overloads import overload_signatures
 from ..parsers.py.overloads import overload_stub_names
 from ..types_defs import PropertyParams, ResultRow
@@ -65,9 +72,12 @@ from ..utils.source_encoding import python_source_view
 from .contract import (
     Reingest,
     Verdict,
+    has_signature_qn,
     measure,
     measuring_transaction,
     rename_expectation,
+    rewrite_signature_qn,
+    rewrite_signature_qn_from_params,
     verify,
 )
 from .imports import (
@@ -524,8 +534,13 @@ def renamed_qualified_name(member: str, new_name: str) -> str:
     head, signature = (
         (natural[:start], natural[start:]) if start >= 0 else (natural, "")
     )
-    owner = head.rsplit(cs.SEPARATOR_DOT, 1)[0]
-    return f"{owner}{cs.SEPARATOR_DOT}{new_name}{signature}{marker}"
+    dot = head.rfind(cs.SEPARATOR_DOT)
+    colon = head.rfind(cs.LUA_METHOD_SEPARATOR)
+    cut = max(dot, colon)
+    if cut < 0:
+        return f"{new_name}{signature}{marker}"
+    sep = cs.LUA_METHOD_SEPARATOR if colon > dot else cs.SEPARATOR_DOT
+    return f"{head[:cut]}{sep}{new_name}{signature}{marker}"
 
 
 def _marker_order(qn: str) -> tuple[int, int]:
@@ -962,8 +977,11 @@ def _declared_name(node: Node) -> Node | None:
                 return node.child_by_field_name(cs.FIELD_KEY)
             return None
     named = node.child_by_field_name(cs.FIELD_NAME)
-    if named is not None and named.type == cs.TS_DOT_INDEX_EXPRESSION:
-        return named.child_by_field_name(cs.FIELD_FIELD)
+    if named is not None:
+        if named.type == cs.TS_DOT_INDEX_EXPRESSION:
+            return named.child_by_field_name(cs.FIELD_FIELD)
+        if named.type == cs.TS_LUA_METHOD_INDEX_EXPRESSION:
+            return named.child_by_field_name(cs.TS_LUA_FIELD_METHOD)
     return None
 
 
@@ -996,7 +1014,8 @@ def _definition_name_node(
     nodes: list[Node], start_line: int, end_line: int, name: str
 ) -> Node | None:
     """The name token among `nodes` that a definition spells: an object
-    pair's key, else a `name` field."""
+    pair's key, else a `name` field (unwrapping compound names like Lua
+    `Account:fmt` or `M.f` before searching nested body declarations)."""
     if (key := _pair_key_of(nodes, start_line, end_line, name)) is not None:
         return key
     for node in nodes:
@@ -1004,6 +1023,7 @@ def _definition_name_node(
             named := _spelling(
                 node.child_by_field_name(cs.FIELD_NAME), name, start_line
             )
+            or _spelling(_declared_name(node), name, start_line)
         ) is not None:
             return named
     return None
@@ -1210,6 +1230,20 @@ def _chain_links(
         if any(node.start_point[0] <= row <= node.end_point[0] for row, _ in starts):
             stack.extend(node.children)
     return sorted(found)
+
+
+def _is_inside_python_string(source: bytes, line: int, col: int, old_name: str) -> bool:
+    tree = _python_tree(source)
+    if tree is None:
+        return False
+    start = line_col_to_byte(source, line, col)
+    end = start + len(old_name.encode(cs.ENCODING_UTF8))
+    node = tree.descendant_for_byte_range(start, end)
+    while node is not None:
+        if node.type == cs.TS_PY_STRING:
+            return True
+        node = node.parent
+    return False
 
 
 def _replace_in_string(
@@ -2043,13 +2077,22 @@ class Renamer:
         for row in rows:
             if not owns(str(row.get(cs.KEY_QUALIFIED_NAME) or "")):
                 continue
-            if not isinstance(row.get("path"), str) or not isinstance(
-                row.get("line"), int
-            ):
+            path = row.get("path")
+            if not isinstance(path, str) or not isinstance(row.get("line"), int):
+                # Go interface satisfaction is structural (implicit): the
+                # implementing struct never spells the interface name in source,
+                # so there is no token to rewrite there.
+                if (
+                    row.get(cs.KEY_REL_TYPE) == cs.RelationshipType.IMPLEMENTS.value
+                    and isinstance(path, str)
+                    and get_language_for_extension(Path(path).suffix)
+                    == cs.SupportedLanguage.GO
+                ):
+                    continue
                 sites.append(
                     RenameSite(
                         "unlocatable",
-                        str(row.get("path") or ""),
+                        str(path or ""),
                         0,
                         0,
                         str(row.get("qualified_name") or ""),
@@ -2335,7 +2378,19 @@ class Renamer:
                 resolution_text=resolution_text,
             )
             return
-        sites.append(RenameSite(kind, path, token[0], token[1], owner, resolution_text))
+        site_kind = kind
+        if (
+            kind == "reference"
+            and row.get(cs.KEY_REL_TYPE)
+            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+            and get_language_for_extension(Path(path).suffix)
+            == cs.SupportedLanguage.PYTHON
+            and _is_inside_python_string(source, token[0], token[1], old_name)
+        ):
+            site_kind = cs.RENAME_SITE_KIND_STRING
+        sites.append(
+            RenameSite(site_kind, path, token[0], token[1], owner, resolution_text)
+        )
         _add_jsx_closing_site(sites, kind, path, source, token, owner, resolution_text)
         if kind == "call":
             sites.extend(
@@ -3278,7 +3333,12 @@ class Renamer:
         if language is None:
             return [], ()
         kind = _target_kind(label)
-        owners = _owners(hierarchy)
+        owners = (
+            _lua_table_owners(hierarchy, self.project, definition)
+            if language == cs.SupportedLanguage.LUA
+            and kind is cs.RenameTargetKind.FUNCTION
+            else _owners(hierarchy)
+        )
         owner_paths = frozenset(s.path for s in definitions)
         target = Target(
             old_name,
@@ -3551,6 +3611,25 @@ class Renamer:
             == cs.SupportedLanguage.PYTHON
         }
 
+    def _patch_site(
+        self, patcher: Patcher, site: RenameSite, old_name: str, new_name: str
+    ) -> None:
+        if site.kind == cs.RENAME_SITE_KIND_STRING:
+            _replace_in_string(patcher, site, old_name, new_name)
+            return
+        if site.kind == "stub_keep_alias":
+            patcher.replace_identifier_at(
+                site.path,
+                site.line,
+                site.col,
+                old_name,
+                f"{new_name} as {old_name}",
+            )
+            return
+        patcher.replace_identifier_at(
+            site.path, site.line, site.col, old_name, new_name
+        )
+
     def _stage(
         self, report: RenameReport, new_name: str
     ) -> tuple[EditTransaction, dict[str, object], list[str]]:
@@ -3560,58 +3639,47 @@ class Renamer:
         self._refuse_twin_bound_imports(report)
         patcher = Patcher(self.repo_root)
         done: set[tuple[str, int, int]] = set()
-        for site in report.sites:
-            key = (site.path, site.line, site.col)
-            if key in done or site.kind in ("unlocatable", "import"):
-                continue
-            done.add(key)
-            if site.kind == cs.RENAME_SITE_KIND_STRING:
-                _replace_in_string(patcher, site, old_name, new_name)
-                continue
-            if site.kind == "stub_keep_alias":
-                patcher.replace_identifier_at(
-                    site.path,
-                    site.line,
-                    site.col,
-                    old_name,
-                    f"{new_name} as {old_name}",
-                )
-                continue
-            patcher.replace_identifier_at(
-                site.path, site.line, site.col, old_name, new_name
+        try:
+            for site in report.sites:
+                key = (site.path, site.line, site.col)
+                if key in done or site.kind in ("unlocatable", "import"):
+                    continue
+                done.add(key)
+                self._patch_site(patcher, site, old_name, new_name)
+            rewriter = ImportRewriter(self.repo_root, patcher)
+            import_sites = [
+                site
+                for member in report.hierarchy
+                for site, _module in self._import_sites(member, old_name)
+            ]
+            rewriter.retarget(
+                import_sites,
+                SymbolMove(
+                    old_name, ANY_MODULE, ANY_MODULE, new_name=new_name, rebind=True
+                ),
             )
-        rewriter = ImportRewriter(self.repo_root, patcher)
-        import_sites = [
-            site
-            for member in report.hierarchy
-            for site, _module in self._import_sites(member, old_name)
-        ]
-        rewriter.retarget(
-            import_sites,
-            SymbolMove(
-                old_name, ANY_MODULE, ANY_MODULE, new_name=new_name, rebind=True
-            ),
-        )
-        # `__all__` entries live in the defining module and in any Python
-        # module re-exporting the name (a package `__init__`); only a
-        # module-level member can be listed there.
-        # Record HOW MANY entries each file had rewritten. The restoration
-        # check needs to know what this rename touched, not what the file
-        # contains: a whole-file existence question cannot answer a per-site
-        # one, and both earlier phrasings of that check failed for exactly
-        # that reason -- "does the old name appear anywhere" accepted a
-        # partial undo, and "does the new name appear anywhere" rejected a
-        # complete one when the new name was ALREADY exported before the
-        # rename ran (Greptile and CGR-3, PR #1547).
-        self._all_rewrites = {}
-        all_paths = self._all_paths(list(report.hierarchy), old_name)
-        if all_paths:
-            all_paths.update(s.path for s in report.sites if s.kind == "stub")
-            all_paths.update(self._stub_reexport_all_paths)
-        for path in sorted(all_paths):
-            offsets = rewriter.rename_in_all(path, old_name, new_name)
-            if offsets:
-                self._all_rewrites[path] = offsets
+            # `__all__` entries live in the defining module and in any Python
+            # module re-exporting the name (a package `__init__`); only a
+            # module-level member can be listed there.
+            # Record HOW MANY entries each file had rewritten. The restoration
+            # check needs to know what this rename touched, not what the file
+            # contains: a whole-file existence question cannot answer a per-site
+            # one, and both earlier phrasings of that check failed for exactly
+            # that reason -- "does the old name appear anywhere" accepted a
+            # partial undo, and "does the new name appear anywhere" rejected a
+            # complete one when the new name was ALREADY exported before the
+            # rename ran (Greptile and CGR-3, PR #1547).
+            self._all_rewrites = {}
+            all_paths = self._all_paths(list(report.hierarchy), old_name)
+            if all_paths:
+                all_paths.update(s.path for s in report.sites if s.kind == "stub")
+                all_paths.update(self._stub_reexport_all_paths)
+            for path in sorted(all_paths):
+                offsets = rewriter.rename_in_all(path, old_name, new_name)
+                if offsets:
+                    self._all_rewrites[path] = offsets
+        except PatcherError as error:
+            raise RenameRefused(str(error), [], []) from error
         tx = EditTransaction(self.repo_root, project=self.project)
         try:
             results = patcher.stage_into(tx)
@@ -3927,11 +3995,170 @@ class Renamer:
                 return False
         return True
 
+    def _expected_namespace_for(self, old: str, row: ResultRow | None) -> str | None:
+        path = row.get(cs.KEY_PATH) if row is not None else None
+        if isinstance(path, str) and path.endswith(cs.EXT_CS):
+            ns = row.get(cs.KEY_NAMESPACE) if row is not None else None
+            declared = csharp_namespaced_from_graph(
+                old, path, self.project, ns if isinstance(ns, str) else None
+            )
+            if declared is not None:
+                return declared.rpartition(cs.SEPARATOR_DOT)[0]
+        mod_qn = self._module_of(old)[0]
+        if old.startswith(mod_qn + cs.SEPARATOR_DOT):
+            tail = old[len(mod_qn) + 1 :]
+            return tail.rpartition(cs.SEPARATOR_DOT)[0]
+        return None
+
+    def _expected_namespaces(
+        self, parents: list[tuple[str, str]], rows: list[ResultRow]
+    ) -> dict[str, str]:
+        row_by_qn = {
+            qn: row
+            for row in rows
+            if isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str)
+        }
+        namespaces: dict[str, str] = {}
+        for old, _new in parents:
+            ns = self._expected_namespace_for(old, row_by_qn.get(old))
+            if ns is not None:
+                namespaces[old] = ns
+        return namespaces
+
+    def _parse_patched_file(
+        self,
+        path: str,
+        parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None],
+    ) -> tuple[Node, cs.SupportedLanguage] | None:
+        if path not in parsed_files:
+            lang = get_language_for_extension(Path(path).suffix)
+            parser = load_parsers()[0].get(lang) if lang is not None else None
+            if lang is None or parser is None:
+                parsed_files[path] = None
+            else:
+                try:
+                    raw = (self.repo_root / path).read_bytes()
+                except OSError:
+                    parsed_files[path] = None
+                else:
+                    parsed_files[path] = (parser.parse(raw).root_node, lang)
+        return parsed_files[path]
+
+    @staticmethod
+    def _sig_params_on_node(
+        cur: Node,
+        lang: cs.SupportedLanguage,
+        allowed_names: set[str] | None,
+    ) -> list[str] | None:
+        if lang == cs.SupportedLanguage.CSHARP:
+            if cur.type not in LANGUAGE_SPECS[lang].function_node_types:
+                return None
+            name, params = csharp_utils.extract_method_signature(cur)
+        elif lang == cs.SupportedLanguage.JAVA:
+            info = java_utils.extract_method_info(cur)
+            name, params = info[cs.FIELD_NAME], info[cs.FIELD_PARAMETERS]
+        else:
+            return None
+        if not name or not params:
+            return None
+        if allowed_names is not None and name not in allowed_names:
+            return None
+        return params
+
+    def _patched_sig_candidates(
+        self,
+        qn: str,
+        row: ResultRow,
+        ctx: _SigRewriteContext,
+    ) -> list[list[str]]:
+        path = row.get(cs.KEY_PATH)
+        start_line = row.get(cs.KEY_START_LINE)
+        if not isinstance(path, str) or not isinstance(start_line, int):
+            return []
+        entry = self._parse_patched_file(path, ctx.parsed_files)
+        if entry is None:
+            return []
+        root, lang = entry
+        allowed_names = _declared_owner_names(row, ctx.parents)
+        owner_pts = ctx.owner_points.get(qn, ())
+        target_row = start_line - 1
+        matches: list[list[str]] = []
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            if cur.end_point[0] < target_row or cur.start_point[0] > target_row:
+                continue
+            if cur.start_point[0] == target_row and (
+                not owner_pts
+                or all(cur.start_point <= pt < cur.end_point for pt in owner_pts)
+            ):
+                params = self._sig_params_on_node(cur, lang, allowed_names)
+                if params is not None:
+                    matches.append(params)
+            stack.extend(reversed(cur.named_children))
+        return matches
+
+    def _rewrite_sig_owner(
+        self,
+        qn: str,
+        row: ResultRow,
+        ctx: _SigRewriteContext,
+    ) -> str:
+        candidates = {
+            derived
+            for params in self._patched_sig_candidates(qn, row, ctx)
+            if (
+                derived := rewrite_signature_qn_from_params(
+                    qn,
+                    ctx.parents,
+                    params,
+                    expected_namespaces=ctx.expected_namespaces,
+                )
+            )
+            is not None
+        }
+        if len(candidates) == 1:
+            return next(iter(candidates))
+        return rewrite_signature_qn(
+            qn, ctx.parents, expected_namespaces=ctx.expected_namespaces
+        )
+
+    def _collect_row_declared_renames(
+        self,
+        row: ResultRow,
+        sig_owners: frozenset[str],
+        sig_ctx: _SigRewriteContext,
+        parents: list[tuple[str, str]],
+        pairs: list[tuple[str, str]],
+        sig_pairs: list[tuple[str, str]],
+    ) -> None:
+        qn = row.get(cs.KEY_QUALIFIED_NAME)
+        if not isinstance(qn, str) or row.get(cs.KEY_AST_FINGERPRINT):
+            return
+        if qn in sig_owners:
+            rewritten = self._rewrite_sig_owner(qn, row, sig_ctx)
+            if rewritten != qn:
+                sig_pairs.append((qn, rewritten))
+            return
+        for old, new in parents:
+            if qn.startswith(old + cs.SEPARATOR_DOT):
+                pairs.append((qn, new + qn[len(old) :]))
+
     def _declared_renames(
         self, report: RenameReport, new_name: str
-    ) -> list[tuple[str, str]]:
+    ) -> tuple[
+        list[tuple[str, str]],
+        list[tuple[str, str]],
+        frozenset[str],
+        dict[str, str],
+    ]:
         parents = reindexed_names((*report.hierarchy, *report.companions), new_name)
         pairs = list(parents)
+        sig_owners = frozenset(
+            site.owner
+            for site in report.sites
+            if has_signature_qn(site.owner) and site.kind != "unlocatable"
+        )
         rows = self.fetch_all(
             cq.CYPHER_DELTA_DEFINITIONS,
             {
@@ -3940,9 +4167,17 @@ class Renamer:
                 cs.CYPHER_PARAM_PATHS: list(report.files),
             },
         )
+        expected_namespaces = self._expected_namespaces(parents, rows)
+        sig_ctx = _SigRewriteContext(
+            parents=parents,
+            expected_namespaces=expected_namespaces,
+            owner_points=_owner_patched_points(report, new_name),
+            parsed_files={},
+        )
         renamed = set(report.hierarchy)
         groups = {qn_markers.natural_qn(member) for member in renamed}
         left_behind: list[str] = []
+        sig_pairs: list[tuple[str, str]] = []
         for row in rows:
             qn = row.get(cs.KEY_QUALIFIED_NAME)
             if not isinstance(qn, str):
@@ -3950,20 +4185,20 @@ class Renamer:
             if qn not in renamed and qn_markers.natural_qn(qn) in groups:
                 # A plain `def` of the old name the rename left alone.
                 left_behind.append(qn)
-            if row.get(cs.KEY_AST_FINGERPRINT):
-                continue
-            for old, new in parents:
-                if qn.startswith(old + cs.SEPARATOR_DOT):
-                    pairs.append((qn, new + qn[len(old) :]))
+            self._collect_row_declared_renames(
+                row, sig_owners, sig_ctx, parents, pairs, sig_pairs
+            )
         pairs += [(old, new) for old, new in reindexed_names(left_behind) if old != new]
-        return pairs
+        return pairs, sig_pairs, sig_owners, expected_namespaces
 
     def _enforce_contract(
         self, report: RenameReport, new_name: str, allow_heuristic: bool
     ) -> RenameReport:
         assert self.reingest is not None
         try:
-            pairs = self._declared_renames(report, new_name)
+            pairs, sig_pairs, sig_owners, expected_namespaces = self._declared_renames(
+                report, new_name
+            )
             with measuring_transaction(report.transaction_id):
                 delta = measure(
                     self.fetch_all,
@@ -3971,7 +4206,7 @@ class Renamer:
                     self.repo_root,
                     report.files,
                     self.reingest,
-                    declared_renames=pairs,
+                    declared_renames=[*pairs, *sig_pairs],
                 )
         # The transaction has landed; a graph that cannot be measured is
         # reported, never raised past the committed edit.
@@ -4004,7 +4239,12 @@ class Renamer:
                 message=cs.RENAME_CONTRACT_UNMEASURED.format(error=error),
             )
         verdict = verify(
-            rename_expectation(pairs, allow_heuristic),
+            rename_expectation(
+                pairs,
+                allow_heuristic,
+                authorized_sig_owners=sig_owners,
+                expected_namespaces=expected_namespaces,
+            ),
             delta,
             rewritten=[
                 (f"{site.path}:{site.line}", site.resolution)
@@ -4282,6 +4522,53 @@ def _stubs_of(repo_root: Path, path: str) -> set[str]:
     }
 
 
+class _SigRewriteContext(NamedTuple):
+    parents: list[tuple[str, str]]
+    expected_namespaces: dict[str, str]
+    owner_points: dict[str, list[tuple[int, int]]]
+    parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None]
+
+
+def _owner_patched_points(
+    report: RenameReport, new_name: str
+) -> dict[str, list[tuple[int, int]]]:
+    """Post-patch `(row, byte_col)` positions for each owner's rewritten sites."""
+    delta = len(new_name.encode(cs.ENCODING_UTF8)) - len(
+        report.old_name.encode(cs.ENCODING_UTF8)
+    )
+    by_line: dict[tuple[str, int], set[int]] = {}
+    owner_sites: dict[str, list[tuple[str, int, int]]] = {}
+    for site in report.sites:
+        if site.kind in ("unlocatable", "import") or site.line <= 0:
+            continue
+        by_line.setdefault((site.path, site.line), set()).add(site.col)
+        owner_sites.setdefault(site.owner, []).append((site.path, site.line, site.col))
+    sorted_cols = {key: sorted(cols) for key, cols in by_line.items()}
+    points: dict[str, list[tuple[int, int]]] = {}
+    for owner, sites in owner_sites.items():
+        points[owner] = [
+            (
+                line - 1,
+                col + sum(1 for c in sorted_cols[(path, line)] if c < col) * delta,
+            )
+            for path, line, col in sites
+        ]
+    return points
+
+
+def _declared_owner_names(
+    row: ResultRow, parents: list[tuple[str, str]]
+) -> set[str] | None:
+    old_name = row.get(cs.KEY_NAME)
+    if not isinstance(old_name, str):
+        return None
+    return {old_name} | {
+        en.rpartition(cs.SEPARATOR_DOT)[2]
+        for eo, en in parents
+        if eo.rpartition(cs.SEPARATOR_DOT)[2] == old_name
+    }
+
+
 def _target_kind(label: str | None) -> cs.RenameTargetKind:
     match label:
         case cs.NodeLabel.FUNCTION.value:
@@ -4292,19 +4579,42 @@ def _target_kind(label: str | None) -> cs.RenameTargetKind:
             return cs.RenameTargetKind.TYPE
 
 
-def _owners(hierarchy: list[str]) -> frozenset[str]:
-    # The class segment of each member's name; a Java or C# signature may
-    # hold dots of its own (`put(Map.Entry)`), so it is cut off first.
+def _lua_table_owners(
+    hierarchy: list[str], project: str, definition_path: str
+) -> frozenset[str]:
+    """Table names owning a Lua table/colon function, empty for plain functions."""
+    rel_parts = Path(definition_path).with_suffix("").parts
+    module_qns = {cs.SEPARATOR_DOT.join((project, *rel_parts))}
+    if rel_parts and rel_parts[-1] == "init":
+        module_qns.add(cs.SEPARATOR_DOT.join((project, *rel_parts[:-1])))
     owners: set[str] = set()
     for member in hierarchy:
-        segments = member.partition(cs.CHAR_PAREN_OPEN)[0].split(cs.SEPARATOR_DOT)
-        if len(segments) > 1:
-            owners.add(segments[-2])
+        owner_qn = _owner_class(member)
+        if not owner_qn:
+            continue
+        if cs.LUA_METHOD_SEPARATOR not in member and owner_qn in module_qns:
+            continue
+        owners.add(owner_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1])
+    return frozenset(owners)
+
+
+def _owners(hierarchy: list[str]) -> frozenset[str]:
+    # The class/table segment of each member's name; a Java or C# signature may
+    # hold dots of its own (`put(Map.Entry)`), and Lua colon methods separate
+    # the table with `:`, so `_owner_class` extracts the owner first.
+    owners: set[str] = set()
+    for member in hierarchy:
+        if owner := _owner_class(member):
+            owners.add(owner.rsplit(cs.SEPARATOR_DOT, 1)[-1])
     return frozenset(owners)
 
 
 def _owner_class(member: str) -> str:
-    return member.partition(cs.CHAR_PAREN_OPEN)[0].rpartition(cs.SEPARATOR_DOT)[0]
+    head = member.partition(cs.CHAR_PAREN_OPEN)[0]
+    dot = head.rfind(cs.SEPARATOR_DOT)
+    colon = head.rfind(cs.LUA_METHOD_SEPARATOR)
+    cut = max(dot, colon)
+    return head[:cut] if cut >= 0 else ""
 
 
 def _statement(site: ImportSite) -> _Span:

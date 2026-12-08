@@ -525,6 +525,8 @@ PY_ENCODING_BOM_CONFLICT = (
     "{path}: a UTF-8 byte-order mark overrides the declared encoding "
     "{codec!r}; reading it as UTF-8"
 )
+CODE_RETRIEVER_DECODE_WARNING = "[CodeRetriever] Could not decode {path}: {error}"
+AST_GREP_SKIPPED_UNDECODABLE = "ast-grep skipped undecodable file {path}: {error}"
 REINGEST_UNREADABLE = (
     "Re-ingest could not read {path} after classifying it from disk "
     "({error}); it is not reported as re-parsed"

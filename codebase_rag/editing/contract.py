@@ -15,6 +15,7 @@ must introduce no duplicate group and leave every file parsing.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -61,6 +62,12 @@ class Expectation(NamedTuple):
     unmapped: tuple[str, ...] = ()
     # Whether sites resolved by guesswork may have been rewritten.
     heuristic_allowed: bool = False
+    # Overloaded method/function owners whose parameter-type sites this rename
+    # actually rewrote (`None` when unconstrained by the caller).
+    authorized_sig_owners: frozenset[str] | None = None
+    # `(old_qn, global_parent_dotted)` pairs for verifying C# `global::`
+    # qualifiers against the renamed type's actual namespace path.
+    expected_namespaces: tuple[tuple[str, str], ...] = ()
 
 
 class Verdict(NamedTuple):
@@ -80,12 +87,22 @@ _AMBIGUOUS = frozenset(
 
 
 def rename_expectation(
-    pairs: Iterable[tuple[str, str]], heuristic_allowed: bool
+    pairs: Iterable[tuple[str, str]],
+    heuristic_allowed: bool,
+    *,
+    authorized_sig_owners: Iterable[str] | None = None,
+    expected_namespaces: Mapping[str, str] | None = None,
 ) -> Expectation:
     return Expectation(
         operation=cs.CONTRACT_OP_RENAME,
         renames=tuple(sorted(set(pairs))),
         heuristic_allowed=heuristic_allowed,
+        authorized_sig_owners=(
+            None if authorized_sig_owners is None else frozenset(authorized_sig_owners)
+        ),
+        expected_namespaces=(
+            tuple(sorted(expected_namespaces.items())) if expected_namespaces else ()
+        ),
     )
 
 
@@ -188,6 +205,252 @@ def _renumbered(pair: tuple[str, str], expected: tuple[tuple[str, str], ...]) ->
     return _renumbered((old_parent, new_parent), expected)
 
 
+_SIG_TOKEN = re.compile(r"\w+|\W+")
+_QUAL_SEPARATORS = frozenset({".", "::"})
+
+
+def _matching_close_paren(qn: str, start: int) -> int:
+    depth = 0
+    for idx in range(start, len(qn)):
+        ch = qn[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return idx
+    return -1
+
+
+def _split_signature_qn(qn: str) -> tuple[str, str, str] | None:
+    """Split `<head>(<param_types>)<tail>` around the method signature paren group.
+
+    Skips parenthesized path segments such as Next.js route groups (`app.(auth).page`)
+    where `(` starts a dotted segment rather than attaching to a method name.
+    """
+    pos = 0
+    while (start := qn.find("(", pos)) != -1:
+        end = _matching_close_paren(qn, start)
+        if end == -1:
+            return None
+        if start > 0 and qn[start - 1] != cs.SEPARATOR_DOT:
+            return qn[:start], qn[start : end + 1], qn[end + 1 :]
+        pos = end + 1
+    return None
+
+
+def has_signature_qn(qn: str) -> bool:
+    """True when `qn` carries a method signature paren group (not a route segment)."""
+    return _split_signature_qn(qn) is not None
+
+
+def _qualifier_before(tokens: list[str], idx: int) -> tuple[bool, tuple[str, ...]]:
+    """`(is_global, qualifier_segments)` directly preceding `tokens[idx]`."""
+    parts: list[str] = []
+    seps: list[str] = []
+    pos = idx - 1
+    while pos >= 1 and (sep := tokens[pos].strip()) in _QUAL_SEPARATORS:
+        prev = tokens[pos - 1]
+        if not prev.isidentifier():
+            break
+        parts.append(prev)
+        seps.append(sep)
+        pos -= 2
+    parts.reverse()
+    seps.reverse()
+    is_global = bool(
+        parts and parts[0] == "global" and seps[0] == cs.SEPARATOR_DOUBLE_COLON
+    )
+    if is_global:
+        parts.pop(0)
+    return is_global, tuple(parts)
+
+
+_QualifierParent = tuple[tuple[str, ...], tuple[str, ...] | None]
+
+
+def _expected_type_qualifiers(
+    expected: Iterable[tuple[str, str]],
+    expected_namespaces: Mapping[str, str] | None = None,
+) -> dict[tuple[str, str], list[_QualifierParent]]:
+    quals: dict[tuple[str, str], list[_QualifierParent]] = {}
+    for eo, en in expected:
+        old_parts = eo.split(cs.SEPARATOR_DOT)
+        new_parts = en.split(cs.SEPARATOR_DOT)
+        old_leaf, new_leaf = old_parts[-1], new_parts[-1]
+        if old_leaf and new_leaf and old_leaf != new_leaf:
+            ns_parts: tuple[str, ...] | None = None
+            if expected_namespaces is not None and eo in expected_namespaces:
+                ns = expected_namespaces[eo]
+                ns_parts = tuple(ns.split(cs.SEPARATOR_DOT)) if ns else ()
+            quals.setdefault((old_leaf, new_leaf), []).append(
+                (tuple(old_parts[:-1]), ns_parts)
+            )
+    return quals
+
+
+def _global_parent_matches(
+    qual: tuple[str, ...], parent: tuple[str, ...], ns_parts: tuple[str, ...] | None
+) -> bool:
+    if ns_parts is not None:
+        return ns_parts == qual
+    if not qual:
+        return len(parent) <= 2
+    width = len(qual)
+    return (
+        parent == qual
+        or parent[1:] == qual
+        or (len(parent) == width + 2 and parent[-width:] == qual)
+    )
+
+
+def _qualifier_matches(
+    qual_info: tuple[bool, tuple[str, ...]],
+    allowed_parents: list[_QualifierParent],
+) -> bool:
+    is_global, qual = qual_info
+    if is_global:
+        return any(
+            _global_parent_matches(qual, parent, ns_parts)
+            for parent, ns_parts in allowed_parents
+        )
+    if not qual:
+        return True
+    width = len(qual)
+    return any(
+        len(parent) >= width and parent[-width:] == qual
+        for parent, _ns in allowed_parents
+    )
+
+
+def _rewrite_sig_head(head: str, expected_list: tuple[tuple[str, str], ...]) -> str:
+    for eo, en in expected_list:
+        if head == eo:
+            return en
+        prefix = eo + cs.SEPARATOR_DOT
+        if head.startswith(prefix):
+            return en + head[len(eo) :]
+    return head
+
+
+def rewrite_signature_qn_from_params(
+    qn: str,
+    expected: Iterable[tuple[str, str]],
+    after_params: Iterable[str],
+    *,
+    expected_namespaces: Mapping[str, str] | None = None,
+) -> str | None:
+    """Rewrite an overloaded signature QN from its patched declared parameter types.
+
+    When a method mixes distinct types sharing a leaf name (e.g.
+    `void M(Shop.Order a, Order b)`), the patched parameter list tells which
+    slots actually changed so unpatched `Order` stays `Order`. Returns `None`
+    when `after_params` does not carry an authorized rename of `qn`.
+    """
+    parts = _split_signature_qn(qn)
+    if parts is None:
+        return None
+    head, old_sig, tail = parts
+    expected_list = tuple(expected)
+    new_head = _rewrite_sig_head(head, expected_list)
+    new_sig = (
+        f"{cs.CHAR_PAREN_OPEN}"
+        f"{cs.SEPARATOR_COMMA_SPACE.join(after_params)}"
+        f"{cs.CHAR_PAREN_CLOSE}"
+    )
+    if new_sig != old_sig:
+        quals = _expected_type_qualifiers(expected_list, expected_namespaces)
+        if not quals or not _signature_carries_rename(old_sig, new_sig, quals):
+            return None
+    return new_head + new_sig + tail
+
+
+def rewrite_signature_qn(
+    qn: str,
+    expected: Iterable[tuple[str, str]],
+    *,
+    expected_namespaces: Mapping[str, str] | None = None,
+) -> str:
+    """Apply `expected` type renames to an overloaded signature QN's head and params."""
+    parts = _split_signature_qn(qn)
+    if parts is None:
+        return qn
+    head, sig, tail = parts
+    expected_list = tuple(expected)
+    head = _rewrite_sig_head(head, expected_list)
+    quals = _expected_type_qualifiers(expected_list, expected_namespaces)
+    by_old: dict[str, tuple[str, list[_QualifierParent]]] = {}
+    for (old_leaf, new_leaf), parents in quals.items():
+        if old_leaf not in by_old:
+            by_old[old_leaf] = (new_leaf, parents)
+    tokens = _SIG_TOKEN.findall(sig)
+    out = list(tokens)
+    for idx, tok in enumerate(tokens):
+        if (entry := by_old.get(tok)) is None:
+            continue
+        new_leaf, parents = entry
+        if _qualifier_matches(_qualifier_before(tokens, idx), parents):
+            out[idx] = new_leaf
+    return head + "".join(out) + tail
+
+
+def _signature_carries_rename(
+    old_sig: str,
+    new_sig: str,
+    expected_quals: dict[tuple[str, str], list[_QualifierParent]],
+) -> bool:
+    old_tokens = _SIG_TOKEN.findall(old_sig)
+    new_tokens = _SIG_TOKEN.findall(new_sig)
+    if len(old_tokens) != len(new_tokens):
+        return False
+    changed = False
+    for idx, (old_tok, new_tok) in enumerate(zip(old_tokens, new_tokens, strict=True)):
+        if old_tok == new_tok:
+            continue
+        parents = expected_quals.get((old_tok, new_tok))
+        if parents is None or not _qualifier_matches(
+            _qualifier_before(old_tokens, idx), parents
+        ):
+            return False
+        changed = True
+    return changed
+
+
+def _carried_by_signature_type(pair: tuple[str, str], expectation: Expectation) -> bool:
+    """Is this rename only an overloaded method's parameter-type QN updating
+    because one of its parameter types was renamed (issue #2651)?"""
+    old_parts = _split_signature_qn(pair[0])
+    new_parts = _split_signature_qn(pair[1])
+    if old_parts is None or new_parts is None:
+        return False
+    old_head, old_sig, old_tail = old_parts
+    new_head, new_sig, new_tail = new_parts
+    if expectation.authorized_sig_owners is not None:
+        owner_qn = old_head + old_sig
+        if (
+            pair[0] not in expectation.authorized_sig_owners
+            and owner_qn not in expectation.authorized_sig_owners
+        ):
+            return False
+    if not _renumbered((old_head, new_head), expectation.renames):
+        return False
+    if old_tail != new_tail and not (
+        old_tail.startswith(cs.SEPARATOR_DOT)
+        and new_tail.startswith(cs.SEPARATOR_DOT)
+        and _renumbered(("_" + old_tail, "_" + new_tail), ())
+    ):
+        return False
+    ns_map = (
+        dict(expectation.expected_namespaces)
+        if expectation.expected_namespaces
+        else None
+    )
+    expected_quals = _expected_type_qualifiers(expectation.renames, ns_map)
+    return bool(expected_quals) and _signature_carries_rename(
+        old_sig, new_sig, expected_quals
+    )
+
+
 def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str]:
     failures: list[str] = []
     symbols = delta["symbols"]
@@ -213,6 +476,7 @@ def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str
         for pair in renamed - set(expectation.renames)
         if not _carried_by_ancestor(pair, expectation.renames)
         and not _renumbered(pair, expectation.renames)
+        and not _carried_by_signature_type(pair, expectation)
     )
     if expectation.no_unexpected_rename and unexpected_renames:
         failures.append(

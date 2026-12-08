@@ -165,7 +165,6 @@ status: 0
     }
   ],
   "omitted": [
-    "anyhow.tests.test_ensure.E (type it returns)",
     "anyhow.tests.test_context.test_downcast_high (test reaching it at depth 1 through anyhow.src.error.Error.downcast)",
     "anyhow.tests.test_context.test_downcast_low (test reaching it at depth 1 through anyhow.src.error.Error.downcast)",
     "anyhow.tests.test_context.test_downcast_mid (test reaching it at depth 1 through anyhow.src.error.Error.downcast)",
@@ -174,7 +173,7 @@ status: 0
     "anyhow.tests.test_downcast.test_drop (test reaching it at depth 1 through anyhow.src.error.Error.downcast)",
     "anyhow.tests.test_downcast.test_unsuccessful_downcast (test reaching it at depth 1 through anyhow.src.error.Error.downcast)"
   ],
-  "omitted_count": 8,
+  "omitted_count": 7,
   "truncated": false,
   "source_unavailable": false,
   "warning": null

@@ -36,12 +36,12 @@ Scoped to: afero
 │ DEPENDS_ON_EXTERNAL │    48 │
 │ CONTAINS_SECTION    │    36 │
 │ IMPLEMENTS          │    32 │
-│ ACCEPTS             │    26 │
+│ ACCEPTS             │    28 │
 │ CONTAINS_FOLDER     │    13 │
 │ REFERENCES          │    12 │
 │ INHERITS            │     3 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 7,811 │
+│ Total Relationships │ 7,813 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...
