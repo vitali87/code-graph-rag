@@ -336,6 +336,7 @@ class TestCypherResourceLimitsHardening:
             "MATCH (a) RETURN (size([(a)-[:CALLS]->(b) | b])) * 2 AS score;",
             "MATCH (a) RETURN size((a)-[:CALLS]->(b)) * 2 AS score;",
             "MATCH (a) RETURN size ((a)-[:CALLS]->(b)) + 1 AS score;",
+            "MATCH (n) RETURN n.items[0] - +1 AS delta;",
         ],
     )
     def test_bounded_quantified_paths_and_arithmetic_still_pass(

@@ -120,9 +120,10 @@ _CYPHER_DANGEROUS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 _VARLEN_PATTERN = re.compile(r"-\s*\[[^\]*]*\*([^\]]*)\]")
 _VARLEN_BOUNDS = re.compile(r"\s*(\d*)\s*(\.\.\s*(\d*))?")
 # Quantified relationship syntax (`-[:R]->+`, `-[:R]->*`, `-[:R]->{1,}`,
-# `-[:R]->{1,500}`, and undirected/incoming equivalents).
+# `-[:R]->{1,500}`, and undirected/incoming equivalents). Requires a leading
+# `-` before `[...]` so list indexing/literals (`items[0] - +1`) do not match.
 _QUANTIFIED_REL_PATTERN = re.compile(
-    r"\]\s*(?:->|-)\s*(?:([+*])|\{\s*(\d*)\s*(?:(,\s*(\d*)\s*))?\})"
+    r"-\s*\[[^\]]*\]\s*(?:->|-)\s*(?:([+*])|\{\s*(\d*)\s*(?:(,\s*(\d*)\s*))?\})"
 )
 # Match a Cypher relationship between node patterns inside a QPP:
 # `(a)-[:R]->(b)`, `(a)<-[:R]-(b)`, `(a)-[:R]-(b)`, `(a)-->(b)`, `(a)<--(b)`,
