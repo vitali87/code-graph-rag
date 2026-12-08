@@ -302,13 +302,15 @@ class TestDiagnosticsReviewEdgeCases:
     async def test_unscoped_graph_stats_guards_all_indexed_projects(
         self, tmp_path: Path
     ) -> None:
+        from codebase_rag.workspaces.models import WorkspaceConfig, WorkspaceRepo
+
         repo = tmp_path / "proj"
         repo.mkdir()
         (repo / "a.py").write_text("def a(): return 1\n", encoding="utf-8")
         other = tmp_path / "other_proj"
         other.mkdir()
         (other / "b.py").write_text("def b(): return 2\n", encoding="utf-8")
-        ingestor, registry, _project = _setup_registry(repo)
+        ingestor, registry, project = _setup_registry(repo)
         try:
             parsers, queries = load_parsers()
             other_name = derive_project_name(other)
@@ -319,12 +321,99 @@ class TestDiagnosticsReviewEdgeCases:
                 queries=queries,
                 project_name=other_name,
             ).run()
-            # Mark ONLY the other project incomplete -> unscoped graph_stats must refuse.
+            # In single-repo mode, an unrelated project's incomplete marker does not
+            # block or leak into the server's own project stats.
             registry._graph_incomplete = True
             registry._incomplete_project = other_name
-            stats = await registry.graph_stats()
+            single_stats = await registry.graph_stats()
+            assert isinstance(single_stats, dict)
+            assert cs.DICT_KEY_ERROR not in single_stats
+            assert single_stats["scope"] == [project]
+
+            # Under a workspace serving both projects, unscoped graph_stats must refuse
+            # when ANY served workspace project is marked incomplete.
+            ws = WorkspaceConfig(
+                name="pair",
+                repos=[
+                    WorkspaceRepo(path=str(repo), project_name=project),
+                    WorkspaceRepo(path=str(other), project_name=other_name),
+                ],
+            )
+            ws_registry = MCPToolsRegistry(
+                project_root=str(repo),
+                ingestor=ingestor,
+                cypher_gen=None,  # type: ignore[arg-type]
+                workspace=ws,
+            )
+            ws_registry._graph_incomplete = True
+            ws_registry._incomplete_project = other_name
+            stats = await ws_registry.graph_stats()
             assert isinstance(stats, dict)
             assert cs.DICT_KEY_ERROR in stats
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_single_repo_graph_stats_defaults_to_target_project(
+        self, tmp_path: Path
+    ) -> None:
+        alpha = tmp_path / "alpha"
+        alpha.mkdir()
+        (alpha / "a.py").write_text("def a(): return 1\n", encoding="utf-8")
+        beta = tmp_path / "beta"
+        beta.mkdir()
+        (beta / "b.py").write_text(
+            "def b1(): return 1\n\ndef b2(): return b1()\n", encoding="utf-8"
+        )
+        unindexed = tmp_path / "unindexed"
+        unindexed.mkdir()
+        ingestor, registry, alpha_project = _setup_registry(alpha)
+        try:
+            parsers, queries = load_parsers()
+            beta_project = derive_project_name(beta)
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=beta,
+                parsers=parsers,
+                queries=queries,
+                project_name=beta_project,
+            ).run()
+
+            default_stats = await registry.graph_stats()
+            explicit_alpha = await registry.graph_stats(project=alpha_project)
+            explicit_beta = await registry.graph_stats(project=beta_project)
+            assert isinstance(default_stats, dict)
+            assert isinstance(explicit_alpha, dict)
+            assert isinstance(explicit_beta, dict)
+            assert default_stats["scope"] == [alpha_project]
+            assert default_stats["per_project"] == []
+            assert default_stats["total_nodes"] == explicit_alpha["total_nodes"]
+            assert (
+                default_stats["total_relationships"]
+                == explicit_alpha["total_relationships"]
+            )
+            assert explicit_beta["scope"] == [beta_project]
+            assert explicit_beta["total_nodes"] > 0
+
+            unindexed_registry = MCPToolsRegistry(
+                project_root=str(unindexed),
+                ingestor=ingestor,
+                cypher_gen=None,  # type: ignore[arg-type]
+            )
+            empty_stats = await unindexed_registry.graph_stats()
+            assert empty_stats == {
+                "scope": [],
+                "nodes": {},
+                "total_nodes": 0,
+                "relationships": {},
+                "total_relationships": 0,
+                "per_project": [],
+            }
+
+            unindexed_registry._graph_incomplete = True
+            unindexed_registry._incomplete_project = derive_project_name(unindexed)
+            blocked = await unindexed_registry.graph_stats()
+            assert isinstance(blocked, dict)
+            assert cs.DICT_KEY_ERROR in blocked
         finally:
             ingestor.__exit__(None, None, None)
 
@@ -566,27 +655,54 @@ class TestDiagnosticsReviewEdgeCases:
     ) -> None:
         import sqlite3
 
+        from codebase_rag.workspaces.models import WorkspaceConfig, WorkspaceRepo
+
         repo = tmp_path / "alpha"
         repo.mkdir()
         (repo / "a.py").write_text("def a(): return 1\n", encoding="utf-8")
         other = tmp_path / "beta"
         other.mkdir()
         (other / "b.py").write_text("def b(): return 2\n", encoding="utf-8")
-        ingestor, registry, project = _setup_registry(repo)
+        unrelated = tmp_path / "gamma"
+        unrelated.mkdir()
+        (unrelated / "c.py").write_text("def c(): return 3\n", encoding="utf-8")
+        ingestor, _registry, project = _setup_registry(repo)
         other_project = derive_project_name(other)
+        unrelated_project = derive_project_name(unrelated)
         try:
             parsers, queries = load_parsers()
-            GraphUpdater(
+            for target_dir, target_name in (
+                (other, other_project),
+                (unrelated, unrelated_project),
+            ):
+                GraphUpdater(
+                    ingestor=ingestor,
+                    repo_path=target_dir,
+                    parsers=parsers,
+                    queries=queries,
+                    project_name=target_name,
+                ).run()
+            ws = WorkspaceConfig(
+                name="alpha_beta",
+                repos=[
+                    WorkspaceRepo(path=str(repo), project_name=project),
+                    WorkspaceRepo(path=str(other), project_name=other_project),
+                ],
+            )
+            ws_registry = MCPToolsRegistry(
+                project_root=str(repo),
                 ingestor=ingestor,
-                repo_path=other,
-                parsers=parsers,
-                queries=queries,
-                project_name=other_project,
-            ).run()
-            baseline = await registry.graph_stats()
+                cypher_gen=None,  # type: ignore[arg-type]
+                workspace=ws,
+            )
+            baseline = await ws_registry.graph_stats()
             assert isinstance(baseline, dict)
             assert cs.DICT_KEY_ERROR not in baseline
             assert len(baseline["per_project"]) == 2
+            assert {row[cs.KEY_PROJECT] for row in baseline["per_project"]} == {
+                project,
+                other_project,
+            }
 
             # Simulate SQLite 3.40 throwing "VIEWs and/or subqueries nested too deep"
             # on the single-statement CTE chain and verify temp-table materialization
@@ -614,7 +730,7 @@ class TestDiagnosticsReviewEdgeCases:
 
             sim = _DeepSimConn(raw_sqlite)
             monkeypatch.setattr(conn._executor, "conn", sim)
-            fallback = await registry.graph_stats()
+            fallback = await ws_registry.graph_stats()
             assert sim.triggered is True
             assert isinstance(fallback, dict)
             assert cs.DICT_KEY_ERROR not in fallback

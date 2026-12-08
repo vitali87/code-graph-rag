@@ -596,6 +596,8 @@ def _validate_http_exposure(host: str, auth_token: str | None) -> None:
     # exposure of the unauthenticated transport impossible (follow-up to
     # #808: the loopback default protects default deployments, this
     # protects intentional remote ones).
+    if auth_token is not None and (not auth_token or auth_token != auth_token.strip()):
+        raise ValueError(ex.MCP_HTTP_AUTH_TOKEN_INVALID)
     if host not in _LOOPBACK_HOSTS and not auth_token:
         raise ValueError(lg.MCP_HTTP_EXPOSURE_REFUSED.format(host=host))
 
@@ -606,8 +608,13 @@ def _require_bearer_auth(app: ASGIApp, auth_token: str) -> ASGIApp:
     token_bytes = auth_token.encode(cs.ENCODING_UTF8)
 
     async def guarded(scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await app(scope, receive, send)
+        scope_type = scope["type"]
+        if scope_type == "websocket":
+            # Fail closed on WebSocket upgrades: this endpoint serves
+            # StreamableHTTP only and must never forward unauthenticated scopes.
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope_type != "http":
             return
         provided: bytes | None = None
         for key, value in scope.get("headers", []):
@@ -643,14 +650,23 @@ async def serve_http(
     port: int = settings.MCP_HTTP_PORT,
     workspace: str | None = None,
 ) -> None:
+    auth_token = settings.MCP_HTTP_AUTH_TOKEN
+    # AppConfig uses env_ignore_empty=True and load_settings() falls back to
+    # defaults on ValidationError, so an invalid `MCP_HTTP_AUTH_TOKEN` in the
+    # environment (empty, blank, or whitespace-padded) can reach here as None.
+    # Refuse starting unauthenticated whenever the env var is malformed.
+    if auth_token is None and any(
+        k.upper() == "MCP_HTTP_AUTH_TOKEN" and (not v or v != v.strip())
+        for k, v in os.environ.items()
+    ):
+        raise ValueError(ex.MCP_HTTP_AUTH_TOKEN_INVALID)
+    _validate_http_exposure(host, auth_token)
+
     import uvicorn
     from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
     from mcp.server.transport_security import TransportSecuritySettings
     from starlette.applications import Starlette
     from starlette.routing import Mount
-
-    auth_token = settings.MCP_HTTP_AUTH_TOKEN
-    _validate_http_exposure(host, auth_token)
 
     logger.info(lg.MCP_HTTP_SERVER_STARTING.format(host=host, port=port))
 
@@ -662,6 +678,9 @@ async def serve_http(
     # out, and a proxy in front of a remote server names its own host.
     security = None
     if not auth_token:
+        logger.warning(
+            lg.MCP_HTTP_UNAUTHENTICATED_LOOPBACK.format(host=host, port=port)
+        )
         allowed_hosts, allowed_origins = _loopback_only_headers(port)
         security = TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
@@ -696,7 +715,9 @@ async def serve_http(
         lifespan=lifespan,
     )
 
-    config = uvicorn.Config(starlette_app, host=host, port=port, log_level="info")
+    config = uvicorn.Config(
+        starlette_app, host=host, port=port, log_level="info", ws="none"
+    )
     uvicorn_server = uvicorn.Server(config)
     # Connected before uvicorn starts, as stdio connects before its
     # transport: uvicorn logs a failure inside the lifespan and returns, so

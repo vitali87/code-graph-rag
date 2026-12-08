@@ -1358,6 +1358,11 @@ MCP_HTTP_EXPOSURE_REFUSED = (
 MCP_HTTP_SERVER_READY = (
     "[GraphCode MCP] HTTP server ready. MCP endpoint: http://{host}:{port}/mcp"
 )
+MCP_HTTP_UNAUTHENTICATED_LOOPBACK = (
+    "[GraphCode MCP] Running without MCP_HTTP_AUTH_TOKEN on {host}:{port}; "
+    "relying on loopback binding and Host/Origin DNS-rebinding checks. "
+    "Set MCP_HTTP_AUTH_TOKEN to require bearer authentication."
+)
 
 # Incremental update logs
 HASH_CACHE_LOADED = "Loaded hash cache with {count} entries from {path}"

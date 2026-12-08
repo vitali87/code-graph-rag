@@ -1377,7 +1377,7 @@ class MemgraphIngestor:
             with self._neo4j_driver().connect(read_only=True) as conn:
                 check_plan(neo4j_plan_operators(conn.explain(bounded_query)), query)
                 cursor = conn.cursor()
-                cursor.execute(bounded_query)
+                cursor.execute(bounded_query, timeout_s=settings.QUERY_TIMEOUT_S)
                 return self._cursor_to_results(cursor)
         plan = self._execute_query(CYPHER_EXPLAIN_PREFIX + bounded_query)
         check_plan(
