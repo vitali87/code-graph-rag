@@ -331,3 +331,34 @@ class TestWorkspaceCrashAndFlowTools:
                 "other.a", "other.b", project="not_in_ws"
             )
             assert cs.DICT_KEY_ERROR in flow_refused
+
+            # 5. A local workspace path is preserved before prefix rewriting:
+            #    mapping `tmp_path` -> `pytb2` must not steal a `pytb` frame into `pytb2`.
+            pytb_tb = (
+                "Traceback (most recent call last):\n"
+                f'  File "{(pytb / "shop" / "pricing.py").resolve()}", line 2, in unit_price\n'
+                '    return item["price"] / item["qty"]\n'
+                "ZeroDivisionError: division by zero\n"
+            )
+            explained_local = await reg_in_pytb.explain_traceback(
+                pytb_tb,
+                path_prefix_map={str(tmp_path.resolve()): str(pytb2.resolve())},
+            )
+            assert cs.DICT_KEY_ERROR not in explained_local, explained_local
+            assert any(
+                f["qualified_name"] == "pytb_p.shop.pricing.unit_price"
+                for f in explained_local["frames"]
+            )
+
+            # 6. A resource source without project prefix must NOT infer the sink's
+            #    project: from `reg_in_pytb` it keeps default `pytb_p`; from `reg_outside`
+            #    it refuses rather than silently selecting `pytb2_p`.
+            assert reg_in_pytb._resolve_flow_project("resource::ENV::TOKEN", None) == (
+                "pytb_p",
+                None,
+            )
+            outside_proj, outside_err = reg_outside._resolve_flow_project(
+                "resource::ENV::TOKEN", None
+            )
+            assert outside_proj is None
+            assert outside_err is not None

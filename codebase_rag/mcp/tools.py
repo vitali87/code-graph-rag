@@ -1427,7 +1427,7 @@ class MCPToolsRegistry:
         from codebase_rag.flow_verdict import flow_reachability_verdict
 
         resolved_project, workspace_refusal = self._resolve_flow_project(
-            source_qualified_name, sink_qualified_name, project
+            source_qualified_name, project
         )
         if resolved_project is None:
             return {cs.DICT_KEY_ERROR: workspace_refusal}
@@ -3407,26 +3407,37 @@ class MCPToolsRegistry:
                     return repo.repo_path()
         return Path(self.project_root)
 
+    def _match_absolute_workspace_repo(
+        self, candidate_path: Path
+    ) -> list[tuple[str, Path]]:
+        assert self.workspace is not None
+        try:
+            resolved = candidate_path.resolve()
+        except OSError:
+            return []
+        matches = [
+            (len(root.parts), repo.project_name, root)
+            for repo in self.workspace.repos
+            if resolved.is_relative_to(root := repo.repo_path().resolve())
+        ]
+        if not matches:
+            return []
+        _depth, proj, root = max(matches, key=lambda item: item[0])
+        return [(proj, root)]
+
     def _match_workspace_repos_for_path(
         self, raw_path: str, path_prefix_map: dict[str, str] | None
     ) -> list[tuple[str, Path]]:
         assert self.workspace is not None
-        candidate_str = _apply_prefix_map(raw_path, path_prefix_map)
-        candidate_path = Path(candidate_str)
+        raw_candidate = Path(raw_path)
+        if raw_candidate.is_absolute():
+            # Preserve paths already inside a workspace repo before applying
+            # remote prefix rewrites, matching PathRebase semantics.
+            if local := self._match_absolute_workspace_repo(raw_candidate):
+                return local
+        candidate_path = Path(_apply_prefix_map(raw_path, path_prefix_map))
         if candidate_path.is_absolute():
-            try:
-                resolved = candidate_path.resolve()
-            except OSError:
-                return []
-            matches = [
-                (len(root.parts), repo.project_name, root)
-                for repo in self.workspace.repos
-                if resolved.is_relative_to(root := repo.repo_path().resolve())
-            ]
-            if not matches:
-                return []
-            _depth, proj, root = max(matches, key=lambda item: item[0])
-            return [(proj, root)]
+            return self._match_absolute_workspace_repo(candidate_path)
         relative_matches: list[tuple[str, Path]] = []
         for repo in self.workspace.repos:
             root = repo.repo_path().resolve()
@@ -3479,22 +3490,17 @@ class MCPToolsRegistry:
             return None, None, refusal or ""
         return default, self._workspace_repo_root(default), None
 
-    def _match_workspace_flow_endpoints(self, endpoints: tuple[str, str]) -> str | None:
+    def _match_workspace_flow_source(self, source_qualified_name: str) -> str | None:
         if self.workspace is None:
             return None
-        names = sorted(self.workspace.project_names(), key=len, reverse=True)
-        matched: set[str] = set()
-        for endpoint in endpoints:
-            for candidate in names:
-                if endpoint.startswith(f"{candidate}{cs.SEPARATOR_DOT}"):
-                    matched.add(candidate)
-                    break
-        return next(iter(matched)) if len(matched) == 1 else None
+        for candidate in sorted(self.workspace.project_names(), key=len, reverse=True):
+            if source_qualified_name.startswith(f"{candidate}{cs.SEPARATOR_DOT}"):
+                return candidate
+        return None
 
     def _resolve_flow_project(
         self,
         source_qualified_name: str,
-        sink_qualified_name: str,
         project: str | None,
     ) -> tuple[str, None] | tuple[None, str]:
         """Resolve `(project, error)` for `flow_verdict` (#3009)."""
@@ -3503,9 +3509,7 @@ class MCPToolsRegistry:
                 return project, None
             scoped, refusal = self._workspace_scope(project)
             return (None, refusal or "") if scoped is None else (scoped, None)
-        if matched := self._match_workspace_flow_endpoints(
-            (source_qualified_name, sink_qualified_name)
-        ):
+        if matched := self._match_workspace_flow_source(source_qualified_name):
             return matched, None
         return self._fixed_root_project()
 
