@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -13,7 +14,9 @@ from codebase_rag.graph_dialects import DIALECT_SQLITE
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.mcp.tools import MCPToolsRegistry
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.schemas import EditResult
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tools.file_editor import FileEditor
 from codebase_rag.utils.path_utils import derive_project_name
 
 pytestmark = [pytest.mark.anyio]
@@ -50,7 +53,7 @@ def _setup_registry(repo: Path) -> tuple[MemgraphIngestor, MCPToolsRegistry, str
     registry = MCPToolsRegistry(
         project_root=str(repo),
         ingestor=ingestor,
-        cypher_gen=None,
+        cypher_gen=MagicMock(),
     )
     return ingestor, registry, project
 
@@ -739,7 +742,7 @@ class TestFileLifecycleReviewEdgeCases:
         )
         (repo / ".env").write_text("TOKEN=super_secret_token\n", encoding="utf-8")
         ingestor = MemgraphIngestor(
-            host="localhost", port=7687, sqlite_path=tmp_path / "custom.sqlite"
+            host="localhost", port=7687, sqlite_path=str(tmp_path / "custom.sqlite")
         )
         ingestor.__enter__()
         try:
@@ -754,7 +757,7 @@ class TestFileLifecycleReviewEdgeCases:
             registry = MCPToolsRegistry(
                 project_root=str(repo),
                 ingestor=ingestor,
-                cypher_gen=None,  # type: ignore[arg-type]
+                cypher_gen=MagicMock(),
             )
             bad_proj = await registry.delete_file("lib.py", project="misspelled")
             assert isinstance(bad_proj, dict)
@@ -781,11 +784,24 @@ class TestFileLifecycleReviewEdgeCases:
             assert "super_secret_token" not in dry_move["diff"]
             assert "redacted" in dry_move["diff"]
 
-            # Retained updater for `custom_name` is not reused under derived project name.
+            # Plain write after `project="custom_name"` targets `custom_name` for
+            # BOTH the retained updater and the recovery marker (never mismatched).
             await registry.delete_file(".env", project="custom_name")
             assert registry._live_updater is not None
             assert registry._live_updater.project_name == "custom_name"
             assert registry._retained_updater_for(derive_project_name(repo)) is None
+            marked_projects: list[str] = []
+            orig_marker = registry._require_marker
+
+            def track_marker(project_name: str, *, writing: bool) -> str | None:
+                marked_projects.append(project_name)
+                return orig_marker(project_name, writing=writing)
+
+            monkeypatch.setattr(registry, "_require_marker", track_marker)
+            await registry.write_file("extra.py", "def extra(): return 7\n")
+            assert marked_projects
+            assert set(marked_projects) == {"custom_name"}
+            monkeypatch.setattr(registry, "_require_marker", orig_marker)
 
             # 2. Unindexed checkout: `edits_undo()` succeeds with graph_synced=False and no error.
             unindexed = tmp_path / "unindexed_repo"
@@ -793,7 +809,7 @@ class TestFileLifecycleReviewEdgeCases:
             unindexed_reg = MCPToolsRegistry(
                 project_root=str(unindexed),
                 ingestor=ingestor,
-                cypher_gen=None,  # type: ignore[arg-type]
+                cypher_gen=MagicMock(),
             )
             await unindexed_reg.write_file("hello.txt", "hi\n")
             undone = await unindexed_reg.edits_undo(count=1)
@@ -837,11 +853,11 @@ class TestFileLifecycleReviewEdgeCases:
             orig_apply = type(registry.file_editor).apply_code_block
 
             def slow_apply(
-                editor_self: object,
+                editor_self: FileEditor,
                 file_path: str,
                 target_block: str,
                 replacement_block: str,
-            ) -> object:
+            ) -> EditResult:
                 entered.set()
                 release.wait(timeout=5.0)
                 return orig_apply(

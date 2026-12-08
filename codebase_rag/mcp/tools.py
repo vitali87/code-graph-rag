@@ -586,7 +586,8 @@ class MCPToolsRegistry:
             ingestor=ingestor, cypher_gen=cypher_gen, console=self._stderr_console
         )
         self._code_tool = create_code_retrieval_tool(code_retriever=self.code_retriever)
-        self._file_editor_tool = create_file_editor_tool(file_editor=self.file_editor)
+        self._last_surgical_bases: dict[str, bytes | None] | None = None
+        self._file_editor_tool = self._build_file_editor_tool()
         self._file_reader_tool = create_file_reader_tool(file_reader=self.file_reader)
         self._file_writer_tool = create_file_writer_tool(file_writer=self.file_writer)
         self._directory_lister_tool = create_directory_lister_tool(
@@ -2823,6 +2824,27 @@ class MCPToolsRegistry:
         if (refusal := self._require_marker(target_project, writing=False)) is not None:
             raise RuntimeError(refusal)
 
+    def _resolve_delta_target(
+        self, root: Path, project_name: str | None
+    ) -> tuple[str, GraphUpdater | None]:
+        """Resolve `(target_project, retained_updater)` so updater and marker agree."""
+        if project_name is not None:
+            return project_name, self._retained_updater_for(project_name)
+        retained = self._live_updater
+        if retained is None:
+            return derive_project_name(root), None
+        retained_root = getattr(retained, "repo_path", None)
+        if isinstance(retained_root, Path | str):
+            try:
+                if Path(retained_root).resolve() != root.resolve():
+                    return derive_project_name(root), None
+            except OSError:
+                return derive_project_name(root), None
+        retained_name = getattr(retained, "project_name", None)
+        if isinstance(retained_name, str) and retained_name:
+            return retained_name, retained
+        return derive_project_name(root), retained
+
     def _observe_delta_sync(
         self,
         paths: list[str],
@@ -2832,11 +2854,10 @@ class MCPToolsRegistry:
         """Run a guarded scoped re-ingest and return `(delta, error_message)`."""
         root = Path(self.project_root)
         relative = sd.normalise_paths(paths, root)
-        target_project = project_name or derive_project_name(root)
+        explicit = project_name is not None
+        target_project, retained = self._resolve_delta_target(root, project_name)
         marked_here: str | None = None
         try:
-            explicit = project_name is not None
-            retained = self._retained_updater_for(target_project)
             if retained is None and target_project not in self.ingestor.list_projects():
                 return None, None
             if retained is not None:
@@ -5326,6 +5347,28 @@ class MCPToolsRegistry:
             self._record_external_write(file_path, bases)
             return bases, cs.MSG_SURGICAL_SUCCESS.format(path=file_path)
 
+    def _build_file_editor_tool(self) -> Tool:
+        base = create_file_editor_tool(file_editor=self.file_editor)
+
+        async def replace_code_surgically(
+            file_path: str, target_code: str, replacement_code: str
+        ) -> str:
+            bases, outcome = await _run_in_thread(
+                self._surgical_replace_and_record,
+                file_path,
+                target_code,
+                replacement_code,
+            )
+            self._last_surgical_bases = bases
+            return outcome
+
+        return Tool(
+            function=replace_code_surgically,
+            name=base.name,
+            description=base.description,
+            requires_approval=base.requires_approval,
+        )
+
     async def surgical_replace_code(
         self, file_path: str, target_code: str, replacement_code: str
     ) -> str:
@@ -5334,18 +5377,22 @@ class MCPToolsRegistry:
             return refused
         try:
             async with self._ingestor_lock:
-                bases, outcome = await _run_in_thread(
-                    self._surgical_replace_and_record,
-                    file_path,
-                    target_code,
-                    replacement_code,
-                )
+                self._last_surgical_bases = None
+                try:
+                    outcome = await _plain_function(self._file_editor_tool)(
+                        file_path=file_path,
+                        target_code=target_code,
+                        replacement_code=replacement_code,
+                    )
+                    bases = self._last_surgical_bases
+                finally:
+                    self._last_surgical_bases = None
                 if isinstance(outcome, te.ToolFailure):
                     return outcome
                 lead, delta = await _run_in_thread(
                     self._write_delta, [file_path], bases
                 )
-                return lead + outcome + delta
+                return lead + str(outcome) + delta
         except Exception as e:
             logger.error(lg.MCP_ERROR_REPLACE.format(error=e))
             return te.failure(e)
@@ -5451,7 +5498,7 @@ class MCPToolsRegistry:
         recorded_project = (
             self._workspace_default_project()
             if self.workspace is not None
-            else derive_project_name(root)
+            else self._resolve_delta_target(root, None)[0]
         )
         try:
             record_file_mutation(
