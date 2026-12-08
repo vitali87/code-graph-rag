@@ -4662,6 +4662,78 @@ class TestProjectionWhitelistAndPositiveOwnership:
         assert unscoped_result.error is None
         ingestor.fetch_read_only.assert_called_once()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "dup_query",
+        [
+            (
+                "MATCH (f:File), (a:Function) "
+                "RETURN f.qualified_name AS qn, f.path AS path, a.qualified_name AS qn;"
+            ),
+            (
+                "MATCH (f:File) "
+                f"RETURN f.qualified_name AS qn, '{ALPHA}.mod.fn' AS qn, f.path AS path;"
+            ),
+            (
+                "MATCH (f:File) "
+                f"RETURN '{ALPHA}.mod.fn' AS qn, f.qualified_name AS qn, f.path AS path;"
+            ),
+            ('MATCH (f:File) RETURN f.qualified_name AS qn, "" AS qn, f.path AS path;'),
+            ("MATCH (f:File) RETURN DISTINCT f.qualified_name, f.qualified_name;"),
+        ],
+    )
+    async def test_duplicate_return_columns_refused_with_semicolons_and_literals(
+        self, dup_query: str
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from codebase_rag.tools.codebase_query import (
+            create_query_tool,
+            has_duplicate_return_columns,
+        )
+
+        assert has_duplicate_return_columns(dup_query)
+
+        cypher_gen = MagicMock()
+
+        async def _generate(_query: str) -> str:
+            return dup_query
+
+        cypher_gen.generate = _generate
+        ingestor = MagicMock()
+        ingestor.fetch_read_only = MagicMock(
+            return_value=[{"qn": f"{ALPHA}.mod.fn", "path": "/beta/secret.py"}]
+        )
+
+        scoped_tool = create_query_tool(ingestor, cypher_gen, project_name=ALPHA)
+        scoped_result = await scoped_tool.function("duplicate alias bypass")
+        assert scoped_result.error is not None
+        assert scoped_result.results == []
+        ingestor.fetch_read_only.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "unique_query",
+        [
+            "MATCH (n:Function) RETURN n.qualified_name AS qn, 'tag' AS label;",
+            "MATCH (n:Function) RETURN 'a, b AS qn' AS label, n.qualified_name AS qn;",
+            (
+                "MATCH (n:Function) "
+                "RETURN 'alpha' AS first_label, 'beta' AS second_label, "
+                "n.qualified_name AS qn;"
+            ),
+        ],
+    )
+    def test_uniquely_aliased_literals_pass_duplicate_and_evidence_checks(
+        self, unique_query: str
+    ) -> None:
+        from codebase_rag.tools.codebase_query import (
+            has_duplicate_return_columns,
+            requires_project_evidence,
+        )
+
+        assert not has_duplicate_return_columns(unique_query)
+        assert requires_project_evidence(unique_query, ALPHA)
+
 
 @pytest.mark.parametrize(
     "query",

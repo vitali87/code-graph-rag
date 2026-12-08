@@ -710,14 +710,14 @@ def _every_aggregate_operand_is_bindable(projection: str) -> bool:
 
 
 def _raw_return_clause(executable: str) -> str:
-    """Case-preserving text of the final RETURN clause, post-RETURN clauses stripped."""
-    upper = executable.upper()
-    marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
-    if marker < 0:
+    """Case-preserving text of the final RETURN clause, post-RETURN clauses and `;` stripped."""
+    span = _return_clause_span(executable)
+    if span is None:
         return ""
-    raw = executable[marker + len(cs.CYPHER_RETURN_KEYWORD) :]
-    if cut := _POST_RETURN_CI_RE.search(raw):
-        raw = raw[: cut.start()]
+    start, end = span
+    raw = executable[start:end]
+    if distinct_match := _LEADING_DISTINCT_RE.match(_ascii_upper(raw)):
+        raw = raw[distinct_match.end() :]
     return raw
 
 
@@ -902,18 +902,26 @@ def _record_aggregate_columns(term: str, other_cols: dict[str, list[str]]) -> No
         other_cols.setdefault(ent, []).append(col)
 
 
+def _return_term_column_name(term: str, raw_term: str) -> str:
+    matches = list(_ALIAS_SPLIT_RE.finditer(term))
+    col = raw_term[matches[-1].end() :] if matches else raw_term
+    return col.strip().strip("`").casefold()
+
+
 def has_duplicate_return_columns(cypher_query: str) -> bool:
     """Whether two RETURN terms map to the same output column name."""
-    raw_projection = _raw_return_clause(_without_inert_text(cypher_query))
-    if not raw_projection:
+    extracted = _extract_scoped_projection(
+        _without_inert_text(cypher_query),
+        _without_comments(cypher_query),
+    )
+    if extracted is None:
         return False
+    projection, raw_projection = extracted
     seen: set[str] = set()
-    for term in raw_projection.split(cs.CHAR_COMMA):
-        stripped = term.strip()
-        if not stripped:
+    for start, end in _projection_term_spans(projection):
+        col = _return_term_column_name(projection[start:end], raw_projection[start:end])
+        if not col:
             continue
-        alias = _extract_term_alias(stripped)
-        col = (alias if alias is not None else stripped).strip("`").casefold()
         if col in seen:
             return True
         seen.add(col)
