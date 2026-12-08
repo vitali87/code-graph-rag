@@ -872,45 +872,60 @@ def _nonblock_opener(path: str, flags: int) -> int:
     return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
 
 
-def _read_bounded_regular_text(
+def _is_inside_repo_root(path: Path, repo_root: Path, read_error_template: str) -> bool:
+    try:
+        resolved_path = path.resolve()
+        resolved_root = repo_root.resolve()
+    except OSError as e:
+        logger.warning(read_error_template.format(path=path, error=e))
+        return False
+    if not resolved_path.is_relative_to(resolved_root):
+        logger.warning(logs.CGR_FILE_SKIPPED_OUTSIDE_REPO.format(path=path))
+        return False
+    return True
+
+
+def _validate_bounded_regular_path(
     path: Path,
     *,
     max_bytes: int,
-    encoding: str,
     repo_root: Path | None,
     reject_symlinks: bool,
     read_error_template: str,
-) -> str | None:
-    """Read a regular UTF-8 file up to ``max_bytes`` with optional symlink/root confinement."""
+) -> bool:
     try:
         st = os.lstat(path) if reject_symlinks else path.stat()
     except FileNotFoundError:
-        return None
+        return False
     except OSError as e:
         logger.warning(read_error_template.format(path=path, error=e))
-        return None
+        return False
     if reject_symlinks and stat.S_ISLNK(st.st_mode):
         logger.warning(logs.CGR_FILE_SKIPPED_SYMLINK.format(path=path))
-        return None
+        return False
     if not stat.S_ISREG(st.st_mode):
         if not stat.S_ISDIR(st.st_mode):
             logger.warning(logs.CGR_FILE_SKIPPED_NON_REGULAR.format(path=path))
-        return None
-    if repo_root is not None:
-        try:
-            resolved_path = path.resolve()
-            resolved_root = repo_root.resolve()
-        except OSError as e:
-            logger.warning(read_error_template.format(path=path, error=e))
-            return None
-        if not resolved_path.is_relative_to(resolved_root):
-            logger.warning(logs.CGR_FILE_SKIPPED_OUTSIDE_REPO.format(path=path))
-            return None
+        return False
+    if repo_root is not None and not _is_inside_repo_root(
+        path, repo_root, read_error_template
+    ):
+        return False
     if st.st_size > max_bytes:
         logger.warning(
             logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
         )
-        return None
+        return False
+    return True
+
+
+def _read_open_bounded_bytes(
+    path: Path,
+    *,
+    max_bytes: int,
+    reject_symlinks: bool,
+    read_error_template: str,
+) -> bytes | None:
     opener = _nofollow_opener if reject_symlinks else _nonblock_opener
     try:
         with open(path, "rb", opener=opener) as f:
@@ -931,6 +946,35 @@ def _read_bounded_regular_text(
         logger.warning(
             logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
         )
+        return None
+    return raw
+
+
+def _read_bounded_regular_text(
+    path: Path,
+    *,
+    max_bytes: int,
+    encoding: str,
+    repo_root: Path | None,
+    reject_symlinks: bool,
+    read_error_template: str,
+) -> str | None:
+    """Read a regular UTF-8 file up to ``max_bytes`` with optional symlink/root confinement."""
+    if not _validate_bounded_regular_path(
+        path,
+        max_bytes=max_bytes,
+        repo_root=repo_root,
+        reject_symlinks=reject_symlinks,
+        read_error_template=read_error_template,
+    ):
+        return None
+    raw = _read_open_bounded_bytes(
+        path,
+        max_bytes=max_bytes,
+        reject_symlinks=reject_symlinks,
+        read_error_template=read_error_template,
+    )
+    if raw is None:
         return None
     try:
         return raw.decode(encoding)
