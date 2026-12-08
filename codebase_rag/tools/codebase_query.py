@@ -1516,9 +1516,17 @@ def _scope_refusal(
     # cross-project read against the shared graph. The rows never reached
     # the caller, but the database served them, which is the part a caller
     # can neither see nor undo.
-    if project_name is None or (
-        evidence := requires_project_evidence(cypher_query, project_name)
-    ):
+    if project_name is None:
+        return None
+    if has_duplicate_return_columns(cypher_query):
+        message = cs.MCP_RUN_CYPHER_DUPLICATE_COLUMN
+        return QueryGraphData(
+            query_used=cypher_query,
+            results=[],
+            summary=message,
+            error=message,
+        )
+    if evidence := requires_project_evidence(cypher_query, project_name):
         return None
     message = unscopeable_message(evidence, project_name)
     # `error` as well as `summary`: MCP callers distinguish a refusal from a

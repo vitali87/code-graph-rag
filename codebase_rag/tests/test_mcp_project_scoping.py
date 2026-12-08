@@ -4630,6 +4630,38 @@ class TestProjectionWhitelistAndPositiveOwnership:
             }
         ]
 
+    @pytest.mark.asyncio
+    async def test_duplicate_return_columns_refused_in_scoped_query_tool(self) -> None:
+        from unittest.mock import MagicMock
+
+        from codebase_rag.tools.codebase_query import create_query_tool
+
+        dup_query = (
+            "MATCH (f:File), (a:Function) "
+            "RETURN f.qualified_name AS qn, a.qualified_name AS qn, f.path AS path"
+        )
+        cypher_gen = MagicMock()
+
+        async def _generate(_query: str) -> str:
+            return dup_query
+
+        cypher_gen.generate = _generate
+        ingestor = MagicMock()
+        ingestor.fetch_read_only = MagicMock(
+            return_value=[{"qn": f"{ALPHA}.mod.fn", "path": "/beta/secret.py"}]
+        )
+
+        scoped_tool = create_query_tool(ingestor, cypher_gen, project_name=ALPHA)
+        scoped_result = await scoped_tool.function("duplicate alias leak")
+        assert scoped_result.error is not None
+        assert scoped_result.results == []
+        ingestor.fetch_read_only.assert_not_called()
+
+        unscoped_tool = create_query_tool(ingestor, cypher_gen, project_name=None)
+        unscoped_result = await unscoped_tool.function("duplicate alias unscoped")
+        assert unscoped_result.error is None
+        ingestor.fetch_read_only.assert_called_once()
+
 
 @pytest.mark.parametrize(
     "query",
