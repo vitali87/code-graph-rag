@@ -216,6 +216,9 @@ LLM_UNBOUNDED_PATH = (
     "(e.g. [:TYPE*] or [:TYPE*N..]) which causes memory exhaustion on cyclic graphs. "
     "Add an upper bound such as [:TYPE*1..6]. Query rejected: {query}"
 )
+LLM_MEMORY_LIMIT_OVERRIDE = (
+    "LLM generated a QUERY MEMORY LIMIT clause; query rejected: {query}"
+)
 LLM_DISALLOWED_PROCEDURE = (
     "LLM generated a CALL to procedure '{name}' which is outside the read-only "
     "MAGE allowlist. Query rejected: {query}"
