@@ -5,6 +5,7 @@ site reads as neither mapped nor listed. Split from `signature.py`.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 from loguru import logger
@@ -30,15 +31,23 @@ def enforce_contract(
     project: str,
     repo_root: Path,
     reingest: Reingest,
+    expected_renames: Iterable[tuple[str, str]] = (),
 ) -> SignatureReport:
     """Measure an applied change and undo it when its postcondition fails."""
+    renames = tuple(sorted(set(expected_renames)))
     try:
-        delta = measure(
-            fetch_all,
-            project,
-            repo_root,
-            report.files,
-            reingest,
+        delta = (
+            measure(
+                fetch_all,
+                project,
+                repo_root,
+                report.files,
+                reingest,
+                declared_renames=renames,
+                reshaped_renames=renames,
+            )
+            if renames
+            else measure(fetch_all, project, repo_root, report.files, reingest)
         )
     # The transaction has landed; a graph that cannot be measured is
     # reported, never raised past the committed edit.
@@ -61,6 +70,7 @@ def enforce_contract(
                 if site.line is not None
             ],
             heuristic_allowed=allow_heuristic,
+            renames=renames,
         ),
         delta,
         rewritten=[
