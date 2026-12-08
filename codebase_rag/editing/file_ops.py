@@ -32,7 +32,6 @@ from .imports import (
 from .patcher import Patcher, SpanEdit, apply_span_edits, line_col_to_byte
 from .transaction import EditTransaction, _mode_of
 
-_PY_AS_CLAUSE = re.compile(r"\s+as\s+\w+")
 _JS_RUNTIME_EXTENSIONS = (".js", ".mjs", ".cjs", ".jsx")
 _TS_SOURCE_EXTENSIONS = (".ts", ".tsx")
 _JS_TS_EXT_RE = re.compile(r"\.(?:ts|tsx|js|jsx|mjs|cjs)$")
@@ -332,6 +331,16 @@ def _rewrite_py_from_parent(
     return f"{kept_stmt}{rest}{tail}"
 
 
+def _has_py_as_clause(rest: str) -> bool:
+    """Return True when `rest` after `import <module>` starts with `as <alias>`."""
+    parts = rest.split(None, 2)
+    return (
+        len(parts) >= 2
+        and parts[0] == "as"
+        and parts[1].split("#", 1)[0].rstrip(",").isidentifier()
+    )
+
+
 def _rewrite_py_module_import(
     statement: str,
     importer_path: str,
@@ -358,7 +367,7 @@ def _rewrite_py_module_import(
         return None
     if (m := _PY_IMPORT.match(statement)) and m.group("module") == old_mod:
         rest = m.group("rest")
-        if _PY_AS_CLAUSE.search(rest):
+        if _has_py_as_clause(rest):
             return f"{m.group('lead')}{new_mod}{rest}"
         # Bare top-level `import old` can preserve its local name via alias;
         # dotted `import pkg.old` cannot because callers write `pkg.old.x`.
