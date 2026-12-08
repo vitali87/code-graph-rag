@@ -41,6 +41,15 @@ reason = "Checked that renaming a Python symbol with a companion .pyi stub did n
 pull_request = 3880
 
 [[removed]]
+test = "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_named_by_a_parameter_refuses_and_writes_nothing"
+replaced_by = [
+    "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_named_by_a_parameter_renames_every_part_and_parameter",
+    "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_with_siteless_parameter_edge_still_refuses",
+]
+reason = "Checked that renaming a C# partial class named by a parameter refused because ACCEPTS edges carried no source site. With ACCEPTS site properties (#2651), the first replacement verifies renaming either part updates every part and parameter annotation cleanly, and the second preserves the refusal check when an ACCEPTS edge lacks site properties."
+pull_request = 3885
+
+[[removed]]
 test = "codebase_rag/tests/test_mcp_parity.py::TestGetFunctionSourceIsExposed::test_node_id_is_required"
 replaced_by = [
     "codebase_rag/tests/test_mcp_parity.py::TestGetFunctionSourceIsExposed::test_accepts_node_id_or_qualified_name",

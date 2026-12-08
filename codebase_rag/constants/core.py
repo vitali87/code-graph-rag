@@ -384,6 +384,9 @@ EDIT_HISTORY_LEDGER_FILENAME = ".cgr-edit-history-ledger.json"
 PLATFORM_WINDOWS = "win32"
 # Permission bits copied onto a replacement file (rwx for u/g/o, setuid etc.).
 EDIT_MODE_MASK = 0o7777
+# Safe permission bits replayed on edit/undo: strips setuid, setgid, and sticky.
+EDIT_SAFE_MODE_MASK = 0o777
+EDIT_INVALID_MODE = "Invalid file mode {mode!r} in edit history."
 # Mode of the exclusively created temp sibling before the target's mode is
 # copied onto it: owner-only, so nothing reads staged bytes mid-write.
 EDIT_TEMP_FILE_MODE = 0o600
@@ -426,6 +429,9 @@ CGR_STATE_FILENAMES: frozenset[str] = frozenset(
         EDIT_LOCK_FILENAME,
         SYNC_LOCK_FILENAME,
     }
+)
+CGR_STATE_FILENAMES_FOLDED: frozenset[str] = frozenset(
+    name.casefold() for name in CGR_STATE_FILENAMES
 )
 # The state files that are locks. One an older cgr left in the tree is never
 # moved, copied or removed: another process may hold it, or be about to open
@@ -512,6 +518,10 @@ GRAMMAR_VERSION_FMT = "{name}=={version}"
 # changes what unchanged sources produce as a grammar release does (#3725).
 RUST_EXTENSION_DIST = "cgr-graph-rs"
 GIT_DIR_NAME = ".git"
+VCS_METADATA_DIR_NAMES: frozenset[str] = frozenset(
+    {GIT_DIR_NAME, ".hg", ".svn", ".bzr"}
+)
+EDIT_VCS_INTERNAL_REFUSED = "Refused to write inside VCS metadata directory: {path}"
 ROOT_DIR_KEY = "."
 # What `os.readlink` puts before a Windows junction's target, and its form
 # for a share: the drive or share path after it names the same folder.

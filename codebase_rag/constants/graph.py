@@ -2093,6 +2093,14 @@ MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
     # One edge per Markdown link (issue #2458): a README linking one file
     # twice says two things, each with its own words and anchor.
     RelationshipType.LINKS_TO.value: (KEY_LINE, KEY_COL),
+    # One edge per written base/interface/annotation token (issue #2651):
+    # `def f(a: Store, b: Store) -> tuple[Store, Store]` holds distinct sites
+    # so `rename` rewrites every occurrence; site-less rows still land on the
+    # pair's site-less edge (#2879).
+    RelationshipType.INHERITS.value: (KEY_LINE, KEY_COL),
+    RelationshipType.IMPLEMENTS.value: (KEY_LINE, KEY_COL),
+    RelationshipType.ACCEPTS.value: (KEY_LINE, KEY_COL),
+    RelationshipType.RETURNS.value: (KEY_LINE, KEY_COL),
 }
 
 NODE_UNIQUE_CONSTRAINTS: dict[str, str] = {
