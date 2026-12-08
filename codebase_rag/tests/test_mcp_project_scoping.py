@@ -4456,16 +4456,6 @@ class TestProjectionWhitelistAndPositiveOwnership:
             # Comprehensions and UNWIND.
             "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, [x IN [b] | x.name] AS leak",
             "MATCH (b:Function) UNWIND [b.name] AS x RETURN x",
-            # Labels without a `qualified_name` property cannot attribute rows.
-            "MATCH (f:File) RETURN f.qualified_name AS qn, f.path AS path",
-            "MATCH (d:Folder) RETURN d.qualified_name AS qn, d.path AS path",
-            "MATCH (p:Project) RETURN p.qualified_name AS qn, p.name AS name",
-            "MATCH (e:ExternalPackage) RETURN e.qualified_name AS qn, e.name AS name",
-            "MATCH (e:ExternalModule) RETURN e.qualified_name AS qn",
-            "MATCH (m:Module)-[:IMPORTS]->(e:ExternalModule) "
-            f"WHERE m.qualified_name STARTS WITH '{ALPHA}.' "
-            "RETURN e.qualified_name AS qn",
-            "MATCH (r:Resource) RETURN r.qualified_name AS qn, r.name AS name",
             # Multi-byte Unicode characters whose `.upper()` expands length
             # (`'ß'.upper() == 'SS'`) must never shift RETURN slice offsets.
             "MATCH (a), (b) WHERE a.name = 'ßßßßßßßßßßßßß' "
@@ -4478,6 +4468,56 @@ class TestProjectionWhitelistAndPositiveOwnership:
         from codebase_rag.tools.codebase_query import requires_project_evidence
 
         assert not requires_project_evidence(cypher, ALPHA)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("cypher", "row"),
+        [
+            (
+                "MATCH (f:File) RETURN f.qualified_name AS qn, f.path AS path",
+                {"qn": None, "path": "/beta/secret.py"},
+            ),
+            (
+                "MATCH (d:Folder) RETURN d.qualified_name AS qn, d.path AS path",
+                {"qn": None, "path": "/beta/dir"},
+            ),
+            (
+                "MATCH (p:Project) RETURN p.qualified_name AS qn, p.name AS name",
+                {"qn": None, "name": BETA},
+            ),
+            (
+                "MATCH (e:ExternalPackage) RETURN e.qualified_name AS qn, e.name AS name",
+                {"qn": None, "name": "requests"},
+            ),
+            (
+                "MATCH (e:ExternalModule) RETURN e.qualified_name AS qn",
+                {"qn": "os"},
+            ),
+            (
+                "MATCH (r:Resource) RETURN r.qualified_name AS qn, r.name AS name",
+                {"qn": None, "name": "config.yaml"},
+            ),
+        ],
+    )
+    async def test_unqualified_node_label_rows_are_dropped_by_row_scoping(
+        self, cypher: str, row: dict[str, object]
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from codebase_rag.tools.codebase_query import create_query_tool
+
+        cypher_gen = MagicMock()
+
+        async def _generate(_query: str) -> str:
+            return cypher
+
+        cypher_gen.generate = _generate
+        ingestor = MagicMock()
+        ingestor.fetch_read_only = MagicMock(return_value=[row])
+
+        tool = create_query_tool(ingestor, cypher_gen, project_name=ALPHA)
+        result = await tool.function("inspect unqualified nodes")
+        assert result.results == []
 
     @pytest.mark.parametrize(
         "cypher",
@@ -4493,6 +4533,7 @@ class TestProjectionWhitelistAndPositiveOwnership:
             "MATCH (n:Function) RETURN n.qualified_name /* c */ AS /* c */ qn, n.name AS name",
             "MATCH (n:Function) RETURN n.qualified_name AS qn;",
             "MATCH (a:Function)-[r]->(b:Function) RETURN a.qualified_name AS qn, type(r) AS relationship;",
+            "MATCH (n:Function) RETURN n.qualified_name AS qn, labels(n) AS kind;",
         ],
     )
     def test_legitimate_distinct_and_literal_queries_stay_allowed(

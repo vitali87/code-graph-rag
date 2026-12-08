@@ -105,11 +105,10 @@ def _ascii_upper(text: str) -> str:
     return text.translate(_ASCII_UPPER_TABLE)
 
 
-# Node bindings in MATCH patterns: `(alias:Label1|Label2 ...)` so entities
-# bound exclusively to labels that never carry `qualified_name` (`File`,
-# `Folder`, `Project`, etc.) can be refused up front.
-_NODE_LABELS_RE = re.compile(
-    r"\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*(:[A-Za-z_][A-Za-z0-9_]*(?:[:|][A-Za-z_][A-Za-z0-9_]*)*)"
+# Entity aliases inspected by `labels(n)` so `RETURN a.qualified_name, labels(b)`
+# still requires `b.qualified_name` attribution.
+_LABELS_ENTITY_CI_RE = re.compile(
+    r"\bLABELS\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)", re.IGNORECASE
 )
 _LEADING_DISTINCT_RE = re.compile(rf"^{cs.CYPHER_DISTINCT_KEYWORD}\s+")
 # Match a single whitespace character before `AS` so leading blanked string
@@ -362,7 +361,7 @@ class ProjectEvidence:
 
 def _extract_scoped_projection(
     executable: str, restrictable: str
-) -> tuple[int, str, str] | None:
+) -> tuple[str, str] | None:
     projection_span = _return_clause_span(executable, trim_source=restrictable)
     if projection_span is None:
         return None
@@ -375,7 +374,7 @@ def _extract_scoped_projection(
         offset = distinct_match.end()
         projection = projection[offset:]
         raw_projection = raw_projection[offset:]
-    return proj_start, projection, raw_projection
+    return projection, raw_projection
 
 
 def requires_project_evidence(
@@ -430,7 +429,7 @@ def requires_project_evidence(
     extracted = _extract_scoped_projection(executable, restrictable)
     if extracted is None:
         return ProjectEvidence(cs.ScopeRefusal.NO_RETURN)
-    proj_start, projection, raw_projection = extracted
+    projection, raw_projection = extracted
     # A projection term must be a bare property read, a sole aggregate, or a
     # plain constant literal. Map projections (`b { .name }`), subscripts
     # (`b['name']`), backtick properties, bare entities, and function calls
@@ -475,14 +474,13 @@ def requires_project_evidence(
     # belong to an entity nothing attributes. One entity's qualified name
     # does not vouch for another's properties.
     if _PROJECTED_QUALIFIED_NAME_RE.search(projection):
-        unqualified_aliases = _unqualified_label_aliases(executable[:proj_start])
         # `aggregated_only` reaches here only when `_restricts_to_project`
         # above returned True for it, so these aliases are proven confined.
         # Check exact-case aliases against the raw RETURN clause so distinct
         # variables differing only in case (`a` vs `A`) each require their own
         # qualified_name attribution.
         if unattributed := _unattributed_entities(
-            _raw_return_clause(executable), aggregated_only, unqualified_aliases
+            _raw_return_clause(executable), aggregated_only
         ):
             return ProjectEvidence(
                 cs.ScopeRefusal.UNATTRIBUTED_ENTITY,
@@ -622,23 +620,6 @@ def _projection_term_spans(projection: str) -> list[tuple[int, int]]:
             start = idx + 1
     spans.append((start, len(projection)))
     return spans
-
-
-def _unqualified_label_aliases(body: str) -> set[str]:
-    """Aliases bound solely to node labels that never hold ``qualified_name``."""
-    unqualified: set[str] = set()
-    for match in _NODE_LABELS_RE.finditer(body):
-        alias = match.group(1)
-        raw_labels = match.group(2)
-        labels = {
-            part.upper()
-            for seg in raw_labels.split(":")
-            for part in seg.split("|")
-            if part
-        }
-        if labels and labels.issubset(cs.CYPHER_UNQUALIFIED_NODE_LABELS):
-            unqualified.add(alias)
-    return unqualified
 
 
 def _projected_qualified_name_keys(
@@ -1015,7 +996,6 @@ def _entities_only_ever_aggregated(projection: str) -> set[str]:
 def _unattributed_entities(
     projection: str,
     restricted: set[str] | None = None,
-    unqualified_aliases: set[str] | None = None,
 ) -> list[str]:
     """The entities read in `projection` that do not also project their qn.
 
@@ -1056,6 +1036,8 @@ def _unattributed_entities(
         reads.setdefault(entity, set()).add(prop.upper())
     for entity in _AGGREGATED_ENTITY_CI_RE.findall(projection):
         reads.setdefault(entity, set())
+    for entity in _LABELS_ENTITY_CI_RE.findall(projection):
+        reads.setdefault(entity, set())
     # Only an alias that reads NO properties may be exempted: one appearing
     # both as `c.name` and inside `count(c)` exposes a name that still has to
     # be attributable, so restriction alone does not settle it.
@@ -1073,12 +1055,10 @@ def _unattributed_entities(
         and not reads[entity]
         and entity in measured
     }
-    unqualified = unqualified_aliases or set()
     return sorted(
         entity
         for entity, props in reads.items()
-        if entity not in vouched
-        and (cs.CYPHER_QUALIFIED_NAME_TOKEN not in props or entity in unqualified)
+        if entity not in vouched and cs.CYPHER_QUALIFIED_NAME_TOKEN not in props
     )
 
 
