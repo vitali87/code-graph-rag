@@ -126,6 +126,24 @@ class TestGetFunctionSourceAndSemanticNodeId:
             )
             assert isinstance(refused, te.ToolFailure)
 
+            # Without a workspace, completeness is checked against the owning project:
+            # an incomplete `other_repo` refuses reads of `other_repo`, while an
+            # incomplete `sample_repo` does not block reads of a healthy `other_repo`.
+            assert reg._require_marker("other_repo", writing=True) is None
+            blocked_other = await reg.get_function_source(
+                qualified_name="other_repo.secret.hidden"
+            )
+            assert "other_repo" in blocked_other
+            assert "def hidden" not in blocked_other
+            assert reg._require_marker_cleared("other_repo") is None
+
+            assert reg._require_marker("sample_repo", writing=True) is None
+            healthy_other = await reg.get_function_source(
+                qualified_name="other_repo.secret.hidden"
+            )
+            assert "def hidden" in healthy_other
+            assert reg._require_marker_cleared("sample_repo") is None
+
     async def test_semantic_search_output_includes_node_id(self) -> None:
         fake_results = [
             {

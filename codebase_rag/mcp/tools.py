@@ -2779,12 +2779,18 @@ class MCPToolsRegistry:
         return str(result)
 
     def _function_source_guard_project(self, qualified_name: str | None) -> str:
-        if qualified_name is not None and self.workspace is not None:
-            for name in sorted(self.workspace.project_names(), key=len, reverse=True):
-                if qualified_name == name or qualified_name.startswith(
-                    f"{name}{cs.SEPARATOR_DOT}"
-                ):
-                    return name
+        """Resolve which project's completeness marker guards `get_function_source`."""
+        if qualified_name is not None:
+            candidates = list(self.ingestor.list_projects())
+            if self.workspace is not None:
+                candidates.extend(self.workspace.project_names())
+            if self._incomplete_project is not None:
+                candidates.append(self._incomplete_project)
+            if owner := self._name_owner(qualified_name, candidates):
+                return owner
+            prefix = qualified_name.split(cs.SEPARATOR_DOT, 1)[0]
+            if prefix and self._marker_says_incomplete(prefix):
+                return prefix
         if self.workspace is not None and (
             default := self._workspace_default_project()
         ):
@@ -2795,8 +2801,6 @@ class MCPToolsRegistry:
         self, qualified_name: str
     ) -> tuple[int | None, str | None]:
         """Resolve a definition `qualified_name` to its graph `node_id` (#2758)."""
-        if (refusal := self._workspace_source_refusal(qualified_name)) is not None:
-            return None, te.ToolFailure(refusal)
         rows = self.ingestor.fetch_all(
             cq.CYPHER_GET_DEFINITION_NODE_ID,
             {cs.KEY_QN: qualified_name},
@@ -2809,6 +2813,24 @@ class MCPToolsRegistry:
                 )
             )
         return node_id, None
+
+    def _prepare_function_source_call(
+        self, node_id: int | None, qualified_name: str | None
+    ) -> tuple[int | None, str | None]:
+        """Validate workspace/completeness and resolve `qualified_name` under lock."""
+        if qualified_name is not None and (
+            (refusal := self._workspace_source_refusal(qualified_name)) is not None
+        ):
+            return None, te.ToolFailure(refusal)
+        guard_project = self._function_source_guard_project(qualified_name)
+        if refusal := self._incomplete_refusal(
+            guard_project, cs.MCPToolName.GET_FUNCTION_SOURCE
+        ):
+            return None, refusal
+        if node_id is not None:
+            return node_id, None
+        assert qualified_name is not None
+        return self._resolve_function_source_node_id(qualified_name)
 
     async def get_function_source(
         self,
@@ -2824,25 +2846,15 @@ class MCPToolsRegistry:
             return te.failure(cs.MCP_FUNCTION_SOURCE_TARGET_REQUIRED)
         if node_id is not None and qualified_name is not None:
             return te.failure(cs.MCP_FUNCTION_SOURCE_TARGET_EXCLUSIVE)
-        guard_project = self._function_source_guard_project(qualified_name)
         # A node id or name from a partial graph may name a node that the
         # completed index would not have produced at all.
         async with self._ingestor_lock:
-            if refusal := await _run_in_thread(
-                self._incomplete_refusal,
-                guard_project,
-                cs.MCPToolName.GET_FUNCTION_SOURCE,
-            ):
-                return refusal
-            resolved_id = node_id
-            if resolved_id is None:
-                assert qualified_name is not None
-                resolved_id, err = await _run_in_thread(
-                    self._resolve_function_source_node_id, qualified_name
-                )
-                if err is not None:
-                    return err
-                assert resolved_id is not None
+            resolved_id, err = await _run_in_thread(
+                self._prepare_function_source_call, node_id, qualified_name
+            )
+            if err is not None:
+                return err
+            assert resolved_id is not None
             result = await _plain_function(self._function_source_tool)(
                 node_id=resolved_id
             )
