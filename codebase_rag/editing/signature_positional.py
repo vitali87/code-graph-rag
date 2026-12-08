@@ -46,6 +46,39 @@ def find_named_definition(
     return None
 
 
+def first_node_of_type(root: Node, node_type: str) -> Node | None:
+    """First descendant (including `root`) with `node.type == node_type`."""
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == node_type:
+            return node
+        stack.extend(reversed(node.children))
+    return None
+
+
+def uses_in_signature_or_body(
+    header: _Header,
+    name: str,
+    fields: Sequence[str],
+    ident_types: frozenset[str],
+    param_type_field: str = "type",
+) -> bool:
+    """Whether `header.function` mentions `name` in `fields` or parameter types."""
+    for field in fields:
+        part = header.function.child_by_field_name(field)
+        if part is not None and has_identifier(part, name, ident_types):
+            return True
+    params = header.function.child_by_field_name(cs.FIELD_PARAMETERS)
+    if params is None:
+        return False
+    return any(
+        (type_node := child.child_by_field_name(param_type_field)) is not None
+        and has_identifier(type_node, name, ident_types)
+        for child in params.named_children
+    )
+
+
 def has_identifier(node: Node, name: str, ident_types: frozenset[str]) -> bool:
     """Whether `node` contains a descendant in `ident_types` spelling `name`."""
     wanted = name.encode(cs.ENCODING_UTF8)
@@ -138,14 +171,57 @@ def bind_positional_arguments(
     return bound
 
 
-def render_positional_arguments(
+def no_receiver(
+    qn: str, label: str, specs: list[ParamSpec], node: Node, source: bytes
+) -> str | None:
+    """Receiver hook for dialects whose `this` is implicit outside parameters."""
+    _ = qn, label, specs, node, source
+    return None
+
+
+def collect_typed_params(
+    params: Node,
+    source: bytes,
+    qn: str,
+    *,
+    extract: Callable[[Node, bytes], tuple[str, str, bool] | None],
+) -> list[ParamSpec]:
+    """Parse typed parameter children with duplicate-name and unsupported guards."""
+    specs: list[ParamSpec] = []
+    for child in params.named_children:
+        parsed = extract(child, source)
+        if parsed is None:
+            raise SignatureRefused(
+                cs.SIGNATURE_JS_UNSUPPORTED_PARAMS.format(
+                    qn=qn, text=_text(child, source)
+                )
+            )
+        name, annotation, has_default = parsed
+        if any(seen.name == name for seen in specs):
+            raise SignatureRefused(
+                cs.SIGNATURE_JS_DUPLICATE_PARAM.format(qn=qn, name=name)
+            )
+        specs.append(ParamSpec(name, _text(child, source), annotation, has_default))
+    return specs
+
+
+def site_argument_list(header: _Header, call: Node, source: bytes) -> Node:
+    """Extract an `argument_list` child node from a call expression."""
+    _ = header
+    args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
+    if args is None or args.type != "argument_list":
+        raise _Unmapped(
+            cs.SIGNATURE_SITE_UNREADABLE.format(text=_text(args or call, source))
+        )
+    return args
+
+
+def resolve_ordered_site_values(
     new: Sequence[ParamSpec],
     sources: Sequence[_Source | None],
     bound: Mapping[int, _Binding],
-    *,
-    skipped_token: str | None = None,
-) -> str:
-    """Render a positional call argument list, checking side-effect order."""
+) -> list[tuple[str, _Binding | None] | None]:
+    """Resolve call-site values in new parameter order, checking side-effect order."""
     values = [
         _value_at_site(spec, source, bound)
         for spec, source in zip(new, sources, strict=True)
@@ -161,6 +237,18 @@ def render_positional_arguments(
         )
     while values and values[-1] is None:
         values.pop()
+    return values
+
+
+def render_positional_arguments(
+    new: Sequence[ParamSpec],
+    sources: Sequence[_Source | None],
+    bound: Mapping[int, _Binding],
+    *,
+    skipped_token: str | None = None,
+) -> str:
+    """Render a positional call argument list, checking side-effect order."""
+    values = resolve_ordered_site_values(new, sources, bound)
     parts: list[str] = []
     for spec, found in zip(new[: len(values)], values, strict=True):
         if found is not None:
@@ -170,3 +258,12 @@ def render_positional_arguments(
         else:
             raise _Unmapped(cs.SIGNATURE_SITE_NO_VALUE.format(name=spec.name))
     return f"({cs.SEPARATOR_COMMA_SPACE.join(parts)})"
+
+
+def render_plain_positional_arguments(
+    new: Sequence[ParamSpec],
+    sources: Sequence[_Source | None],
+    bound: Mapping[int, _Binding],
+) -> str:
+    """Render a positional call argument list without skipped-argument tokens."""
+    return render_positional_arguments(new, sources, bound, skipped_token=None)

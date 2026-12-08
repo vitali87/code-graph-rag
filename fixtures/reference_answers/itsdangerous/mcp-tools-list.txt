@@ -250,6 +250,188 @@
   {
     "inputSchema": {
       "properties": {
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "delete_gloss"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "exclude": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_classes": {
+          "type": "boolean"
+        },
+        "include_tests": {
+          "type": "boolean"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "public_roots": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "dead_code"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "isolated": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "check"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "graph_stats"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "max_depth": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "rel_types": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sink": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "sink"
+      ],
+      "type": "object"
+    },
+    "name": "find_path"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "cypher": {
+          "type": "string"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cypher"
+      ],
+      "type": "object"
+    },
+    "name": "run_cypher"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "include_ignored": {
+          "type": "boolean"
+        },
+        "max_results": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pattern": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "find_files"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "case_sensitive": {
+          "type": "boolean"
+        },
+        "directory": {
+          "type": "string"
+        },
+        "file_glob": {
+          "type": "string"
+        },
+        "max_results": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "regex": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "name": "search_text"
+  },
+  {
+    "inputSchema": {
+      "properties": {
         "limit": {
           "type": "integer"
         },

@@ -4,6 +4,8 @@ isError: false
 {
   "target": "ky.source.index.createInstance",
   "resolved": "ky.source.index.createInstance",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1229,
   "pieces": [
@@ -131,5 +133,7 @@ isError: false
   ],
   "omitted": [],
   "omitted_count": 0,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }

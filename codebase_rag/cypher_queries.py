@@ -1661,6 +1661,11 @@ _GLOSS_ROW = (
 CYPHER_GLOSS_READ = f"""MATCH (g:{_GLOSS} {{qualified_name: $qn}})
 OPTIONAL MATCH (g)-[:{_MENTIONS}]->(m)
 RETURN {_GLOSS_ROW}"""
+CYPHER_GLOSS_DELETE = (
+    f"MATCH (g:{_GLOSS} {{qualified_name: $qn}}) "
+    "WHERE coalesce(g.target_qn, '') = $target_qn "
+    "DETACH DELETE g"
+)
 CYPHER_GLOSSES_ANNOTATING = f"""MATCH (g:{_GLOSS})-[:{_ANNOTATES}]->(t)
 WHERE t.qualified_name = $qn
 OPTIONAL MATCH (g)-[:{_MENTIONS}]->(m)
@@ -1864,6 +1869,14 @@ CYPHER_GRAPH_IMPLEMENTORS_OF = """MATCH (impl)-[r:INHERITS|IMPLEMENTS]->(base)
 WHERE base.qualified_name IN $qns AND impl.qualified_name STARTS WITH $project_prefix
 RETURN base.qualified_name AS through, labels(impl)[0] AS label,
        impl.qualified_name AS qualified_name, impl.path AS path, type(r) AS rel_type"""
+# One BFS hop for deterministic shortest-path traversal (`find_path`, #3869).
+CYPHER_GRAPH_OUTGOING_EDGES = f"""UNWIND $qns AS qn
+MATCH (a)-[r:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS|FLOWS_TO]->(b)
+WHERE {_any_label("a", _GRAPH_DEFINITION_LABELS)}
+  AND a.qualified_name = qn
+  AND b.qualified_name STARTS WITH $project_prefix
+RETURN a.qualified_name AS src, b.qualified_name AS dst, type(r) AS rel_type,
+       a.path AS path, r.line AS line, r.col AS col"""
 CYPHER_GRAPH_OVERRIDERS_OF = """MATCH (a)-[r:OVERRIDES]->(b)
 WHERE b.qualified_name IN $qns AND a.qualified_name STARTS WITH $project_prefix
 RETURN b.qualified_name AS through, labels(a)[0] AS label,
@@ -2090,6 +2103,11 @@ WITH DISTINCT doc
 MATCH (doc)-[:CONTAINS_SECTION]->(s:Section)
 RETURN doc.qualified_name AS from_qn, s.qualified_name AS qualified_name, s.name AS name,
        s.path AS path, s.start_line AS start_line, s.end_line AS end_line"""
+# Graph-only lexical fallback and hybrid RRF for free-text context targets (#3159).
+CYPHER_CONTEXT_LEXICAL_CANDIDATES = f"""MATCH (n)
+WHERE {_any_label("n", _GRAPH_DEFINITION_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
+RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.name AS name,
+       n.path AS path, n.docstring AS docstring"""
 # What one module imports, with each statement's site (issue #1534).
 CYPHER_GRAPH_IMPORTS_OF = """MATCH (m:Module)-[r:IMPORTS]->(target)
 WHERE m.qualified_name = $qn AND m.qualified_name STARTS WITH $project_prefix

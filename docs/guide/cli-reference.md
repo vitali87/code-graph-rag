@@ -48,7 +48,7 @@ Every top-level command, from the CLI's own help registry:
 | `cgr graph` | Deterministic graph queries (resolve, definition, callers, callees, implementors, overrides, importers, tests-reaching) as JSON, no LLM. |
 | `cgr check` | Report the structural delta of the working tree against a git ref: dangling callers and importers, arity findings, new duplicates, new import cycles, tests reaching the edited symbols. |
 | `cgr rename` | Rename a definition everywhere the graph references it (definition, call and reference sites, imports, overrides, __all__); refuses on guessed sites, on occurrences the graph has no site for, and on a graph a stopped sync left partial. |
-| `cgr change-signature` | Change a Python or JavaScript definition's parameter list and rewrite every call site the graph knows; sites the mapping cannot complete are listed, not touched; refuses on a graph a stopped sync left partial. |
+| `cgr change-signature` | Change a definition's parameter list (Python, JS/TS, Go, Rust, Java, C#, C, C++) and rewrite every call site the graph knows; sites the mapping cannot complete are listed, not touched; refuses on a graph a stopped sync left partial. |
 | `cgr move` | Move a module-level definition to another module: importers rewritten, needed imports carried, refused when it would create an import cycle. |
 | `cgr extract` | Extract whole statements of a function (a line span) into a new function placed after it; inputs become parameters, outputs are returned. |
 | `cgr inline` | Inline a single-return function at every call site the graph knows and delete the definition once no caller remains. |

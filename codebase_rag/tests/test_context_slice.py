@@ -306,9 +306,14 @@ def test_targets_by_bare_name_location_and_free_text(
     assert context(store.fetch_all, PROJECT, "pkg/util.py:11", 500, root)[
         "resolved"
     ] == _qn("pkg.util.helper")
-    missing = context(store.fetch_all, PROJECT, "sum the scaled items", 500, root)
+    # Free-text resolves from graph names + docstrings without embeddings (#3159).
+    lexical = context(store.fetch_all, PROJECT, "sum the scaled items", 500, root)
+    assert lexical["resolved"] == _qn("pkg.util.helper")
+    assert lexical["resolved_by"] == cs.CONTEXT_RESOLVED_BY_LEXICAL
+    missing = context(store.fetch_all, PROJECT, "quantum flux capacitor", 500, root)
     assert missing["resolved"] is None
     assert missing["pieces"] == []
+    assert missing["reason"] == cs.CONTEXT_REASON_NO_EMBEDDING
 
     def search(text: str) -> list:
         return [

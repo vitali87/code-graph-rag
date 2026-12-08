@@ -56,6 +56,7 @@ from ..utils import qn_markers
 from ..utils.path_utils import (
     base_module_qn,
     declaration_implementations,
+    is_eligible_rel_file,
     is_regular_file,
     python_stub_implementations,
     walk_eligible_files,
@@ -86,7 +87,13 @@ from .occurrences import (
     declares_target,
     find_occurrences,
 )
-from .patcher import Patcher, PatcherError, byte_to_line_col, line_col_to_byte
+from .patcher import (
+    Patcher,
+    PatcherError,
+    byte_to_line_col,
+    line_col_to_byte,
+)
+from .pyi_stubs import StubSite, stub_declaration_sites, stub_reexport_sites
 from .sites import AMBIGUOUS, Hierarchy, call_node_at, calls_starting_at, hierarchy
 from .transaction import (
     EditTransaction,
@@ -1146,8 +1153,13 @@ def _callee_span(
     if best is None:
         return None
     func = best.child_by_field_name(cs.FIELD_FUNCTION)
-    assert func is not None
-    return func.start_byte, func.end_byte
+    if func is not None:
+        return func.start_byte, func.end_byte
+    if best.type == cs.TS_JAVA_METHOD_INVOCATION:
+        name_node = best.child_by_field_name(cs.FIELD_NAME)
+        if name_node is not None:
+            return best.start_byte, name_node.end_byte
+    return None
 
 
 def _calls_start_at(
@@ -2441,7 +2453,10 @@ class Renamer:
     def _doc_mentions(self, old_name: str) -> list[str]:
         pattern = re.compile(_IDENTIFIER_RE % re.escape(old_name))
         found: list[str] = []
-        for path in sorted(self.repo_root.rglob("*.md")):
+        doc_files = sorted(
+            {*self.repo_root.rglob("*.md"), *self.repo_root.rglob("*.rst")}
+        )
+        for path in doc_files:
             # This scan lists the repository itself, and opening a named pipe
             # it finds blocks until something writes to it (issue #3737).
             if not is_regular_file(path) or any(
@@ -2484,6 +2499,9 @@ class Renamer:
             for s in sites
             if s.resolution != _CHAIN or (s.path, s.line, s.col) not in covered
         ]
+        self._stub_preserved: set[tuple[str, int, int]] = set()
+        self._stub_reexport_all_paths: set[str] = set()
+        sites.extend(self._pyi_stub_sites(qn, members, old_name, new_name, sites))
         self._refuse_unrewritable_sites(qn, members, old_name, sites, unlocatable)
         ambiguous = [
             s for s in sites if s.resolution in AMBIGUOUS or s.resolution == _CHAIN
@@ -2558,6 +2576,7 @@ class Renamer:
             )
             for site, module in imports
         )
+        doc_mentions = tuple(self._doc_mentions(old_name))
         return RenameReport(
             qualified_name=qn,
             old_name=old_name,
@@ -2572,13 +2591,113 @@ class Renamer:
             sites=tuple(sites),
             ambiguous=tuple(ambiguous),
             unlocatable=tuple(unlocatable),
-            doc_mentions=tuple(self._doc_mentions(old_name)),
+            doc_mentions=doc_mentions,
             hierarchy=tuple(members),
             diff="",
             message=cs.RENAME_PLANNED.format(count=len(sites)),
             unplanned=tuple(unplanned),
             companions=companions,
         )
+
+    @staticmethod
+    def _stub_site_kind(item: StubSite) -> str:
+        if item.in_string:
+            return cs.RENAME_SITE_KIND_STRING
+        if item.keep_alias:
+            return "stub_keep_alias"
+        return "stub" if item.rebinds_local else "stub_alias"
+
+    def _collect_stub_sites(
+        self,
+        items: Iterable[StubSite],
+        seen: set[tuple[str, int, int]],
+        planned: list[RenameSite],
+    ) -> None:
+        for item in items:
+            key = (item.path, item.line, item.col)
+            if item.preserve_only:
+                self._stub_preserved.add(key)
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            planned.append(
+                RenameSite(
+                    self._stub_site_kind(item),
+                    item.path,
+                    item.line,
+                    item.col,
+                    item.owner,
+                    cs.EdgeResolution.EXACT,
+                )
+            )
+
+    def _pyi_stub_sites(
+        self,
+        qn: str,
+        members: list[str],
+        old_name: str,
+        new_name: str,
+        existing: list[RenameSite],
+    ) -> list[RenameSite]:
+        """Exact sites in skipped sibling `.pyi` stubs and cross-stub re-exports (#3333)."""
+        py_parser = load_parsers()[0].get(cs.SupportedLanguage.PYTHON)
+        if py_parser is None:
+            return []
+        seen = {(s.path, s.line, s.col) for s in existing}
+        planned: list[RenameSite] = []
+        issues: list[str] = []
+        unmatched_stubs: set[str] = set()
+        for member in members:
+            module_qn, module_path = self._module_of(member)
+            if (
+                not module_qn
+                or not module_path
+                or Path(module_path).suffix != cs.EXT_PY
+            ):
+                continue
+            stubs = _stubs_of(self.repo_root, module_path)
+            decl_scan = stub_declaration_sites(
+                self.repo_root,
+                stubs,
+                member,
+                module_qn,
+                py_parser,
+                new_name=new_name,
+            )
+            unmatched_stubs.update(decl_scan.unmatched)
+            issues.extend(decl_scan.issues)
+            reexport_scan = stub_reexport_sites(
+                self.repo_root,
+                self.project,
+                module_qn,
+                module_path,
+                member,
+                old_name,
+                py_parser,
+                new_name=new_name,
+            )
+            self._stub_reexport_all_paths.update(reexport_scan.reexporting_paths)
+            issues.extend(reexport_scan.issues)
+            self._collect_stub_sites(
+                (*decl_scan.sites, *reexport_scan.sites), seen, planned
+            )
+        if issues:
+            raise RenameRefused(
+                f"Refusing to rename {qn} to {new_name}: {'; '.join(issues)}",
+                [],
+                [],
+            )
+        if unmatched_stubs:
+            stub_list = ", ".join(sorted(unmatched_stubs))
+            raise RenameRefused(
+                f"Refusing to rename {qn}: sibling stub(s) {stub_list} contain no "
+                f"matching declaration for `{old_name}`; update the stub manually "
+                "before renaming",
+                [],
+                [],
+            )
+        return planned
 
     def _refuse_go_implementers_unknown(self, qn: str, members: list[str]) -> None:
         """Refuse when a Go interface whose implementers cgr cannot tell
@@ -3171,7 +3290,9 @@ class Renamer:
             else frozenset(),
             frozenset((s.path, s.line, s.col) for s in definitions),
         )
-        planned = {(s.path, s.line, s.col) for s in sites}
+        planned = {(s.path, s.line, s.col) for s in sites} | getattr(
+            self, "_stub_preserved", set()
+        )
         statements = [_statement(site) for site in imports]
         leftover = [
             occurrence
@@ -3445,6 +3566,15 @@ class Renamer:
             if site.kind == cs.RENAME_SITE_KIND_STRING:
                 _replace_in_string(patcher, site, old_name, new_name)
                 continue
+            if site.kind == "stub_keep_alias":
+                patcher.replace_identifier_at(
+                    site.path,
+                    site.line,
+                    site.col,
+                    old_name,
+                    f"{new_name} as {old_name}",
+                )
+                continue
             patcher.replace_identifier_at(
                 site.path, site.line, site.col, old_name, new_name
             )
@@ -3472,7 +3602,11 @@ class Renamer:
         # complete one when the new name was ALREADY exported before the
         # rename ran (Greptile and CGR-3, PR #1547).
         self._all_rewrites = {}
-        for path in sorted(self._all_paths(list(report.hierarchy), old_name)):
+        all_paths = self._all_paths(list(report.hierarchy), old_name)
+        if all_paths:
+            all_paths.update(s.path for s in report.sites if s.kind == "stub")
+            all_paths.update(self._stub_reexport_all_paths)
+        for path in sorted(all_paths):
             offsets = rewriter.rename_in_all(path, old_name, new_name)
             if offsets:
                 self._all_rewrites[path] = offsets
@@ -4128,8 +4262,11 @@ def _declares_one_of(path: str, implementations: frozenset[str]) -> bool:
 
 
 def _stubs_of(repo_root: Path, path: str) -> set[str]:
-    """The `.pyi` stubs on disk that declare the module `path` implements:
+    """The eligible `.pyi` stubs on disk that declare the module `path` implements:
     `x.pyi` for `x.py`, and `x/__init__.pyi` or `x.pyi` for `x/__init__.py`."""
+    ignore = load_ignore_patterns(repo_root)
+    exclude = ignore.exclude or None
+    unignore = ignore.unignore or None
     implementation = PurePosixPath(path)
     candidates = [implementation.with_suffix(cs.EXT_PYI)]
     if implementation.parent.name:
@@ -4139,6 +4276,7 @@ def _stubs_of(repo_root: Path, path: str) -> set[str]:
         for stub in candidates
         if implementation in python_stub_implementations(stub)
         and (repo_root / stub).is_file()
+        and is_eligible_rel_file(stub.as_posix(), exclude, unignore)
     }
 
 

@@ -1221,8 +1221,8 @@ SIGNATURE_CLI_WRONG_ROOT = (
 )
 SIGNATURE_UNSUPPORTED_LANGUAGE = (
     "Cannot change the signature of {qn}: {path} is in a language it does not "
-    "support yet; Python, JavaScript, TypeScript, Go and Rust are supported "
-    "(issue #{issue})"
+    "support yet; Python, JavaScript, TypeScript, Go, Rust, Java, C#, C and "
+    "C++ are supported (issue #{issue})"
 )
 SIGNATURE_DEFINITION_UNREADABLE = (
     "Cannot change the signature of {qn}: its file {path} cannot be read "
@@ -1425,6 +1425,37 @@ SIGNATURE_GO_RETURN_CONFLICT = (
 SIGNATURE_RUST_SELF_CONFLICT = (
     "Cannot add parameter `self` to {qn}: `self` is reserved for the method receiver"
 )
+SIGNATURE_OVERLOAD_COLLISION = (
+    "Cannot change the signature of {qn}: another definition `{target}` "
+    "already has that parameter signature"
+)
+SIGNATURE_OVERLOAD_AMBIGUOUS = (
+    "Cannot change the signature of {qn}: existing calls could bind to sibling "
+    "overload `{sibling}` instead"
+)
+SIGNATURE_C_PROTOTYPE_UNSAFE = (
+    "Cannot change the signature of {qn}: matching declaration at {path}:{line} "
+    "({text}) cannot be updated safely"
+)
+SIGNATURE_C_SHARED_PRIVATE_PROTO = (
+    "Cannot change the signature of {qn}: private declaration in shared header "
+    "`{path}` is also included by `{other}`"
+)
+SIGNATURE_CPP_MULTIPLE_DEFAULT_PROTOS = (
+    "Cannot add a default argument to {qn}: multiple declarations exist and C++ "
+    "forbids redefining default arguments"
+)
+SIGNATURE_C_PARAM_ORDER = (
+    "Cannot reorder parameter `{name}` of {qn} before `{dep}`: `{name}` "
+    "references `{dep}` in its declaration"
+)
+SIGNATURE_C_DUPLICATE_PROTO_PARAM = (
+    "Cannot change the signature of {qn}: prototype at {path}:{line} "
+    "declares `{name}` more than once"
+)
+SIGNATURE_DIALECT_OPERATOR = (
+    "Cannot change the signature of {qn}: an operator overload has fixed arity"
+)
 SIGNATURE_PLANNED = "{count} site(s) would be rewritten, {skipped} left unmapped"
 SIGNATURE_PARSE_FAILED = "Signature change rolled back: {files} would no longer parse"
 SIGNATURE_CONTRACT_FAILED = (
@@ -1465,6 +1496,22 @@ CONTEXT_WHY_ACCEPTS = "type it accepts"
 CONTEXT_WHY_TEST = "test reaching it at depth {depth} through {through}"
 CONTEXT_WHY_DOC = "documentation section whose file links to it"
 CONTEXT_UNRESOLVED = "Nothing in the graph matches {target}"
+CONTEXT_UNRESOLVED_REASON = "Nothing in the graph matches {target} (reason: {reason})"
+CONTEXT_RESOLVED_BY_NAME = "name"
+CONTEXT_RESOLVED_BY_EMBEDDING = "embedding"
+CONTEXT_RESOLVED_BY_LEXICAL = "lexical"
+CONTEXT_RESOLVED_BY_HYBRID = "hybrid"
+CONTEXT_REASON_NO_EMBEDDING = "no_embedding_search"
+CONTEXT_REASON_NO_MATCH = "no_match"
+CONTEXT_SOURCE_UNAVAILABLE_WARNING = (
+    "source not read: {repo_path} is not the indexed root of {project} ({stored_root})"
+)
+CONTEXT_SOURCE_UNAVAILABLE_NO_ROOT = (
+    "source not read: no local repository root matched {project} ({stored_root})"
+)
+CONTEXT_SOURCE_FILE_MISSING_WARNING = (
+    "source not read: {path} is missing or unreadable under {repo_path} for {project}"
+)
 CONTEXT_AMBIGUOUS = "Ambiguous target {target}; specify one of: {candidates}"
 CONTEXT_TARGET_OVER_BUDGET = (
     "The first line of {target} does not fit in {budget} tokens, so the slice "

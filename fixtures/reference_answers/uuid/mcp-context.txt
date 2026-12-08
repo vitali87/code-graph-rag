@@ -4,6 +4,8 @@ isError: false
 {
   "target": "uuid.uuid.ParseBytes",
   "resolved": "uuid.uuid.ParseBytes",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1415,
   "pieces": [
@@ -134,5 +136,7 @@ isError: false
     "uuid.uuid_test.TestUUID (test reaching it at depth 2 through uuid.uuid_test.testBytes)"
   ],
   "omitted_count": 2,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }
