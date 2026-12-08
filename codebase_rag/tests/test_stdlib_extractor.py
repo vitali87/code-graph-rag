@@ -1062,13 +1062,31 @@ class TestStdlibExtractorStaticSafety:
         se._static_module_info.cache_clear()
         monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
         real_stat = os.stat
+        real_isdir = os.path.isdir
+        real_isfile = os.path.isfile
 
         def deny_locked(path: object, *args: object, **kwargs: object) -> object:
             if "locked_pkg" in str(path):
                 raise PermissionError("permission denied")
             return real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
 
+        # On Windows (CPython 3.12+), os.path.isdir/isfile use nt._isdir /
+        # nt._path_isfile directly instead of calling os.stat. Patch them too
+        # so the simulated inaccessible directory behaves identically across OSes,
+        # while still raising PermissionError if anything calls Path.is_dir/stat.
+        def deny_locked_isdir(path: object) -> bool:
+            if "locked_pkg" in str(path):
+                return False
+            return real_isdir(path)  # type: ignore[arg-type]
+
+        def deny_locked_isfile(path: object) -> bool:
+            if "locked_pkg" in str(path):
+                return False
+            return real_isfile(path)  # type: ignore[arg-type]
+
         monkeypatch.setattr(os, "stat", deny_locked)
+        monkeypatch.setattr(os.path, "isdir", deny_locked_isdir)
+        monkeypatch.setattr(os.path, "isfile", deny_locked_isfile)
         extractor = StdlibExtractor()
         assert (
             extractor.extract_module_path(
