@@ -86,6 +86,7 @@ SETTING_PROBLEMS = {
 }
 SETTING_PROBLEM_OTHER = "{input!r}: {msg}"
 SETTING_NOT_JSON_LIST = '{value!r} is not a JSON list, such as ["ls", "cat"].'
+MCP_HTTP_AUTH_TOKEN_INVALID = "MCP_HTTP_AUTH_TOKEN must be a non-empty string without leading or trailing whitespace."
 SETTING_JSON_LIST_TOO_DEEP = (
     '{value} is nested too deeply to read as a JSON list, such as ["ls", "cat"].'
 )

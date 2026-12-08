@@ -13610,6 +13610,15 @@ class GraphUpdater:
             return None
 
         file_path_obj = self.repo_path / file_path
+        if file_path_obj.is_symlink():
+            return None
+        try:
+            resolved_file = file_path_obj.resolve()
+            resolved_root = self.repo_path.resolve()
+        except OSError:
+            return None
+        if not resolved_file.is_relative_to(resolved_root):
+            return None
 
         ast_extractor = None
         if file_path_obj in self.ast_cache:

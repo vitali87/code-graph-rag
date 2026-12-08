@@ -669,6 +669,15 @@ class AppConfig(BaseSettings):
     # (serve_http refuses a non-loopback bind without it).
     MCP_HTTP_AUTH_TOKEN: str | None = None
 
+    @field_validator("MCP_HTTP_AUTH_TOKEN")
+    @classmethod
+    def _validate_mcp_http_auth_token(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value or value != value.strip():
+            raise ValueError(ex.MCP_HTTP_AUTH_TOKEN_INVALID)
+        return value
+
     def _get_default_config(self, role: str) -> ModelConfig:
         role_upper = role.upper()
 
