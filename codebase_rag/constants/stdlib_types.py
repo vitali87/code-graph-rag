@@ -204,7 +204,9 @@ JS_FUNCTION_PROTOTYPE_METHODS = frozenset(
 )
 
 # Python stdlib module attributes that are themselves submodules (not leaf entities).
-PY_STDLIB_SUBMODULE_ATTRS: frozenset[tuple[str, str]] = frozenset({("os", "path")})
+PY_STDLIB_SUBMODULE_ATTRS: frozenset[tuple[str, str]] = frozenset(
+    {("os", "path"), ("collections", "abc")}
+)
 PY_DUNDER_ALL = "__all__"
 PY_SYSCONFIG_STDLIB_KEY = "stdlib"
 PY_SYSCONFIG_PLATSTDLIB_KEY = "platstdlib"
