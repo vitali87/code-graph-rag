@@ -93,29 +93,11 @@ def _tree(root: Path, files: Iterable[str] | Mapping[str, str]) -> Path:
 
 class _Recorded:
     """A `PlanCheck` that compares every module map and keeps what it is
-    told; the rest of the frame is left out."""
+    told."""
 
     def __init__(self) -> None:
         self.compared = 0
         self.modules: list[list[str]] = []
-
-    def compares(self) -> bool:
-        return False
-
-    def differs(self, repo_path: Path, difference: Sequence[str]) -> None:
-        raise AssertionError(list(difference))
-
-    def compares_changes(self) -> bool:
-        return False
-
-    def changes_differ(self, repo_path: Path, difference: Sequence[str]) -> None:
-        raise AssertionError(list(difference))
-
-    def compares_structure(self) -> bool:
-        return False
-
-    def structure_differs(self, repo_path: Path, difference: Sequence[str]) -> None:
-        raise AssertionError(list(difference))
 
     def compares_modules(self) -> bool:
         self.compared += 1

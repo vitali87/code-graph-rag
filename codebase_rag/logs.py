@@ -1630,23 +1630,11 @@ UNDECODABLE_NAMES_SKIPPED = (
     "Skipped {count} path(s) whose names are not valid UTF-8, which the graph "
     "cannot store: {paths}"
 )
-# The Rust engine's frame checked against Python's walk (engine_frame.py):
-# on any difference the run uses Python's plan.
-ENGINE_FRAME_PLAN_DIFFERS = (
-    "The Rust engine's file plan for {repo} differs from Python's, first at "
-    "{first}; this run uses Python's"
-)
-ENGINE_FRAME_CHANGES_DIFFER = (
-    "The Rust engine's change detection for {repo} differs from Python's, "
-    "first at {first}; this run uses Python's"
-)
-ENGINE_FRAME_STRUCTURE_DIFFERS = (
-    "The Rust engine's folder structure for {repo} differs from Python's, "
-    "first at {first}; this run uses Python's"
-)
-ENGINE_FRAME_FILE_ROWS_DIFFER = (
-    "The Rust engine's File rows for {repo} differ from Python's, first at "
-    "{first}; this run uses Python's"
+# The Rust engine's frame (engine_frame.py): only module names stay compared
+# beside Python until phase 3; the other frame parts run in Rust directly
+# (#3766).
+ENGINE_FRAME_UNAVAILABLE = (
+    "The Rust engine's frame is unavailable; rebuild or reinstall cgr-graph-rs"
 )
 ENGINE_FRAME_MODULES_DIFFER = (
     "The Rust engine's module names for {repo} differ from Python's, first at "

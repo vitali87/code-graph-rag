@@ -306,9 +306,11 @@ pull request.
    0.27 and the grammars, the merge, the writer behind the same ingestor
    interface. py-tree-sitter 0.27.0 shares the crate's runtime, so the
    bridge and the engine move to it together and need no second crate.
-   The frame takes over finding, hashing and checking files, the
-   structure pass and the File nodes for every language, with Python's
-   answer kept beside it as a fallback ([PHASE2_FRAME.md](PHASE2_FRAME.md)).
+   The frame took over finding, hashing and checking files, the structure
+   pass and the File nodes for every language behind a production shadow
+   fallback, and #3766 removed those five Python shadow copies after clean
+   releases, leaving only the module-name plan shadow-compared until phase 3
+   ([PHASE2_FRAME.md](PHASE2_FRAME.md)).
 3. **Go end to end**, with its type checker: the pilot. Its default moves to
    Rust when every gate holds; its internals tests are rewritten; its Python
    code is deleted. The porting rate measured here sizes the rest.
