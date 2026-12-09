@@ -1474,3 +1474,20 @@ fn a_run_cuts_a_kept_modfile_read_in_its_modules_folder() {
     goflags::without_modfile(&mut kept, &module);
     assert_eq!(kept.get(GOFLAGS), None);
 }
+
+#[test]
+fn the_cache_and_the_overlay_folder_are_absolute_whatever_home_and_tmpdir_say() {
+    // `go build` runs in the cache's `src` folder and the helper hands the
+    // overlay to `go` in each anchor's folder: a relative path would name a
+    // file there instead (#3943 review).
+    let cache = build::cache_dir(Path::new("relative-home"), Path::new("no-helper-here"));
+    assert!(cache.is_absolute());
+    assert!(cache.ends_with(
+        Path::new("relative-home").join(cache.file_name().unwrap())
+    ));
+    let base = overlay::absolute_or_as_is(PathBuf::from("relative-tmp"));
+    assert!(base.is_absolute());
+    assert!(base.ends_with("relative-tmp"));
+    let already = std::env::temp_dir();
+    assert_eq!(overlay::absolute_or_as_is(already.clone()), std::path::absolute(&already).unwrap());
+}

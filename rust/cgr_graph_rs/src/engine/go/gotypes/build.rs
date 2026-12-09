@@ -25,7 +25,7 @@ use super::events::{self, text, Events, Field};
 use super::go_env::{go_setting, kept_settings, HOST};
 use super::goflags::{self, GOFLAGS};
 use super::lock::{build_cached_artifact, Raised};
-use super::overlay::{GOWORK, GOWORK_OFF};
+use super::overlay::{absolute_or_as_is, GOWORK, GOWORK_OFF};
 use super::process::{self, Env, Finished};
 use super::pypath::mkdir_parents;
 use super::pytext::{
@@ -106,9 +106,12 @@ pub fn required_go_version(helper: &Path) -> Option<Vec<u64>> {
 
 /// `_cache_dir()`: the cache of the Go the helper requires, one per floor,
 /// so a helper an older Go built while the floor was lower is never reused.
+///
+/// Absolute: `go build` runs in the cache's `src` folder, so a relative
+/// `-o` would put the helper under it, where nothing looks (#3943 review).
 pub fn cache_dir(cgr_home: &Path, helper: &Path) -> PathBuf {
     let key = required_go_version(helper).map_or_else(|| UNKNOWN_FLOOR.to_owned(), |v| dotted(&v));
-    cgr_home.join(format!("{CACHE_DIR_PREFIX}-{key}"))
+    absolute_or_as_is(cgr_home.join(format!("{CACHE_DIR_PREFIX}-{key}")))
 }
 
 /// `newest_source_mtime`: the newest `st_mtime` of the helper's sources, a

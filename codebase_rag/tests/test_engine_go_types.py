@@ -124,6 +124,13 @@ PINNED = ("uuid", "afero")
 needs_posix = pytest.mark.skipif(
     sys.platform == "win32", reason="the fake toolchain is a shell script"
 )
+needs_fifos = pytest.mark.skipif(
+    not hasattr(os, "mkfifo"), reason="the system makes no named pipes"
+)
+# The real toolchain, found before the `fake_go` fixture puts its own `go`
+# first on PATH: a test that hands Go's own questions to the real one must
+# skip when there is none, whatever the fake answers (#3943 review).
+_REAL_GO = shutil.which(cs.GO_TOOLCHAIN_COMMAND)
 
 type Message = tuple[str, str]
 
@@ -685,6 +692,20 @@ def test_a_build_that_prints_bytes_that_are_not_utf8_succeeds_alike(
 
 
 @needs_posix
+def test_a_relative_home_s_cache_is_absolute_on_both_sides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `go build` runs in the cache's `src` folder, so the helper's `-o` must
+    # not be relative to the working folder (#3943 review).
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(settings, "CGR_HOME", Path("relative-home"))
+
+    cache = frontend._cache_dir()
+
+    assert cache.is_absolute()
+    assert cache.parent == tmp_path / "relative-home"
+
+
 def test_a_cache_that_cannot_be_written_is_a_failed_build_alike(
     fake_go: FakeGo,
     tmp_path: Path,
@@ -1019,7 +1040,7 @@ LAYOUTS: dict[str, Callable[[Path], Path]] = {
 
 
 def _needs_go() -> None:
-    if shutil.which(cs.GO_TOOLCHAIN_COMMAND) is None:
+    if _REAL_GO is None:
         pytest.skip("go toolchain not available")
 
 
@@ -1636,6 +1657,7 @@ def _release(pipe: Path) -> None:
         time.sleep(0.05)
 
 
+@needs_fifos
 @pytest.mark.parametrize("setting", [cs.GO_ENV_GOFLAGS, cs.GO_ENV_GOWORK])
 def test_the_facts_and_graph_are_pythons_under_a_kept_go_setting(
     tmp_path: Path,

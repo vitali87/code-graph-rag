@@ -765,6 +765,12 @@ fn private_folders() -> fs::DirBuilder {
     fs::DirBuilder::new()
 }
 
+/// `path` from the working folder, as `os.path.abspath` makes it, or as it
+/// is when the working folder cannot be read.
+pub(crate) fn absolute_or_as_is(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
+}
+
 /// `_overlay_without(paths)`: an overlay file leaving `paths` out of the
 /// helper's build, in a new folder only this user may enter, or `None`
 /// when there are none (or no folder can be made: the run then goes on
@@ -773,7 +779,10 @@ pub fn overlay_without(paths: &[PathBuf]) -> Option<Overlay> {
     if paths.is_empty() {
         return None;
     }
-    let base = std::env::temp_dir();
+    // Absolute, as `tempfile` makes Python's: the helper hands the path to
+    // `go`, which runs in each anchor's folder, and a relative TMPDIR
+    // would name a file there instead (#3943 review).
+    let base = absolute_or_as_is(std::env::temp_dir());
     let builder = private_folders();
     for _ in 0..100 {
         let count = OVERLAYS.fetch_add(1, Ordering::Relaxed);
