@@ -591,6 +591,58 @@ MCP_INLINE = (
     "trace. One transaction, held to the postcondition contract; set "
     "`dry_run` to see the plan."
 )
+MCP_ADD_SYMBOL = (
+    "Create a new function, method, or class inside an existing class, "
+    "interface, enum, module, or file (creating the file when absent). "
+    "`target` is a module or class qualified name (or unique short name) or a "
+    "repo-relative source file path. Checks for name collisions in the target "
+    "scope, matches container indentation automatically, inserts any missing "
+    "`imports` at the top of the file, validates that the result parses, "
+    "commits in one undoable transaction, and verifies the postcondition "
+    "contract (no unexpected renames, dangling callers, new import cycles, or "
+    "new duplicates unless `allow_duplicates` is true). Set `dry_run` to "
+    "preview the diff without writing."
+)
+MCP_REPLACE_SYMBOL = (
+    "Replace an existing function, method, class, interface, enum, type, or "
+    "union definition by `qualified_name` in one undoable transaction. "
+    "Automatically preserves surrounding indentation, inserts any missing "
+    "`imports`, enforces the parse gate before writing, and re-ingests to "
+    "attach the structural delta and verdict. By default the verdict is "
+    "advisory; set `strict` to true to roll back automatically if the "
+    "replacement breaks callers or introduces import cycles or duplicates. "
+    "Set `dry_run` to preview the diff without writing."
+)
+MCP_DELETE_SYMBOL = (
+    "Safely delete a function, method, class, interface, enum, type, or union "
+    "definition by `qualified_name` in one undoable transaction. Inspects "
+    "live CALLS, REFERENCES, INSTANTIATES, INHERITS, IMPLEMENTS, ACCEPTS, "
+    "RETURNS, and OVERRIDES usages across the symbol and its descendants and "
+    "refuses with the full usage list unless `force` is true. Cleans unused "
+    "imports across importers, updates Python `__all__`, leaves `pass` when "
+    "removing the sole member of a Python class, enforces the parse gate, "
+    "and verifies the postcondition contract. Set `dry_run` to preview."
+)
+MCP_PARAM_ADD_TARGET = (
+    "Destination container: a module or class qualified name (or unique short "
+    "name), or a repo-relative file path (created if absent)."
+)
+MCP_PARAM_CRUD_SOURCE = (
+    "Complete source text of the new or replacement symbol definition."
+)
+MCP_PARAM_CRUD_IMPORTS = (
+    "Optional list of import lines to add to the file if not already present."
+)
+MCP_PARAM_ALLOW_DUPLICATES = (
+    "Allow inserting a symbol that duplicates an existing function's structure "
+    "(default false)."
+)
+MCP_PARAM_STRICT = (
+    "Roll back automatically if the postcondition contract fails (default false)."
+)
+MCP_PARAM_FORCE = (
+    "Delete even when live callers, references, or subtypes remain (default false)."
+)
 MCP_PARAM_START_LINE = "First line of the span to extract (1-based, inclusive)."
 MCP_PARAM_END_LINE = "Last line of the span to extract (1-based, inclusive)."
 MCP_PARAM_TARGET_MODULE = (
@@ -948,6 +1000,9 @@ MCP_TOOLS: dict[MCPToolName, str] = {
     MCPToolName.MOVE: MCP_MOVE,
     MCPToolName.EXTRACT: MCP_EXTRACT,
     MCPToolName.INLINE: MCP_INLINE,
+    MCPToolName.ADD_SYMBOL: MCP_ADD_SYMBOL,
+    MCPToolName.REPLACE_SYMBOL: MCP_REPLACE_SYMBOL,
+    MCPToolName.DELETE_SYMBOL: MCP_DELETE_SYMBOL,
     MCPToolName.CONTEXT: MCP_CONTEXT,
     MCPToolName.QUERY_CODE_GRAPH: MCP_QUERY_CODE_GRAPH,
     MCPToolName.GET_CODE_SNIPPET: MCP_GET_CODE_SNIPPET,

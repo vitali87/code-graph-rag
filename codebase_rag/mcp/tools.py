@@ -7,6 +7,7 @@ import shlex
 import sys
 import uuid
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,6 +23,11 @@ from codebase_rag import logs as lg
 from codebase_rag import structural_delta as sd
 from codebase_rag import tool_errors as te
 from codebase_rag.config import load_ignore_patterns, settings
+from codebase_rag.editing.crud_types import (
+    AddSymbolReport,
+    DeleteSymbolReport,
+    ReplaceSymbolReport,
+)
 from codebase_rag.editing.extract_types import ExtractReport, InlineReport
 from codebase_rag.gloss_anchor import ParsedSource, SourceReader, parse_source
 from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
@@ -180,6 +186,11 @@ _NOT_GRAPH_READERS = frozenset(
         # held to the postcondition contract (Copilot, PR #2061).
         cs.MCPToolName.EXTRACT,
         cs.MCPToolName.INLINE,
+        # Graph-native symbol CRUD edits run their own scoped re-ingest and
+        # postcondition check, matching MOVE/EXTRACT/INLINE (#3867).
+        cs.MCPToolName.ADD_SYMBOL,
+        cs.MCPToolName.REPLACE_SYMBOL,
+        cs.MCPToolName.DELETE_SYMBOL,
         cs.MCPToolName.SURGICAL_REPLACE_CODE,
         cs.MCPToolName.READ_FILE,
         cs.MCPToolName.WRITE_FILE,
@@ -877,6 +888,9 @@ class MCPToolsRegistry:
             cs.MCPToolName.MOVE: self._move_tool(),
             cs.MCPToolName.EXTRACT: self._extract_tool(),
             cs.MCPToolName.INLINE: self._inline_tool(),
+            cs.MCPToolName.ADD_SYMBOL: self._add_symbol_tool(),
+            cs.MCPToolName.REPLACE_SYMBOL: self._replace_symbol_tool(),
+            cs.MCPToolName.DELETE_SYMBOL: self._delete_symbol_tool(),
             cs.MCPToolName.CONTEXT: self._context_tool(),
             cs.MCPToolName.QUERY_CODE_GRAPH: ToolMetadata(
                 name=cs.MCPToolName.QUERY_CODE_GRAPH,
@@ -4947,8 +4961,374 @@ class MCPToolsRegistry:
                 release()
         return self._edit_payload(project_name, report)
 
+    def _add_symbol_tool(self) -> ToolMetadata:
+        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
+            return MCPInputSchemaProperty(type=kind, description=description)
+
+        return ToolMetadata(
+            name=cs.MCPToolName.ADD_SYMBOL,
+            description=td.MCP_TOOLS[cs.MCPToolName.ADD_SYMBOL],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.TARGET: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_ADD_TARGET
+                    ),
+                    cs.MCPParamName.SOURCE: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_CRUD_SOURCE
+                    ),
+                    cs.MCPParamName.IMPORTS: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.ARRAY,
+                        description=td.MCP_PARAM_CRUD_IMPORTS,
+                        items={cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING},
+                    ),
+                    cs.MCPParamName.ALLOW_DUPLICATES: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_ALLOW_DUPLICATES
+                    ),
+                    cs.MCPParamName.DRY_RUN: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
+                    ),
+                    cs.MCPParamName.PROJECT: prop(
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
+                    ),
+                },
+                required=[cs.MCPParamName.TARGET, cs.MCPParamName.SOURCE],
+            ),
+            handler=self.add_symbol,
+            returns_json=True,
+        )
+
+    def _replace_symbol_tool(self) -> ToolMetadata:
+        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
+            return MCPInputSchemaProperty(type=kind, description=description)
+
+        return ToolMetadata(
+            name=cs.MCPToolName.REPLACE_SYMBOL,
+            description=td.MCP_TOOLS[cs.MCPToolName.REPLACE_SYMBOL],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.QUALIFIED_NAME: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_QUALIFIED_NAME
+                    ),
+                    cs.MCPParamName.SOURCE: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_CRUD_SOURCE
+                    ),
+                    cs.MCPParamName.IMPORTS: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.ARRAY,
+                        description=td.MCP_PARAM_CRUD_IMPORTS,
+                        items={cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING},
+                    ),
+                    cs.MCPParamName.STRICT: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_STRICT
+                    ),
+                    cs.MCPParamName.DRY_RUN: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
+                    ),
+                    cs.MCPParamName.PROJECT: prop(
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
+                    ),
+                },
+                required=[cs.MCPParamName.QUALIFIED_NAME, cs.MCPParamName.SOURCE],
+            ),
+            handler=self.replace_symbol,
+            returns_json=True,
+        )
+
+    def _delete_symbol_tool(self) -> ToolMetadata:
+        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
+            return MCPInputSchemaProperty(type=kind, description=description)
+
+        return ToolMetadata(
+            name=cs.MCPToolName.DELETE_SYMBOL,
+            description=td.MCP_TOOLS[cs.MCPToolName.DELETE_SYMBOL],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.QUALIFIED_NAME: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_QUALIFIED_NAME
+                    ),
+                    cs.MCPParamName.FORCE: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_FORCE
+                    ),
+                    cs.MCPParamName.DRY_RUN: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
+                    ),
+                    cs.MCPParamName.PROJECT: prop(
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
+                    ),
+                },
+                required=[cs.MCPParamName.QUALIFIED_NAME],
+            ),
+            handler=self.delete_symbol,
+            returns_json=True,
+        )
+
+    async def add_symbol(
+        self,
+        target: str,
+        source: str,
+        imports: list[str] | None = None,
+        allow_duplicates: bool = False,
+        dry_run: bool = False,
+        project: str | None = None,
+    ) -> object:
+        return await self._graph_query(
+            cs.MCPToolName.ADD_SYMBOL,
+            project,
+            lambda name: self._run_add_symbol(
+                name, target, source, imports or [], allow_duplicates, dry_run
+            ),
+        )
+
+    def _format_crud_result(
+        self,
+        project_name: str,
+        report: AddSymbolReport | ReplaceSymbolReport | DeleteSymbolReport | None,
+        refusal: Exception | None,
+        marker_error: str | None,
+        *,
+        include_usages: bool,
+    ) -> object:
+        if refusal is not None:
+            err_text = " ".join(part for part in (str(refusal), marker_error) if part)
+            if include_usages:
+                usages = getattr(refusal, "usages", ())
+                return {cs.DICT_KEY_ERROR: err_text, cs.KEY_USAGES: list(usages)}
+            return {cs.DICT_KEY_ERROR: err_text}
+        if report is None:
+            return {cs.DICT_KEY_ERROR: marker_error or cs.MCP_REINGEST_UNAVAILABLE}
+        return self._edit_payload(project_name, report, marker_error=marker_error)
+
+    def _execute_crud_locked(
+        self,
+        project_name: str,
+        root: Path,
+        dry_run: bool,
+        reingest: Callable[[list[str]], ReingestReport] | None,
+        release: Callable[..., str | None] | None,
+        runner: Callable[
+            [Path, Callable[[list[str]], ReingestReport] | None],
+            AddSymbolReport | ReplaceSymbolReport | DeleteSymbolReport,
+        ],
+    ) -> tuple[
+        AddSymbolReport | ReplaceSymbolReport | DeleteSymbolReport | None,
+        Exception | None,
+        str | None,
+    ]:
+        from codebase_rag.editing.crud import CrudRefused
+
+        edits_remain: bool | None = False if dry_run else None
+        graph_incomplete: bool | None = False if dry_run else None
+        release_err: str | None = None
+        refusal: CrudRefused | None = None
+        report: AddSymbolReport | ReplaceSymbolReport | DeleteSymbolReport | None = None
+        try:
+            report = runner(root, reingest)
+            edits_remain = report.applied
+            graph_incomplete = report.graph_incomplete
+        except CrudRefused as refused:
+            refusal = refused
+            edits_remain = False
+            graph_incomplete = False
+        finally:
+            if release is not None:
+                release_err = release(edits_remain, graph_incomplete=graph_incomplete)
+        purged_msg = cs.MCP_HYDRATION_PURGED_INCOMPLETE.format(project=project_name)
+        if (
+            report is not None
+            and not report.graph_incomplete
+            and release_err == purged_msg
+        ):
+            report = report._replace(graph_incomplete=True)
+        return report, refusal, release_err
+
+    def _run_crud_op(
+        self,
+        project_name: str,
+        tool_name: cs.MCPToolName,
+        dry_run: bool,
+        runner: Callable[
+            [Path, Callable[[list[str]], ReingestReport] | None],
+            AddSymbolReport | ReplaceSymbolReport | DeleteSymbolReport,
+        ],
+        *,
+        include_usages: bool = False,
+    ) -> object:
+        from contextlib import ExitStack
+
+        from codebase_rag.sync_lock import SyncLockError, repo_sync_lock
+
+        root = graph_query.source_root_for(
+            self.ingestor.fetch_all, project_name, Path(self.project_root)
+        )
+        if root is None:
+            return {
+                cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
+            }
+        held = ExitStack()
+        if not dry_run:
+            try:
+                held.enter_context(repo_sync_lock(root, project_name, wait=True))
+            except SyncLockError as lock_err:
+                return {cs.DICT_KEY_ERROR: str(lock_err)}
+        with held:
+            if refusal_msg := self._incomplete_refusal(project_name, tool_name):
+                return {cs.DICT_KEY_ERROR: refusal_msg}
+            clear_errors: list[str] = []
+            reingest, release = (
+                (None, None)
+                if dry_run
+                else self._signature_reingest(
+                    project_name, clear_errors, defer_clear=True
+                )
+            )
+            if not dry_run and reingest is None:
+                return {
+                    cs.DICT_KEY_ERROR: (
+                        clear_errors[-1]
+                        if clear_errors
+                        else cs.MCP_REINGEST_UNAVAILABLE
+                    )
+                }
+            report, refusal, release_err = self._execute_crud_locked(
+                project_name, root, dry_run, reingest, release, runner
+            )
+        marker_error = release_err or (clear_errors[-1] if clear_errors else None)
+        return self._format_crud_result(
+            project_name,
+            report,
+            refusal,
+            marker_error,
+            include_usages=include_usages,
+        )
+
+    def _run_add_symbol(
+        self,
+        project_name: str,
+        target: str,
+        source: str,
+        imports: list[str],
+        allow_duplicates: bool,
+        dry_run: bool,
+    ) -> object:
+        from codebase_rag.editing.crud import add_symbol
+
+        return self._run_crud_op(
+            project_name,
+            cs.MCPToolName.ADD_SYMBOL,
+            dry_run,
+            lambda root, reingest: add_symbol(
+                root,
+                self.ingestor.fetch_all,
+                project_name,
+                target,
+                source,
+                imports=imports,
+                allow_duplicates=allow_duplicates,
+                dry_run=dry_run,
+                reingest=reingest,
+            ),
+        )
+
+    async def replace_symbol(
+        self,
+        qualified_name: str,
+        source: str,
+        imports: list[str] | None = None,
+        strict: bool = False,
+        dry_run: bool = False,
+        project: str | None = None,
+    ) -> object:
+        return await self._graph_query(
+            cs.MCPToolName.REPLACE_SYMBOL,
+            project,
+            lambda name: self._run_replace_symbol(
+                name, qualified_name, source, imports or [], strict, dry_run
+            ),
+        )
+
+    def _run_replace_symbol(
+        self,
+        project_name: str,
+        qualified_name: str,
+        source: str,
+        imports: list[str],
+        strict: bool,
+        dry_run: bool,
+    ) -> object:
+        from codebase_rag.editing.crud import replace_symbol
+
+        return self._run_crud_op(
+            project_name,
+            cs.MCPToolName.REPLACE_SYMBOL,
+            dry_run,
+            lambda root, reingest: replace_symbol(
+                root,
+                self.ingestor.fetch_all,
+                project_name,
+                qualified_name,
+                source,
+                imports=imports,
+                strict=strict,
+                dry_run=dry_run,
+                reingest=reingest,
+            ),
+        )
+
+    async def delete_symbol(
+        self,
+        qualified_name: str,
+        force: bool = False,
+        dry_run: bool = False,
+        project: str | None = None,
+    ) -> object:
+        return await self._graph_query(
+            cs.MCPToolName.DELETE_SYMBOL,
+            project,
+            lambda name: self._run_delete_symbol(name, qualified_name, force, dry_run),
+        )
+
+    def _run_delete_symbol(
+        self,
+        project_name: str,
+        qualified_name: str,
+        force: bool,
+        dry_run: bool,
+    ) -> object:
+        from codebase_rag.editing.crud import delete_symbol
+
+        return self._run_crud_op(
+            project_name,
+            cs.MCPToolName.DELETE_SYMBOL,
+            dry_run,
+            lambda root, reingest: delete_symbol(
+                root,
+                self.ingestor.fetch_all,
+                project_name,
+                qualified_name,
+                force=force,
+                dry_run=dry_run,
+                reingest=reingest,
+            ),
+            include_usages=True,
+        )
+
     def _edit_payload(
-        self, project_name: str, report: ExtractReport | InlineReport
+        self,
+        project_name: str,
+        report: (
+            ExtractReport
+            | InlineReport
+            | AddSymbolReport
+            | ReplaceSymbolReport
+            | DeleteSymbolReport
+        ),
+        *,
+        marker_error: str | None = None,
     ) -> object:
         """An extract or inline report as JSON, recording a partial graph.
 
@@ -4957,12 +5337,15 @@ class MCPToolsRegistry:
         """
         payload = dict(report._asdict())
         payload[cs.KEY_VERDICT] = report.verdict._asdict() if report.verdict else None
+        payload_error = marker_error
         if report.graph_incomplete:
             self._live_updater = None
             self._invalidate_graph_for(project_name)
-            marker_error = self._require_marker(project_name, writing=True)
-            if marker_error is not None:
-                payload[cs.DICT_KEY_ERROR] = marker_error
+            payload_error = (
+                self._require_marker(project_name, writing=True) or payload_error
+            )
+        if payload_error is not None:
+            payload[cs.DICT_KEY_ERROR] = payload_error
         return payload
 
     async def rename(
@@ -5050,6 +5433,8 @@ class MCPToolsRegistry:
         project_name: str,
         clear_errors: list[str] | None = None,
         purged: list[int | None] | None = None,
+        *,
+        defer_clear: bool = False,
     ) -> Callable[[list[str]], ReingestReport] | None:
         """The rename's re-ingest callback, behind the incomplete-run marker.
 
@@ -5079,7 +5464,7 @@ class MCPToolsRegistry:
 
         def guarded(paths: list[str]) -> ReingestReport:
             if (
-                refusal := self._require_marker(project_name, writing=False)
+                refusal := self._require_marker(project_name, writing=defer_clear)
             ) is not None:
                 raise RuntimeError(refusal)
             try:
@@ -5108,7 +5493,7 @@ class MCPToolsRegistry:
                     self._live_updater = None
                     self._invalidate_graph_for(project_name)
                     self._flag_from_failed_clear = None
-                else:
+                elif not defer_clear:
                     # Nothing was written, so the marker this call created is
                     # a lie about a run that changed nothing: leaving it up
                     # would refuse every later run for a failure already
@@ -5118,7 +5503,8 @@ class MCPToolsRegistry:
                     # lifetime, which was worse than the leak it replaced.
                     record_clear()
                 raise
-            record_clear()
+            if not defer_clear:
+                record_clear()
             return report
 
         def record_clear() -> None:
@@ -5319,37 +5705,140 @@ class MCPToolsRegistry:
             ),
         )
 
+    @dataclass(slots=True)
+    class _ReingestSession:
+        hydrated: bool
+        pre_marked: bool
+        hydration_purged: list[int | None]
+        defer_clear: bool
+        ran: bool = False
+        succeeded: bool = False
+        last_succeeded: bool = False
+
+    @staticmethod
+    def _check_reingest_accounted(
+        paths: list[str], report: ReingestReport, *, prior_succeeded: bool
+    ) -> None:
+        if not isinstance(report, ReingestReport):
+            return
+        expected = {Path(p).as_posix() for p in paths}
+        accounted = set(report.reparsed) | set(report.removed)
+        missing = sorted(expected - accounted)
+        if not missing:
+            return
+        from codebase_rag.editing.crud_shared import ReingestSkippedError
+
+        msg = cs.CRUD_REINGEST_SKIPPED.format(paths=", ".join(missing))
+        pre_write = (
+            not prior_succeeded
+            and not report.reparsed
+            and not report.affected
+            and not report.removed
+        )
+        raise ReingestSkippedError(msg, pre_write=pre_write)
+
+    def _release_signature_marker(
+        self,
+        project_name: str,
+        state: "_ReingestSession",
+        edits_remain: bool | None,
+        graph_incomplete: bool | None,
+    ) -> str | None:
+        if state.hydrated and any(
+            isinstance(count, int) and count > 0 for count in state.hydration_purged
+        ):
+            self._live_updater = None
+            self._invalidate_graph_for(project_name)
+            return (
+                cs.MCP_HYDRATION_PURGED_INCOMPLETE.format(project=project_name)
+                if edits_remain
+                else None
+            )
+        if not state.ran:
+            if (state.hydrated or state.pre_marked) and edits_remain is False:
+                return self._require_marker_cleared(project_name)
+            return None
+        if not state.defer_clear or graph_incomplete is not False:
+            return None
+        if state.last_succeeded:
+            return self._require_marker_cleared(project_name)
+        if self._graph_incomplete and self._incomplete_project in (None, project_name):
+            return None
+        return self._require_marker_cleared(project_name)
+
     def _signature_reingest(
-        self, project_name: str
-    ) -> tuple[Callable[[list[str]], ReingestReport] | None, Callable[[], None]]:
-        """The guarded re-ingest callback for an applied signature change, and
-        a release to run once the change returns.
+        self,
+        project_name: str,
+        clear_errors: list[str] | None = None,
+        *,
+        defer_clear: bool = False,
+    ) -> tuple[
+        Callable[[list[str]], ReingestReport] | None,
+        Callable[..., str | None],
+    ]:
+        """The guarded re-ingest callback for an applied edit, and a release to
+        run once the edit returns.
 
         Built before planning, as for `rename`, so a graph left partial by an
-        earlier run refuses the change before any file is written. Hydrating
+        earlier run refuses the edit before any file is written. Hydrating
         a cold updater marks the project mid-update, and only the callback
-        clears that mark; a change refused before it re-ingests (a bad
+        clears that mark; an edit refused before it re-ingests (a bad
         parameter list, an unmapped hierarchy) would otherwise leave the
         project marked and every later read refusing. The release clears the
-        mark this call made when the callback never ran. A retained updater
-        marks nothing up front, so there is nothing to release.
+        mark this call made only when the callback never ran, hydration purged
+        zero legacy Folder/File structure, and no edit remains on disk. When
+        `defer_clear` is set, the callback keeps `:IncompleteRun` down across
+        any postcondition rollback re-ingest and `release` clears it once the
+        final outcome settles with `graph_incomplete=False`.
         """
         before = self._live_updater
-        guarded = self._guarded_rename_reingest(project_name)
-        hydrated = guarded is not None and self._live_updater is not before
-        ran = False
+        hydration_purged: list[int | None] = []
+        guarded = self._guarded_rename_reingest(
+            project_name,
+            clear_errors,
+            hydration_purged,
+            defer_clear=defer_clear,
+        )
+        if guarded is None:
+            return None, lambda *_args, **_kwargs: None
+        hydrated = self._live_updater is not before
+        pre_marked = False
+        if defer_clear:
+            if (
+                refusal := self._require_marker(project_name, writing=True)
+            ) is not None:
+                if clear_errors is not None:
+                    clear_errors.append(refusal)
+                return None, lambda *_args, **_kwargs: None
+            pre_marked = True
+        state = self._ReingestSession(
+            hydrated=hydrated,
+            pre_marked=pre_marked,
+            hydration_purged=hydration_purged,
+            defer_clear=defer_clear,
+        )
 
         def reingest(paths: list[str]) -> ReingestReport:
-            nonlocal ran
-            ran = True
-            assert guarded is not None
-            return guarded(paths)
+            state.ran = True
+            state.last_succeeded = False
+            report = guarded(paths)
+            self._check_reingest_accounted(
+                paths, report, prior_succeeded=state.succeeded
+            )
+            state.succeeded = True
+            state.last_succeeded = True
+            return report
 
-        def release() -> None:
-            if hydrated and not ran:
-                self._require_marker_cleared(project_name)
+        def release(
+            edits_remain: bool | None = False,
+            *,
+            graph_incomplete: bool | None = None,
+        ) -> str | None:
+            return self._release_signature_marker(
+                project_name, state, edits_remain, graph_incomplete
+            )
 
-        return (reingest if guarded is not None else None), release
+        return reingest, release
 
     def _run_change_signature(
         self,

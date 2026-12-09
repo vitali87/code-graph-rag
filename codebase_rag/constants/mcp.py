@@ -32,6 +32,10 @@ class MCPToolName(StrEnum):
     MOVE = "move"
     EXTRACT = "extract"
     INLINE = "inline"
+    # Graph-native symbol CRUD operations (issue #3867).
+    ADD_SYMBOL = "add_symbol"
+    REPLACE_SYMBOL = "replace_symbol"
+    DELETE_SYMBOL = "delete_symbol"
     CONTEXT = "context"
     QUERY_CODE_GRAPH = "query_code_graph"
     GET_CODE_SNIPPET = "get_code_snippet"
@@ -122,6 +126,9 @@ MCP_DESTRUCTIVE_TOOLS = frozenset(
         MCPToolName.MOVE,
         MCPToolName.EXTRACT,
         MCPToolName.INLINE,
+        MCPToolName.ADD_SYMBOL,
+        MCPToolName.REPLACE_SYMBOL,
+        MCPToolName.DELETE_SYMBOL,
         MCPToolName.SURGICAL_REPLACE_CODE,
         MCPToolName.WRITE_FILE,
         MCPToolName.DELETE_FILE,
@@ -236,6 +243,9 @@ class MCPParamName(StrEnum):
     START_LINE = "start_line"
     END_LINE = "end_line"
     BUDGET_TOKENS = "budget_tokens"
+    IMPORTS = "imports"
+    ALLOW_DUPLICATES = "allow_duplicates"
+    STRICT = "strict"
     FORCE = "force"
     SOURCE_PATH = "source_path"
     DEST_PATH = "dest_path"
@@ -329,6 +339,11 @@ MCP_INCOMPLETE_MARKER_STUCK = (
     "{project} was processed, but its incomplete-run marker could not be "
     "cleared. Later scoped re-ingests will refuse until it goes. The next "
     "index or update retries the removal; check the graph store is writable."
+)
+MCP_HYDRATION_PURGED_INCOMPLETE = (
+    "Edit applied on disk, but cold hydration purged legacy structure for "
+    "project {project}; the graph remains marked incomplete until a full "
+    "update_repository or index_repository rebuilds it."
 )
 MCP_INCOMPLETE_MARKER_REQUIRED = (
     "Refusing to change the graph of {project}: the incomplete-run marker could "
@@ -585,4 +600,5 @@ MCP_KEY_ERROR_MESSAGE = "error_message"
 MCP_KEY_QUERY_USED = "query_used"
 MCP_KEY_SUMMARY = "summary"
 MCP_NOT_AVAILABLE = "N/A"
+MCP_REINGEST_UNAVAILABLE = "Scoped re-ingest is unavailable for this project."
 MCP_TOOL_NAME_QUERY = "query"

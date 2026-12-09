@@ -270,6 +270,13 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
+class _Unset:
+    """Sentinel distinguishing an omitted baseline from an expected absent file (`None`)."""
+
+
+_UNSET = _Unset()
+
+
 class EditTransaction:
     """Stage, verify, then apply a set of file edits atomically."""
 
@@ -328,8 +335,14 @@ class EditTransaction:
         content: str | bytes | None,
         *,
         mode: int | None = None,
+        expected_before: bytes | None | _Unset = _UNSET,
     ) -> StagedFile:
-        """Set a file's full content; `None` deletes it. Later stages win."""
+        """Set a file's full content; `None` deletes it. Later stages win.
+
+        When `expected_before` is supplied for a path not yet in the overlay,
+        staging confirms the current disk bytes still match it (`None` for a
+        file expected not to exist) and raises `TransactionConflict` otherwise.
+        """
         self._check_open()
         key = self._relative(rel_path)
         if is_cgr_state_path(key):
@@ -344,7 +357,10 @@ class EditTransaction:
         if existing is not None:
             before, orig_mode = existing.before, existing.mode
         else:
-            before, orig_mode = self._current(key), _mode_of(self.repo_root / key)
+            before = self._current(key)
+            if not isinstance(expected_before, _Unset) and before != expected_before:
+                raise TransactionConflict(cs.EDIT_CONFLICT.format(path=key))
+            orig_mode = _mode_of(self.repo_root / key)
         after_mode = mode if mode is not None else orig_mode
         staged = StagedFile(key, before, after, orig_mode, after_mode)
         if before == after and after_mode == orig_mode:

@@ -1620,6 +1620,73 @@ EXTRACT_STALE_CLOSURE = (
     "A function defined in the span reads `{name}`, which later code rebinds; "
     "moved out, it would keep reading the old value"
 )
+# Symbol CRUD edit operations (issue #3867).
+CRUD_EMPTY_SOURCE = "Replacement or new symbol source must not be empty"
+CRUD_NO_DEFINITION_IN_SOURCE = "Source contains no supported symbol definition to add"
+CRUD_STRICT_REQUIRES_REINGEST = (
+    "strict=True requires a re-ingest callback to verify postconditions before writing"
+)
+CRUD_DELETE_CAPTURE_INCOMPLETE = (
+    "Refusing safe delete in {project!r}: index omitted usage relationships "
+    "({relationships}; re-index with {groups}) or pass force"
+)
+CRUD_DELETE_IMPORTER_UNREMOVABLE = (
+    "Refusing to delete {qn}: importer(s) could not be cleaned safely ({sites}); "
+    "pass force to delete anyway"
+)
+CRUD_UNMEASURED_ROLLED_BACK = (
+    "Edit rolled back because re-ingest could not measure the graph ({error})"
+)
+CRUD_UNMEASURED_ROLLBACK_REFUSED = (
+    "Edit remains on disk because re-ingest failed ({error}) and rollback was "
+    "refused ({rollback_error}); rebuild the graph and check the working tree"
+)
+CRUD_TARGET_UNKNOWN = (
+    "No module, class, or file matches {target!r} in project {project!r}"
+)
+CRUD_TARGET_AMBIGUOUS = (
+    "Target {target!r} matches multiple definitions ({candidates}); "
+    "pass a qualified name to disambiguate"
+)
+CRUD_TARGET_NOT_CONTAINER = "{target!r} is a {label}; add_symbol requires a class, interface, enum, module, or file path"
+CRUD_TARGET_OUTSIDE_ROOT = "Target path {path!r} is outside the repository root"
+CRUD_TARGET_RESTRICTED = "Refusing to edit restricted or sensitive path {path!r}"
+CRUD_UNSUPPORTED_EXTENSION = "No parser grammar for {path!r}; unsupported source file"
+CRUD_NOT_EDITABLE = (
+    "{qn} is a {label}, which cannot be replaced or deleted as a symbol definition"
+)
+CRUD_NAME_COLLISION = "Target {target!r} already defines {names}; use replace_symbol to update an existing definition"
+CRUD_NO_CLASS_BODY = "Could not locate body of container {qn} in {path}"
+CRUD_LATE_CJS_BINDING = (
+    "Cannot safely move late CommonJS binding {binding!r} before an eager reference "
+    "without changing module initialization order"
+)
+CRUD_REINGEST_SKIPPED = "Re-ingest skipped edited file(s): {paths}"
+CRUD_ADD_PLANNED = "Add symbol into {path}"
+CRUD_ADD_PARSE_FAILED = "Add symbol rolled back: {files} would no longer parse"
+CRUD_ADD_CONTRACT_FAILED = "Add symbol rolled back, postcondition failed: {reasons}"
+CRUD_REPLACE_PLANNED = "Replace {qn} in {path}"
+CRUD_REPLACE_PARSE_FAILED = "Replace symbol rolled back: {files} would no longer parse"
+CRUD_REPLACE_CONTRACT_FAILED = (
+    "Replace symbol rolled back, postcondition failed: {reasons}"
+)
+CRUD_DELETE_PLANNED = "Delete {qn} from {path}"
+CRUD_DELETE_HAS_USAGES = (
+    "Refusing to delete {qn}: {count} live usage(s) remain; pass force to delete anyway"
+)
+CRUD_DELETE_PARSE_FAILED = "Delete symbol rolled back: {files} would no longer parse"
+CRUD_DELETE_CONTRACT_FAILED = (
+    "Delete symbol rolled back, postcondition failed: {reasons}"
+)
+KEY_USAGES = "usages"
+KEY_REMOVED_IMPORTS = "removed_imports"
+KEY_ADDED_SYMBOLS = "added_symbols"
+CLI_ERR_CRUD_SOURCE_REQUIRED = (
+    "Error: pass either --source or --source-file to supply the symbol source."
+)
+CLI_ERR_CRUD_SOURCE_BOTH = (
+    "Error: pass only one of --source or --source-file, not both."
+)
 EDIT_ROLLBACK_REFUSED = (
     "Edit failed its postcondition ({reasons}) and was not rolled back "
     "({error}); its files may remain modified; check the working tree"
@@ -1739,6 +1806,9 @@ CONTRACT_OP_CHANGE_SIGNATURE = "change_signature"
 CONTRACT_OP_MOVE = "move"
 CONTRACT_OP_EXTRACT = "extract"
 CONTRACT_OP_INLINE = "inline"
+CONTRACT_OP_ADD_SYMBOL = "add_symbol"
+CONTRACT_OP_REPLACE_SYMBOL = "replace_symbol"
+CONTRACT_OP_DELETE_SYMBOL = "delete_symbol"
 CONTRACT_RENAME_MISSING = "{old} was not renamed to {new}"
 CONTRACT_RENAME_UNEXPECTED = "unexpected rename: {pairs}"
 CONTRACT_SYMBOLS_MOVED = "symbol set changed: added {added}; removed {removed}"
@@ -1761,6 +1831,8 @@ DELTA_DECLARATION_LINE_START_PATTERN = rb"(?m)^[^\w\n]*"
 # `string_literal`, `template_string`, ...).
 DELTA_NON_CODE_NODE_WORDS = ("comment", "string")
 CONTRACT_DANGLING = "dangling callers: {sites}"
+CONTRACT_DANGLING_IMPORTERS = "dangling importers: {sites}"
+CONTRACT_ADDED_MISSING = "expected added symbol(s) missing from graph: {names}"
 # A dangling caller's `line_from` when its line is the base ref's: the call
 # could not be moved to where it is in the working tree (issue #3171).
 DANGLING_LINE_FROM_BASE = "base"
