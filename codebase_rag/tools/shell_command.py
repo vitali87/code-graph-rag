@@ -39,15 +39,22 @@ SEGMENT_PATTERNS_COMPILED = tuple(
 
 
 def _is_outside_single_quotes(command: str, pos: int) -> bool:
+    # Double quotes are tracked too: a `'` inside them is a literal, not the
+    # start of a single-quoted span. Without that, `echo "'" $(id)` read as if
+    # `$(id)` sat inside single quotes, so the whole command passed while its
+    # own segment, checked alone, was refused (fuzz_shell_command).
     in_single = False
+    in_double = False
     i = 0
     while i < pos:
         char = command[i]
         if char == "\\" and not in_single and i + 1 < len(command):
             i += 2
             continue
-        if char == "'":
+        if char == "'" and not in_double:
             in_single = not in_single
+        elif char == '"' and not in_single:
+            in_double = not in_double
         i += 1
     return not in_single
 
@@ -2269,7 +2276,10 @@ def _reaches_sensitive_file(parts: list[str], root: Path) -> bool:
         operands = operands[1:]
     if any(is_sensitive_path(root / name) for name in files + operands):
         return True
-    recurses = not operands or any((root / name).is_dir() for name in operands)
+    # os.path.isdir, not Path.is_dir: before 3.14 the latter raises on an
+    # operand too long to be a file name (ENAMETOOLONG), and a gate that
+    # raises is no verdict (fuzz_shell_command).
+    recurses = not operands or any(os.path.isdir(root / name) for name in operands)
     return (
         command == cs.SHELL_CMD_RG
         and cs.SHELL_RG_LIST_FILES not in names
