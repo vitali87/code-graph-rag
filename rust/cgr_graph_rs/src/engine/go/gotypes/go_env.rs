@@ -1,6 +1,8 @@
 //! Go's own settings, read as a `go` command reads them, without running
 //! one: a port of `codebase_rag/parsers/go_frontend/go_env.py` (PR #3804
-//! review), the one reader of GOFLAGS and GOWORK in the driver.
+//! review), the one reader of Go's settings in the driver: GOFLAGS and
+//! GOWORK, and every GO setting a failed build's marker is keyed on
+//! (#3815).
 //!
 //! `go env -w` keeps a setting in Go's settings file, and a `go` command
 //! takes any setting its environment leaves unset or empty from there, so
@@ -9,8 +11,10 @@
 //! does: `EnvFile` for where the file is, `readEnvFile` for how a line
 //! reads, and `Getenv` for which value wins. Go's last source, the go.env
 //! of its GOROOT, is not read: it sets only GOPROXY, GOSUMDB and
-//! GOTOOLCHAIN.
+//! GOTOOLCHAIN. The file's bytes are read as lossy UTF-8, as Python now
+//! reads them on every system (#3817).
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -114,35 +118,60 @@ fn user_config_dir(platform: Platform, env: &Env) -> Option<PathBuf> {
 /// included, so a pipe is never opened; one that cannot be read holds
 /// none.
 fn file_setting(path: &Path, name: &str) -> Option<OsString> {
+    let data = file_bytes(path)?;
+    file_value(&data, name).map(|value| lossy(value).into())
+}
+
+/// The bytes of the settings file at `path`, `None` when it is no regular
+/// file or cannot be read.
+fn file_bytes(path: &Path) -> Option<Vec<u8>> {
     if !path.is_file() {
         return None;
     }
-    let data = fs::read(path).ok()?;
-    file_value(&data, name).map(os_string)
+    fs::read(path).ok()
 }
 
-/// The value of `name` in a settings file's bytes: one setting a line,
-/// named by the bytes before the first `=` and valued by every byte after
-/// it, `\r` included, a later line of a name winning.
-pub fn file_value<'a>(data: &'a [u8], name: &str) -> Option<&'a [u8]> {
+/// The lines of a settings file Go reads: those starting with a capital
+/// and holding a `=`, each as its name and value.
+fn file_lines(data: &[u8]) -> impl DoubleEndedIterator<Item = (&[u8], &[u8])> {
     data.split(|&byte| byte == LINE_END)
         .filter(|line| line.first().is_some_and(|b| FIRST_KEY_BYTES.contains(b)))
         .filter_map(|line| {
             let at = line.iter().position(|&byte| byte == KEY_END)?;
-            (&line[..at] == name.as_bytes()).then(|| &line[at + 1..])
+            Some((&line[..at], &line[at + 1..]))
         })
+}
+
+/// The value of `name` in a settings file's bytes: one setting a line,
+/// named by the bytes before the first `=` and valued by every byte after
+/// it, `\r` included, a later line of a name winning. A name is compared
+/// as bytes, which is how its lossy text compares with an ASCII name.
+pub fn file_value<'a>(data: &'a [u8], name: &str) -> Option<&'a [u8]> {
+    file_lines(data)
+        .filter(|(found, _)| *found == name.as_bytes())
+        .map(|(_, value)| value)
         .next_back()
 }
 
-/// `os.fsdecode(value)`: the bytes as they are on POSIX. On Windows Python
-/// raises on bytes that are not UTF-8, where they are read lossily here.
-#[cfg(unix)]
-fn os_string(value: &[u8]) -> OsString {
-    use std::os::unix::ffi::OsStringExt;
-    OsString::from_vec(value.to_vec())
+/// `_file_settings(path)`: every setting the file holds, each name and
+/// value read as lossy UTF-8 (`bytes.decode("utf-8", "replace")`, #3817),
+/// a later line of a name winning, so two names alike once read are one.
+pub fn file_settings(data: &[u8]) -> BTreeMap<String, String> {
+    file_lines(data)
+        .map(|(name, value)| (lossy(name), lossy(value)))
+        .collect()
 }
 
-#[cfg(not(unix))]
-fn os_string(value: &[u8]) -> OsString {
-    String::from_utf8_lossy(value).into_owned().into()
+/// `go_settings(folder, env)` as far as the settings file goes: what the
+/// file of a `go` command run in `folder` with `env` holds, on `platform`,
+/// before the environment is laid over it.
+pub fn kept_settings(platform: Platform, folder: &Path, env: &Env) -> BTreeMap<String, String> {
+    settings_file(platform, folder, env)
+        .and_then(|path| file_bytes(&path))
+        .map(|data| file_settings(&data))
+        .unwrap_or_default()
+}
+
+fn lossy(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
 }

@@ -10,6 +10,7 @@
 //! same Go and the same Go settings for an hour or until the sources
 //! change, and every build runs under the lock Python's takes (`lock`).
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -21,7 +22,7 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use super::events::{self, text, Events, Field};
-use super::go_env::go_setting;
+use super::go_env::{go_setting, kept_settings, HOST};
 use super::goflags::{self, GOFLAGS};
 use super::lock::{build_cached_artifact, Raised};
 use super::overlay::{GOWORK, GOWORK_OFF};
@@ -174,17 +175,28 @@ fn setting_name(name: &OsStr) -> Vec<u32> {
     }
 }
 
-/// `_go_settings(env)`: the SHA-256, in hex, of `NAME=VALUE\0` for each
-/// variable of `env` whose name starts with GO, sorted by name and encoded
-/// as Python encodes the strs it holds for them. A failed build is
-/// remembered against it, so a change to one builds again (#3806).
-pub(super) fn go_settings(env: &Env) -> String {
-    let mut found: Vec<(Vec<u32>, Vec<u32>)> = env
-        .iter()
-        .map(|(name, value)| (setting_name(name), code_points(value)))
-        .filter(|(name, _)| name.starts_with(&GO_SETTING_PREFIX))
-        .collect();
-    found.sort();
+/// `_go_settings(env, folder)`: the SHA-256, in hex, of `NAME=VALUE\0` for
+/// each Go setting a build in `folder` with `env` takes, sorted by name and
+/// encoded as Python encodes the strs it holds for them: every variable
+/// whose name starts with GO and whose value is not empty, from `env` where
+/// it gives one, else from Go's settings file (`go_settings`, #3815). A
+/// failed build is remembered against it, so a change to one, in the
+/// environment or by `go env -w`, builds again (#3806).
+pub(super) fn go_settings(env: &Env, folder: &Path) -> String {
+    let mut found: BTreeMap<Vec<u32>, Vec<u32>> = BTreeMap::new();
+    let points = |text: &str| -> Vec<u32> { text.chars().map(u32::from).collect() };
+    for (name, value) in kept_settings(HOST, folder, env) {
+        let name = points(&name);
+        if !value.is_empty() && name.starts_with(&GO_SETTING_PREFIX) {
+            found.insert(name, points(&value));
+        }
+    }
+    for (name, value) in env.iter() {
+        let name = setting_name(name);
+        if !value.is_empty() && name.starts_with(&GO_SETTING_PREFIX) {
+            found.insert(name, code_points(value));
+        }
+    }
     let mut digest = Sha256::new();
     for (name, value) in found {
         Digest::update(&mut digest, backslashed_utf8(&name));
@@ -455,9 +467,10 @@ pub fn build_tool(
         );
         return None;
     }
+    let cache = cache_dir(cgr_home, helper);
     let inputs = BuildInputs {
         go_version: version.as_deref(),
-        go_settings: go_settings(&host_build_env(&cache_dir(cgr_home, helper))),
+        go_settings: go_settings(&host_build_env(&cache), &cache.join(SOURCE_DIR)),
     };
     match cached_tool(go, helper, cgr_home, &inputs, limits, events) {
         Ok(found) => found,
