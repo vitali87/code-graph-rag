@@ -530,7 +530,7 @@ class Inliner:
 
     def apply(self, qn: str) -> InlineReport:
         report, patcher = self.plan(qn)
-        outcome, broken = _commit(patcher, self.repo_root, self.verify)
+        outcome, broken = _commit(patcher, self.repo_root, self.verify, self.project)
         if broken:
             return report._replace(
                 message=cs.INLINE_PARSE_FAILED.format(files=", ".join(broken))

@@ -4,6 +4,8 @@ status: 0
 {
   "target": "cjson.cJSON.parse_value",
   "resolved": "cjson.cJSON.parse_value",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1470,
   "pieces": [
@@ -142,6 +144,8 @@ status: 0
     "cjson.tests.parse_value.parse_value_should_parse_object (test reaching it at depth 2 through cjson.tests.parse_value.assert_parse_value)"
   ],
   "omitted_count": 96,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }
 --- stderr

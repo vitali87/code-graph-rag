@@ -3355,20 +3355,51 @@ def context_command(
     from .context_slice import context as build_context
     from .graph_cli import _project_and_fetch
     from .tools.semantic_search import semantic_code_search
+    from .utils.dependencies import has_semantic_dependencies
 
     name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
     with ingestor:  # type: ignore[attr-defined]
+        source_root = graph_query.read_source_root_for(fetch_all, name, repo_path)
+        source_warning: str | None = None
+        if source_root is None and (
+            stored := graph_query.stored_root_for(fetch_all, name)
+        ):
+            source_warning = cs.CONTEXT_SOURCE_UNAVAILABLE_WARNING.format(
+                repo_path=repo_path.resolve(),
+                project=name,
+                stored_root=stored,
+            )
         payload = build_context(
             fetch_all,
             name,
             target,
             budget,
-            graph_query.source_root_for(fetch_all, name, repo_path),
-            search=lambda text: semantic_code_search(ingestor, text, project=name),  # type: ignore[arg-type]
+            source_root,
+            search=(
+                (lambda text: semantic_code_search(ingestor, text, project=name))  # type: ignore[arg-type]
+                if has_semantic_dependencies()
+                else None
+            ),
+            source_warning=source_warning,
         )
     typer.echo(json.dumps(payload, indent=cs.MCP_JSON_INDENT))
+    if warning := payload.get("warning"):
+        typer.echo(warning, err=True)
     if payload["resolved"] is None:
-        typer.echo(cs.CONTEXT_UNRESOLVED.format(target=target), err=True)
+        if candidates := payload.get("candidates"):
+            typer.echo(
+                cs.CONTEXT_AMBIGUOUS.format(
+                    target=target, candidates=", ".join(candidates)
+                ),
+                err=True,
+            )
+        elif reason := payload.get("reason"):
+            typer.echo(
+                cs.CONTEXT_UNRESOLVED_REASON.format(target=target, reason=reason),
+                err=True,
+            )
+        else:
+            typer.echo(cs.CONTEXT_UNRESOLVED.format(target=target), err=True)
         raise typer.Exit(code=1)
     # Only the target's own trim marks a slice truncated, so truncated and
     # empty means not even its first line fitted.

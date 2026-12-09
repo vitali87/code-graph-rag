@@ -42,6 +42,10 @@ class MCPToolName(StrEnum):
     SURGICAL_REPLACE_CODE = "surgical_replace_code"
     READ_FILE = "read_file"
     WRITE_FILE = "write_file"
+    DELETE_FILE = "delete_file"
+    MOVE_FILE = "move_file"
+    EDITS_SHOW = "edits_show"
+    EDITS_UNDO = "edits_undo"
     LIST_DIRECTORY = "list_directory"
     SEMANTIC_SEARCH = "semantic_search"
     STRUCTURAL_SEARCH = "structural_search"
@@ -56,6 +60,15 @@ class MCPToolName(StrEnum):
     # never into source files, and read back per symbol.
     ANNOTATE = "annotate"
     GLOSSES = "glosses"
+    DELETE_GLOSS = "delete_gloss"
+    # Complete MCP read, traversal, and diagnostics surface (issue #3869).
+    DEAD_CODE = "dead_code"
+    CHECK = "check"
+    GRAPH_STATS = "graph_stats"
+    FIND_PATH = "find_path"
+    RUN_CYPHER = "run_cypher"
+    FIND_FILES = "find_files"
+    SEARCH_TEXT = "search_text"
 
 
 # The tools that only read: the graph, the project's files, or an agent
@@ -81,6 +94,7 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.GET_CODE_SNIPPET,
         MCPToolName.READ_FILE,
         MCPToolName.LIST_DIRECTORY,
+        MCPToolName.EDITS_SHOW,
         MCPToolName.SEMANTIC_SEARCH,
         MCPToolName.STRUCTURAL_SEARCH,
         MCPToolName.FIND_DUPLICATE_CODE,
@@ -90,6 +104,12 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.EXPLAIN_TRACEBACK,
         MCPToolName.RANK_ROOT_CAUSES,
         MCPToolName.GLOSSES,
+        MCPToolName.DEAD_CODE,
+        MCPToolName.GRAPH_STATS,
+        MCPToolName.FIND_PATH,
+        MCPToolName.RUN_CYPHER,
+        MCPToolName.FIND_FILES,
+        MCPToolName.SEARCH_TEXT,
     }
 )
 # Writers that overwrite or remove what was there: source files, a project's
@@ -99,6 +119,7 @@ MCP_DESTRUCTIVE_TOOLS = frozenset(
     {
         MCPToolName.DELETE_PROJECT,
         MCPToolName.WIPE_DATABASE,
+        MCPToolName.DELETE_GLOSS,
         MCPToolName.INDEX_REPOSITORY,
         MCPToolName.RENAME,
         MCPToolName.CHANGE_SIGNATURE,
@@ -110,6 +131,9 @@ MCP_DESTRUCTIVE_TOOLS = frozenset(
         MCPToolName.DELETE_SYMBOL,
         MCPToolName.SURGICAL_REPLACE_CODE,
         MCPToolName.WRITE_FILE,
+        MCPToolName.DELETE_FILE,
+        MCPToolName.MOVE_FILE,
+        MCPToolName.EDITS_UNDO,
         MCPToolName.STRUCTURAL_REPLACE,
     }
 )
@@ -118,6 +142,7 @@ MCP_IDEMPOTENT_TOOLS = frozenset(
     {
         MCPToolName.DELETE_PROJECT,
         MCPToolName.WIPE_DATABASE,
+        MCPToolName.DELETE_GLOSS,
         MCPToolName.INDEX_REPOSITORY,
         MCPToolName.UPDATE_REPOSITORY,
         MCPToolName.REINGEST,
@@ -218,11 +243,32 @@ class MCPParamName(StrEnum):
     START_LINE = "start_line"
     END_LINE = "end_line"
     BUDGET_TOKENS = "budget_tokens"
-    SOURCE = "source"
     IMPORTS = "imports"
     ALLOW_DUPLICATES = "allow_duplicates"
     STRICT = "strict"
     FORCE = "force"
+    SOURCE_PATH = "source_path"
+    DEST_PATH = "dest_path"
+    OVERWRITE = "overwrite"
+    REWRITE_IMPORTS = "rewrite_imports"
+    COUNT = "count"
+    INCLUDE_DIFF = "include_diff"
+    INCLUDE_TESTS = "include_tests"
+    INCLUDE_CLASSES = "include_classes"
+    PUBLIC_ROOTS = "public_roots"
+    EXCLUDE = "exclude"
+    BASE = "base"
+    ISOLATED = "isolated"
+    SOURCE = "source"
+    SINK = "sink"
+    REL_TYPES = "rel_types"
+    CYPHER = "cypher"
+    DIRECTORY = "directory"
+    MAX_RESULTS = "max_results"
+    INCLUDE_IGNORED = "include_ignored"
+    FILE_GLOB = "file_glob"
+    REGEX = "regex"
+    CASE_SENSITIVE = "case_sensitive"
 
 
 # MCP server constants
@@ -479,6 +525,53 @@ MCP_GLOSS_BODY_EMPTY = "A gloss needs a non-empty body."
 MCP_GLOSS_NOT_WRITTEN = (
     "The gloss on {target!r} was not written: its subject or a mentioned "
     "definition left the graph between resolving and writing. Re-index and retry."
+)
+MCP_GLOSS_NOT_FOUND = "No Gloss found with qualified_name {qualified_name!r}"
+MCP_GLOSS_WRONG_PROJECT = (
+    "Gloss {qualified_name!r} does not belong to project {project!r}"
+)
+MCP_GLOSS_NOT_DELETED = "Failed to delete Gloss {qualified_name!r}"
+FIND_PATH_UNKNOWN = "No definition matches {target!r} in project {project!r}."
+FIND_PATH_AMBIGUOUS = (
+    "Target {target!r} is ambiguous ({candidates}); pass a qualified name."
+)
+FIND_PATH_BAD_RELS = "Unsupported relationship type(s): {invalid}. Allowed: {allowed}."
+FIND_PATH_PROJECT_LIST_FAILED = (
+    "Could not verify project ownership for {project!r}: {error}"
+)
+REPO_SEARCH_OUTSIDE_ROOT = "Directory {path!r} is outside the repository root"
+REPO_SEARCH_NOT_DIR = "Directory {path!r} does not exist or is not a directory"
+REPO_SEARCH_EMPTY_PATTERN = "Search pattern must not be empty"
+REPO_SEARCH_LIMIT_INVALID = "Result limit must be at least 1, got {limit}"
+REPO_SEARCH_BAD_REGEX = "Invalid regular expression {pattern!r}: {error}"
+REPO_SEARCH_REGEX_TIMEOUT = (
+    "Regular expression search for {pattern!r} exceeded {seconds:.1f}s timeout; "
+    "simplify the pattern or use literal search (regex=false)"
+)
+MCP_RUN_CYPHER_EMPTY = "Cypher query must not be empty"
+MCP_RUN_CYPHER_LIMIT_INVALID = "limit must be between 1 and 1000, got {limit}"
+MCP_RUN_CYPHER_NESTED_AGGREGATE_REFUSED = (
+    "Project {project!r} has nested indexed projects ({nested}); project "
+    "qualified_name columns instead of ungrouped aggregates so nested projects "
+    "can be excluded"
+)
+MCP_CHECK_WRITE_READ_ONLY_REFUSED = (
+    "check(isolated=false) writes to the shared graph, and this server runs "
+    "read-only (--read-only or MCP_READ_ONLY=true); use isolated=true."
+)
+MCP_RUN_CYPHER_WORKSPACE_DISABLED = (
+    "run_cypher is disabled under --workspace to preserve workspace isolation; "
+    "use the workspace-scoped tools or query_code_graph"
+)
+MCP_RUN_CYPHER_PAGINATION_UNSCOPED = (
+    "Cypher SKIP/LIMIT runs before project scoping in a multi-project graph and "
+    "can hide rows for {project!r}; omit SKIP/LIMIT and use the `limit` parameter, "
+    "or restrict every matched entity with `<alias>.qualified_name STARTS WITH "
+    "'{project}.'`"
+)
+MCP_RUN_CYPHER_DUPLICATE_COLUMN = (
+    "Cypher RETURN contains duplicate output column names; give each returned "
+    "column a distinct alias so every entity can be attributed to a project"
 )
 MCP_PROJECT_DELETED = "Successfully deleted project '{project_name}'."
 MCP_WIPE_CANCELLED = "Database wipe cancelled. Set confirm=true to proceed."

@@ -57,6 +57,12 @@ _GRAPH_READERS = frozenset(
         # apply. It needs the lock for the whole run because its answer is
         # composed across several tool calls.
         "ask_agent",
+        # Read/diagnostic/traversal handlers added in #3869.
+        "dead_code",
+        "check",
+        "graph_stats",
+        "find_path",
+        "run_cypher",
     }
 )
 
@@ -87,6 +93,11 @@ _NON_GRAPH_HANDLERS = frozenset(
         "structural_search",
         "read_file",
         "list_directory",
+        # Edit-history reader (#3868): reads the checkout JSONL log on disk only.
+        "edits_show",
+        # Filesystem glob/text search handlers (#3869); they touch no graph state.
+        "find_files",
+        "search_text",
     }
 )
 
@@ -119,6 +130,12 @@ _GRAPH_WRITERS = frozenset(
         "add_symbol",
         "replace_symbol",
         "delete_symbol",
+        # File lifecycle and transactional undo (#3868).
+        "delete_file",
+        "move_file",
+        "edits_undo",
+        # Gloss node deletion (#3869).
+        "delete_gloss",
     }
 )
 

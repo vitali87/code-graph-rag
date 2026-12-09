@@ -120,8 +120,7 @@ jobs:
             export OPENSSL_STATIC=1
             uv cache clean cryptography
           fi
-          uv sync --extra treesitter-full --extra memgraph
-          uv add --dev pyinstaller
+          uv sync --locked --extra treesitter-full --extra memgraph
 
       - name: Build binary
         run: uv run python build_binary.py

@@ -4,6 +4,8 @@ status: 0
 {
   "target": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.FindInterfacesThatClose(Type, Type)",
   "resolved": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.FindInterfacesThatClose(Type, Type)",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1449,
   "pieces": [
@@ -120,6 +122,8 @@ status: 0
     "mediatr.test.MediatR.Benchmarks.Benchmarks.Benchmarks.GlobalSetup (test reaching it at depth 4 through mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration))"
   ],
   "omitted_count": 42,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }
 --- stderr

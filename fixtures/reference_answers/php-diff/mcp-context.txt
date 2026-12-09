@@ -4,6 +4,8 @@ isError: false
 {
   "target": "php-diff.src.Differ.Differ.diffToArray",
   "resolved": "php-diff.src.Differ.Differ.diffToArray",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1463,
   "pieces": [
@@ -131,5 +133,7 @@ isError: false
     "php-diff.tests.Output.StrictUnifiedDiffOutputBuilderTest.StrictUnifiedDiffOutputBuilderTest.testBasicDiffGeneration (test reaching it at depth 2 through php-diff.src.Differ.Differ.diff)"
   ],
   "omitted_count": 19,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }

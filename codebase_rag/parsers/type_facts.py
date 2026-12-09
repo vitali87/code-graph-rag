@@ -21,14 +21,20 @@ Contract for the two properties:
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Container, Mapping
+from collections.abc import Callable, Container, Iterable, Mapping
 from typing import NamedTuple
 
 from tree_sitter import Node
 
 from .. import constants as cs
 from ..services import IngestorProtocol
-from ..types_defs import FunctionRegistryTrieProtocol, PendingTypeFact
+from ..types_defs import (
+    AnnotationSpan,
+    FunctionRegistryTrieProtocol,
+    PendingTypeFact,
+    PropertyDict,
+    SiteSpan,
+)
 from .cpp import utils as cpp_utils
 from .csharp import arity as csharp_arity
 from .csharp import utils as csharp_utils
@@ -40,11 +46,17 @@ from .utils import safe_decode_with_fallback
 # identifier start is any word character but a digit, so a Unicode class
 # name (`class Δ`) is a candidate exactly as an ASCII one is.
 _TYPE_NAME_RE = re.compile(r"[^\W\d]\w*(?:(?:\.|::)[^\W\d]\w*)*")
+# C# permits whitespace around `::` and `.` (e.g. `global :: Shop . Store`).
+_CSHARP_TYPE_NAME_RE = re.compile(r"[^\W\d]\w*(?:\s*(?:\.|::)\s*[^\W\d]\w*)*")
 
 # A Rust path from the crate root. The registry keys modules by their file
 # path under the project (`proj.src.model.Item`), never by `crate`, so the
 # marker is dropped and the rest resolves by scope and unique suffix.
 _RUST_CRATE_ROOT = "crate" + cs.SEPARATOR_DOT
+# A C# path anchored at the global namespace (`global::Store`,
+# `global::Shop.Store`): bypasses enclosing scopes, `using` aliases and suffix
+# fallback, matching only exact declared global-namespace forms.
+_CSHARP_GLOBAL_ROOT = "global" + cs.SEPARATOR_DOUBLE_COLON
 
 # Parameter-list children that declare no parameter (`*` and `/` separators).
 _PY_SEPARATORS = frozenset({cs.TS_PY_KEYWORD_SEPARATOR, cs.TS_PY_POSITIONAL_SEPARATOR})
@@ -73,6 +85,8 @@ TYPE_NODE_TYPES = frozenset(
 class TypeFacts(NamedTuple):
     return_type: str | None
     param_types: list[str] | None
+    return_span: AnnotationSpan | None = None
+    param_spans: list[AnnotationSpan | None] | None = None
 
 
 NO_TYPE_FACTS = TypeFacts(None, None)
@@ -80,6 +94,294 @@ NO_TYPE_FACTS = TypeFacts(None, None)
 
 def _text(node: Node | None) -> str:
     return safe_decode_with_fallback(node).strip() if node is not None else ""
+
+
+_DECLARED_NAME_NODE_TYPES = frozenset(
+    {
+        "property_identifier",
+        "field_identifier",
+        "shorthand_property_identifier",
+        "lifetime",
+        "string_fragment",
+    }
+)
+_DECLARED_NAME_FIELDS: dict[str, tuple[str, ...]] = {
+    "required_parameter": ("pattern", "name"),
+    "optional_parameter": ("pattern", "name"),
+    "rest_parameter": ("pattern", "name"),
+    "index_signature": ("name",),
+    "parameter_declaration": ("name",),
+    "parameter": ("pattern",),
+    "type_binding": ("name",),
+    "tuple_element": ("name",),
+    "type_parameter": ("name",),
+    "mapped_type_clause": ("name",),
+}
+_SCOPED_TYPE_PARAM_PARENTS = frozenset(
+    {
+        "function_type",
+        "constructor_type",
+        "construct_signature",
+        "call_signature",
+        "method_signature",
+    }
+)
+_QUALIFIED_PARENT_TYPES = frozenset(
+    {
+        "nested_type_identifier",
+        "scoped_type_identifier",
+        "qualified_type",
+        "qualified_name",
+        "alias_qualified_name",
+        "attribute",
+        "type_query",
+    }
+)
+
+
+_PY_QUOTED_IDENT_RE = re.compile(r"[^\W\d]\w*")
+
+
+def _blank_byte_range(buf: bytearray, start: int, end: int) -> None:
+    for i in range(max(0, start), min(len(buf), end)):
+        if buf[i] != 0x0A:
+            buf[i] = 0x20
+
+
+def _blank_bytes(buf: bytearray, base: int, target: Node | None) -> None:
+    if target is None:
+        return
+    _blank_byte_range(buf, target.start_byte - base, target.end_byte - base)
+
+
+def _has_adjacent_dot(text: str, start: int, end: int) -> bool:
+    left = start - 1
+    while left >= 0 and text[left].isspace():
+        left -= 1
+    if left >= 0 and text[left] == cs.SEPARATOR_DOT:
+        return True
+    right = end
+    while right < len(text) and text[right].isspace():
+        right += 1
+    return right < len(text) and text[right] == cs.SEPARATOR_DOT
+
+
+def _blank_shadowed_quoted_names(
+    cur: Node, shadowed: frozenset[str], buf: bytearray, base: int
+) -> None:
+    for child in cur.named_children:
+        if child.type != "string_content" or child.text is None:
+            continue
+        try:
+            text = child.text.decode(cs.ENCODING_UTF8)
+        except UnicodeDecodeError:
+            continue
+        child_start = child.start_byte - base
+        for match in _PY_QUOTED_IDENT_RE.finditer(text):
+            if match.group(0) not in shadowed or _has_adjacent_dot(
+                text, match.start(), match.end()
+            ):
+                continue
+            rel_start = len(text[: match.start()].encode(cs.ENCODING_UTF8))
+            rel_end = rel_start + len(match.group(0).encode(cs.ENCODING_UTF8))
+            _blank_byte_range(buf, child_start + rel_start, child_start + rel_end)
+
+
+def _extract_py_type_param_name(param: Node) -> str:
+    cur: Node | None = param
+    while cur is not None:
+        if cur.type == cs.TS_IDENTIFIER:
+            return _text(cur)
+        if cur.type in ("type", "list_splat_pattern", "dictionary_splat_pattern"):
+            cur = cur.named_children[0] if cur.named_children else None
+        elif cur.type in ("constrained_type", "default_type"):
+            cur = cur.named_children[0] if cur.named_children else None
+        else:
+            return ""
+    return ""
+
+
+def _type_param_entry_names(param: Node) -> list[str]:
+    if param.type == "type_parameter":
+        target = param.child_by_field_name(cs.FIELD_NAME) or next(
+            (c for c in param.named_children if c.type == "type_identifier"),
+            None,
+        )
+        return [text] if (text := _text(target)) else []
+    if param.type == "type_parameter_declaration":
+        return [
+            text
+            for nm in param.children_by_field_name(cs.FIELD_NAME)
+            if (text := _text(nm))
+        ]
+    if param.type == "type":
+        return [text] if (text := _extract_py_type_param_name(param)) else []
+    return []
+
+
+def _type_param_names_from_list(tp: Node | None) -> set[str]:
+    if tp is None:
+        return set()
+    return {
+        name for param in tp.named_children for name in _type_param_entry_names(param)
+    }
+
+
+def _enclosing_type_params(node: Node) -> frozenset[str]:
+    names: set[str] = set()
+    cur = node.parent
+    while cur is not None:
+        tp = cur.child_by_field_name("type_parameters")
+        if tp is None:
+            tp = next(
+                (c for c in cur.named_children if c.type == "type_parameter_list"),
+                None,
+            )
+        names.update(_type_param_names_from_list(tp))
+        cur = cur.parent
+    return frozenset(names)
+
+
+def _collect_infer_names(node: Node | None) -> set[str]:
+    if node is None:
+        return set()
+    names: set[str] = set()
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if cur.type == "conditional_type":
+            continue
+        if cur.type == "infer_type":
+            if cur.named_children:
+                if name := _text(cur.named_children[0]):
+                    names.add(name)
+                stack.extend(cur.named_children[1:])
+            continue
+        stack.extend(cur.named_children)
+    return names
+
+
+def _child_shadowed_names(
+    cur: Node, child: Node, shadowed: frozenset[str]
+) -> frozenset[str]:
+    if cur.type in _SCOPED_TYPE_PARAM_PARENTS:
+        extra = _type_param_names_from_list(cur.child_by_field_name("type_parameters"))
+        if extra:
+            return shadowed | extra
+    elif cur.type == "index_signature":
+        mapped = next(
+            (c for c in cur.named_children if c.type == "mapped_type_clause"), None
+        )
+        if (
+            mapped is not None
+            and child != mapped
+            and (name := _text(mapped.child_by_field_name(cs.FIELD_NAME)))
+        ):
+            return shadowed | {name}
+    elif cur.type == "mapped_type_clause" and child == cur.child_by_field_name("alias"):
+        if name := _text(cur.child_by_field_name(cs.FIELD_NAME)):
+            return shadowed | {name}
+    elif cur.type == "conditional_type" and child == cur.child_by_field_name(
+        "consequence"
+    ):
+        extra = _collect_infer_names(cur.child_by_field_name("right"))
+        if extra:
+            return shadowed | extra
+    return shadowed
+
+
+def _is_shadowed_type_ref(cur: Node, shadowed: frozenset[str]) -> bool:
+    if not shadowed or cur.type not in ("type_identifier", cs.TS_IDENTIFIER):
+        return False
+    parent = cur.parent
+    if parent is not None and parent.type in _QUALIFIED_PARENT_TYPES:
+        return False
+    return _text(cur) in shadowed
+
+
+def _blank_declared_fields(cur: Node, buf: bytearray, base: int) -> set[int]:
+    skip_ids: set[int] = set()
+    for field in _DECLARED_NAME_FIELDS.get(cur.type, ()):
+        for target in cur.children_by_field_name(field):
+            _blank_bytes(buf, base, target)
+            skip_ids.add(target.id)
+    return skip_ids
+
+
+def _mask_annotation_step(
+    cur: Node,
+    shadowed: frozenset[str],
+    buf: bytearray,
+    base: int,
+    stack: list[tuple[Node, frozenset[str]]],
+) -> None:
+    if cur.type in _DECLARED_NAME_NODE_TYPES or _is_shadowed_type_ref(cur, shadowed):
+        _blank_bytes(buf, base, cur)
+        return
+    if cur.type == "infer_type":
+        if cur.named_children:
+            _blank_bytes(buf, base, cur.named_children[0])
+            stack.extend((c, shadowed) for c in cur.named_children[1:])
+        return
+    if cur.type == "string" and shadowed:
+        _blank_shadowed_quoted_names(cur, shadowed, buf, base)
+    skip_ids = _blank_declared_fields(cur, buf, base)
+    for child in cur.named_children:
+        if child.id not in skip_ids:
+            stack.append((child, _child_shadowed_names(cur, child, shadowed)))
+
+
+def _mask_annotation_ast(node: Node) -> str:
+    """Decode `node` with non-type declared names blanked in place (byte-exact)."""
+    raw_bytes = node.text
+    if raw_bytes is None:
+        return safe_decode_with_fallback(node)
+    buf = bytearray(raw_bytes)
+    base = node.start_byte
+    stack: list[tuple[Node, frozenset[str]]] = [(node, _enclosing_type_params(node))]
+    while stack:
+        cur, shadowed = stack.pop()
+        _mask_annotation_step(cur, shadowed, buf, base, stack)
+    return buf.decode(cs.ENCODING_UTF8, errors="replace")
+
+
+def _node_span(node: Node | None) -> AnnotationSpan | None:
+    if node is None or not safe_decode_with_fallback(node).strip():
+        return None
+    raw = _mask_annotation_ast(node)
+    return (raw, node.start_point[0], node.start_point[1])
+
+
+def _span_of_slice(
+    raw_text: str, start_row: int, start_col: int, begin: int, end: int
+) -> SiteSpan:
+    """1-based line, 0-based UTF-8 byte column span for `raw_text[begin:end]`."""
+    prefix = raw_text[:begin]
+    nl_before = prefix.count(cs.LINE_FEED)
+    line = start_row + 1 + nl_before
+    col = (
+        len(prefix.rsplit(cs.LINE_FEED, 1)[1].encode(cs.ENCODING_UTF8))
+        if nl_before
+        else start_col + len(prefix.encode(cs.ENCODING_UTF8))
+    )
+    matched = raw_text[begin:end]
+    nl_inside = matched.count(cs.LINE_FEED)
+    end_line = line + nl_inside
+    end_col = (
+        len(matched.rsplit(cs.LINE_FEED, 1)[1].encode(cs.ENCODING_UTF8))
+        if nl_inside
+        else col + len(matched.encode(cs.ENCODING_UTF8))
+    )
+    return (line, col, end_line, end_col)
+
+
+def _site_props(site: SiteSpan) -> PropertyDict:
+    return {
+        cs.KEY_LINE: site[0],
+        cs.KEY_COL: site[1],
+        cs.KEY_END_LINE: site[2],
+        cs.KEY_END_COL: site[3],
+    }
 
 
 def _annotation_text(node: Node | None) -> str:
@@ -95,56 +397,81 @@ def _field_type(node: Node) -> str:
 
 
 def _extract_python_type_facts(node: Node) -> TypeFacts:
-    ret = _text(node.child_by_field_name(cs.FIELD_RETURN_TYPE)) or None
+    ret_node = node.child_by_field_name(cs.FIELD_RETURN_TYPE)
+    ret = _text(ret_node) or None
+    ret_span = _node_span(ret_node) if ret else None
     params = node.child_by_field_name(cs.FIELD_PARAMETERS)
     if params is None:
-        return TypeFacts(ret, None)
+        return TypeFacts(ret, None, ret_span, None)
     types: list[str] = []
+    spans: list[AnnotationSpan | None] = []
     for child in params.named_children:
         if child.type in _PY_SEPARATORS:
             continue
-        types.append(_field_type(child) if child.type in _PY_TYPED else "")
-    return TypeFacts(ret, types)
+        type_node = (
+            child.child_by_field_name(cs.FIELD_TYPE)
+            if child.type in _PY_TYPED
+            else None
+        )
+        types.append(_text(type_node))
+        spans.append(_node_span(type_node))
+    return TypeFacts(ret, types, ret_span, spans)
 
 
 def _extract_js_ts_type_facts(node: Node) -> TypeFacts:
-    ret = _annotation_text(node.child_by_field_name(cs.FIELD_RETURN_TYPE)) or None
+    ret_node = node.child_by_field_name(cs.FIELD_RETURN_TYPE)
+    ret = _annotation_text(ret_node) or None
+    ret_span = _node_span(ret_node) if ret else None
     params = node.child_by_field_name(cs.FIELD_PARAMETERS)
     if params is None:
-        return TypeFacts(ret, None)
-    types = [
-        _annotation_text(child.child_by_field_name(cs.FIELD_TYPE))
-        if child.type in _TS_TYPED
-        else ""
-        for child in params.named_children
-    ]
-    return TypeFacts(ret, types)
+        return TypeFacts(ret, None, ret_span, None)
+    types: list[str] = []
+    spans: list[AnnotationSpan | None] = []
+    for child in params.named_children:
+        type_node = (
+            child.child_by_field_name(cs.FIELD_TYPE)
+            if child.type in _TS_TYPED
+            else None
+        )
+        types.append(_annotation_text(type_node))
+        spans.append(_node_span(type_node))
+    return TypeFacts(ret, types, ret_span, spans)
 
 
 def _extract_go_type_facts(node: Node) -> TypeFacts:
-    ret = _text(node.child_by_field_name(cs.FIELD_RESULT)) or None
+    ret_node = node.child_by_field_name(cs.FIELD_RESULT)
+    ret = _text(ret_node) or None
+    ret_span = _node_span(ret_node) if ret else None
     params = node.child_by_field_name(cs.FIELD_PARAMETERS)
     if params is None:
-        return TypeFacts(ret, None)
+        return TypeFacts(ret, None, ret_span, None)
     types: list[str] = []
+    spans: list[AnnotationSpan | None] = []
     for child in params.named_children:
         if child.type not in _GO_PARAMS:
             continue
-        type_text = _field_type(child)
+        type_node = child.child_by_field_name(cs.FIELD_TYPE)
+        type_text = _text(type_node)
         if child.type == cs.TS_GO_VARIADIC_PARAMETER_DECLARATION:
             type_text = f"{cs.LANG_ELLIPSIS}{type_text}"
+        type_span = _node_span(type_node)
         # `a, b int` declares two parameters of one type; `int` alone one.
         names = [c for c in child.children if c.type == cs.TS_IDENTIFIER]
-        types.extend([type_text] * max(1, len(names)))
-    return TypeFacts(ret, types)
+        count = max(1, len(names))
+        types.extend([type_text] * count)
+        spans.extend([type_span] * count)
+    return TypeFacts(ret, types, ret_span, spans)
 
 
 def _extract_java_type_facts(node: Node) -> TypeFacts:
-    ret = _field_type(node) or None
+    ret_node = node.child_by_field_name(cs.FIELD_TYPE)
+    ret = _text(ret_node) or None
+    ret_span = _node_span(ret_node) if ret else None
     params = node.child_by_field_name(cs.FIELD_PARAMETERS)
     if params is None:
-        return TypeFacts(ret, None)
+        return TypeFacts(ret, None, ret_span, None)
     types: list[str] = []
+    spans: list[AnnotationSpan | None] = []
     for child in params.named_children:
         if child.type not in _JAVA_PARAMS:
             continue
@@ -161,23 +488,32 @@ def _extract_java_type_facts(node: Node) -> TypeFacts:
                 None,
             )
             types.append(f"{_text(inner)}{cs.LANG_ELLIPSIS}")
+            spans.append(_node_span(inner))
         else:
-            types.append(_field_type(child))
-    return TypeFacts(ret, types)
+            type_node = child.child_by_field_name(cs.FIELD_TYPE)
+            types.append(_text(type_node))
+            spans.append(_node_span(type_node))
+    return TypeFacts(ret, types, ret_span, spans)
 
 
 def _extract_rust_type_facts(node: Node) -> TypeFacts:
-    ret = _text(node.child_by_field_name(cs.FIELD_RETURN_TYPE)) or None
+    ret_node = node.child_by_field_name(cs.FIELD_RETURN_TYPE)
+    ret = _text(ret_node) or None
+    ret_span = _node_span(ret_node) if ret else None
     params = node.child_by_field_name(cs.FIELD_PARAMETERS)
     if params is None:
-        return TypeFacts(ret, None)
+        return TypeFacts(ret, None, ret_span, None)
     types: list[str] = []
+    spans: list[AnnotationSpan | None] = []
     for child in params.named_children:
         if child.type == cs.TS_RS_PARAMETER:
-            types.append(_field_type(child))
+            type_node = child.child_by_field_name(cs.FIELD_TYPE)
+            types.append(_text(type_node))
+            spans.append(_node_span(type_node))
         elif child.type == cs.TS_RS_SELF_PARAMETER:
             types.append("")
-    return TypeFacts(ret, types)
+            spans.append(None)
+    return TypeFacts(ret, types, ret_span, spans)
 
 
 def _extract_csharp_type_facts(node: Node) -> TypeFacts:
@@ -185,24 +521,31 @@ def _extract_csharp_type_facts(node: Node) -> TypeFacts:
     if returns is None:
         returns = node.child_by_field_name(cs.FIELD_TYPE)
     ret = _text(returns) or None
+    ret_span = _node_span(returns) if ret else None
     params = node.child_by_field_name(cs.FIELD_PARAMETERS)
     if params is None:
-        return TypeFacts(ret, None)
+        return TypeFacts(ret, None, ret_span, None)
     types: list[str] = []
+    spans: list[AnnotationSpan | None] = []
     for child in params.named_children:
         if child.type == cs.TS_CSHARP_PARAMETER:
-            types.append(_field_type(child))
+            type_node = child.child_by_field_name(cs.FIELD_TYPE)
+            types.append(_text(type_node))
+            spans.append(_node_span(type_node))
         elif child.type == cs.TS_CSHARP_ARRAY_TYPE:
             # `params Item[] items`: the grammar puts the modifier, the
             # array_type and the identifier straight under the list.
             types.append(f"{cs.CSHARP_PARAMS_PREFIX}{_text(child)}")
-    return TypeFacts(ret, types)
+            spans.append(_node_span(child))
+    return TypeFacts(ret, types, ret_span, spans)
 
 
 def _extract_c_cpp_type_facts(node: Node) -> TypeFacts:
     # Best effort: the declared type specifier, without declarator-level
     # pointers or references; parameters are left to the C++ frontend.
-    return TypeFacts(_field_type(node) or None, None)
+    ret_node = node.child_by_field_name(cs.FIELD_TYPE)
+    ret = _text(ret_node) or None
+    return TypeFacts(ret, None, _node_span(ret_node) if ret else None, None)
 
 
 def _extract_c_type_facts(node: Node) -> TypeFacts:
@@ -237,6 +580,34 @@ def extract_type_facts(node: Node, language: cs.SupportedLanguage | None) -> Typ
         return NO_TYPE_FACTS
 
 
+def recover_type_facts_at_line(
+    root_node: Node,
+    language: cs.SupportedLanguage,
+    fact: PendingTypeFact,
+) -> TypeFacts | None:
+    """Recover AST annotation spans for a requeued unchanged definition."""
+    if language not in _EXTRACTORS or fact.start_line is None:
+        return None
+    target_row = fact.start_line - 1
+    matches: list[TypeFacts] = []
+    stack = [root_node]
+    while stack:
+        cur = stack.pop()
+        if cur.end_point[0] < target_row or cur.start_point[0] > target_row:
+            continue
+        if cur.start_point[0] == target_row and (
+            fact.start_col is None or cur.start_point[1] == fact.start_col
+        ):
+            facts = extract_type_facts(cur, language)
+            if (
+                facts.return_type == fact.return_type
+                and facts.param_types == fact.param_types
+            ):
+                matches.append(facts)
+        stack.extend(reversed(cur.named_children))
+    return matches[0] if len(matches) == 1 else None
+
+
 def type_facts_props(facts: TypeFacts) -> dict[str, str | list[str]]:
     props: dict[str, str | list[str]] = {}
     if facts.return_type is not None:
@@ -261,6 +632,18 @@ def type_reference_names(annotation: str) -> list[str]:
     return list(seen)
 
 
+def _normalize_type_ref_name(raw: str, *, is_csharp: bool) -> str:
+    if is_csharp:
+        compact = "".join(raw.split())
+        if compact.startswith(_CSHARP_GLOBAL_ROOT):
+            rest = compact[len(_CSHARP_GLOBAL_ROOT) :].replace(
+                cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT
+            )
+            return f"{_CSHARP_GLOBAL_ROOT}{rest}"
+        return compact.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+    return raw.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+
+
 def csharp_type_reference_names(annotation: str) -> list[tuple[str, int]]:
     """`type_reference_names` for C#, each name with its written arity.
 
@@ -268,8 +651,8 @@ def csharp_type_reference_names(annotation: str) -> list[tuple[str, int]]:
     and `int` 0: `PB` and `PB<T>` are two types (issue #2579).
     """
     seen: dict[tuple[str, int], None] = {}
-    for match in _TYPE_NAME_RE.finditer(annotation):
-        name = match.group(0).replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+    for match in _CSHARP_TYPE_NAME_RE.finditer(annotation):
+        name = _normalize_type_ref_name(match.group(0), is_csharp=True)
         arity = csharp_utils.type_argument_count(annotation[match.end() :])
         seen.setdefault((name, arity), None)
     return list(seen)
@@ -300,16 +683,42 @@ def queue_type_facts(
             facts.return_type,
             facts.param_types,
             path,
+            return_span=facts.return_span,
+            param_spans=(
+                tuple(facts.param_spans) if facts.param_spans is not None else None
+            ),
         )
     )
 
 
-def _resolved_by(name: str, resolved_targets: frozenset[str]) -> list[str]:
+def _resolved_by(
+    name: str,
+    resolved_targets: frozenset[str],
+    csharp_class_namespaced: Mapping[str, str] | None = None,
+    csharp_arity: Mapping[str, int] | None = None,
+    arity: int | None = None,
+) -> list[str]:
     # The targets a name was already bound to through its file's imports at
     # the last parse; see PendingTypeFact.resolved_returns (issue #3007). A
     # bare `Match` is one binding in its file, so a target of that name is
     # it; a qualified `crate::later::Match` is bound only by a target it
-    # spells the tail of, never by an edge to `matcher::Match`.
+    # spells the tail of, never by an edge to `matcher::Match`. A C#
+    # `global::` path is bound only by a target whose exact global-namespace
+    # form (and written generic arity, when known) equals what follows `global::`.
+    if name.startswith(_CSHARP_GLOBAL_ROOT):
+        if not csharp_class_namespaced:
+            return []
+        target_ns = name[len(_CSHARP_GLOBAL_ROOT) :]
+        return [
+            target
+            for target in resolved_targets
+            if csharp_class_namespaced.get(target) == target_ns
+            and (
+                arity is None
+                or (csharp_arity.get(target, 0) if csharp_arity is not None else 0)
+                == arity
+            )
+        ]
     tail = name.removeprefix(_RUST_CRATE_ROOT)
     return [
         target
@@ -336,7 +745,10 @@ class TypeReferenceResolver:
         self._csharp_arity = csharp_generic_arity or {}
         self._unparsed: Container[str] = frozenset()
         self._restore_imports: Callable[[str], None] | None = None
+        self._recover_facts: Callable[[PendingTypeFact], TypeFacts | None] | None = None
         self._imports_tried: set[str] = set()
+        self._csharp_namespaced_qns: Mapping[str, Iterable[str]] = {}
+        self._csharp_class_namespaced: Mapping[str, str] = {}
 
     def _is_type(self, qn: str) -> bool:
         # An annotation is a type position: a TS `type`/`interface` sharing
@@ -355,17 +767,34 @@ class TypeReferenceResolver:
         """
         self._partial_groups = partial_groups
 
+    def join_csharp_namespaces(
+        self,
+        namespaced_qns: Mapping[str, Iterable[str]],
+        class_namespaced: Mapping[str, str],
+    ) -> None:
+        """Authoritative C# declared-namespace maps for `global::` resolution."""
+        self._csharp_namespaced_qns = namespaced_qns
+        self._csharp_class_namespaced = class_namespaced
+
     def join_unparsed(
         self,
         unparsed: Container[str],
         restore_imports: Callable[[str], None] | None = None,
+        recover_facts: Callable[[PendingTypeFact], TypeFacts | None] | None = None,
     ) -> None:
         """The definitions an incremental run restored from the graph rather
         than parsed: those of every file it left unchanged. `restore_imports`
         loads the imports of such a file, which that run did not parse, by
-        its module qn."""
+        its module qn. `recover_facts` extracts AST annotation spans on demand
+        when a requeued definition first resolves a newly added type."""
         self._unparsed = unparsed
         self._restore_imports = restore_imports
+        self._recover_facts = recover_facts
+
+    def recover_type_facts(self, fact: PendingTypeFact) -> TypeFacts | None:
+        if self._recover_facts is None:
+            return None
+        return self._recover_facts(fact)
 
     def _imports_loaded(self, module_qn: str) -> bool:
         """Whether `module_qn`'s imports were missing and are held now."""
@@ -384,6 +813,17 @@ class TypeReferenceResolver:
 
     def has_imports(self, module_qn: str) -> bool:
         return module_qn in self._imports
+
+    def imports_for(self, module_qn: str) -> Mapping[str, str]:
+        return self._imports.get(module_qn, {})
+
+    def ensure_imports(self, module_qn: str) -> Mapping[str, str]:
+        self._imports_loaded(module_qn)
+        return self._imports.get(module_qn, {})
+
+    def defines_in_module(self, module_qn: str, name: str) -> bool:
+        qn = f"{module_qn}{cs.SEPARATOR_DOT}{name}"
+        return self._registry.get(qn) is not None or self._is_type(qn)
 
     def _every_part(self, types: Mapping[str, None]) -> list[str]:
         # A reference to a partial type names every part, not one chosen
@@ -451,8 +891,12 @@ class TypeReferenceResolver:
         `arity` is a C# reference's written type-argument count: `PB` and
         `PB<T>` are two types (issue #2579), so a declaration of that arity
         is looked for first. None of that arity is no reason to drop the name,
-        so the search then runs as for any other language.
+        so the search then runs as for any other language — except for a
+        C# `global::` reference, which is exact at the written arity so an
+        external `global::Store<T>` never hijacks a local non-generic `Store`.
         """
+        if name.startswith(_CSHARP_GLOBAL_ROOT):
+            return self._resolve_csharp_global(name[len(_CSHARP_GLOBAL_ROOT) :], arity)
         if arity is not None:
             found = self._resolve(name, module_qn, arity)
             if found is not None:
@@ -464,7 +908,23 @@ class TypeReferenceResolver:
             return False
         return arity is None or self._csharp_arity.get(qn, 0) == arity
 
+    def _resolve_csharp_global(self, target: str, arity: int | None) -> str | None:
+        matches = [
+            qn
+            for qn in self._csharp_namespaced_qns.get(target, ())
+            if qn.startswith(self._prefix) and self._fits(qn, arity)
+        ]
+        if not matches:
+            return None
+        groups = {
+            min(group) if (group := self._partial_groups.get(qn)) else qn
+            for qn in matches
+        }
+        return next(iter(groups)) if len(groups) == 1 else None
+
     def _resolve(self, name: str, module_qn: str, arity: int | None) -> str | None:
+        if name.startswith(_CSHARP_GLOBAL_ROOT):
+            return self._resolve_csharp_global(name[len(_CSHARP_GLOBAL_ROOT) :], arity)
         # A crate-root path is absolute: it must not bind to a nearer module
         # that happens to share the tail, so the scoped walk is skipped and
         # only the unique-suffix match below decides.
@@ -499,6 +959,45 @@ class TypeReferenceResolver:
             return None
         return ranked[0]
 
+    def resolve_one_name(
+        self,
+        name: str,
+        arity: int | None,
+        module_qn: str,
+        resolved_targets: frozenset[str] = frozenset(),
+        requeued: bool = False,
+    ) -> list[str]:
+        found: dict[str, None] = {}
+        if bound := _resolved_by(
+            name,
+            resolved_targets,
+            self._csharp_class_namespaced,
+            self._csharp_arity,
+            arity,
+        ):
+            # The binding stands, but a partial type's parts come and go
+            # with their files: `_every_part` names the ones there are now.
+            found.update(
+                dict.fromkeys(
+                    qn
+                    for qn in bound
+                    if qn in self._partial_groups and self._is_type(qn)
+                )
+            )
+            return self._every_part(found)
+        qn = self.resolve(name, module_qn, arity)
+        # A requeued annotation's file was not parsed, so its imports may
+        # not be held, and without them the type reached is only the
+        # nearest same-named guess: `from matcher.core import Match as
+        # Bar` reached another file's `Bar` (#3007 review). They are
+        # loaded once such a name reaches a type, and the name resolved
+        # again as a fresh index resolves it.
+        if qn is not None and requeued and self._imports_loaded(module_qn):
+            qn = self.resolve(name, module_qn, arity)
+        if qn is not None:
+            found.setdefault(qn, None)
+        return self._every_part(found)
+
     def resolve_annotation(
         self,
         annotation: str,
@@ -516,29 +1015,11 @@ class TypeReferenceResolver:
         )
         found: dict[str, None] = {}
         for name, arity in written:
-            if bound := _resolved_by(name, resolved_targets):
-                # The binding stands, but a partial type's parts come and go
-                # with their files: `_every_part` names the ones there are now.
-                found.update(
-                    dict.fromkeys(
-                        qn
-                        for qn in bound
-                        if qn in self._partial_groups and self._is_type(qn)
-                    )
-                )
-                continue
-            qn = self.resolve(name, module_qn, arity)
-            # A requeued annotation's file was not parsed, so its imports may
-            # not be held, and without them the type reached is only the
-            # nearest same-named guess: `from matcher.core import Match as
-            # Bar` reached another file's `Bar` (#3007 review). They are
-            # loaded once such a name reaches a type, and the name resolved
-            # again as a fresh index resolves it.
-            if qn is not None and requeued and self._imports_loaded(module_qn):
-                qn = self.resolve(name, module_qn, arity)
-            if qn is not None:
+            for qn in self.resolve_one_name(
+                name, arity, module_qn, resolved_targets, requeued
+            ):
                 found.setdefault(qn, None)
-        return self._every_part(found)
+        return list(found)
 
     def label_for(self, qn: str) -> str:
         return str(self._registry.type_kind(qn))
@@ -553,6 +1034,243 @@ def _target_spec(
 type _TypeEdgeMemo = dict[
     tuple[str, str, str | None, frozenset[str], bool, bool], list[str]
 ]
+type _NameMemo = dict[
+    tuple[str, int | None, str, frozenset[str], bool, bool], list[str]
+]
+
+
+def _resolve_name_cached(
+    resolver: TypeReferenceResolver,
+    name_memo: _NameMemo,
+    name: str,
+    arity: int | None,
+    module_qn: str,
+    resolved_targets: frozenset[str],
+    requeued: bool,
+) -> list[str]:
+    key = (
+        name,
+        arity,
+        module_qn,
+        resolved_targets,
+        requeued,
+        resolver.has_imports(module_qn),
+    )
+    targets = name_memo.get(key)
+    if targets is None:
+        targets = resolver.resolve_one_name(
+            name, arity, module_qn, resolved_targets, requeued
+        )
+        name_memo[key] = targets
+    return targets
+
+
+_JS_TS_STRING_LITERAL_RE = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+_GO_STRING_LITERAL_RE = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`")
+_PY_SPECIAL_SUBSCRIPT_RE = re.compile(r"\b(Literal|Annotated)\s*\[")
+
+
+def _blank_span(chars: list[str], start: int, end: int) -> None:
+    for idx in range(start, end):
+        if chars[idx] != "\n":
+            chars[idx] = " "
+
+
+def _advance_string(text: str, idx: int) -> int:
+    quote = text[idx]
+    idx += 1
+    while idx < len(text):
+        ch = text[idx]
+        if ch == "\\":
+            idx += 2
+            continue
+        if ch == quote:
+            return idx + 1
+        idx += 1
+    return idx
+
+
+def _find_matching_bracket(text: str, open_idx: int) -> int:
+    depth = 1
+    idx = open_idx + 1
+    while idx < len(text):
+        ch = text[idx]
+        if ch in ("'", '"'):
+            idx = _advance_string(text, idx)
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return idx
+        idx += 1
+    return len(text)
+
+
+def _first_top_level_comma(text: str, start: int, end: int) -> int | None:
+    depth = 0
+    idx = start
+    while idx < end:
+        ch = text[idx]
+        if ch in ("'", '"'):
+            idx = _advance_string(text, idx)
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            return idx
+        idx += 1
+    return None
+
+
+_JS_TS_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+
+
+def _blank_regex_matches(pattern: re.Pattern[str], raw_text: str) -> str:
+    return pattern.sub(
+        lambda m: "".join("\n" if c == "\n" else " " for c in m.group(0)),
+        raw_text,
+    )
+
+
+_PY_SUBSCRIPT_HEAD_RE = re.compile(r"\b([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*\[")
+_PY_TYPING_MODULES = frozenset({"typing", "typing_extensions"})
+_PY_LITERAL_TARGETS = frozenset({"typing.Literal", "typing_extensions.Literal"})
+_PY_ANNOTATED_TARGETS = frozenset({"typing.Annotated", "typing_extensions.Annotated"})
+
+
+def _record_python_special_import(
+    local: str,
+    target: str,
+    imports: Mapping[str, str],
+    literal: set[str],
+    annotated: set[str],
+) -> None:
+    if local.startswith("*"):
+        if target in _PY_TYPING_MODULES:
+            if "Literal" not in imports:
+                literal.add("Literal")
+            if "Annotated" not in imports:
+                annotated.add("Annotated")
+        return
+    if target in _PY_LITERAL_TARGETS:
+        literal.add(local)
+    elif target in _PY_ANNOTATED_TARGETS:
+        annotated.add(local)
+    elif target in _PY_TYPING_MODULES:
+        literal.add(f"{local}.Literal")
+        annotated.add(f"{local}.Annotated")
+
+
+def _python_special_subscript_heads(
+    resolver: TypeReferenceResolver,
+    module_qn: str,
+    imports: Mapping[str, str] | None,
+) -> tuple[frozenset[str], frozenset[str]]:
+    literal: set[str] = set()
+    annotated: set[str] = set()
+    if imports:
+        for local, target in imports.items():
+            _record_python_special_import(local, target, imports, literal, annotated)
+    literal = {
+        h
+        for h in literal
+        if not resolver.defines_in_module(module_qn, h.split(cs.SEPARATOR_DOT, 1)[0])
+    }
+    annotated = {
+        h
+        for h in annotated
+        if not resolver.defines_in_module(module_qn, h.split(cs.SEPARATOR_DOT, 1)[0])
+    }
+    return frozenset(literal), frozenset(annotated)
+
+
+def _mask_python_special_subscripts(
+    raw_text: str,
+    literal_heads: frozenset[str],
+    annotated_heads: frozenset[str],
+) -> str:
+    chars = list(raw_text)
+    for match in _PY_SUBSCRIPT_HEAD_RE.finditer(raw_text):
+        if chars[match.start()] == " " or chars[match.end() - 1] == " ":
+            continue
+        head = re.sub(r"\s+", "", match.group(1))
+        if head not in literal_heads and head not in annotated_heads:
+            continue
+        open_idx = match.end() - 1
+        close_idx = _find_matching_bracket(raw_text, open_idx)
+        if head in literal_heads:
+            _blank_span(chars, open_idx + 1, close_idx)
+        elif (
+            comma := _first_top_level_comma(raw_text, open_idx + 1, close_idx)
+        ) is not None:
+            _blank_span(chars, comma, close_idx)
+    return "".join(chars)
+
+
+def _mask_non_type_spans(
+    raw_text: str,
+    path: str | None,
+    resolver: TypeReferenceResolver,
+    module_qn: str,
+    imports: Mapping[str, str] | None = None,
+) -> str:
+    """Blank literal values and annotation metadata while preserving offsets."""
+    if path is not None:
+        if path.endswith(_JS_TS_SUFFIXES):
+            return _blank_regex_matches(_JS_TS_STRING_LITERAL_RE, raw_text)
+        if path.endswith(cs.EXT_GO):
+            return _blank_regex_matches(_GO_STRING_LITERAL_RE, raw_text)
+        if not path.endswith((cs.EXT_PY, cs.EXT_PYI)):
+            return raw_text
+    literal_heads, annotated_heads = _python_special_subscript_heads(
+        resolver, module_qn, imports
+    )
+    if not literal_heads and not annotated_heads:
+        return raw_text
+    return _mask_python_special_subscripts(raw_text, literal_heads, annotated_heads)
+
+
+def _resolve_span_sites(
+    resolver: TypeReferenceResolver,
+    name_memo: _NameMemo,
+    span: AnnotationSpan,
+    module_qn: str,
+    path: str | None,
+    resolved_targets: frozenset[str],
+    requeued: bool,
+) -> list[tuple[str, SiteSpan]]:
+    raw_text, start_row, start_col = span
+    is_csharp = path is not None and path.endswith(cs.EXT_CS)
+    imports = (
+        resolver.ensure_imports(module_qn)
+        if requeued
+        else resolver.imports_for(module_qn)
+    )
+    searchable = _mask_non_type_spans(raw_text, path, resolver, module_qn, imports)
+    found: list[tuple[str, SiteSpan]] = []
+    pattern = _CSHARP_TYPE_NAME_RE if is_csharp else _TYPE_NAME_RE
+    for match in pattern.finditer(searchable):
+        name = _normalize_type_ref_name(match.group(0), is_csharp=is_csharp)
+        arity = (
+            csharp_utils.type_argument_count(raw_text[match.end() :])
+            if is_csharp
+            else None
+        )
+        targets = _resolve_name_cached(
+            resolver, name_memo, name, arity, module_qn, resolved_targets, requeued
+        )
+        if not targets:
+            continue
+        site = _span_of_slice(
+            raw_text, start_row, start_col, match.start(), match.end()
+        )
+        for target_qn in targets:
+            found.append((target_qn, site))
+    return found
 
 
 def _resolve_annotation_cached(
@@ -586,56 +1304,161 @@ def _resolve_annotation_cached(
     return targets
 
 
+class _EmitContext(NamedTuple):
+    resolver: TypeReferenceResolver
+    ingestor: IngestorProtocol
+    memo: _TypeEdgeMemo
+    name_memo: _NameMemo
+
+
+def _recover_once(
+    resolver: TypeReferenceResolver,
+    fact: PendingTypeFact,
+    cache: list[TypeFacts | None],
+) -> TypeFacts | None:
+    if not cache:
+        cache.append(resolver.recover_type_facts(fact))
+    return cache[0]
+
+
+def _emit_located_edges(
+    ctx: _EmitContext,
+    fact: PendingTypeFact,
+    rel_type: cs.RelationshipType,
+    spans: Iterable[AnnotationSpan | None],
+    resolved_targets: frozenset[str],
+) -> int:
+    requeued = ctx.resolver.is_unparsed(fact.qualified_name)
+    located: list[tuple[str, SiteSpan]] = []
+    seen_located: set[tuple[str, SiteSpan]] = set()
+    for span in spans:
+        if span is None:
+            continue
+        for target_qn, site in _resolve_span_sites(
+            ctx.resolver,
+            ctx.name_memo,
+            span,
+            fact.module_qn,
+            fact.path,
+            resolved_targets,
+            requeued,
+        ):
+            if requeued and target_qn in resolved_targets:
+                continue
+            entry = (target_qn, site)
+            if entry not in seen_located:
+                seen_located.add(entry)
+                located.append(entry)
+    source = (fact.label, cs.KEY_QUALIFIED_NAME, fact.qualified_name)
+    for target_qn, site in located:
+        ctx.ingestor.ensure_relationship_batch(
+            source,
+            rel_type,
+            _target_spec(ctx.resolver, target_qn),
+            _site_props(site),
+        )
+    return len(located)
+
+
 def _emit_returns(
     fact: PendingTypeFact,
-    resolver: TypeReferenceResolver,
-    ingestor: IngestorProtocol,
-    source: tuple[str, str, str],
-    memo: _TypeEdgeMemo,
+    ctx: _EmitContext,
+    recovered: list[TypeFacts | None],
 ) -> int:
     if fact.return_type is None:
         return 0
-    targets = _resolve_annotation_cached(
-        resolver,
-        memo,
-        fact.return_type,
-        fact.module_qn,
-        fact.path,
-        fact.resolved_returns,
-        resolver.is_unparsed(fact.qualified_name),
-    )
+    if fact.return_span is not None:
+        return _emit_located_edges(
+            ctx,
+            fact,
+            cs.RelationshipType.RETURNS,
+            (fact.return_span,),
+            fact.resolved_returns,
+        )
+    requeued = ctx.resolver.is_unparsed(fact.qualified_name)
+    targets = [
+        target_qn
+        for target_qn in _resolve_annotation_cached(
+            ctx.resolver,
+            ctx.memo,
+            fact.return_type,
+            fact.module_qn,
+            fact.path,
+            fact.resolved_returns,
+            requeued,
+        )
+        if not (requeued and target_qn in fact.resolved_returns)
+    ]
+    if not targets:
+        return 0
+    if (facts := _recover_once(ctx.resolver, fact, recovered)) is not None and (
+        facts.return_span is not None
+    ):
+        return _emit_located_edges(
+            ctx,
+            fact,
+            cs.RelationshipType.RETURNS,
+            (facts.return_span,),
+            fact.resolved_returns,
+        )
+    source = (fact.label, cs.KEY_QUALIFIED_NAME, fact.qualified_name)
     for target_qn in targets:
-        ingestor.ensure_relationship_batch(
-            source, cs.RelationshipType.RETURNS, _target_spec(resolver, target_qn)
+        ctx.ingestor.ensure_relationship_batch(
+            source,
+            cs.RelationshipType.RETURNS,
+            _target_spec(ctx.resolver, target_qn),
         )
     return len(targets)
 
 
 def _emit_accepts(
     fact: PendingTypeFact,
-    resolver: TypeReferenceResolver,
-    ingestor: IngestorProtocol,
-    source: tuple[str, str, str],
-    memo: _TypeEdgeMemo,
+    ctx: _EmitContext,
+    recovered: list[TypeFacts | None],
 ) -> int:
+    if fact.param_spans is not None:
+        return _emit_located_edges(
+            ctx,
+            fact,
+            cs.RelationshipType.ACCEPTS,
+            fact.param_spans,
+            fact.resolved_accepts,
+        )
+    requeued = ctx.resolver.is_unparsed(fact.qualified_name)
     accepted: dict[str, None] = {}
-    requeued = resolver.is_unparsed(fact.qualified_name)
     for annotation in fact.param_types or ():
         if not annotation:
             continue
         for target_qn in _resolve_annotation_cached(
-            resolver,
-            memo,
+            ctx.resolver,
+            ctx.memo,
             annotation,
             fact.module_qn,
             fact.path,
             fact.resolved_accepts,
             requeued,
         ):
+            if requeued and target_qn in fact.resolved_accepts:
+                continue
             accepted.setdefault(target_qn, None)
+    if not accepted:
+        return 0
+    if (facts := _recover_once(ctx.resolver, fact, recovered)) is not None and (
+        facts.param_spans is not None
+    ):
+        return _emit_located_edges(
+            ctx,
+            fact,
+            cs.RelationshipType.ACCEPTS,
+            facts.param_spans,
+            fact.resolved_accepts,
+        )
+    source = (fact.label, cs.KEY_QUALIFIED_NAME, fact.qualified_name)
     for target_qn in accepted:
-        ingestor.ensure_relationship_batch(
-            source, cs.RelationshipType.ACCEPTS, _target_spec(resolver, target_qn)
+        ctx.ingestor.ensure_relationship_batch(
+            source,
+            cs.RelationshipType.ACCEPTS,
+            _target_spec(ctx.resolver, target_qn),
         )
     return len(accepted)
 
@@ -652,12 +1475,12 @@ def emit_type_edges(
     module just as `emit_of_type_edges` does (issue #3823). Returns the number
     of edges.
     """
-    memo: _TypeEdgeMemo = {}
+    ctx = _EmitContext(resolver, ingestor, {}, {})
     emitted = 0
     for fact in pending:
-        source = (fact.label, cs.KEY_QUALIFIED_NAME, fact.qualified_name)
-        emitted += _emit_returns(fact, resolver, ingestor, source, memo)
-        emitted += _emit_accepts(fact, resolver, ingestor, source, memo)
+        recovered: list[TypeFacts | None] = []
+        emitted += _emit_returns(fact, ctx, recovered)
+        emitted += _emit_accepts(fact, ctx, recovered)
     pending.clear()
     return emitted
 

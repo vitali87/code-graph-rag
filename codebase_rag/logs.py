@@ -525,6 +525,8 @@ PY_ENCODING_BOM_CONFLICT = (
     "{path}: a UTF-8 byte-order mark overrides the declared encoding "
     "{codec!r}; reading it as UTF-8"
 )
+CODE_RETRIEVER_DECODE_WARNING = "[CodeRetriever] Could not decode {path}: {error}"
+AST_GREP_SKIPPED_UNDECODABLE = "ast-grep skipped undecodable file {path}: {error}"
 REINGEST_UNREADABLE = (
     "Re-ingest could not read {path} after classifying it from disk "
     "({error}); it is not reported as re-parsed"
@@ -1355,6 +1357,11 @@ MCP_HTTP_EXPOSURE_REFUSED = (
 )
 MCP_HTTP_SERVER_READY = (
     "[GraphCode MCP] HTTP server ready. MCP endpoint: http://{host}:{port}/mcp"
+)
+MCP_HTTP_UNAUTHENTICATED_LOOPBACK = (
+    "[GraphCode MCP] Running without MCP_HTTP_AUTH_TOKEN on {host}:{port}; "
+    "relying on loopback binding and Host/Origin DNS-rebinding checks. "
+    "Set MCP_HTTP_AUTH_TOKEN to require bearer authentication."
 )
 
 # Incremental update logs

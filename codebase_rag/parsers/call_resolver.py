@@ -697,12 +697,18 @@ class CallResolver:
         self._field_bindings.setdefault((class_qn, field), set()).add(func_qn)
         self._field_to_classes.setdefault(field, set()).add(class_qn)
 
-    def callable_field_targets(
+    def callable_field_targets_with_provenance(
         self, field: str, recv_type: str | None = None
-    ) -> set[str]:
+    ) -> tuple[set[str], bool]:
+        """Return `(targets, used_fallback)` for a callable struct field.
+
+        `used_fallback` is True when `recv_type` did not match a single
+        declaring class and resolution fell back to the sole class declaring
+        `field` by name alone.
+        """
         classes = self._field_to_classes.get(field)
         if not classes:
-            return set()
+            return set(), False
         if recv_type:
             simple = recv_type.rsplit(cs.SEPARATOR_DOT, 1)[-1]
             matched = [
@@ -711,12 +717,17 @@ class CallResolver:
                 if qn == recv_type or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1] == simple
             ]
             if len(matched) == 1:
-                return self._field_bindings.get((matched[0], field), set())
+                return self._field_bindings.get((matched[0], field), set()), False
         # Receiver type unknown or ambiguous: only resolve when exactly one
         # class declares this callable field, so the targets are unambiguous.
         if len(classes) == 1:
-            return self._field_bindings.get((next(iter(classes)), field), set())
-        return set()
+            return self._field_bindings.get((next(iter(classes)), field), set()), True
+        return set(), False
+
+    def callable_field_targets(
+        self, field: str, recv_type: str | None = None
+    ) -> set[str]:
+        return self.callable_field_targets_with_provenance(field, recv_type)[0]
 
     def _resolve_class_qn_from_type(
         self, var_type: str, import_map: dict[str, str], module_qn: str
@@ -6397,6 +6408,7 @@ class CallResolver:
                 qn
                 for qn in matches
                 if self.function_registry[qn] != cs.NodeLabel.METHOD.value
+                and cs.LUA_METHOD_SEPARATOR not in qn
             ]
         elif caller_language == cs.SupportedLanguage.PYTHON:
             # A bare Python name is looked up in local, enclosing, global and
