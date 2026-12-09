@@ -719,6 +719,9 @@ class _StatefulIngestor:
                             cs.KEY_FROM_QN: _result(fv),
                             cs.KEY_FROM_PATH: _result(props.get(cs.KEY_PATH)),
                             cs.KEY_TO_QN: _result(tv),
+                            cs.KEY_TO_PATH: _result(
+                                self.nodes.get((tl, tv), {}).get(cs.KEY_PATH)
+                            ),
                             cs.KEY_IMPORTED_NAME: _result(
                                 self.props_for(edge).get(cs.KEY_IMPORTED_NAME)
                             ),

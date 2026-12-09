@@ -44,6 +44,12 @@ from .graph_query import QueryFn, _longer_project_prefixes, _opt_int, _prefix
 from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .parser_loader import load_parsers
 from .types_defs import PropertyDict, ReingestReport, ResultRow
+from .unresolved_references import (
+    UnresolvedReference,
+)
+from .unresolved_references import (
+    unresolved_references as _unresolved_references,
+)
 from .utils.source_encoding import grammar_bytes, source_codec
 
 _METHOD_LABELS = frozenset({cs.NodeLabel.METHOD.value})
@@ -320,6 +326,9 @@ class StructuralDelta(TypedDict):
     # Filled by `observe` when the caller can read the base version of each
     # file; empty otherwise.
     parse_errors: list[ParseError]
+    # First-party imports, module attributes and bare calls introduced by the
+    # edit that resolve to nothing (issue #3250).
+    unresolved_references: list[UnresolvedReference]
     reingest_ms: float
     delta_ms: float
 
@@ -620,6 +629,8 @@ def _module_imports(fetch_all: QueryFn, params: PropertyDict) -> _ModuleImports:
             eager.setdefault(source, set()).add(target)
             eager.setdefault(target, set())
         module_paths[source] = _text(row.get(cs.KEY_FROM_PATH))
+        if to_path := _text(row.get(cs.KEY_TO_PATH)):
+            module_paths.setdefault(target, to_path)
     return _ModuleImports(
         imports={qn: frozenset(targets) for qn, targets in imports.items()},
         eager={qn: frozenset(targets) for qn, targets in eager.items()},
@@ -4980,6 +4991,7 @@ def structural_delta(
     *,
     longer_project_prefixes: tuple[str, ...] | None = None,
     reshaped_renames: frozenset[tuple[str, str]] = frozenset(),
+    base_source: Callable[[str], bytes | None] | None = None,
 ) -> StructuralDelta:
     """Diff two snapshots of the same paths, then look up what they touch.
 
@@ -5017,6 +5029,12 @@ def structural_delta(
             cs.KEY_LONGER_PROJECT_PREFIXES: list(longer_prefixes),
         },
     )
+    after_bindings = _AfterBindings(
+        after,
+        set(symbols["removed"]) | {r["old"] for r in symbols["renamed"]},
+        load,
+        repo_root,
+    )
     dangling = _dangling(
         before,
         after,
@@ -5024,12 +5042,7 @@ def structural_delta(
         repo_root,
         # What the project's modules still bind after the edit, read
         # lazily, as the importer check reads it.
-        _AfterBindings(
-            after,
-            set(symbols["removed"]) | {r["old"] for r in symbols["renamed"]},
-            load,
-            repo_root,
-        ),
+        after_bindings,
     )
     gone_callers = {
         d["caller"]: _GoneCaller(target=d["target"], path=d["path"]) for d in dangling
@@ -5056,6 +5069,15 @@ def structural_delta(
         if touched or gone_callers
         else [],
         parse_errors=[],
+        unresolved_references=_unresolved_references(
+            before,
+            after,
+            symbols,
+            after_bindings,
+            repo_root,
+            base_source,
+            skipped=frozenset(report.skipped) if report else frozenset(),
+        ),
         call_sites=SiteCounts(
             before=_inbound_calls(before), after=_inbound_calls(after)
         ),
@@ -5198,11 +5220,12 @@ def observe(
         declared_renames=declared_renames,
         longer_project_prefixes=longer_prefixes,
         reshaped_renames=reshaped_renames,
+        base_source=base_source,
     )
     if base_source is not None and repo_root is not None:
         # A path the re-ingest skipped under the project's exclusions is not
         # in the graph, so its syntax is nothing the check measures.
-        skipped = set(report.skipped)
+        skipped = set(report.skipped) if report is not None else set()
         indexed = [path for path in path_list if path not in skipped]
         _report_parse_errors(
             delta,
@@ -5340,6 +5363,10 @@ def _report_parse_errors(
     ]
     delta["dangling_importers"] = [
         i for i in delta["dangling_importers"] if i["target"] not in lost
+    ]
+    broken_paths = {error["path"] for error in errors}
+    delta["unresolved_references"] = [
+        ref for ref in delta["unresolved_references"] if ref["path"] not in broken_paths
     ]
     delta["parse_errors"] = errors
 
@@ -5526,4 +5553,5 @@ def has_findings(delta: StructuralDelta) -> bool:
         or delta["arity_findings"]
         or delta["new_duplicates"]
         or delta["new_import_cycles"]
+        or any(ref["finding"] for ref in delta.get("unresolved_references", ()))
     )

@@ -11,7 +11,14 @@ from loguru import logger
 from .. import constants as cs
 from ..graph_query import QueryFn
 from ..graph_updater import ReingestAborted
-from .contract import Expectation, Reingest, Verdict, measure, verify
+from .contract import (
+    Expectation,
+    Reingest,
+    Verdict,
+    measure,
+    measuring_transaction,
+    verify,
+)
 from .patcher import Patcher
 from .transaction import (
     EditTransaction,
@@ -63,7 +70,8 @@ def _enforce(
     failure: str,
 ) -> Enforced:
     try:
-        delta = measure(fetch_all, project, repo_root, files, reingest)
+        with measuring_transaction(transaction_id):
+            delta = measure(fetch_all, project, repo_root, files, reingest)
     # The edit has landed; a graph that cannot be measured is reported, never
     # raised past the committed edit (as for change_signature and move).
     except Exception as error:  # noqa: BLE001

@@ -16,7 +16,9 @@ must introduce no duplicate group and leave every file parsing.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import NamedTuple
 
@@ -24,6 +26,7 @@ from .. import constants as cs
 from ..graph_query import QueryFn
 from ..structural_delta import StructuralDelta, TestReach, observe
 from ..types_defs import ReingestReport
+from .transaction import entry_files, load_history
 
 Reingest = Callable[[list[str]], ReingestReport]
 
@@ -648,6 +651,53 @@ def verify(
     )
 
 
+class RenameHints(NamedTuple):
+    """Explicit rename pairs supplied to `measure_transaction`."""
+
+    declared: Iterable[tuple[str, str]] = ()
+    reshaped: Iterable[tuple[str, str]] = ()
+
+
+def _transaction_base_source(
+    repo_root: Path, transaction_id: str
+) -> Callable[[str], bytes | None] | None:
+    """Read pre-edit file bytes recorded for `transaction_id`, falling back to
+    current disk bytes for untouched paths."""
+    if not transaction_id:
+        return None
+    for entry in reversed(load_history(repo_root)):
+        if str(entry.get(cs.EDIT_KEY_ID, "")) != transaction_id:
+            continue
+        bases = {staged.path: staged.before for staged in entry_files(entry)}
+
+        def _read_before(rel_path: str) -> bytes | None:
+            if rel_path in bases:
+                return bases[rel_path]
+            target = repo_root / rel_path
+            try:
+                return target.read_bytes() if target.is_file() else None
+            except OSError:
+                return None
+
+        return _read_before
+    return None
+
+
+_ACTIVE_TRANSACTION_ID: ContextVar[str] = ContextVar(
+    "_active_transaction_id", default=""
+)
+
+
+@contextmanager
+def measuring_transaction(transaction_id: str) -> Generator[None]:
+    """Bind `transaction_id` so `measure` reads its recorded pre-edit baseline."""
+    token = _ACTIVE_TRANSACTION_ID.set(transaction_id)
+    try:
+        yield
+    finally:
+        _ACTIVE_TRANSACTION_ID.reset(token)
+
+
 def measure(
     fetch_all: QueryFn,
     project_name: str,
@@ -667,6 +717,7 @@ def measure(
     the snapshots cannot pair them by shape either.
     """
     paths = sorted(set(files))
+    tx_id = _ACTIVE_TRANSACTION_ID.get()
     return observe(
         fetch_all,
         project_name,
@@ -675,4 +726,29 @@ def measure(
         repo_root=repo_root,
         declared_renames=frozenset(declared_renames),
         reshaped_renames=frozenset(reshaped_renames),
+        base_source=_transaction_base_source(repo_root, tx_id) if tx_id else None,
     )
+
+
+def measure_transaction(
+    fetch_all: QueryFn,
+    project_name: str,
+    repo_root: Path,
+    files: Iterable[str],
+    reingest: Reingest,
+    transaction_id: str,
+    renames: RenameHints | None = None,
+) -> StructuralDelta:
+    """`measure` with pre-edit baseline bytes loaded from `transaction_id`."""
+    declared = renames.declared if renames is not None else ()
+    reshaped = renames.reshaped if renames is not None else ()
+    with measuring_transaction(transaction_id):
+        return measure(
+            fetch_all,
+            project_name,
+            repo_root,
+            files,
+            reingest,
+            declared_renames=declared,
+            reshaped_renames=reshaped,
+        )

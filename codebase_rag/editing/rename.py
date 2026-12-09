@@ -74,6 +74,7 @@ from .contract import (
     Verdict,
     has_signature_qn,
     measure,
+    measuring_transaction,
     rename_expectation,
     rewrite_signature_qn,
     rewrite_signature_qn_from_params,
@@ -4198,14 +4199,15 @@ class Renamer:
             pairs, sig_pairs, sig_owners, expected_namespaces = self._declared_renames(
                 report, new_name
             )
-            delta = measure(
-                self.fetch_all,
-                self.project,
-                self.repo_root,
-                report.files,
-                self.reingest,
-                declared_renames=[*pairs, *sig_pairs],
-            )
+            with measuring_transaction(report.transaction_id):
+                delta = measure(
+                    self.fetch_all,
+                    self.project,
+                    self.repo_root,
+                    report.files,
+                    self.reingest,
+                    declared_renames=[*pairs, *sig_pairs],
+                )
         # The transaction has landed; a graph that cannot be measured is
         # reported, never raised past the committed edit.
         except Exception as error:  # noqa: BLE001
