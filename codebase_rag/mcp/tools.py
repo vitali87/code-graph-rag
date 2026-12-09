@@ -7,6 +7,7 @@ import shlex
 import sys
 import uuid
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -5704,6 +5705,67 @@ class MCPToolsRegistry:
             ),
         )
 
+    @dataclass(slots=True)
+    class _ReingestSession:
+        hydrated: bool
+        pre_marked: bool
+        hydration_purged: list[int | None]
+        defer_clear: bool
+        ran: bool = False
+        succeeded: bool = False
+        last_succeeded: bool = False
+
+    @staticmethod
+    def _check_reingest_accounted(
+        paths: list[str], report: ReingestReport, *, prior_succeeded: bool
+    ) -> None:
+        if not isinstance(report, ReingestReport):
+            return
+        expected = {Path(p).as_posix() for p in paths}
+        accounted = set(report.reparsed) | set(report.removed)
+        missing = sorted(expected - accounted)
+        if not missing:
+            return
+        from codebase_rag.editing.crud_shared import ReingestSkippedError
+
+        msg = cs.CRUD_REINGEST_SKIPPED.format(paths=", ".join(missing))
+        pre_write = (
+            not prior_succeeded
+            and not report.reparsed
+            and not report.affected
+            and not report.removed
+        )
+        raise ReingestSkippedError(msg, pre_write=pre_write)
+
+    def _release_signature_marker(
+        self,
+        project_name: str,
+        state: "_ReingestSession",
+        edits_remain: bool | None,
+        graph_incomplete: bool | None,
+    ) -> str | None:
+        if state.hydrated and any(
+            isinstance(count, int) and count > 0 for count in state.hydration_purged
+        ):
+            self._live_updater = None
+            self._invalidate_graph_for(project_name)
+            return (
+                cs.MCP_HYDRATION_PURGED_INCOMPLETE.format(project=project_name)
+                if edits_remain
+                else None
+            )
+        if not state.ran:
+            if (state.hydrated or state.pre_marked) and edits_remain is False:
+                return self._require_marker_cleared(project_name)
+            return None
+        if not state.defer_clear or graph_incomplete is not False:
+            return None
+        if state.last_succeeded:
+            return self._require_marker_cleared(project_name)
+        if self._graph_incomplete and self._incomplete_project in (None, project_name):
+            return None
+        return self._require_marker_cleared(project_name)
+
     def _signature_reingest(
         self,
         project_name: str,
@@ -5737,9 +5799,11 @@ class MCPToolsRegistry:
             hydration_purged,
             defer_clear=defer_clear,
         )
-        hydrated = guarded is not None and self._live_updater is not before
+        if guarded is None:
+            return None, lambda *_args, **_kwargs: None
+        hydrated = self._live_updater is not before
         pre_marked = False
-        if defer_clear and guarded is not None:
+        if defer_clear:
             if (
                 refusal := self._require_marker(project_name, writing=True)
             ) is not None:
@@ -5747,34 +5811,22 @@ class MCPToolsRegistry:
                     clear_errors.append(refusal)
                 return None, lambda *_args, **_kwargs: None
             pre_marked = True
-        ran = False
-        succeeded = False
-        last_succeeded = False
+        state = self._ReingestSession(
+            hydrated=hydrated,
+            pre_marked=pre_marked,
+            hydration_purged=hydration_purged,
+            defer_clear=defer_clear,
+        )
 
         def reingest(paths: list[str]) -> ReingestReport:
-            nonlocal ran, succeeded, last_succeeded
-            ran = True
-            last_succeeded = False
-            if guarded is None:
-                raise RuntimeError(cs.MCP_REINGEST_UNAVAILABLE)
+            state.ran = True
+            state.last_succeeded = False
             report = guarded(paths)
-            if isinstance(report, ReingestReport):
-                expected = {Path(p).as_posix() for p in paths}
-                accounted = set(report.reparsed) | set(report.removed)
-                missing = sorted(expected - accounted)
-                if missing:
-                    from codebase_rag.editing.crud_shared import ReingestSkippedError
-
-                    msg = cs.CRUD_REINGEST_SKIPPED.format(paths=", ".join(missing))
-                    pre_write = (
-                        not succeeded
-                        and not report.reparsed
-                        and not report.affected
-                        and not report.removed
-                    )
-                    raise ReingestSkippedError(msg, pre_write=pre_write)
-            succeeded = True
-            last_succeeded = True
+            self._check_reingest_accounted(
+                paths, report, prior_succeeded=state.succeeded
+            )
+            state.succeeded = True
+            state.last_succeeded = True
             return report
 
         def release(
@@ -5782,32 +5834,11 @@ class MCPToolsRegistry:
             *,
             graph_incomplete: bool | None = None,
         ) -> str | None:
-            if hydrated and any(
-                isinstance(count, int) and count > 0 for count in hydration_purged
-            ):
-                self._live_updater = None
-                self._invalidate_graph_for(project_name)
-                if edits_remain:
-                    return cs.MCP_HYDRATION_PURGED_INCOMPLETE.format(
-                        project=project_name
-                    )
-                return None
-            if not ran:
-                if (hydrated or pre_marked) and edits_remain is False:
-                    return self._require_marker_cleared(project_name)
-                return None
-            if not defer_clear or graph_incomplete is not False:
-                return None
-            if last_succeeded:
-                return self._require_marker_cleared(project_name)
-            if self._graph_incomplete and self._incomplete_project in (
-                None,
-                project_name,
-            ):
-                return None
-            return self._require_marker_cleared(project_name)
+            return self._release_signature_marker(
+                project_name, state, edits_remain, graph_incomplete
+            )
 
-        return (reingest if guarded is not None else None), release
+        return reingest, release
 
     def _run_change_signature(
         self,

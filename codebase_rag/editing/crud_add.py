@@ -266,7 +266,7 @@ class SymbolAdder:
             )
             if source.strip():
                 sep = newline * 2 if source.endswith(b"\n") else newline * 3
-                if source.endswith(b"\n\n") or source.endswith(b"\r\n\r\n"):
+                if source.endswith((b"\n\n", b"\r\n\r\n")):
                     sep = newline
                 block = sep + block
             edits.append(

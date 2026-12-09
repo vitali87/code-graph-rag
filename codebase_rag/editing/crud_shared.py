@@ -1213,15 +1213,12 @@ def _handle_unmeasured_crud(
     post_write: bool = False,
 ) -> CrudEnforced:
     is_skipped = isinstance(error, ReingestSkippedError)
-    pre_write = (
-        False
-        if post_write
-        else (
-            error.pre_write
-            if isinstance(error, ReingestSkippedError)
-            else isinstance(error, ReingestAborted)
-        )
-    )
+    if post_write:
+        pre_write = False
+    elif isinstance(error, ReingestSkippedError):
+        pre_write = error.pre_write
+    else:
+        pre_write = isinstance(error, ReingestAborted)
     verdict = (
         Verdict(ok=False, failures=(str(error),), affected_tests=(), delta=None)
         if is_skipped

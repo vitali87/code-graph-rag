@@ -75,10 +75,11 @@ def _identifier_uses(root: Node, name: str) -> bool:
     """Whether `name` still appears as a code identifier (excluding plain strings)."""
     for n in _walk(root):
         if (
-            n.type in _IDENTIFIERS or n.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER
-        ) and _text(n) == name:
-            if _read_field(n) not in _NON_READ_FIELDS:
-                return True
+            (n.type in _IDENTIFIERS or n.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER)
+            and _text(n) == name
+            and _read_field(n) not in _NON_READ_FIELDS
+        ):
+            return True
     return False
 
 
