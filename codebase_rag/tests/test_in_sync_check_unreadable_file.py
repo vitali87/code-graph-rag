@@ -7,12 +7,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import graph_updater as gu
 from codebase_rag.checkout_state import state_file
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -43,21 +43,43 @@ def test_a_cached_file_that_became_unreadable_does_not_end_the_run(
     edited.write_text("def b():\n    return 3\n")
     os.utime(edited, (cache_mtime + 1, cache_mtime + 1))
 
-    def unreadable(path: Path) -> str:
-        if path.name == "b.py":
-            raise PermissionError(13, "Permission denied", str(path))
-        return gu.hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
+    from codebase_rag import engine_frame
 
-    monkeypatch.setattr(gu, "_hash_file", unreadable)
-    real_with_bytes = gu._hash_file_with_bytes
-    monkeypatch.setattr(
-        gu,
-        "_hash_file_with_bytes",
-        lambda path: None if path.name == "b.py" else real_with_bytes(path),
-    )
-    updater = _make_updater(root, store)
-    assert updater._is_already_in_sync() is False
-    updater.run()  # completes: the batch pass counts b.py unreadable
+    if sys.platform != "win32" and os.geteuid() != 0:
+        edited.chmod(0)
+        try:
+            updater = _make_updater(root, store)
+            assert updater._is_already_in_sync() is False
+            updater.run()  # completes: the batch pass counts b.py unreadable
+        finally:
+            edited.chmod(0o644)
+    else:
+        real_changes = engine_frame.frame_changes
+
+        def unreadable_changes(
+            baseline: engine_frame.ChangeBaseline,
+            inputs: engine_frame.StateInputs,
+            single: tuple[Path, str | None] | None,
+            graph_paths: frozenset[str] | None,
+        ) -> engine_frame.FileChanges | None:
+            found = real_changes(baseline, inputs, single, graph_paths)
+            assert found is not None
+            hashes = tuple(
+                (k, cs.HASH_CACHE_UNREADABLE if k == "b.py" else v)
+                for k, v in found.hashes
+            )
+            return found._replace(
+                hashes=hashes,
+                unreadable=tuple(sorted({*found.unreadable, "b.py"})),
+                current=found.current - {"b.py"},
+                changed=tuple((k, n) for k, n in found.changed if k != "b.py"),
+            )
+
+        monkeypatch.setattr(engine_frame, "frame_in_sync", lambda *_args: False)
+        monkeypatch.setattr(engine_frame, "frame_changes", unreadable_changes)
+        updater = _make_updater(root, store)
+        assert updater._is_already_in_sync() is False
+        updater.run()
     assert "b.py" not in updater._reparsed_file_keys
     assert updater.skipped_because_in_sync is False
     # The persisted cache carries the unreadable mark for the file, neither

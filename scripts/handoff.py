@@ -373,34 +373,13 @@ def _write_export(ingestor: MemgraphIngestor, repo_path: Path, path: Path) -> No
 
 
 class _FrameCheck:
-    """`engine_frame.CHECK` for one run: it compares the run's plan, its
-    change detection, its structure and its module names, and keeps the
-    differences."""
+    """`engine_frame.CHECK` for one run: it compares the run's module names
+    and keeps the differences (#3766: the other frame parts run directly in
+    Rust with no Python copy to compare)."""
 
     def __init__(self) -> None:
         self.compared = 0
         self.lines: list[str] = []
-
-    def compares(self) -> bool:
-        self.compared += 1
-        return True
-
-    def differs(self, repo_path: Path, difference: Sequence[str]) -> None:
-        self.lines.extend(difference)
-
-    def compares_changes(self) -> bool:
-        self.compared += 1
-        return True
-
-    def changes_differ(self, repo_path: Path, difference: Sequence[str]) -> None:
-        self.lines.extend(difference)
-
-    def compares_structure(self) -> bool:
-        self.compared += 1
-        return True
-
-    def structure_differs(self, repo_path: Path, difference: Sequence[str]) -> None:
-        self.lines.extend(difference)
 
     def compares_modules(self) -> bool:
         self.compared += 1

@@ -4,7 +4,6 @@ import errno
 import hashlib
 import itertools
 import json
-import math
 import os
 import posixpath
 import re
@@ -203,17 +202,13 @@ from .utils.path_utils import (
     cached_file_identity_posix,
     cached_relative_path,
     cached_resolve_posix,
-    is_junction_left_out,
-    is_special_file_entry,
     is_utf8_name,
     normalize_project_name,
     project_roots_from_rows,
     python_stub_has_implementation,
     readable_name,
     rescued_files,
-    should_keep_dir,
     should_skip_path,
-    should_skip_rel_file,
     walk_eligible_files,
     walk_position,
 )
@@ -473,8 +468,7 @@ def _opens_for_reading(path: Path) -> bool:
 
 def _hash_file_with_bytes(filepath: Path) -> tuple[str, bytes] | None:
     try:
-        with open(filepath, "rb") as f:
-            data = f.read()
+        data = filepath.read_bytes()
     except OSError as e:
         logger.warning(ls.FILE_UNREADABLE, path=filepath, error=e)
         return None
@@ -1625,73 +1619,6 @@ def _semantic_frontend_languages() -> frozenset[cs.SupportedLanguage]:
     return frozenset(languages)
 
 
-def _direct_children(keys: Iterable[str], prefix: str) -> set[str]:
-    children: set[str] = set()
-    for key in keys:
-        if not key.startswith(prefix):
-            continue
-        rest = key[len(prefix) :]
-        if "/" not in rest:
-            children.add(rest)
-    return children
-
-
-def _entry_flag(probe: Callable[[], bool]) -> bool:
-    try:
-        return probe()
-    except OSError:
-        return False
-
-
-def _scan_dir_children(dir_path_str: str, repo_path: Path) -> tuple[set[str], set[str]]:
-    files: set[str] = set()
-    dirs: set[str] = set()
-    with os.scandir(dir_path_str) as it:
-        for entry in it:
-            name = entry.name
-            # The walk follows no link, file or directory (issue #2451), so
-            # neither may the listing compared against its cache: a file link
-            # here would read as a new file and refuse the fast path forever.
-            # The same goes for a junction the walk leaves out as one (issue
-            # #3740), for a name the walk cannot store (issue #3722) and for
-            # a pipe, socket or device (issue #3721).
-            if (
-                name in cs.CGR_STATE_FILENAMES
-                or _entry_flag(entry.is_symlink)
-                or (
-                    _entry_flag(entry.is_junction)
-                    and is_junction_left_out(entry.path, repo_path)
-                )
-                or not is_utf8_name(name)
-            ):
-                continue
-            if _entry_flag(entry.is_dir):
-                dirs.add(name)
-            elif not is_special_file_entry(entry.path):
-                files.add(name)
-    return files, dirs
-
-
-def _last_changed(info: os.stat_result) -> float:
-    """When a file's bytes last changed, as far as the cache watermark can trust.
-
-    `st_mtime` alone is not it: `cp -p`, `rsync -a`, `tar -x`, `unzip` and file
-    sync tools write new content under the source's OLD mtime, so a change
-    copied in after the last sync sat below the watermark, was never hashed,
-    and every later sync said "already in sync" (issue #2834). The inode
-    change time is set by the kernel on every write and cannot be backdated
-    from user space, so the later of the two catches all of them. A chmod or a
-    hard link moves it too, which only costs a hash: the hash comparison stays
-    the authority. Windows has no inode change time, and its creation time
-    is kept when a file is overwritten in place, so no timestamp there says
-    the bytes changed: a cached file is always hashed (bot review on PR
-    #2910).
-    """
-    if sys.platform == "win32":
-        return math.inf
-    return max(info.st_mtime, info.st_ctime)
-
-
 def _log_skipped_symlinks(repo_path: Path, rel_paths: Sequence[str]) -> None:
     # Each link at DEBUG and one count at INFO, so a module missing from the
     # graph can be traced to the link that was not followed (issue #2451).
@@ -1717,56 +1644,6 @@ def _log_skipped_entries(template: str, rel_paths: Sequence[str]) -> None:
         return
     names = sorted(readable_name(rel_path) for rel_path in rel_paths)
     logger.warning(template.format(count=len(names), paths=", ".join(names)))
-
-
-def _cached_file_unchanged(
-    file_path_str: str, old_hash: str, cache_mtime: float
-) -> bool:
-    if old_hash == cs.HASH_CACHE_UNREADABLE:
-        # A file the last run could not read is retried by the next real
-        # pass, whatever its directory's mtime says (#1983).
-        return False
-    try:
-        info = os.lstat(file_path_str)
-    except OSError:
-        return False
-    # A cached path that is a link now, or was indexed through one before
-    # links stopped being followed (issue #2451), is not walked, so it is not
-    # unchanged: the sync must drop it. `lstat` costs what `stat` did, and
-    # equals it for every other file. Nor is a pipe, socket or device, which
-    # the hash below would open: a pipe blocks that open for good (#3721).
-    if not stat.S_ISREG(info.st_mode):
-        return False
-    if _last_changed(info) <= cache_mtime:
-        return True
-    try:
-        current_hash = _hash_file(Path(file_path_str))
-    except OSError:
-        # A cached file that can no longer be read is not "in sync": the
-        # batch pass counts it unreadable and leaves it out of the cache,
-        # where raising here ended the run (issue #1992).
-        return False
-    return current_hash == old_hash
-
-
-def _cached_files_unchanged(
-    repo_str: str, old_hashes: FileHashCache, cache_mtime: float
-) -> bool:
-    return all(
-        _cached_file_unchanged(f"{repo_str}/{file_key}", old_hash, cache_mtime)
-        for file_key, old_hash in old_hashes.items()
-    )
-
-
-class _HashBaseline(NamedTuple):
-    """What `_process_files`'s hash pass compares the walk against."""
-
-    old_hashes: FileHashCache
-    pristine_hashes: FileHashCache
-    forced_reparse_keys: set[str]
-    reindex_all: bool
-    is_full_build: bool
-    cache_mtime: float
 
 
 class _FlowMoves(NamedTuple):
@@ -2316,10 +2193,6 @@ class GraphUpdater:
         self._pending_hash_cache: tuple[Path, FileHashCache] | None = None
         self._pending_dir_mtimes: tuple[Path, DirMtimesCache] | None = None
         self._pending_cache_observed_at: float | None = None
-        # The frame's baseline for this run's change detection, read with
-        # Python's and taken once the run's own scan is done; None when the
-        # run is not compared (engine_frame.py).
-        self._frame_baseline: engine_frame.ChangeBaseline | None = None
         # The files of a run, in walk order, that the Rust engine reads Go's
         # index from when the run hands it back (go_engine.py): a full build
         # with Go on Rust, which only a preview makes. Set by pass 2, taken
@@ -4248,7 +4121,7 @@ class GraphUpdater:
         # never reaches a directory the map has no entry for. What catches an
         # addition is the recorded entry for the directory that DIRECTLY
         # CONTAINS it, whose stored mtime no longer matches disk: that sends
-        # `_diff_dir_against_cache` into it to find the new child. For a new
+        # the frame's change detection into it to find the new child. For a new
         # subdirectory that containing entry is the parent; for a file added
         # to a directory already in the map it is that directory's own entry,
         # and the parent contributes nothing. Measured both shapes by
@@ -8646,63 +8519,6 @@ class GraphUpdater:
             name for name in self._registered_project_names() if name.startswith(prefix)
         ]
 
-    def _diff_dir_against_cache(
-        self,
-        dir_path_str: str,
-        dir_key: str,
-        old_hashes: FileHashCache,
-        old_dir_mtimes: DirMtimesCache,
-    ) -> tuple[str | None, str | None]:
-        prefix = "" if dir_key == cs.ROOT_DIR_KEY else f"{dir_key}/"
-        expected_files = _direct_children(old_hashes, prefix)
-        expected_dirs = _direct_children(
-            (dk for dk in old_dir_mtimes if dk != cs.ROOT_DIR_KEY), prefix
-        )
-        try:
-            actual_files, actual_dirs = _scan_dir_children(dir_path_str, self.repo_path)
-        except OSError:
-            return None, dir_key
-
-        if addition := self._first_indexable_addition(
-            dir_key, prefix, actual_dirs - expected_dirs, actual_files - expected_files
-        ):
-            return addition, None
-
-        for name in expected_files - actual_files:
-            return None, f"{prefix}{name}"
-        for name in expected_dirs - actual_dirs:
-            return None, f"{prefix}{name}"
-
-        return None, None
-
-    def _first_indexable_addition(
-        self,
-        dir_key: str,
-        prefix: str,
-        new_dirs: set[str],
-        new_files: set[str],
-    ) -> str | None:
-        dir_parts: tuple[str, ...] = (
-            () if dir_key == cs.ROOT_DIR_KEY else tuple(dir_key.split("/"))
-        )
-        for name in new_dirs:
-            if self._should_keep_dir(name, prefix):
-                return f"{prefix}{name}"
-        for name in new_files:
-            if not should_skip_rel_file(
-                f"{prefix}{name}",
-                dir_parts,
-                exclude_paths=self.exclude_paths,
-                unignore_paths=self.unignore_paths,
-            ):
-                return f"{prefix}{name}"
-        return None
-
-    def _should_keep_dir(self, dirname: str, dir_prefix: str) -> bool:
-        return should_keep_dir(
-            dirname, dir_prefix, self.exclude_paths, self.unignore_paths
-        )
-
     def _stored_project_root(self) -> str | None:
         """The root the graph's project of this name was last indexed from.
 
@@ -8924,7 +8740,7 @@ class GraphUpdater:
         """Whether the hash cache is the placeholder of a build that never committed.
 
         A full build writes an empty cache before its first graph write
-        (`_hash_baseline`) and replaces it, stamping the parser fingerprint
+        (`_read_frame_baseline`) and replaces it, stamping the parser fingerprint
         beside it, only at its commit point. An empty cache with no stamp is
         therefore a build that stopped short (Ctrl+C, a crash), and blaming a
         parser change or a wiped database for the rebuild that follows sent
@@ -9029,12 +8845,10 @@ class GraphUpdater:
     def _is_already_in_sync(self) -> bool:
         if self._sync_state_forces_reparse():
             return False
-        # The file half is the frame's too: compared, and taken when it is
-        # on (engine_frame.py).
-        return engine_frame.in_sync_for_run(
+        # The file half runs in the Rust frame directly (#3766).
+        return engine_frame.require_in_sync(
             self._frame_state_inputs(),
             self._cache_discarded_in_memory or self._parser_changed,
-            self._files_in_sync(),
         )
 
     def _frame_state_inputs(self) -> engine_frame.StateInputs:
@@ -9047,24 +8861,6 @@ class GraphUpdater:
             unignore=self.unignore_paths,
             cgr_home=None if self._state_dir_given else settings.CGR_HOME.expanduser(),
         )
-
-    def _files_in_sync(self) -> bool:
-        """The in-sync check's file half: every recorded folder unchanged or
-        holding the files the cache names, and every cached file unchanged."""
-        cache_path = self.state_dir / cs.HASH_CACHE_FILENAME
-        cache_mtime = _trustworthy_cache_mtime(cache_path)
-        dir_mtimes_path = self.state_dir / cs.DIR_MTIMES_FILENAME
-        old_hashes = (
-            {}
-            if self._cache_discarded_in_memory or self._parser_changed
-            else _load_hash_cache(cache_path)
-        )
-        old_dir_mtimes = _load_dir_mtimes(dir_mtimes_path)
-        if not old_hashes or not old_dir_mtimes:
-            return False
-        return self._cached_dirs_unchanged(
-            old_hashes, old_dir_mtimes
-        ) and _cached_files_unchanged(str(self.repo_path), old_hashes, cache_mtime)
 
     def _sync_state_forces_reparse(self) -> bool:
         if self._delombok_state_changed:
@@ -9097,27 +8893,6 @@ class GraphUpdater:
         # run gave it (issue #1606). `.cgrignore` was covered only
         # incidentally, by being an indexed and hashed file itself.
         return not self._exclusions_match_last_run()
-
-    def _cached_dirs_unchanged(
-        self, old_hashes: FileHashCache, old_dir_mtimes: DirMtimesCache
-    ) -> bool:
-        repo_str = str(self.repo_path)
-        for dir_key, cached_mtime in old_dir_mtimes.items():
-            dir_path_str = (
-                repo_str if dir_key == cs.ROOT_DIR_KEY else f"{repo_str}/{dir_key}"
-            )
-            try:
-                current_mtime = os.stat(dir_path_str).st_mtime
-            except OSError:
-                return False
-            if current_mtime == cached_mtime:
-                continue
-            addition, removal = self._diff_dir_against_cache(
-                dir_path_str, dir_key, old_hashes, old_dir_mtimes
-            )
-            if addition is not None or removal is not None:
-                return False
-        return True
 
     def _register_generated_sources(self) -> None:
         # Annotation-processor output next to a build file (issue #1140):
@@ -9176,26 +8951,6 @@ class GraphUpdater:
         # already reprocessed. Single-file runs never commit it either.
         self._delombok_state_candidate = current
 
-    def _single_target_vanished(self, filepath: Path) -> bool:
-        """Whether `filepath` is this run's single target and its entry is gone.
-
-        Judged by the MISSING-PATH error from `lstat`, not by `Path.exists()`:
-        `exists()` answers False to any metadata failure, so a target that is
-        merely unreadable would have been classified as deleted and lose its
-        state and cache entry (#1755 review). `lstat` needs only search
-        permission on the directory, and `FileNotFoundError` from it means the
-        directory entry itself is gone.
-        """
-        if self._single_file is None or filepath != self._single_file:
-            return False
-        try:
-            os.lstat(filepath)
-        except FileNotFoundError:
-            return True
-        except OSError:
-            return False
-        return False
-
     def _collect_eligible_files(self) -> list[tuple[Path, str]]:
         if self._single_file is not None:
             if not should_skip_path(
@@ -9211,31 +8966,47 @@ class GraphUpdater:
             return []
 
         self._collected_dir_mtimes = {}
-
-        def _record_dir_mtime(dir_key: str, dirpath: str) -> None:
-            try:
-                self._collected_dir_mtimes[dir_key] = os.stat(dirpath).st_mtime
-            except OSError:
-                pass
-
-        # One shared walk with the C++ module-qn map, so the two cannot drift
-        # in ORDER as well as in membership (issues #1025, #1099). The
-        # folder times stay the ones taken as Python's walk lists each folder.
-        plan = engine_frame.plan_for_run(
-            self.repo_path,
-            self.exclude_paths,
-            self.unignore_paths,
-            engine_frame.python_file_plan(
-                self.repo_path,
-                self.exclude_paths,
-                self.unignore_paths,
-                on_dir=_record_dir_mtime,
-            ),
+        plan = engine_frame.require_file_plan(
+            self.repo_path, self.exclude_paths, self.unignore_paths
         )
         _log_skipped_symlinks(self.repo_path, plan.symlinks)
         _log_skipped_entries(ls.SPECIAL_FILES_SKIPPED, plan.special)
         _log_skipped_entries(ls.UNDECODABLE_NAMES_SKIPPED, plan.undecodable)
         return [(engine_frame.file_path(file), file.rel_path) for file in plan.files]
+
+    def _filter_eligible_to_known_dirs(
+        self, eligible_files: list[tuple[Path, str]]
+    ) -> list[tuple[Path, str]]:
+        if self._single_file is not None:
+            return eligible_files
+        known_dirs = {
+            rel.as_posix()
+            for rel in self.factory.structure_processor.structural_elements
+        }
+        if not known_dirs:
+            return eligible_files
+        return [
+            (fp, key)
+            for fp, key in eligible_files
+            if PurePosixPath(key).parent.as_posix() in known_dirs
+        ]
+
+    def _single_file_frame_target(
+        self, eligible_files: list[tuple[Path, str]]
+    ) -> tuple[Path, str | None] | None:
+        if self._single_file is None:
+            return None
+        target_key = eligible_files[0][1] if eligible_files else None
+        return (self._single_file, target_key)
+
+    @staticmethod
+    def _reconciled_deleted_keys(
+        chosen: engine_frame.FileChanges, scan: _FileScan
+    ) -> set[str]:
+        deleted_keys = set(chosen.deleted) - scan.unreadable_keys
+        if scan.single_gone_key is not None:
+            deleted_keys.add(scan.single_gone_key)
+        return deleted_keys
 
     def _process_files(self, force: bool = False) -> None:
         self.factory.import_processor.reset_rust_path_caches()
@@ -9245,61 +9016,38 @@ class GraphUpdater:
         self.factory.import_processor.reset_dart_path_caches()
         cache_path = self.state_dir / cs.HASH_CACHE_FILENAME
         dir_mtimes_path = self.state_dir / cs.DIR_MTIMES_FILENAME
-        baseline = self._hash_baseline(force, cache_path, dir_mtimes_path)
-        old_hashes = baseline.old_hashes
-        is_full_build = baseline.is_full_build
+        frame_baseline, old_hashes, reindex_all = self._read_frame_baseline(
+            force, cache_path, dir_mtimes_path
+        )
+        is_full_build = frame_baseline.full_build
+        self._is_full_build = is_full_build
         # Before the parse, which re-records every pair a full build holds.
         if is_full_build:
             self.factory.definition_processor.reset_interface_implementers()
 
-        eligible_files = self._collect_eligible_files()
-        # The single target as the frame takes it, before a vanished one
-        # empties the list below: the frame decides that on its own.
-        frame_single: tuple[Path, str | None] | None = None
-        if self._single_file is not None:
-            target_key = eligible_files[0][1] if eligible_files else None
-            frame_single = (self._single_file, target_key)
+        eligible_files = self._filter_eligible_to_known_dirs(
+            self._collect_eligible_files()
+        )
+        frame_single = self._single_file_frame_target(eligible_files)
 
         flux_stems = self._prepare_flux_stems(eligible_files, old_hashes, is_full_build)
-        preexisting_paths = self._preexisting_paths_for_run(force, baseline)
-        scan = _FileScan()
-        changed_count = 0
-
-        processed_since_flush = 0
-
-        # Taken BEFORE the loop below, so it is at or earlier than every hash
-        # it describes. `_is_already_in_sync` skips rehashing any file whose
-        # mtime is at or below the CACHE FILE's own mtime, so deferring the
-        # write must not defer that stamp: a file edited after its hash was
-        # taken but before the commit point would otherwise be stamped newer
-        # than its own edit and skipped for good (issue #1615 review).
-        # Capturing here rather than after the loop also covers a file edited
-        # between its own hash and the end of the loop. Erring early only ever
-        # costs a redundant rehash; erring late loses an edit.
-        self._pending_cache_observed_at = time.time()
-
-        # A single-file target that existed at construction and is gone by
-        # now is a DELETION, not an unreadable file (issue #1737). Left on the
-        # unreadable path the run logged "Skipped 1 unreadable files",
-        # returned normally and republished a cache still naming the file,
-        # with the file's definitions still in the registry: a caller of the
-        # file-target constructor got a success signal for a file that was
-        # not indexed (the orphan prune had already removed its graph nodes).
-        # Its state, nodes and cache entry go the way `deleted_keys` takes
-        # them below.
-        scan.single_gone_key = self._single_target_gone_before_scan(eligible_files)
-        if scan.single_gone_key is not None:
-            eligible_files = []
-
-        for filepath, file_key in eligible_files:
-            self._scan_eligible_file(
-                filepath, file_key, force, baseline, preexisting_paths, scan
-            )
-
-        self._restore_unreadable_flux_claims(scan.unreadable_keys)
-        baseline = self._settle_file_changes(
-            scan, baseline, eligible_files, preexisting_paths, frame_single
+        preexisting_paths = self._preexisting_paths_for_run(
+            force, old_hashes, is_full_build, reindex_all
         )
+        chosen = engine_frame.require_changes(
+            frame_baseline,
+            self._frame_state_inputs(),
+            frame_single,
+            preexisting_paths,
+        )
+        scan = _FileScan()
+        eligible_files = self._apply_file_changes(
+            scan, chosen, eligible_files, old_hashes, preexisting_paths
+        )
+        self._restore_unreadable_flux_claims(scan.unreadable_keys)
+
+        changed_count = 0
+        processed_since_flush = 0
 
         # Before deleting any changed file's subtree (which removes the inbound
         # CALLS/IMPORTS/INSTANTIATES edges incident on it), capture those edges
@@ -9316,9 +9064,7 @@ class GraphUpdater:
         # file's (issue #1229 phase 4).
         present = {file_key for _fp, file_key, _new, _b in scan.changed_entries}
         eligible_by_key = {file_key: fp for fp, file_key in eligible_files}
-        deleted_before_parse = self._keys_deleted_before_parse(
-            baseline, preexisting_paths, eligible_by_key, scan.unreadable_keys
-        )
+        deleted_before_parse = list(chosen.deleted_first)
         siblings = self._flux_siblings(eligible_by_key, flux_stems, is_full_build)
         # The siblings join the dependents query: a flux-stem survivor's
         # module qn changes on this run, so a file that includes or calls it
@@ -9427,7 +9173,7 @@ class GraphUpdater:
         # `scan` holds. The plan is written here, before the inbound edges are
         # captured and any subtree deleted, so a write that fails leaves the
         # graph as it was, and a failing parse still leaves the plan.
-        deleted_keys = self._deleted_keys_for_run(old_hashes, preexisting_paths, scan)
+        deleted_keys = self._reconciled_deleted_keys(chosen, scan)
         self._write_file_plan(
             eligible_files, scan, is_full_build, deleted_keys | deleted_set
         )
@@ -9441,6 +9187,13 @@ class GraphUpdater:
         }
 
         pre_parsed = self._pre_parse_changed_files(scan.changed_entries)
+        # Build the File rows for every changed file in the Rust frame
+        # (engine_frame.py) BEFORE deleting stale subtrees, so a failure here
+        # leaves the existing subtrees and inbound edges intact.
+        structure = self.factory.structure_processor
+        structure.settle_file_rows(
+            [filepath for filepath, _key, _new, _bytes in scan.changed_entries]
+        )
         self._flush_frontend_emission()
         # Every old subtree goes BEFORE any file of this run is parsed, not
         # one by one as each file is reached: a same-stem sibling parsed
@@ -9481,13 +9234,6 @@ class GraphUpdater:
             (*reindexed_keys, *deleted_before_parse, *added_keys),
         )
 
-        # The File row each file below writes: the frame's when it is on and
-        # agrees with Python's, compared here once for the run
-        # (engine_frame.py), and written as each file is processed.
-        structure = self.factory.structure_processor
-        structure.settle_file_rows(
-            [filepath for filepath, _key, _new, _bytes in scan.changed_entries]
-        )
         # The frame's module-name plan is compared on a run whose map starts
         # empty: one that reloaded Module rows from the graph, or kept an
         # earlier run's, also holds names no file of this run claimed
@@ -9563,169 +9309,54 @@ class GraphUpdater:
         if first_failure is not None:
             raise first_failure
 
-        # Deferred to the post-flush commit point in `run` (issue #1615). The
-        # deletions above are execute_write calls that only become durable at
-        # that flush; committing the cache here would let a run that died in
-        # between tell its successor the file was already reconciled, and the
-        # successor computes an empty `deleted_keys` and never re-issues the
-        # delete. The subtree then stays in the graph until a full rebuild.
-        self._stash_pending_caches(cache_path, dir_mtimes_path, scan, baseline)
-        # Stamp only full builds: re-stamping an incremental run would
-        # silence the staleness warning while unchanged files still carry
-        # the old parser's edges. Stashed here and WRITTEN at the commit point
-        # in `run`, after the final flush (issue #1634): a build that dies
-        # between here and that flush must leave no stamp, or its successor
-        # reads its own fingerprint back and never warns.
-        # A parser-changed project run re-parsed every file too, so it stamps
-        # the fingerprint it parsed under; a single-file run did not, and
-        # leaves the stale stamp for the next project run (issue #1977).
-        # Only a run that actually covered the project may vouch for the
-        # parser it parsed under. An unknown graph state means the delete-
-        # before-reingest could not be scoped, so some old parser's edges
-        # survive, and stamping anyway makes the NEXT run read back a
-        # matching fingerprint and fast-path over exactly those rows --
-        # permanently (bot review). A file this run could not read keeps its
-        # old subtree too, but one carrying the unreadable mark cannot be
-        # fast-pathed over: the next run refuses the in-sync check on the
-        # mark and re-parses the file under the current parser, old subtree
-        # deleted first (#1983). Holding the stamp back for it would re-index
-        # every file to repair one. An unreadable file left UNMARKED (its
-        # path is gone) still holds the stamp back.
+        # Deferred to the post-flush commit point in `run` (issue #1615).
+        self._stash_pending_caches(
+            cache_path,
+            dir_mtimes_path,
+            scan,
+            dict(chosen.merge_base or ()),
+            chosen.cache_mtime,
+        )
         self._stash_parser_fingerprint(scan, is_full_build)
 
-    def _load_old_hashes(
-        self, force: bool, cache_path: Path
-    ) -> tuple[FileHashCache, FileHashCache, set[str], bool]:
-        """The previous run's hashes, the single-file snapshot, the keys
-        forced through a re-parse, and whether every cached file is re-indexed."""
-        # `_cache_discarded_in_memory`: the orphan discard could not delete the
-        # file, so treat it as gone for this run (issue #1647). Without this the
-        # mtime fast path below skips every file against hashes known dead, and
-        # the run indexes nothing on every subsequent run too.
+    def _read_frame_baseline(
+        self, force: bool, cache_path: Path, dir_mtimes_path: Path
+    ) -> tuple[engine_frame.ChangeBaseline, FileHashCache, bool]:
+        """Read the run's change-detection baseline from the Rust frame before
+        writing placeholder caches (#3766)."""
         cache_is_dead = self._cache_discarded_in_memory
-        # A repository cache can contain hashes from another project. Reusing
-        # those hashes would skip every unchanged file even though this
-        # project has not been parsed into the graph. Exclusion-set changes
-        # are different: the old cache is needed to identify files that just
-        # became excluded, so keep it when project provenance still matches.
         self._exclusions_match_last_run()
-        old_hashes = (
-            _load_hash_cache(cache_path)
-            if not (force or cache_is_dead or self._cache_project_match is False)
-            else {}
-        )
-        # Snapshot for the single-file merge, read from DISK and independently
-        # of `force`. Two distinct reasons it cannot reuse `old_hashes`:
-        #
-        # 1. the stale-key pop below -- a single-file run does not commit the
-        #    delombok state (see `run`), so it must not act on that pop
-        #    either. Merging over the popped dict would DROP every
-        #    Lombok-affected sibling, which then takes the `is_new` path next
-        #    run and skips delete-before-reingest, leaving the previous
-        #    parse's entities beside the fresh ones (#1619 review).
-        # 2. `force` -- which empties `old_hashes` to make this run RE-PARSE
-        #    what it walked. A single-file run walked one file, so `force`
-        #    says nothing about the siblings it never looked at. Reusing the
-        #    emptied dict would persist a cache holding only the target and
-        #    erase every sibling's hash, which is the same data loss the
-        #    unforced path already guards (#1619 review, round 2).
-        #
-        # Only the single-file commit reads this; a project run replaces the
-        # cache wholesale from its own complete walk, as it always has.
-        # A discarded cache is dead for the snapshot too: merging over it
-        # would carry forward the very hashes the discard rejected.
-        # A cache stamped by ANOTHER project holds that project's hashes:
-        # merging this project's file hash into it and publishing would tell
-        # the other project's next sync the file is current while its graph
-        # still holds the old parse (CodeRabbit, PR #2251). Treated like a
-        # missing cache, so nothing is published.
-        pristine_hashes = (
-            _load_hash_cache(cache_path)
-            if self._single_file is not None
-            and not cache_is_dead
-            and self._cache_project_match is not False
-            else {}
-        )
-        # Remembered BEFORE the pop: a key forced through re-parse by a
-        # Delombok overlay change was indexed by the previous run, and
-        # popping it from `old_hashes` is what forces the re-hash. It must
-        # not also make the file look NEW to the classification below --
-        # `is_new` skips the delete-before-reingest, so the file's previous
-        # subtree stayed in the graph beside the fresh parse whenever the
-        # graph-backed `preexisting_paths` had nothing to say (issue #1657).
-        forced_reparse_keys = {
-            key for key in self._delombok_stale_keys if key in old_hashes
-        }
+        project_mismatch = self._cache_project_match is False
+        if force or cache_is_dead or project_mismatch:
+            old_hashes: FileHashCache = {}
+        else:
+            old_hashes, error = engine_frame.frame_read_hash_cache(cache_path)
+            if error is not None:
+                logger.warning(ls.HASH_CACHE_LOAD_FAILED, path=cache_path, error=error)
+            elif old_hashes:
+                logger.info(
+                    ls.HASH_CACHE_LOADED, count=len(old_hashes), path=cache_path
+                )
         for stale_key in self._delombok_stale_keys:
             old_hashes.pop(stale_key, None)
-        # `_parser_changed`: the cache names files the old inputs parsed, so
-        # every one of them is forced through a re-parse the same way an
-        # overlay change forces its files (issue #1977). Forced, not merely
-        # forgotten: a file dropped from `old_hashes` alone reads as NEW,
-        # skips delete-before-reingest and keeps its previous registry
-        # entries, so a reused updater registers each definition again as
-        # an `@N` duplicate (the delombok overlay test caught it in CI).
-        # Only when the cache named something: a cache file that loads empty
-        # (corrupt JSON, or one this run already discarded) leaves nothing to
-        # force, and that run stays the full build it always was, asking the
-        # graph what it holds (bot review).
         reindex_all = self._parser_changed and bool(old_hashes)
         if reindex_all:
-            forced_reparse_keys |= set(old_hashes)
             old_hashes.clear()
-        return old_hashes, pristine_hashes, forced_reparse_keys, reindex_all
-
-    def _hash_baseline(
-        self, force: bool, cache_path: Path, dir_mtimes_path: Path
-    ) -> _HashBaseline:
-        """Everything the hash pass compares against, read before the walk."""
-        old_hashes, pristine_hashes, forced_reparse_keys, reindex_all = (
-            self._load_old_hashes(force, cache_path)
-        )
-        # That run is a RE-INDEX of an indexed tree, not a first build.
-        is_full_build = (
-            force or (not old_hashes and not reindex_all)
-        ) and self._single_file is None
-        self._is_full_build = is_full_build
-        cache_mtime = (
-            _trustworthy_cache_mtime(cache_path) if cache_path.is_file() else 0.0
-        )
         if force:
             logger.info(ls.INCREMENTAL_FORCE)
-
-        # Same rule as the publish site in `run`: a single-file run may
-        # UPDATE an existing cache but must never CREATE one. These two
-        # calls are what actually bring a stray into existence -- they run
-        # before any publishing -- so the guard has to be here as well.
-        #
-        # No `or cache_path.is_file()` arm: `_touch_empty_json` already
-        # returns early when the file exists, so the update case is
-        # unaffected either way and the extra arm could never fail. Its
-        # absence is checked by the "still updates an existing cache" test,
-        # which reddens on the publish-site guard rather than this one.
-        # The frame reads its own baseline here too, before the placeholders
-        # below, which it would otherwise read as this run's cache.
-        self._frame_baseline = engine_frame.baseline_for_run(
-            self.repo_path,
+        frame_baseline = engine_frame.require_change_baseline(
             cache_path,
             force=force,
             single=self._single_file is not None,
-            cache_dead=self._cache_discarded_in_memory,
-            project_mismatch=self._cache_project_match is False,
+            cache_dead=cache_is_dead,
+            project_mismatch=project_mismatch,
             parser_changed=self._parser_changed,
             stale_keys=self._delombok_stale_keys,
         )
         if self._single_file is None:
             _touch_empty_json(cache_path)
             _touch_empty_json(dir_mtimes_path)
-        return _HashBaseline(
-            old_hashes=old_hashes,
-            pristine_hashes=pristine_hashes,
-            forced_reparse_keys=forced_reparse_keys,
-            reindex_all=reindex_all,
-            is_full_build=is_full_build,
-            cache_mtime=cache_mtime,
-        )
+        return frame_baseline, old_hashes, reindex_all
 
     def _prepare_flux_stems(
         self,
@@ -9760,48 +9391,16 @@ class GraphUpdater:
         return flux_stems
 
     def _preexisting_paths_for_run(
-        self, force: bool, baseline: _HashBaseline
+        self,
+        force: bool,
+        old_hashes: FileHashCache,
+        is_full_build: bool,
+        reindex_all: bool,
     ) -> frozenset[str] | None:
         """The graph's module paths, on the runs whose cache cannot name them."""
-        old_hashes = baseline.old_hashes
-        is_full_build = baseline.is_full_build
-        reindex_all = baseline.reindex_all
-        # A full build can still land on a graph that already holds this
-        # project: the cache lives in the repo working tree, the graph does
-        # not, so a fresh clone of an indexed repo (or a force run) parses
-        # every file as "new" while the previous parse's state is still
-        # there. A file whose Module already exists must take the
-        # delete-before-reingest path or renamed-away symbols and their
-        # CALLS/REFERENCES edges accumulate alongside the fresh parse.
-        # A changed exclusion set has to reconcile against the GRAPH, not just
-        # against the hash cache. Since #1615 the cache commits only after the
-        # flush, so a crashed run cannot leave one that has already forgotten
-        # the file. The graph query is still required for a different reason:
-        # the cache records only the files eligible on the run that wrote it,
-        # so a file excluded by an EARLIER completed run was already dropped
-        # from it and no on-disk hash names it any more. Only the graph still
-        # does. It costs a query only on the runs where the set actually
-        # moved.
-        # A single-file run whose cache cannot name the target needs this too,
-        # for the same reason a full build does. `is_new` would otherwise fall
-        # through to True on a file the previous parse already indexed, skip
-        # delete-before-reingest, and stack a second parse's entities on the
-        # first -- renamed-away symbols and their CALLS/REFERENCES edges
-        # surviving beside the fresh ones (#1619 review, round 3).
-        #
-        # The condition mirrors `is_full_build` above deliberately: `force`
-        # empties `old_hashes`, and a missing or evicted cache leaves it empty
-        # the same way, so both must ask the graph. Guarding on `force` alone
-        # left the identical defect on a fresh clone of an already-indexed
-        # repo -- the cache lives in the working tree, the graph does not --
-        # and after any cache eviction (#1619 review, round 4).
         cacheless_single_file = (force or not old_hashes) and (
             self._single_file is not None
         )
-        # A parser-changed re-index asks too: the forced set names only what
-        # the cache named, and a file the graph holds but the cache omits
-        # would otherwise read as new and skip delete-before-reingest (bot
-        # review).
         preexisting_paths = (
             self._existing_module_paths()
             if is_full_build
@@ -9811,246 +9410,145 @@ class GraphUpdater:
             else frozenset()
         )
         # None is "the sink claims readability and the query failed", not
-        # "nothing there": below it falls back to the hash cache alone, which
-        # cannot name a file whose exclusion predates it. That run completes
-        # and would stamp, and every later run would fast-path over the
-        # surviving subtree. Remembering the failure keeps the stamp back.
+        # "nothing there": remember the failure so the stamp is held back.
         if preexisting_paths is None:
             self._graph_state_unknown = True
         return preexisting_paths
 
-    def _single_target_gone_before_scan(
-        self, eligible_files: list[tuple[Path, str]]
-    ) -> str | None:
-        """The single-file target's key when it vanished before the hash pass."""
-        if (
-            self._single_file is not None
-            and eligible_files
-            and not self._single_file.exists()
-        ):
-            return eligible_files[0][1]
-        return None
-
-    def _scan_mtime_fast_path(
-        self, filepath: Path, file_key: str, baseline: _HashBaseline, scan: _FileScan
-    ) -> bool:
-        """Settle a cached file without hashing it; True when it was settled."""
+    def _single_target_vanished(self, filepath: Path) -> bool:
+        if self._single_file is None or filepath != self._single_file:
+            return False
         try:
-            changed_at = _last_changed(filepath.stat())
-        except OSError as stat_error:
-            # The stat's own error decides: a missing path is a
-            # deletion, any other failure an unreadable file.
-            if isinstance(
-                stat_error, FileNotFoundError
-            ) and self._single_target_vanished(filepath):
-                scan.single_gone_key = file_key
-                return True
-            scan.unreadable_count += 1
-            scan.unreadable_keys.add(file_key)
-            # Marked for retry unless the path is GONE (vanished, or
-            # a broken symlink): those would refuse the fast path on
-            # every later run. A file that exists but cannot be
-            # reached (a permission failure on it or its directory)
-            # is marked; `exists()` alone reads such a file as gone
-            # (bot review).
-            if not _vanished(filepath):
-                scan.new_hashes[file_key] = cs.HASH_CACHE_UNREADABLE
+            os.lstat(filepath)
+        except FileNotFoundError:
             return True
-        # A file marked unreadable by the previous run is hashed
-        # whatever its mtime: the mark is not a digest, so the
-        # comparison below sees a change and the file is re-parsed
-        # as a KNOWN file, its old subtree deleted first (#1983).
-        if (
-            changed_at <= baseline.cache_mtime
-            and baseline.old_hashes[file_key] != cs.HASH_CACHE_UNREADABLE
-        ):
-            scan.new_hashes[file_key] = baseline.old_hashes[file_key]
-            scan.current_file_keys.add(file_key)
-            scan.skipped_count += 1
-            return True
+        except OSError:
+            return False
         return False
 
-    def _scan_eligible_file(
+    def _record_unreadable_change(self, scan: _FileScan, path: Path, key: str) -> None:
+        scan.current_file_keys.discard(key)
+        scan.new_hashes.pop(key, None)
+        if self._single_target_vanished(path):
+            scan.single_gone_key = key
+            return
+        scan.unreadable_count += 1
+        scan.unreadable_keys.add(key)
+        if not _vanished(path):
+            scan.new_hashes[key] = cs.HASH_CACHE_UNREADABLE
+
+    def _out_of_snapshot_keys(
         self,
-        filepath: Path,
-        file_key: str,
-        force: bool,
-        baseline: _HashBaseline,
-        preexisting_paths: frozenset[str] | None,
+        chosen: engine_frame.FileChanges,
+        paths: Mapping[str, Path],
+        known_dirs: set[str],
+    ) -> tuple[set[str], bool]:
+        if self._single_file is not None:
+            return set(), False
+        deferred = {
+            key
+            for key in (*chosen.current, *chosen.unreadable)
+            if key not in paths
+            or (known_dirs and PurePosixPath(key).parent.as_posix() not in known_dirs)
+        }
+        mtimes_drifted = bool(deferred) or (
+            bool(known_dirs)
+            and chosen.mtimes is not None
+            and any(directory not in known_dirs for directory, _ in chosen.mtimes)
+        )
+        return deferred, mtimes_drifted
+
+    @staticmethod
+    def _drop_deferred_changes(
         scan: _FileScan,
+        deferred: set[str],
+        old_hashes: FileHashCache,
+        preexisting_paths: frozenset[str] | None,
     ) -> None:
-        """Hash one walked file and queue it for the parse when it changed."""
-        old_hashes = baseline.old_hashes
-        if (
-            not force
-            and file_key in old_hashes
-            and self._scan_mtime_fast_path(filepath, file_key, baseline, scan)
-        ):
-            return
+        for key in deferred:
+            if (
+                key in old_hashes
+                or preexisting_paths is None
+                or key in preexisting_paths
+            ):
+                scan.new_hashes[key] = cs.HASH_CACHE_UNREADABLE
+            else:
+                scan.new_hashes.pop(key, None)
 
-        hashed = _hash_file_with_bytes(filepath)
-        if hashed is None:
-            # The same deletion, one step later: a target that passed the
-            # existence check and was removed before its stat or read is
-            # gone all the same, and the unreadable path would keep its
-            # state and cache entry (#1755 review).
-            if self._single_target_vanished(filepath):
-                scan.single_gone_key = file_key
-                return
-            scan.unreadable_count += 1
-            scan.unreadable_keys.add(file_key)
-            if not _vanished(filepath):
-                scan.new_hashes[file_key] = cs.HASH_CACHE_UNREADABLE
-            return
-        current_hash, file_bytes = hashed
-        # The hash keys the CHECKED-IN source (cache invalidation follows
-        # edits); the PARSE may consume the delomboked expansion instead,
-        # so Lombok-generated members become real graph nodes (#1140).
-        file_bytes = self._delombok_overlay.get(file_key, file_bytes)
-
-        scan.current_file_keys.add(file_key)
-        scan.new_hashes[file_key] = current_hash
-
-        if (
-            not force
-            and file_key in old_hashes
-            and old_hashes[file_key] == current_hash
-        ):
-            logger.debug(ls.FILE_HASH_UNCHANGED, path=file_key)
-            scan.skipped_count += 1
-            return
-
-        is_new = (
-            file_key not in old_hashes
-            and file_key not in baseline.forced_reparse_keys
-            and preexisting_paths is not None
-            and file_key not in preexisting_paths
-        )
-        if not is_new:
-            logger.debug(ls.FILE_HASH_CHANGED, path=file_key)
-        else:
-            logger.debug(ls.FILE_HASH_NEW, path=file_key)
-        scan.changed_entries.append((filepath, file_key, is_new, file_bytes))
-
-    def _settle_file_changes(
+    def _reconcile_eligible_snapshot(
         self,
-        scan: _FileScan,
-        baseline: _HashBaseline,
         eligible_files: list[tuple[Path, str]],
-        preexisting_paths: frozenset[str] | None,
-        frame_single: tuple[Path, str | None] | None,
-    ) -> _HashBaseline:
-        """The run's change detection, compared with the frame's
-        (engine_frame.py), and the baseline the rest of the run goes on
-        with: Python's, or, when the run takes the frame's answer, Python's
-        with the frame's merge base and cache mtime."""
-        frame_baseline, self._frame_baseline = self._frame_baseline, None
-        if frame_baseline is None:
-            return baseline
-        python = self._python_file_changes(
-            scan, baseline, eligible_files, preexisting_paths
-        )
-        chosen = engine_frame.changes_for_run(
-            frame_baseline,
-            self._frame_state_inputs(),
-            frame_single,
-            preexisting_paths,
-            python,
-        )
-        if chosen is python:
-            return baseline
-        self._use_file_changes(scan, chosen, eligible_files)
-        return baseline._replace(
-            pristine_hashes=dict(chosen.merge_base or ()),
-            cache_mtime=chosen.cache_mtime,
-        )
-
-    def _python_file_changes(
-        self,
         scan: _FileScan,
-        baseline: _HashBaseline,
-        eligible_files: list[tuple[Path, str]],
-        preexisting_paths: frozenset[str] | None,
-    ) -> engine_frame.FileChanges:
-        """What this run's scan decided, as the frame states its own."""
-        single = self._single_file is not None
-        merge_base = tuple(baseline.pristine_hashes.items()) if single else None
-        mtimes = None if single else tuple(self._collected_dir_mtimes.items())
-        deleted_first = self._keys_deleted_before_parse(
-            baseline,
-            preexisting_paths,
-            {key: path for path, key in eligible_files},
-            scan.unreadable_keys,
-        )
-        deleted = self._deleted_keys_for_run(
-            baseline.old_hashes, preexisting_paths, scan
-        )
-        return engine_frame.FileChanges(
-            state_dir=None if self._state_dir_given else str(self.state_dir),
-            cache_mtime=baseline.cache_mtime,
-            full_build=baseline.is_full_build,
-            forced=tuple(sorted(baseline.forced_reparse_keys)),
-            hashes=tuple(scan.new_hashes.items()),
-            unreadable=tuple(sorted(scan.unreadable_keys)),
-            current=frozenset(scan.current_file_keys),
-            changed=tuple(
-                (key, is_new) for _fp, key, is_new, _b in scan.changed_entries
-            ),
-            gone=scan.single_gone_key,
-            deleted_first=tuple(deleted_first),
-            deleted=tuple(sorted(deleted)),
-            merge_base=merge_base,
-            # What `_stash_pending_caches` stamps the cache with.
-            stamp=(
-                baseline.cache_mtime or 0.0
-                if single
-                else self._pending_cache_observed_at or 0.0
-            ),
-            mtimes=mtimes,
-            cache_text=engine_frame.cache_text(
-                engine_frame.prepared_cache(
-                    scan.new_hashes,
-                    None if merge_base is None else dict(merge_base),
-                    scan.single_gone_key,
-                )
-            ),
-            mtimes_text=engine_frame.mtimes_text(
-                None if mtimes is None else dict(mtimes)
-            ),
-        )
+    ) -> tuple[list[tuple[Path, str]], bool]:
+        """Keep `eligible_files` aligned with the change walk's snapshot.
 
-    def _use_file_changes(
+        A file present during discovery but absent during `require_changes`
+        appears in `chosen.deleted` and `chosen.deleted_first` without a hash;
+        leaving it in `eligible_files` lets downstream caller queuing re-parse
+        it in the same run whose reconciliation deletes its File row and omits
+        its hash (CodeRabbit, PR #3866). Dropping it and withholding folder
+        mtimes keeps this run's deletes and cache consistent and lets the next
+        sync index it cleanly if it reappeared."""
+        if scan.single_gone_key is not None:
+            return [], False
+        if self._single_file is not None:
+            return eligible_files, False
+        seen = scan.current_file_keys | scan.unreadable_keys
+        reconciled = [(fp, key) for fp, key in eligible_files if key in seen]
+        return reconciled, len(reconciled) < len(eligible_files)
+
+    def _apply_file_changes(
         self,
         scan: _FileScan,
         chosen: engine_frame.FileChanges,
         eligible_files: list[tuple[Path, str]],
-    ) -> None:
-        """Go on with the frame's change detection: its hashes, its files to
-        re-parse with the bytes the scan read (read now for one the scan
-        did not), its folder times, and the earlier of the two watermarks,
-        since the files parsed are the ones Python's scan read."""
-        read = {key: data for _fp, key, _new, data in scan.changed_entries}
+        old_hashes: FileHashCache,
+        preexisting_paths: frozenset[str] | None = None,
+    ) -> list[tuple[Path, str]]:
+        """Populate `scan`, folder times and watermark from the Rust frame's
+        change detection (#3766), returning the snapshot-reconciled eligible
+        files."""
         paths = {key: path for path, key in eligible_files}
+        known_dirs = {
+            rel.as_posix()
+            for rel in self.factory.structure_processor.structural_elements
+        }
+        deferred, mtimes_drifted = self._out_of_snapshot_keys(chosen, paths, known_dirs)
         scan.new_hashes = dict(chosen.hashes)
-        scan.unreadable_keys = set(chosen.unreadable)
-        scan.unreadable_count = len(chosen.unreadable)
-        scan.current_file_keys = set(chosen.current)
+        scan.unreadable_keys = set(chosen.unreadable) - deferred
+        scan.current_file_keys = set(chosen.current) - deferred
+        self._drop_deferred_changes(scan, deferred, old_hashes, preexisting_paths)
+        scan.unreadable_count = len(scan.unreadable_keys)
         scan.single_gone_key = chosen.gone
+        in_snapshot_changed = [
+            (key, is_new) for key, is_new in chosen.changed if key not in deferred
+        ]
+        scan.skipped_count = len(scan.current_file_keys) - len(in_snapshot_changed)
         changed = []
-        for key, is_new in chosen.changed:
+        for key, is_new in in_snapshot_changed:
             path = paths.get(key, self.repo_path / key)
-            data = read.get(key)
+            data = self._delombok_overlay.get(key)
             if data is None:
-                data = self._delombok_overlay.get(key, _read_bytes(path))
+                hashed = _hash_file_with_bytes(path)
+                if hashed is None:
+                    self._record_unreadable_change(scan, path, key)
+                    continue
+                scan.new_hashes[key], data = hashed
+            if is_new:
+                logger.debug(ls.FILE_HASH_NEW, path=key)
+            else:
+                logger.debug(ls.FILE_HASH_CHANGED, path=key)
             changed.append((path, key, is_new, data))
         scan.changed_entries = changed
-        scan.skipped_count = len(chosen.current) - len(chosen.changed)
-        if chosen.mtimes is not None:
+        reconciled_eligible, reverse_drifted = self._reconcile_eligible_snapshot(
+            eligible_files, scan
+        )
+        if mtimes_drifted or reverse_drifted:
+            self._collected_dir_mtimes = {}
+        elif chosen.mtimes is not None:
             self._collected_dir_mtimes = dict(chosen.mtimes)
-            if self._pending_cache_observed_at is not None:
-                self._pending_cache_observed_at = min(
-                    self._pending_cache_observed_at, chosen.stamp
-                )
+        self._pending_cache_observed_at = chosen.stamp
+        return reconciled_eligible
 
     def _compare_module_plan(
         self,
@@ -10103,64 +9601,6 @@ class GraphUpdater:
             self.unignore_paths,
             self.factory.definition_processor.module_qn_to_file_path,
         )
-
-    def _keys_deleted_before_parse(
-        self,
-        baseline: _HashBaseline,
-        preexisting_paths: frozenset[str] | None,
-        eligible_by_key: dict[str, Path],
-        unreadable_keys: set[str],
-    ) -> list[str]:
-        """The files whose subtrees go before the parse: gone from the walk."""
-        old_hashes = baseline.old_hashes
-        forced_reparse_keys = baseline.forced_reparse_keys
-        # A dependent of a DELETED file is in the same position: its edges
-        # into that file go with the subtree and cannot be restored, and a
-        # clean index would re-derive them from what remains (a phantom
-        # external parent, a fallback, or nothing). The deleted set is what
-        # the cache remembers and the walk no longer finds; it joins the
-        # dependents query now, while the subtrees still exist to match
-        # against (issue #1567).
-        # `old_hashes` has already had the Delombok-stale keys popped (so a
-        # changed overlay forces those files through a reparse), which would
-        # otherwise hide a file that is BOTH stale and deleted: it would be
-        # absent from the cache set here and never join the dependents query.
-        # Union them back in; the walk-eligible subtraction below drops the
-        # ones that still exist (issue #1567).
-        # A file the graph still holds but neither the cache nor the walk
-        # names (a cacheless or forced rebuild over an existing graph) must
-        # go before the parse too, for the same-stem reason as above: a
-        # surviving sibling parsed first would otherwise claim its qn and
-        # the post-parse delete by path would find nothing.
-        graph_only_gone = (
-            preexisting_paths - eligible_by_key.keys() - unreadable_keys
-            if preexisting_paths
-            else frozenset()
-        )
-        # Empty on a single-file run, for the same reason `deleted_keys`
-        # below is: every term here is PROJECT-WIDE (the whole hash cache, the
-        # whole Delombok-stale set, every module the graph holds), and the
-        # only thing subtracted is `eligible_by_key` -- which on a single-file
-        # run names just the walked file. So each sibling falls straight
-        # through and is deleted before the parse, which is the sweep #1619
-        # exists to stop. It was previously bounded only by accident, because
-        # nothing on this path populated the set (issue #1671); that is not a
-        # property to rely on, so the scope rule is stated here.
-        deleted_before_parse = (
-            sorted(
-                (
-                    set(old_hashes)
-                    | self._delombok_stale_keys
-                    | forced_reparse_keys
-                    | graph_only_gone
-                )
-                - eligible_by_key.keys()
-                - unreadable_keys
-            )
-            if self._single_file is None
-            else []
-        )
-        return deleted_before_parse
 
     def _flux_siblings(
         self,
@@ -10225,7 +9665,7 @@ class GraphUpdater:
         with the joined dependents counted in."""
         affected = 0
         for caller_key in caller_keys:
-            if caller_key in present:
+            if caller_key in present or caller_key in scan.unreadable_keys:
                 continue
             caller_path = eligible_by_key.get(caller_key)
             if caller_path is None or not caller_path.is_file():
@@ -10778,45 +10218,6 @@ class GraphUpdater:
             processed_since_flush = 0
         return processed_since_flush
 
-    def _deleted_keys_for_run(
-        self,
-        old_hashes: FileHashCache,
-        preexisting_paths: frozenset[str] | None,
-        scan: _FileScan,
-    ) -> set[str]:
-        """The files this run reconciles away after the parse."""
-        current_file_keys = scan.current_file_keys
-        unreadable_keys = scan.unreadable_keys
-        single_gone_key = scan.single_gone_key
-        # On a cacheless rebuild old_hashes cannot name what disappeared, so
-        # the graph's own module paths join the reconciliation: a file that
-        # was deleted OR newly excluded since the previous index is absent
-        # from current_file_keys and its subtree must go. (Disk-deleted files
-        # are also swept by orphan pruning; excluded ones still exist on disk
-        # and only this reconciliation catches them.) A file that merely
-        # could not be READ this run still exists: sweeping it would erase
-        # live state over a transient error, so unreadable keys are exempt.
-        graph_paths = (
-            preexisting_paths if preexisting_paths is not None else frozenset()
-        )
-        # A single-file run walked exactly one file, so `current_file_keys`
-        # names only that file and every sibling looks deleted. It cannot
-        # speak for the project's file set, for the same reason `run` guards
-        # the exclusion stamp with `self._single_file is None` (#1619).
-        if self._single_file is None:
-            deleted_keys = (
-                (set(old_hashes.keys()) | graph_paths)
-                - current_file_keys
-                - unreadable_keys
-            )
-        elif single_gone_key is not None:
-            # The one file this run was asked about is gone: exactly that key,
-            # never the siblings the project-wide terms would name (#1737).
-            deleted_keys = {single_gone_key}
-        else:
-            deleted_keys = set()
-        return deleted_keys
-
     def _delete_reconciled_files(
         self, deleted_keys: set[str], deleted_set: set[str]
     ) -> None:
@@ -10977,14 +10378,13 @@ class GraphUpdater:
         cache_path: Path,
         dir_mtimes_path: Path,
         scan: _FileScan,
-        baseline: _HashBaseline,
+        pristine_hashes: FileHashCache,
+        cache_mtime: float,
     ) -> None:
         """Stash the hash cache and directory mtimes for `run` to commit."""
         new_hashes = scan.new_hashes
         unreadable_keys = scan.unreadable_keys
         single_gone_key = scan.single_gone_key
-        pristine_hashes = baseline.pristine_hashes
-        cache_mtime = baseline.cache_mtime
         if self._single_file is None:
             self._pending_hash_cache = (cache_path, new_hashes)
             # A file this run could not read carries the unreadable mark in
@@ -11154,7 +10554,7 @@ class GraphUpdater:
             case _:
                 self.process_with_secondary_tier(filepath)
 
-        self.factory.structure_processor.process_generic_file(filepath, filepath.name)
+        self.factory.structure_processor.process_generic_file(filepath)
 
     def _route(self, filepath: Path) -> FileRoute:
         """The tier `filepath` is indexed by, and the grammar that reads it.
@@ -12718,9 +12118,14 @@ class GraphUpdater:
                 key=lambda item: walk_position(item[0]),
             )
         )
+        # Build the File rows for every file about to re-parse BEFORE deleting
+        # stale subtrees, matching the batch path so a failure here leaves the
+        # existing subtrees and inbound edges intact (#3766).
+        self.factory.structure_processor.settle_file_rows(list(reparse.values()))
         self._reingest_delete(reparse, gone, hashes)
         self._resync_dependencies((*reparse, *gone), reparse)
         parsed = self._reingest_reparse(reparse, gone)
+        self.factory.structure_processor.file_rows.clear()
         self._log_unparsable_manifests()
         # After BOTH seed calls and after the re-parse, so a re-parsed file's
         # own entry is exempt while its Module node is still unflushed
