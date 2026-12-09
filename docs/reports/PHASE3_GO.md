@@ -879,7 +879,7 @@ Phase 2 is the baseline: its eight implementation pull requests (#3735 to
 
 | Step | Python ported (lines) | Rust added: code, tests | Differences found |
 |---|---:|---:|---|
-| 4a | `discover_go_module_paths`, `resolve_go_import_path` and their two helpers (101), `extract_package_name` (11), `_parse_go_imports` and its two helpers (50), `grammar_bytes` for a wide source (25) | 583, 351 | None over the 202 test files that hold Go, `--engine-mode both --engine-preview go`; the 13 tests that fail there fail alike without the step, each counting work the extra indexes repeat or needing the type checker's helper built |
+| 4a | `discover_go_module_paths`, `resolve_go_import_path` and their two helpers (101), `extract_package_name` (11), `_parse_go_imports` and its two helpers (50), `grammar_bytes` for a wide source (25) | 583, 351 | None over the Go 1.24 standard library's 7,118 files, nor over the 202 test files that hold Go, `--engine-mode both --engine-preview go`; the 13 tests that fail there fail alike without the step, each counting work the extra indexes repeat or needing the type checker's helper built |
 
 Phase 4 is sized from Go's rate. By one count for every language (its
 own packages under `parsers/`, and the functions named for it in shared
