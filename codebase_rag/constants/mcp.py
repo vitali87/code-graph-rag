@@ -300,6 +300,15 @@ MCP_WRITE_SENSITIVE_REFUSED = (
 # A `path:line` target whose line no source file can reach; sent on, it
 # overflows the 64-bit Bolt integer in the driver.
 MCP_RESOLVE_LINE_OUT_OF_RANGE = "Line {line} of {path} is out of range."
+MCP_FUNCTION_SOURCE_TARGET_REQUIRED = (
+    "Provide either node_id or qualified_name to get_function_source."
+)
+MCP_FUNCTION_SOURCE_TARGET_EXCLUSIVE = (
+    "Provide either node_id or qualified_name to get_function_source, not both."
+)
+MCP_FUNCTION_SOURCE_QN_NOT_FOUND = (
+    "Could not find definition '{qualified_name}' in the graph."
+)
 
 # MCP response messages
 MCP_INDEX_SUCCESS = "Successfully indexed repository at {path}. Knowledge graph has been updated (previous data cleared)."

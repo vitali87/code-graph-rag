@@ -5820,6 +5820,9 @@
             },
             "type": "object"
           },
+          "project": {
+            "type": "string"
+          },
           "traceback_text": {
             "type": "string"
           }
@@ -5983,6 +5986,9 @@
       "name": "flow_verdict",
       "input_schema": {
         "properties": {
+          "project": {
+            "type": "string"
+          },
           "sink_qualified_name": {
             "type": "string"
           },
@@ -6033,11 +6039,12 @@
         "properties": {
           "node_id": {
             "type": "integer"
+          },
+          "qualified_name": {
+            "type": "string"
           }
         },
-        "required": [
-          "node_id"
-        ],
+        "required": [],
         "type": "object"
       },
       "annotations": {
@@ -6372,6 +6379,9 @@
               "type": "string"
             },
             "type": "object"
+          },
+          "project": {
+            "type": "string"
           },
           "traceback_text": {
             "type": "string"

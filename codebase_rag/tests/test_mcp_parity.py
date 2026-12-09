@@ -152,11 +152,17 @@ class TestGetFunctionSourceIsExposed:
         assert schema.description == td.MCP_TOOLS[cs.MCPToolName.GET_FUNCTION_SOURCE]
         assert "source" in schema.description.lower()
 
-    def test_node_id_is_required(self, mcp_registry: MCPToolsRegistry) -> None:
-        """There is no sensible default node id, so it must be required."""
+    def test_accepts_node_id_or_qualified_name(
+        self, mcp_registry: MCPToolsRegistry
+    ) -> None:
+        """Either node_id or qualified_name identifies the definition (#2758)."""
         schema = _schema(mcp_registry, cs.MCPToolName.GET_FUNCTION_SOURCE)
         assert schema is not None
-        assert schema.inputSchema["required"] == [cs.MCPParamName.NODE_ID]
+        assert schema.inputSchema["required"] == []
+        props = schema.inputSchema["properties"]
+        assert cs.MCPParamName.NODE_ID in props
+        assert cs.MCPParamName.QUALIFIED_NAME in props
+        assert props[cs.MCPParamName.QUALIFIED_NAME]["type"] == cs.MCPSchemaType.STRING
 
     def test_node_id_is_typed_as_an_integer(
         self, mcp_registry: MCPToolsRegistry
