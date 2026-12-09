@@ -54,7 +54,7 @@ from .py.receiver_rebinding import instance_attribute_names
 from .rs import utils as rs_utils
 from .semantic_call_join import call_site_key, declared_location
 from .type_inference import TypeInferenceEngine
-from .utils import module_qn_for_entity, safe_decode_text
+from .utils import follow_reexports, module_qn_for_entity, safe_decode_text
 
 if TYPE_CHECKING:
     from .csharp.type_inference import CSharpTypeInferenceEngine
@@ -7025,7 +7025,15 @@ class CallResolver:
             return result
         if (
             language == cs.SupportedLanguage.PYTHON
-            and (followed := self._follow_reexports(method_qn)) != method_qn
+            and (
+                followed := follow_reexports(
+                    method_qn,
+                    self.import_processor.import_mapping,
+                    self.function_registry,
+                    python_stars=self.import_processor.python_star_rules,
+                )
+            )
+            != method_qn
             and followed in self.function_registry
         ):
             # Python package `__init__.py` re-exports can target definitions two

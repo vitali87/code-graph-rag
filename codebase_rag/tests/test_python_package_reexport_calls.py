@@ -76,8 +76,10 @@ class _Capture:
         return None
 
 
-def _index_edges(tmp_path: Path) -> list[tuple[str, str, str, object]]:
-    for rel, content in FILES.items():
+def _index_edges(
+    tmp_path: Path, files: dict[str, str] = FILES
+) -> list[tuple[str, str, str, object]]:
+    for rel, content in files.items():
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
@@ -141,3 +143,44 @@ class TestPythonPackageReexportCalls:
             if caller == "proj.use.unexported_nested"
         ]
         assert all(res != cs.EdgeResolution.EXACT for _, _, res in unexported)
+
+    def test_later_star_reexport_replaces_only_names_it_exports(
+        self, tmp_path: Path
+    ) -> None:
+        edges = _index_edges(
+            tmp_path,
+            {
+                "net/__init__.py": (
+                    "from .deep.a import f as run\n"
+                    "from .deep.a import f as retained\n"
+                    "from .deep.b import *\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def f():\n    return 'a'\n",
+                "net/deep/b.py": (
+                    "__all__ = ['run']\n\n"
+                    "def run():\n    return 'b'\n\n"
+                    "def retained():\n    return 'b'\n"
+                ),
+                "use.py": (
+                    "import net\n\n"
+                    "def use_retained():\n    net.retained()\n\n"
+                    "def use_run():\n    net.run()\n"
+                ),
+            },
+        )
+
+        assert edges == [
+            (
+                "proj.use.use_retained",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.a.f",
+                cs.EdgeResolution.EXACT,
+            ),
+            (
+                "proj.use.use_run",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.b.run",
+                cs.EdgeResolution.EXACT,
+            ),
+        ]
