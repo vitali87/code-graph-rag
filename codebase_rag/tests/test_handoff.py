@@ -39,12 +39,14 @@ from codebase_rag.tests.test_graph_updater_index_engine import (
     _calls,
     _write,
 )
+from codebase_rag.tests.test_handoff_go_sections import GO_SECTION_FIXTURES
 from codebase_rag.tests.test_symlink_policy import _make_undecodable
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PROJECT = "demo"
 _FILES = "files.txt"
 _INDEX = "index.txt"
+_VERSIONS = {_FILES: 1, _INDEX: 2}
 # A deadline for the indexing subprocess, not a performance assertion.
 _SUBPROCESS_TIMEOUT_SECONDS = 300
 
@@ -169,6 +171,28 @@ _IMPORTED_FROM_A_BAD_NAME: dict[str, tuple[dict[str, str], dict[str, str]]] = {
             "src/x.ts": "export function f() {\n  return 1;\n}\n",
         },
     ),
+}
+# A README and other Markdown beside a Python and a Go file, and a shell
+# script, which the ast-grep tier takes where its extra is installed. Neither
+# of those two tiers registers a module or a definition in the project index,
+# though the graph holds their Module nodes and the script's Function
+# (issue #3790).
+DOCUMENTS_FIXTURE = {
+    "README.md": "# Demo\n\nSee [the guide](docs/guide.md).\n",
+    "CHANGELOG.md": "# Changes\n",
+    "docs/guide.md": "# Guide\n\n## Usage\n\nRun it.\n",
+    "app.py": (
+        "class Base:\n    pass\n\n\n"
+        "class App(Base):\n    def run(self):\n        return 1\n"
+    ),
+    "go.mod": "module example.com/demo\n\ngo 1.22\n",
+    "main.go": "package main\n\nfunc main() {\n\tgreet()\n}\n\nfunc greet() {}\n",
+    "tool.sh": "greet() {\n  echo hi\n}\n",
+}
+_DOCUMENTS_EDITED = {
+    "app.py": DOCUMENTS_FIXTURE["app.py"] + "\n\ndef helper():\n    return 2\n",
+    "main.go": DOCUMENTS_FIXTURE["main.go"] + "\nfunc wave() {}\n",
+    "docs/guide.md": DOCUMENTS_FIXTURE["docs/guide.md"] + "\n## More\n",
 }
 # Names and paths outside ASCII, which the files keep as UTF-8.
 UNICODE_FIXTURE = {
@@ -500,8 +524,10 @@ class TestTheProjectIndex:
         # Every line sorted. A module with no imports and a type with no
         # parents hold no fact, so they have no `imports` or `inherits` line;
         # Go's embedded struct is not a parent, its embedded interface is.
+        # Go's own tables beside them (test_handoff_go_sections.py reads
+        # them in detail): no file here has a build constraint.
         assert _lines(handoffs / _INDEX) == [
-            "# cgr handoff index.txt 1",
+            "# cgr handoff index.txt 2",
             'definition\tdemo.geo.shape.Named\t{"label":"Interface"}',
             'definition\tdemo.geo.shape.Named.Name\t{"label":"Method"}',
             'definition\tdemo.geo.shape.Shape\t{"label":"Interface"}',
@@ -513,6 +539,28 @@ class TestTheProjectIndex:
             'definition\tdemo.main.describe\t{"label":"Function"}',
             'definition\tdemo.main.main\t{"label":"Function"}',
             'definition\tdemo.zeta.zeta\t{"label":"Function"}',
+            'go_implements\tdemo.geo.square.Square\t{"builds":"<always>",'
+            '"interface":"demo.geo.shape.Named","source":"guessed"}',
+            'go_implements\tdemo.geo.square.Square\t{"builds":"<always>",'
+            '"interface":"demo.geo.shape.Shape","source":"guessed"}',
+            'go_interface\tdemo.geo.shape.Named\t{"embeds":["Shape"],'
+            '"file":"geo/shape.go","package":"geo:geo"}',
+            'go_interface\tdemo.geo.shape.Shape\t{"embeds":[],'
+            '"file":"geo/shape.go","package":"geo:geo"}',
+            'go_method\tdemo.geo.shape.Named.Name\t{"file":"geo/shape.go",'
+            '"package":"geo:geo","params":[],"results":["string"]}',
+            'go_method\tdemo.geo.shape.Shape.Area\t{"file":"geo/shape.go",'
+            '"package":"geo:geo","params":[],"results":["float64"]}',
+            'go_method\tdemo.geo.square.Square.Area\t{"file":"geo/square.go",'
+            '"package":"geo:geo","params":[],"results":["float64"]}',
+            'go_method\tdemo.geo.square.Square.Name\t{"file":"geo/square.go",'
+            '"package":"geo:geo","params":[],"results":["string"]}',
+            'go_package\tdemo.geo.shape\t{"clause":"geo"}',
+            'go_package\tdemo.geo.square\t{"clause":"geo"}',
+            'go_package\tdemo.main\t{"clause":"main"}',
+            'go_package\tdemo.zeta\t{"clause":"main"}',
+            'go_return_type\tdemo.main.describe\t{"type":"float64"}',
+            'go_return_type\tdemo.zeta.zeta\t{"type":"int"}',
             'imports\tdemo.main\t{"geo":"demo.geo"}',
             'inherits\tdemo.geo.shape.Named\t["demo.geo.shape.Shape"]',
             'module\tdemo.geo.shape\t{"language":"go","path":"geo/shape.go"}',
@@ -529,6 +577,37 @@ class TestTheProjectIndex:
             'simple_name\tmain\t["demo.main.main"]',
             'simple_name\tzeta\t["demo.zeta.zeta"]',
         ]
+
+    @pytest.mark.parametrize("reused", [False, True], ids=["new", "reused"])
+    @pytest.mark.parametrize("edited", sorted(_DOCUMENTS_EDITED))
+    def test_an_incremental_run_holds_what_a_fresh_index_holds(
+        self, tmp_path: Path, edited: str, reused: bool
+    ) -> None:
+        # Issue #3790: the module map was seeded from every Module the graph
+        # holds, and the registry from every definition, so a sync listed the
+        # Markdown files and the script the run did not re-parse, which a
+        # fresh index of the tree never registers. A sync starts a new
+        # updater, as `cgr` does, or reuses one, as the watcher does.
+        repo = _write(tmp_path / "repo", DOCUMENTS_FIXTURE)
+        synced = tmp_path / "synced"
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            # The checkout's own state directory, which the stamp reads.
+            updater = _updater(repo, ingestor, state_dir=None, handoff_dir=synced)
+            updater.run()
+            (repo / edited).write_text(_DOCUMENTS_EDITED[edited], encoding="utf-8")
+            _stamp_after_cache(repo, edited)
+            if not reused:
+                updater = _updater(repo, ingestor, state_dir=None, handoff_dir=synced)
+            updater.run()
+        fresh = tmp_path / "fresh"
+        with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+            _updater(
+                repo, ingestor, state_dir=tmp_path / "fresh-state", handoff_dir=fresh
+            ).run(force=True)
+
+        # The sync was incremental: a full build names no file it re-parses.
+        assert f'reparse\t{edited}\t{{"reason":"changed"}}' in _lines(synced / _FILES)
+        assert _lines(synced / _INDEX) == _lines(fresh / _INDEX)
 
 
 class TestTheFormat:
@@ -549,7 +628,9 @@ class TestTheFormat:
         assert "grüße".encode() in data
         assert b"\\u" not in data
         header, *lines = _lines(handoffs / name)
-        assert header == f"# cgr handoff {name} 1"
+        # The project index at 2 since it holds Go's sections, the file plan
+        # at 1 still.
+        assert header == f"# cgr handoff {name} {_VERSIONS[name]}"
         assert lines
         for line in lines:
             _kind, _key, value = line.split("\t")
@@ -559,6 +640,7 @@ class TestTheFormat:
 def test_the_same_bytes_at_another_path_under_another_seed(tmp_path: Path) -> None:
     fixtures = {str(language): files for language, files in LANGUAGE_FIXTURES.items()}
     fixtures |= {"go_module": GO_FIXTURE, "unicode": UNICODE_FIXTURE}
+    fixtures |= GO_SECTION_FIXTURES
     first, second = tmp_path / "first", tmp_path / "second" / "elsewhere"
     for root in (first, second):
         for name, files in fixtures.items():
@@ -591,8 +673,12 @@ def test_the_same_bytes_at_another_path_under_another_seed(tmp_path: Path) -> No
             here = (first / "handoffs" / name / file).read_bytes()
             there = (second / "handoffs" / name / file).read_bytes()
             assert here == there, (name, file)
-        # Not two empty files: every fixture's files become modules.
-        assert b"\nmodule\t" in (first / "handoffs" / name / _INDEX).read_bytes()
+        # Not two empty files: every fixture's files become modules, and
+        # Go's fill Go's own sections.
+        index = (first / "handoffs" / name / _INDEX).read_bytes()
+        assert b"\nmodule\t" in index
+        if name in GO_SECTION_FIXTURES:
+            assert b"\ngo_method\t" in index, name
 
 
 class TestWithoutADirectory:

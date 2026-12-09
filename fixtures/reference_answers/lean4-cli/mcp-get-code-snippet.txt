@@ -1,0 +1,13 @@
+> tools/call get_code_snippet {"qualified_name": "lean4-cli.Cli.Basic.Cli.Option.optStr"}
+isError: false
+--- text
+{
+  "qualified_name": "lean4-cli.Cli.Basic.Cli.Option.optStr",
+  "source_code": "    def optStr [ToString \u03b1] : Option \u03b1 \u2192 String\n      | none   => \"\"\n      | some v => toString v\n",
+  "file_path": "Cli/Basic.lean",
+  "line_start": 180,
+  "line_end": 182,
+  "docstring": "Returns `\"\"` if the passed `Option` is `none`, otherwise\n    converts the contained value using a `ToString` instance.",
+  "found": true,
+  "error_message": null
+}

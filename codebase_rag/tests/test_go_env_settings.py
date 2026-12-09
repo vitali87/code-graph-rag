@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.parsers.go_frontend import go_env
+from codebase_rag.parsers.go_frontend import frontend, go_env
 
 _SETTING = "GOFLAGS"
 
@@ -51,7 +51,9 @@ def _go_prints(folder: Path) -> str:
         check=True,
         env={**os.environ, "GOTOOLCHAIN": "local"},
     )
-    return os.fsdecode(proc.stdout).removesuffix("\n")
+    return proc.stdout.decode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_REPLACE).removesuffix(
+        "\n"
+    )
 
 
 # What the file holds, and the GOFLAGS Go reads from it: a line names the
@@ -210,3 +212,104 @@ def test_a_pipe_for_a_settings_file_is_never_opened(
     clean_env.setenv("GOENV", str(tmp_path / "env"))
 
     assert go_env.go_setting(_SETTING, str(tmp_path)) == ""
+
+
+_NON_UTF8_FILES = [
+    (
+        b"OTHER=bad\xffvalue\nGOFLAGS=-mod=vendor\n",
+        "-mod=vendor",
+        "bad\ufffdvalue",
+    ),
+    (
+        b"BAD\xffNAME=1\nGOFLAGS=-mod=mod\n",
+        "-mod=mod",
+        "",
+    ),
+    (
+        b"OTHER=ok\nGOFLAGS=-tags=a\xffb -modfile=alt.mod\n",
+        "-tags=a\ufffdb -modfile=alt.mod",
+        "ok",
+    ),
+]
+
+
+@pytest.mark.parametrize(("raw", "expected_goflags", "expected_other"), _NON_UTF8_FILES)
+def test_non_utf8_bytes_decode_with_replacement_and_keep_other_settings(
+    tmp_path: Path,
+    clean_env: pytest.MonkeyPatch,
+    raw: bytes,
+    expected_goflags: str,
+    expected_other: str,
+) -> None:
+    env_file = tmp_path / "env"
+    env_file.write_bytes(raw)
+    clean_env.setenv("GOENV", str(env_file))
+
+    assert go_env.go_setting(_SETTING, str(tmp_path)) == expected_goflags
+    assert go_env.go_setting("OTHER", str(tmp_path)) == expected_other
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_goflags", "_expected_other"), _NON_UTF8_FILES
+)
+def test_go_env_matches_lossy_decode_on_non_utf8_bytes(
+    tmp_path: Path,
+    clean_env: pytest.MonkeyPatch,
+    raw: bytes,
+    expected_goflags: str,
+    _expected_other: str,
+) -> None:
+    env_file = tmp_path / "env"
+    env_file.write_bytes(raw)
+    clean_env.setenv("GOENV", str(env_file))
+
+    assert _go_prints(tmp_path) == expected_goflags
+
+
+def test_go_frontend_reads_settings_file_with_non_utf8_bytes_without_crashing(
+    tmp_path: Path, clean_env: pytest.MonkeyPatch
+) -> None:
+    env_file = tmp_path / "env"
+    env_file.write_bytes(
+        b"OTHER=\x80\xff\nGOFLAGS=-tags=\xff -modfile=alt.mod -modcacherw\n"
+    )
+    clean_env.setenv("GOENV", str(env_file))
+
+    assert frontend._modfile_flag(str(tmp_path)) == "alt.mod"
+    assert frontend._host_build_env()[cs.GO_ENV_GOFLAGS] == "-modcacherw"
+
+
+def test_go_settings_merges_env_over_settings_file_matching_go_setting(
+    tmp_path: Path, clean_env: pytest.MonkeyPatch
+) -> None:
+    env_file = _write(
+        tmp_path / "env",
+        "GOPROXY=off\nGOSUMDB=off\nGOPRIVATE=corp.internal\nCC=clang\nEMPTY=\n",
+    )
+    env = {
+        "GOENV": str(env_file),
+        "GOPROXY": "https://proxy.golang.org",
+        "GOSUMDB": "",
+        "GOMODCACHE": "/cache",
+        "UNRELATED": "1",
+    }
+
+    effective = go_env.go_settings(str(tmp_path), env, prefix="GO")
+
+    assert effective == {
+        "GOENV": str(env_file),
+        "GOMODCACHE": "/cache",
+        "GOPRIVATE": "corp.internal",
+        "GOPROXY": "https://proxy.golang.org",
+        "GOSUMDB": "off",
+    }
+    for name in (
+        "GOENV",
+        "GOMODCACHE",
+        "GOPRIVATE",
+        "GOPROXY",
+        "GOSUMDB",
+        "EMPTY",
+        "GOABSENT",
+    ):
+        assert effective.get(name, "") == go_env.go_setting(name, str(tmp_path), env)

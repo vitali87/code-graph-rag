@@ -644,3 +644,33 @@ fn a_bad_name_is_dropped_and_a_bad_hash_kept_as_unreadable() {
     );
     assert!(changes.deleted.is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn resolve_follows_dangling_links_and_stops_on_cycles() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new("resolve-dangling");
+    let root = resolve(&scratch.0);
+
+    // Dangling relative symlink (and a child path beneath it).
+    let dangling = scratch.0.join("vanished");
+    symlink("gone", &dangling).unwrap();
+    assert_eq!(resolve(&dangling), root.join("gone"));
+    assert_eq!(
+        resolve(&dangling.join("leaf.py")),
+        root.join("gone/leaf.py")
+    );
+
+    // Chained dangling symlinks.
+    let chain = scratch.0.join("first");
+    symlink("vanished", &chain).unwrap();
+    assert_eq!(resolve(&chain), root.join("gone"));
+
+    // Symlink cycle terminates cleanly without unbounded recursion.
+    let loop_a = scratch.0.join("loop_a");
+    let loop_b = scratch.0.join("loop_b");
+    symlink("loop_b", &loop_a).unwrap();
+    symlink("loop_a", &loop_b).unwrap();
+    assert_eq!(resolve(&loop_a), root.join("loop_a"));
+}

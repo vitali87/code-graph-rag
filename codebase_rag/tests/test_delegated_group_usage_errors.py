@@ -147,3 +147,19 @@ def test_through_the_cli_the_usage_error_exits_2(tmp_path: Path) -> None:
 
     assert result.exit_code == 2
     assert "Missing argument" in click.unstyle(result.output)
+
+
+def test_typo_subcommand_suggestion_uses_plain_command_name() -> None:
+    # Issue #3935: registering StrEnum instances as command names makes Click 8.4+
+    # format `Did you mean <CLICommandName.EDITS: 'edits'>?`.
+    click_app = typer.main.get_command(app)
+    assert isinstance(click_app, typer.core.TyperGroup)
+    assert click_app.commands
+    assert all(type(name) is str for name in click_app.commands)
+
+    result = runner.invoke(app, ["edit"])
+
+    assert result.exit_code == 2
+    plain = click.unstyle(result.output)
+    assert "Did you mean 'edits'?" in plain
+    assert "CLICommandName" not in plain

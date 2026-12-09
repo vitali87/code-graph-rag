@@ -80,7 +80,12 @@ def _keep_goflags(root: Path, monkeypatch: pytest.MonkeyPatch, goflags: str) -> 
     """GOFLAGS kept in Go's settings file, named by GOENV, as `go env -w`
     keeps it, and left unset in the environment (PR #3807 review)."""
     monkeypatch.delenv(cs.GO_ENV_GOFLAGS, raising=False)
-    settings_file = _write(root / "go-settings" / "env", f"GOFLAGS={goflags}\n")
+    # Bytes with a bare newline, as `go env -w` writes them: a text-mode
+    # write ends the line with CRLF on Windows, and Go, like the reader,
+    # keeps the CR in the value.
+    settings_file = root / "go-settings" / "env"
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_bytes(f"GOFLAGS={goflags}\n".encode())
     monkeypatch.setenv(cs.GO_ENV_GOENV, str(settings_file))
 
 

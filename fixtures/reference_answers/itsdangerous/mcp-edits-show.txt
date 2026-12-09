@@ -1,0 +1,8 @@
+> tools/call edits_show {}
+isError: false
+--- text
+{
+  "count": 0,
+  "total": 0,
+  "transactions": []
+}

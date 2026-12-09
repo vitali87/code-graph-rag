@@ -18,8 +18,10 @@ from ...types_defs import (
     ASTNode,
     CppDefinitionSpan,
     CSharpCallShape,
+    CSharpGenericShape,
     DeferredCppInherit,
     DeferredInherit,
+    DeferredLeanInstance,
     FunctionLocation,
     FunctionLocations,
     FunctionSpanKey,
@@ -34,6 +36,7 @@ from ..anchor_hash import anchor_hash_props
 from ..cpp import CppTypeInferenceEngine
 from ..cpp import local_types as cpp_local_types
 from ..cpp import utils as cpp_utils
+from ..csharp import graph_facts as csharp_graph_facts
 from ..csharp import utils as csharp_utils
 from ..csharp.arity import CSharpArityIndex
 from ..dart import utils as dart_utils
@@ -89,6 +92,12 @@ if TYPE_CHECKING:
         SimpleNameLookup,
     )
     from ..import_processor import ImportProcessor
+
+
+# What a Lean `instance : C T` joins: a type class, and a structure or an
+# inductive type.
+_LEAN_CLASS_KINDS = frozenset({NodeType.INTERFACE})
+_LEAN_INSTANCE_TYPE_KINDS = frozenset({NodeType.CLASS, NodeType.ENUM})
 
 
 def _java_anonymous_base_type(method_node: Node, class_node: Node) -> str | None:
@@ -282,25 +291,6 @@ def _class_start_point(
     return class_node.start_point[0] + 1, class_node.start_point[1]
 
 
-def _csharp_record_parameter_types(
-    member_node: Node, field_types: dict[str, str]
-) -> None:
-    # A record's positional parameters ARE public properties of
-    # the record type; record them as members so receiver typing
-    # and the delegate-invoke gate see them (`Callback();` on a
-    # record param is Action.Invoke, not a first-party call).
-    for pl in member_node.children:
-        if pl.type != cs.TS_CSHARP_PARAMETER_LIST:
-            continue
-        for prm in pl.children:
-            if prm.type != cs.TS_CSHARP_PARAMETER:
-                continue
-            pname = safe_decode_text(prm.child_by_field_name(cs.FIELD_NAME))
-            ptype = safe_decode_text(prm.child_by_field_name(cs.FIELD_TYPE))
-            if pname and ptype:
-                field_types.setdefault(pname, csharp_utils.annotate_type_ref(ptype))
-
-
 def _enclosing_rust_mod(module_node: Node) -> Node | None:
     enclosing_module_node = module_node.parent
     while (
@@ -326,10 +316,8 @@ def _signatured_method_qn(
         # (without it two `Widget(...)` ctors collide and the second
         # gets an `@line` suffix). Zero-arg members stay bare so their
         # qn is stable and matches an unsignatured call site.
-        cs_name, cs_params = csharp_utils.extract_method_signature(method_node)
-        if cs_name and cs_params:
-            param_sig = cs.SEPARATOR_COMMA_SPACE.join(cs_params)
-            return f"{class_qn}.{cs_name}({param_sig})"
+        if leaf := csharp_utils.member_qn_leaf(method_node):
+            return f"{class_qn}.{leaf}"
     return None
 
 
@@ -401,6 +389,8 @@ class ClassIngestMixin:
     csharp_call_shapes: dict[str, CSharpCallShape]
     csharp_class_generic_arity: dict[str, int]
     csharp_class_owner_module: dict[str, str]
+    csharp_generic_shapes: dict[str, CSharpGenericShape]
+    csharp_implicit_conversions: dict[str, list[tuple[str, str]]]
     csharp_class_namespaced: dict[str, str]
     csharp_namespaced_qns: dict[str, set[str]]
     csharp_method_return_types: dict[str, tuple[str, int]]
@@ -424,6 +414,7 @@ class ClassIngestMixin:
     _deferred_parent_links: list[DeferredParentLink]
     _deferred_cpp_inherits: list[DeferredCppInherit]
     _deferred_inherits: list[DeferredInherit]
+    _deferred_lean_instances: list[DeferredLeanInstance]
     _rust_trait_impls: list[RustTraitImpl]
     rust_impl_method_traits: dict[str, str]
     rust_inherent_impl_methods: set[str]
@@ -802,6 +793,7 @@ class ClassIngestMixin:
                 self.function_registry,
                 self.ingestor,
                 entry.base_index,
+                site_props=rel.site_properties(entry.site),
             )
             emitted += 1
         return emitted
@@ -879,9 +871,13 @@ class ClassIngestMixin:
             if resolved is None:
                 continue
             # A C# base no scope or `using` reaches, bound anyway by a
-            # project-wide name match, is a guess; say so on the edge.
+            # project-wide name match, is a guess; say so on the edge. A Lean
+            # base's `written_ref` is the names its own scope gives it.
             heuristic = (
-                scoped is None and entry.written_ref is not None and not resolved[1]
+                entry.language == cs.SupportedLanguage.CSHARP
+                and scoped is None
+                and entry.written_ref is not None
+                and not resolved[1]
             )
             self._emit_resolved_inherit(
                 entry, child_type, resolved, is_dart, dart_implements, heuristic
@@ -889,7 +885,7 @@ class ClassIngestMixin:
             emitted += 1
         self._flag_dart_external_overrides(dart_implements)
         self._flag_rust_external_trait_overrides()
-        return emitted
+        return emitted + self._resolve_lean_instances()
 
     def _deferred_child_label(self, entry: DeferredInherit) -> str | None:
         held = self.function_registry.get(entry.child_qn)
@@ -1135,6 +1131,8 @@ class ClassIngestMixin:
         the indexed tree, and dropping it would lose a syntactic inheritance
         fact the source declares.
         """
+        if entry.language == cs.SupportedLanguage.LEAN:
+            return self._resolve_lean_base(entry)
         if entry.parent_qn == entry.child_qn:
             return self._resolve_self_edge_parent(entry)
         # Only a type declaration is a base: a registered member of the same
@@ -1194,6 +1192,61 @@ class ClassIngestMixin:
         ):
             return resolved, False
         return self._externalize_written_base(raw_name, entry.language)
+
+    def _resolve_lean_base(self, entry: DeferredInherit) -> tuple[str, bool] | None:
+        """A Lean base by scope: the first of the names it can stand for
+        that the project declares as a type, other than the child itself.
+        One the project does not declare is external under the name as
+        written; one it declares twice with nothing to choose between
+        them, or only as the child itself, gets no edge."""
+        if entry.written_ref is None:
+            return None
+        written, *candidates = entry.written_ref.split(cs.LEAN_CANDIDATE_SEPARATOR)
+        names = self.import_processor.lean_names
+        kinds = bt.base_target_kinds(entry.language)
+        found = names.find(candidates, entry.module_qn, kinds, excluding=entry.child_qn)
+        if found.qualified_name is not None:
+            return found.qualified_name, False
+        if found.declared:
+            return None
+        return self._externalize_written_base(written, entry.language)
+
+    def _resolve_lean_instances(self) -> int:
+        """`T IMPLEMENTS C` for each Lean `instance : C T` whose class and
+        type are both the project's.
+
+        Recorded only by an instance written in the file that declares the
+        type or the class: the edge joins those two nodes, so it goes when
+        either file is re-parsed, which a third file's change could not
+        make happen."""
+        deferred = self._deferred_lean_instances
+        self._deferred_lean_instances = []
+        names = self.import_processor.lean_names
+        emitted = 0
+        for entry in deferred:
+            class_qn = names.resolve(
+                entry.class_candidates, entry.module_qn, _LEAN_CLASS_KINDS
+            )
+            type_qn = names.resolve(
+                entry.type_candidates, entry.module_qn, _LEAN_INSTANCE_TYPE_KINDS
+            )
+            if class_qn is None or type_qn is None:
+                continue
+            if entry.module_qn not in (
+                names.declaring_module(class_qn),
+                names.declaring_module(type_qn),
+            ):
+                continue
+            rel.create_implements_relationship(
+                str(self.function_registry[type_qn]),
+                type_qn,
+                class_qn,
+                self.ingestor,
+                interface_label=cs.NodeLabel.INTERFACE.value,
+            )
+            self.interface_implementers.setdefault(class_qn, set()).add(type_qn)
+            emitted += 1
+        return emitted
 
     def _js_ts_namespace_member(
         self, raw_name: str, entry: DeferredInherit
@@ -1540,7 +1593,7 @@ class ClassIngestMixin:
         # (STALE/EXACT), movable by hash, and re-validatable by the quote
         # move, which refuses a hash-less candidate (issue #1808).
         class_props.update(anchor_hash_props(class_node, decorators))
-        class_props.update(decorated_start_props(class_node))
+        class_props.update(decorated_start_props(class_node, language))
         # Stored on the node so an incremental run that does not re-parse
         # this file can register them again.
         if non_method_members := _python_non_method_members(class_node, language):
@@ -1567,6 +1620,8 @@ class ClassIngestMixin:
         self._add_class_field_types_prop(class_qn, class_props)
         self.ingestor.ensure_node_batch(node_type, class_props)
         self.function_registry[class_qn] = node_type
+        if language == cs.SupportedLanguage.LEAN:
+            self.import_processor.lean_declaration_modules[class_qn] = module_qn
         mark_js_ts_module_private(
             self.function_registry, class_qn, is_exported, language
         )
@@ -1749,6 +1804,7 @@ class ClassIngestMixin:
             )
         elif language == cs.SupportedLanguage.CSHARP:
             self._record_csharp_namespace(class_node, class_qn, class_props)
+            class_props.update(csharp_graph_facts.type_props(class_node))
             self._record_csharp_arity(class_node, class_name, class_props)
         elif language == cs.SupportedLanguage.GO and node_type == NodeType.INTERFACE:
             # Stored so an incremental run that does not re-parse the
@@ -1944,6 +2000,8 @@ class ClassIngestMixin:
             self._record_csharp_class_members(
                 member_node, class_qn, module_qn, modifiers, file_path
             )
+            if shape := csharp_utils.generic_shape(member_node):
+                self.csharp_generic_shapes[class_qn] = shape
 
     def _add_class_field_types_prop(
         self, class_qn: str, class_props: PropertyDict
@@ -1992,20 +2050,18 @@ class ClassIngestMixin:
         # (`_w.M()`, `this._w.M()`) resolves, including a field inherited
         # from a base class in another file (the resolver walks
         # class_inheritance over these per-class maps).
-        field_types = csharp_utils.build_field_type_map(member_node) or {}
-        if member_node.type == cs.TS_CSHARP_RECORD_DECLARATION:
-            _csharp_record_parameter_types(member_node, field_types)
+        field_types = csharp_utils.member_type_map(member_node)
         if field_types:
             self.class_field_types[class_qn] = field_types
+        # The declaring module, recorded because the class qn cannot yield
+        # it: a namespace pushes the qn under a sibling module's qn (#1769
+        # review). Every type's, since its members' written types resolve
+        # in that file (PR 2814 review).
+        self.csharp_class_owner_module[class_qn] = module_qn
         # Declared type-parameter count: `Builder<TResult>` -> 1;
         # unrecorded means 0, so only generics are stored.
-        arity = csharp_utils.type_parameter_count(member_node)
-        if arity:
+        if arity := csharp_utils.type_parameter_count(member_node):
             self.csharp_class_generic_arity[class_qn] = arity
-            # The declaring module, recorded because the class qn
-            # cannot yield it: a namespace pushes the qn under a
-            # sibling module's qn (#1769 review).
-            self.csharp_class_owner_module[class_qn] = module_qn
         # A `partial` type is split across files into N path-distinct
         # nodes; group the parts into one shared list so a typed receiver
         # resolves members and bases from any part. The key is the
@@ -2076,6 +2132,7 @@ class ClassIngestMixin:
                 entry.base_index,
                 parent_label=external_label,
                 resolution=resolution,
+                site_props=rel.site_properties(entry.site),
             )
             return
         # Dart has no `interface` keyword: `implements X` targets a
@@ -2086,6 +2143,12 @@ class ClassIngestMixin:
         interface_label = external_label or rel.get_node_type_for_inheritance(
             parent_qn, self.function_registry, type_position=True
         )
+        child_module = module_qn_for_entity(entry.child_qn, self.module_qn_to_file_path)
+        edge_path = (
+            entry.site_path
+            if entry.site_path is not None and child_module != entry.module_qn
+            else None
+        )
         rel.create_implements_relationship(
             child_type,
             entry.child_qn,
@@ -2093,6 +2156,7 @@ class ClassIngestMixin:
             self.ingestor,
             interface_label=interface_label,
             resolution=resolution,
+            site_props=rel.site_properties(entry.site, path=edge_path),
         )
         self.interface_implementers.setdefault(parent_qn, set()).add(entry.child_qn)
         if is_dart and not is_external:
@@ -2140,7 +2204,12 @@ class ClassIngestMixin:
             # removed file recorded, and an inline `mod` is not one of them.
             self.rust_impl_owner_module[class_qn] = module_qn
             trait_unrepresentable = not self._defer_rust_impl_trait(
-                class_node, trait_name, class_qn, owner_module_qn, impl_method_qns
+                class_node,
+                trait_name,
+                class_qn,
+                owner_module_qn,
+                impl_method_qns,
+                file_module_qn=module_qn,
             )
 
         body_node = class_node.child_by_field_name("body")
@@ -2297,6 +2366,8 @@ class ClassIngestMixin:
         class_qn: str,
         owner_module_qn: str,
         impl_method_qns: list[str],
+        *,
+        file_module_qn: str | None = None,
     ) -> bool:
         # `impl Trait for Type`: defer the IMPLEMENTS edge and register the
         # trait impl. False when the trait path is unrepresentable.
@@ -2313,6 +2384,27 @@ class ClassIngestMixin:
             # through an unrepresentable #[path] module has no referent at
             # all, so it is skipped entirely rather than bound to a
             # name-derived shadow trait (issue #1082).
+            trait_node = class_node.child_by_field_name(cs.FIELD_TRAIT)
+            if trait_node is not None and trait_node.type == cs.TS_GENERIC_TYPE:
+                trait_node = trait_node.child_by_field_name(cs.FIELD_TYPE) or trait_node
+            trait_site = (
+                (
+                    trait_node.start_point[0] + 1,
+                    trait_node.start_point[1],
+                    trait_node.end_point[0] + 1,
+                    trait_node.end_point[1],
+                )
+                if trait_node is not None
+                else None
+            )
+            owner_file = self.module_qn_to_file_path.get(
+                file_module_qn or owner_module_qn
+            )
+            site_path = (
+                owner_file.relative_to(self.repo_path).as_posix()
+                if owner_file is not None and owner_file.is_relative_to(self.repo_path)
+                else None
+            )
             trait_entry = DeferredInherit(
                 rel_type=cs.RelationshipType.IMPLEMENTS,
                 child_qn=class_qn,
@@ -2321,6 +2413,8 @@ class ClassIngestMixin:
                 base_index=0,
                 language=cs.SupportedLanguage.RUST,
                 alt_parent_qn=alt_trait_qn,
+                site=trait_site,
+                site_path=site_path,
             )
             self._deferred_inherits.append(trait_entry)
             # Collect this block's methods against the trait AS WRITTEN: if
@@ -2519,6 +2613,10 @@ class ClassIngestMixin:
         module_qn = scope.module_qn
         if language == cs.SupportedLanguage.CSHARP:
             self.csharp_call_shapes[ingested_qn] = csharp_call_shape(method_node)
+            if conversion := csharp_utils.implicit_conversion(method_node):
+                self.csharp_implicit_conversions.setdefault(scope.class_qn, []).append(
+                    conversion
+                )
             if (
                 method_node.child_by_field_name(cs.TS_CSHARP_FIELD_TYPE_PARAMETERS)
                 is not None
@@ -2935,7 +3033,11 @@ class ClassIngestMixin:
             else cs.SEPARATOR_DOT.join([self.project_name, *parts])
         )
 
-    def process_all_method_overrides(self, module_qns: Collection[str] = ()) -> None:
+    def process_all_method_overrides(
+        self,
+        csharp_type_scopes: mo.ScopeOf | None = None,
+        module_qns: Collection[str] = (),
+    ) -> None:
         # Every module the graph holds, read-back ones included: a C++ type
         # name is looked up by its path within its module (issue #2455).
         mo.process_all_method_overrides(
@@ -2943,8 +3045,15 @@ class ClassIngestMixin:
             self.class_inheritance,
             self.ingestor,
             self._override_walk_implementers(),
-            self.csharp_methods,
-            self.csharp_override_methods,
+            mo.CSharpOverrideFacts(
+                methods=self.csharp_methods,
+                override_methods=self.csharp_override_methods,
+                class_generic_arity=self.csharp_class_generic_arity,
+                generic_shapes=self.csharp_generic_shapes,
+                class_namespaced=self.csharp_class_namespaced,
+                call_shapes=self.csharp_call_shapes,
+                type_scopes=csharp_type_scopes,
+            ),
             self.rust_impl_method_traits,
             self.rust_inherent_impl_methods,
             module_qns={*self.module_qn_to_file_path, *module_qns},

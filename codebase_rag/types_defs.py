@@ -40,6 +40,8 @@ if TYPE_CHECKING:
     from tree_sitter import Language, Node, Parser, Query
 
     from .models import LanguageSpec
+    from .parsers.go.builds import Expr, GoBuilds
+    from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec
 
 type LanguageLoader = Callable[[], Language] | None
 
@@ -510,6 +512,16 @@ class FunctionRegistryTrieProtocol(Protocol):
 
     def property_names(self) -> set[str]: ...
 
+    def mark_setter(self, qualified_name: QualifiedName) -> None: ...
+
+    def is_setter(self, qualified_name: QualifiedName) -> bool: ...
+
+    def setter_names(self) -> set[str]: ...
+
+    def mark_static(self, qualified_name: QualifiedName) -> None: ...
+
+    def is_static(self, qualified_name: QualifiedName) -> bool: ...
+
     def mark_object_member(self, qualified_name: QualifiedName) -> None: ...
 
     def is_object_member(self, qualified_name: QualifiedName) -> bool: ...
@@ -830,14 +842,31 @@ class JavaMethodReferenceParts(NamedTuple):
 class CSharpCallShape(NamedTuple):
     """How a C# method may be called: the arguments every call must pass
     (parameters with neither a default nor `params`), whether a `params`
-    tail takes extra arguments, whether it is static, and how many type
-    parameters it declares (`M<T, U>` -> 2), which a call's explicit type
-    arguments must match."""
+    tail takes extra arguments, whether it is static, and the type
+    parameters it declares itself (`M<T, U>` -> ("T", "U"))."""
 
     required: int
     variadic: bool
     is_static: bool
-    type_params: int = 0
+    type_parameters: tuple[str, ...] = ()
+    # (type parameter, type it is constrained to), one per type written in
+    # a `where` clause: `where T : Person` -> (("T", "Person"),).
+    constraints: tuple[tuple[str, str], ...] = ()
+    # The parameters' names, in declared order, which a named argument binds
+    # by (`M(y: 1)`); empty when not known.
+    names: tuple[str, ...] = ()
+    # The return type as written (`Widget[]`, `List<Widget>`), "" for none.
+    returns: str = ""
+    # How each parameter is passed, in declared order ("ref", "out", "in",
+    # "ref readonly", "" by value); empty when every one is by value.
+    modes: tuple[str, ...] = ()
+    # Whether it overrides a base's virtual method (`override`), which it
+    # stands for in overload resolution.
+    overrides: bool = False
+    # The parameters' types as written, in declared order, a trailing `?`
+    # kept (`T?`, `Point?`), which the qn's signature drops; empty when not
+    # known.
+    types: tuple[str, ...] = ()
 
 
 class JavaStaticImport(NamedTuple):
@@ -851,6 +880,15 @@ class JavaStaticImport(NamedTuple):
 
 class CancelledResult(NamedTuple):
     cancelled: bool
+
+
+class GraphRowsPage[Row](TypedDict):
+    """A graph tool's answer cut to its row cap (issue #2815)."""
+
+    rows: list[Row]
+    total: int
+    truncated: bool
+    hint: str
 
 
 class CgrignorePatterns(NamedTuple):
@@ -888,16 +926,36 @@ class PlannedFile(NamedTuple):
     md5: str | None
 
 
+class GoProjectIndex(NamedTuple):
+    """Go's own tables, as the definition processor keeps them once the
+    interface link has run (docs/reports/PHASE3_GO.md, section 6): each
+    module's package clause, each method's signature, each interface's
+    embeds, the (interface, implementer) pairs go/types proved and those
+    matched by name, the builds each pair holds in, each free function's
+    first result, and each file's build constraint."""
+
+    packages: Mapping[str, str]
+    methods: Mapping[str, GoMethodSpec]
+    interfaces: Mapping[str, GoInterfaceDecl]
+    proven: Iterable[tuple[str, str]]
+    guessed: Iterable[tuple[str, str]]
+    pair_builds: Mapping[tuple[str, str], Expr]
+    return_types: Mapping[str, str]
+    builds: GoBuilds
+
+
 class ProjectIndex(NamedTuple):
     """What the project index hand-off reads once the deferred definitions are
     resolved: the module paths, the definition registry and its simple names,
-    the import maps and each class's parents, as the indexer keeps them."""
+    the import maps and each class's parents, as the indexer keeps them, and
+    Go's own tables."""
 
     modules: Mapping[str, Path]
     definitions: Iterable[tuple[str, NodeType]]
     simple_names: Mapping[str, Iterable[str]]
     imports: Mapping[str, Mapping[str, str]]
     parents: Mapping[str, Sequence[str]]
+    go: GoProjectIndex
 
 
 class AgentLoopUI(NamedTuple):
@@ -1496,6 +1554,12 @@ class PendingExpansionCall(NamedTuple):
     fallback_module_qn: str
 
 
+# 1-based line, 0-based UTF-8 byte column, end exclusive (matches node_site_properties).
+type SiteSpan = tuple[int, int, int, int]
+# Raw annotation text with its tree-sitter 0-based (row, byte_col) start point.
+type AnnotationSpan = tuple[str, int, int]
+
+
 class DeferredCppInherit(NamedTuple):
     """C++ INHERITS edge held back until every class is registered.
 
@@ -1511,6 +1575,18 @@ class DeferredCppInherit(NamedTuple):
     guess_qn: str
     namespace_path: str
     base_index: int
+    site: SiteSpan | None = None
+
+
+class DeferredLeanInstance(NamedTuple):
+    """A Lean `instance : C T`, held until every type is registered: `T`
+    implements `C` when both are the project's, which only the full registry
+    can say. Each side travels as the Lean names it can stand for, in the
+    order they are tried."""
+
+    module_qn: str
+    class_candidates: tuple[str, ...]
+    type_candidates: tuple[str, ...]
 
 
 class DeferredInherit(NamedTuple):
@@ -1545,6 +1621,11 @@ class DeferredInherit(NamedTuple):
     # name, so a TS interface sharing its name with a value (issue #2520)
     # cannot be told from that value by its qualified name alone.
     child_label: str | None = None
+    # Source span of the base/interface token for rename rewriting (#2651).
+    site: SiteSpan | None = None
+    # File holding `site` when the clause lives outside `child_qn`'s file
+    # (e.g. a Rust `impl Trait for Type` in another module).
+    site_path: str | None = None
 
 
 class RustTraitImpl(NamedTuple):
@@ -1559,6 +1640,39 @@ class RustTraitImpl(NamedTuple):
     entry: DeferredInherit
     spelling: str
     method_qns: list[str]
+
+
+class CSharpGenericBase(NamedTuple):
+    """A base written with type arguments: `Inline<Person>` is
+    ("Inline", ("Person",)); the arity is the argument count."""
+
+    name: str
+    arguments: tuple[str, ...]
+
+
+class CSharpGenericShape(NamedTuple):
+    """What a C# type contributes to substituting type arguments down its
+    hierarchy: its own type parameters (`T` of `Validator<T>`) and the
+    arguments it passes to each generic base (issue #2619). For inferring
+    a method's type parameters from it (PR 2814 review), an interface's
+    parameters' variances (`out`, `in` or "" each, empty when none varies)
+    and whether it is a value type (a struct or a `record struct`), whose
+    type arguments never vary. For judging a `where` clause, every base its
+    base list writes, as written (`Shape`, `IThing<int>`): with them, what
+    a type implements is known, interfaces included. For what indexing a
+    value of the type gives, each indexer it declares, as its return type
+    and parameter types are written (`Right=>int`)."""
+
+    parameters: tuple[str, ...]
+    bases: tuple[CSharpGenericBase, ...]
+    variances: tuple[str, ...] = ()
+    value_type: bool = False
+    base_types: tuple[str, ...] = ()
+    indexers: tuple[str, ...] = ()
+    # (type parameter, type or kind it is constrained to), as a method's
+    # `where` clauses are (`CSharpCallShape.constraints`): what a `?` on one
+    # of its type parameters means follows from them.
+    constraints: tuple[tuple[str, str], ...] = ()
 
 
 class PendingTypeFact(NamedTuple):
@@ -1585,6 +1699,16 @@ class PendingTypeFact(NamedTuple):
     # return edge that is missing (CodeRabbit, PR #3218).
     resolved_returns: frozenset[str] = frozenset()
     resolved_accepts: frozenset[str] = frozenset()
+    # Unstripped annotation text + 0-based start point for computing exact
+    # per-token site spans on RETURNS / ACCEPTS edges (issue #2651). None for
+    # facts requeued from stored graph properties without re-parsing.
+    return_span: AnnotationSpan | None = None
+    param_spans: tuple[AnnotationSpan | None, ...] | None = None
+    # 1-based declaration start line and 0-based start byte column for
+    # recovering annotation spans when a requeued unchanged definition first
+    # resolves a newly added type (#2651).
+    start_line: int | None = None
+    start_col: int | None = None
 
 
 class DeferredImportEdge(NamedTuple):
@@ -1825,7 +1949,7 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     ),
     NodeSchema(
         NodeLabel.CLASS,
-        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, field_types: list[string]?}",
+        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}",
     ),
     NodeSchema(
         NodeLabel.FUNCTION,
@@ -1833,11 +1957,11 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     ),
     NodeSchema(
         NodeLabel.METHOD,
-        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, is_property: boolean?, member_aliases: list[string]?, overrides_external: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, chain_return_type: string?, signature: string?, declared_in_class: boolean?, extension_receiver: string?, extension_namespace: string?, extension_receiver_arity: int?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}",
+        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, is_property: boolean?, member_aliases: list[string]?, overrides_external: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, chain_return_type: string?, signature: string?, declared_in_class: boolean?, extension_receiver: string?, extension_namespace: string?, extension_receiver_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, implicit_conversion: list[string]?, parameter_modes: list[string]?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}",
     ),
     NodeSchema(
         NodeLabel.INTERFACE,
-        "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, embeds: list[string]?, implementers_unknown: string?, field_types: list[string]?}",
+        "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, type_parameter_variances: list[string]?, generic_bases: list[string]?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?, embeds: list[string]?, implementers_unknown: string?}",
     ),
     NodeSchema(
         NodeLabel.ENUM,

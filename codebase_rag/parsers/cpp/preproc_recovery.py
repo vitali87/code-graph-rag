@@ -16,6 +16,7 @@ import re
 from tree_sitter import Node, Parser, Tree
 
 from ... import constants as cs
+from ..lean.recovery import parse_lean
 from ..sql_recovery import parse_sql
 from .class_macro import retry_without_class_name_macros
 from .trailing_annotation import retry_without_trailing_annotations
@@ -423,6 +424,10 @@ def parse_with_preproc_recovery(
         # One statement the grammar mis-lexes or cannot parse must not erase
         # the well-formed CREATE FUNCTIONs after it (issue #3180).
         return parse_sql(parser, source_bytes)
+    if language == cs.SupportedLanguage.LEAN:
+        # A command the grammar cannot read must not take the declarations
+        # after it for its own arguments (issue #3838).
+        return parse_lean(parser, source_bytes)
     tree = parser.parse(source_bytes)
     if language == cs.SupportedLanguage.CSHARP:
         # A C# conditional directive interleaved with declaration syntax

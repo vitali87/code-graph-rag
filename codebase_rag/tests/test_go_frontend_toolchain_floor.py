@@ -591,6 +591,68 @@ def test_the_marker_holds_no_go_setting_in_the_clear(
     assert "s3cr3t-token" not in marker.read_text(encoding=cs.ENCODING_UTF8)
 
 
+def test_a_go_setting_changed_in_goenv_file_retries_a_remembered_failure(
+    monkeypatch: pytest.MonkeyPatch, go_repo: Path, cgr_home: Path, tmp_path: Path
+) -> None:
+    # `go env -w` stores settings in Go's settings file rather than the
+    # environment, so changing GOPROXY only in GOENV must invalidate a
+    # remembered failed build (issue #3815).
+    env_file = tmp_path / "go-env"
+    env_file.write_text("GOPROXY=off\n", encoding=cs.ENCODING_UTF8)
+    monkeypatch.delenv("GOPROXY", raising=False)
+    monkeypatch.setenv(cs.GO_ENV_GOENV, str(env_file))
+    fake = _FakeGo("go1.27.2", build_ok=False)
+    _run(monkeypatch, go_repo, fake)
+
+    env_file.write_text("GOPROXY=https://proxy.golang.org\n", encoding=cs.ENCODING_UTF8)
+    fake.build_ok = True
+    _facts, warnings = _run(monkeypatch, go_repo, fake)
+
+    assert fake.builds == 2
+    assert warnings == []
+
+
+def test_an_empty_env_var_still_picks_up_goenv_file_changes(
+    monkeypatch: pytest.MonkeyPatch, go_repo: Path, cgr_home: Path, tmp_path: Path
+) -> None:
+    # Go treats an empty environment variable as unset and falls back to the
+    # settings file, so editing GOPROXY in GOENV still retries the build.
+    env_file = tmp_path / "go-env"
+    env_file.write_text("GOPROXY=off\n", encoding=cs.ENCODING_UTF8)
+    monkeypatch.setenv("GOPROXY", "")
+    monkeypatch.setenv(cs.GO_ENV_GOENV, str(env_file))
+    fake = _FakeGo("go1.27.2", build_ok=False)
+    _run(monkeypatch, go_repo, fake)
+
+    env_file.write_text("GOPROXY=https://proxy.golang.org\n", encoding=cs.ENCODING_UTF8)
+    fake.build_ok = True
+    _facts, warnings = _run(monkeypatch, go_repo, fake)
+
+    assert fake.builds == 2
+    assert warnings == []
+
+
+def test_a_goenv_file_change_masked_by_env_keeps_a_remembered_failure(
+    monkeypatch: pytest.MonkeyPatch, go_repo: Path, cgr_home: Path, tmp_path: Path
+) -> None:
+    # When the build environment overrides a setting (e.g. GOPROXY set in env,
+    # or GOFLAGS stripped to blank by _host_build_env), changing only the
+    # masked entry in GOENV does not change what `go build` sees.
+    env_file = tmp_path / "go-env"
+    env_file.write_text("GOPROXY=off\nGOFLAGS=-mod=vendor\n", encoding=cs.ENCODING_UTF8)
+    monkeypatch.setenv("GOPROXY", "https://proxy.golang.org")
+    monkeypatch.delenv(cs.GO_ENV_GOFLAGS, raising=False)
+    monkeypatch.setenv(cs.GO_ENV_GOENV, str(env_file))
+    fake = _FakeGo("go1.27.2", build_ok=False)
+    _run(monkeypatch, go_repo, fake)
+
+    env_file.write_text("GOPROXY=direct\nGOFLAGS=-mod=mod\n", encoding=cs.ENCODING_UTF8)
+    _facts, warnings = _run(monkeypatch, go_repo, fake)
+
+    assert fake.builds == 1
+    assert len(warnings) == 1
+
+
 def _set_env(monkeypatch: pytest.MonkeyPatch, name: str, value: str | None) -> None:
     if value is None:
         monkeypatch.delenv(name, raising=False)

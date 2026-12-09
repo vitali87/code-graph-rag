@@ -26,7 +26,7 @@ internal class Calc
 {
     internal int Add(int a) { return a; }
     internal int Add(string a) { return 0; }
-    internal int CallInst() { return Add(5); }
+    internal int CallInst(External x) { return Add(x); }
 }
 
 internal static class Exts
@@ -37,7 +37,8 @@ internal static class Exts
 
 internal class App
 {
-    internal int CallExt(Calc c) { return c.Ext(5); }
+    internal int CallExt(Calc c, External x) { return c.Ext(x); }
+    internal int CallExact(Calc c) { return c.Ext(5); }
 }
 """
 
@@ -80,34 +81,40 @@ def test_the_overload_set_receives_the_call(
         "Exts.Ext(Calc, int)",
         "Exts.Ext(Calc, string)",
     }
-    # The instance overloads the issue compares against are unchanged.
+    # The instance overloads the issue compares against tie the same way,
+    # while a typed literal binds the matching overload alone (#2619).
     assert _callees(mock_ingestor, ".Calc.CallInst") == {
         "Calc.Add(int)",
         "Calc.Add(string)",
     }
+    assert _callees(mock_ingestor, ".App.CallExact") == {"Exts.Ext(Calc, int)"}
 
 
 def test_a_name_colliding_across_static_classes_is_not_fanned_out(
     project: Path, mock_ingestor: MagicMock
 ) -> None:
-    # Negative: two static classes each declaring Ext(this Calc, int) are a
-    # genuine "which class?" ambiguity, not an overload set. The extension
-    # lookup leaves it to the later name fallback, as on main, and the
-    # overload fan-out never joins the two classes.
+    # Negative: an extension in an unimported namespace's static class is
+    # outside the caller's scope and is not joined with the in-scope static
+    # class's extension of the same name.
     (project / "Ext.cs").write_text(
         """\
-namespace Demo;
-internal class Calc { }
-internal static class ExtsA { internal static int Ext(this Calc c, int a) { return a; } }
-internal static class ExtsB { internal static int Ext(this Calc c, int a) { return a; } }
-internal class App { internal int CallExt(Calc c) { return c.Ext(5); } }
+namespace Other
+{
+    internal static class ExtsB { internal static int Ext(this Demo.Calc c, int a) { return a; } }
+}
+namespace Demo
+{
+    internal class Calc { }
+    internal static class ExtsA { internal static int Ext(this Calc c, int a) { return a; } }
+    internal class App { internal int CallExt(Calc c) { return c.Ext(5); } }
+}
 """,
         encoding="utf-8",
     )
     run_updater(project, mock_ingestor, skip_if_missing=SKIP)
 
     bound = {c for c in _callees(mock_ingestor, ".App.CallExt") if c.startswith("Exts")}
-    assert len(bound) <= 1, bound
+    assert bound == {"ExtsA.Ext(Calc, int)"}, bound
 
 
 def test_an_overload_for_another_receiver_is_not_called(
@@ -126,7 +133,7 @@ internal static class Exts
     internal static int Ext(this Calc c, string a) { return 0; }
     internal static int Ext(this Other o, int a) { return a; }
 }
-internal class App { internal int CallExt(Calc c) { return c.Ext(5); } }
+internal class App { internal int CallExt(Calc c, External x) { return c.Ext(x); } }
 """,
         encoding="utf-8",
     )
@@ -143,7 +150,7 @@ def test_a_differently_spelled_receiver_stays_in_the_set(
 ) -> None:
     # `this N.Calc` and `this Calc` declared in namespace N name the same
     # type, so a `new N.Calc()` receiver matches both overloads. Comparing
-    # the receivers as written dropped the one `Ext(5)` actually runs.
+    # the receivers as written dropped one of them.
     (project / "Ext.cs").write_text(
         """\
 namespace N;
@@ -153,7 +160,7 @@ internal static class Exts
     internal static int Ext(this N.Calc c, int a) { return a; }
     internal static int Ext(this Calc c, string a) { return 0; }
 }
-internal class App { internal int CallExt() { return new N.Calc().Ext(5); } }
+internal class App { internal int CallExt(External x) { return new N.Calc().Ext(x); } }
 """,
         encoding="utf-8",
     )
@@ -168,9 +175,9 @@ internal class App { internal int CallExt() { return new N.Calc().Ext(5); } }
 def test_the_overload_set_is_labelled_overload(
     project: Path, mock_ingestor: MagicMock
 ) -> None:
-    # Arity chose the bound overload no more than the others, so no edge of
-    # the set may claim `exact`: `--min-resolution exact` would read each as
-    # a proven call. A lone extension the call binds stays exact.
+    # When argument types do not separate the overloads, no edge of the set
+    # may claim `exact`: `--min-resolution exact` would read each as a proven
+    # call. A lone extension the call binds stays exact.
     (project / "Ext.cs").write_text(
         """\
 namespace Demo;
@@ -183,8 +190,8 @@ internal static class Exts
 }
 internal class App
 {
-    internal int CallExt(Calc c) { return c.Ext(5); }
-    internal int CallSolo(Calc c) { return c.Solo(5); }
+    internal int CallExt(Calc c, External x) { return c.Ext(x); }
+    internal int CallSolo(Calc c, External x) { return c.Solo(x); }
 }
 """,
         encoding="utf-8",
@@ -204,8 +211,8 @@ def test_explicit_type_arguments_skip_a_non_generic_overload(
     project: Path, mock_ingestor: MagicMock
 ) -> None:
     # C# refuses type arguments on a non-generic method, so `c.Ext<int>(5)`
-    # can only run the generic overload. Without them, type inference lets
-    # `c.Ext(5)` bind either, and the call still reaches both.
+    # can only run the generic overload. Without them, an untyped argument
+    # lets `c.Ext(x)` bind either, and the call still reaches both.
     (project / "Ext.cs").write_text(
         """\
 namespace Demo;
@@ -218,7 +225,7 @@ internal static class Exts
 internal class App
 {
     internal int CallGeneric(Calc c) { return c.Ext<int>(5); }
-    internal int CallPlain(Calc c) { return c.Ext(5); }
+    internal int CallPlain(Calc c) { var x = Unknown.Get(); return c.Ext(x); }
 }
 """,
         encoding="utf-8",
@@ -273,7 +280,7 @@ internal static class Exts
 }
 internal class App
 {
-    internal int Chain(Calc c) { return c.Ext("s").Run(); }
+    internal int Chain(Calc c, External x) { return c.Ext(x).Run(); }
 }
 """
 
@@ -340,7 +347,7 @@ internal static class RunExts
 }
 internal class App
 {
-    internal int Chain(Calc c) { return c.Ext(5).Run(); }
+    internal int Chain(Calc c, External x) { return c.Ext(x).Run(); }
 }
 """,
         encoding="utf-8",

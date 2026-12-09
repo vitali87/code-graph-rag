@@ -37,6 +37,29 @@ def go_setting(name: str, folder: str, env: Mapping[str, str] = os.environ) -> s
     return "" if path is None else _file_settings(path).get(name, "")
 
 
+def go_settings(
+    folder: str,
+    env: Mapping[str, str] = os.environ,
+    *,
+    prefix: str = "",
+) -> dict[str, str]:
+    """Every effective non-empty setting a `go` command run in `folder` with
+    `env` takes (optionally narrowed to names starting with `prefix`): the
+    environment's value when set and not empty, else the settings file's.
+    Matches `go_setting(name, folder, env)` for every name."""
+    path = _settings_file(folder, env)
+    file_settings = {} if path is None else _file_settings(path)
+    effective: dict[str, str] = {
+        name: value
+        for name, value in file_settings.items()
+        if value and name.startswith(prefix)
+    }
+    for name, value in env.items():
+        if value and name.startswith(prefix):
+            effective[name] = value
+    return effective
+
+
 def _settings_file(folder: str, env: Mapping[str, str]) -> str | None:
     """The settings file of a `go` command run in `folder` with `env`, or
     None when it has none. Go opens a relative GOENV from the folder it
@@ -78,5 +101,11 @@ def _file_settings(path: str) -> dict[str, str]:
     for line in data.split(_LINE_END):
         name, given, value = line.partition(_KEY_END)
         if given and _FIRST_KEY_BYTES[0] <= line[:1] <= _FIRST_KEY_BYTES[1]:
-            found[os.fsdecode(name)] = os.fsdecode(value)
+            # Decode lossily as UTF-8 rather than via os.fsdecode: Windows uses
+            # strict UTF-8 and crashed on code-page bytes in the settings file,
+            # while POSIX produced surrogates that diverge from Rust's lossy
+            # UTF-8 decoding (issue #3817).
+            found[name.decode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_REPLACE)] = (
+                value.decode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_REPLACE)
+            )
     return found

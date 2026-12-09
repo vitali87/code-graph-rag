@@ -46,6 +46,175 @@
       ]
     },
     {
+      "command": "cgr add-symbol",
+      "hidden": false,
+      "params": [
+        {
+          "name": "target",
+          "kind": "argument",
+          "flags": [
+            "target"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": true,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "source",
+          "kind": "option",
+          "flags": [
+            "--source",
+            "-s"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "source_file",
+          "kind": "option",
+          "flags": [
+            "--source-file",
+            "-f"
+          ],
+          "type": "file",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": true,
+            "dir_okay": false,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "imports",
+          "kind": "option",
+          "flags": [
+            "--import",
+            "-i"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": true,
+          "is_flag": false,
+          "hidden": false,
+          "default": [],
+          "envvar": []
+        },
+        {
+          "name": "allow_duplicates",
+          "kind": "option",
+          "flags": [
+            "--allow-duplicates"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        },
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "dry_run",
+          "kind": "option",
+          "flags": [
+            "--dry-run"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        }
+      ]
+    },
+    {
       "command": "cgr change-signature",
       "hidden": false,
       "params": [
@@ -801,6 +970,110 @@
       ]
     },
     {
+      "command": "cgr delete-symbol",
+      "hidden": false,
+      "params": [
+        {
+          "name": "qualified_name",
+          "kind": "argument",
+          "flags": [
+            "qualified_name"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": true,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "force",
+          "kind": "option",
+          "flags": [
+            "--force"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        },
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "dry_run",
+          "kind": "option",
+          "flags": [
+            "--dry-run"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        }
+      ]
+    },
+    {
       "command": "cgr diff-index",
       "hidden": false,
       "params": [
@@ -1400,6 +1673,158 @@
           "is_flag": false,
           "hidden": true,
           "default": null,
+          "envvar": []
+        }
+      ]
+    },
+    {
+      "command": "cgr extract",
+      "hidden": false,
+      "params": [
+        {
+          "name": "qualified_name",
+          "kind": "argument",
+          "flags": [
+            "qualified_name"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": true,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "start_line",
+          "kind": "argument",
+          "flags": [
+            "start_line"
+          ],
+          "type": "int range",
+          "nargs": 1,
+          "choices": null,
+          "bounds": {
+            "min": 1,
+            "max": null,
+            "min_open": false,
+            "max_open": false,
+            "clamp": false
+          },
+          "path": null,
+          "required": true,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "end_line",
+          "kind": "argument",
+          "flags": [
+            "end_line"
+          ],
+          "type": "int range",
+          "nargs": 1,
+          "choices": null,
+          "bounds": {
+            "min": 1,
+            "max": null,
+            "min_open": false,
+            "max_open": false,
+            "clamp": false
+          },
+          "path": null,
+          "required": true,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "new_name",
+          "kind": "argument",
+          "flags": [
+            "new_name"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": true,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "dry_run",
+          "kind": "option",
+          "flags": [
+            "--dry-run"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
           "envvar": []
         }
       ]
@@ -2234,6 +2659,92 @@
       ]
     },
     {
+      "command": "cgr inline",
+      "hidden": false,
+      "params": [
+        {
+          "name": "qualified_name",
+          "kind": "argument",
+          "flags": [
+            "qualified_name"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": true,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "dry_run",
+          "kind": "option",
+          "flags": [
+            "--dry-run"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        }
+      ]
+    },
+    {
       "command": "cgr language add-grammar",
       "hidden": false,
       "params": [
@@ -3052,6 +3563,175 @@
           "kind": "option",
           "flags": [
             "--allow-external-override"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        }
+      ]
+    },
+    {
+      "command": "cgr replace-symbol",
+      "hidden": false,
+      "params": [
+        {
+          "name": "qualified_name",
+          "kind": "argument",
+          "flags": [
+            "qualified_name"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": true,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "source",
+          "kind": "option",
+          "flags": [
+            "--source",
+            "-s"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "source_file",
+          "kind": "option",
+          "flags": [
+            "--source-file",
+            "-f"
+          ],
+          "type": "file",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": true,
+            "dir_okay": false,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "imports",
+          "kind": "option",
+          "flags": [
+            "--import",
+            "-i"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": true,
+          "is_flag": false,
+          "hidden": false,
+          "default": [],
+          "envvar": []
+        },
+        {
+          "name": "strict",
+          "kind": "option",
+          "flags": [
+            "--strict"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        },
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "dry_run",
+          "kind": "option",
+          "flags": [
+            "--dry-run"
           ],
           "type": "boolean",
           "nargs": 1,
@@ -4606,6 +5286,47 @@
   },
   "mcp_tools": [
     {
+      "name": "add_symbol",
+      "input_schema": {
+        "properties": {
+          "allow_duplicates": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "imports": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "project": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "source"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
       "name": "annotate",
       "input_schema": {
         "properties": {
@@ -4673,6 +5394,9 @@
           "depth": {
             "type": "integer"
           },
+          "limit": {
+            "type": "integer"
+          },
           "project": {
             "type": "string"
           },
@@ -4699,6 +5423,9 @@
       "input_schema": {
         "properties": {
           "depth": {
+            "type": "integer"
+          },
+          "limit": {
             "type": "integer"
           },
           "project": {
@@ -4764,6 +5491,32 @@
       "needs_extra": null
     },
     {
+      "name": "check",
+      "input_schema": {
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "isolated": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
       "name": "context",
       "input_schema": {
         "properties": {
@@ -4780,6 +5533,45 @@
         "required": [
           "target"
         ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "dead_code",
+      "input_schema": {
+        "properties": {
+          "exclude": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "include_classes": {
+            "type": "boolean"
+          },
+          "include_tests": {
+            "type": "boolean"
+          },
+          "limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          },
+          "public_roots": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
         "type": "object"
       },
       "annotations": {
@@ -4817,6 +5609,62 @@
       "needs_extra": null
     },
     {
+      "name": "delete_file",
+      "input_schema": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
+      "name": "delete_gloss",
+      "input_schema": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "qualified_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "qualified_name"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": true,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
       "name": "delete_project",
       "input_schema": {
         "properties": {
@@ -4833,6 +5681,85 @@
         "read_only_hint": false,
         "destructive_hint": true,
         "idempotent_hint": true,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
+      "name": "delete_symbol",
+      "input_schema": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": "string"
+          },
+          "qualified_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "qualified_name"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
+      "name": "edits_show",
+      "input_schema": {
+        "properties": {
+          "count": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "include_diff": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "edits_undo",
+      "input_schema": {
+        "properties": {
+          "count": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": false,
         "open_world_hint": false
       },
       "served_read_only": false,
@@ -4893,6 +5820,9 @@
             },
             "type": "object"
           },
+          "project": {
+            "type": "string"
+          },
           "traceback_text": {
             "type": "string"
           }
@@ -4909,6 +5839,46 @@
         "open_world_hint": false
       },
       "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "extract",
+      "input_schema": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "end_line": {
+            "type": "integer"
+          },
+          "new_name": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "qualified_name": {
+            "type": "string"
+          },
+          "start_line": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "qualified_name",
+          "start_line",
+          "end_line",
+          "new_name"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
       "needs_extra": null
     },
     {
@@ -4944,9 +5914,84 @@
       "needs_extra": null
     },
     {
+      "name": "find_files",
+      "input_schema": {
+        "properties": {
+          "directory": {
+            "type": "string"
+          },
+          "include_ignored": {
+            "type": "boolean"
+          },
+          "max_results": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pattern": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "find_path",
+      "input_schema": {
+        "properties": {
+          "max_depth": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          },
+          "rel_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sink": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "sink"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
       "name": "flow_verdict",
       "input_schema": {
         "properties": {
+          "project": {
+            "type": "string"
+          },
           "sink_qualified_name": {
             "type": "string"
           },
@@ -4997,11 +6042,12 @@
         "properties": {
           "node_id": {
             "type": "integer"
+          },
+          "qualified_name": {
+            "type": "string"
           }
         },
-        "required": [
-          "node_id"
-        ],
+        "required": [],
         "type": "object"
       },
       "annotations": {
@@ -5039,10 +6085,33 @@
       "needs_extra": null
     },
     {
+      "name": "graph_stats",
+      "input_schema": {
+        "properties": {
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
       "name": "implementors",
       "input_schema": {
         "properties": {
           "depth": {
+            "type": "integer"
+          },
+          "limit": {
             "type": "integer"
           },
           "project": {
@@ -5070,6 +6139,9 @@
       "name": "importers",
       "input_schema": {
         "properties": {
+          "limit": {
+            "type": "integer"
+          },
           "module_qualified_name": {
             "type": "string"
           },
@@ -5111,11 +6183,42 @@
       "needs_extra": null
     },
     {
+      "name": "inline",
+      "input_schema": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": "string"
+          },
+          "qualified_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "qualified_name"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
       "name": "list_directory",
       "input_schema": {
         "properties": {
           "directory_path": {
             "default": ".",
+            "type": "string"
+          },
+          "project": {
             "type": "string"
           }
         },
@@ -5170,6 +6273,44 @@
         "required": [
           "qualified_name",
           "target_module"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
+      "name": "move_file",
+      "input_schema": {
+        "properties": {
+          "dest_path": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "overwrite": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": "string"
+          },
+          "rewrite_imports": {
+            "type": "boolean"
+          },
+          "source_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_path",
+          "dest_path"
         ],
         "type": "object"
       },
@@ -5245,6 +6386,9 @@
             },
             "type": "object"
           },
+          "project": {
+            "type": "string"
+          },
           "traceback_text": {
             "type": "string"
           }
@@ -5277,6 +6421,9 @@
           "offset": {
             "minimum": 0,
             "type": "integer"
+          },
+          "project": {
+            "type": "string"
           }
         },
         "required": [
@@ -5383,6 +6530,47 @@
       "needs_extra": null
     },
     {
+      "name": "replace_symbol",
+      "input_schema": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "imports": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "project": {
+            "type": "string"
+          },
+          "qualified_name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "strict": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "qualified_name",
+          "source"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
       "name": "resolve",
       "input_schema": {
         "properties": {
@@ -5395,6 +6583,76 @@
         },
         "required": [
           "target"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "run_cypher",
+      "input_schema": {
+        "properties": {
+          "cypher": {
+            "type": "string"
+          },
+          "limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cypher"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "search_text",
+      "input_schema": {
+        "properties": {
+          "case_sensitive": {
+            "type": "boolean"
+          },
+          "directory": {
+            "type": "string"
+          },
+          "file_glob": {
+            "type": "string"
+          },
+          "max_results": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pattern": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "regex": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pattern"
         ],
         "type": "object"
       },
@@ -5528,6 +6786,12 @@
       "name": "tests_reaching",
       "input_schema": {
         "properties": {
+          "limit": {
+            "type": "integer"
+          },
+          "max_depth": {
+            "type": "integer"
+          },
           "project": {
             "type": "string"
           },
@@ -6801,7 +8065,7 @@
     },
     {
       "label": "Class",
-      "properties": "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, field_types: list[string]?}"
+      "properties": "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}"
     },
     {
       "label": "Function",
@@ -6809,11 +8073,11 @@
     },
     {
       "label": "Method",
-      "properties": "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, is_property: boolean?, member_aliases: list[string]?, overrides_external: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, chain_return_type: string?, signature: string?, declared_in_class: boolean?, extension_receiver: string?, extension_namespace: string?, extension_receiver_arity: int?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}"
+      "properties": "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, is_property: boolean?, member_aliases: list[string]?, overrides_external: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, chain_return_type: string?, signature: string?, declared_in_class: boolean?, extension_receiver: string?, extension_namespace: string?, extension_receiver_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, implicit_conversion: list[string]?, parameter_modes: list[string]?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}"
     },
     {
       "label": "Interface",
-      "properties": "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, embeds: list[string]?, implementers_unknown: string?, field_types: list[string]?}"
+      "properties": "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, type_parameter_variances: list[string]?, generic_bases: list[string]?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?, embeds: list[string]?, implementers_unknown: string?}"
     },
     {
       "label": "Enum",

@@ -213,7 +213,8 @@ def create_semantic_search_tool(ingestor: QueryProtocol) -> Tool:
         formatted_results = []
         for i, result in enumerate(results, 1):
             formatted_results.append(
-                f"{i}. {result['qualified_name']} (type: {result['type']}, score: {result['score']})"
+                f"{i}. {result['qualified_name']} (type: {result['type']}, "
+                f"score: {result['score']}, node_id: {result['node_id']})"
             )
 
         response = cs.MSG_SEMANTIC_RESULT_HEADER.format(count=len(results), query=query)

@@ -86,6 +86,7 @@ SETTING_PROBLEMS = {
 }
 SETTING_PROBLEM_OTHER = "{input!r}: {msg}"
 SETTING_NOT_JSON_LIST = '{value!r} is not a JSON list, such as ["ls", "cat"].'
+MCP_HTTP_AUTH_TOKEN_INVALID = "MCP_HTTP_AUTH_TOKEN must be a non-empty string without leading or trailing whitespace."
 SETTING_JSON_LIST_TOO_DEEP = (
     '{value} is nested too deeply to read as a JSON list, such as ["ls", "cat"].'
 )
@@ -106,6 +107,11 @@ INDEX_ENGINE_TWO_DEFAULTS = (
 INDEX_ENGINE_FAMILY_SPLIT = (
     "{family} take one engine together, as they resolve each other's imports "
     "and includes; this value gives them {asked}."
+)
+# A preview names whole families only (docs/reports/PHASE3_GO.md, section 10).
+INDEX_ENGINE_PREVIEW_SPLIT = (
+    "{family} take one engine together, as they resolve each other's imports "
+    "and includes; this preview names only {asked}."
 )
 # The Go type checker's driver asked of an extension built before the engine
 # (go_type_checker.py); a checkout always builds its own.
@@ -215,6 +221,9 @@ LLM_UNBOUNDED_PATH = (
     "LLM generated an unbounded variable-length path pattern "
     "(e.g. [:TYPE*] or [:TYPE*N..]) which causes memory exhaustion on cyclic graphs. "
     "Add an upper bound such as [:TYPE*1..6]. Query rejected: {query}"
+)
+LLM_MEMORY_LIMIT_OVERRIDE = (
+    "LLM generated a QUERY MEMORY LIMIT clause; query rejected: {query}"
 )
 LLM_DISALLOWED_PROCEDURE = (
     "LLM generated a CALL to procedure '{name}' which is outside the read-only "
