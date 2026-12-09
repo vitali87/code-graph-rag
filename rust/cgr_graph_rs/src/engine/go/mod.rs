@@ -19,6 +19,7 @@ pub mod builds;
 pub mod facts;
 pub mod module_paths;
 pub mod package;
+pub mod source;
 pub mod syntax;
 #[cfg(test)]
 mod tests;
@@ -52,7 +53,9 @@ pub(crate) fn joined(root: &Path, rel_path: &str) -> PathBuf {
     root.join(normalized(Path::new(rel_path)))
 }
 
-/// A Go file read whole and parsed.
+/// A Go file read whole and parsed: `source` holds the bytes the tree was
+/// parsed from, which differ from the file's only for a UTF-16 or UTF-32
+/// file (`source::grammar_bytes`).
 pub struct ParsedFile {
     pub source: Vec<u8>,
     pub tree: Tree,
@@ -115,7 +118,7 @@ impl Engine {
     {
         self.map_init_ordered(paths, go_parser, |parser, path| {
             let parsed = parser.as_mut().and_then(|parser| {
-                let source = read_whole(path.as_ref())?;
+                let source = source::grammar_bytes(read_whole(path.as_ref())?);
                 let tree = parser.parse(&source, None)?;
                 Some(ParsedFile { source, tree })
             });

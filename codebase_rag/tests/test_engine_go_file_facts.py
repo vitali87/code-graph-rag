@@ -13,6 +13,7 @@ resolution decides between, against `resolve_go_import_path`.
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 from collections.abc import Iterator
@@ -94,7 +95,14 @@ ODD_FILES = {
     "tuned_linux.go": "//go:build amd64 || arm64\n\npackage odd\n",
     "old.go": "// +build ignore\n\npackage odd\n",
 }
-ODD_BYTES = {"latin.go": b'package odd\n\n// caf\xe9\nimport "fm\xfft"\n'}
+ODD_BYTES = {
+    "latin.go": b'package odd\n\n// caf\xe9\nimport "fm\xfft"\n',
+    # Parsed as its text, the mark dropped (#3153).
+    "wide.go": codecs.BOM_UTF16_LE
+    + 'package odd\n\nimport w "strings"\n'.encode("utf-16-le"),
+    "wide_be.go": codecs.BOM_UTF32_BE
+    + 'package odd\n\nimport "unicode"\n'.encode("utf-32-be"),
+}
 
 FIXTURES = {
     **GO_SECTION_FIXTURES,
@@ -268,6 +276,19 @@ def test_a_go_mod_reached_only_through_a_linked_folder_declares_nothing(
 
     assert discover_go_module_paths(repo) == []
     assert facts.imports == {"x": "example.com/far/x"}
+
+
+def test_a_wide_file_is_read_as_its_text(tmp_path: Path) -> None:
+    repo = _repo("odd_files", tmp_path)
+
+    wide, wide_be = engine_frame.go_file_facts(
+        repo, _PROJECT, ["wide.go", "wide_be.go"]
+    )
+
+    assert wide == engine_frame.GoFileFacts(
+        clause="odd", imports={"w": "strings"}, constraint="<always>"
+    )
+    assert wide_be.imports == {"unicode": "unicode"}
 
 
 def test_a_file_that_cannot_be_read_still_has_its_name_s_constraint(
