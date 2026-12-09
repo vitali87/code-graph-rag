@@ -587,7 +587,9 @@ class Patcher:
             )
         return results
 
-    def stage_into(self, transaction: _Stager) -> dict[str, PatchResult]:
+    def stage_into(
+        self, transaction: _Stager, *, check_unchanged: bool = True
+    ) -> dict[str, PatchResult]:
         """Apply, then stage every result that still parses into `transaction`.
 
         A file whose patch no longer parses is not staged: the batch's
@@ -614,7 +616,11 @@ class Patcher:
         results = self.apply()
         for key, result in results.items():
             if result.parses is not False:
-                if isinstance(transaction, EditTransaction) and key in self._raw_disk:
+                if (
+                    check_unchanged
+                    and isinstance(transaction, EditTransaction)
+                    and key in self._raw_disk
+                ):
                     transaction.stage(
                         key, result.content, expected_before=self._raw_disk[key]
                     )
