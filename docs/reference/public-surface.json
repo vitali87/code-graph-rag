@@ -5929,6 +5929,9 @@
           },
           "pattern": {
             "type": "string"
+          },
+          "project": {
+            "type": "string"
           }
         },
         "required": [],
@@ -6214,6 +6217,9 @@
           "directory_path": {
             "default": ".",
             "type": "string"
+          },
+          "project": {
+            "type": "string"
           }
         },
         "required": [],
@@ -6415,6 +6421,9 @@
           "offset": {
             "minimum": 0,
             "type": "integer"
+          },
+          "project": {
+            "type": "string"
           }
         },
         "required": [
@@ -6633,6 +6642,9 @@
             "type": "integer"
           },
           "pattern": {
+            "type": "string"
+          },
+          "project": {
             "type": "string"
           },
           "regex": {

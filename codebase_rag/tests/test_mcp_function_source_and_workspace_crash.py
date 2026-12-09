@@ -306,6 +306,65 @@ class TestWorkspaceCrashAndFlowTools:
                 for f in explained_relative["frames"]
             )
 
+            # 2b. Container traceback WITHOUT project or path_prefix_map infers the
+            #     unique matching workspace repo via checkout-root graph inference (#3936),
+            #     both from an outside directory and when launched from another member.
+            explained_inferred = await reg_outside.explain_traceback(container_tb)
+            assert cs.DICT_KEY_ERROR not in explained_inferred, explained_inferred
+            assert explained_inferred["inferred_checkout_root"] == "/app/"
+            assert any(
+                f["qualified_name"] == "pytb2_p.billing.calc.ratio"
+                for f in explained_inferred["frames"]
+            )
+
+            ranked_inferred = await reg_outside.rank_root_causes(container_tb)
+            assert cs.DICT_KEY_ERROR not in ranked_inferred, ranked_inferred
+            assert ranked_inferred["inferred_checkout_root"] == "/app/"
+            assert ranked_inferred["failing"] == "pytb2_p.billing.calc.ratio"
+
+            explained_cross_member = await reg_in_pytb.explain_traceback(container_tb)
+            assert cs.DICT_KEY_ERROR not in explained_cross_member, (
+                explained_cross_member
+            )
+            assert explained_cross_member["inferred_checkout_root"] == "/app/"
+            assert any(
+                f["qualified_name"] == "pytb2_p.billing.calc.ratio"
+                for f in explained_cross_member["frames"]
+            )
+
+            # Unmatched container traceback on outside server still refuses as ambiguous.
+            unmatched_tb = (
+                "Traceback (most recent call last):\n"
+                '  File "/app/nowhere/ghost.py", line 2, in missing_fn\n'
+                "    return 1 / 0\n"
+                "ZeroDivisionError: division by zero\n"
+            )
+            refused_unmatched = await reg_outside.explain_traceback(unmatched_tb)
+            assert cs.DICT_KEY_ERROR in refused_unmatched
+
+            # Ambiguous container traceback matching BOTH workspace repos refuses (#3936).
+            for repo_dir, proj in ((pytb, "pytb_p"), (pytb2, "pytb2_p")):
+                (repo_dir / "shared").mkdir(exist_ok=True)
+                (repo_dir / "shared" / "__init__.py").write_text("", encoding="utf-8")
+                (repo_dir / "shared" / "dup.py").write_text(
+                    "def common_boom():\n    return 1 / 0\n", encoding="utf-8"
+                )
+                GraphUpdater(
+                    ingestor=ingestor,
+                    repo_path=repo_dir,
+                    parsers=parsers,
+                    queries=queries,
+                    project_name=proj,
+                ).run(force=True)
+            ambiguous_tb = (
+                "Traceback (most recent call last):\n"
+                '  File "/app/shared/dup.py", line 2, in common_boom\n'
+                "    return 1 / 0\n"
+                "ZeroDivisionError: division by zero\n"
+            )
+            refused_ambiguous = await reg_outside.explain_traceback(ambiguous_tb)
+            assert cs.DICT_KEY_ERROR in refused_ambiguous
+
             # 3. Unknown project outside the workspace is refused cleanly.
             refused = await reg_outside.explain_traceback(
                 container_tb, project="not_in_ws"

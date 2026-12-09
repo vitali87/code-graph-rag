@@ -103,6 +103,7 @@ if TYPE_CHECKING:
         RootCauseReport,
         TracebackReport,
     )
+    from codebase_rag.trace.records import FramePoint
 
 
 def _found_nothing(result: object) -> bool:
@@ -110,6 +111,30 @@ def _found_nothing(result: object) -> bool:
     return result == [] or (
         isinstance(result, dict) and result.get(cs.MCP_KEY_FOUND) is False
     )
+
+
+async def _read_file_body(
+    reader: FileReader,
+    target_root: Path,
+    file_path: str,
+    offset: int | None,
+    limit: int | None,
+) -> str:
+    if offset is not None or limit is not None:
+        resolved_root = target_root.resolve()
+        try:
+            full_path = (resolved_root / file_path).resolve()
+            full_path.relative_to(resolved_root)
+        except (ValueError, RuntimeError):
+            return te.failure(lg.FILE_OUTSIDE_ROOT.format(action="access"))
+        start = offset if offset is not None else 0
+        return await _run_in_thread(
+            _read_file_slice, full_path, start, limit, file_path
+        )
+    # Returned as is: a ToolFailure must stay one (issue #2650).
+    # Not through the agent's tool: that one defers a credential
+    # file for approval, and this path has already decided.
+    return await read_file_text(reader, file_path)
 
 
 def _read_file_slice(
@@ -979,6 +1004,10 @@ class MCPToolsRegistry:
                             description=td.MCP_PARAM_LIMIT,
                             minimum=cs.MCP_READ_LIMIT_MINIMUM,
                         ),
+                        cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
+                            type=cs.MCPSchemaType.STRING,
+                            description=self._project_default_description(),
+                        ),
                     },
                     required=[cs.MCPParamName.FILE_PATH],
                 ),
@@ -1022,7 +1051,11 @@ class MCPToolsRegistry:
                             type=cs.MCPSchemaType.STRING,
                             description=td.MCP_PARAM_DIRECTORY_PATH,
                             default=cs.MCP_DEFAULT_DIRECTORY,
-                        )
+                        ),
+                        cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
+                            type=cs.MCPSchemaType.STRING,
+                            description=self._project_default_description(),
+                        ),
                     },
                     required=[],
                 ),
@@ -1502,12 +1535,15 @@ class MCPToolsRegistry:
     ) -> dict:
         from codebase_rag.crash_correlation import explain_traceback
 
-        resolved_project, checkout_root, workspace_refusal = (
-            self._resolve_traceback_project(traceback_text, path_prefix_map, project)
-        )
-        if resolved_project is None or checkout_root is None:
-            return {cs.DICT_KEY_ERROR: workspace_refusal}
         async with self._ingestor_lock:
+            resolved_project, checkout_root, workspace_refusal = await _run_in_thread(
+                self._resolve_traceback_project,
+                traceback_text,
+                path_prefix_map,
+                project,
+            )
+            if resolved_project is None or checkout_root is None:
+                return {cs.DICT_KEY_ERROR: workspace_refusal}
             if refusal := await _run_in_thread(
                 self._unindexed_refusal, resolved_project, project is not None
             ):
@@ -1540,12 +1576,15 @@ class MCPToolsRegistry:
     ) -> dict:
         from codebase_rag.crash_correlation import rank_root_causes
 
-        resolved_project, checkout_root, workspace_refusal = (
-            self._resolve_traceback_project(traceback_text, path_prefix_map, project)
-        )
-        if resolved_project is None or checkout_root is None:
-            return {cs.DICT_KEY_ERROR: workspace_refusal}
         async with self._ingestor_lock:
+            resolved_project, checkout_root, workspace_refusal = await _run_in_thread(
+                self._resolve_traceback_project,
+                traceback_text,
+                path_prefix_map,
+                project,
+            )
+            if resolved_project is None or checkout_root is None:
+                return {cs.DICT_KEY_ERROR: workspace_refusal}
             if refusal := await _run_in_thread(
                 self._unindexed_refusal, resolved_project, project is not None
             ):
@@ -3449,6 +3488,43 @@ class MCPToolsRegistry:
                 relative_matches.append((repo.project_name, root))
         return relative_matches
 
+    def _workspace_repo_infers_root(
+        self, repo_project: str, root: Path, frames: "list[FramePoint]"
+    ) -> bool:
+        from codebase_rag.crash_correlation import _anchored
+        from codebase_rag.trace.ingest import load_callables
+        from codebase_rag.trace.resolution import FrameResolver
+
+        prefix = f"{repo_project}{cs.SEPARATOR_DOT}"
+        try:
+            nodes = load_callables(self.ingestor.fetch_all, prefix)
+        except Exception:  # noqa: BLE001
+            return False
+        if not nodes:
+            return False
+        resolver = FrameResolver(root, nodes)
+        anchored = [_anchored(frame, root) for frame in frames]
+        return resolver.infer_recorded_root(anchored) is not None
+
+    def _infer_workspace_traceback_by_graph(
+        self, frames: "list[FramePoint]"
+    ) -> tuple[str, Path] | None:
+        assert self.workspace is not None
+        if not frames:
+            return None
+        try:
+            indexed = set(self.ingestor.list_projects())
+        except Exception:  # noqa: BLE001
+            return None
+        matches: list[tuple[str, Path]] = []
+        for repo in self.workspace.repos:
+            if repo.project_name not in indexed:
+                continue
+            root = repo.repo_path().resolve()
+            if self._workspace_repo_infers_root(repo.project_name, root, frames):
+                matches.append((repo.project_name, root))
+        return matches[0] if len(matches) == 1 else None
+
     def _infer_workspace_traceback_repo(
         self, traceback_text: str, path_prefix_map: dict[str, str] | None
     ) -> tuple[str, Path] | None:
@@ -3457,14 +3533,17 @@ class MCPToolsRegistry:
         if self.workspace is None:
             return None
         parsed = parse_python_traceback(traceback_text)
+        frames = _every_frame(parsed)
         found: dict[str, Path] = {}
-        for frame in _every_frame(parsed):
+        for frame in frames:
             for proj, root in self._match_workspace_repos_for_path(
                 frame.path, path_prefix_map
             ):
                 found[proj] = root
         if len(found) == 1:
             return next(iter(found.items()))
+        if not found:
+            return self._infer_workspace_traceback_by_graph(frames)
         return None
 
     def _resolve_traceback_project(
@@ -4448,6 +4527,18 @@ class MCPToolsRegistry:
         async with self._ingestor_lock:
             return await _run_in_thread(self._run_cypher_sync, cypher, limit, project)
 
+    def _resolve_read_root(self, project: str | None) -> tuple[Path | None, str | None]:
+        """Resolve the filesystem root for read-only file/search/list tools (#3937)."""
+        if self.workspace is not None:
+            scoped, scope_error = self._workspace_scope(project)
+            if scope_error is not None or scoped is None:
+                return None, scope_error or ""
+            return self._workspace_repo_root(scoped), None
+        root = Path(self.project_root)
+        if project is None or project == derive_project_name(root):
+            return root, None
+        return None, cs.RENAME_WRONG_ROOT.format(project=project)
+
     def _find_files_tool(self) -> ToolMetadata:
         def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
             return MCPInputSchemaProperty(type=kind, description=description)
@@ -4472,6 +4563,10 @@ class MCPToolsRegistry:
                     cs.MCPParamName.INCLUDE_IGNORED: prop(
                         cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_INCLUDE_IGNORED
                     ),
+                    cs.MCPParamName.PROJECT: prop(
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
+                    ),
                 },
                 required=[],
             ),
@@ -4485,13 +4580,17 @@ class MCPToolsRegistry:
         directory: str = cs.MCP_DEFAULT_DIRECTORY,
         max_results: int = cs.MCP_GRAPH_ROW_LIMIT,
         include_ignored: bool = False,
+        project: str | None = None,
     ) -> object:
         from codebase_rag.tools.repo_search import RepoSearchError, find_files
 
+        target_root, root_error = self._resolve_read_root(project)
+        if root_error is not None or target_root is None:
+            return {cs.DICT_KEY_ERROR: root_error or ""}
         try:
             return await _run_in_thread(
                 find_files,
-                Path(self.project_root),
+                target_root,
                 pattern,
                 directory=directory,
                 max_results=max_results,
@@ -4531,6 +4630,10 @@ class MCPToolsRegistry:
                         description=td.MCP_PARAM_MAX_RESULTS,
                         minimum=1,
                     ),
+                    cs.MCPParamName.PROJECT: prop(
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
+                    ),
                 },
                 required=[cs.MCPParamName.PATTERN],
             ),
@@ -4546,6 +4649,7 @@ class MCPToolsRegistry:
         regex: bool = False,
         case_sensitive: bool = True,
         max_results: int = 100,
+        project: str | None = None,
     ) -> object:
         from codebase_rag.tools.repo_search import (
             RepoSearchError,
@@ -4553,6 +4657,9 @@ class MCPToolsRegistry:
             search_text,
         )
 
+        target_root, root_error = self._resolve_read_root(project)
+        if root_error is not None or target_root is None:
+            return {cs.DICT_KEY_ERROR: root_error or ""}
         opts = SearchTextOptions(
             directory=directory,
             file_glob=file_glob,
@@ -4562,9 +4669,7 @@ class MCPToolsRegistry:
             allow_sensitive=settings.ALLOW_SENSITIVE_READS,
         )
         try:
-            return await _run_in_thread(
-                search_text, Path(self.project_root), pattern, opts
-            )
+            return await _run_in_thread(search_text, target_root, pattern, opts)
         except RepoSearchError as error:
             return {cs.DICT_KEY_ERROR: str(error)}
 
@@ -6138,35 +6243,29 @@ class MCPToolsRegistry:
             return te.failure(e)
 
     async def read_file(
-        self, file_path: str, offset: int | None = None, limit: int | None = None
+        self,
+        file_path: str,
+        offset: int | None = None,
+        limit: int | None = None,
+        project: str | None = None,
     ) -> str:
         logger.info(lg.MCP_READ_FILE.format(path=file_path, offset=offset, limit=limit))
         if offset is not None and offset < cs.MCP_READ_OFFSET_MINIMUM:
             return te.failure(cs.MCP_READ_OFFSET_NEGATIVE.format(offset=offset))
         if limit is not None and limit < cs.MCP_READ_LIMIT_MINIMUM:
             return te.failure(cs.MCP_READ_LIMIT_NOT_POSITIVE.format(limit=limit))
-        if not settings.ALLOW_SENSITIVE_READS and self.file_reader.is_sensitive(
-            file_path
-        ):
+        target_root, root_error = self._resolve_read_root(project)
+        if root_error is not None or target_root is None:
+            return te.failure(root_error or "")
+        reader = (
+            self.file_reader
+            if target_root.resolve() == Path(self.project_root).resolve()
+            else FileReader(project_root=str(target_root))
+        )
+        if not settings.ALLOW_SENSITIVE_READS and reader.is_sensitive(file_path):
             return te.failure(cs.MCP_READ_SENSITIVE_REFUSED.format(path=file_path))
         try:
-            if offset is not None or limit is not None:
-                project_root = Path(self.project_root).resolve()
-                try:
-                    full_path = (project_root / file_path).resolve()
-                    full_path.relative_to(project_root)
-                except (ValueError, RuntimeError):
-                    return te.failure(lg.FILE_OUTSIDE_ROOT.format(action="access"))
-                start = offset if offset is not None else 0
-                return await _run_in_thread(
-                    _read_file_slice, full_path, start, limit, file_path
-                )
-            else:
-                # Returned as is: a ToolFailure must stay one (issue #2650).
-                # Not through the agent's tool: that one defers a credential
-                # file for approval, and this path has already decided.
-                return await read_file_text(self.file_reader, file_path)
-
+            return await _read_file_body(reader, target_root, file_path, offset, limit)
         except Exception as e:
             logger.error(lg.MCP_ERROR_READ.format(error=e))
             return te.failure(e)
@@ -6800,13 +6899,21 @@ class MCPToolsRegistry:
         return payload
 
     async def list_directory(
-        self, directory_path: str = cs.MCP_DEFAULT_DIRECTORY
+        self,
+        directory_path: str = cs.MCP_DEFAULT_DIRECTORY,
+        project: str | None = None,
     ) -> str:
         logger.info(lg.MCP_LIST_DIR.format(path=directory_path))
+        target_root, root_error = self._resolve_read_root(project)
+        if root_error is not None or target_root is None:
+            return te.failure(root_error or "")
         try:
-            return _plain_function(self._directory_lister_tool)(
-                directory_path=directory_path
-            )
+            if target_root.resolve() == Path(self.project_root).resolve():
+                return _plain_function(self._directory_lister_tool)(
+                    directory_path=directory_path
+                )
+            lister = DirectoryLister(project_root=str(target_root))
+            return await _run_in_thread(lister.list_directory_contents, directory_path)
         except Exception as e:
             logger.error(lg.MCP_ERROR_LIST_DIR.format(error=e))
             return te.failure(e)
