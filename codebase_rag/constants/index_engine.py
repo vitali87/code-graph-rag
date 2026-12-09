@@ -45,6 +45,7 @@ INDEX_ENGINE_DEFAULTS: dict[frozenset[SupportedLanguage], IndexEngine] = {
     frozenset({SupportedLanguage.DART}): IndexEngine.PYTHON,
     frozenset({SupportedLanguage.SQL}): IndexEngine.PYTHON,
     frozenset({SupportedLanguage.JULIA}): IndexEngine.PYTHON,
+    frozenset({SupportedLanguage.LEAN}): IndexEngine.PYTHON,
 }
 
 

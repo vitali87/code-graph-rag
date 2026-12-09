@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import uuid
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager, nullcontext
@@ -36,7 +37,12 @@ from .. import logs as ls
 from .. import tool_errors as te
 from ..checkout_state import EditLock, state_file, write_history
 from ..config import load_ignore_patterns
-from ..sensitive_paths import is_git_internal
+from ..sensitive_paths import (
+    is_cgr_state_name,
+    is_cgr_state_path,
+    is_git_internal,
+    is_vcs_internal,
+)
 from ..utils.path_utils import should_skip_path
 from ..utils.source_encoding import decode_source
 
@@ -56,12 +62,15 @@ class StagedFile(NamedTuple):
 
     `mode` is the permission bits the file had when it was staged (`None`
     when absent), so a restore of a deleted executable is executable again.
+    `after_mode` overrides the mode written on the forward apply (for example
+    carrying a moved script's executable bits) while keeping `mode` for undo.
     """
 
     path: str
     before: bytes | None
     after: bytes | None
     mode: int | None = None
+    after_mode: int | None = None
 
 
 class TransactionOutcome(NamedTuple):
@@ -73,6 +82,7 @@ class TransactionOutcome(NamedTuple):
     diff: str
     verification: VerificationResult
     message: str
+    project: str | None = None
 
 
 class TransactionConflict(ValueError):
@@ -83,12 +93,43 @@ class TransactionError(ValueError):
     """The transaction could not be prepared (bad path, unreadable file)."""
 
 
+_THREAD_LOCKS = threading.local()
+
+
+def _held_repo_locks() -> dict[Path, tuple[EditLock, int]]:
+    held = getattr(_THREAD_LOCKS, "repo_locks", None)
+    if held is None:
+        held = {}
+        _THREAD_LOCKS.repo_locks = held
+    return held
+
+
 @contextmanager
 def _repo_lock(root: Path) -> Generator[EditLock]:
-    """Hold the checkout's edit lock (see `EditLock`) until the block ends."""
-    with EditLock(root) as lock:
+    """Hold the checkout's edit lock (see `EditLock`) until the block ends.
+
+    Reentrant within the same thread for the same resolved checkout root so
+    nested `repo_write_lock` callers share one OS-level lock without
+    self-deadlocking, while other threads and processes still serialise on
+    `EditLock`.
+    """
+    key = root.resolve()
+    held = _held_repo_locks()
+    if (existing := held.get(key)) is not None:
+        lock, depth = existing
+        held[key] = (lock, depth + 1)
+        try:
+            yield lock
+        finally:
+            held[key] = (lock, depth)
+        return
+    with EditLock(key) as lock:
         lock.acquire()
-        yield lock
+        held[key] = (lock, 1)
+        try:
+            yield lock
+        finally:
+            held.pop(key, None)
 
 
 @contextmanager
@@ -178,7 +219,7 @@ class StagedTree:
                 # a verifier write through the copy into the live tree or
                 # beyond it; ignored directories are not part of the tree.
                 if (
-                    name in cs.CGR_STATE_FILENAMES
+                    is_cgr_state_name(name)
                     or (
                         candidate.is_symlink() and not _inside(candidate, resolved_root)
                     )
@@ -229,12 +270,24 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
+class _Unset:
+    """Sentinel distinguishing an omitted baseline from an expected absent file (`None`)."""
+
+
+_UNSET = _Unset()
+
+
 class EditTransaction:
     """Stage, verify, then apply a set of file edits atomically."""
 
-    def __init__(self, repo_root: Path, record: bool = True) -> None:
+    def __init__(
+        self, repo_root: Path, record: bool = True, project: str | None = None
+    ) -> None:
         self.repo_root = repo_root.resolve()
         self.transaction_id = uuid.uuid4().hex[: cs.EDIT_TRANSACTION_ID_LENGTH]
+        self.project = (
+            project.strip() if isinstance(project, str) and project.strip() else None
+        )
         self._overlay: dict[str, StagedFile] = {}
         self._record = record
         self._finished = False
@@ -256,6 +309,10 @@ class EditTransaction:
             raise TransactionError(
                 te.GIT_INTERNAL_WRITE_REFUSED.format(path=inside.as_posix())
             )
+        if is_vcs_internal(resolved, self.repo_root):
+            raise TransactionError(
+                cs.EDIT_VCS_INTERNAL_REFUSED.format(path=inside.as_posix())
+            )
         return inside.as_posix()
 
     def _current(self, rel_path: str) -> bytes | None:
@@ -272,11 +329,23 @@ class EditTransaction:
         staged = self._overlay.get(key)
         return staged.after if staged is not None else self._current(key)
 
-    def stage(self, rel_path: str | Path, content: str | bytes | None) -> StagedFile:
-        """Set a file's full content; `None` deletes it. Later stages win."""
+    def stage(
+        self,
+        rel_path: str | Path,
+        content: str | bytes | None,
+        *,
+        mode: int | None = None,
+        expected_before: bytes | None | _Unset = _UNSET,
+    ) -> StagedFile:
+        """Set a file's full content; `None` deletes it. Later stages win.
+
+        When `expected_before` is supplied for a path not yet in the overlay,
+        staging confirms the current disk bytes still match it (`None` for a
+        file expected not to exist) and raises `TransactionConflict` otherwise.
+        """
         self._check_open()
         key = self._relative(rel_path)
-        if key in cs.CGR_STATE_FILENAMES:
+        if is_cgr_state_path(key):
             # The lock file and the history are the transaction's own
             # machinery; replacing the lock's inode would let another
             # process lock the new one without waiting.
@@ -286,11 +355,15 @@ class EditTransaction:
         )
         existing = self._overlay.get(key)
         if existing is not None:
-            before, mode = existing.before, existing.mode
+            before, orig_mode = existing.before, existing.mode
         else:
-            before, mode = self._current(key), _mode_of(self.repo_root / key)
-        staged = StagedFile(key, before, after, mode)
-        if before == after:
+            before = self._current(key)
+            if not isinstance(expected_before, _Unset) and before != expected_before:
+                raise TransactionConflict(cs.EDIT_CONFLICT.format(path=key))
+            orig_mode = _mode_of(self.repo_root / key)
+        after_mode = mode if mode is not None else orig_mode
+        staged = StagedFile(key, before, after, orig_mode, after_mode)
+        if before == after and after_mode == orig_mode:
             # Staging what is already there is not an edit; forgetting a
             # no-op also lets a later real stage of the same path start
             # from the disk state again.
@@ -348,6 +421,7 @@ class EditTransaction:
                 "",
                 VerificationResult(True),
                 cs.EDIT_NOTHING_STAGED,
+                self.project,
             )
         with _repo_lock(self.repo_root) if _lock else nullcontext() as lock:
             self._check_unchanged()
@@ -370,6 +444,7 @@ class EditTransaction:
                     diff,
                     verification,
                     cs.EDIT_VERIFICATION_FAILED.format(reason=verification.message),
+                    self.project,
                 )
             if lock is not None and lock.join_tree_lock():
                 # An older cgr made its first edit of this tree while the
@@ -385,6 +460,7 @@ class EditTransaction:
             diff,
             verification,
             cs.EDIT_APPLIED.format(count=len(files)),
+            self.project,
         )
 
     def _apply_all(self, verification: VerificationResult) -> None:
@@ -395,13 +471,20 @@ class EditTransaction:
         done: list[StagedFile] = []
         try:
             for staged in self.staged:
+                write_mode = (
+                    staged.after_mode if staged.after_mode is not None else staged.mode
+                )
                 _write_file(
-                    _contained(self.repo_root, staged.path), staged.after, staged.mode
+                    _contained(self.repo_root, staged.path), staged.after, write_mode
                 )
                 done.append(staged)
             if self._record:
                 record_transaction(
-                    self.repo_root, self.transaction_id, self.staged, verification
+                    self.repo_root,
+                    self.transaction_id,
+                    self.staged,
+                    verification,
+                    project=self.project,
                 )
         except Exception:
             _restore(self.repo_root, done)
@@ -432,9 +515,20 @@ def _run_verifier(verify: Verifier | None, tree: StagedTree) -> VerificationResu
     return result
 
 
+def _sanitise_mode(raw: object) -> int | None:
+    """Validate an edit-history permission mode and strip special bits (0o7000)."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise TransactionError(cs.EDIT_INVALID_MODE.format(mode=raw))
+    if not 0 <= raw <= cs.EDIT_MODE_MASK:
+        raise TransactionError(cs.EDIT_INVALID_MODE.format(mode=raw))
+    return raw & cs.EDIT_SAFE_MODE_MASK
+
+
 def _mode_of(path: Path) -> int | None:
     try:
-        return path.stat().st_mode & cs.EDIT_MODE_MASK
+        return path.stat().st_mode & cs.EDIT_SAFE_MODE_MASK
     except OSError:
         return None
 
@@ -470,8 +564,9 @@ def _write_file(path: Path, content: bytes | None, mode: int | None = None) -> N
         with os.fdopen(fd, "wb") as handle:
             handle.write(content)
         # The replacement keeps the target's mode (an executable stays
-        # executable); a re-created file takes the mode it was staged with.
-        current = _mode_of(path) if mode is None else mode
+        # executable); a re-created file takes the mode it was staged with,
+        # stripped of setuid/setgid/sticky bits.
+        current = _sanitise_mode(_mode_of(path) if mode is None else mode)
         if current is not None:
             os.chmod(temp_path, current)
         os.replace(temp_path, path)
@@ -517,28 +612,76 @@ def record_transaction(
     transaction_id: str,
     staged: tuple[StagedFile, ...],
     verification: VerificationResult,
+    project: str | None = None,
 ) -> None:
     entries = load_history(repo_root)
-    entries.append(
-        {
-            cs.EDIT_KEY_ID: transaction_id,
-            cs.EDIT_KEY_AT: datetime.now(UTC).isoformat(timespec="seconds"),
-            cs.EDIT_KEY_FILES: [
-                {
-                    cs.KEY_PATH: s.path,
-                    cs.EDIT_KEY_BEFORE: _b64(s.before),
-                    cs.EDIT_KEY_AFTER: _b64(s.after),
-                    cs.EDIT_KEY_MODE: s.mode,
-                }
-                for s in staged
-            ],
-            cs.EDIT_KEY_VERIFICATION: {
-                cs.EDIT_KEY_OK: verification.ok,
-                cs.EDIT_KEY_MESSAGE: verification.message,
-            },
-        }
-    )
+    entry = {
+        cs.EDIT_KEY_ID: transaction_id,
+        cs.EDIT_KEY_AT: datetime.now(UTC).isoformat(timespec="seconds"),
+        cs.EDIT_KEY_FILES: [
+            {
+                cs.KEY_PATH: s.path,
+                cs.EDIT_KEY_BEFORE: _b64(s.before),
+                cs.EDIT_KEY_AFTER: _b64(s.after),
+                cs.EDIT_KEY_MODE: s.mode,
+                **(
+                    {cs.EDIT_KEY_AFTER_MODE: s.after_mode}
+                    if s.after_mode is not None
+                    else {}
+                ),
+            }
+            for s in staged
+        ],
+        cs.EDIT_KEY_VERIFICATION: {
+            cs.EDIT_KEY_OK: verification.ok,
+            cs.EDIT_KEY_MESSAGE: verification.message,
+        },
+        **(
+            {cs.EDIT_KEY_PROJECT: project.strip()}
+            if project is not None and project.strip()
+            else {}
+        ),
+    }
+    entries.append(entry)
     _save_history(repo_root, entries)
+
+
+def record_file_mutation(
+    repo_root: Path,
+    rel_path: str,
+    before: bytes | None,
+    after: bytes | None,
+    mode: int | None = None,
+    *,
+    _lock: bool = True,
+    project: str | None = None,
+) -> str | None:
+    """Append an already-applied single-file write to edit history for undo (#3868)."""
+    if before == after:
+        return None
+    root = repo_root.resolve()
+    tx_id = uuid.uuid4().hex[: cs.EDIT_TRANSACTION_ID_LENGTH]
+    staged = (StagedFile(rel_path, before, after, _sanitise_mode(mode)),)
+    with _repo_lock(root) if _lock else nullcontext():
+        record_transaction(
+            root, tx_id, staged, VerificationResult(True), project=project
+        )
+    return tx_id
+
+
+def entry_project(entry: dict) -> str | None:
+    raw = entry.get(cs.EDIT_KEY_PROJECT)
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+
+def _safe_mode_or_none(raw: object) -> int | None:
+    if (
+        isinstance(raw, int)
+        and not isinstance(raw, bool)
+        and 0 <= raw <= cs.EDIT_MODE_MASK
+    ):
+        return raw & cs.EDIT_SAFE_MODE_MASK
+    return None
 
 
 def entry_files(entry: dict) -> list[StagedFile]:
@@ -547,7 +690,8 @@ def entry_files(entry: dict) -> list[StagedFile]:
             f[cs.KEY_PATH],
             _unb64(f.get(cs.EDIT_KEY_BEFORE)),
             _unb64(f.get(cs.EDIT_KEY_AFTER)),
-            mode if isinstance(mode := f.get(cs.EDIT_KEY_MODE), int) else None,
+            _safe_mode_or_none(f.get(cs.EDIT_KEY_MODE)),
+            _safe_mode_or_none(f.get(cs.EDIT_KEY_AFTER_MODE)),
         )
         for f in entry.get(cs.EDIT_KEY_FILES, [])
     ]
@@ -569,24 +713,44 @@ def undo_last(repo_root: Path, count: int = 1) -> list[TransactionOutcome]:
     return list(undo_steps(repo_root, count))
 
 
+def _undo_locked_step(
+    root: Path, count: int, step: int, planned_ids: list[str] | None
+) -> tuple[TransactionOutcome | None, list[str]]:
+    with _repo_lock(root):
+        if planned_ids is None:
+            entries = load_history(root)
+            if not entries:
+                return None, []
+            planned_ids = [
+                str(e.get(cs.EDIT_KEY_ID, "")) for e in reversed(entries[-count:])
+            ]
+        outcome = _undo_newest(root, expected_id=planned_ids[step])
+    return outcome, planned_ids
+
+
 def undo_steps(repo_root: Path, count: int = 1) -> Iterator[TransactionOutcome]:
     """`undo_last`, one outcome at a time.
 
     A conflict raised by a later step would otherwise lose the outcomes of
     the steps that already landed, and a caller that must follow the
     restored files (the graph re-ingest of `cgr edits undo`) needs them.
+    For multi-step undos, the remaining target transaction IDs are captured
+    on the first locked step so a concurrent commit landing between steps
+    raises `TransactionConflict` instead of being silently reversed.
     """
     root = repo_root.resolve()
-    for _ in range(count):
+    planned_ids: list[str] | None = None
+    for step in range(count):
         # The history read, the reversal and the truncation share one lock
         # window: a commit landing in between would otherwise be dropped
         # from the history by a truncation of a stale snapshot.
-        with _repo_lock(root):
-            outcome = _undo_newest(root)
+        outcome, planned_ids = _undo_locked_step(root, count, step, planned_ids)
         if outcome is None:
             return
         yield outcome
         if not outcome.applied and outcome.message != cs.EDIT_NOTHING_STAGED:
+            return
+        if step + 1 >= len(planned_ids):
             return
 
 
@@ -596,32 +760,54 @@ def undo_transaction(repo_root: Path, transaction_id: str) -> TransactionOutcome
     an older entry, so that case refuses instead of undoing the wrong edit."""
     root = repo_root.resolve()
     with _repo_lock(root):
-        entries = load_history(root)
-        newest = str(entries[-1].get(cs.EDIT_KEY_ID, "")) if entries else ""
-        if newest != transaction_id:
-            raise TransactionConflict(
-                cs.EDIT_NOT_NEWEST.format(transaction_id=transaction_id, newest=newest)
-            )
-        outcome = _undo_newest(root)
+        outcome = _undo_newest(root, expected_id=transaction_id)
     assert outcome is not None
     return outcome
 
 
-def _undo_newest(root: Path) -> TransactionOutcome | None:
+def _validate_entry_modes(entry: dict) -> None:
+    raw_files = entry.get(cs.EDIT_KEY_FILES, [])
+    if not isinstance(raw_files, list):
+        return
+    for raw_record in raw_files:
+        if isinstance(raw_record, dict):
+            _sanitise_mode(raw_record.get(cs.EDIT_KEY_MODE))
+            _sanitise_mode(raw_record.get(cs.EDIT_KEY_AFTER_MODE))
+
+
+def _undo_newest(
+    root: Path, *, expected_id: str | None = None
+) -> TransactionOutcome | None:
     """Reverse the newest history entry under the caller's lock; None if empty."""
     entries = load_history(root)
     if not entries:
+        if expected_id is not None:
+            raise TransactionConflict(
+                cs.EDIT_NOT_NEWEST.format(transaction_id=expected_id, newest="")
+            )
         return None
     entry = entries[-1]
+    newest = str(entry.get(cs.EDIT_KEY_ID, ""))
+    if expected_id is not None and newest != expected_id:
+        raise TransactionConflict(
+            cs.EDIT_NOT_NEWEST.format(transaction_id=expected_id, newest=newest)
+        )
     reverse = EditTransaction(root, record=False)
+    _validate_entry_modes(entry)
     for staged in entry_files(entry):
         key = reverse._relative(staged.path)
-        if key in cs.CGR_STATE_FILENAMES:
+        if is_cgr_state_path(key):
             # The history is data on disk: an entry naming the lock or the
             # history itself must not replace their inodes.
             raise TransactionError(cs.EDIT_RESERVED_PATH.format(path=key))
+        safe_mode = _sanitise_mode(staged.mode)
+        forward_mode = (
+            _sanitise_mode(staged.after_mode)
+            if staged.after_mode is not None
+            else safe_mode
+        )
         reverse._overlay[key] = StagedFile(
-            key, staged.after, staged.before, staged.mode
+            key, staged.after, staged.before, mode=forward_mode, after_mode=safe_mode
         )
     reversed_files = reverse.staged
     outcome = reverse.commit(_lock=False)
@@ -633,13 +819,18 @@ def _undo_newest(root: Path) -> TransactionOutcome | None:
             # back as the entry says, so history and tree agree.
             _restore(root, list(reversed_files))
             raise
-    return outcome._replace(transaction_id=str(entry.get(cs.EDIT_KEY_ID, "")))
+    return outcome._replace(
+        transaction_id=newest,
+        project=entry_project(entry),
+    )
 
 
 @contextmanager
-def transaction(repo_root: Path) -> Generator[EditTransaction]:
+def transaction(
+    repo_root: Path, project: str | None = None
+) -> Generator[EditTransaction]:
     """`with transaction(root) as tx: tx.stage(...)`; rolls back on exception."""
-    tx = EditTransaction(repo_root)
+    tx = EditTransaction(repo_root, project=project)
     try:
         yield tx
     except BaseException:

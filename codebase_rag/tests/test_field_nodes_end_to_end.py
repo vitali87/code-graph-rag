@@ -366,3 +366,64 @@ def test_a_field_and_a_method_may_share_a_qualified_name(tmp_path: Path) -> None
     # denylist that fails open as labels are added (issue #1925).
     assert cs.NodeLabel.FIELD not in cs.DEFINITION_NODE_LABELS
     assert cs.NodeLabel.PARAMETER not in cs.DEFINITION_NODE_LABELS
+
+
+def test_a_requeued_field_resolves_through_its_files_imports(tmp_path: Path) -> None:
+    """An unchanged file's imports are not parsed on an incremental run, so a
+    requeued field annotated with an aliased import must load its file's
+    imports instead of linking to another file's same-named class (issue #3654)."""
+    repo = tmp_path / "proj"
+    repo.mkdir(parents=True)
+    (repo / "models.py").write_text("class Match:\n    pass\n")
+    (repo / "other.py").write_text("class Bar:\n    pass\n")
+    (repo / "api.py").write_text(
+        "from models import Match as Bar\n\nclass Box:\n    item: Bar\n"
+    )
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    capture = resolve_capture(["+fields", "+parameters"])
+    GraphUpdater(
+        ingestor=store,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        capture=capture,
+    ).run(force=True)
+    expected = {("proj.api.Box.item", "proj.models.Match")}
+    assert {
+        e
+        for e in _edges(store, cs.RelationshipType.OF_TYPE.value)
+        if e[0] == "proj.api.Box.item"
+    } == expected
+
+    (repo / "caller.py").write_text("def caller():\n    return 1\n")
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        capture=capture,
+    )
+    updater.run()
+
+    assert "api.py" not in updater._reparsed_file_keys
+    assert {
+        e
+        for e in _edges(store, cs.RelationshipType.OF_TYPE.value)
+        if e[0] == "proj.api.Box.item"
+    } == expected
+
+    (repo / "models.py").write_text("class Match:\n    pass\n# touched\n")
+    GraphUpdater(
+        ingestor=store,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        capture=capture,
+    ).reingest([repo / "models.py"])
+
+    assert {
+        e
+        for e in _edges(store, cs.RelationshipType.OF_TYPE.value)
+        if e[0] == "proj.api.Box.item"
+    } == expected

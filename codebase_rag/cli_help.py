@@ -25,6 +25,11 @@ class CLICommandName(StrEnum):
     RENAME = "rename"
     CHANGE_SIGNATURE = "change-signature"
     MOVE = "move"
+    EXTRACT = "extract"
+    INLINE = "inline"
+    ADD_SYMBOL = "add-symbol"
+    REPLACE_SYMBOL = "replace-symbol"
+    DELETE_SYMBOL = "delete-symbol"
     CONTEXT = "context"
     PORT = "port"
     STOP = "stop"
@@ -218,10 +223,10 @@ HELP_RENAME_ALLOW_EXTERNAL_OVERRIDE = (
 )
 HELP_RENAME_DRY_RUN = "Print the plan and diff without writing anything."
 CMD_CHANGE_SIGNATURE = (
-    "Change a Python or JavaScript definition's parameter list and rewrite "
-    "every call site "
-    "the graph knows; sites the mapping cannot complete are listed, not touched; "
-    "refuses on a graph a stopped sync left partial."
+    "Change a definition's parameter list (Python, JS/TS, Go, Rust, Java, "
+    "C#, C, C++) and rewrite every call site the graph knows; sites the "
+    "mapping cannot complete are listed, not touched; refuses on a graph a "
+    "stopped sync left partial."
 )
 EXAMPLES_CHANGE_SIGNATURE = (
     "Examples:\n"
@@ -232,8 +237,10 @@ EXAMPLES_CHANGE_SIGNATURE = (
 )
 HELP_CHANGE_SIGNATURE_QN = "Qualified name of the function or method to change."
 HELP_CHANGE_SIGNATURE_PARAMS = (
-    "The new parameters in order: NAME, 'NAME: TYPE', 'NAME = DEFAULT' or "
-    "'NAME: TYPE = DEFAULT'; a bare old name carries it over unchanged."
+    "The new parameters in order using the definition's language syntax "
+    "(e.g. 'name: type = default' in Python/TS, 'name = default' in JS, "
+    "'name type' in Go, 'name: Type' in Rust, 'Type name' in Java/C/C#/C++); "
+    "a bare old name carries it over unchanged."
 )
 HELP_CHANGE_SIGNATURE_MAP = (
     "NEW=SOURCE, repeatable: SOURCE is an old parameter name, its 0-based "
@@ -255,6 +262,71 @@ EXAMPLES_MOVE = (
 HELP_MOVE_QN = "Qualified name of the module-level definition to move."
 HELP_MOVE_DRY_RUN = (
     "Print the plan (files, importers, copied imports) without writing anything."
+)
+CMD_ADD_SYMBOL = (
+    "Create a new function, method, or class in a module, class, or new file "
+    "atomically with collision checks, parse gate, and postcondition verification."
+)
+EXAMPLES_ADD_SYMBOL = (
+    "Examples:\n"
+    "  cgr add-symbol myproj.pkg.Service --source 'def ping(self): return True'\n"
+    "  cgr add-symbol pkg/helpers.py --source-file snippet.py --dry-run"
+)
+HELP_ADD_TARGET = (
+    "Target container: a module or class qualified name (or unique short name), "
+    "or a repo-relative source file path (created if absent)."
+)
+HELP_CRUD_SOURCE = (
+    "Source code for the new or replacement symbol (pass '-' to read stdin)."
+)
+HELP_CRUD_SOURCE_FILE = "Read the new or replacement symbol source from this file."
+HELP_CRUD_IMPORT = "Import statement to insert at the top of the file if not already present. Repeatable."
+HELP_ADD_ALLOW_DUPLICATES = (
+    "Allow adding a symbol even if its structure duplicates an existing function."
+)
+CMD_REPLACE_SYMBOL = (
+    "Replace an existing symbol definition by qualified name in one transaction "
+    "with automatic indentation, parse gate, and structural delta verdict."
+)
+EXAMPLES_REPLACE_SYMBOL = (
+    "Examples:\n"
+    "  cgr replace-symbol myproj.pkg.util.helper --source 'def helper(x): return x + 1'\n"
+    "  cgr replace-symbol myproj.pkg.util.helper --source-file helper.py --strict"
+)
+HELP_REPLACE_QN = "Qualified name of the symbol definition to replace."
+HELP_REPLACE_STRICT = (
+    "Roll back the replacement if the postcondition contract reports dangling "
+    "callers, new import cycles, or new duplicates."
+)
+CMD_DELETE_SYMBOL = (
+    "Safely delete a symbol definition after verifying no live callers, "
+    "references, type annotations, overrides, or implementors remain."
+)
+EXAMPLES_DELETE_SYMBOL = (
+    "Examples:\n"
+    "  cgr delete-symbol myproj.pkg.util.unused_helper --dry-run\n"
+    "  cgr delete-symbol myproj.pkg.util.legacy --force"
+)
+HELP_DELETE_QN = "Qualified name of the symbol definition to delete."
+HELP_DELETE_FORCE = "Delete the symbol even when live usages remain in the graph."
+CMD_EXTRACT = (
+    "Extract whole statements of a function (a line span) into a new function "
+    "placed after it; inputs become parameters, outputs are returned."
+)
+EXAMPLES_EXTRACT = (
+    "Examples:\n  cgr extract myproj.pkg.report.build 12 21 summarise --dry-run\n"
+    "  cgr extract myproj.pkg.report.build 12 21 summarise"
+)
+HELP_EXTRACT_START = "First line of the span (1-based, inclusive)."
+HELP_EXTRACT_END = "Last line of the span (1-based, inclusive)."
+HELP_EXTRACT_NEW_NAME = "Name of the new function."
+CMD_INLINE = (
+    "Inline a single-return function at every call site the graph knows and "
+    "delete the definition once no caller remains."
+)
+EXAMPLES_INLINE = (
+    "Examples:\n  cgr inline myproj.pkg.util.wrapper --dry-run\n"
+    "  cgr inline myproj.pkg.util.wrapper"
 )
 HELP_MOVE_TARGET = "Destination module: dotted name (pkg.core) or repo-relative path."
 HELP_MOVE_KEEP_ALIAS = (
@@ -801,6 +873,11 @@ CLI_COMMANDS: dict[CLICommandName, str] = {
     CLICommandName.RENAME: CMD_RENAME,
     CLICommandName.CHANGE_SIGNATURE: CMD_CHANGE_SIGNATURE,
     CLICommandName.MOVE: CMD_MOVE,
+    CLICommandName.EXTRACT: CMD_EXTRACT,
+    CLICommandName.INLINE: CMD_INLINE,
+    CLICommandName.ADD_SYMBOL: CMD_ADD_SYMBOL,
+    CLICommandName.REPLACE_SYMBOL: CMD_REPLACE_SYMBOL,
+    CLICommandName.DELETE_SYMBOL: CMD_DELETE_SYMBOL,
     CLICommandName.CONTEXT: CMD_CONTEXT,
     CLICommandName.PORT: CMD_PORT,
     CLICommandName.WORKSPACE: CMD_WORKSPACE,

@@ -116,6 +116,9 @@
         "depth": {
           "type": "integer"
         },
+        "limit": {
+          "type": "integer"
+        },
         "project": {
           "type": "string"
         },
@@ -136,6 +139,9 @@
         "depth": {
           "type": "integer"
         },
+        "limit": {
+          "type": "integer"
+        },
         "project": {
           "type": "string"
         },
@@ -154,6 +160,9 @@
     "inputSchema": {
       "properties": {
         "depth": {
+          "type": "integer"
+        },
+        "limit": {
           "type": "integer"
         },
         "project": {
@@ -241,6 +250,197 @@
   {
     "inputSchema": {
       "properties": {
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "delete_gloss"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "exclude": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_classes": {
+          "type": "boolean"
+        },
+        "include_tests": {
+          "type": "boolean"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "public_roots": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "dead_code"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "isolated": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "check"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "graph_stats"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "max_depth": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "rel_types": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sink": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "sink"
+      ],
+      "type": "object"
+    },
+    "name": "find_path"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "cypher": {
+          "type": "string"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cypher"
+      ],
+      "type": "object"
+    },
+    "name": "run_cypher"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "include_ignored": {
+          "type": "boolean"
+        },
+        "max_results": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "find_files"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "case_sensitive": {
+          "type": "boolean"
+        },
+        "directory": {
+          "type": "string"
+        },
+        "file_glob": {
+          "type": "string"
+        },
+        "max_results": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "regex": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "name": "search_text"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
         "module_qualified_name": {
           "type": "string"
         },
@@ -261,6 +461,12 @@
   {
     "inputSchema": {
       "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "max_depth": {
+          "type": "integer"
+        },
         "project": {
           "type": "string"
         },
@@ -409,6 +615,147 @@
   {
     "inputSchema": {
       "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "end_line": {
+          "type": "integer"
+        },
+        "new_name": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        },
+        "start_line": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "qualified_name",
+        "start_line",
+        "end_line",
+        "new_name"
+      ],
+      "type": "object"
+    },
+    "name": "extract"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "inline"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "allow_duplicates": {
+          "type": "boolean"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "imports": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "project": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "source"
+      ],
+      "type": "object"
+    },
+    "name": "add_symbol"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "imports": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "strict": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "qualified_name",
+        "source"
+      ],
+      "type": "object"
+    },
+    "name": "replace_symbol"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "delete_symbol"
+  },
+  {
+    "inputSchema": {
+      "properties": {
         "budget_tokens": {
           "type": "integer"
         },
@@ -492,6 +839,9 @@
         "offset": {
           "minimum": 0,
           "type": "integer"
+        },
+        "project": {
+          "type": "string"
         }
       },
       "required": [
@@ -522,8 +872,96 @@
   {
     "inputSchema": {
       "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "file_path": {
+          "type": "string"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_path"
+      ],
+      "type": "object"
+    },
+    "name": "delete_file"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dest_path": {
+          "type": "string"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "rewrite_imports": {
+          "type": "boolean"
+        },
+        "source_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_path",
+        "dest_path"
+      ],
+      "type": "object"
+    },
+    "name": "move_file"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "count": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "include_diff": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "edits_show"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "count": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "edits_undo"
+  },
+  {
+    "inputSchema": {
+      "properties": {
         "directory_path": {
           "default": ".",
+          "type": "string"
+        },
+        "project": {
           "type": "string"
         }
       },
@@ -603,11 +1041,12 @@
       "properties": {
         "node_id": {
           "type": "integer"
+        },
+        "qualified_name": {
+          "type": "string"
         }
       },
-      "required": [
-        "node_id"
-      ],
+      "required": [],
       "type": "object"
     },
     "name": "get_function_source"
@@ -629,6 +1068,9 @@
   {
     "inputSchema": {
       "properties": {
+        "project": {
+          "type": "string"
+        },
         "sink_qualified_name": {
           "type": "string"
         },
@@ -653,6 +1095,9 @@
           },
           "type": "object"
         },
+        "project": {
+          "type": "string"
+        },
         "traceback_text": {
           "type": "string"
         }
@@ -672,6 +1117,9 @@
             "type": "string"
           },
           "type": "object"
+        },
+        "project": {
+          "type": "string"
         },
         "traceback_text": {
           "type": "string"

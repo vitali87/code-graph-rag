@@ -15,9 +15,12 @@ TS_LUA_METHOD_INDEX_EXPRESSION = "method_index_expression"
 TS_LUA_IDENTIFIER = "identifier"
 TS_LUA_STRING_CONTENT = "string_content"
 TS_LUA_BLOCK = "block"
+# The `else` arm of an `if_statement`, holding its block.
+TS_LUA_ELSE_STATEMENT = "else_statement"
 # `dot_index_expression` / `bracket_index_expression` field names: the accessed
 # table is `table`, the member/key is `field`.
 TS_LUA_FIELD_TABLE = "table"
+TS_LUA_FIELD_METHOD = "method"
 TS_LUA_LOCAL_STATEMENT = "local_statement"
 LUA_STATEMENT_SUFFIX = "statement"
 LUA_DEFAULT_VAR_TYPES = (TS_LUA_IDENTIFIER,)
@@ -49,6 +52,7 @@ TS_LUA_FIELD_CLAUSE = "clause"
 TS_LUA_PARAMETERS = "parameters"
 TS_LUA_FOR_NUMERIC_CLAUSE = "for_numeric_clause"
 TS_LUA_FOR_GENERIC_CLAUSE = "for_generic_clause"
+TS_LUA_REPEAT_STATEMENT = "repeat_statement"
 
 # Import processor function names
 IMPORT_REQUIRE = "require"

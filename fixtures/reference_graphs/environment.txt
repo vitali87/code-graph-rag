@@ -20,6 +20,7 @@ tree-sitter	go
 tree-sitter	java
 tree-sitter	javascript
 tree-sitter	julia
+tree-sitter	lean
 tree-sitter	lua
 tree-sitter	php
 tree-sitter	python

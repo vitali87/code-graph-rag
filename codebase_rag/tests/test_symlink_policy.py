@@ -25,11 +25,13 @@ import contextlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import threading
 from collections.abc import Callable, Generator
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from subprocess import CompletedProcess
+from typing import NamedTuple
 from unittest.mock import MagicMock, call
 
 import pytest
@@ -37,6 +39,7 @@ from loguru import logger
 from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent
 
 from codebase_rag import constants as cs
+from codebase_rag import logs as ls
 from codebase_rag.capture import resolve_capture
 from codebase_rag.checkout_state import state_file
 from codebase_rag.config import settings
@@ -44,12 +47,14 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.language_spec import has_other_language_sibling
 from codebase_rag.main import detect_excludable_directories
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers import structure_processor
+from codebase_rag.parsers import java_generated, structure_processor
 from codebase_rag.parsers.contracts import discover_contract_operations
 from codebase_rag.parsers.csharp_frontend.frontend import (
     find_csharp_project,
     uncovered_csharp_projects,
 )
+from codebase_rag.parsers.dart.package_paths import discover_dart_packages
+from codebase_rag.parsers.go.module_paths import discover_go_module_paths
 from codebase_rag.parsers.go_frontend import (
     GoCallSite,
     GoSemanticFacts,
@@ -60,6 +65,10 @@ from codebase_rag.parsers.java_lombok import _overlay_from_root, overlay_identit
 from codebase_rag.parsers.js_ts.module_paths import (
     _read_manifest as _read_package_manifest,
 )
+from codebase_rag.parsers.js_ts.module_paths import (
+    discover_js_workspace_packages,
+)
+from codebase_rag.parsers.python_source_roots import discover_python_source_roots
 from codebase_rag.tests.conftest import (
     _MockIngestor,
     create_and_run_updater,
@@ -92,6 +101,41 @@ def _link(link: Path, target: str, *, directory: bool = False) -> None:
         link.symlink_to(Path(target), target_is_directory=directory)
     except OSError:  # Windows without symlink privileges.
         pytest.skip("symlinks need privileges on this host")
+
+
+needs_junctions = pytest.mark.skipif(
+    sys.platform != "win32", reason="directory junctions are Windows'"
+)
+
+
+def _junction(junction: Path, target: Path, *, loop: bool = False) -> None:
+    """A directory junction at `junction` naming the folder `target`, which
+    must exist.
+
+    Windows only, and unlike a symlink it needs no privilege. Python's walk
+    does not count one as a link, so it enters one naming a folder inside
+    the repository (issue #3740). One naming an ancestor is a loop, which
+    the walks leave out; were they to enter it, they would at every level
+    until Windows refuses the path, so a test says when it makes one.
+    """
+    import _winapi
+
+    assert loop or not junction.is_relative_to(target), "a junction that loops"
+    _winapi.CreateJunction(str(target), str(junction))
+
+
+def _loops_repo(repo: Path) -> Path:
+    """A repository at `repo` whose junctions loop: two naming their own
+    folder, one naming the root, and a cycle of two through each other, A/J
+    naming B and B/K naming A. Windows only."""
+    for rel in ("A/a.py", "B/b.py", "F/x.py"):
+        _write(repo / rel, f"# {rel}\n")
+    _junction(repo / "F" / "J1", repo / "F", loop=True)
+    _junction(repo / "F" / "J2", repo / "F", loop=True)
+    _junction(repo / "top", repo, loop=True)
+    _junction(repo / "A" / "J", repo / "B")
+    _junction(repo / "B" / "K", repo / "A")
+    return repo
 
 
 def _write(path: Path, text: str) -> Path:
@@ -188,6 +232,272 @@ class TestWalk:
         _link(entry, "repo", directory=True)
         assert _walked(entry) == _walked(layout)
         assert {"pkg/__init__.py", "pkg/core.py"} <= set(_walked(entry))
+
+
+def _as_junctions(monkeypatch: pytest.MonkeyPatch, targets: dict[Path, Path]) -> None:
+    """Folders stand in for Windows junctions: `os.path.isjunction` and
+    `os.readlink` answer for each as Windows does, `\\\\?\\` and all where a
+    drive is spelled, so the rule is checked on every system."""
+    isjunction, readlink = os.path.isjunction, os.readlink
+    spelled = {os.fspath(junction): target for junction, target in targets.items()}
+
+    def is_junction(path: str | os.PathLike[str]) -> bool:
+        return os.fspath(path) in spelled or isjunction(path)
+
+    def read_link(path: str | os.PathLike[str]) -> str:
+        if (target := spelled.get(os.fspath(path))) is None:
+            return readlink(path)
+        if target.drive:
+            return f"{cs.WINDOWS_VERBATIM_PREFIX}{target}"
+        return os.fspath(target)
+
+    monkeypatch.setattr(os.path, "isjunction", is_junction)
+    monkeypatch.setattr(os, "readlink", read_link)
+
+
+class TestJunctions:
+    """Issue #3740: Python's walk entered a Windows junction wherever it
+    pointed, and the structure pass left out a folder outside the root, so
+    what one named outside became modules with no parent; one naming a
+    folder on its own way down was entered at every level, each doubling
+    the walk with two of them. A junction naming a folder outside the root,
+    or one the walk has already entered to reach it, is now left out as a
+    link, judged by where `os.readlink` says it points; any other is
+    entered."""
+
+    @pytest.mark.parametrize(
+        ("target", "outside"),
+        [
+            pytest.param("repo/real", False, id="inside"),
+            pytest.param("outside", True, id="outside"),
+            pytest.param("repo/gone", False, id="dangling-inside"),
+            pytest.param("gone", True, id="dangling-outside"),
+            pytest.param("repo/real/../../outside", True, id="out-through-dots"),
+        ],
+    )
+    def test_a_junction_is_judged_by_where_it_points(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        target: str,
+        outside: bool,
+    ) -> None:
+        repo = tmp_path / "repo"
+        (repo / "real").mkdir(parents=True)
+        (tmp_path / "outside").mkdir()
+        junction = repo / "junction"
+        junction.mkdir()
+        _as_junctions(monkeypatch, {junction: tmp_path / target})
+
+        assert path_utils.is_junction_left_out(junction, repo) is outside
+
+    def test_one_whose_target_cannot_be_read_is_left_out(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        junction = tmp_path / "junction"
+        junction.mkdir()
+        monkeypatch.setattr(os.path, "isjunction", lambda _path: True)
+
+        def unreadable(_path: str | os.PathLike[str]) -> str:
+            raise PermissionError(junction)
+
+        monkeypatch.setattr(os, "readlink", unreadable)
+
+        assert path_utils.is_junction_left_out(junction, tmp_path) is True
+
+    def test_a_folder_that_is_no_junction_is_never_left_out(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "plain").mkdir()
+
+        assert path_utils.is_junction_left_out(tmp_path / "plain", tmp_path) is False
+
+    @pytest.mark.parametrize(
+        ("target", "spelled"),
+        [
+            pytest.param("\\\\?\\C:\\repo\\x", "C:\\repo\\x", id="drive"),
+            pytest.param(
+                "\\\\?\\UNC\\host\\share\\x", "\\\\host\\share\\x", id="share"
+            ),
+            pytest.param("\\\\?\\Volume{0}\\x", "\\\\?\\Volume{0}\\x", id="volume"),
+            pytest.param("C:\\repo\\x", "C:\\repo\\x", id="plain"),
+            pytest.param("/repo/x", "/repo/x", id="posix"),
+        ],
+    )
+    def test_a_target_s_verbatim_prefix_goes_where_a_drive_or_share_follows(
+        self, target: str, spelled: str
+    ) -> None:
+        assert path_utils.without_verbatim_prefix(target) == spelled
+
+    @pytest.mark.parametrize(
+        ("target", "root", "left_out"),
+        [
+            pytest.param("C:\\repo\\real", "C:\\repo", False, id="plain"),
+            pytest.param(
+                "\\\\?\\C:\\repo\\real", "C:\\repo", False, id="target-prefixed"
+            ),
+            pytest.param(
+                "C:\\repo\\real", "\\\\?\\C:\\repo", False, id="root-prefixed"
+            ),
+            pytest.param(
+                "\\\\?\\C:\\repo\\real", "\\\\?\\C:\\repo", False, id="both-prefixed"
+            ),
+            pytest.param("c:\\REPO\\Real", "\\\\?\\C:\\repo", False, id="other-case"),
+            pytest.param(
+                "\\\\?\\UNC\\host\\share\\repo\\x",
+                "\\\\host\\share\\repo",
+                False,
+                id="share",
+            ),
+            pytest.param("C:\\outside", "C:\\repo", True, id="outside"),
+            pytest.param(
+                "\\\\?\\C:\\outside", "C:\\repo", True, id="outside-target-prefixed"
+            ),
+            pytest.param(
+                "C:\\outside", "\\\\?\\C:\\repo", True, id="outside-root-prefixed"
+            ),
+            pytest.param("C:\\repository", "C:\\repo", True, id="a-longer-name"),
+        ],
+    )
+    def test_a_target_is_compared_with_the_root_without_prefix_or_case(
+        self, target: str, root: str, left_out: bool
+    ) -> None:
+        windows_root = PureWindowsPath(root)
+
+        assert (
+            path_utils.junction_left_out(
+                PureWindowsPath(target), [windows_root], windows_root
+            )
+            is left_out
+        )
+
+    @pytest.mark.parametrize(
+        ("target", "way", "left_out"),
+        [
+            pytest.param("C:\\repo\\F", ["F"], True, id="its-own-folder"),
+            pytest.param("C:\\repo", ["F", "F\\G"], True, id="the-root"),
+            pytest.param("C:\\repo\\F", ["F", "F\\G"], True, id="an-ancestor"),
+            pytest.param("\\\\?\\c:\\REPO\\f", ["F"], True, id="spelled-otherwise"),
+            # A/J names B, so a junction under it naming A closes the cycle.
+            pytest.param("C:\\repo\\A", ["A", "B"], True, id="a-cycle"),
+            pytest.param("C:\\repo\\F\\H", ["F", "F\\G"], False, id="a-sibling"),
+            pytest.param("C:\\repo\\F\\G\\H", ["F", "F\\G"], False, id="a-child"),
+        ],
+    )
+    def test_a_target_already_on_the_walk_s_way_down_is_a_loop(
+        self, target: str, way: list[str], left_out: bool
+    ) -> None:
+        # `way`: the real path of each folder entered below the root, from
+        # it, the junction's own folder last.
+        root = PureWindowsPath("C:\\repo")
+        chain = [root, *(root / part for part in way)]
+
+        assert (
+            path_utils.junction_left_out(PureWindowsPath(target), chain, root)
+            is left_out
+        )
+
+    def test_the_walk_and_the_structure_pass_leave_out_a_loop(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "repo"
+        _write(repo / "F" / "x.py", "X = 1\n")
+        for name in ("J1", "J2"):
+            (repo / "F" / name).mkdir()
+        (repo / "top").mkdir()
+        _as_junctions(
+            monkeypatch,
+            {
+                repo / "F" / "J1": repo / "F",
+                repo / "F" / "J2": repo / "F",
+                repo / "top": repo,
+            },
+        )
+        reported: list[str] = []
+
+        walked = [
+            rel for _d, _n, rel in walk_eligible_files(repo, on_symlink=reported.append)
+        ]
+        derived = structure_processor.StructureProcessor(
+            ingestor=_MockIngestor(),
+            repo_path=repo,
+            project_name="repo",
+            queries={},
+        )._directories_to_derive(None)
+
+        assert walked == ["F/x.py"]
+        assert sorted(reported) == ["F/J1", "F/J2", "top"]
+        assert derived == {repo, repo / "F"}
+
+    def test_the_walk_and_the_structure_pass_leave_out_one_naming_a_folder_outside(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "repo"
+        _write(repo / "real" / "a.py", "A = 1\n")
+        _write(repo / "alias" / "a.py", "A = 1\n")
+        _write(repo / "elsewhere" / "secret.py", "S = 1\n")
+        _write(tmp_path / "outside" / "secret.py", "S = 1\n")
+        _as_junctions(
+            monkeypatch,
+            {repo / "alias": repo / "real", repo / "elsewhere": tmp_path / "outside"},
+        )
+        reported: list[str] = []
+
+        walked = [
+            rel for _d, _n, rel in walk_eligible_files(repo, on_symlink=reported.append)
+        ]
+        derived = structure_processor.StructureProcessor(
+            ingestor=_MockIngestor(),
+            repo_path=repo,
+            project_name="repo",
+            queries={},
+        )._directories_to_derive(None)
+
+        assert walked == ["alias/a.py", "real/a.py"]
+        assert reported == ["elsewhere"]
+        assert derived == {repo, repo / "alias", repo / "real"}
+
+    def test_a_walk_of_its_own_enters_only_the_junctions_the_walk_enters(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "repo"
+        for rel in ("F/x.py", "F/J1/x.py", "top/t.py", "real/a.py", "alias/a.py"):
+            _write(repo / rel, "X = 1\n")
+        _write(repo / "elsewhere" / "secret.py", "S = 1\n")
+        _write(repo / "pruned" / "p.py", "P = 1\n")
+        (repo / "real" / "folder.py").mkdir()
+        _write(tmp_path / "outside" / "secret.py", "S = 1\n")
+        # Before any is a junction, they agree with `os.walk` and `rglob`.
+        assert [entry[0] for entry in path_utils.walk_tree(repo)] == [
+            entry[0] for entry in os.walk(repo)
+        ]
+        assert sorted(path_utils.rglob_files(repo, "*.py")) == sorted(
+            path for path in repo.rglob("*.py") if not path.is_dir()
+        )
+        _as_junctions(
+            monkeypatch,
+            {
+                repo / "F" / "J1": repo / "F",
+                repo / "top": repo,
+                repo / "alias": repo / "real",
+                repo / "elsewhere": tmp_path / "outside",
+            },
+        )
+
+        walked: list[str] = []
+        for dirpath, dirnames, _filenames in path_utils.walk_tree(repo):
+            # Pruned by its caller as `os.walk`'s folders are.
+            dirnames[:] = [name for name in dirnames if name != "pruned"]
+            walked.append(Path(dirpath).relative_to(repo).as_posix())
+        found = path_utils.rglob_files(repo, "*.py")
+
+        assert sorted(walked) == [".", "F", "alias", "real", "real/folder.py"]
+        assert sorted(path.relative_to(repo).as_posix() for path in found) == [
+            "F/x.py",
+            "alias/a.py",
+            "pruned/p.py",
+            "real/a.py",
+        ]
 
 
 class TestIndex:
@@ -513,6 +823,217 @@ def _go_facts_within_deadline(repo: Path, pipe: Path) -> GoSemanticFacts:
     return facts[0]
 
 
+def _replacing_module(folder: Path, target: str) -> None:
+    """A Go module at `folder` that calls `example.com/lib`, which its
+    `replace` points at `target`, spelled as a go.mod spells it."""
+    _write(
+        folder / "go.mod",
+        "module example.com/app\n\ngo 1.21\n\n"
+        "require example.com/lib v0.0.0\n\n"
+        f"replace example.com/lib => {target}\n",
+    )
+    _write(
+        folder / "main.go",
+        'package main\n\nimport "example.com/lib"\n\nfunc main() {\n\tlib.F()\n}\n',
+    )
+
+
+def _lib_with_pipe(folder: Path) -> Path:
+    """Module `example.com/lib` at `folder`, holding a named pipe `zz.go`."""
+    _write(folder / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+    _write(folder / "lib.go", "package lib\n\nfunc F() {}\n")
+    pipe = folder / "zz.go"
+    os.mkfifo(pipe)
+    return pipe
+
+
+# Where a `replace` sends Go: a folder outside the repository, named by a
+# relative or an absolute path, or reached through a link outside the
+# repository or inside it (issue #3744).
+_REPLACE_LAYOUTS = ["outside", "absolute", "outside-link", "inside-link"]
+
+
+def _replace_layout(root: Path, layout: str) -> tuple[Path, Path, Path, str]:
+    """The repository, the pipe, the spelling Go opens the pipe by, and the
+    module that holds the `replace`, for one of `_REPLACE_LAYOUTS`."""
+    repo = root / "repo"
+    if layout == "inside-link":
+        pipe = _lib_with_pipe(repo / "lib")
+        _link(repo / "alias", "lib", directory=True)
+        _replacing_module(repo / "app", "../alias")
+        return repo, pipe, repo / "alias" / "zz.go", "app"
+    pipe = _lib_with_pipe(root / "lib")
+    if layout == "outside-link":
+        _link(root / "alias", "lib", directory=True)
+        _replacing_module(repo, "../alias")
+        return repo, pipe, root / "alias" / "zz.go", "."
+    _replacing_module(repo, str(root / "lib") if layout == "absolute" else "../lib")
+    return repo, pipe, pipe, "."
+
+
+# Where a go.work in the folder above the repository sends Go: to `lib`
+# outside it by the workspace's `replace` or `use`, or on to `dep` by the
+# `replace` in the go.mod of `lib`, a module the workspace uses.
+_WORKSPACE_LAYOUTS = ["replace", "use", "use-replace"]
+
+
+def _workspace_layout(root: Path, layout: str) -> tuple[Path, Path]:
+    """The repository and the pipe Go reaches, for one of `_WORKSPACE_LAYOUTS`."""
+    repo = root / "repo"
+    _write(
+        repo / "main.go",
+        'package main\n\nimport "example.com/lib"\n\nfunc main() {\n\tlib.F()\n}\n',
+    )
+    require = ""
+    if layout == "replace":
+        pipe = _lib_with_pipe(root / "lib")
+        uses = "use ./repo\n\nreplace example.com/lib => ./lib\n"
+        require = "require example.com/lib v0.0.0\n"
+    elif layout == "use":
+        pipe = _lib_with_pipe(root / "lib")
+        uses = "use (\n\t./repo\n\t./lib\n)\n"
+    else:
+        _write(
+            root / "lib" / "go.mod",
+            "module example.com/lib\n\ngo 1.21\n\n"
+            "require example.com/dep v0.0.0\n\n"
+            "replace example.com/dep => ../dep\n",
+        )
+        _write(
+            root / "lib" / "lib.go",
+            'package lib\n\nimport "example.com/dep"\n\nfunc F() {\n\tdep.G()\n}\n',
+        )
+        _write(root / "dep" / "go.mod", "module example.com/dep\n\ngo 1.21\n")
+        _write(root / "dep" / "dep.go", "package dep\n\nfunc G() {}\n")
+        pipe = root / "dep" / "zz.go"
+        os.mkfifo(pipe)
+        uses = "use (\n\t./repo\n\t./lib\n)\n"
+    _write(root / "go.work", f"go 1.21\n\n{uses}")
+    _write(repo / "go.mod", f"module example.com/app\n\ngo 1.21\n\n{require}")
+    return repo, pipe
+
+
+def _modfile_layout(root: Path, modfile: str = "alt.mod") -> tuple[Path, Path]:
+    """The repository and the pipe Go reaches through `modfile`, a module
+    file at that path from the repository whose `replace` sends
+    `example.com/lib` to `../lib` outside it. Its go.mod replaces nothing."""
+    repo = root / "repo"
+    pipe = _lib_with_pipe(root / "lib")
+    _replacing_module(repo, "../lib")
+    replacing = (repo / "go.mod").read_text(encoding="utf-8")
+    _write(repo / modfile, replacing)
+    _write(repo / "go.mod", "module example.com/app\n\ngo 1.21\n")
+    return repo, pipe
+
+
+# GOFLAGS naming the module file Go uses in place of go.mod (issue #3797),
+# by its path from the repository: Go reads a relative one from the folder
+# the loads run in, the module's, and a `replace` in it from the module's
+# folder wherever the file is. A field holding a blank is quoted whole, and
+# the last -modfile wins.
+_MODFILE_FLAGS = [
+    ("alt.mod", "-modfile=alt.mod"),
+    ("alt.mod", "-mod=mod --modfile=alt.mod"),
+    ("alt b.mod", "'-modfile=alt b.mod'"),
+    ("alt b.mod", '-mod=mod\t"-modfile=alt b.mod" '),
+    ("alt.mod", "-modfile=other.mod -modfile=alt.mod"),
+    ("../alt.mod", "-modfile=../alt.mod"),
+    ("../elsewhere/deep/alt.mod", "-modfile={root}/elsewhere/deep/alt.mod"),
+]
+
+# Go's own load of a module, as go/packages runs it for the helper, in the
+# helper's place, with the overlay and the module file the helper is handed:
+# the helper's GOFLAGS holds no -modfile (issue #3805). A Go driver that runs
+# `go list` itself, as the Rust port is to, loads the same way (issue #3797).
+_GO_LIST_HELPER = (
+    "#!/bin/sh\n"
+    'cd "$1" && go list -deps -test ${CGR_GO_OVERLAY:+"-overlay=$CGR_GO_OVERLAY"} '
+    '${CGR_GO_MODFILE:+"-modfile=$CGR_GO_MODFILE"} ./... >/dev/null && echo "{}"\n'
+)
+
+
+def _go_list_helper(folder: Path) -> Path:
+    helper = _write(folder / _FAKE_GO_HELPER, _GO_LIST_HELPER)
+    helper.chmod(0o755)
+    return helper
+
+
+def _go_settings_file(root: Path, monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+    """Go's settings file, named by GOENV, holding `line`, as `go env -w`
+    writes one. `go env -w` refuses GOWORK, but Go reads it there too."""
+    monkeypatch.setenv("GOENV", str(_write(root / "go-settings" / "env", f"{line}\n")))
+
+
+def _kept_by_go_env(
+    root: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> tuple[Path, Path]:
+    """The repository and the pipe Go reaches through `setting`, GOFLAGS
+    naming a module file or GOWORK a go.work no folder above the module
+    holds, kept in Go's settings file and not in the environment."""
+    monkeypatch.delenv("GOFLAGS", raising=False)
+    monkeypatch.delenv("GOWORK", raising=False)
+    if setting == "GOFLAGS":
+        _go_settings_file(root, monkeypatch, "GOFLAGS=-modfile=alt.mod")
+        return _modfile_layout(root)
+    repo, pipe = _workspace_layout(root, "replace")
+    workfile = (root / "go.work").rename(root / "kept.work")
+    _go_settings_file(root, monkeypatch, f"GOWORK={workfile}")
+    return repo, pipe
+
+
+def _graph_lines(store: _StatefulIngestor) -> list[str]:
+    """Each node and edge `store` holds with its properties, one JSON line
+    apiece, leaving out only when the sync ended."""
+    nodes = [
+        [label, uid, {k: v for k, v in props.items() if k != cs.KEY_LAST_SYNCED_AT}]
+        for (label, uid), props in store.nodes.items()
+    ]
+    edges = [[edge, store.props_for(edge)] for edge in store.keyed_edges]
+    return sorted(
+        json.dumps(entry, sort_keys=True, default=str) for entry in nodes + edges
+    )
+
+
+_FAKE_GO_HELPER = "gotypes"
+
+
+class _HandedRun(NamedTuple):
+    facts: GoSemanticFacts
+    # What each helper run's overlay leaves out.
+    overlays: list[dict[str, str]]
+    # The arguments of each `go` command the run started.
+    commands: list[list[str]]
+
+
+def _overlays_handed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> _HandedRun:
+    """A run over `repo` with only the helper faked: `go` itself runs."""
+    real_run = subprocess.run
+    run = _HandedRun(GoSemanticFacts({}, set(), []), [], [])
+
+    def _run(
+        cmd: list[str], env: dict[str, str], **kwargs: bool | int | str
+    ) -> CompletedProcess[str]:
+        if cmd[0] != _FAKE_GO_HELPER:
+            run.commands.append(cmd[1:])
+            return real_run(cmd, env=env, **kwargs)
+        overlay = env.get(go_frontend._OVERLAY_ENV)
+        run.overlays.append(
+            {}
+            if overlay is None
+            else json.loads(Path(overlay).read_text(encoding="utf-8"))["Replace"]
+        )
+        return CompletedProcess(cmd, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: Path(_FAKE_GO_HELPER))
+    monkeypatch.setattr(go_frontend.subprocess, "run", _run)
+    return run._replace(facts=run_go_frontend(repo))
+
+
+def _needs_go() -> None:
+    if shutil.which("go") is None:
+        pytest.skip("go toolchain not available")
+
+
 def _emitted_paths(mock_ingestor: MagicMock) -> set[str]:
     return {
         str(node_call.args[1][cs.KEY_PATH])
@@ -771,6 +1292,380 @@ class TestSpecialFiles:
                 }
             }
         ]
+
+    @pytest.mark.usefixtures("one_go_helper_per_session")
+    @pytest.mark.parametrize("layout", _REPLACE_LAYOUTS)
+    def test_the_go_type_checker_never_opens_a_pipe_a_replace_reaches(
+        self, tmp_path: Path, layout: str
+    ) -> None:
+        # A local `replace` has Go load the target's packages from the folder
+        # it names, by that spelling, which the repository's own listing
+        # never reaches outside it or through a link (issue #3744).
+        _needs_go_type_checker()
+        repo, pipe, _opened, module = _replace_layout(tmp_path, layout)
+
+        facts = _go_facts_within_deadline(repo, pipe)
+
+        assert facts.degraded_modules == ()
+        assert module in facts.analysed_modules
+
+    @pytest.mark.parametrize("layout", _REPLACE_LAYOUTS)
+    def test_the_go_type_checker_is_told_to_leave_out_a_pipe_a_replace_reaches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+    ) -> None:
+        # The overlay matches by spelling, so the pipe is left out as the
+        # `replace` path joined with its place in the target; one inside the
+        # repository keeps its own spelling as well.
+        _needs_go()
+        repo, pipe, opened, _module = _replace_layout(tmp_path, layout)
+        expected = {str(opened)} | ({str(pipe)} if pipe.is_relative_to(repo) else set())
+
+        handed = _overlays_handed(repo, monkeypatch).overlays
+
+        assert handed
+        assert all(overlay == dict.fromkeys(expected, "") for overlay in handed)
+
+    @pytest.mark.parametrize("target", ["example.com/other v1.0.0", "../missing"])
+    def test_a_replace_by_module_path_or_to_no_folder_adds_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+    ) -> None:
+        _needs_go()
+        repo = tmp_path / "repo"
+        _replacing_module(repo, target)
+        os.mkfifo(repo / "zz.go")
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{str(repo / "zz.go"): ""}]
+        assert run.facts.analysed_modules == (".",)
+
+    @pytest.mark.usefixtures("one_go_helper_per_session")
+    @pytest.mark.parametrize("layout", _WORKSPACE_LAYOUTS)
+    def test_the_go_type_checker_never_opens_a_pipe_a_workspace_reaches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+    ) -> None:
+        # Go finds a go.work in any folder above the module, applies its
+        # `replace` and loads its `use` modules, wherever they are.
+        _needs_go_type_checker()
+        monkeypatch.delenv("GOWORK", raising=False)
+        repo, pipe = _workspace_layout(tmp_path, layout)
+
+        facts = _go_facts_within_deadline(repo, pipe)
+
+        assert facts.degraded_modules == ()
+        assert facts.analysed_modules == (".",)
+
+    @pytest.mark.parametrize("layout", _WORKSPACE_LAYOUTS)
+    def test_the_go_type_checker_is_told_to_leave_out_a_pipe_a_workspace_reaches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+    ) -> None:
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        repo, pipe = _workspace_layout(tmp_path, layout)
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{str(pipe): ""}]
+
+    def test_a_workspace_turned_off_adds_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _needs_go()
+        monkeypatch.setenv("GOWORK", "off")
+        repo, _pipe = _workspace_layout(tmp_path, "replace")
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{}]
+        assert run.commands == []
+
+    def test_without_a_workspace_or_a_replace_no_go_command_runs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        repo = _go_module_repo(tmp_path)
+        os.mkfifo(repo / "zz.go")
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{str(repo / "zz.go"): ""}]
+        assert run.commands == []
+
+    def test_the_listing_of_a_replace_target_is_bounded(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        records: list[tuple[str, str]],
+    ) -> None:
+        # A `replace` can name any folder, `/` included.
+        _needs_go()
+        repo, _pipe, _opened, _module = _replace_layout(tmp_path, "outside")
+        monkeypatch.setattr(cs, "GO_REPLACE_TARGET_MAX_ENTRIES", 1)
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.facts.analysed_modules == (".",)
+        assert len(run.overlays) == 1
+        assert len(run.overlays[0]) <= 1
+        warnings = [text for level, text in records if level == "WARNING"]
+        assert any(str(tmp_path / "lib") in text for text in warnings)
+
+    def test_a_go_load_never_opens_a_pipe_the_modfile_reaches(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        records: list[tuple[str, str]],
+    ) -> None:
+        # With -modfile in GOFLAGS a load takes its `replace` from that file
+        # and never reads go.mod's (issue #3797).
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        monkeypatch.setenv("GOFLAGS", "-modfile=alt.mod")
+        monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
+        helper = _go_list_helper(tmp_path / "helper")
+        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        repo, pipe = _modfile_layout(tmp_path)
+        with_pipe = _StatefulIngestor()
+
+        _run_within_deadline(_stateful_updater(repo, with_pipe), pipe, force=True)
+
+        degraded = ls.GO_FRONTEND_ANCHOR_DEGRADED.format(anchor=repo)
+        assert degraded not in {text for _level, text in records}
+        pipe.unlink()
+        without_pipe = _StatefulIngestor()
+        _stateful_updater(repo, without_pipe).run(force=True)
+        assert _graph_lines(with_pipe) == _graph_lines(without_pipe)
+
+    @pytest.mark.parametrize(("modfile", "goflags"), _MODFILE_FLAGS)
+    def test_the_go_type_checker_is_told_to_leave_out_a_pipe_the_modfile_reaches(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        modfile: str,
+        goflags: str,
+    ) -> None:
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        monkeypatch.setenv("GOFLAGS", goflags.format(root=tmp_path))
+        repo, pipe = _modfile_layout(tmp_path, modfile)
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{str(pipe): ""}]
+
+    @pytest.mark.parametrize("goflags", ["", "-mod=mod", "-modfile=alt.mod -modfile="])
+    def test_a_module_file_goflags_does_not_name_is_not_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, goflags: str
+    ) -> None:
+        # Negative: an empty -modfile, the last here, is go.mod.
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        monkeypatch.setenv("GOFLAGS", goflags)
+        repo, _pipe = _modfile_layout(tmp_path)
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{}]
+        assert run.commands == []
+
+    def test_in_a_workspace_go_refuses_the_modfile_before_it_opens_a_pipe(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Go will not load a workspace with -modfile set, so the load fails
+        # without reading a package and the workspace adds nothing.
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        monkeypatch.setenv("GOFLAGS", "-modfile=alt.mod")
+        helper = _go_list_helper(tmp_path / "helper")
+        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        repo, pipe = _workspace_layout(tmp_path, "replace")
+        shutil.copy(repo / "go.mod", repo / "alt.mod")
+
+        facts = _go_facts_within_deadline(repo, pipe)
+
+        assert facts.degraded_modules == (".",)
+        assert _overlays_handed(repo, monkeypatch).overlays == [{}]
+
+    @pytest.mark.parametrize("setting", ["GOFLAGS", "GOWORK"])
+    def test_a_go_load_never_opens_a_pipe_a_kept_go_setting_reaches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+    ) -> None:
+        # A `go` command takes a setting its environment leaves unset from
+        # Go's settings file, where `go env -w` keeps it (PR #3804 review).
+        _needs_go()
+        helper = _go_list_helper(tmp_path / "helper")
+        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        repo, pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
+
+        facts = _go_facts_within_deadline(repo, pipe)
+
+        assert (facts.degraded_modules, facts.analysed_modules) == ((), (".",))
+
+    @pytest.mark.parametrize("environment", [None, ""])
+    @pytest.mark.parametrize("setting", ["GOFLAGS", "GOWORK"])
+    def test_the_go_type_checker_is_told_to_leave_out_a_pipe_a_kept_setting_reaches(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        setting: str,
+        environment: str | None,
+    ) -> None:
+        # Unset or empty in the environment alike, Go reads the file.
+        _needs_go()
+        repo, pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
+        if environment is not None:
+            monkeypatch.setenv(setting, environment)
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{str(pipe): ""}]
+
+    @pytest.mark.parametrize("setting", ["GOFLAGS", "GOWORK"])
+    def test_a_go_setting_the_environment_gives_wins_over_the_kept_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+    ) -> None:
+        # Negative: set in the environment, the file is not read for it.
+        _needs_go()
+        repo, _pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
+        monkeypatch.setenv(setting, "-mod=mod" if setting == "GOFLAGS" else "off")
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{}]
+
+    @pytest.mark.parametrize(
+        "kind", ["outside-replace", "in-repo-replace", "use", "main"]
+    )
+    def test_a_pipe_behind_a_directory_link_enters_the_go_overlay(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+    ) -> None:
+        # Issue #3814: Go opens an imported subpackage behind a directory
+        # symlink by its link-spelled path, so the overlay must list pipes
+        # reached through directory links in outside targets, in-repo targets,
+        # workspace `use` modules, and the main module itself.
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        monkeypatch.delenv("GOFLAGS", raising=False)
+        target_pkg = tmp_path / "ext_sub"
+        _write(target_pkg / "sub.go", "package sub\n\nfunc G() {}\n")
+        os.mkfifo(target_pkg / "zz.go")
+        repo = tmp_path / "repo"
+        if kind == "outside-replace":
+            lib = tmp_path / "lib"
+            _write(lib / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+            _link(lib / "sub", str(target_pkg), directory=True)
+            _write(
+                repo / "go.mod",
+                "module example.com/app\n\ngo 1.21\n\n"
+                "require example.com/lib v0.0.0\n\n"
+                "replace example.com/lib => ../lib\n",
+            )
+            _write(
+                repo / "main.go",
+                'package main\n\nimport "example.com/lib/sub"\n\nfunc main() {\n\tsub.G()\n}\n',
+            )
+            opened = lib / "sub" / "zz.go"
+        elif kind == "in-repo-replace":
+            lib = repo / "vendor_lib"
+            _write(lib / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+            _link(lib / "sub", str(target_pkg), directory=True)
+            _write(
+                repo / "go.mod",
+                "module example.com/app\n\ngo 1.21\n\n"
+                "require example.com/lib v0.0.0\n\n"
+                "replace example.com/lib => ./vendor_lib\n",
+            )
+            _write(
+                repo / "main.go",
+                'package main\n\nimport "example.com/lib/sub"\n\nfunc main() {\n\tsub.G()\n}\n',
+            )
+            opened = lib / "sub" / "zz.go"
+        elif kind == "use":
+            lib = tmp_path / "lib"
+            _write(lib / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+            _link(lib / "sub", str(target_pkg), directory=True)
+            _write(tmp_path / "go.work", "go 1.21\n\nuse (\n\t./repo\n\t./lib\n)\n")
+            _write(repo / "go.mod", "module example.com/app\n\ngo 1.21\n")
+            _write(
+                repo / "main.go",
+                'package main\n\nimport "example.com/lib/sub"\n\nfunc main() {\n\tsub.G()\n}\n',
+            )
+            opened = lib / "sub" / "zz.go"
+        else:
+            _write(repo / "go.mod", "module example.com/app\n\ngo 1.21\n")
+            _link(repo / "sub", str(target_pkg), directory=True)
+            _write(
+                repo / "main.go",
+                'package main\n\nimport "example.com/app/sub"\n\nfunc main() {\n\tsub.G()\n}\n',
+            )
+            opened = repo / "sub" / "zz.go"
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays
+        assert all(str(opened) in overlay for overlay in run.overlays)
+        assert all(overlay[str(opened)] == "" for overlay in run.overlays)
+
+        # Also confirm a real `go list -overlay=...` finishes without opening
+        # the pipe.
+        helper = _go_list_helper(tmp_path / "helper")
+        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        facts = _go_facts_within_deadline(repo, target_pkg / "zz.go")
+        assert facts.degraded_modules == ()
+
+    def test_a_go_overlay_lists_a_linked_folder_under_both_spellings_and_stops_at_loops(
+        self, tmp_path: Path
+    ) -> None:
+        # Issue #3814: a folder reached through two links appears under both
+        # spellings, while a link looping onto its own ancestor chain ends.
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        os.mkfifo(shared / "zz.go")
+        repo = tmp_path / "repo"
+        (repo / "a").mkdir(parents=True)
+        (repo / "b").mkdir(parents=True)
+        os.mkfifo(repo / "a" / "p.go")
+        _link(repo / "link_one", str(shared), directory=True)
+        _link(repo / "link_two", str(shared), directory=True)
+        # Self-loop and mutual 2-cycle.
+        _link(repo / "a" / "self_loop", str(repo / "a"), directory=True)
+        _link(repo / "a" / "to_b", str(repo / "b"), directory=True)
+        _link(repo / "b" / "to_a", str(repo / "a"), directory=True)
+
+        found = set(go_frontend._special_files(repo))
+
+        assert str(repo / "link_one" / "zz.go") in found
+        assert str(repo / "link_two" / "zz.go") in found
+        assert str(repo / "a" / "p.go") in found
+        assert str(repo / "b" / "to_a" / "p.go") in found
+
+    def test_a_link_to_root_is_capped_without_hiding_unlinked_or_sibling_pipes(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        records: list[tuple[str, str]],
+    ) -> None:
+        # Issue #3814: unlinked folders are listed first, and each linked
+        # subtree is capped independently at GO_REPLACE_TARGET_MAX_ENTRIES with
+        # the existing warning, so a link to `/` cannot starve unlinked folders
+        # or sibling linked subtrees.
+        repo = tmp_path / "repo"
+        (repo / "real").mkdir(parents=True)
+        os.mkfifo(repo / "real" / "unlinked.go")
+        other = tmp_path / "other"
+        other.mkdir()
+        os.mkfifo(other / "linked.go")
+        _link(repo / "a_to_root", "/", directory=True)
+        _link(repo / "z_other", str(other), directory=True)
+        monkeypatch.setattr(cs, "GO_REPLACE_TARGET_MAX_ENTRIES", 5)
+
+        found = set(go_frontend._special_files(repo))
+
+        assert str(repo / "real" / "unlinked.go") in found
+        assert str(repo / "z_other" / "linked.go") in found
+        warnings = [text for level, text in records if level == "WARNING"]
+        assert any(str(repo / "a_to_root") in text for text in warnings)
 
     def test_a_pipe_among_the_rust_sources_is_never_read(
         self, tmp_path: Path, mock_ingestor: MagicMock
@@ -1317,6 +2212,80 @@ class TestOtherWalks:
         _link(repo / "linked", "../shared", directory=True)
         # Negative half: a real directory is still offered.
         assert detect_excludable_directories(repo) == {"node_modules"}
+
+    @pytest.mark.parametrize(
+        ("files", "find"),
+        [
+            pytest.param(
+                {"pkg/__init__.py": ""},
+                discover_python_source_roots,
+                id="python-source-roots",
+            ),
+            pytest.param(
+                {"package.json": '{"name": "looped"}'},
+                discover_js_workspace_packages,
+                id="js-workspace-packages",
+            ),
+            pytest.param(
+                {"go.mod": "module example.com/looped\n"},
+                discover_go_module_paths,
+                id="go-module-paths",
+            ),
+            pytest.param(
+                {"pubspec.yaml": "name: looped\n", "lib/looped.dart": ""},
+                discover_dart_packages,
+                id="dart-packages",
+            ),
+            pytest.param(
+                {"pom.xml": "<project />\n"},
+                java_generated._build_dirs,
+                id="java-build-files",
+            ),
+            pytest.param(
+                {"api.json": json.dumps(_OPENAPI)},
+                discover_contract_operations,
+                id="contracts",
+            ),
+            pytest.param(
+                {"App.csproj": "<Project />\n"}, find_csharp_project, id="csharp"
+            ),
+        ],
+    )
+    def test_none_goes_round_a_junction_looping_onto_its_way_down(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        files: dict[str, str],
+        find: Callable[[Path], object],
+    ) -> None:
+        # Each walk of its own entered every Windows junction, so one naming
+        # its own folder held the run there for good (issue #3740). A folder
+        # stands in for the junction: each finds what it holds until it is
+        # one, which `walk_tree` and `rglob_files` then leave out.
+        repo = tmp_path / "repo"
+        _write(repo / "F" / "x.py", "X = 1\n")
+        loop = repo / "F" / "J1"
+        for rel, text in files.items():
+            _write(loop / rel, text)
+        assert find(repo)
+
+        _as_junctions(monkeypatch, {loop: repo / "F"})
+
+        assert not find(repo)
+
+    @needs_fifo
+    def test_the_go_helper_s_pipe_listing_goes_round_no_junction_loop(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "repo"
+        loop = repo / "F" / "J1"
+        loop.mkdir(parents=True)
+        os.mkfifo(loop / "p.go")
+        assert go_frontend._special_files(repo) == [str(loop / "p.go")]
+
+        _as_junctions(monkeypatch, {loop: repo / "F"})
+
+        assert go_frontend._special_files(repo) == []
 
 
 def _package_repo(root: Path, name: str) -> Path:

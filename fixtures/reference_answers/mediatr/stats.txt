@@ -25,14 +25,14 @@ Scoped to: mediatr
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
 │ DEFINES_METHOD      │   721 │
-│ IMPORTS             │   558 │
-│ CALLS               │   462 │
+│ IMPORTS             │   563 │
+│ CALLS               │   532 │
 │ DEFINES             │   347 │
-│ ACCEPTS             │   312 │
+│ ACCEPTS             │   320 │
 │ INSTANTIATES        │   239 │
-│ REFERENCES          │   233 │
-│ IMPLEMENTS          │   213 │
-│ OVERRIDES           │   171 │
+│ REFERENCES          │   221 │
+│ IMPLEMENTS          │   214 │
+│ OVERRIDES           │   172 │
 │ CONTAINS_FILE       │   150 │
 │ CONTAINS_MODULE     │   115 │
 │ RETURNS             │    88 │
@@ -41,7 +41,7 @@ Scoped to: mediatr
 │ DEPENDS_ON_EXTERNAL │    25 │
 │ CONTAINS_SECTION    │     4 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 3,705 │
+│ Total Relationships │ 3,778 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

@@ -88,8 +88,8 @@ def test_own(own_selection, tmp_path):
 # runs on Python, and for Go asked by name.
 CHILD_RUST_DEFAULT = (
     "Index engine: this build cannot index python, javascript, typescript, "
-    "tsx, rust, go, scala, java, c, cpp, php, lua, c_sharp, dart, sql, julia "
-    "on Rust, so they index on Python"
+    "tsx, rust, go, scala, java, c, cpp, php, lua, c_sharp, dart, sql, julia, "
+    "lean on Rust, so they index on Python"
 )
 CHILD_GO_ON_RUST = (
     "CGR_INDEX_ENGINE asks for go on Rust, which this build cannot index it "
