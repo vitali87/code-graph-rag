@@ -7023,6 +7023,17 @@ class CallResolver:
             target, method_name, language
         ):
             return result
+        if (
+            language == cs.SupportedLanguage.PYTHON
+            and (followed := self._follow_reexports(method_qn)) != method_qn
+            and followed in self.function_registry
+        ):
+            # Python package `__init__.py` re-exports can target definitions two
+            # or more modules down or chain through subpackages; `_try_resolve_package_member`
+            # only scans one module deep (written for Go), so unfollowed calls
+            # fell through to the heuristic trie (issue #3930).
+            logger.debug(ls.CALL_IMPORT_STATIC, call_name=call_name, method_qn=followed)
+            return self.function_registry[followed], followed
         return self._try_resolve_package_member(class_qn, method_name)
 
     def _try_resolve_js_namespace_member(
