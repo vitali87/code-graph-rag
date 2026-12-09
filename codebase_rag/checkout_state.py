@@ -456,6 +456,7 @@ def _is_undoable(entry: dict, root: Path) -> bool:
         and _is_content(record.get(cs.EDIT_KEY_BEFORE))
         and _is_content(record.get(cs.EDIT_KEY_AFTER))
         and _is_valid_mode(record.get(cs.EDIT_KEY_MODE))
+        and _is_valid_mode(record.get(cs.EDIT_KEY_AFTER_MODE))
         for record in files
     )
 

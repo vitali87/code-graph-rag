@@ -2,6 +2,7 @@ import asyncio
 import functools
 import itertools
 import json
+import re
 import shlex
 import sys
 import uuid
@@ -182,6 +183,10 @@ _NOT_GRAPH_READERS = frozenset(
         cs.MCPToolName.SURGICAL_REPLACE_CODE,
         cs.MCPToolName.READ_FILE,
         cs.MCPToolName.WRITE_FILE,
+        cs.MCPToolName.DELETE_FILE,
+        cs.MCPToolName.MOVE_FILE,
+        cs.MCPToolName.EDITS_SHOW,
+        cs.MCPToolName.EDITS_UNDO,
         cs.MCPToolName.LIST_DIRECTORY,
         cs.MCPToolName.FIND_FILES,
         cs.MCPToolName.SEARCH_TEXT,
@@ -581,7 +586,8 @@ class MCPToolsRegistry:
             ingestor=ingestor, cypher_gen=cypher_gen, console=self._stderr_console
         )
         self._code_tool = create_code_retrieval_tool(code_retriever=self.code_retriever)
-        self._file_editor_tool = create_file_editor_tool(file_editor=self.file_editor)
+        self._last_surgical_bases: dict[str, bytes | None] | None = None
+        self._file_editor_tool = self._build_file_editor_tool()
         self._file_reader_tool = create_file_reader_tool(file_reader=self.file_reader)
         self._file_writer_tool = create_file_writer_tool(file_writer=self.file_writer)
         self._directory_lister_tool = create_directory_lister_tool(
@@ -965,6 +971,10 @@ class MCPToolsRegistry:
                 handler=self.write_file,
                 returns_json=False,
             ),
+            cs.MCPToolName.DELETE_FILE: self._delete_file_tool(),
+            cs.MCPToolName.MOVE_FILE: self._move_file_tool(),
+            cs.MCPToolName.EDITS_SHOW: self._edits_show_tool(),
+            cs.MCPToolName.EDITS_UNDO: self._edits_undo_tool(),
             cs.MCPToolName.LIST_DIRECTORY: ToolMetadata(
                 name=cs.MCPToolName.LIST_DIRECTORY,
                 description=td.MCP_TOOLS[cs.MCPToolName.LIST_DIRECTORY],
@@ -2797,66 +2807,65 @@ class MCPToolsRegistry:
         _lead, text = self._write_delta(paths)
         return text
 
-    def _write_delta(
-        self, paths: list[str], bases: dict[str, bytes | None] | None = None
-    ) -> tuple[str, str]:
-        """The structural delta of a write: a lead for its result, and the
-        text to append to it.
+    def _check_retained_delta_ready(
+        self, target_project: str, explicit_project: bool
+    ) -> None:
+        if explicit_project:
+            persisted_incomplete = self._recover_then_persisted_incomplete(
+                target_project
+            )
+            latched_here = self._graph_incomplete and (
+                self._incomplete_project in (None, target_project)
+            )
+            if latched_here or persisted_incomplete:
+                raise ValueError(
+                    cs.MCP_REINGEST_AFTER_FAILED_RUN.format(project=target_project)
+                )
+        if (refusal := self._require_marker(target_project, writing=False)) is not None:
+            raise RuntimeError(refusal)
 
-        The lead names any file the write left unparsable (issue #3232); it
-        needs `bases`, the content before the write, and is empty without.
-        Never fails the write: a project that is not indexed yields nothing,
-        and any other failure is reported in place of the delta.
-        """
+    def _resolve_delta_target(
+        self, root: Path, project_name: str | None
+    ) -> tuple[str, GraphUpdater | None]:
+        """Resolve `(target_project, retained_updater)` so updater and marker agree."""
+        if project_name is not None:
+            return project_name, self._retained_updater_for(project_name)
+        retained = self._live_updater
+        if retained is None:
+            return derive_project_name(root), None
+        retained_root = getattr(retained, "repo_path", None)
+        if isinstance(retained_root, Path | str):
+            try:
+                if Path(retained_root).resolve() != root.resolve():
+                    return derive_project_name(root), None
+            except OSError:
+                return derive_project_name(root), None
+        retained_name = getattr(retained, "project_name", None)
+        if isinstance(retained_name, str) and retained_name:
+            return retained_name, retained
+        return derive_project_name(root), retained
+
+    def _observe_delta_sync(
+        self,
+        paths: list[str],
+        bases: dict[str, bytes | None] | None = None,
+        project_name: str | None = None,
+    ) -> tuple[sd.StructuralDelta | None, str | None]:
+        """Run a guarded scoped re-ingest and return `(delta, error_message)`."""
         root = Path(self.project_root)
         relative = sd.normalise_paths(paths, root)
-        # Set when the hydration below marks the run, so the success path can
-        # lift that marker (invariant b) -- see the comment at the call.
+        explicit = project_name is not None
+        target_project, retained = self._resolve_delta_target(root, project_name)
         marked_here: str | None = None
         try:
-            if self._live_updater is None and (
-                derive_project_name(root) not in self.ingestor.list_projects()
-            ):
-                return "", ""
-            # The marker-reading hydration, not `_updater_for_reingest`
-            # (issue #1783). That helper guards on `_graph_incomplete` alone,
-            # which lives on the registry and dies with the process: after a
-            # crash or an MCP restart it is False because nothing in THIS
-            # process failed, so the guard passes and hydrates from a graph a
-            # previous run left partial. `_hydrate_reingest_updater` reads the
-            # persisted marker as well, which is what survives the process
-            # that earned it (#1679).
-            #
-            # #1705 rebuilt the scoped-reingest call site onto this helper but
-            # not this one, which the #1546 stack added after that branch was
-            # written -- so the two paths refused and proceeded in the same
-            # registry state, and neither call site showed it.
-            #
-            # Invariant (b) comes with it: that helper MARKS before its
-            # destructive migration, so a completed delta has to lift the
-            # marker or every later run refuses on it -- a successful delta
-            # would durably wedge the project (caught in review of #1845).
-            # `_reingest_sync` pairs the same mark with a clear via
-            # `marked_here`; this tracks it the same way.
-            #
-            # BOTH branches mark. The retained-updater branch reaches the same
-            # mutating `reingest` below, so leaving it unmarked meant a crash
-            # mid-delta left a partially rebuilt graph that a fresh process
-            # could not tell from a complete one (raised in review of #1845).
-            # That is the fifth-path gap `_reingest_sync` closed in the #1705
-            # review, round 6, arriving on this path too. `writing=False`
-            # because the updater's prologue is read-only; the phase advances
-            # at its first delete.
-            project_name = derive_project_name(root)
-            if self._live_updater is not None:
-                updater = self._live_updater
-                if (
-                    refusal := self._require_marker(project_name, writing=False)
-                ) is not None:
-                    raise RuntimeError(refusal)
-                marked_here = project_name
+            if retained is None and target_project not in self.ingestor.list_projects():
+                return None, None
+            if retained is not None:
+                self._check_retained_delta_ready(target_project, explicit)
+                updater = retained
+                marked_here = target_project
             else:
-                marked_here = project_name
+                marked_here = target_project
                 updater = self._hydrate_reingest_updater(marked_here)
             deleted = [p for p in relative if not (root / p).exists()]
             changed = [p for p in relative if p not in deleted]
@@ -2864,64 +2873,41 @@ class MCPToolsRegistry:
                 self.ingestor.fetch_all,
                 updater.project_name,
                 relative,
-                # Invariant (a), second half: the marks above say
-                # `writing=False`, and `reingest` starts deleting after its
-                # read-only prologue. Without advancing the phase there, a
-                # crash mid-delete left a partial graph that a fresh registry
-                # reads as recoverable, CLEARS, and hydrates as complete
-                # (raised by CodeRabbit on #1845). Same callback
-                # `_reingest_sync` passes for the same reason.
                 lambda: updater.reingest(
                     changed,
                     deleted=deleted,
-                    before_write=lambda: self._begin_writing_or_refuse(project_name),
+                    before_write=lambda: self._begin_writing_or_refuse(target_project),
                 ),
                 repo_root=root,
                 base_source=bases.get if bases is not None else None,
             )
         except (ValueError, ReingestAborted) as e:
-            # Raised before any graph change (validation, an abort while the
-            # paths are split): the graph is whole and the updater reusable.
             logger.warning(lg.MCP_DELTA_FAILED.format(error=e))
-            # ...so the marker this call took must come off, or a graph that
-            # was never touched goes on refusing every later scoped reingest
-            # (raised by CodeRabbit on #1845). `_abandon_before_writing` is
-            # the same helper `_reingest_sync` uses for its own no-write
-            # aborts: it lifts the marker and leaves the attribution to
-            # whichever failure owns it.
             if marked_here is not None:
                 self._abandon_before_writing(marked_here)
-            return "", "\n\n" + cs.MCP_DELTA_ERROR.format(error=e)
+            return None, cs.MCP_DELTA_ERROR.format(error=e)
         except Exception as e:
-            # The re-ingest may have deleted a subtree it never rebuilt: the
-            # same invalidation `_reingest_sync` applies, so no later query
-            # or write reuses a partial graph (issue #1525).
             logger.warning(lg.MCP_DELTA_FAILED.format(error=e))
             self._live_updater = None
-            # This handler writes into THIS server's repository, so the
-            # damage is confined to the project that root derives to -- but
-            # only NARROWS to it when nothing broader already holds the flag,
-            # or a delta failure here would erase another project's
-            # marker-less damage (greptile-local, PR #1547).
-            self._invalidate_graph_for(derive_project_name(root))
-            # Not a stranded marker: this flag must not be healed by one.
-            # This path invalidates precisely BECAUSE a subtree may have been
-            # deleted and not rebuilt, so the flag records real damage that no
-            # marker describes. Leaving an earlier attribution in place would
-            # let an unrelated marker recovery lift it -- the same overwrite
-            # the abandon path was fixed for, arriving from the other side.
-            # Added on the rebase: this site landed on main (#1525) after the
-            # attribution was written, so it had no way to know about it.
+            self._invalidate_graph_for(target_project)
             self._flag_from_failed_clear = None
-            return "", "\n\n" + cs.MCP_DELTA_ERROR.format(error=e)
+            return None, cs.MCP_DELTA_ERROR.format(error=e)
         if marked_here is not None:
-            # Invariant (b): the hydration marked before its constraint
-            # migration, so a completed delta must lift it. A failed clear is
-            # reported in place of the delta rather than silently retained --
-            # this method never raises, so the message is the only channel.
             if (stuck := self._require_marker_cleared(marked_here)) is not None:
                 logger.warning(lg.MCP_DELTA_FAILED.format(error=stuck))
-                return "", "\n\n" + cs.MCP_DELTA_ERROR.format(error=stuck)
+                return None, cs.MCP_DELTA_ERROR.format(error=stuck)
+        return delta, None
+
+    def _write_delta(
+        self, paths: list[str], bases: dict[str, bytes | None] | None = None
+    ) -> tuple[str, str]:
+        """The structural delta of a write: a lead for its result, and the
+        text to append to it."""
+        delta, error = self._observe_delta_sync(paths, bases)
+        if error is not None:
+            return "", "\n\n" + error
+        if delta is None:
+            return "", ""
         return _parse_error_lead(delta, bases), (
             "\n\n"
             + cs.MCP_DELTA_HEADER
@@ -5331,6 +5317,70 @@ class MCPToolsRegistry:
                 error_message=str(e),
             )
 
+    def _strict_base_source(self, file_path: str) -> dict[str, bytes | None]:
+        """Snapshot `file_path` strictly before mutating it for undo history.
+
+        Unlike `_base_sources`, an existing file that cannot be read raises
+        before any write runs rather than being treated as absent (`None`).
+        """
+        root = Path(self.project_root)
+        real_root = root.resolve()
+        normalized = sd.normalise_paths([file_path], root)
+        if not normalized:
+            return {}
+        rel = normalized[0]
+        try:
+            target = (real_root / rel).resolve()
+            target.relative_to(real_root)
+        except (ValueError, RuntimeError, OSError):
+            return {}
+        if target.is_file():
+            return {rel: target.read_bytes()}
+        if target.exists() or target.is_symlink():
+            raise OSError(cs.FILE_OP_IS_DIR.format(path=rel))
+        return {rel: None}
+
+    def _surgical_replace_and_record(
+        self, file_path: str, target_code: str, replacement_code: str
+    ) -> tuple[dict[str, bytes | None], str]:
+        from codebase_rag.editing.transaction import repo_write_lock
+
+        root = Path(self.project_root).resolve()
+        with repo_write_lock(root):
+            bases = self._strict_base_source(file_path)
+            edit_result = self.file_editor.apply_code_block(
+                file_path, target_code, replacement_code
+            )
+            if not edit_result.success:
+                return bases, te.ToolFailure(
+                    edit_result.error_message
+                    or cs.MSG_SURGICAL_FAILED.format(path=file_path)
+                )
+            self._record_external_write(file_path, bases)
+            return bases, cs.MSG_SURGICAL_SUCCESS.format(path=file_path)
+
+    def _build_file_editor_tool(self) -> Tool:
+        base = create_file_editor_tool(file_editor=self.file_editor)
+
+        async def replace_code_surgically(
+            file_path: str, target_code: str, replacement_code: str
+        ) -> str:
+            bases, outcome = await _run_in_thread(
+                self._surgical_replace_and_record,
+                file_path,
+                target_code,
+                replacement_code,
+            )
+            self._last_surgical_bases = bases
+            return outcome
+
+        return Tool(
+            function=replace_code_surgically,
+            name=base.name,
+            description=base.description,
+            requires_approval=base.requires_approval,
+        )
+
     async def surgical_replace_code(
         self, file_path: str, target_code: str, replacement_code: str
     ) -> str:
@@ -5339,18 +5389,22 @@ class MCPToolsRegistry:
             return refused
         try:
             async with self._ingestor_lock:
-                bases = self._base_sources([file_path])
-                result = await _plain_function(self._file_editor_tool)(
-                    file_path=file_path,
-                    target_code=target_code,
-                    replacement_code=replacement_code,
-                )
-                if str(result) != cs.MSG_SURGICAL_SUCCESS.format(path=file_path):
-                    return te.ToolFailure(result)
+                self._last_surgical_bases = None
+                try:
+                    outcome = await _plain_function(self._file_editor_tool)(
+                        file_path=file_path,
+                        target_code=target_code,
+                        replacement_code=replacement_code,
+                    )
+                    bases = self._last_surgical_bases
+                finally:
+                    self._last_surgical_bases = None
+                if isinstance(outcome, te.ToolFailure):
+                    return outcome
                 lead, delta = await _run_in_thread(
                     self._write_delta, [file_path], bases
                 )
-                return lead + str(result) + delta
+                return lead + str(outcome) + delta
         except Exception as e:
             logger.error(lg.MCP_ERROR_REPLACE.format(error=e))
             return te.failure(e)
@@ -5396,18 +5450,31 @@ class MCPToolsRegistry:
             return None
         return te.failure(cs.MCP_WRITE_SENSITIVE_REFUSED.format(path=file_path))
 
+    def _write_file_and_record(
+        self, file_path: str, content: str
+    ) -> tuple[dict[str, bytes | None], te.ToolFailure | None]:
+        from codebase_rag.editing.transaction import repo_write_lock
+
+        root = Path(self.project_root).resolve()
+        with repo_write_lock(root):
+            bases = self._strict_base_source(file_path)
+            result = self.file_writer.create_file_sync(file_path, content)
+            if not result.success:
+                return bases, te.failure(result.error_message)
+            self._record_external_write(file_path, bases)
+            return bases, None
+
     async def write_file(self, file_path: str, content: str) -> str:
         logger.info(lg.MCP_WRITE_FILE.format(path=file_path))
         if refused := self._sensitive_write_refused(file_path):
             return refused
         try:
             async with self._ingestor_lock:
-                bases = self._base_sources([file_path])
-                result = await _plain_function(self._file_writer_tool)(
-                    file_path=file_path, content=content
+                bases, err = await _run_in_thread(
+                    self._write_file_and_record, file_path, content
                 )
-                if not result.success:
-                    return te.failure(result.error_message)
+                if err is not None:
+                    return err
                 lead, delta = await _run_in_thread(
                     self._write_delta, [file_path], bases
                 )
@@ -5415,6 +5482,594 @@ class MCPToolsRegistry:
         except Exception as e:
             logger.error(lg.MCP_ERROR_WRITE.format(error=e))
             return te.failure(e)
+
+    def _record_external_write(
+        self, file_path: str, bases: dict[str, bytes | None]
+    ) -> None:
+        """Record a locked write_file / surgical_replace_code in edit history."""
+        from codebase_rag.editing.transaction import (
+            _write_file,
+            record_file_mutation,
+        )
+
+        root = Path(self.project_root).resolve()
+        normalized = sd.normalise_paths([file_path], root)
+        if not normalized:
+            return
+        rel = normalized[0]
+        if rel not in bases:
+            return
+        target = (root / rel).resolve()
+        target.relative_to(root)
+        if not target.is_file():
+            return
+        after = target.read_bytes()
+        before = bases.get(rel)
+        if before == after:
+            return
+        recorded_project = (
+            self._workspace_default_project()
+            if self.workspace is not None
+            else self._resolve_delta_target(root, None)[0]
+        )
+        try:
+            record_file_mutation(
+                root, rel, before, after, _lock=False, project=recorded_project
+            )
+        except Exception:
+            _write_file(target, before)
+            raise
+
+    def _delete_file_tool(self) -> ToolMetadata:
+        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
+            return MCPInputSchemaProperty(type=kind, description=description)
+
+        return ToolMetadata(
+            name=cs.MCPToolName.DELETE_FILE,
+            description=td.MCP_TOOLS[cs.MCPToolName.DELETE_FILE],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.FILE_PATH: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_FILE_PATH
+                    ),
+                    cs.MCPParamName.FORCE: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_FORCE_FILE
+                    ),
+                    cs.MCPParamName.DRY_RUN: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
+                    ),
+                    cs.MCPParamName.PROJECT: prop(
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
+                    ),
+                },
+                required=[cs.MCPParamName.FILE_PATH],
+            ),
+            handler=self.delete_file,
+            returns_json=True,
+        )
+
+    def _move_file_tool(self) -> ToolMetadata:
+        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
+            return MCPInputSchemaProperty(type=kind, description=description)
+
+        return ToolMetadata(
+            name=cs.MCPToolName.MOVE_FILE,
+            description=td.MCP_TOOLS[cs.MCPToolName.MOVE_FILE],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.SOURCE_PATH: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_SOURCE_PATH
+                    ),
+                    cs.MCPParamName.DEST_PATH: prop(
+                        cs.MCPSchemaType.STRING, td.MCP_PARAM_DEST_PATH
+                    ),
+                    cs.MCPParamName.OVERWRITE: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_OVERWRITE
+                    ),
+                    cs.MCPParamName.REWRITE_IMPORTS: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_REWRITE_IMPORTS
+                    ),
+                    cs.MCPParamName.DRY_RUN: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
+                    ),
+                    cs.MCPParamName.PROJECT: prop(
+                        cs.MCPSchemaType.STRING,
+                        self._project_default_description(),
+                    ),
+                },
+                required=[cs.MCPParamName.SOURCE_PATH, cs.MCPParamName.DEST_PATH],
+            ),
+            handler=self.move_file,
+            returns_json=True,
+        )
+
+    def _edits_show_tool(self) -> ToolMetadata:
+        return ToolMetadata(
+            name=cs.MCPToolName.EDITS_SHOW,
+            description=td.MCP_TOOLS[cs.MCPToolName.EDITS_SHOW],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.COUNT: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.INTEGER,
+                        description=td.MCP_PARAM_EDITS_COUNT,
+                        minimum=1,
+                    ),
+                    cs.MCPParamName.INCLUDE_DIFF: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.BOOLEAN,
+                        description=td.MCP_PARAM_INCLUDE_DIFF,
+                    ),
+                },
+                required=[],
+            ),
+            handler=self.edits_show,
+            returns_json=True,
+        )
+
+    def _edits_undo_tool(self) -> ToolMetadata:
+        return ToolMetadata(
+            name=cs.MCPToolName.EDITS_UNDO,
+            description=td.MCP_TOOLS[cs.MCPToolName.EDITS_UNDO],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties={
+                    cs.MCPParamName.COUNT: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.INTEGER,
+                        description=td.MCP_PARAM_EDITS_COUNT,
+                        minimum=1,
+                    ),
+                    cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.STRING,
+                        description=self._project_default_description(),
+                    ),
+                },
+                required=[],
+            ),
+            handler=self.edits_undo,
+            returns_json=True,
+        )
+
+    def _rooted_indexed_projects(self, projects: list[str], root: Path) -> list[str]:
+        return [
+            p
+            for p in self._nameable(projects)
+            if graph_query.source_root_for(self.ingestor.fetch_all, p, root) is not None
+        ]
+
+    def _resolve_unlisted_file_op_project(
+        self,
+        project: str | None,
+        name: str,
+        projects: list[str],
+        root: Path,
+    ) -> tuple[str, bool, str | None]:
+        if project is not None:
+            return (
+                "",
+                False,
+                te.MCP_PROJECT_NOT_FOUND.format(
+                    project_name=name, projects=self._nameable(projects)
+                ),
+            )
+        try:
+            matched = self._rooted_indexed_projects(projects, root)
+        except Exception as error:  # noqa: BLE001
+            return "", False, str(error)
+        if len(matched) > 1:
+            return (
+                "",
+                False,
+                cs.FILE_OP_AMBIGUOUS_PROJECTS.format(projects=", ".join(matched)),
+            )
+        if not matched:
+            return name, False, None
+        return matched[0], True, None
+
+    def _file_op_project_context(
+        self, project: str | None, tool: cs.MCPToolName
+    ) -> tuple[str, bool, str | None]:
+        scoped, scope_error = self._workspace_scope(project)
+        if scope_error is not None:
+            return "", False, scope_error
+        root = Path(self.project_root)
+        name = scoped or derive_project_name(root)
+        try:
+            projects = self.ingestor.list_projects()
+        except Exception as error:  # noqa: BLE001
+            return "", False, str(error)
+        if name not in projects:
+            name, indexed, err = self._resolve_unlisted_file_op_project(
+                project, name, projects, root
+            )
+            if err is not None or not indexed:
+                return name, False, err
+        if refusal := self._incomplete_refusal(name, tool):
+            return "", False, refusal
+        same_root = (
+            graph_query.source_root_for(self.ingestor.fetch_all, name, root) is not None
+        )
+        if not same_root:
+            return "", False, cs.RENAME_WRONG_ROOT.format(project=name)
+        return name, True, None
+
+    @staticmethod
+    def _redact_lifecycle_diff(root: Path, files: tuple[str, ...], diff: str) -> str:
+        """Apply sensitive-read policy to `delete_file` / `move_file` diff output."""
+        from codebase_rag.sensitive_paths import is_sensitive_path
+
+        if settings.ALLOW_SENSITIVE_READS or not diff:
+            return diff
+        sensitive = {rel for rel in files if is_sensitive_path((root / rel).resolve())}
+        if not sensitive:
+            return diff
+        sections = re.split(r"(?=^--- )", diff, flags=re.MULTILINE)
+        parts: list[str] = []
+        for section in sections:
+            if not section:
+                continue
+            header_lines = section.splitlines()[:2]
+            matched = next(
+                (
+                    rel
+                    for rel in sensitive
+                    if any(
+                        line.startswith((f"--- a/{rel}", f"+++ b/{rel}"))
+                        for line in header_lines
+                    )
+                ),
+                None,
+            )
+            if matched is not None:
+                parts.append(cs.MCP_DIFF_SENSITIVE_REDACTED.format(path=matched) + "\n")
+            else:
+                parts.append(section)
+        return "".join(parts)
+
+    def _delete_file_sync(
+        self,
+        file_path: str,
+        force: bool,
+        dry_run: bool,
+        project: str | None,
+    ) -> object:
+        from codebase_rag.editing.file_ops import (
+            FileOpContext,
+            FileOpRefused,
+            delete_file,
+        )
+
+        name, indexed, scope_error = self._file_op_project_context(
+            project, cs.MCPToolName.DELETE_FILE
+        )
+        if scope_error is not None:
+            return {cs.DICT_KEY_ERROR: scope_error}
+        root = Path(self.project_root)
+        ctx = FileOpContext(
+            repo_root=root,
+            fetch_all=self.ingestor.fetch_all if indexed else None,
+            project_name=name if indexed else None,
+            allow_sensitive=settings.ALLOW_SENSITIVE_WRITES,
+        )
+        try:
+            report = delete_file(ctx, file_path, force=force, dry_run=dry_run)
+        except FileOpRefused as refused:
+            return {
+                cs.DICT_KEY_ERROR: str(refused),
+                cs.KEY_USAGES: list(refused.usages),
+            }
+        payload = dict(report._asdict())
+        payload["diff"] = self._redact_lifecycle_diff(
+            root.resolve(), report.files, report.diff
+        )
+        if report.applied and indexed:
+            delta, sync_error = self._observe_delta_sync(
+                list(report.files), project_name=name
+            )
+            payload[cs.KEY_DELTA] = delta
+            if sync_error is not None:
+                payload[cs.DICT_KEY_ERROR] = sync_error
+        return payload
+
+    async def delete_file(
+        self,
+        file_path: str,
+        force: bool = False,
+        dry_run: bool = False,
+        project: str | None = None,
+    ) -> object:
+        async with self._ingestor_lock:
+            return await _run_in_thread(
+                self._delete_file_sync, file_path, force, dry_run, project
+            )
+
+    def _move_file_sync(
+        self,
+        source_path: str,
+        dest_path: str,
+        overwrite: bool,
+        rewrite_imports: bool,
+        dry_run: bool,
+        project: str | None,
+    ) -> object:
+        from codebase_rag.editing.file_ops import (
+            FileOpContext,
+            FileOpRefused,
+            move_file,
+        )
+
+        name, indexed, scope_error = self._file_op_project_context(
+            project, cs.MCPToolName.MOVE_FILE
+        )
+        if scope_error is not None:
+            return {cs.DICT_KEY_ERROR: scope_error}
+        root = Path(self.project_root)
+        ctx = FileOpContext(
+            repo_root=root,
+            fetch_all=self.ingestor.fetch_all if indexed else None,
+            project_name=name if indexed else None,
+            allow_sensitive=settings.ALLOW_SENSITIVE_WRITES,
+        )
+        try:
+            report = move_file(
+                ctx,
+                source_path,
+                dest_path,
+                overwrite=overwrite,
+                rewrite_imports=rewrite_imports,
+                dry_run=dry_run,
+            )
+        except FileOpRefused as refused:
+            return {cs.DICT_KEY_ERROR: str(refused)}
+        payload = dict(report._asdict())
+        payload["diff"] = self._redact_lifecycle_diff(
+            root.resolve(), report.files, report.diff
+        )
+        if report.applied and indexed:
+            delta, sync_error = self._observe_delta_sync(
+                list(report.files), project_name=name
+            )
+            payload[cs.KEY_DELTA] = delta
+            if sync_error is not None:
+                payload[cs.DICT_KEY_ERROR] = sync_error
+        return payload
+
+    async def move_file(
+        self,
+        source_path: str,
+        dest_path: str,
+        overwrite: bool = False,
+        rewrite_imports: bool = True,
+        dry_run: bool = False,
+        project: str | None = None,
+    ) -> object:
+        async with self._ingestor_lock:
+            return await _run_in_thread(
+                self._move_file_sync,
+                source_path,
+                dest_path,
+                overwrite,
+                rewrite_imports,
+                dry_run,
+                project,
+            )
+
+    async def edits_show(self, count: int = 5, include_diff: bool = False) -> object:
+        if count < 1:
+            return {cs.DICT_KEY_ERROR: cs.MCP_EDITS_COUNT_INVALID.format(count=count)}
+        return await _run_in_thread(self._edits_show_sync, count, include_diff)
+
+    def _safe_entry_diff(self, root: Path, entry: dict) -> str:
+        """Render a history entry's diff, redacting sensitive files when denied."""
+        from codebase_rag.editing.transaction import entry_files, unified_diff
+        from codebase_rag.sensitive_paths import is_sensitive_path
+
+        parts: list[str] = []
+        for staged in entry_files(entry):
+            candidate = (root / staged.path).resolve()
+            if not settings.ALLOW_SENSITIVE_READS and is_sensitive_path(candidate):
+                parts.append(
+                    cs.MCP_DIFF_SENSITIVE_REDACTED.format(path=staged.path) + "\n"
+                )
+            else:
+                parts.append(unified_diff(staged))
+        return "".join(parts)
+
+    def _edits_show_sync(self, count: int, include_diff: bool) -> object:
+        from codebase_rag.editing.transaction import entry_project, load_history
+
+        root = Path(self.project_root).resolve()
+        entries = load_history(root)
+        selected = list(reversed(entries[-count:]))
+        items = []
+        for entry in selected:
+            verification = entry.get(cs.EDIT_KEY_VERIFICATION, {})
+            item = {
+                cs.EDIT_KEY_ID: entry.get(cs.EDIT_KEY_ID, ""),
+                cs.EDIT_KEY_AT: entry.get(cs.EDIT_KEY_AT, ""),
+                cs.EDIT_KEY_FILES: [
+                    staged.get(cs.KEY_PATH, "")
+                    for staged in entry.get(cs.EDIT_KEY_FILES, [])
+                ],
+                cs.EDIT_KEY_OK: verification.get(cs.EDIT_KEY_OK, True),
+                cs.EDIT_KEY_MESSAGE: verification.get(cs.EDIT_KEY_MESSAGE, ""),
+            }
+            if recorded_project := entry_project(entry):
+                item[cs.EDIT_KEY_PROJECT] = recorded_project
+            if include_diff:
+                item["diff"] = self._safe_entry_diff(root, entry)
+            items.append(item)
+        return {
+            "count": len(items),
+            "total": len(entries),
+            cs.KEY_TRANSACTIONS: items,
+        }
+
+    async def edits_undo(self, count: int = 1, project: str | None = None) -> object:
+        if count < 1:
+            return {cs.DICT_KEY_ERROR: cs.MCP_EDITS_COUNT_INVALID.format(count=count)}
+        async with self._ingestor_lock:
+            return await _run_in_thread(self._edits_undo_sync, count, project)
+
+    def _validate_undo_graph_target(
+        self, root: Path, name: str, *, explicit: bool
+    ) -> tuple[bool, str | None]:
+        """Confirm `name` is indexed and belongs to `root` before syncing it.
+
+        Returns `(should_sync, error)`. An unindexed checkout when `project`
+        was omitted skips graph sync cleanly (`(False, None)`) so disk undo is
+        not misreported as a failed tool call.
+        """
+        try:
+            projects = self.ingestor.list_projects()
+        except Exception as error:  # noqa: BLE001
+            return False, str(error)
+        if name not in projects:
+            if not explicit:
+                return False, None
+            return False, cs.CHECK_NOT_INDEXED.format(project=name)
+        try:
+            source_root = graph_query.source_root_for(
+                self.ingestor.fetch_all, name, root
+            )
+        except Exception as error:  # noqa: BLE001
+            return False, str(error)
+        if source_root is None:
+            return False, cs.RENAME_WRONG_ROOT.format(project=name)
+        return True, None
+
+    def _undo_target_belongs_elsewhere(self, root: Path, name: str) -> str | None:
+        """Refuse up front only when the graph confirms `name` belongs to another checkout."""
+        try:
+            if name not in self.ingestor.list_projects():
+                return None
+            if graph_query.source_root_for(self.ingestor.fetch_all, name, root) is None:
+                return cs.RENAME_WRONG_ROOT.format(project=name)
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    def _sync_undone_files(
+        self, root: Path, name: str, restored_sorted: list[str], *, explicit: bool
+    ) -> tuple[sd.StructuralDelta | None, bool, str | None]:
+        if not restored_sorted:
+            return None, False, None
+        should_sync, sync_error = self._validate_undo_graph_target(
+            root, name, explicit=explicit
+        )
+        delta: sd.StructuralDelta | None = None
+        if should_sync and sync_error is None:
+            delta, sync_error = self._observe_delta_sync(
+                restored_sorted, project_name=name
+            )
+        return delta, delta is not None and sync_error is None, sync_error
+
+    def _resolve_undo_sync_project(
+        self, explicit: str | None, recorded: str | None, default_name: str
+    ) -> str:
+        if explicit is not None:
+            return explicit
+        if recorded is None:
+            return default_name
+        if self.workspace is not None:
+            scoped, scope_error = self._workspace_scope(recorded)
+            return scoped if scope_error is None and scoped else default_name
+        return recorded
+
+    def _sync_undone_by_project(
+        self,
+        root: Path,
+        restored_by_project: dict[str, set[str]],
+        *,
+        explicit: bool,
+    ) -> tuple[sd.StructuralDelta | None, bool, str | None]:
+        if not restored_by_project:
+            return None, False, None
+        delta: sd.StructuralDelta | None = None
+        all_synced = True
+        first_error: str | None = None
+        for target, paths in restored_by_project.items():
+            proj_delta, synced, err = self._sync_undone_files(
+                root, target, sorted(paths), explicit=explicit
+            )
+            if proj_delta is not None:
+                delta = proj_delta
+            if not synced:
+                all_synced = False
+            if err is not None and first_error is None:
+                first_error = err
+        return delta, all_synced, first_error
+
+    def _edits_undo_sync(self, count: int, project: str | None) -> object:
+        from codebase_rag.editing.transaction import (
+            TransactionConflict,
+            TransactionError,
+            undo_steps,
+        )
+
+        # Undo operates on disk history, never on graph answers: an incomplete
+        # graph or backend outage must NOT prevent reversing a broken edit,
+        # while a project proven to belong to another checkout is refused.
+        scoped, scope_error = self._workspace_scope(project)
+        if scope_error is not None:
+            return {cs.DICT_KEY_ERROR: scope_error}
+        root = Path(self.project_root).resolve()
+        default_name = scoped or derive_project_name(root)
+        explicit_target = scoped if project is not None else None
+        if (
+            explicit_target is not None
+            and (
+                wrong_root := self._undo_target_belongs_elsewhere(root, explicit_target)
+            )
+            is not None
+        ):
+            return {cs.DICT_KEY_ERROR: wrong_root}
+        undone = []
+        restored: set[str] = set()
+        restored_by_project: dict[str, set[str]] = {}
+        error_msg: str | None = None
+        graph_synced = False
+        delta: sd.StructuralDelta | None = None
+        restored_sorted: list[str] = []
+        try:
+            for outcome in undo_steps(root, count):
+                item: dict[str, object] = {
+                    cs.EDIT_KEY_ID: outcome.transaction_id,
+                    "applied": outcome.applied,
+                    cs.EDIT_KEY_FILES: list(outcome.files),
+                    cs.EDIT_KEY_MESSAGE: outcome.message,
+                }
+                if outcome.project is not None:
+                    item[cs.EDIT_KEY_PROJECT] = outcome.project
+                undone.append(item)
+                if outcome.applied:
+                    target = self._resolve_undo_sync_project(
+                        explicit_target, outcome.project, default_name
+                    )
+                    restored_by_project.setdefault(target, set()).update(outcome.files)
+                    restored.update(outcome.files)
+                else:
+                    error_msg = outcome.message
+        except (TransactionConflict, TransactionError, OSError) as error:
+            error_msg = str(error)
+        finally:
+            restored_sorted = sorted(restored)
+            delta, graph_synced, sync_error = self._sync_undone_by_project(
+                root, restored_by_project, explicit=explicit_target is not None
+            )
+            if sync_error is not None and error_msg is None:
+                error_msg = sync_error
+        payload = {
+            cs.KEY_UNDONE: undone,
+            cs.KEY_RESTORED_FILES: restored_sorted,
+            cs.KEY_GRAPH_SYNCED: graph_synced,
+            cs.KEY_DELTA: delta,
+        }
+        if error_msg is not None:
+            payload[cs.DICT_KEY_ERROR] = error_msg
+        return payload
 
     async def list_directory(
         self, directory_path: str = cs.MCP_DEFAULT_DIRECTORY

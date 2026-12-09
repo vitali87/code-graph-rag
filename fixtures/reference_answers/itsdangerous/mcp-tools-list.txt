@@ -774,6 +774,91 @@
   {
     "inputSchema": {
       "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "file_path": {
+          "type": "string"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_path"
+      ],
+      "type": "object"
+    },
+    "name": "delete_file"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dest_path": {
+          "type": "string"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "rewrite_imports": {
+          "type": "boolean"
+        },
+        "source_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_path",
+        "dest_path"
+      ],
+      "type": "object"
+    },
+    "name": "move_file"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "count": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "include_diff": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "edits_show"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "count": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "edits_undo"
+  },
+  {
+    "inputSchema": {
+      "properties": {
         "directory_path": {
           "default": ".",
           "type": "string"
