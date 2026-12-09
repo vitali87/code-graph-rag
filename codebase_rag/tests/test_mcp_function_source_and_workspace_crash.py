@@ -364,6 +364,24 @@ class TestWorkspaceCrashAndFlowTools:
             )
             refused_ambiguous = await reg_outside.explain_traceback(ambiguous_tb)
             assert cs.DICT_KEY_ERROR in refused_ambiguous
+            # Also refuses when launched inside a default workspace member (no silent fallback).
+            refused_ambiguous_default = await reg_in_pytb.explain_traceback(
+                ambiguous_tb
+            )
+            assert cs.DICT_KEY_ERROR in refused_ambiguous_default
+            assert "pytb_p" in refused_ambiguous_default[cs.DICT_KEY_ERROR]
+            assert "pytb2_p" in refused_ambiguous_default[cs.DICT_KEY_ERROR]
+            # Multi-repo direct path match (relative path present in both repos) refuses too.
+            ambiguous_rel_tb = (
+                "Traceback (most recent call last):\n"
+                '  File "shared/dup.py", line 2, in common_boom\n'
+                "    return 1 / 0\n"
+                "ZeroDivisionError: division by zero\n"
+            )
+            refused_rel_default = await reg_in_pytb.explain_traceback(ambiguous_rel_tb)
+            assert cs.DICT_KEY_ERROR in refused_rel_default
+            assert "pytb_p" in refused_rel_default[cs.DICT_KEY_ERROR]
+            assert "pytb2_p" in refused_rel_default[cs.DICT_KEY_ERROR]
 
             # 3. Unknown project outside the workspace is refused cleanly.
             refused = await reg_outside.explain_traceback(

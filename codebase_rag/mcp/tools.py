@@ -3524,6 +3524,15 @@ class MCPToolsRegistry:
         anchored = [_anchored(frame, root) for frame in frames]
         return resolver.infer_recorded_root(anchored) is not None
 
+    def _ambiguous_traceback_refusal(self, matched: Collection[str]) -> str:
+        assert self.workspace is not None
+        names = sorted(matched)
+        return cs.MCP_WORKSPACE_DEFAULT_AMBIGUOUS.format(
+            workspace=self.workspace.name,
+            count=len(names),
+            known=cs.SEPARATOR_COMMA_SPACE.join(names),
+        )
+
     def _infer_workspace_traceback_by_graph(
         self, frames: "list[FramePoint]", tool: cs.MCPToolName
     ) -> tuple[str | None, Path | None, str | None]:
@@ -3553,6 +3562,12 @@ class MCPToolsRegistry:
                 matches.append((repo.project_name, root))
         if len(matches) == 1:
             return matches[0][0], matches[0][1], None
+        if len(matches) > 1:
+            return (
+                None,
+                None,
+                self._ambiguous_traceback_refusal([proj for proj, _ in matches]),
+            )
         return None, None, None
 
     def _infer_workspace_traceback_repo(
@@ -3576,9 +3591,9 @@ class MCPToolsRegistry:
         if len(found) == 1:
             proj, root = next(iter(found.items()))
             return proj, root, None
-        if not found:
-            return self._infer_workspace_traceback_by_graph(frames, tool)
-        return None, None, None
+        if len(found) > 1:
+            return None, None, self._ambiguous_traceback_refusal(found)
+        return self._infer_workspace_traceback_by_graph(frames, tool)
 
     def _resolve_traceback_project(
         self,
