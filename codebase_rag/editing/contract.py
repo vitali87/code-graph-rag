@@ -15,7 +15,10 @@ must introduce no duplicate group and leave every file parsing.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+import re
+from collections.abc import Callable, Generator, Iterable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import NamedTuple
 
@@ -23,6 +26,7 @@ from .. import constants as cs
 from ..graph_query import QueryFn
 from ..structural_delta import StructuralDelta, TestReach, observe
 from ..types_defs import ReingestReport
+from .transaction import entry_files, load_history
 
 Reingest = Callable[[list[str]], ReingestReport]
 
@@ -58,6 +62,29 @@ class Expectation(NamedTuple):
     unmapped: tuple[str, ...] = ()
     # Whether sites resolved by guesswork may have been rewritten.
     heuristic_allowed: bool = False
+    # For `replace_symbol`: callers whose own `arity_findings` are checked
+    # (the replaced definition and its nested functions), ignoring unrelated
+    # pre-existing findings elsewhere in the file.
+    affected_callers: tuple[str, ...] = ()
+    # For `replace_symbol`: `(path, start_line, end_line)` of the replaced
+    # definition (including decorators) so module-level decorator call-site
+    # findings inside the span are enforced under `strict=True`.
+    affected_span: tuple[str, int, int] | None = None
+    # For `replace_symbol`: `path:line:col` keys of calls to the replaced
+    # target that were ALREADY broken before the edit, so newly broken calls
+    # (e.g. removing a parameter default) are rejected without flagging
+    # pre-existing faults.
+    preexisting_target_arity: frozenset[str] = frozenset()
+    # When True, every qualified name in `added` must appear in `delta["symbols"]["added"]`.
+    require_added: bool = False
+    # When True, any entry in `delta["dangling_importers"]` fails the contract.
+    no_dangling_importers: bool = False
+    # Overloaded method/function owners whose parameter-type sites this rename
+    # actually rewrote (`None` when unconstrained by the caller).
+    authorized_sig_owners: frozenset[str] | None = None
+    # `(old_qn, global_parent_dotted)` pairs for verifying C# `global::`
+    # qualifiers against the renamed type's actual namespace path.
+    expected_namespaces: tuple[tuple[str, str], ...] = ()
 
 
 class Verdict(NamedTuple):
@@ -77,20 +104,33 @@ _AMBIGUOUS = frozenset(
 
 
 def rename_expectation(
-    pairs: Iterable[tuple[str, str]], heuristic_allowed: bool
+    pairs: Iterable[tuple[str, str]],
+    heuristic_allowed: bool,
+    *,
+    authorized_sig_owners: Iterable[str] | None = None,
+    expected_namespaces: Mapping[str, str] | None = None,
 ) -> Expectation:
     return Expectation(
         operation=cs.CONTRACT_OP_RENAME,
         renames=tuple(sorted(set(pairs))),
         heuristic_allowed=heuristic_allowed,
+        authorized_sig_owners=(
+            None if authorized_sig_owners is None else frozenset(authorized_sig_owners)
+        ),
+        expected_namespaces=(
+            tuple(sorted(expected_namespaces.items())) if expected_namespaces else ()
+        ),
     )
 
 
 def change_signature_expectation(
-    unmapped: Iterable[str], heuristic_allowed: bool = False
+    unmapped: Iterable[str],
+    heuristic_allowed: bool = False,
+    renames: Iterable[tuple[str, str]] = (),
 ) -> Expectation:
     return Expectation(
         operation=cs.CONTRACT_OP_CHANGE_SIGNATURE,
+        renames=tuple(sorted(set(renames))),
         unmapped=tuple(sorted(set(unmapped))),
         # A parameter added with a default changes no caller count.
         caller_count_unchanged=True,
@@ -182,7 +222,273 @@ def _renumbered(pair: tuple[str, str], expected: tuple[tuple[str, str], ...]) ->
     return _renumbered((old_parent, new_parent), expected)
 
 
-def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str]:
+def _missing_expected_added(
+    expectation: Expectation,
+    delta_added: Iterable[str],
+    verified_added: Iterable[str],
+) -> list[str]:
+    if not expectation.require_added or not expectation.added:
+        return []
+    measured_added = set(delta_added) | set(verified_added)
+    measured_stripped = {qn.split("(", maxsplit=1)[0] for qn in measured_added}
+    return sorted(
+        qn
+        for qn in expectation.added
+        if qn not in measured_added and qn not in measured_stripped
+    )
+
+
+_SIG_TOKEN = re.compile(r"\w+|\W+")
+_QUAL_SEPARATORS = frozenset({".", "::"})
+
+
+def _matching_close_paren(qn: str, start: int) -> int:
+    depth = 0
+    for idx in range(start, len(qn)):
+        ch = qn[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return idx
+    return -1
+
+
+def _split_signature_qn(qn: str) -> tuple[str, str, str] | None:
+    """Split `<head>(<param_types>)<tail>` around the method signature paren group.
+
+    Skips parenthesized path segments such as Next.js route groups (`app.(auth).page`)
+    where `(` starts a dotted segment rather than attaching to a method name.
+    """
+    pos = 0
+    while (start := qn.find("(", pos)) != -1:
+        end = _matching_close_paren(qn, start)
+        if end == -1:
+            return None
+        if start > 0 and qn[start - 1] != cs.SEPARATOR_DOT:
+            return qn[:start], qn[start : end + 1], qn[end + 1 :]
+        pos = end + 1
+    return None
+
+
+def has_signature_qn(qn: str) -> bool:
+    """True when `qn` carries a method signature paren group (not a route segment)."""
+    return _split_signature_qn(qn) is not None
+
+
+def _qualifier_before(tokens: list[str], idx: int) -> tuple[bool, tuple[str, ...]]:
+    """`(is_global, qualifier_segments)` directly preceding `tokens[idx]`."""
+    parts: list[str] = []
+    seps: list[str] = []
+    pos = idx - 1
+    while pos >= 1 and (sep := tokens[pos].strip()) in _QUAL_SEPARATORS:
+        prev = tokens[pos - 1]
+        if not prev.isidentifier():
+            break
+        parts.append(prev)
+        seps.append(sep)
+        pos -= 2
+    parts.reverse()
+    seps.reverse()
+    is_global = bool(
+        parts and parts[0] == "global" and seps[0] == cs.SEPARATOR_DOUBLE_COLON
+    )
+    if is_global:
+        parts.pop(0)
+    return is_global, tuple(parts)
+
+
+_QualifierParent = tuple[tuple[str, ...], tuple[str, ...] | None]
+
+
+def _expected_type_qualifiers(
+    expected: Iterable[tuple[str, str]],
+    expected_namespaces: Mapping[str, str] | None = None,
+) -> dict[tuple[str, str], list[_QualifierParent]]:
+    quals: dict[tuple[str, str], list[_QualifierParent]] = {}
+    for eo, en in expected:
+        old_parts = eo.split(cs.SEPARATOR_DOT)
+        new_parts = en.split(cs.SEPARATOR_DOT)
+        old_leaf, new_leaf = old_parts[-1], new_parts[-1]
+        if old_leaf and new_leaf and old_leaf != new_leaf:
+            ns_parts: tuple[str, ...] | None = None
+            if expected_namespaces is not None and eo in expected_namespaces:
+                ns = expected_namespaces[eo]
+                ns_parts = tuple(ns.split(cs.SEPARATOR_DOT)) if ns else ()
+            quals.setdefault((old_leaf, new_leaf), []).append(
+                (tuple(old_parts[:-1]), ns_parts)
+            )
+    return quals
+
+
+def _global_parent_matches(
+    qual: tuple[str, ...], parent: tuple[str, ...], ns_parts: tuple[str, ...] | None
+) -> bool:
+    if ns_parts is not None:
+        return ns_parts == qual
+    if not qual:
+        return len(parent) <= 2
+    width = len(qual)
+    return (
+        parent == qual
+        or parent[1:] == qual
+        or (len(parent) == width + 2 and parent[-width:] == qual)
+    )
+
+
+def _qualifier_matches(
+    qual_info: tuple[bool, tuple[str, ...]],
+    allowed_parents: list[_QualifierParent],
+) -> bool:
+    is_global, qual = qual_info
+    if is_global:
+        return any(
+            _global_parent_matches(qual, parent, ns_parts)
+            for parent, ns_parts in allowed_parents
+        )
+    if not qual:
+        return True
+    width = len(qual)
+    return any(
+        len(parent) >= width and parent[-width:] == qual
+        for parent, _ns in allowed_parents
+    )
+
+
+def _rewrite_sig_head(head: str, expected_list: tuple[tuple[str, str], ...]) -> str:
+    for eo, en in expected_list:
+        if head == eo:
+            return en
+        prefix = eo + cs.SEPARATOR_DOT
+        if head.startswith(prefix):
+            return en + head[len(eo) :]
+    return head
+
+
+def rewrite_signature_qn_from_params(
+    qn: str,
+    expected: Iterable[tuple[str, str]],
+    after_params: Iterable[str],
+    *,
+    expected_namespaces: Mapping[str, str] | None = None,
+) -> str | None:
+    """Rewrite an overloaded signature QN from its patched declared parameter types.
+
+    When a method mixes distinct types sharing a leaf name (e.g.
+    `void M(Shop.Order a, Order b)`), the patched parameter list tells which
+    slots actually changed so unpatched `Order` stays `Order`. Returns `None`
+    when `after_params` does not carry an authorized rename of `qn`.
+    """
+    parts = _split_signature_qn(qn)
+    if parts is None:
+        return None
+    head, old_sig, tail = parts
+    expected_list = tuple(expected)
+    new_head = _rewrite_sig_head(head, expected_list)
+    new_sig = (
+        f"{cs.CHAR_PAREN_OPEN}"
+        f"{cs.SEPARATOR_COMMA_SPACE.join(after_params)}"
+        f"{cs.CHAR_PAREN_CLOSE}"
+    )
+    if new_sig != old_sig:
+        quals = _expected_type_qualifiers(expected_list, expected_namespaces)
+        if not quals or not _signature_carries_rename(old_sig, new_sig, quals):
+            return None
+    return new_head + new_sig + tail
+
+
+def rewrite_signature_qn(
+    qn: str,
+    expected: Iterable[tuple[str, str]],
+    *,
+    expected_namespaces: Mapping[str, str] | None = None,
+) -> str:
+    """Apply `expected` type renames to an overloaded signature QN's head and params."""
+    parts = _split_signature_qn(qn)
+    if parts is None:
+        return qn
+    head, sig, tail = parts
+    expected_list = tuple(expected)
+    head = _rewrite_sig_head(head, expected_list)
+    quals = _expected_type_qualifiers(expected_list, expected_namespaces)
+    by_old: dict[str, tuple[str, list[_QualifierParent]]] = {}
+    for (old_leaf, new_leaf), parents in quals.items():
+        if old_leaf not in by_old:
+            by_old[old_leaf] = (new_leaf, parents)
+    tokens = _SIG_TOKEN.findall(sig)
+    out = list(tokens)
+    for idx, tok in enumerate(tokens):
+        if (entry := by_old.get(tok)) is None:
+            continue
+        new_leaf, parents = entry
+        if _qualifier_matches(_qualifier_before(tokens, idx), parents):
+            out[idx] = new_leaf
+    return head + "".join(out) + tail
+
+
+def _signature_carries_rename(
+    old_sig: str,
+    new_sig: str,
+    expected_quals: dict[tuple[str, str], list[_QualifierParent]],
+) -> bool:
+    old_tokens = _SIG_TOKEN.findall(old_sig)
+    new_tokens = _SIG_TOKEN.findall(new_sig)
+    if len(old_tokens) != len(new_tokens):
+        return False
+    changed = False
+    for idx, (old_tok, new_tok) in enumerate(zip(old_tokens, new_tokens, strict=True)):
+        if old_tok == new_tok:
+            continue
+        parents = expected_quals.get((old_tok, new_tok))
+        if parents is None or not _qualifier_matches(
+            _qualifier_before(old_tokens, idx), parents
+        ):
+            return False
+        changed = True
+    return changed
+
+
+def _carried_by_signature_type(pair: tuple[str, str], expectation: Expectation) -> bool:
+    """Is this rename only an overloaded method's parameter-type QN updating
+    because one of its parameter types was renamed (issue #2651)?"""
+    old_parts = _split_signature_qn(pair[0])
+    new_parts = _split_signature_qn(pair[1])
+    if old_parts is None or new_parts is None:
+        return False
+    old_head, old_sig, old_tail = old_parts
+    new_head, new_sig, new_tail = new_parts
+    if expectation.authorized_sig_owners is not None:
+        owner_qn = old_head + old_sig
+        if (
+            pair[0] not in expectation.authorized_sig_owners
+            and owner_qn not in expectation.authorized_sig_owners
+        ):
+            return False
+    if not _renumbered((old_head, new_head), expectation.renames):
+        return False
+    if old_tail != new_tail and not (
+        old_tail.startswith(cs.SEPARATOR_DOT)
+        and new_tail.startswith(cs.SEPARATOR_DOT)
+        and _renumbered(("_" + old_tail, "_" + new_tail), ())
+    ):
+        return False
+    ns_map = (
+        dict(expectation.expected_namespaces)
+        if expectation.expected_namespaces
+        else None
+    )
+    expected_quals = _expected_type_qualifiers(expectation.renames, ns_map)
+    return bool(expected_quals) and _signature_carries_rename(
+        old_sig, new_sig, expected_quals
+    )
+
+
+def _check_symbols(
+    expectation: Expectation,
+    delta: StructuralDelta,
+    verified_added: Iterable[str] = (),
+) -> list[str]:
     failures: list[str] = []
     symbols = delta["symbols"]
     renamed = {(r["old"], r["new"]) for r in symbols["renamed"]}
@@ -207,6 +513,7 @@ def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str
         for pair in renamed - set(expectation.renames)
         if not _carried_by_ancestor(pair, expectation.renames)
         and not _renumbered(pair, expectation.renames)
+        and not _carried_by_signature_type(pair, expectation)
     )
     if expectation.no_unexpected_rename and unexpected_renames:
         failures.append(
@@ -216,6 +523,12 @@ def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str
         )
     unexpected_added = sorted(set(symbols["added"]) - set(expectation.added))
     unexpected_removed = sorted(set(symbols["removed"]) - set(expectation.removed))
+    if missing_added := _missing_expected_added(
+        expectation, symbols["added"], verified_added
+    ):
+        failures.append(
+            cs.CONTRACT_ADDED_MISSING.format(names=", ".join(missing_added))
+        )
     if expectation.symbol_count_unchanged and (unexpected_added or unexpected_removed):
         failures.append(
             cs.CONTRACT_SYMBOLS_MOVED.format(
@@ -241,6 +554,12 @@ def _check_callers(expectation: Expectation, delta: StructuralDelta) -> list[str
                 sites=", ".join(_dangling_key(d) for d in delta["dangling_callers"])
             )
         )
+    if expectation.no_dangling_importers and delta["dangling_importers"]:
+        failures.append(
+            cs.CONTRACT_DANGLING_IMPORTERS.format(
+                sites=", ".join(_dangling_key(d) for d in delta["dangling_importers"])
+            )
+        )
     return failures
 
 
@@ -264,6 +583,69 @@ def _changed_site_fault(
     return f"{key} ({verdict})"
 
 
+def _in_affected_callers(caller: str, targets: tuple[str, ...]) -> bool:
+    return any(
+        caller == target or caller.startswith(f"{target}{cs.SEPARATOR_DOT}")
+        for target in targets
+    )
+
+
+def _replace_affected_callers(
+    expectation: Expectation, delta: StructuralDelta
+) -> tuple[str, ...]:
+    """Callers whose arity findings belong to a `replace_symbol` edit.
+
+    Covers the original target, any renamed symbol derived from it, and any
+    newly added symbol created when the replacement changed both name and
+    body, while ignoring pre-existing findings in unrelated functions.
+    """
+    renamed_targets = tuple(
+        r["new"]
+        for r in delta["symbols"]["renamed"]
+        if _in_affected_callers(r["old"], expectation.affected_callers)
+    )
+    return (
+        *expectation.affected_callers,
+        *renamed_targets,
+        *delta["symbols"]["added"],
+    )
+
+
+def _in_affected_span(
+    site: Mapping[str, object], span: tuple[str, int, int] | None
+) -> bool:
+    if span is None:
+        return False
+    path, start_line, end_line = span
+    line = site.get(cs.KEY_LINE)
+    return (
+        site.get(cs.KEY_PATH) == path
+        and isinstance(line, int)
+        and not isinstance(line, bool)
+        and start_line <= line <= end_line
+    )
+
+
+def _arity_site_in_scope(
+    expectation: Expectation,
+    site: Mapping[str, object],
+    affected_callers: tuple[str, ...],
+) -> bool:
+    if expectation.operation != cs.CONTRACT_OP_REPLACE_SYMBOL:
+        return True
+    caller = site.get("caller")
+    if isinstance(caller, str) and _in_affected_callers(caller, affected_callers):
+        return True
+    if _in_affected_span(site, expectation.affected_span):
+        return True
+    callee = site.get("callee")
+    return (
+        isinstance(callee, str)
+        and _in_affected_callers(callee, affected_callers)
+        and _call_key(site) not in expectation.preexisting_target_arity
+    )
+
+
 def _check_sites_mapped(
     expectation: Expectation, delta: StructuralDelta, rewritten: set[str]
 ) -> list[str]:
@@ -273,18 +655,29 @@ def _check_sites_mapped(
     supplied every value); a site it left alone must read `ok` or be
     listed as unmapped. `too_many` is definitive either way.
     """
-    if expectation.operation != cs.CONTRACT_OP_CHANGE_SIGNATURE:
-        # Only a signature change owes a mapping per site; a rename or a
-        # move leaves every call's arguments as they were, and the delta's
-        # arity findings list pre-existing faults in the touched files.
+    if expectation.operation not in (
+        cs.CONTRACT_OP_CHANGE_SIGNATURE,
+        cs.CONTRACT_OP_REPLACE_SYMBOL,
+    ):
+        # Only a signature change or symbol replacement can change a callee's
+        # parameter list; a rename or move leaves every call's arguments as
+        # they were, and the delta's arity findings list pre-existing faults.
         return []
     unmapped = set(expectation.unmapped)
-    bad: list[str] = []
-    for change in delta["signature_changes"]:
-        for site in change["sites"]:
-            if fault := _changed_site_fault(site, unmapped, rewritten):
-                bad.append(fault)
+    bad = [
+        fault
+        for change in delta["signature_changes"]
+        for site in change["sites"]
+        if (fault := _changed_site_fault(site, unmapped, rewritten))
+    ]
+    affected_callers = (
+        _replace_affected_callers(expectation, delta)
+        if expectation.operation == cs.CONTRACT_OP_REPLACE_SYMBOL
+        else ()
+    )
     for site in delta["arity_findings"]:
+        if not _arity_site_in_scope(expectation, site, affected_callers):
+            continue
         key = _call_key(site)
         if key not in unmapped:
             bad.append(f"{key} ({site['verdict']})")
@@ -352,6 +745,8 @@ def verify(
     delta: StructuralDelta,
     rewritten: Iterable[tuple[str, str | None]] = (),
     parse_failures: Iterable[str] = (),
+    *,
+    verified_added: Iterable[str] = (),
 ) -> Verdict:
     """Pass or fail the delta against the expectation, with reasons.
 
@@ -364,7 +759,7 @@ def verify(
     """
     rewritten = list(rewritten)
     failures = [
-        *_check_symbols(expectation, delta),
+        *_check_symbols(expectation, delta, verified_added),
         *_check_callers(expectation, delta),
         *_check_sites_mapped(expectation, delta, {key for key, _r in rewritten}),
         *_check_rewrites(expectation, rewritten),
@@ -379,6 +774,53 @@ def verify(
         affected_tests=tuple(delta["tests_reaching"]),
         delta=delta,
     )
+
+
+class RenameHints(NamedTuple):
+    """Explicit rename pairs supplied to `measure_transaction`."""
+
+    declared: Iterable[tuple[str, str]] = ()
+    reshaped: Iterable[tuple[str, str]] = ()
+
+
+def _transaction_base_source(
+    repo_root: Path, transaction_id: str
+) -> Callable[[str], bytes | None] | None:
+    """Read pre-edit file bytes recorded for `transaction_id`, falling back to
+    current disk bytes for untouched paths."""
+    if not transaction_id:
+        return None
+    for entry in reversed(load_history(repo_root)):
+        if str(entry.get(cs.EDIT_KEY_ID, "")) != transaction_id:
+            continue
+        bases = {staged.path: staged.before for staged in entry_files(entry)}
+
+        def _read_before(rel_path: str) -> bytes | None:
+            if rel_path in bases:
+                return bases[rel_path]
+            target = repo_root / rel_path
+            try:
+                return target.read_bytes() if target.is_file() else None
+            except OSError:
+                return None
+
+        return _read_before
+    return None
+
+
+_ACTIVE_TRANSACTION_ID: ContextVar[str] = ContextVar(
+    "_active_transaction_id", default=""
+)
+
+
+@contextmanager
+def measuring_transaction(transaction_id: str) -> Generator[None]:
+    """Bind `transaction_id` so `measure` reads its recorded pre-edit baseline."""
+    token = _ACTIVE_TRANSACTION_ID.set(transaction_id)
+    try:
+        yield
+    finally:
+        _ACTIVE_TRANSACTION_ID.reset(token)
 
 
 def measure(
@@ -400,6 +842,7 @@ def measure(
     the snapshots cannot pair them by shape either.
     """
     paths = sorted(set(files))
+    tx_id = _ACTIVE_TRANSACTION_ID.get()
     return observe(
         fetch_all,
         project_name,
@@ -408,4 +851,29 @@ def measure(
         repo_root=repo_root,
         declared_renames=frozenset(declared_renames),
         reshaped_renames=frozenset(reshaped_renames),
+        base_source=_transaction_base_source(repo_root, tx_id) if tx_id else None,
     )
+
+
+def measure_transaction(
+    fetch_all: QueryFn,
+    project_name: str,
+    repo_root: Path,
+    files: Iterable[str],
+    reingest: Reingest,
+    transaction_id: str,
+    renames: RenameHints | None = None,
+) -> StructuralDelta:
+    """`measure` with pre-edit baseline bytes loaded from `transaction_id`."""
+    declared = renames.declared if renames is not None else ()
+    reshaped = renames.reshaped if renames is not None else ()
+    with measuring_transaction(transaction_id):
+        return measure(
+            fetch_all,
+            project_name,
+            repo_root,
+            files,
+            reingest,
+            declared_renames=declared,
+            reshaped_renames=reshaped,
+        )

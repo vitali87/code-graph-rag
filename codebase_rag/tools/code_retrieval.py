@@ -17,7 +17,7 @@ from ..utils.path_utils import (
     locate_node_source,
     project_roots_from_rows,
 )
-from ..utils.source_encoding import source_codec
+from ..utils.source_extraction import read_source_lines
 from . import tool_descriptions as td
 
 
@@ -120,10 +120,29 @@ class CodeRetriever:
                     error_message=error_message,
                 )
             full_path = located.path
-            # The recorded lines are lines of the text the indexer parsed,
-            # in the encoding a Python file declares (issue #2901).
-            with full_path.open("r", encoding=source_codec(full_path)) as f:
-                all_lines = f.readlines()
+            # The recorded lines are lines of the text the indexer parsed:
+            # PEP 263 for Python (#2901), wide BOMs (#3153), and U+FFFD
+            # replacement for non-UTF-8 non-Python sources (#3152).
+            try:
+                all_lines = [
+                    line.replace("\r\n", "\n").replace("\r", "\n")
+                    for line in read_source_lines(full_path)
+                ]
+            except UnicodeError as exc:
+                logger.warning(
+                    ls.CODE_RETRIEVER_DECODE_WARNING.format(
+                        path=file_path_str, error=exc
+                    )
+                )
+                return CodeSnippet(
+                    qualified_name=qualified_name,
+                    source_code="",
+                    file_path=file_path_str,
+                    line_start=0,
+                    line_end=0,
+                    found=False,
+                    error_message=str(exc),
+                )
 
             if end_line > len(all_lines):
                 return CodeSnippet(

@@ -110,6 +110,24 @@ def is_absolute_on_any_os(frame_path: str) -> bool:
     )
 
 
+def _rebase_target_prefix(local_root: str, target: str) -> str:
+    """Resolve a prefix-map target onto a POSIX directory prefix.
+
+    Relative targets anchor to ``local_root``; absolute POSIX or Windows
+    targets stand on their own (``posixpath.join`` only recognises leading
+    ``/`` as absolute and would otherwise concatenate a Windows drive path
+    onto ``local_root``). ``normpath`` lets ``..`` walk out of the checkout,
+    where the containment check then reports the frame as outside it.
+    """
+    target_posix = portable_posix(target)
+    joined = (
+        target_posix
+        if is_absolute_on_any_os(target_posix)
+        else posixpath.join(local_root, target_posix)
+    )
+    return _dir_prefix(posixpath.normpath(joined))
+
+
 @dataclass(frozen=True, slots=True)
 class PathRebase:
     """Moves frames recorded under another checkout root onto this one.
@@ -142,13 +160,7 @@ class PathRebase:
         rules = [
             (
                 _dir_prefix(portable_posix(recorded)),
-                # normpath lets ``..`` walk out of the checkout, where the
-                # containment check then reports the frame as outside it.
-                _dir_prefix(
-                    posixpath.normpath(
-                        posixpath.join(local_root, portable_posix(target))
-                    )
-                ),
+                _rebase_target_prefix(local_root, target),
             )
             for recorded, target in prefix_map.items()
             if recorded
