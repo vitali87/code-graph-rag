@@ -621,6 +621,19 @@ def _in_affected_span(
     )
 
 
+def _arity_site_in_scope(
+    expectation: Expectation,
+    site: Mapping[str, object],
+    affected_callers: tuple[str, ...],
+) -> bool:
+    if expectation.operation != cs.CONTRACT_OP_REPLACE_SYMBOL:
+        return True
+    caller = site.get("caller")
+    return (
+        isinstance(caller, str) and _in_affected_callers(caller, affected_callers)
+    ) or _in_affected_span(site, expectation.affected_span)
+
+
 def _check_sites_mapped(
     expectation: Expectation, delta: StructuralDelta, rewritten: set[str]
 ) -> list[str]:
@@ -639,22 +652,19 @@ def _check_sites_mapped(
         # they were, and the delta's arity findings list pre-existing faults.
         return []
     unmapped = set(expectation.unmapped)
-    bad: list[str] = []
-    for change in delta["signature_changes"]:
-        for site in change["sites"]:
-            if fault := _changed_site_fault(site, unmapped, rewritten):
-                bad.append(fault)
+    bad = [
+        fault
+        for change in delta["signature_changes"]
+        for site in change["sites"]
+        if (fault := _changed_site_fault(site, unmapped, rewritten))
+    ]
     affected_callers = (
         _replace_affected_callers(expectation, delta)
         if expectation.operation == cs.CONTRACT_OP_REPLACE_SYMBOL
         else ()
     )
     for site in delta["arity_findings"]:
-        if (
-            expectation.operation == cs.CONTRACT_OP_REPLACE_SYMBOL
-            and not _in_affected_callers(site["caller"], affected_callers)
-            and not _in_affected_span(site, expectation.affected_span)
-        ):
+        if not _arity_site_in_scope(expectation, site, affected_callers):
             continue
         key = _call_key(site)
         if key not in unmapped:

@@ -314,42 +314,38 @@ def _eligible_same_stem_siblings(
     return {path: indexed.get(path) for path in candidates}
 
 
-def _resolve_sibling_module_qn(
-    full: Path, base_qn: str, siblings: dict[str, str | None]
+def _resolve_declaration_sibling_qn(
+    full: Path,
+    base_qn: str,
+    decl: str,
+    siblings: dict[str, str | None],
+    decl_siblings: list[str],
+    impl_siblings: list[str],
 ) -> tuple[str, bool, frozenset[str]]:
-    """Resolve `(module_qn, sibling_disambiguation, rekeyed_owners)`."""
-    lang = get_language_for_extension(full.suffix)
-    my_family = language_family(lang) if lang is not None else None
-    cross_lang = [
-        p
-        for p in siblings
-        if (sl := get_language_for_extension(Path(p).suffix)) is not None
-        and language_family(sl) != my_family
-    ]
-    if cross_lang:
+    if any(_is_ts_js_implementation(Path(p).name) for p in impl_siblings):
         return (
-            own_extension_module_qn(base_qn, full.name),
-            any(siblings[p] == base_qn for p in siblings),
-            frozenset(),
-        )
-    decl_siblings = [p for p in siblings if declaration_extension(Path(p).name)]
-    impl_siblings = [p for p in siblings if p not in decl_siblings]
-    if decl := declaration_extension(full.name):
-        if any(_is_ts_js_implementation(Path(p).name) for p in impl_siblings):
-            return (
-                f"{base_qn}{cs.SEPARATOR_DOT}{decl.lstrip(cs.SEPARATOR_DOT)}",
-                False,
-                frozenset(),
-            )
-        decl_names = sorted([full.name, *(Path(p).name for p in decl_siblings)])
-        if decl_names[0] == full.name:
-            owners = frozenset(p for p in decl_siblings if siblings[p] == base_qn)
-            return base_qn, bool(owners), owners
-        return (
-            f"{base_qn}{cs.SEPARATOR_DOT}{full.suffix.lstrip(cs.SEPARATOR_DOT)}",
+            f"{base_qn}{cs.SEPARATOR_DOT}{decl.lstrip(cs.SEPARATOR_DOT)}",
             False,
             frozenset(),
         )
+    decl_names = sorted([full.name, *(Path(p).name for p in decl_siblings)])
+    if decl_names[0] == full.name:
+        owners = frozenset(p for p in decl_siblings if siblings[p] == base_qn)
+        return base_qn, bool(owners), owners
+    return (
+        f"{base_qn}{cs.SEPARATOR_DOT}{full.suffix.lstrip(cs.SEPARATOR_DOT)}",
+        False,
+        frozenset(),
+    )
+
+
+def _resolve_impl_sibling_qn(
+    full: Path,
+    base_qn: str,
+    siblings: dict[str, str | None],
+    decl_siblings: list[str],
+    impl_siblings: list[str],
+) -> tuple[str, bool, frozenset[str]]:
     decl_owners = (
         frozenset(p for p in decl_siblings if siblings[p] == base_qn)
         if _is_ts_js_implementation(full.name)
@@ -364,6 +360,37 @@ def _resolve_sibling_module_qn(
         f"{base_qn}{cs.SEPARATOR_DOT}{full.suffix.lstrip(cs.SEPARATOR_DOT)}",
         bool(decl_owners),
         frozenset(),
+    )
+
+
+def _has_cross_language_sibling(full: Path, siblings: dict[str, str | None]) -> bool:
+    lang = get_language_for_extension(full.suffix)
+    my_family = language_family(lang) if lang is not None else None
+    return any(
+        (sl := get_language_for_extension(Path(p).suffix)) is not None
+        and language_family(sl) != my_family
+        for p in siblings
+    )
+
+
+def _resolve_sibling_module_qn(
+    full: Path, base_qn: str, siblings: dict[str, str | None]
+) -> tuple[str, bool, frozenset[str]]:
+    """Resolve `(module_qn, sibling_disambiguation, rekeyed_owners)`."""
+    if _has_cross_language_sibling(full, siblings):
+        return (
+            own_extension_module_qn(base_qn, full.name),
+            any(siblings[p] == base_qn for p in siblings),
+            frozenset(),
+        )
+    decl_siblings = [p for p in siblings if declaration_extension(Path(p).name)]
+    impl_siblings = [p for p in siblings if p not in decl_siblings]
+    if decl := declaration_extension(full.name):
+        return _resolve_declaration_sibling_qn(
+            full, base_qn, decl, siblings, decl_siblings, impl_siblings
+        )
+    return _resolve_impl_sibling_qn(
+        full, base_qn, siblings, decl_siblings, impl_siblings
     )
 
 
@@ -440,15 +467,9 @@ def find_definition_node(
     return _node_by_line_span(root, start_line, end_line, bare, start_col)
 
 
-def _node_by_line_span(
-    root: Node,
-    start_line: int,
-    end_line: int,
-    bare: str,
-    start_col: int | None,
-) -> Node | None:
-    target_start = start_line - 1
-    target_end = end_line - 1
+def _collect_span_matches(
+    root: Node, target_start: int, target_end: int, bare: str
+) -> list[Node]:
     matches: list[Node] = []
     stack = [root]
     while stack:
@@ -462,6 +483,17 @@ def _node_by_line_span(
             matches.append(node)
         if node.start_point[0] <= target_start and node.end_point[0] >= target_end:
             stack.extend(reversed(node.children))
+    return matches
+
+
+def _node_by_line_span(
+    root: Node,
+    start_line: int,
+    end_line: int,
+    bare: str,
+    start_col: int | None,
+) -> Node | None:
+    matches = _collect_span_matches(root, start_line - 1, end_line - 1, bare)
     if not matches:
         return None
     if start_col is not None:
@@ -903,6 +935,24 @@ def _late_cjs_require_nodes(root: Node, before_byte: int) -> dict[str, Node]:
     return nodes
 
 
+def _plan_late_cjs_import(
+    source: bytes,
+    root: Node,
+    line: str,
+    late_node: Node,
+    ctx: ReplaceImportContext,
+    anchor: int,
+) -> SpanEdit | None:
+    bound = _js_decl_bound_names(late_node)
+    if not _js_snippet_uses_eagerly(ctx.new_source, bound, ctx.language, ctx.parsers):
+        return None
+    if not _js_can_move_late_require(
+        root, late_node, anchor, ctx.before_byte, ctx.replace_end
+    ):
+        raise CrudRefused(cs.CRUD_LATE_CJS_BINDING.format(binding=line))
+    return _statement_line_removal_edit(source, late_node)
+
+
 def _plan_js_ts_replace_imports(
     source: bytes,
     root: Node,
@@ -927,17 +977,9 @@ def _plan_js_ts_replace_imports(
         if (late_node := late_cjs.get(line)) is None:
             missing.append(line)
             continue
-        bound = _js_decl_bound_names(late_node)
-        if not _js_snippet_uses_eagerly(
-            ctx.new_source, bound, ctx.language, ctx.parsers
-        ):
-            continue
-        if not _js_can_move_late_require(
-            root, late_node, anchor, ctx.before_byte, ctx.replace_end
-        ):
-            raise CrudRefused(cs.CRUD_LATE_CJS_BINDING.format(binding=line))
-        removals.append(_statement_line_removal_edit(source, late_node))
-        missing.append(line)
+        if removal := _plan_late_cjs_import(source, root, line, late_node, ctx, anchor):
+            removals.append(removal)
+            missing.append(line)
     return missing, removals
 
 
