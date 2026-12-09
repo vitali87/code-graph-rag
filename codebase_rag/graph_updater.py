@@ -1112,7 +1112,9 @@ class ReingestAborted(RuntimeError):
 def _stem_key(file_key: str) -> str:
     """The relative path without its module extension: what same-stem siblings share."""
     path = Path(file_key)
-    return path.with_name(path_utils.module_stem(path.name)).as_posix()
+    stem = path_utils.module_stem(path.name)
+    parent = path.parent.as_posix()
+    return stem if parent == cs.PATH_CURRENT_DIR else f"{parent}/{stem}"
 
 
 def _flux_stems_of(file_key: str) -> set[str]:

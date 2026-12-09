@@ -14,6 +14,7 @@ from .crud_shared import (
     EDITABLE_LABELS,
     CrudEnforcementContext,
     ReplaceImportContext,
+    defined_names_in_snippet,
     detect_newline,
     enforce_crud,
     find_definition_node,
@@ -75,7 +76,7 @@ class SymbolReplacer:
 
     def _plan(
         self, qn: str, new_source: str, imports: Sequence[str]
-    ) -> tuple[str, Patcher, tuple[str, int, int]]:
+    ) -> tuple[str, Patcher, tuple[str, int, int], int, int]:
         if not new_source.strip():
             raise CrudRefused(cs.CRUD_EMPTY_SOURCE)
         definition = graph_query.definition(
@@ -102,6 +103,15 @@ class SymbolReplacer:
         )
         if node is None:
             raise CrudRefused(cs.EDIT_NO_DEFINITION.format(qn=qn, path=path))
+        if not defined_names_in_snippet(
+            new_source,
+            language,
+            self._parsers,
+            inside_class=label == cs.NodeLabel.METHOD.value,
+            existing_root=root,
+            extra_imports=imports,
+        ):
+            raise CrudRefused(cs.CRUD_NO_DEFINITION_IN_SOURCE)
         outer = outer_definition_node(node)
         newline = detect_newline(file_bytes)
         indent = line_indent(file_bytes, outer.start_byte)
@@ -115,6 +125,7 @@ class SymbolReplacer:
             formatted = formatted.lstrip(" \t")
         replacement = formatted.encode(cs.ENCODING_UTF8)
         orig_start_line = file_bytes[:replace_start].count(b"\n") + 1
+        orig_end_line = file_bytes[: outer.end_byte].count(b"\n") + 1
         imp_edits = import_insertion_edits(
             file_bytes,
             root,
@@ -143,12 +154,47 @@ class SymbolReplacer:
         )
         new_start_line = orig_start_line + line_shift
         new_end_line = new_start_line + formatted.count("\n")
-        return path, patcher, (path, new_start_line, new_end_line)
+        return (
+            path,
+            patcher,
+            (path, new_start_line, new_end_line),
+            orig_end_line,
+            new_end_line - orig_end_line,
+        )
+
+    def _preexisting_target_arity(
+        self,
+        path: str,
+        qn: str,
+        orig_end_line: int,
+        line_delta: int,
+    ) -> frozenset[str]:
+        from .. import structural_delta
+
+        caller_paths = {path}
+        for row in graph_query.callers(self.fetch_all, self.project, qn):
+            if row_path := row.get(cs.KEY_PATH):
+                caller_paths.add(row_path)
+        before_snap = structural_delta.snapshot(
+            self.fetch_all, self.project, sorted(caller_paths)
+        )
+        findings = structural_delta._arity_findings(before_snap, self.repo_root)
+        target_prefix = f"{qn}{cs.SEPARATOR_DOT}"
+        keys: set[str] = set()
+        for site in findings:
+            callee = site["callee"]
+            if callee != qn and not callee.startswith(target_prefix):
+                continue
+            line = site["line"]
+            if site["path"] == path and isinstance(line, int) and line > orig_end_line:
+                line += line_delta
+            keys.add(f"{site['path']}:{line}:{site['col']}")
+        return frozenset(keys)
 
     def preview(
         self, qn: str, source: str, imports: Sequence[str] = ()
     ) -> ReplaceSymbolReport:
-        path, patcher, _span = self._plan(qn, source, imports)
+        path, patcher, _span, _orig_end, _delta = self._plan(qn, source, imports)
         tx = EditTransaction(self.repo_root)
         results = patcher.stage_into(tx)
         broken = [k for k, r in results.items() if r.parses is False]
@@ -184,8 +230,15 @@ class SymbolReplacer:
     ) -> ReplaceSymbolReport:
         if strict and self.reingest is None:
             raise CrudRefused(cs.CRUD_STRICT_REQUIRES_REINGEST)
-        path, patcher, affected_span = self._plan(qn, source, imports)
-        outcome, broken = _commit(patcher, self.repo_root, None)
+        path, patcher, affected_span, orig_end_line, line_delta = self._plan(
+            qn, source, imports
+        )
+        preexisting_arity = (
+            self._preexisting_target_arity(path, qn, orig_end_line, line_delta)
+            if self.reingest is not None
+            else frozenset()
+        )
+        outcome, broken = _commit(patcher, self.repo_root, None, project=self.project)
         if broken or outcome is None:
             return ReplaceSymbolReport(
                 qualified_name=qn,
@@ -220,6 +273,7 @@ class SymbolReplacer:
             no_new_duplicate=True,
             affected_callers=(qn,),
             affected_span=affected_span,
+            preexisting_target_arity=preexisting_arity,
         )
         enforced = enforce_crud(
             CrudEnforcementContext(

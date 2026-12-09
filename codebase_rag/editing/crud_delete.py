@@ -82,28 +82,39 @@ def _identifier_uses(root: Node, name: str) -> bool:
     return False
 
 
+def _py_dunder_all_rhs(stmt: Node) -> Node | None:
+    if stmt.type != cs.TS_EXPRESSION_STATEMENT:
+        return None
+    assign = next(
+        (
+            sub
+            for sub in stmt.named_children
+            if sub.type in ("assignment", "augmented_assignment")
+        ),
+        None,
+    )
+    if assign is None:
+        return None
+    if assign.type == "augmented_assignment":
+        op = assign.child_by_field_name("operator")
+        if op is None or op.text != b"+=":
+            return None
+    left = assign.child_by_field_name(cs.FIELD_LEFT)
+    right = assign.child_by_field_name(cs.FIELD_RIGHT)
+    if (
+        left is not None
+        and left.type == cs.TS_IDENTIFIER
+        and left.text == b"__all__"
+        and right is not None
+        and right.type in ("list", "tuple")
+    ):
+        return right
+    return None
+
+
 def _py_dunder_all_containers(root: Node) -> list[Node]:
-    """Top-level list/tuple RHS nodes of real `__all__ = [...]` / `(...)` assignments."""
-    containers: list[Node] = []
-    for child in root.named_children:
-        if child.type != cs.TS_EXPRESSION_STATEMENT:
-            continue
-        assign = next(
-            (sub for sub in child.named_children if sub.type == "assignment"), None
-        )
-        if assign is None:
-            continue
-        left = assign.child_by_field_name(cs.FIELD_LEFT)
-        right = assign.child_by_field_name(cs.FIELD_RIGHT)
-        if (
-            left is not None
-            and left.type == cs.TS_IDENTIFIER
-            and left.text == b"__all__"
-            and right is not None
-            and right.type in ("list", "tuple")
-        ):
-            containers.append(right)
-    return containers
+    """Top-level list/tuple RHS nodes of `__all__ = [...]` and `__all__ += [...]`."""
+    return [rhs for child in root.named_children if (rhs := _py_dunder_all_rhs(child))]
 
 
 def _py_string_literal_value(node: Node) -> str | None:
@@ -465,6 +476,18 @@ class SymbolDeleter:
                 )
         return edits
 
+    @staticmethod
+    def _import_removal_edit(imp_source: bytes, stmt_node: Node) -> SpanEdit:
+        line_start = imp_source.rfind(b"\n", 0, stmt_node.start_byte) + 1
+        has_line_prefix = bool(imp_source[line_start : stmt_node.start_byte].strip())
+        parent = stmt_node.parent
+        if has_line_prefix and parent is not None and parent.type == cs.TS_PY_BLOCK:
+            siblings = [c for c in parent.named_children if c.type != cs.TS_COMMENT]
+            if len(siblings) == 1 and siblings[0].id == stmt_node.id:
+                return SpanEdit(stmt_node.start_byte, stmt_node.end_byte, b"pass")
+        cut_start, cut_end = _statement_cut(imp_source, stmt_node)
+        return SpanEdit(cut_start, cut_end, b"")
+
     def _plan_single_importer_clean(
         self, patcher: Patcher, site: ImportSite, local: str
     ) -> SpanEdit | None:
@@ -482,8 +505,7 @@ class SymbolDeleter:
             stmt_node = _statement_at(imp_root, start, end)
             if stmt_node is None:
                 return None
-            cut_start, cut_end = _statement_cut(imp_source, stmt_node)
-            edit = SpanEdit(cut_start, cut_end, b"")
+            edit = self._import_removal_edit(imp_source, stmt_node)
         else:
             edit = SpanEdit(start, end, replacement.encode(cs.ENCODING_UTF8))
         after = apply_span_edits(imp_source, [edit])
@@ -659,7 +681,7 @@ class SymbolDeleter:
 
     def apply(self, qn: str, force: bool = False) -> DeleteSymbolReport:
         path, usages, removed_imports, patcher = self._plan(qn, force)
-        outcome, broken = _commit(patcher, self.repo_root, None)
+        outcome, broken = _commit(patcher, self.repo_root, None, project=self.project)
         if broken or outcome is None:
             return DeleteSymbolReport(
                 qualified_name=qn,

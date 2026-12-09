@@ -46,10 +46,11 @@ def _index_repo(
     db_path: Path,
     *,
     exclude_paths: frozenset[str] | None = None,
+    project: str | None = None,
 ) -> tuple[MemgraphIngestor, GraphUpdater, str]:
     settings.SQLITE_GRAPH_PATH = db_path
     parsers, queries = load_parsers()
-    project = derive_project_name(repo)
+    project = project or derive_project_name(repo)
     ingestor = MemgraphIngestor(host="localhost", port=7687)
     ingestor.__enter__()
     updater = GraphUpdater(
@@ -2032,10 +2033,255 @@ class TestCrudEdgeCasesFromReviews:
             )
             assert isinstance(ok, dict)
             assert ok["applied"] is True
+            assert ok["transaction_id"]
+            assert ok["graph_incomplete"] is True
+            assert cs.DICT_KEY_ERROR in ok
+            assert "rebuild" in ok[cs.DICT_KEY_ERROR]
             assert clear_calls == []
             assert (
                 registry2._incomplete_refusal(project, cs.MCPToolName.ADD_SYMBOL)
                 is not None
             )
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    def test_coderabbit_round2_crud_correctness_and_safety(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Regressions for strict default removal, AST collisions, project history,
+        __all__ +=, inline suite imports, empty replace definitions, notebooks,
+        same-line CJS anchors, dot-only stems, and post-measure rekey recovery."""
+        from codebase_rag import graph_updater as gu
+        from codebase_rag.editing import crud_shared
+        from codebase_rag.editing.transaction import load_history
+
+        # 10. Dot-only module stem never raises in `_stem_key`.
+        assert gu._stem_key("pkg/..d.ts") == "pkg/."
+        assert gu._stem_key("pkg/foo.d.ts") == "pkg/foo"
+        assert gu._stem_key("pkg/foo.ts") == "pkg/foo"
+
+        repo = tmp_path / "repo_dir"
+        repo.mkdir()
+        (repo / "lib.py").write_text(
+            "def other(a):\n"
+            "    return a\n\n"
+            "def unrelated():\n"
+            "    return other(1, 2)\n\n"
+            "def target(x=1):\n"
+            "    return x\n\n"
+            "def run():\n"
+            "    return target()\n\n"
+            "__all__ = ['target']\n"
+            "__all__ += ['obsolete']\n\n"
+            "def obsolete():\n"
+            "    return 0\n",
+            encoding="utf-8",
+        )
+        (repo / "inline_use.py").write_text(
+            "def check():\n    return True\n\nif check(): from lib import obsolete\n",
+            encoding="utf-8",
+        )
+        (repo / "same_line.js").write_text(
+            'const fs = require("fs"); class Early {}\n',
+            encoding="utf-8",
+        )
+        (repo / "analysis.ipynb").write_text(
+            '{"cells": [{"cell_type": "code", "source": ["def nb():\\n", "    return 1\\n"]}], '
+            '"metadata": {}, "nbformat": 4, "nbformat_minor": 5}\n',
+            encoding="utf-8",
+        )
+        custom_proj = "custom_proj"
+        ingestor, updater, _ = _index_repo(
+            repo, tmp_path / "r2.db", project=custom_proj
+        )
+        try:
+            # 1. Strict replacement removing a default rejects newly broken external caller `run()`.
+            rep_bad = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                custom_proj,
+                f"{custom_proj}.lib.target",
+                "def target(x):\n    return x\n",
+                strict=True,
+                reingest=updater.reingest,
+            )
+            assert rep_bad.applied is False
+            assert rep_bad.verdict is not None
+            assert not rep_bad.verdict.ok
+            assert "def target(x=1):" in (repo / "lib.py").read_text(encoding="utf-8")
+
+            # 6. Comment-only / statement-only replacement is refused in preview and apply.
+            with pytest.raises(CrudRefused):
+                replace_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    custom_proj,
+                    f"{custom_proj}.lib.obsolete",
+                    "# placeholder\n",
+                    dry_run=True,
+                )
+            with pytest.raises(CrudRefused):
+                replace_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    custom_proj,
+                    f"{custom_proj}.lib.obsolete",
+                    "pass\n",
+                )
+
+            # 4 & 5. Deleting `obsolete` cleans `__all__ += ['obsolete']` and keeps `if check(): pass`.
+            del_rep = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                custom_proj,
+                f"{custom_proj}.lib.obsolete",
+                reingest=updater.reingest,
+            )
+            assert del_rep.applied is True
+            assert "'obsolete'" not in (repo / "lib.py").read_text(encoding="utf-8")
+            inline_text = (repo / "inline_use.py").read_text(encoding="utf-8")
+            assert "if check(): pass" in inline_text
+
+            # 3. Committed CRUD transactions record the custom project name in history.
+            history = load_history(repo)
+            assert any(
+                rec.get(cs.EDIT_KEY_ID) == del_rep.transaction_id
+                and rec.get(cs.EDIT_KEY_PROJECT) == custom_proj
+                for rec in history
+            )
+
+            # 2. Unindexed disk addition in target scope is caught by AST collision check.
+            (repo / "lib.py").write_text(
+                (repo / "lib.py").read_text(encoding="utf-8")
+                + "\ndef added_on_disk():\n    return 1\n",
+                encoding="utf-8",
+            )
+            with pytest.raises(CrudRefused):
+                add_symbol(
+                    repo,
+                    ingestor.fetch_all,
+                    custom_proj,
+                    "lib.py",
+                    "def added_on_disk():\n    return 2\n",
+                )
+
+            # 7. Creating `analysis.py` beside indexed `analysis.ipynb` predicts bare `custom_proj.analysis`.
+            nb_add = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                custom_proj,
+                "analysis.py",
+                "def extra():\n    return 42\n",
+                reingest=updater.reingest,
+            )
+            assert nb_add.applied is True
+            assert f"{custom_proj}.analysis.extra" in nb_add.added_symbols
+            assert any(
+                rec.get(cs.EDIT_KEY_ID) == nb_add.transaction_id
+                and rec.get(cs.EDIT_KEY_PROJECT) == custom_proj
+                for rec in load_history(repo)
+            )
+
+            # 8. Same-line CJS require + class keeps new require BEFORE `class Early extends Base`.
+            js_rep = replace_symbol(
+                repo,
+                ingestor.fetch_all,
+                custom_proj,
+                f"{custom_proj}.same_line.Early",
+                "class Early extends Base {}\n",
+                imports=['const Base = require("./base");'],
+                reingest=updater.reingest,
+            )
+            assert js_rep.applied is True
+            js_text = (repo / "same_line.js").read_text(encoding="utf-8")
+            assert js_text.index('const Base = require("./base");') < js_text.index(
+                "class Early extends Base"
+            )
+
+            # 9. Post-measure rekey verification failure triggers strict undo + repair reingest.
+            (repo / "util.ts").write_text(
+                "export function helper() { return 1; }\n", encoding="utf-8"
+            )
+            updater.reingest(["util.ts"])
+            repair_calls: list[list[str]] = []
+
+            def spy_reingest(paths: list[str]):
+                repair_calls.append(list(paths))
+                return updater.reingest(paths)
+
+            def boom_verify(_ctx: object) -> tuple[str, ...]:
+                raise RuntimeError("rekey graph lookup failed")
+
+            monkeypatch.setattr(crud_shared, "_verify_rekeyed_additions", boom_verify)
+            rekey_add = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                custom_proj,
+                "util.js",
+                "export function helper() { return 2; }\n",
+                reingest=spy_reingest,
+            )
+            assert rekey_add.applied is False
+            assert rekey_add.graph_incomplete is False
+            assert not (repo / "util.js").exists()
+            assert len(repair_calls) == 2
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    @pytest.mark.anyio
+    async def test_mcp_warm_crud_persists_writing_marker_before_commit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Warm updater persists a writing=True marker before source commit and clears on no-write refusal."""
+        from unittest.mock import MagicMock
+
+        from codebase_rag.mcp.tools import MCPToolsRegistry
+
+        repo = tmp_path / "warm_proj"
+        repo.mkdir()
+        (repo / "lib.py").write_text("def target():\n    return 1\n", encoding="utf-8")
+        ingestor, updater, project = _index_repo(repo, tmp_path / "warm.db")
+        try:
+            registry = MCPToolsRegistry(
+                project_root=str(repo),
+                ingestor=ingestor,
+                cypher_gen=MagicMock(),
+            )
+            registry._live_updater = updater
+            observed_markers: list[bool | None] = []
+
+            orig_replace = __import__(
+                "codebase_rag.editing.crud", fromlist=["replace_symbol"]
+            ).replace_symbol
+
+            def spy_replace(*args: object, **kwargs: object):
+                # Inspect persisted marker BEFORE source commit happens.
+                observed_markers.append(registry._persisted_incomplete(project))
+                return orig_replace(*args, **kwargs)
+
+            monkeypatch.setattr("codebase_rag.editing.crud.replace_symbol", spy_replace)
+            # 1. Refused before write -> marker was set to writing=True (not recoverable as read-only)
+            #    and cleared cleanly on no-write refusal.
+            refused = await registry.replace_symbol(
+                qualified_name=f"{project}.lib.target",
+                source="# not a definition\n",
+                strict=True,
+            )
+            assert isinstance(refused, dict)
+            assert cs.DICT_KEY_ERROR in refused
+            assert observed_markers == [True]
+            assert registry._persisted_incomplete(project) is False
+
+            # 2. Successful warm edit -> marker was writing=True before commit and cleared after.
+            ok = await registry.replace_symbol(
+                qualified_name=f"{project}.lib.target",
+                source="def target():\n    return 2\n",
+                strict=True,
+            )
+            assert isinstance(ok, dict)
+            assert ok["applied"] is True
+            assert ok["graph_incomplete"] is False
+            assert observed_markers == [True, True]
+            assert registry._persisted_incomplete(project) is False
         finally:
             ingestor.__exit__(None, None, None)

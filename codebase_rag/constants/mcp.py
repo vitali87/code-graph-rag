@@ -331,6 +331,11 @@ MCP_INCOMPLETE_MARKER_STUCK = (
     "cleared. Later scoped re-ingests will refuse until it goes. The next "
     "index or update retries the removal; check the graph store is writable."
 )
+MCP_HYDRATION_PURGED_INCOMPLETE = (
+    "Edit applied on disk, but cold hydration purged legacy structure for "
+    "project {project}; the graph remains marked incomplete until a full "
+    "update_repository or index_repository rebuilds it."
+)
 MCP_INCOMPLETE_MARKER_REQUIRED = (
     "Refusing to change the graph of {project}: the incomplete-run marker could "
     "not be written. Without it a crash part way through would leave a "

@@ -70,6 +70,11 @@ class Expectation(NamedTuple):
     # definition (including decorators) so module-level decorator call-site
     # findings inside the span are enforced under `strict=True`.
     affected_span: tuple[str, int, int] | None = None
+    # For `replace_symbol`: `path:line:col` keys of calls to the replaced
+    # target that were ALREADY broken before the edit, so newly broken calls
+    # (e.g. removing a parameter default) are rejected without flagging
+    # pre-existing faults.
+    preexisting_target_arity: frozenset[str] = frozenset()
     # When True, every qualified name in `added` must appear in `delta["symbols"]["added"]`.
     require_added: bool = False
     # When True, any entry in `delta["dangling_importers"]` fails the contract.
@@ -629,9 +634,16 @@ def _arity_site_in_scope(
     if expectation.operation != cs.CONTRACT_OP_REPLACE_SYMBOL:
         return True
     caller = site.get("caller")
+    if isinstance(caller, str) and _in_affected_callers(caller, affected_callers):
+        return True
+    if _in_affected_span(site, expectation.affected_span):
+        return True
+    callee = site.get("callee")
     return (
-        isinstance(caller, str) and _in_affected_callers(caller, affected_callers)
-    ) or _in_affected_span(site, expectation.affected_span)
+        isinstance(callee, str)
+        and _in_affected_callers(callee, affected_callers)
+        and _call_key(site) not in expectation.preexisting_target_arity
+    )
 
 
 def _check_sites_mapped(

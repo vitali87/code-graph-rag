@@ -4863,6 +4863,49 @@ class MCPToolsRegistry:
             return {cs.DICT_KEY_ERROR: marker_error or cs.MCP_REINGEST_UNAVAILABLE}
         return self._edit_payload(project_name, report, marker_error=marker_error)
 
+    def _execute_crud_locked(
+        self,
+        project_name: str,
+        root: Path,
+        dry_run: bool,
+        reingest: Callable[[list[str]], ReingestReport] | None,
+        release: Callable[..., str | None] | None,
+        runner: Callable[
+            [Path, Callable[[list[str]], ReingestReport] | None],
+            AddSymbolReport | ReplaceSymbolReport | DeleteSymbolReport,
+        ],
+    ) -> tuple[
+        AddSymbolReport | ReplaceSymbolReport | DeleteSymbolReport | None,
+        Exception | None,
+        str | None,
+    ]:
+        from codebase_rag.editing.crud import CrudRefused
+
+        edits_remain: bool | None = False if dry_run else None
+        graph_incomplete: bool | None = False if dry_run else None
+        release_err: str | None = None
+        refusal: CrudRefused | None = None
+        report: AddSymbolReport | ReplaceSymbolReport | DeleteSymbolReport | None = None
+        try:
+            report = runner(root, reingest)
+            edits_remain = report.applied
+            graph_incomplete = report.graph_incomplete
+        except CrudRefused as refused:
+            refusal = refused
+            edits_remain = False
+            graph_incomplete = False
+        finally:
+            if release is not None:
+                release_err = release(edits_remain, graph_incomplete=graph_incomplete)
+        purged_msg = cs.MCP_HYDRATION_PURGED_INCOMPLETE.format(project=project_name)
+        if (
+            report is not None
+            and not report.graph_incomplete
+            and release_err == purged_msg
+        ):
+            report = report._replace(graph_incomplete=True)
+        return report, refusal, release_err
+
     def _run_crud_op(
         self,
         project_name: str,
@@ -4877,7 +4920,6 @@ class MCPToolsRegistry:
     ) -> object:
         from contextlib import ExitStack
 
-        from codebase_rag.editing.crud import CrudRefused
         from codebase_rag.sync_lock import SyncLockError, repo_sync_lock
 
         root = graph_query.source_root_for(
@@ -4904,26 +4946,17 @@ class MCPToolsRegistry:
                     project_name, clear_errors, defer_clear=True
                 )
             )
-            edits_remain: bool | None = False if dry_run else None
-            graph_incomplete: bool | None = False if dry_run else None
-            release_err: str | None = None
-            refusal: CrudRefused | None = None
-            report: (
-                AddSymbolReport | ReplaceSymbolReport | DeleteSymbolReport | None
-            ) = None
-            try:
-                report = runner(root, reingest)
-                edits_remain = report.applied
-                graph_incomplete = report.graph_incomplete
-            except CrudRefused as refused:
-                refusal = refused
-                edits_remain = False
-                graph_incomplete = False
-            finally:
-                if release is not None:
-                    release_err = release(
-                        edits_remain, graph_incomplete=graph_incomplete
+            if not dry_run and reingest is None:
+                return {
+                    cs.DICT_KEY_ERROR: (
+                        clear_errors[-1]
+                        if clear_errors
+                        else cs.MCP_REINGEST_UNAVAILABLE
                     )
+                }
+            report, refusal, release_err = self._execute_crud_locked(
+                project_name, root, dry_run, reingest, release, runner
+            )
         marker_error = release_err or (clear_errors[-1] if clear_errors else None)
         return self._format_crud_result(
             project_name,
@@ -5191,7 +5224,7 @@ class MCPToolsRegistry:
 
         def guarded(paths: list[str]) -> ReingestReport:
             if (
-                refusal := self._require_marker(project_name, writing=False)
+                refusal := self._require_marker(project_name, writing=defer_clear)
             ) is not None:
                 raise RuntimeError(refusal)
             try:
@@ -5466,6 +5499,15 @@ class MCPToolsRegistry:
             defer_clear=defer_clear,
         )
         hydrated = guarded is not None and self._live_updater is not before
+        pre_marked = False
+        if defer_clear and guarded is not None:
+            if (
+                refusal := self._require_marker(project_name, writing=True)
+            ) is not None:
+                if clear_errors is not None:
+                    clear_errors.append(refusal)
+                return None, lambda *_args, **_kwargs: None
+            pre_marked = True
         ran = False
         succeeded = False
         last_succeeded = False
@@ -5502,9 +5544,15 @@ class MCPToolsRegistry:
             graph_incomplete: bool | None = None,
         ) -> str | None:
             if hydrated and hydration_purged != [0]:
+                self._live_updater = None
+                self._invalidate_graph_for(project_name)
+                if edits_remain:
+                    return cs.MCP_HYDRATION_PURGED_INCOMPLETE.format(
+                        project=project_name
+                    )
                 return None
             if not ran:
-                if hydrated and edits_remain is False:
+                if (hydrated or pre_marked) and edits_remain is False:
                     return self._require_marker_cleared(project_name)
                 return None
             if not defer_clear or graph_incomplete is not False:

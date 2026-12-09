@@ -18,6 +18,7 @@ from .crud_shared import (
     CLASS_CONTAINER_LABELS,
     CrudEnforcementContext,
     class_insertion_edit,
+    defined_names_in_scope,
     defined_names_in_snippet,
     detect_newline,
     enforce_crud,
@@ -151,6 +152,16 @@ class SymbolAdder:
             cs.CRUD_TARGET_UNKNOWN.format(target=target, project=self.project)
         )
 
+    @staticmethod
+    def _duplicate_snippet_names(names: list[str]) -> list[str]:
+        seen: set[str] = set()
+        duplicates: list[str] = []
+        for name in names:
+            if name in seen and name not in duplicates:
+                duplicates.append(name)
+            seen.add(name)
+        return duplicates
+
     def _check_collisions(
         self,
         target: str,
@@ -158,16 +169,11 @@ class SymbolAdder:
         names: list[str],
         *,
         rekeyed_owners: frozenset[str] = frozenset(),
+        local_names: frozenset[str] = frozenset(),
     ) -> tuple[list[str], tuple[str, ...]]:
         if not names:
             raise CrudRefused(cs.CRUD_NO_DEFINITION_IN_SOURCE)
-        seen: set[str] = set()
-        duplicate_in_snippet: list[str] = []
-        for name in names:
-            if name in seen and name not in duplicate_in_snippet:
-                duplicate_in_snippet.append(name)
-            seen.add(name)
-        if duplicate_in_snippet:
+        if duplicate_in_snippet := self._duplicate_snippet_names(names):
             raise CrudRefused(
                 cs.CRUD_NAME_COLLISION.format(
                     target=target, names=", ".join(duplicate_in_snippet)
@@ -177,6 +183,9 @@ class SymbolAdder:
         colliding: list[str] = []
         rekeyed_qns: list[str] = []
         for name, qn in zip(names, expected_qns, strict=True):
+            if name in local_names:
+                colliding.append(name)
+                continue
             existing = graph_query.definition(self.fetch_all, self.project, qn, None)
             if not existing["found"]:
                 continue
@@ -227,7 +236,12 @@ class SymbolAdder:
             existing_root=root,
             extra_imports=imports,
         )
-        expected_qns, _ = self._check_collisions(plan.scope_qn, plan.scope_qn, names)
+        local_names = frozenset(
+            defined_names_in_scope(root, plan.class_node if plan.is_class else None)
+        )
+        expected_qns, _ = self._check_collisions(
+            plan.scope_qn, plan.scope_qn, names, local_names=local_names
+        )
         newline = detect_newline(source)
         edits: list[SpanEdit] = []
         if imp_edit := import_insertion_edit(source, root, imports, newline):
@@ -298,7 +312,7 @@ class SymbolAdder:
                 message=cs.CRUD_ADD_PARSE_FAILED.format(files=plan.path),
             )
             return early, expected_qns, rekeyed_qns, (), "", "", ""
-        tx = EditTransaction(self.repo_root)
+        tx = EditTransaction(self.repo_root, project=self.project)
         tx.stage(plan.path, raw, expected_before=None)
         if dry_run:
             diff = tx.diff()
@@ -336,7 +350,7 @@ class SymbolAdder:
     ) -> tuple[AddSymbolReport | None, list[str], tuple[str, ...], str, str, str]:
         expected_qns = self._plan_existing(plan, source, imports, patcher)
         if dry_run:
-            tx = EditTransaction(self.repo_root)
+            tx = EditTransaction(self.repo_root, project=self.project)
             results = patcher.stage_into(tx)
             broken = [k for k, r in results.items() if r.parses is False]
             diff = tx.diff()
@@ -357,7 +371,7 @@ class SymbolAdder:
                 message=msg,
             )
             return early, expected_qns, (), "", "", ""
-        outcome, broken = _commit(patcher, self.repo_root, None)
+        outcome, broken = _commit(patcher, self.repo_root, None, project=self.project)
         if broken or outcome is None:
             early = AddSymbolReport(
                 target=target,

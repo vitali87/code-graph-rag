@@ -269,7 +269,9 @@ def _is_eligible_sibling_entry(
         or not entry.is_file()
     ):
         return False
-    if get_language_for_extension(entry.suffix) is None and not is_notebook_path(entry):
+    # Notebooks always carry their extension (`proj.name.ipynb`) and never
+    # compete with source modules for the bare module name (issue #2480).
+    if is_notebook_path(entry) or get_language_for_extension(entry.suffix) is None:
         return False
     exclude, unignore = filters
     return not should_skip_path(entry, repo_root, exclude, unignore, is_file=True)
@@ -726,6 +728,37 @@ def defined_names_in_snippet(
     return names
 
 
+def _py_assignment_target_name(child: Node) -> str | None:
+    if child.type != cs.TS_EXPRESSION_STATEMENT:
+        return None
+    for sub in child.named_children:
+        if sub.type != "assignment":
+            continue
+        left = sub.child_by_field_name(cs.FIELD_LEFT)
+        if left is not None and left.type == cs.TS_IDENTIFIER and left.text:
+            return left.text.decode(cs.ENCODING_UTF8, errors="replace")
+    return None
+
+
+def defined_names_in_scope(root: Node, class_node: Node | None = None) -> set[str]:
+    """Existing definition/binding names in the current parsed target scope."""
+    container = root
+    if class_node is not None:
+        container = class_node.child_by_field_name(cs.FIELD_BODY) or class_node
+    names: set[str] = set()
+    for child in container.named_children:
+        target = _unwrap_definition_node(child)
+        if target.type in _DEFINITION_NODE_TYPES and (
+            name := _extract_name_from_node(target)
+        ):
+            names.add(name)
+        elif target.type in _VAR_DECL_NODE_TYPES:
+            names.update(_extract_var_declarator_names(target))
+        elif bound := _py_assignment_target_name(child):
+            names.add(bound)
+    return names
+
+
 _TOP_LEVEL_IMPORT_TYPES = _IMPORT_TYPES | frozenset(
     {
         "import_declaration",
@@ -753,19 +786,27 @@ def _top_level_import_texts(root: Node, *, before_byte: int | None = None) -> se
     return texts
 
 
+def _anchor_after_child(source: bytes, child: Node, before_byte: int | None) -> int:
+    """Line end after `child`, or its statement end when `before_byte` shares that line."""
+    end = _line_end(source, child)
+    if before_byte is not None and end > before_byte:
+        return child.end_byte
+    return end
+
+
 def _import_anchor(source: bytes, root: Node, before_byte: int | None = None) -> int:
     prologue = _prologue_end(source, root)
     for child in root.children:
         if child.type in _PACKAGE_PROLOGUE_TYPES and (
             before_byte is None or child.end_byte <= before_byte
         ):
-            prologue = max(prologue, _line_end(source, child))
+            prologue = max(prologue, _anchor_after_child(source, child, before_byte))
     last_import = 0
     for child in root.children:
         if before_byte is not None and child.end_byte > before_byte:
             break
         if _is_top_level_import(child):
-            last_import = _line_end(source, child)
+            last_import = _anchor_after_child(source, child, before_byte)
     return last_import or prologue
 
 
@@ -1166,13 +1207,20 @@ class ReingestSkippedError(ReingestAborted):
 
 
 def _handle_unmeasured_crud(
-    ctx: CrudEnforcementContext, error: Exception
+    ctx: CrudEnforcementContext,
+    error: Exception,
+    *,
+    post_write: bool = False,
 ) -> CrudEnforced:
     is_skipped = isinstance(error, ReingestSkippedError)
     pre_write = (
-        error.pre_write
-        if isinstance(error, ReingestSkippedError)
-        else isinstance(error, ReingestAborted)
+        False
+        if post_write
+        else (
+            error.pre_write
+            if isinstance(error, ReingestSkippedError)
+            else isinstance(error, ReingestAborted)
+        )
     )
     verdict = (
         Verdict(ok=False, failures=(str(error),), affected_tests=(), delta=None)
@@ -1257,7 +1305,12 @@ def enforce_crud(ctx: CrudEnforcementContext) -> CrudEnforced:
         )
     except Exception as error:  # noqa: BLE001
         return _handle_unmeasured_crud(ctx._replace(reingest=repair_reingest), error)
-    verified_added = _verify_rekeyed_additions(ctx)
+    try:
+        verified_added = _verify_rekeyed_additions(ctx)
+    except Exception as error:  # noqa: BLE001
+        return _handle_unmeasured_crud(
+            ctx._replace(reingest=repair_reingest), error, post_write=True
+        )
     verdict = verify(ctx.expectation, delta, verified_added=verified_added)
     if verdict.ok or not ctx.strict:
         return CrudEnforced(True, ctx.message, verdict, verified_added=verified_added)
