@@ -305,6 +305,11 @@ def _git_escapes_project(cmd_parts: list[str], project_root: Path) -> tuple[bool
 
 
 def _git_target_escape(target: str, project_root: Path) -> str | None:
+    if cs.SHELL_FIND_EXEC_PLACEHOLDER in target:
+        return (
+            f"git repository target '{target}' contains a launcher substitution "
+            "placeholder that cannot be verified inside the project"
+        )
     # Joining onto the root is the platform's own absoluteness test: an
     # absolute target replaces the root outright, a relative one lands under
     # it. A `startswith("/")` check is POSIX-only: on Windows a rooted,
@@ -1346,6 +1351,173 @@ def _rg_exec_flag(cmd_parts: list[str]) -> str | None:
     return _program_naming_flag(cmd_parts, cs.SHELL_RG_EXEC_FLAGS)
 
 
+def _sort_exec_flag(cmd_parts: list[str]) -> str | None:
+    """Return a sort flag naming a program sort would execute (incl. GNU prefixes)."""
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_SORT:
+        return None
+
+    # Do not stop at `--`: GNU sort treats `--` as the value of a preceding
+    # value-taking option (`sort -o -- --compress-program=sh f`) and keeps
+    # parsing options after it. Scanning every argument matches
+    # `_program_naming_flag` and fails closed on every option-value form.
+    for arg in cmd_parts[1:]:
+        if not arg.startswith("--") or arg == "--":
+            continue
+        flag = _flag_name(arg)
+        if len(flag) >= cs.SHELL_SORT_EXEC_FLAG_MIN_ABBREV and any(
+            known.startswith(flag) for known in cs.SHELL_SORT_EXEC_FLAGS
+        ):
+            return flag
+
+    return _program_naming_flag(cmd_parts, cs.SHELL_SORT_EXEC_FLAGS)
+
+
+def _consume_uv_run_flag(rest: list[str], pos: int) -> int | None:
+    """Return the next index after a safe `uv run` option, or None if unsafe."""
+    tok = rest[pos]
+    flag = _flag_name(tok)
+    if flag in cs.SHELL_UV_SAFE_RUN_BOOLEAN_FLAGS and "=" not in tok:
+        return pos + 1
+    if flag not in cs.SHELL_UV_SAFE_RUN_VALUE_FLAGS:
+        return None
+    if "=" in tok:
+        return pos + 1
+    return pos + 2 if pos + 1 < len(rest) else None
+
+
+def _uv_run_launched_parts(rest: list[str]) -> tuple[bool, list[str] | None]:
+    pos = 0
+    while pos < len(rest):
+        tok = rest[pos]
+        if tok == "--":
+            pos += 1
+            break
+        if not tok.startswith("-"):
+            break
+        next_pos = _consume_uv_run_flag(rest, pos)
+        if next_pos is None:
+            return False, None
+        pos = next_pos
+    if pos >= len(rest):
+        return False, None
+    return True, rest[pos:]
+
+
+def _uv_launched_parts(cmd_parts: list[str]) -> tuple[bool, list[str] | None]:
+    """Parse `uv` args into `(allowed_without_launch, launched_cmd_parts)`.
+
+    Returns `(True, None)` for safe read-only uv subcommands (`uv --version`,
+    `uv tree`, `uv pip list`), `(True, parts)` when `uv run` launches a
+    vettable command, and `(False, None)` when any unmodeled or exec-capable
+    flag/subcommand is present (fail-closed).
+    """
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_UV:
+        return True, None
+
+    args = cmd_parts[1:]
+    index = 0
+    while index < len(args) and args[index].startswith("-"):
+        if args[index] not in cs.SHELL_UV_SAFE_GLOBAL_FLAGS:
+            return False, None
+        index += 1
+
+    if index >= len(args):
+        return True, None
+
+    subcmd = args[index]
+    rest = args[index + 1 :]
+    if subcmd in cs.SHELL_UV_SAFE_READ_SUBCOMMANDS:
+        return True, None
+    if subcmd == cs.SHELL_UV_SUBCMD_PIP:
+        return bool(rest and rest[0] in cs.SHELL_UV_SAFE_PIP_SUBCOMMANDS), None
+    if subcmd != cs.SHELL_UV_SUBCMD_RUN:
+        return False, None
+    return _uv_run_launched_parts(rest)
+
+
+def _is_find_exec_terminator(
+    cmd_parts: list[str], index: int, start: int, action: str
+) -> bool:
+    """Whether ``cmd_parts[index]`` terminates a ``find`` exec block.
+
+    ``;`` always terminates; GNU/POSIX ``find`` treats ``+`` as a batching
+    terminator only for ``-exec``/``-execdir`` immediately after ``{}``.
+    """
+    tok = cmd_parts[index]
+    if tok == cs.SHELL_FIND_EXEC_SEMICOLON:
+        return True
+    return (
+        tok == cs.SHELL_FIND_EXEC_PLUS
+        and action in cs.SHELL_FIND_PLUS_ACTIONS
+        and index > start
+        and cmd_parts[index - 1] == cs.SHELL_FIND_EXEC_PLACEHOLDER
+    )
+
+
+def _find_exec_entries(
+    cmd_parts: list[str],
+) -> list[tuple[str, list[str]]] | None:
+    """Extract ``(action, block)`` pairs for every ``find`` exec action."""
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_FIND:
+        return []
+
+    entries: list[tuple[str, list[str]]] = []
+    index = 1
+    while index < len(cmd_parts):
+        action = cmd_parts[index]
+        if action not in cs.SHELL_FIND_EXEC_ACTIONS:
+            index += 1
+            continue
+        index += 1
+        start = index
+        while index < len(cmd_parts) and not _is_find_exec_terminator(
+            cmd_parts, index, start, action
+        ):
+            index += 1
+        if index >= len(cmd_parts) or index == start:
+            return None
+        entries.append((action, cmd_parts[start:index]))
+        index += 1
+    return entries
+
+
+def _find_exec_commands(cmd_parts: list[str]) -> list[list[str]] | None:
+    """Extract every `-exec`/`-execdir`/`-ok`/`-okdir` command block from `find`.
+
+    Returns `None` if an exec action is empty or lacks a valid terminator.
+    """
+    entries = _find_exec_entries(cmd_parts)
+    return None if entries is None else [block for _, block in entries]
+
+
+def _git_repo_location_target(block: list[str], idx: int) -> str:
+    part = block[idx]
+    if "=" in part and _flag_name(part) in cs.SHELL_GIT_REPO_LOCATION_FLAGS:
+        return part.split("=", 1)[1]
+    if part in cs.SHELL_GIT_REPO_LOCATION_FLAGS and idx + 1 < len(block):
+        return block[idx + 1]
+    return ""
+
+
+def _find_exec_git_escape_reason(action: str, block: list[str]) -> str | None:
+    """Reject ``find`` exec blocks that can redirect ``git`` outside the project."""
+    if action in cs.SHELL_FIND_CWD_ACTIONS and cs.SHELL_CMD_GIT in block:
+        return (
+            f"find {action} changes working directory to matched paths, so git "
+            "repository containment cannot be verified"
+        )
+    if block[0] != cs.SHELL_CMD_GIT:
+        return None
+    for idx in range(1, len(block)):
+        target = _git_repo_location_target(block, idx)
+        if cs.SHELL_FIND_EXEC_PLACEHOLDER in target:
+            return (
+                f"git repository target '{target}' contains a find substitution "
+                "placeholder that cannot be verified inside the project"
+            )
+    return None
+
+
 def _is_dangerous_command(
     cmd_parts: list[str], full_segment: str, bypass_allowlist: bool = False
 ) -> tuple[bool, str]:
@@ -1372,6 +1544,9 @@ def _is_dangerous_command(
     if flag := _rg_exec_flag(cmd_parts):
         return True, f"rg {flag} names a program rg will run"
 
+    if flag := _sort_exec_flag(cmd_parts):
+        return True, f"sort {flag} names a program sort will run"
+
     if construct := _sed_exec_construct(cmd_parts):
         return True, f"sed can run a command or write a file via {construct}"
 
@@ -1394,26 +1569,55 @@ def _unconfined_launcher_reason(
     cmd_parts: list[str], bypass_allowlist: bool
 ) -> str | None:
     base_cmd = cmd_parts[0]
-    if not bypass_allowlist or base_cmd not in cs.SHELL_LAUNCHER_COMMANDS:
+    if base_cmd not in cs.SHELL_LAUNCHER_COMMANDS:
         return None
 
-    # Two launchers state what they will run and can be vetted even here;
-    # the rest take no inspectable argument and are blocked outright.
-    # `find` launches a program only via a mutating action, so read-only
-    # find stays usable under yolo -- the point of yolo is unattended work.
+    # Launcher confinement applies in BOTH interactive and YOLO modes: an
+    # allowlisted launcher must never reach an unvetted interpreter.
     if base_cmd == cs.SHELL_CMD_XARGS:
         confined = _xargs_launch_confined(cmd_parts, bypass_allowlist)
     elif base_cmd == cs.SHELL_CMD_FIND:
-        confined = not _find_requires_approval(cmd_parts)
+        if bypass_allowlist:
+            confined = not _find_requires_approval(cmd_parts)
+        else:
+            confined = _find_exec_confined(cmd_parts, bypass_allowlist)
+    elif base_cmd == cs.SHELL_CMD_UV and not bypass_allowlist:
+        confined = _uv_launch_confined(cmd_parts, bypass_allowlist)
     else:
         confined = False
 
     if not confined:
         return (
-            f"{base_cmd} launches arbitrary programs; blocked when the "
-            "allowlist is bypassed"
+            f"{base_cmd} launches arbitrary programs; blocked by launcher confinement"
         )
     return None
+
+
+def _uv_launch_confined(cmd_parts: list[str], bypass_allowlist: bool) -> bool:
+    ok, launched = _uv_launched_parts(cmd_parts)
+    if not ok:
+        return False
+    if launched is None:
+        return True
+    nested_dangerous, _ = _is_dangerous_command(
+        launched, shlex.join(launched), bypass_allowlist
+    )
+    return launched[0] in settings.SHELL_COMMAND_ALLOWLIST and not nested_dangerous
+
+
+def _find_exec_confined(cmd_parts: list[str], bypass_allowlist: bool) -> bool:
+    entries = _find_exec_entries(cmd_parts)
+    if entries is None:
+        return False
+    for action, block in entries:
+        if _find_exec_git_escape_reason(action, block):
+            return False
+        nested_dangerous, _ = _is_dangerous_command(
+            block, shlex.join(block), bypass_allowlist
+        )
+        if block[0] not in settings.SHELL_COMMAND_ALLOWLIST or nested_dangerous:
+            return False
+    return True
 
 
 def _xargs_launch_confined(cmd_parts: list[str], bypass_allowlist: bool) -> bool:
@@ -1436,6 +1640,25 @@ def _xargs_launch_confined(cmd_parts: list[str], bypass_allowlist: bool) -> bool
     return (
         launched_parts[0] in settings.SHELL_COMMAND_ALLOWLIST and not nested_dangerous
     )
+
+
+def _validate_launcher_launches(
+    cmd_parts: list[str],
+    available_commands: str,
+    bypass_allowlist: bool,
+    depth: int,
+    project_root: Path | None,
+) -> str | None:
+    for validator in (
+        _validate_xargs_launch,
+        _validate_uv_launch,
+        _validate_find_exec_launch,
+    ):
+        if refusal := validator(
+            cmd_parts, available_commands, bypass_allowlist, depth, project_root
+        ):
+            return refusal
+    return None
 
 
 def _validate_segment(
@@ -1487,7 +1710,7 @@ def _validate_segment(
             cmd=base_cmd, suggestion=suggestion, available=available_commands
         )
 
-    if refusal := _validate_xargs_launch(
+    if refusal := _validate_launcher_launches(
         cmd_parts, available_commands, bypass_allowlist, _depth, project_root
     ):
         return refusal
@@ -1553,6 +1776,59 @@ def _validate_xargs_launch(
         depth + 1,
         project_root,
     )
+
+
+def _validate_uv_launch(
+    cmd_parts: list[str],
+    available_commands: str,
+    bypass_allowlist: bool,
+    depth: int,
+    project_root: Path | None,
+) -> str | None:
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_UV or bypass_allowlist:
+        return None
+    ok, launched = _uv_launched_parts(cmd_parts)
+    if not ok:
+        return te.COMMAND_DANGEROUS_BLOCKED.format(
+            cmd=cmd_parts[0], reason=cs.SHELL_UV_UNCONFINED_REASON
+        )
+    if launched is None:
+        return None
+    return _validate_segment(
+        shlex.join(launched),
+        available_commands,
+        bypass_allowlist,
+        depth + 1,
+        project_root,
+    )
+
+
+def _validate_find_exec_launch(
+    cmd_parts: list[str],
+    available_commands: str,
+    bypass_allowlist: bool,
+    depth: int,
+    project_root: Path | None,
+) -> str | None:
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_FIND or bypass_allowlist:
+        return None
+    entries = _find_exec_entries(cmd_parts)
+    if entries is None:
+        return te.COMMAND_DANGEROUS_BLOCKED.format(
+            cmd=cmd_parts[0], reason=cs.SHELL_FIND_UNTERMINATED_EXEC_REASON
+        )
+    for action, block in entries:
+        if reason := _find_exec_git_escape_reason(action, block):
+            return te.COMMAND_DANGEROUS_BLOCKED.format(cmd=block[0], reason=reason)
+        if refusal := _validate_segment(
+            shlex.join(block),
+            available_commands,
+            bypass_allowlist,
+            depth + 1,
+            project_root,
+        ):
+            return refusal
+    return None
 
 
 def _has_redirect_operators(parts: list[str]) -> bool:
