@@ -3,12 +3,13 @@
 //! and `test_go_implicit_interfaces.py`, the long chains and cascades timed.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    compatible, embedded_method_links, full_method_sets, method_key, Alternatives, Decider,
-    MethodSet, Ordered, Signature,
+    candidates, compatible, covering, definers, embedded_method_links, full_method_sets,
+    method_key, Alternatives, BuildSet, Decider, MethodSet, Ordered, Signature, TypeMethods,
 };
 use crate::engine::go::builds::{all_of, any_of, header_constraint, name_constraint, negate, Expr};
 
@@ -69,6 +70,42 @@ fn an_exported_name_has_no_package() {
     );
     assert_eq!(method_key("\u{c9}crire", "p:p").0, "");
     assert_eq!(method_key("", "p:p"), ("p:p".to_owned(), String::new()));
+}
+
+#[test]
+fn only_the_types_defining_a_sets_rarest_method_are_asked_whether_they_cover_it() {
+    // 200 types define `AlphaCommon` and one of them `ZetaRare` too. Starting
+    // from the set's smallest method name asks all 201 about an interface
+    // that wants both (#3823); its rarest method names the one type that can.
+    let common = method_key("AlphaCommon", "p");
+    let rare = method_key("ZetaRare", "p");
+    let signatures = vec![Arc::new(signature(&[], &[], &[]))];
+    let names: Vec<String> = (0..200).map(|k| format!("proj.p.T{k}")).collect();
+    let mut types: Vec<(&str, TypeMethods)> = names
+        .iter()
+        .map(|name| (name.as_str(), HashMap::from([(&common, &signatures)])))
+        .collect();
+    types.push((
+        "proj.p.Match",
+        HashMap::from([(&common, &signatures), (&rare, &signatures)]),
+    ));
+    let set = BuildSet {
+        methods: vec![
+            (common.clone(), signatures.clone()),
+            (rare.clone(), signatures.clone()),
+        ],
+        builds: Expr::always(),
+    };
+
+    let asked = candidates(&[&set], &definers(&types), &types);
+
+    assert_eq!(asked, BTreeSet::from(["proj.p.Match"]));
+    let interfaces = HashMap::from([("proj.p.Iface".to_owned(), Some(Rc::new(vec![set])))]);
+    let found: Vec<(&str, &str)> = covering(&interfaces, &types)
+        .into_iter()
+        .map(|(type_qn, interface_qn, _)| (type_qn, interface_qn))
+        .collect();
+    assert_eq!(found, vec![("proj.p.Match", "proj.p.Iface")]);
 }
 
 fn one(name: &str) -> MethodSet {

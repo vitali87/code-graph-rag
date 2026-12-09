@@ -30,8 +30,8 @@ use super::builds::{all_of, any_of, file_constraint, negate, Expr};
 use super::index::{is_test_file, package_key, InterfaceDecl, MethodSpec, TEST_STEM_SUFFIX};
 use super::interfaces::{
     builtin_interface, covering, embedded_method_links, full_method_sets, method_key, satisfies,
-    Alternatives, BuildSet, Decider, FullMethodSets, MethodKey, MethodSet, Ordered, Sig, Signature,
-    TypeMethods, PREDECLARED_ALIASES, PREDECLARED_TYPES,
+    Alternatives, BuildSet, Covered, Decider, FullMethodSets, MethodKey, MethodSet, Ordered, Sig,
+    Signature, TypeMethods, PREDECLARED_ALIASES, PREDECLARED_TYPES,
 };
 use crate::engine::merge::registry::last_part;
 use crate::engine::merge::{Label, Position, ProjectIndex};
@@ -510,12 +510,14 @@ impl<'a> Linker<'a> {
             memo: HashMap::new(),
         };
         let types = implementer_types(index, &owners);
-        let guessed = self.link_implicit(&mut pairs, facts, &compared, &types);
+        // Once for both readers, as Python does (#3823).
+        let covered = covering(&full.sets, &types);
+        let guessed = self.link_implicit(&mut pairs, facts, &compared, &covered);
         let implementers = implementers(&proven, &guessed);
         self.link_overrides(&mut pairs, &implementers, &guessed);
         self.link_embedded_methods(&embeds, &owners, &files);
         self.record_pair_builds(&mut pairs, &implementers);
-        self.record_implementers_unknown(&mut pairs, &types);
+        self.record_implementers_unknown(&mut pairs, &covered);
     }
 
     /// `_record_go_builtin_shadows`: the predeclared names each package
@@ -860,7 +862,7 @@ impl<'a> Linker<'a> {
         pairs: &mut PairBuilds<'_>,
         facts: &Facts,
         compared: &HashSet<&str>,
-        types: &[(&str, TypeMethods<'_>)],
+        covered: &[Covered<'_>],
     ) -> Vec<(String, String)> {
         let full = pairs.sets;
         // An interface whose method set differs between builds: the one
@@ -874,7 +876,7 @@ impl<'a> Linker<'a> {
         );
         let mut found: Vec<(String, String)> = Vec::new();
         let mut seen: HashSet<(&str, &str)> = HashSet::new();
-        for (type_qn, interface_qn, set) in covering(&full.sets, types) {
+        for &(type_qn, interface_qn, set) in covered {
             if seen.contains(&(type_qn, interface_qn)) {
                 continue;
             }
@@ -1218,11 +1220,7 @@ impl<'a> Linker<'a> {
 
     /// `_record_go_implementers_unknown`: each interface's mark, written on
     /// every interface so a sync clears one that no longer holds.
-    fn record_implementers_unknown(
-        &mut self,
-        pairs: &mut PairBuilds<'_>,
-        types: &[(&str, TypeMethods<'_>)],
-    ) {
+    fn record_implementers_unknown(&mut self, pairs: &mut PairBuilds<'_>, covered: &[Covered<'_>]) {
         let full = pairs.sets;
         let mut unknown: HashMap<&str, &'static str> = HashMap::new();
         for (interface_qn, sets) in &full.sets {
@@ -1235,7 +1233,7 @@ impl<'a> Linker<'a> {
                 unknown.insert(interface_qn.as_str(), reason);
             }
         }
-        for (type_qn, interface_qn, set) in covering(&full.sets, types) {
+        for &(type_qn, interface_qn, set) in covered {
             if !unknown.contains_key(interface_qn) && pairs.undecided(self, type_qn, set) {
                 unknown.insert(interface_qn, UNKNOWN_CONSTRAINT);
             }
