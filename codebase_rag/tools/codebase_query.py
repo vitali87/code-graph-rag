@@ -107,9 +107,7 @@ def _ascii_upper(text: str) -> str:
 
 # Entity aliases inspected by `labels(n)` so `RETURN a.qualified_name, labels(b)`
 # still requires `b.qualified_name` attribution.
-_LABELS_ENTITY_CI_RE = re.compile(
-    r"\bLABELS\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)", re.IGNORECASE
-)
+_LABELS_ENTITY_CI_RE = re.compile(r"\bLABELS\(\s*([A-Z_]\w*)\s*\)", re.IGNORECASE)
 _LEADING_DISTINCT_RE = re.compile(rf"^{cs.CYPHER_DISTINCT_KEYWORD}\s+")
 # Match a single whitespace character before `AS` so leading blanked string
 # literals in `projection` are not consumed into the `AS` separator span.
