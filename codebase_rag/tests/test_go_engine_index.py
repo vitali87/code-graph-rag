@@ -145,6 +145,23 @@ CORNERS: dict[str, dict[str, str]] = {
             'package app\n\nimport "example.com/m"\n\nfunc Run() { m.Helper() }\n'
         ),
     },
+    # A C# class of `namespace Util` in `Core.cs` is `demo.Core.Util.Helper`,
+    # extending the name of the Go module `Core/Util.go`: still C#'s, which
+    # the hand-back must keep (#3944 review).
+    "namespace_beside_a_go_module": {
+        "Core.cs": (
+            "namespace Util {\n    public class Helper {\n"
+            "        public void Run() {}\n    }\n}\n"
+        ),
+        "Core/Util.go": "package util\n\nfunc F() {}\n",
+    },
+    # A Go method's receiver named like a Python class beside the package:
+    # only the Go type takes it (#3944 review).
+    "receiver_beside_a_python_class": {
+        "a.py": "class T:\n    pass\n",
+        "z.go": "package m\n\ntype T struct{}\n",
+        "m.go": "package m\n\nfunc (T) M() {}\n",
+    },
     **{f"handoff_{name}": files for name, files in GO_SECTION_FIXTURES.items()},
 }
 

@@ -10,7 +10,11 @@ from tree_sitter import Node
 
 from .. import constants as cs
 from .. import logs as ls
-from ..language_spec import LANGUAGE_FQN_SPECS, LanguageSpec
+from ..language_spec import (
+    LANGUAGE_FQN_SPECS,
+    LanguageSpec,
+    get_language_for_extension,
+)
 from ..types_defs import (
     ASTNode,
     CppClassLookup,
@@ -1528,6 +1532,14 @@ class FunctionIngestMixin:
         # declaration is additionally compiled only under `go test`, so it is
         # invisible to non-test files even inside the same package.
         type_file = self.module_qn_to_file_path.get(type_module)
+        # Only a Go type takes a Go method: `class T` of an `a.py` beside the
+        # package's `type T` is no receiver, and the Rust engine, which reads
+        # Go's files alone, never offers it (#3944 review).
+        if (
+            type_file is not None
+            and get_language_for_extension(type_file.suffix) != cs.SupportedLanguage.GO
+        ):
+            return False
         method_is_test = method_file is not None and method_file.stem.endswith(
             cs.GO_TEST_FILE_SUFFIX
         )

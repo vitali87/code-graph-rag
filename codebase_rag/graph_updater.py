@@ -3272,6 +3272,8 @@ class GraphUpdater:
                 methods=dp.go_methods,
                 return_types=dp.go_function_return_types,
                 builds=dp.go_builds,
+                class_owners=dp.class_owner_module,
+                locations=dp.function_locations,
             ),
         )
 
