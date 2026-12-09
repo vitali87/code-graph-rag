@@ -371,7 +371,9 @@ class SymbolAdder:
                 message=msg,
             )
             return early, expected_qns, (), "", "", ""
-        outcome, broken = _commit(patcher, self.repo_root, None, project=self.project)
+        outcome, broken = _commit(
+            patcher, self.repo_root, None, project=self.project, check_unchanged=True
+        )
         if broken or outcome is None:
             early = AddSymbolReport(
                 target=target,

@@ -1250,7 +1250,7 @@ class TestCrudEdgeCasesFromReviews:
             )
             tx = EditTransaction(repo)
             with pytest.raises(TransactionConflict):
-                patcher.stage_into(tx)
+                patcher.stage_into(tx, check_unchanged=True)
             tx.rollback()
 
             # Staging a new file when another process already created it raises TransactionConflict.

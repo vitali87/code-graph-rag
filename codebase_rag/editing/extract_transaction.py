@@ -35,9 +35,11 @@ def _commit(
     repo_root: Path,
     verifier: Callable[[StagedTree], VerificationResult | bool | None] | None,
     project: str | None = None,
+    *,
+    check_unchanged: bool = False,
 ) -> tuple[TransactionOutcome | None, list[str]]:
     tx = EditTransaction(repo_root, project=project)
-    results = patcher.stage_into(tx)
+    results = patcher.stage_into(tx, check_unchanged=check_unchanged)
     broken = [key for key, result in results.items() if result.parses is False]
     if broken:
         tx.rollback()

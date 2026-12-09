@@ -5543,7 +5543,9 @@ class MCPToolsRegistry:
             *,
             graph_incomplete: bool | None = None,
         ) -> str | None:
-            if hydrated and hydration_purged != [0]:
+            if hydrated and any(
+                isinstance(count, int) and count > 0 for count in hydration_purged
+            ):
                 self._live_updater = None
                 self._invalidate_graph_for(project_name)
                 if edits_remain:

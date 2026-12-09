@@ -483,7 +483,7 @@ class SignatureChanger:
         try:
             for edit in edits:
                 planned.replace_span(edit.path, edit.span, edit.text)
-            results = planned.stage_into(tx, check_unchanged=False)
+            results = planned.stage_into(tx)
         except PatcherError as error:
             # A plan the patcher cannot apply (an overlap the folding did
             # not foresee) is a refusal, never a traceback past the tool.

@@ -588,7 +588,7 @@ class Patcher:
         return results
 
     def stage_into(
-        self, transaction: _Stager, *, check_unchanged: bool = True
+        self, transaction: _Stager, *, check_unchanged: bool = False
     ) -> dict[str, PatchResult]:
         """Apply, then stage every result that still parses into `transaction`.
 

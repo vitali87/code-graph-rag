@@ -681,7 +681,9 @@ class SymbolDeleter:
 
     def apply(self, qn: str, force: bool = False) -> DeleteSymbolReport:
         path, usages, removed_imports, patcher = self._plan(qn, force)
-        outcome, broken = _commit(patcher, self.repo_root, None, project=self.project)
+        outcome, broken = _commit(
+            patcher, self.repo_root, None, project=self.project, check_unchanged=True
+        )
         if broken or outcome is None:
             return DeleteSymbolReport(
                 qualified_name=qn,
