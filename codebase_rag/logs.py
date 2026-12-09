@@ -469,6 +469,10 @@ CGR_INSTRUCTIONS_UNAPPROVED = (
 CGR_INSTRUCTIONS_STORE_UNREADABLE = (
     "Ignoring unreadable instruction approvals {path}: {error}"
 )
+CGR_FILE_SKIPPED_SYMLINK = "Skipping symlink {path}: symlinks are not allowed here"
+CGR_FILE_SKIPPED_NON_REGULAR = "Skipping non-regular file {path}"
+CGR_FILE_SKIPPED_OUTSIDE_REPO = "Skipping {path}: resolves outside repository root"
+CGR_FILE_SKIPPED_TOO_LARGE = "Skipping {path}: exceeds the {limit}-byte safety limit"
 
 # File watcher logs
 WATCHER_ACTIVE = "File watcher is now active."
