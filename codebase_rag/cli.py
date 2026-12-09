@@ -1721,7 +1721,7 @@ def index(
 
 
 @app.command(
-    name=ch.CLICommandName.WATCH,
+    name=ch.CLICommandName.WATCH.value,
     help=ch.CMD_WATCH,
     short_help=ch.CMD_WATCH,
     epilog=ch.EXAMPLES_WATCH,
@@ -1790,7 +1790,7 @@ def watch_command(
 
 
 @app.command(
-    name="verify-index",
+    name=ch.CLICommandName.VERIFY_INDEX.value,
     help=ch.CMD_VERIFY_INDEX,
     short_help=ch.CMD_VERIFY_INDEX,
     rich_help_panel=ch.PANEL_GRAPH,
@@ -1816,7 +1816,7 @@ def verify_index_command(
 
 
 @app.command(
-    name="diff-index",
+    name=ch.CLICommandName.DIFF_INDEX.value,
     help=ch.CMD_DIFF_INDEX,
     short_help=ch.CMD_DIFF_INDEX,
     rich_help_panel=ch.PANEL_GRAPH,
@@ -2051,7 +2051,7 @@ def _mcp_server_notice(message: str) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.MCP_SERVER,
+    name=ch.CLICommandName.MCP_SERVER.value,
     help=ch.CMD_MCP_SERVER,
     short_help=ch.CMD_MCP_SERVER,
     epilog=ch.EXAMPLES_MCP_SERVER,
@@ -2109,7 +2109,7 @@ def mcp_server(
 
 
 @app.command(
-    name=ch.CLICommandName.GRAPH_LOADER,
+    name=ch.CLICommandName.GRAPH_LOADER.value,
     help=ch.CMD_GRAPH_LOADER,
     short_help=ch.CMD_GRAPH_LOADER,
     epilog=ch.EXAMPLES_GRAPH_LOADER,
@@ -2174,7 +2174,7 @@ def _run_delegated_group(group: click.Group, ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.LANGUAGE,
+    name=ch.CLICommandName.LANGUAGE.value,
     help=ch.CMD_LANGUAGE,
     short_help=ch.CMD_LANGUAGE,
     add_help_option=False,
@@ -2186,7 +2186,7 @@ def language_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.DAEMON,
+    name=ch.CLICommandName.DAEMON.value,
     help=ch.CMD_DAEMON,
     short_help=ch.CMD_DAEMON,
     add_help_option=False,
@@ -2198,7 +2198,7 @@ def daemon_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.WORKSPACE,
+    name=ch.CLICommandName.WORKSPACE.value,
     help=ch.CMD_WORKSPACE,
     short_help=ch.CMD_WORKSPACE,
     add_help_option=False,
@@ -2210,7 +2210,7 @@ def workspace_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.TRACE,
+    name=ch.CLICommandName.TRACE.value,
     help=ch.CMD_TRACE,
     short_help=ch.CMD_TRACE,
     add_help_option=False,
@@ -2222,7 +2222,7 @@ def trace_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.EDITS,
+    name=ch.CLICommandName.EDITS.value,
     help=ch.CMD_EDITS,
     short_help=ch.CMD_EDITS,
     add_help_option=False,
@@ -2234,7 +2234,7 @@ def edits_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.GRAPH,
+    name=ch.CLICommandName.GRAPH.value,
     help=ch.CMD_GRAPH,
     short_help=ch.CMD_GRAPH,
     add_help_option=False,
@@ -2246,7 +2246,7 @@ def graph_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.PORT,
+    name=ch.CLICommandName.PORT.value,
     help=ch.CMD_PORT,
     short_help=ch.CMD_PORT,
     add_help_option=False,
@@ -2258,7 +2258,7 @@ def port_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.CHECK,
+    name=ch.CLICommandName.CHECK.value,
     help=ch.CMD_CHECK,
     short_help=ch.CMD_CHECK,
     epilog=ch.EXAMPLES_CHECK,
@@ -2386,7 +2386,7 @@ def _mark_edit_partial(marker: "WriteMarker", project_name: str) -> str | None:
 
 
 @app.command(
-    name=ch.CLICommandName.RENAME,
+    name=ch.CLICommandName.RENAME.value,
     help=ch.CMD_RENAME,
     short_help=ch.CMD_RENAME,
     epilog=ch.EXAMPLES_RENAME,
@@ -2472,7 +2472,7 @@ def rename_command(
 
 
 @app.command(
-    name=ch.CLICommandName.MOVE,
+    name=ch.CLICommandName.MOVE.value,
     help=ch.CMD_MOVE,
     short_help=ch.CMD_MOVE,
     epilog=ch.EXAMPLES_MOVE,
@@ -2565,7 +2565,7 @@ def _emit_edit_report(
 
 
 @app.command(
-    name=ch.CLICommandName.EXTRACT,
+    name=ch.CLICommandName.EXTRACT.value,
     help=ch.CMD_EXTRACT,
     short_help=ch.CMD_EXTRACT,
     epilog=ch.EXAMPLES_EXTRACT,
@@ -2635,7 +2635,7 @@ def extract_command(
 
 
 @app.command(
-    name=ch.CLICommandName.INLINE,
+    name=ch.CLICommandName.INLINE.value,
     help=ch.CMD_INLINE,
     short_help=ch.CMD_INLINE,
     epilog=ch.EXAMPLES_INLINE,
@@ -2712,7 +2712,7 @@ def _read_crud_source(source: str | None, source_file: Path | None) -> str:
 
 
 @app.command(
-    name=ch.CLICommandName.ADD_SYMBOL,
+    name=ch.CLICommandName.ADD_SYMBOL.value,
     help=ch.CMD_ADD_SYMBOL,
     short_help=ch.CMD_ADD_SYMBOL,
     epilog=ch.EXAMPLES_ADD_SYMBOL,
@@ -2793,7 +2793,7 @@ def add_symbol_command(
 
 
 @app.command(
-    name=ch.CLICommandName.REPLACE_SYMBOL,
+    name=ch.CLICommandName.REPLACE_SYMBOL.value,
     help=ch.CMD_REPLACE_SYMBOL,
     short_help=ch.CMD_REPLACE_SYMBOL,
     epilog=ch.EXAMPLES_REPLACE_SYMBOL,
@@ -2872,7 +2872,7 @@ def replace_symbol_command(
 
 
 @app.command(
-    name=ch.CLICommandName.DELETE_SYMBOL,
+    name=ch.CLICommandName.DELETE_SYMBOL.value,
     help=ch.CMD_DELETE_SYMBOL,
     short_help=ch.CMD_DELETE_SYMBOL,
     epilog=ch.EXAMPLES_DELETE_SYMBOL,
@@ -2948,7 +2948,7 @@ def delete_symbol_command(
 
 
 @app.command(
-    name=ch.CLICommandName.CHANGE_SIGNATURE,
+    name=ch.CLICommandName.CHANGE_SIGNATURE.value,
     help=ch.CMD_CHANGE_SIGNATURE,
     short_help=ch.CMD_CHANGE_SIGNATURE,
     epilog=ch.EXAMPLES_CHANGE_SIGNATURE,
@@ -3048,7 +3048,7 @@ def change_signature_command(
 
 
 @app.command(
-    name=ch.CLICommandName.HELP,
+    name=ch.CLICommandName.HELP.value,
     help=ch.CMD_HELP,
     short_help=ch.CMD_HELP,
     epilog=ch.EXAMPLES_HELP,
@@ -3090,7 +3090,7 @@ def help_command(
 
 
 @app.command(
-    name=ch.CLICommandName.STOP,
+    name=ch.CLICommandName.STOP.value,
     help=ch.CMD_STOP,
     short_help=ch.CMD_STOP,
     rich_help_panel=ch.PANEL_MANAGE,
@@ -3106,7 +3106,7 @@ def stop_command() -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.STATUS,
+    name=ch.CLICommandName.STATUS.value,
     help=ch.CMD_STATUS,
     short_help=ch.CMD_STATUS,
     rich_help_panel=ch.PANEL_MANAGE,
@@ -3236,7 +3236,7 @@ def _sync_row(sync: ProjectSync, root_missing: bool = False) -> str:
 
 
 @app.command(
-    name=ch.CLICommandName.DOCTOR,
+    name=ch.CLICommandName.DOCTOR.value,
     help=ch.CMD_DOCTOR,
     short_help=ch.CMD_DOCTOR,
     rich_help_panel=ch.PANEL_MANAGE,
@@ -3329,7 +3329,7 @@ def _build_stats_table(
 
 
 @app.command(
-    name=ch.CLICommandName.CONTEXT,
+    name=ch.CLICommandName.CONTEXT.value,
     help=ch.CMD_CONTEXT,
     short_help=ch.CMD_CONTEXT,
     epilog=ch.EXAMPLES_CONTEXT,
@@ -3414,7 +3414,7 @@ def context_command(
 
 
 @app.command(
-    name=ch.CLICommandName.STATS,
+    name=ch.CLICommandName.STATS.value,
     help=ch.CMD_STATS,
     short_help=ch.CMD_STATS,
     epilog=ch.EXAMPLES_STATS,
@@ -3814,7 +3814,7 @@ def _refuse_without_endpoint_data(error: ex.EndpointDataMissingError) -> NoRetur
 
 
 @app.command(
-    name=ch.CLICommandName.DEAD_CODE,
+    name=ch.CLICommandName.DEAD_CODE.value,
     help=ch.DESC_DEAD_CODE,
     short_help=ch.CMD_DEAD_CODE,
     epilog=ch.EXAMPLES_DEAD_CODE,
@@ -4251,7 +4251,7 @@ def _open_duplicate_group(
 
 
 @app.command(
-    name=ch.CLICommandName.DUPLICATES,
+    name=ch.CLICommandName.DUPLICATES.value,
     help=ch.DESC_DUPLICATES,
     short_help=ch.CMD_DUPLICATES,
     epilog=ch.EXAMPLES_DUPLICATES,
@@ -4380,7 +4380,7 @@ def _project_to_delete(explicit: str | None, repo: Path | None) -> str:
 
 
 @app.command(
-    name=ch.CLICommandName.DELETE_PROJECT,
+    name=ch.CLICommandName.DELETE_PROJECT.value,
     help=ch.CMD_DELETE_PROJECT,
     short_help=ch.CMD_DELETE_PROJECT,
     epilog=ch.EXAMPLES_DELETE_PROJECT,
@@ -4719,7 +4719,7 @@ def _delete_pruned_vectors(
 
 
 @app.command(
-    name=ch.CLICommandName.PRUNE,
+    name=ch.CLICommandName.PRUNE.value,
     help=ch.CMD_PRUNE,
     short_help=ch.CMD_PRUNE,
     epilog=ch.EXAMPLES_PRUNE,

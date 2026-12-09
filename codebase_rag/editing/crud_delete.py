@@ -59,6 +59,28 @@ _DELETE_REQUIRED_RELS = frozenset(
 )
 
 
+def _trim_preceding_blank_lines(source: bytes, start: int, end: int) -> int:
+    """Reclaim orphan blank separator lines before a deleted final symbol (#3934).
+
+    When the deleted span starts at a line boundary and nothing but whitespace
+    (or a closing container brace `}`) follows it, walk `start` back over
+    immediately preceding blank lines so `add_symbol` followed by `delete_symbol`
+    restores the file byte-for-byte.
+    """
+    if start == 0 or source[start - 1 : start] != b"\n":
+        return start
+    trailing = source[end:].lstrip(b" \t\r\n")
+    if trailing and not trailing.startswith(b"}"):
+        return start
+    pos = start
+    while pos > 0:
+        line_start = source.rfind(b"\n", 0, pos - 1) + 1
+        if source[line_start:pos].strip():
+            break
+        pos = line_start
+    return pos
+
+
 def _is_inside_deleted(owner: str, qn: str) -> bool:
     return owner == qn or owner.startswith(f"{qn}{cs.SEPARATOR_DOT}")
 
@@ -576,6 +598,8 @@ class SymbolDeleter:
                 target.path, (cut.start, cut.end), f"{indent}pass{newline}"
             )
         else:
+            start = _trim_preceding_blank_lines(source, cut.start, cut.end)
+            cut = SpanEdit(start, cut.end, b"")
             patcher.replace_span(target.path, (cut.start, cut.end), "")
         if not target.is_module_level:
             return []

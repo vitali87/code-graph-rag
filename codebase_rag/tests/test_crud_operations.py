@@ -2285,3 +2285,136 @@ class TestCrudEdgeCasesFromReviews:
             assert registry._persisted_incomplete(project) is False
         finally:
             ingestor.__exit__(None, None, None)
+
+    def test_delete_symbol_trims_orphan_blank_separator_lines_round_trip(
+        self, tmp_path: Path
+    ) -> None:
+        """add_symbol -> delete_symbol leaves LF/CRLF modules and classes byte-identical (#3934)."""
+        repo = tmp_path / "rt_proj"
+        repo.mkdir()
+        py_lf = b"def existing(x: int) -> int:\n    return x + 1\n"
+        py_crlf = b"def existing(x: int) -> int:\r\n    return x + 1\r\n"
+        py_cls = b"class Service:\n    def ping(self) -> bool:\n        return True\n"
+        py_mid = (
+            b"def first() -> int:\n"
+            b"    return 1\n"
+            b"\n\n"
+            b"def middle() -> int:\n"
+            b"    return 2\n"
+            b"\n\n"
+            b"def last() -> int:\n"
+            b"    return 3\n"
+        )
+        ts_cls = (
+            b"export class Calc {\n"
+            b"  add(a: number): number {\n"
+            b"    return a + 1;\n"
+            b"  }\n"
+            b"}\n"
+        )
+        (repo / "mod_lf.py").write_bytes(py_lf)
+        (repo / "mod_crlf.py").write_bytes(py_crlf)
+        (repo / "svc.py").write_bytes(py_cls)
+        (repo / "mid.py").write_bytes(py_mid)
+        (repo / "calc.ts").write_bytes(ts_cls)
+
+        ingestor, updater, project = _index_repo(repo, tmp_path / "rt.db")
+        try:
+            # 1. Python LF module EOF round-trip.
+            a1 = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.mod_lf",
+                "def temp(y: int) -> int:\n    return y * 2\n",
+                reingest=updater.reingest,
+            )
+            assert a1.applied is True
+            d1 = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.mod_lf.temp",
+                reingest=updater.reingest,
+            )
+            assert d1.applied is True
+            assert (repo / "mod_lf.py").read_bytes() == py_lf
+
+            # 2. Python CRLF module EOF round-trip.
+            a2 = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.mod_crlf",
+                "def temp(y: int) -> int:\n    return y * 3\n",
+                reingest=updater.reingest,
+            )
+            assert a2.applied is True
+            d2 = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.mod_crlf.temp",
+                reingest=updater.reingest,
+            )
+            assert d2.applied is True
+            assert (repo / "mod_crlf.py").read_bytes() == py_crlf
+
+            # 3. Python class method at EOF round-trip.
+            a3 = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.svc.Service",
+                "def pong(self) -> bool:\n    return False\n",
+                reingest=updater.reingest,
+            )
+            assert a3.applied is True
+            d3 = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.svc.Service.pong",
+                reingest=updater.reingest,
+            )
+            assert d3.applied is True
+            assert (repo / "svc.py").read_bytes() == py_cls
+
+            # 4. TypeScript class method before closing `}` round-trip.
+            a4 = add_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.calc.Calc",
+                "sub(a: number): number {\n  return a - 1;\n}\n",
+                reingest=updater.reingest,
+            )
+            assert a4.applied is True
+            d4 = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.calc.Calc.sub",
+                reingest=updater.reingest,
+            )
+            assert d4.applied is True
+            assert (repo / "calc.ts").read_bytes() == ts_cls
+
+            # 5. Deleting a middle function preserves blank separator before `last`.
+            d5 = delete_symbol(
+                repo,
+                ingestor.fetch_all,
+                project,
+                f"{project}.mid.middle",
+                reingest=updater.reingest,
+            )
+            assert d5.applied is True
+            assert (repo / "mid.py").read_bytes() == (
+                b"def first() -> int:\n"
+                b"    return 1\n"
+                b"\n\n"
+                b"def last() -> int:\n"
+                b"    return 3\n"
+            )
+        finally:
+            ingestor.__exit__(None, None, None)
