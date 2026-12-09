@@ -322,9 +322,22 @@ fn mkfifo(path: &Path) {
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o644) }, 0);
 }
 
+/// The special entries the repository's listing finds under `root`,
+/// sorted, and the events it gives.
+#[cfg(unix)]
+fn listed(root: &Path, limits: &Limits) -> (Vec<PathBuf>, Events) {
+    let mut events = Events::default();
+    let mut found = overlay::special_files(root, limits, &mut events);
+    found.sort();
+    (found, events)
+}
+
 #[cfg(unix)]
 #[test]
-fn a_listing_finds_each_pipe_and_link_to_one_and_stops_at_its_bound() {
+fn a_listing_finds_each_pipe_and_link_to_one_and_follows_a_linked_folder() {
+    // A link to a folder is followed, as Go opens a package behind one by
+    // the link's spelling (#3814); a link to a file, and a dangling one,
+    // are passed.
     use std::os::unix::fs::symlink;
     let scratch = Scratch::new("listing");
     let root = &scratch.0;
@@ -336,20 +349,92 @@ fn a_listing_finds_each_pipe_and_link_to_one_and_stops_at_its_bound() {
     symlink("a.go", root.join("alias.go")).unwrap();
     symlink("sub", root.join("linkdir")).unwrap();
     symlink("missing.go", root.join("dangling.go")).unwrap();
-    let (mut found, complete) = overlay::special_entries(root, None);
-    found.sort();
-    assert!(complete);
+    let (found, events) = listed(root, &quick());
     assert_eq!(
         found,
         vec![
+            root.join("linkdir/deeper/zz.go"),
             root.join("sub/deeper/zz.go"),
             root.join("yy.go"),
             root.join("zz.go")
         ]
     );
-    let (found, complete) = overlay::special_entries(root, Some(1));
-    assert!(!complete);
-    assert!(found.len() <= 1);
+    assert!(events.0.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_is_listed_under_each_spelling_and_a_loop_ends() {
+    // A folder two links reach is listed through each; a link back to a
+    // folder on its way down, its own or by a cycle of two, stops (#3814):
+    // `a/to_b` is `b`, whose `to_a` leads back to `a`, so only `b/to_a`
+    // lists `a`.
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("linked");
+    let (shared, root) = (scratch.0.join("shared"), scratch.0.join("repo"));
+    fs::create_dir_all(&shared).unwrap();
+    mkfifo(&shared.join("zz.go"));
+    fs::create_dir_all(root.join("a")).unwrap();
+    fs::create_dir_all(root.join("b")).unwrap();
+    mkfifo(&root.join("a/p.go"));
+    symlink(&shared, root.join("link_one")).unwrap();
+    symlink(&shared, root.join("link_two")).unwrap();
+    symlink(root.join("a"), root.join("a/self_loop")).unwrap();
+    symlink(root.join("b"), root.join("a/to_b")).unwrap();
+    symlink(root.join("a"), root.join("b/to_a")).unwrap();
+    let (found, events) = listed(&root, &quick());
+    assert_eq!(
+        found,
+        vec![
+            root.join("a/p.go"),
+            root.join("b/to_a/p.go"),
+            root.join("link_one/zz.go"),
+            root.join("link_two/zz.go"),
+        ]
+    );
+    assert!(events.0.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn each_linked_folder_is_cut_on_its_own_after_every_unlinked_one() {
+    // A link to `/` is cut at the bound with one warning, and neither the
+    // folders no link leads to nor a linked sibling lose a pipe (#3814).
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("capped");
+    let (other, root) = (scratch.0.join("other"), scratch.0.join("repo"));
+    fs::create_dir_all(root.join("real")).unwrap();
+    mkfifo(&root.join("real/unlinked.go"));
+    fs::create_dir_all(&other).unwrap();
+    mkfifo(&other.join("linked.go"));
+    symlink("/", root.join("a_to_root")).unwrap();
+    symlink(&other, root.join("z_other")).unwrap();
+    let limits = Limits {
+        listing: 5,
+        ..quick()
+    };
+    let (found, events) = listed(&root, &limits);
+    assert!(found.contains(&root.join("real/unlinked.go")));
+    assert!(found.contains(&root.join("z_other/linked.go")));
+    assert_eq!(events.keys(), vec![events::REPLACE_LISTING_CUT]);
+    assert_eq!(
+        events.0[0].fields,
+        vec![
+            ("target", Field::Path(root.join("a_to_root"))),
+            ("limit", Field::Int(5)),
+        ]
+    );
+    // A `replace` folder's own listing, cut in `real`, lists no linked
+    // folder: one warning, naming the folder.
+    let short = Limits {
+        listing: 3,
+        ..quick()
+    };
+    let mut cut = Events::default();
+    let bounded = overlay::bounded_special_entries(&root, &short, &mut cut);
+    assert!(bounded.is_empty());
+    assert_eq!(cut.keys(), vec![events::REPLACE_LISTING_CUT]);
+    assert_eq!(cut.0[0].fields[0], ("target", Field::Path(root.clone())));
 }
 
 #[test]
@@ -456,7 +541,8 @@ fn a_failed_build_is_remembered_and_not_retried() {
         .join("go_gotypes-1.27.2")
         .join(build::BUILD_FAILED_MARKER);
     let written = fs::read_to_string(&marker).unwrap();
-    let settings = build::go_settings(&build::host_build_env(&home.join("go_gotypes-1.27.2")));
+    let cache = home.join("go_gotypes-1.27.2");
+    let settings = build::go_settings(&build::host_build_env(&cache), &cache.join("src"));
     assert!(written.starts_with(&format!(
         r#"{{"go_version": "go1.27.2", "go_settings": "{settings}", "failed_at": "#
     )));
@@ -985,14 +1071,15 @@ fn every_byte_outside_a_cut_field_is_kept() {
 #[test]
 fn the_go_settings_digest_is_pythons() {
     // hashlib.sha256("GOA=x\0GOTOOLCHAIN=local\0".encode()).hexdigest():
-    // only the GO variables, sorted by name.
+    // only the GO variables, sorted by name, an empty one left out (#3815).
     let mut env = Env::default();
     env.set("GOTOOLCHAIN", "local");
     env.set("CGO_ENABLED", "0");
     env.set("NOT_GO", "1");
     env.set("GOA", "x");
+    env.set("GOEMPTY", "");
     assert_eq!(
-        build::go_settings(&env),
+        build::go_settings(&env, Path::new("/nowhere")),
         "f1edfcce394c70237c8294817c021265456df6bb472947c397408b119b3710bf"
     );
 }
@@ -1007,9 +1094,42 @@ fn a_go_setting_that_is_not_utf8_is_digested_as_python_encodes_it() {
     env.set("GOA", "x");
     env.set("GOB", OsStr::from_bytes(b"caf\xe9.example.com"));
     assert_eq!(
-        build::go_settings(&env),
+        build::go_settings(&env, Path::new("/nowhere")),
         "63a451b410a558331ef55fb1edf5abf77db49a9a7025a6bfa6f9030ba913a4cf"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_go_setting_kept_in_the_settings_file_is_digested_under_the_environments() {
+    // `go_settings(folder, env, prefix="GO")`: the file's non-empty GO
+    // settings, read as lossy UTF-8, the environment's winning where it
+    // gives one (#3815, #3817). The file's GOA is the environment's, and
+    // its GOB=caf\xe9 reads "caf\ufffd"; with GOENV in the digest too:
+    // hashlib.sha256("GOA=x\0GOB=caf\ufffd\0GOENV=<file>\0GOTOOLCHAIN=local\0"
+    // .encode()).hexdigest().
+    let scratch = Scratch::new("digest-kept");
+    let file = scratch.0.join("env");
+    fs::write(&file, b"GOA=y\nGOB=caf\xe9\nGOC=\nNOT_GO=1\ngoflags=z\n").unwrap();
+    let mut env = Env::default();
+    env.set("GOTOOLCHAIN", "local");
+    env.set("GOA", "x");
+    env.set("GOENV", file.as_os_str());
+    let mut text = String::new();
+    for (name, value) in [
+        ("GOA", "x"),
+        ("GOB", "caf\u{fffd}"),
+        ("GOENV", file.to_str().unwrap()),
+        ("GOTOOLCHAIN", "local"),
+    ] {
+        text.push_str(&format!("{name}={value}\0"));
+    }
+    use sha2::Digest;
+    let expected = crate::trees::hex(&sha2::Sha256::digest(text.as_bytes()));
+    assert_eq!(build::go_settings(&env, &scratch.0), expected);
+    // An empty variable takes the file's value, as Go takes it.
+    env.set("GOA", "");
+    assert_ne!(build::go_settings(&env, &scratch.0), expected);
 }
 
 #[cfg(unix)]
@@ -1113,6 +1233,7 @@ fn place_every_candidate(root: &Path) {
 /// Where the file is on Linux and the other Unix systems: the variables
 /// and the file's path from the scratch folder, or empty where Go reads
 /// none, for a `go` run in `run`.
+#[cfg(unix)]
 const UNIX_LOCATIONS: &[(&[(&str, &str)], &str)] = &[
     (&[("GOENV", "{root}/named")], "named"),
     // A relative GOENV, opened from the folder Go runs in.
@@ -1202,6 +1323,7 @@ fn the_settings_file_is_where_go_looks_for_it_elsewhere() {
 }
 
 /// What a settings file holds, and the GOFLAGS Go reads from it.
+#[cfg(unix)]
 const FILE_LINES: &[(&str, &str)] = &[
     ("GOFLAGS=-mod=mod\n", "-mod=mod"),
     (
@@ -1299,14 +1421,28 @@ fn a_pipe_for_a_settings_file_is_never_opened() {
 
 #[cfg(unix)]
 #[test]
-fn every_byte_of_a_kept_value_is_kept() {
-    use std::os::unix::ffi::OsStrExt;
+fn a_kept_value_that_is_not_utf8_reads_as_lossy_utf8() {
+    // `bytes.decode("utf-8", "replace")`, as Python reads the file on
+    // every system (#3817), so a -modfile kept so is the same path.
     let scratch = Scratch::new("goenv-bytes");
-    fs::write(scratch.0.join("env"), b"GOFLAGS=-tags=caf\xe9\n").unwrap();
+    fs::write(
+        scratch.0.join("env"),
+        b"GOFLAGS=-tags=caf\xe9 -modfile=b\xf0\x80d.mod\n",
+    )
+    .unwrap();
     let env = settings_env(&scratch.0, &[("GOENV", "{root}/env")]);
     assert_eq!(
-        super::go_env::go_setting(GOFLAGS, &scratch.0, &env).as_bytes(),
-        b"-tags=caf\xe9"
+        super::go_env::go_setting(GOFLAGS, &scratch.0, &env),
+        "-tags=caf\u{fffd} -modfile=b\u{fffd}\u{fffd}d.mod"
+    );
+    assert_eq!(
+        super::go_env::file_settings(b"GOA=1\nGO\xffB=2\nGO\xef\xbf\xbdB=3\n")
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec![
+            ("GOA".to_owned(), "1".to_owned()),
+            ("GO\u{fffd}B".to_owned(), "3".to_owned()),
+        ]
     );
 }
 

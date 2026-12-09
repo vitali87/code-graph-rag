@@ -28,6 +28,10 @@ events Python logs. Each is held to `frontend.py` here:
   one, is read alike, by the scan, each run, the build and its marker,
   with the real helper too (#3804, #3807); and a build that exits 0 but
   leaves no fresh helper is warned of once, alike (#3800);
+- a pipe behind a link to a folder is hidden alike, under each spelling,
+  with loops stopped and each linked folder bounded on its own (#3814); the
+  marker's digest holds the settings kept in Go's settings file and no
+  empty variable (#3815); and that file reads as lossy UTF-8 (#3817);
 - with the real helper, uuid and afero give the same facts, where the Go
   Frontend job turns `--go-types-parity` on.
 
@@ -488,6 +492,13 @@ def _home(tmp_path: Path, name: str) -> Path:
     return home
 
 
+def _build_settings_digest() -> str:
+    """The digest of the Go settings Python's build of the helper takes."""
+    return frontend._go_settings(
+        frontend._host_build_env(), str(frontend._cache_dir() / frontend._BUILD_SRC)
+    )
+
+
 def _in(home: Path, messages: list[Message]) -> list[Message]:
     # A message names its cache; two homes are told apart only by that.
     return [(level, text.replace(str(home), "<home>")) for level, text in messages]
@@ -554,7 +565,7 @@ def test_a_failed_build_is_warned_of_remembered_and_shared_alike(
             json.dumps(
                 {
                     "go_version": FLOOR,
-                    "go_settings": frontend._go_settings(frontend._host_build_env()),
+                    "go_settings": _build_settings_digest(),
                     "failed_at": aged,
                 }
             ),
@@ -921,8 +932,75 @@ def _broken_replace(root: Path) -> Path:
     return repo
 
 
+# Where the linked package's module is, from the repository, for each kind
+# of #3814's layouts but the module itself: a `replace` target outside it or
+# inside it, or a module a go.work beside it uses.
+_LINKED_LIBS = {
+    "outside replace": "../lib",
+    "in-repo replace": "./vendor_lib",
+    "use": "../lib",
+}
+_IMPORTER = (
+    'package main\n\nimport "example.com/{module}/sub"\n\n'
+    "func main() {{\n\tsub.G()\n}}\n"
+)
+
+
+def _linked_package(root: Path, kind: str) -> Path:
+    """A package behind a link to a folder, holding a pipe, which Go opens by
+    the link's spelling (#3814), in the module itself or in a module of
+    `_LINKED_LIBS`."""
+    target = root / "ext_sub"
+    _write(target / "sub.go", "package sub\n\nfunc G() {}\n")
+    os.mkfifo(target / "zz.go")
+    repo = root / "repo"
+    module = "app" if kind == "the module" else "lib"
+    _write(repo / "main.go", _IMPORTER.format(module=module))
+    gomod = "module example.com/app\n\ngo 1.21\n"
+    if kind == "the module":
+        _link(repo / "sub", str(target), directory=True)
+    else:
+        lib = Path(os.path.normpath(repo / _LINKED_LIBS[kind]))
+        _write(lib / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+        _link(lib / "sub", str(target), directory=True)
+    if kind == "use":
+        _write(root / "go.work", "go 1.21\n\nuse (\n\t./repo\n\t./lib\n)\n")
+    elif kind != "the module":
+        gomod += (
+            "\nrequire example.com/lib v0.0.0\n\n"
+            f"replace example.com/lib => {_LINKED_LIBS[kind]}\n"
+        )
+    _write(repo / "go.mod", gomod)
+    return repo
+
+
+def _linked_spellings_and_loops(root: Path) -> Path:
+    """One folder reached by two links, and links back up the way down: one
+    to its own folder, and a cycle of two (#3814)."""
+    shared = root / "shared"
+    shared.mkdir()
+    os.mkfifo(shared / "zz.go")
+    repo = _go_module_repo(root)
+    (repo / "a").mkdir()
+    (repo / "b").mkdir()
+    os.mkfifo(repo / "a" / "p.go")
+    _link(repo / "link_one", str(shared), directory=True)
+    _link(repo / "link_two", str(shared), directory=True)
+    _link(repo / "a" / "self_loop", str(repo / "a"), directory=True)
+    _link(repo / "a" / "to_b", str(repo / "b"), directory=True)
+    _link(repo / "b" / "to_a", str(repo / "a"), directory=True)
+    return repo
+
+
 LAYOUTS: dict[str, Callable[[Path], Path]] = {
     "pipes in the repository": _repository_pipes,
+    **{
+        f"a linked package, {kind}": (
+            lambda root, kind=kind: _linked_package(root, kind)
+        )
+        for kind in ("the module", *_LINKED_LIBS)
+    },
+    "linked folders under two spellings and loops": _linked_spellings_and_loops,
     "a sibling module": _sibling_modules,
     "a go.mod go cannot read": _broken_replace,
     **{
@@ -1004,6 +1082,43 @@ def test_a_replace_targets_listing_is_cut_at_the_same_entry(
     assert actual == expected
     assert [text for _, text in expected[2]] == [
         ls.GO_FRONTEND_REPLACE_LISTING_CUT.format(target=tmp_path / "lib", limit=2)
+    ]
+
+
+@needs_posix
+def test_a_link_to_the_root_folder_is_cut_alike_and_hides_no_other_pipe(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each linked folder is listed after every unlinked one and bounded on
+    # its own, with the warning a cut `replace` listing gives (#3814).
+    _needs_go()
+    fake_go.set(helper=_RECORDER.format(record=fake_go.folder / "overlays"))
+    repo = _go_module_repo(tmp_path)
+    (repo / "real").mkdir()
+    os.mkfifo(repo / "real" / "unlinked.go")
+    other = tmp_path / "other"
+    other.mkdir()
+    os.mkfifo(other / "linked.go")
+    _link(repo / "a_to_root", "/", directory=True)
+    _link(repo / "z_other", str(other), directory=True)
+    monkeypatch.setattr(cs, "GO_REPLACE_TARGET_MAX_ENTRIES", 5)
+
+    expected = _overlays(fake_go, lambda: python_run(repo))
+    actual = _overlays(
+        fake_go, lambda: rust_run(repo, engine, limits={"listing_limit": 5})
+    )
+
+    assert actual == expected
+    [overlay] = {json.dumps(json.loads(text)) for text in expected[0]}
+    assert {
+        str(repo / "real" / "unlinked.go"),
+        str(repo / "z_other" / "linked.go"),
+    } <= set(json.loads(overlay)["Replace"])
+    assert [text for _, text in expected[2]] == [
+        ls.GO_FRONTEND_REPLACE_LISTING_CUT.format(target=repo / "a_to_root", limit=5)
     ]
 
 
@@ -1166,7 +1281,7 @@ def test_a_failed_builds_marker_is_written_and_honoured_alike(
             "failed_at",
         ]
     )
-    assert by_rust["go_settings"] == frontend._go_settings(frontend._host_build_env())
+    assert by_rust["go_settings"] == _build_settings_digest()
     assert by_python["go_settings"] != by_rust["go_settings"]
     assert fake_go.builds() == 2
 
@@ -1595,6 +1710,77 @@ def test_a_build_that_leaves_no_fresh_tool_is_warned_of_once_alike(
 
 
 # --- the real helper on the pinned repositories ------------------------------
+
+
+# --- Go's settings in the marker, and read as lossy UTF-8 (#3815, #3817) ------
+
+
+def _keep_go_settings(root: Path, monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
+    """Go's settings file, named by GOENV, holding exactly `data`."""
+    settings_file = root / "go-settings" / "env"
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_bytes(data)
+    monkeypatch.setenv(cs.GO_ENV_GOENV, str(settings_file))
+
+
+@needs_posix
+def test_a_failed_builds_marker_under_a_kept_go_setting_is_honoured_alike(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The marker's digest holds the Go settings the build takes from Go's
+    # settings file too, and no variable left empty (#3815): one side
+    # honours the other's marker until a kept setting changes.
+    fake_go.set(build=BUILD_FAILS)
+    repo = _two_modules(tmp_path)
+    monkeypatch.delenv("GOPROXY", raising=False)
+    monkeypatch.setenv("GOPRIVATE", "")
+    _keep_go_settings(tmp_path, monkeypatch, b"GOPROXY=off\n")
+
+    python_fails = python_run(repo)
+    rust_honours = rust_run(repo, engine)
+    monkeypatch.delenv("GOPRIVATE")
+    still = [rust_run(repo, engine), python_run(repo)]
+    _keep_go_settings(tmp_path, monkeypatch, b"GOPROXY=https://proxy.example.com\n")
+    rust_fails = rust_run(repo, engine)
+    python_honours = python_run(repo)
+
+    assert rust_fails == python_fails
+    assert rust_honours == python_honours == still[0] == still[1]
+    assert python_fails[1][0][1].startswith(ls.GO_FRONTEND_BUILD_FAILED.split("{")[0])
+    assert python_honours[1][0][1].startswith(
+        ls.GO_FRONTEND_BUILD_FAILED_EARLIER.split("{")[0]
+    )
+    assert fake_go.builds() == 2
+
+
+@needs_posix
+def test_each_run_is_handed_a_kept_goflags_that_is_not_utf8_alike(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Go's settings file is read as lossy UTF-8 (#3817), so a kept GOFLAGS
+    # and its -modfile reach each run with U+FFFD in each byte's place.
+    record = fake_go.folder / "run-env"
+    fake_go.set(helper=_ENV_RECORDER.format(record=record, unset=_NOT_SET))
+    repo = _two_modules(tmp_path)
+    monkeypatch.delenv(cs.GO_ENV_GOFLAGS, raising=False)
+    _keep_go_settings(
+        tmp_path, monkeypatch, b"GOFLAGS=-tags=caf\xe9 -modfile=alt\xff.mod\n"
+    )
+
+    expected = python_run(repo, ALL_LEVELS)
+    expected_records = record.read_bytes()
+    record.unlink()
+    actual = rust_run(repo, engine, ALL_LEVELS)
+
+    assert (actual, record.read_bytes()) == (expected, expected_records)
+    handed = f"-tags=caf\ufffd|alt\ufffd.mod|{_NOT_SET}\n".encode()
+    assert expected_records == handed * 2
 
 
 def _pinned(name: str) -> ReferenceRepo:
