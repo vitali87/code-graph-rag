@@ -48,3 +48,12 @@ replaced_by = [
 ]
 reason = "Checked that renaming a C# partial class named by a parameter refused because ACCEPTS edges carried no source site. With ACCEPTS site properties (#2651), the first replacement verifies renaming either part updates every part and parameter annotation cleanly, and the second preserves the refusal check when an ACCEPTS edge lacks site properties."
 pull_request = 3885
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_parity.py::TestGetFunctionSourceIsExposed::test_node_id_is_required"
+replaced_by = [
+    "codebase_rag/tests/test_mcp_parity.py::TestGetFunctionSourceIsExposed::test_accepts_node_id_or_qualified_name",
+    "codebase_rag/tests/test_mcp_function_source_and_workspace_crash.py::TestGetFunctionSourceAndSemanticNodeId::test_get_function_source_works_by_qualified_name_without_semantic_extra",
+]
+reason = "Checked that get_function_source required node_id when it was the only supported identifier. Issue #2758 allows identifying a definition by either node_id or qualified_name so get_function_source works without semantic extras; the replacements verify both properties are advertised with empty required list and that omitting both returns ToolFailure."
+pull_request = 3929

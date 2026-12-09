@@ -105,8 +105,10 @@ SEMANTIC_SEARCH = (
 )
 
 GET_FUNCTION_SOURCE = (
-    "Retrieves the source code for a specific function or method using its internal node ID, "
-    "typically obtained from a semantic search result."
+    "Retrieves the source code for a specific function, method, or class using "
+    "either its qualified_name (returned by resolve, definition, callers, "
+    "find_duplicate_code, or semantic_search) or its internal graph node_id "
+    "(returned by run_cypher or semantic_search)."
 )
 
 FILE_READER = (
@@ -746,8 +748,8 @@ MCP_PARAM_CONTENT = "Content to write to the file"
 MCP_PARAM_DIRECTORY_PATH = "Relative path to directory from project root (default: '.')"
 MCP_PARAM_TOP_K = "Max number of results to return (optional, default: 5)"
 MCP_PARAM_NODE_ID = (
-    "Internal graph node id of the function or method, as returned by "
-    "semantic_search results"
+    "Internal graph node id of the definition, as returned by run_cypher or "
+    "semantic_search. Provide either node_id or qualified_name."
 )
 MCP_PARAM_THRESHOLD = (
     "Similarity threshold between 0 and 1 for 'similar' groups (default: 0.8)"
