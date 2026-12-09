@@ -61,6 +61,11 @@ from codebase_rag.tests.test_symlink_policy import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TESTS = Path(__file__).resolve().parent
 SHADOW_PLUGIN = "codebase_rag.tests.change_shadow"
+# Workers of the child pytest that reruns the sync tests under the shadow.
+# It repeats ~3,400 tests and is the last test still running in its CI
+# shard: on two workers it took 25-30+ min on Windows, past the job's
+# 45 min cap once with every other test done (main, run 48282083496).
+SHADOW_WORKERS = 4
 # The tests that rerun under the shadow: every test file that syncs a
 # repository more than once or reads its state files, found as the files
 # naming the state files, the in-sync check or a re-hash after the cache.
@@ -1211,7 +1216,7 @@ def test_every_existing_incremental_sync_test_agrees_with_the_frame(
     # The existing tests that sync a repository more than once or read its
     # state files, with every run's change detection and every reading and
     # writing of the state files compared with the frame's; any difference
-    # fails the test that made it. On two workers of their own: each writes
+    # fails the test that made it. On workers of their own: each writes
     # what it compared, added up here.
     env = child_env()
     env[CHANGE_SHADOW_DIR_ENV] = str(tmp_path)
@@ -1226,7 +1231,7 @@ def test_every_existing_incremental_sync_test_agrees_with_the_frame(
             "-p",
             "no:cacheprovider",
             "-n",
-            "2",
+            str(SHADOW_WORKERS),
             "-p",
             SHADOW_PLUGIN,
             *(str(TESTS / name) for name in files),
@@ -1245,7 +1250,8 @@ def test_every_existing_incremental_sync_test_agrees_with_the_frame(
         json.loads(path.read_text(encoding=cs.ENCODING_UTF8))
         for path in tmp_path.glob("*.json")
     ]
-    assert len(reports) == 3, output[-4000:]
+    # One report per worker and one from the controller.
+    assert len(reports) == SHADOW_WORKERS + 1, output[-4000:]
     differences = [line for report in reports for line in report["differences"]]
     assert differences == [], differences[:20]
     total = {
