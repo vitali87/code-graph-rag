@@ -441,3 +441,121 @@ class TestWorkspaceCrashAndFlowTools:
         )
         assert rebased.path == "D:/a/workspace/pytb2/billing/calc.py"
         assert dict(rebase.rules)["/sub/"].endswith("/pkg/")
+
+    @pytest.mark.anyio
+    async def test_workspace_traceback_inference_nested_owner_errors_and_completeness(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """CodeRabbit PR #3939 hardening: nested unserved owners, read errors, and incomplete candidates."""
+        monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "1")
+        monkeypatch.setattr(settings, "SKIP_EMBEDDINGS", True)
+
+        svc_dir = tmp_path / "svc"
+        other_dir = tmp_path / "other"
+        private_dir = tmp_path / "svc_private"
+        for d in (svc_dir, other_dir, private_dir):
+            d.mkdir()
+        (svc_dir / "api.py").write_text(
+            "def handle():\n    return 1 / 0\n", encoding="utf-8"
+        )
+        (other_dir / "worker.py").write_text(
+            "def run():\n    return 1 / 0\n", encoding="utf-8"
+        )
+        (private_dir / "secret.py").write_text(
+            "def hidden():\n    return 1 / 0\n", encoding="utf-8"
+        )
+
+        parsers, queries = load_parsers()
+        ws = _make_workspace(tmp_path, (("svc", "svc"), ("other", "other")))
+        outside = tmp_path / "outside"
+        outside.mkdir()
+
+        with MemgraphIngestor(
+            "localhost",
+            7687,
+            dialect=get_dialect(DIALECT_SQLITE),
+            sqlite_path=str(tmp_path / "nested.sqlite"),
+        ) as ingestor:
+            for repo_dir, proj in (
+                (svc_dir, "svc"),
+                (other_dir, "other"),
+                (private_dir, "svc.private"),
+            ):
+                GraphUpdater(
+                    ingestor=ingestor,
+                    repo_path=repo_dir,
+                    parsers=parsers,
+                    queries=queries,
+                    project_name=proj,
+                ).run(force=True)
+
+            reg_outside = MCPToolsRegistry(
+                project_root=str(outside),
+                ingestor=ingestor,
+                cypher_gen=MagicMock(),
+                workspace=ws,
+            )
+            secret_tb = (
+                "Traceback (most recent call last):\n"
+                '  File "/app/secret.py", line 2, in hidden\n'
+                "    return 1 / 0\n"
+                "ZeroDivisionError: division by zero\n"
+            )
+            # 1a. Unserved nested project `svc.private` must NOT match `svc` during inference.
+            inferred_secret = await reg_outside.explain_traceback(secret_tb)
+            assert cs.DICT_KEY_ERROR in inferred_secret
+
+            # 1b. Explicit `project="svc"` must NOT leak `svc.private` callables or gaps.
+            explicit_svc = await reg_outside.explain_traceback(secret_tb, project="svc")
+            assert cs.DICT_KEY_ERROR not in explicit_svc
+            assert all(f["qualified_name"] is None for f in explicit_svc["frames"])
+            assert "secret.py" not in explicit_svc["flow_gaps"]
+
+            ranked_svc = await reg_outside.rank_root_causes(secret_tb, project="svc")
+            assert cs.DICT_KEY_ERROR not in ranked_svc
+            assert ranked_svc["failing"] is None
+            assert "secret.py" not in ranked_svc["flow_gaps"]
+
+            # 2. Failed candidate read stops inference and bypasses default-project fallback.
+            reg_in_svc = MCPToolsRegistry(
+                project_root=str(svc_dir),
+                ingestor=ingestor,
+                cypher_gen=MagicMock(),
+                workspace=ws,
+            )
+            api_tb = (
+                "Traceback (most recent call last):\n"
+                '  File "/app/api.py", line 2, in handle\n'
+                "    return 1 / 0\n"
+                "ZeroDivisionError: division by zero\n"
+            )
+            orig_fetch_all = MemgraphIngestor.fetch_all
+
+            def failing_for_other(
+                self_ing: MemgraphIngestor,
+                query: str,
+                params: dict | None = None,
+            ):
+                if params and params.get(cs.KEY_PREFIX) == "other.":
+                    raise RuntimeError("candidate other read failed")
+                return orig_fetch_all(self_ing, query, params)
+
+            with monkeypatch.context() as mp:
+                mp.setattr(MemgraphIngestor, "fetch_all", failing_for_other)
+                err_res = await reg_in_svc.explain_traceback(api_tb)
+                assert err_res == {cs.DICT_KEY_ERROR: "candidate other read failed"}
+                rank_err = await reg_in_svc.rank_root_causes(api_tb)
+                assert rank_err == {cs.DICT_KEY_ERROR: "candidate other read failed"}
+
+            # 3. Incomplete workspace candidate blocks false unique inference.
+            reg_outside._graph_incomplete = True
+            reg_outside._incomplete_project = "other"
+            incomplete_res = await reg_outside.explain_traceback(api_tb)
+            assert cs.DICT_KEY_ERROR in incomplete_res
+            assert "other" in incomplete_res[cs.DICT_KEY_ERROR]
+            # Explicit `project="svc"` still works when `other` is incomplete.
+            explicit_ok = await reg_outside.explain_traceback(api_tb, project="svc")
+            assert cs.DICT_KEY_ERROR not in explicit_ok
+            assert any(
+                f["qualified_name"] == "svc.api.handle" for f in explicit_ok["frames"]
+            )

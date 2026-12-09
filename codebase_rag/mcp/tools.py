@@ -1541,6 +1541,7 @@ class MCPToolsRegistry:
                 traceback_text,
                 path_prefix_map,
                 project,
+                cs.MCPToolName.EXPLAIN_TRACEBACK,
             )
             if resolved_project is None or checkout_root is None:
                 return {cs.DICT_KEY_ERROR: workspace_refusal}
@@ -1554,6 +1555,9 @@ class MCPToolsRegistry:
                 cs.MCPToolName.EXPLAIN_TRACEBACK,
             ):
                 return {cs.DICT_KEY_ERROR: refusal}
+            excluded_projects = await _run_in_thread(
+                self._nested_projects_for, resolved_project
+            )
             report = await _run_in_thread(
                 explain_traceback,
                 self.ingestor.fetch_all,
@@ -1561,6 +1565,7 @@ class MCPToolsRegistry:
                 checkout_root,
                 traceback_text,
                 path_prefix_map,
+                excluded_projects=excluded_projects,
             )
         return {
             **_explained_section(report),
@@ -1582,6 +1587,7 @@ class MCPToolsRegistry:
                 traceback_text,
                 path_prefix_map,
                 project,
+                cs.MCPToolName.RANK_ROOT_CAUSES,
             )
             if resolved_project is None or checkout_root is None:
                 return {cs.DICT_KEY_ERROR: workspace_refusal}
@@ -1595,6 +1601,9 @@ class MCPToolsRegistry:
                 cs.MCPToolName.RANK_ROOT_CAUSES,
             ):
                 return {cs.DICT_KEY_ERROR: refusal}
+            excluded_projects = await _run_in_thread(
+                self._nested_projects_for, resolved_project
+            )
             report = await _run_in_thread(
                 rank_root_causes,
                 self.ingestor.fetch_all,
@@ -1602,6 +1611,7 @@ class MCPToolsRegistry:
                 checkout_root,
                 traceback_text,
                 path_prefix_map,
+                excluded_projects=excluded_projects,
             )
         return {
             **_ranked_section(report),
@@ -3488,18 +3498,26 @@ class MCPToolsRegistry:
                 relative_matches.append((repo.project_name, root))
         return relative_matches
 
+    def _nested_projects_for(self, project_name: str) -> tuple[str, ...]:
+        """Separately indexed projects whose names extend `project_name`."""
+        return tuple(nested_project_names(project_name, self.ingestor.list_projects()))
+
     def _workspace_repo_infers_root(
-        self, repo_project: str, root: Path, frames: "list[FramePoint]"
+        self,
+        repo_project: str,
+        root: Path,
+        frames: "list[FramePoint]",
+        indexed: set[str],
     ) -> bool:
         from codebase_rag.crash_correlation import _anchored
         from codebase_rag.trace.ingest import load_callables
         from codebase_rag.trace.resolution import FrameResolver
 
         prefix = f"{repo_project}{cs.SEPARATOR_DOT}"
-        try:
-            nodes = load_callables(self.ingestor.fetch_all, prefix)
-        except Exception:  # noqa: BLE001
-            return False
+        excluded = tuple(nested_project_names(repo_project, indexed))
+        nodes = load_callables(
+            self.ingestor.fetch_all, prefix, excluded_projects=excluded
+        )
         if not nodes:
             return False
         resolver = FrameResolver(root, nodes)
@@ -3507,31 +3525,46 @@ class MCPToolsRegistry:
         return resolver.infer_recorded_root(anchored) is not None
 
     def _infer_workspace_traceback_by_graph(
-        self, frames: "list[FramePoint]"
-    ) -> tuple[str, Path] | None:
+        self, frames: "list[FramePoint]", tool: cs.MCPToolName
+    ) -> tuple[str | None, Path | None, str | None]:
         assert self.workspace is not None
         if not frames:
-            return None
+            return None, None, None
         try:
             indexed = set(self.ingestor.list_projects())
-        except Exception:  # noqa: BLE001
-            return None
+        except Exception as error:  # noqa: BLE001
+            return None, None, str(error)
+        candidates = [
+            repo for repo in self.workspace.repos if repo.project_name in indexed
+        ]
+        for repo in candidates:
+            if refusal := self._incomplete_refusal(repo.project_name, tool):
+                return None, None, refusal
         matches: list[tuple[str, Path]] = []
-        for repo in self.workspace.repos:
-            if repo.project_name not in indexed:
-                continue
+        for repo in candidates:
             root = repo.repo_path().resolve()
-            if self._workspace_repo_infers_root(repo.project_name, root, frames):
+            try:
+                matched = self._workspace_repo_infers_root(
+                    repo.project_name, root, frames, indexed
+                )
+            except Exception as error:  # noqa: BLE001
+                return None, None, str(error)
+            if matched:
                 matches.append((repo.project_name, root))
-        return matches[0] if len(matches) == 1 else None
+        if len(matches) == 1:
+            return matches[0][0], matches[0][1], None
+        return None, None, None
 
     def _infer_workspace_traceback_repo(
-        self, traceback_text: str, path_prefix_map: dict[str, str] | None
-    ) -> tuple[str, Path] | None:
+        self,
+        traceback_text: str,
+        path_prefix_map: dict[str, str] | None,
+        tool: cs.MCPToolName,
+    ) -> tuple[str | None, Path | None, str | None]:
         from codebase_rag.crash_correlation import _every_frame, parse_python_traceback
 
         if self.workspace is None:
-            return None
+            return None, None, None
         parsed = parse_python_traceback(traceback_text)
         frames = _every_frame(parsed)
         found: dict[str, Path] = {}
@@ -3541,16 +3574,18 @@ class MCPToolsRegistry:
             ):
                 found[proj] = root
         if len(found) == 1:
-            return next(iter(found.items()))
+            proj, root = next(iter(found.items()))
+            return proj, root, None
         if not found:
-            return self._infer_workspace_traceback_by_graph(frames)
-        return None
+            return self._infer_workspace_traceback_by_graph(frames, tool)
+        return None, None, None
 
     def _resolve_traceback_project(
         self,
         traceback_text: str,
         path_prefix_map: dict[str, str] | None,
         project: str | None,
+        tool: cs.MCPToolName = cs.MCPToolName.EXPLAIN_TRACEBACK,
     ) -> tuple[str, Path, None] | tuple[None, None, str]:
         """Resolve `(project, checkout_root, error)` for traceback tools (#3009)."""
         if project is not None:
@@ -3560,10 +3595,13 @@ class MCPToolsRegistry:
                     return None, None, refusal or ""
                 return scoped, self._workspace_repo_root(scoped), None
             return project, Path(self.project_root), None
-        if inferred := self._infer_workspace_traceback_repo(
-            traceback_text, path_prefix_map
-        ):
-            return inferred[0], inferred[1], None
+        inferred_proj, inferred_root, infer_error = (
+            self._infer_workspace_traceback_repo(traceback_text, path_prefix_map, tool)
+        )
+        if infer_error is not None:
+            return None, None, infer_error
+        if inferred_proj is not None and inferred_root is not None:
+            return inferred_proj, inferred_root, None
         default, refusal = self._fixed_root_project()
         if default is None:
             return None, None, refusal or ""
