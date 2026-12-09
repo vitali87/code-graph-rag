@@ -6,8 +6,8 @@ the build lists, the engine runs only where a preview names Go. The preview
 is a module flag, not a setting: the test plugin's `--engine-preview` and the
 scripts' `--preview` set it in their own process. Without one, every run is
 today's; with one, a selection asking for a previewed language on Rust puts
-it there, and while the engine holds none of its analysis Python's passes
-still index its files, so the graph is the same.
+it there, and while the engine holds only part of its analysis Python's
+passes still index its files, so the graph is the same.
 """
 
 from __future__ import annotations

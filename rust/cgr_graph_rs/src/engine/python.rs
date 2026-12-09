@@ -666,6 +666,31 @@ impl PyEngine {
         py.detach(|| self.engine.go_package_clauses(&paths))
     }
 
+    /// What each Go file of `rel_paths` under `root` states for the project
+    /// index, in order: `(clause, imports, constraint)`, its package clause
+    /// (or None), its import map as `(key, target)` pairs, each first-party
+    /// path named by the project's qualified name under `project_name` (None
+    /// for a file that cannot be read), and its build constraint in the
+    /// canonical text. `ignored` are the folder names whose `go.mod` files
+    /// declare no module. The interpreter lock is released meanwhile.
+    #[allow(clippy::type_complexity)]
+    fn go_file_facts(
+        &self,
+        py: Python<'_>,
+        root: PathBuf,
+        project_name: String,
+        rel_paths: Vec<String>,
+        ignored: HashSet<String>,
+    ) -> Vec<(Option<String>, Option<Vec<(String, String)>>, String)> {
+        py.detach(|| {
+            self.engine
+                .go_file_facts(&root, &project_name, &rel_paths, &ignored)
+                .into_iter()
+                .map(|facts| (facts.clause, facts.imports, facts.constraint))
+                .collect()
+        })
+    }
+
     /// `load_ignore_patterns(root)` as the frame reads the two ignore files
     /// and runs the tracked-source rescue: `(exclude, unignore,
     /// refused_lines, unreadable, tracked_dirs)`, the sets sorted,

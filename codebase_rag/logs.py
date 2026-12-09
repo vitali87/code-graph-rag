@@ -1652,6 +1652,12 @@ ENGINE_FRAME_MODULES_DIFFER = (
     "The Rust engine's module names for {repo} differ from Python's, first at "
     "{first}; this run uses Python's"
 )
+# A preview of Go asked the Rust engine for Go's index (engine_frame.py)
+# and the extension is from before it could answer.
+ENGINE_GO_FACTS_UNAVAILABLE = (
+    "The Rust engine cannot read Go files for the project index; rebuild or "
+    "reinstall cgr-graph-rs"
+)
 
 # Exclude prompt logs
 EXCLUDE_INVALID_INDEX = "Invalid index: {index} (out of range)"

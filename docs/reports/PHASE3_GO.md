@@ -765,7 +765,16 @@ one patch release each, from 0.1.18.
      `//go:build` and `// +build` heads, block comments, truncated heads,
      the depth, token and size limits); the same answers on 1, 2 and every
      thread.
-4. **Definitions and the merge.**
+4. **Definitions and the merge**, in two pull requests:
+   - 4a, what each file states on its own: the package clause, the imports
+     with each first-party path resolved through the `go.mod` files
+     (`module_paths.py` ported), and the build constraint, read by the
+     engine from its own parse; with Go on Rust, `index.txt` takes Go's
+     `go_package`, `imports` and `go_build` lines from them, each map
+     re-pointed at its stem's own-language sibling as the run re-points
+     every map (#2586).
+   - 4b, the rest of the index: the definitions and their simple names,
+     the receiver methods, the method specs and return types, the parents.
    - Adds: extraction (section 3, stage 4), the fold's sections, the
      receiver methods placed at stage 6, Rust's `index.txt`.
    - Tests: a preview run over every test file that holds Go shows no
@@ -867,6 +876,10 @@ step's pull request:
 
 Phase 2 is the baseline: its eight implementation pull requests (#3735 to
 #3757) merged within 53 hours and added 9,986 lines of Rust, tests included.
+
+| Step | Python ported (lines) | Rust added: code, tests | Differences found |
+|---|---:|---:|---|
+| 4a | `discover_go_module_paths`, `resolve_go_import_path` and their two helpers (101), `extract_package_name` (11), `_parse_go_imports` and its two helpers (50) | 498, 277 | None over the 202 test files that hold Go, `--engine-mode both --engine-preview go`; the 13 tests that fail there fail alike without the step, each counting work the extra indexes repeat or needing the type checker's helper built |
 
 Phase 4 is sized from Go's rate. By one count for every language (its
 own packages under `parsers/`, and the functions named for it in shared

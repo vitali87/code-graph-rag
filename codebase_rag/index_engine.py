@@ -12,8 +12,11 @@ a selection asking for it on Rust then gets it there. It is a module flag,
 not a setting, as `engine_frame.ENABLED` is: the test plugin's
 `--engine-preview` and the scripts' `--preview` set it, in their own process
 only, so nothing a user or a gating cell runs ever reaches it. While the
-engine holds none of a previewed language's analysis, Python's passes still
-index its files, and a preview compares Python with itself.
+engine holds part of a previewed language's analysis, Python's passes still
+index its files, and the parts the engine holds are compared with Python's
+where the run hands them on: for Go, from step 4, what each file states for
+the project index on its own (its package clause, imports and build
+constraint).
 """
 
 from __future__ import annotations

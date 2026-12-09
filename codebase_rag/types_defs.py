@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from tree_sitter import Language, Node, Parser, Query
 
     from .models import LanguageSpec
-    from .parsers.go.builds import Expr, GoBuilds
+    from .parsers.go.builds import Expr
     from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec
 
 type LanguageLoader = Callable[[], Language] | None
@@ -932,7 +932,8 @@ class GoProjectIndex(NamedTuple):
     module's package clause, each method's signature, each interface's
     embeds, the (interface, implementer) pairs go/types proved and those
     matched by name, the builds each pair holds in, each free function's
-    first result, and each file's build constraint."""
+    first result, and each Go file's build constraint in the canonical text,
+    by its path from the root."""
 
     packages: Mapping[str, str]
     methods: Mapping[str, GoMethodSpec]
@@ -941,7 +942,7 @@ class GoProjectIndex(NamedTuple):
     guessed: Iterable[tuple[str, str]]
     pair_builds: Mapping[tuple[str, str], Expr]
     return_types: Mapping[str, str]
-    builds: GoBuilds
+    constraints: Mapping[str, str]
 
 
 class ProjectIndex(NamedTuple):

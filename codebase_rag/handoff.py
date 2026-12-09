@@ -129,8 +129,8 @@ def _go_lines(
     go: GoProjectIndex,
 ) -> list[str]:
     """The lines of Go's own tables, one per entry, each pair once for each
-    side that paired it, and a build constraint for each Go file that has
-    one.
+    side that paired it, and a build constraint for each Go file of the
+    index that has one (`go.constraints` holds every one's).
 
     Of the modules and definitions the index holds only. Python's tables
     keep what a deleted file declared on a reused updater (the watcher's, the
@@ -196,21 +196,27 @@ def _go_lines(
         for qn, return_type in go.return_types.items()
         if qn in definitions
     )
-    go_files = {
-        cached_relative_path(path, repo_path).as_posix()
-        for path in modules.values()
-        if module_language(path) == cs.SupportedLanguage.GO
-    }
-    for rel_path in go_files:
-        if (constraint := go.builds.constraint(rel_path)) != ALWAYS:
+    unconstrained = canonical_text(ALWAYS)
+    for rel_path in go_module_files(repo_path, modules):
+        if (constraint := go.constraints[rel_path]) != unconstrained:
             lines.append(
                 _line(
                     cs.HandoffKind.GO_BUILD,
                     rel_path,
-                    {cs.HANDOFF_KEY_CONSTRAINT: canonical_text(constraint)},
+                    {cs.HANDOFF_KEY_CONSTRAINT: constraint},
                 )
             )
     return lines
+
+
+def go_module_files(repo_path: Path, modules: Mapping[str, Path]) -> set[str]:
+    """The path from the root of each Go file the index holds a module for:
+    the files whose build constraints `index.txt` states."""
+    return {
+        cached_relative_path(path, repo_path).as_posix()
+        for path in modules.values()
+        if module_language(path) == cs.SupportedLanguage.GO
+    }
 
 
 def write_project_index(directory: Path, repo_path: Path, index: ProjectIndex) -> None:

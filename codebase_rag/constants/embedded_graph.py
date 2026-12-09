@@ -494,6 +494,9 @@ EG_RUST_IGNORE_RULES = "IgnoreRules"
 # which an `Engine` from before phase 2's step 5 lacks.
 EG_RUST_FILE_PLAN = "file_plan"
 EG_RUST_IGNORE_PATTERNS = "ignore_patterns"
+# What each Go file states for the project index (engine_frame.py), which an
+# `Engine` from before phase 3's step 4 lacks.
+EG_RUST_GO_FILE_FACTS = "go_file_facts"
 # A file plan as lines, to compare two (engine_frame.py): each file in walk
 # order, each folder listed in order, then each kind of report, sorted. A
 # file that cannot be read has the hash the sync records for it.

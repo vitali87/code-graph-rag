@@ -248,3 +248,65 @@ fn constraints_decisions_and_clauses_keep_their_order_on_any_number_of_threads()
         }
     }
 }
+
+#[test]
+fn file_facts_resolve_imports_and_keep_their_order_on_any_number_of_threads() {
+    use std::collections::HashSet;
+
+    use super::FileFacts;
+
+    let scratch = Scratch::new("go-file-facts");
+    let root = &scratch.0;
+    let write = |rel_path: &str, text: &str| {
+        let path = root.join(rel_path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write("go.mod", "module example.com/shop\n");
+    write("store/item.go", "package store\n\nimport (\n\t\"fmt\"\n\tx \"example.com/shop/util\"\n\tx \"example.com/shop\"\n)\n");
+    write("util/u_linux.go", "//go:build !arm64\n\npackage util\n");
+    write("vendor/go.mod", "module example.com/shop/util\n");
+    write("empty.go", "");
+    let rel_paths = [
+        "store/item.go",
+        "util/u_linux.go",
+        "empty.go",
+        "gone_windows.go",
+    ];
+    let ignored: HashSet<String> = ["vendor".to_owned()].into_iter().collect();
+
+    let expected = vec![
+        FileFacts {
+            clause: Some("store".into()),
+            // The second `x` replaces the first's target, in its place.
+            imports: Some(vec![
+                ("fmt".into(), "fmt".into()),
+                ("x".into(), "demo".into()),
+            ]),
+            constraint: "<always>".into(),
+        },
+        FileFacts {
+            clause: Some("util".into()),
+            imports: Some(vec![]),
+            constraint: "linux && !arm64".into(),
+        },
+        FileFacts {
+            clause: None,
+            imports: Some(vec![]),
+            constraint: "<always>".into(),
+        },
+        // Gone: its name still says which builds would compile it.
+        FileFacts {
+            clause: None,
+            imports: None,
+            constraint: "windows".into(),
+        },
+    ];
+    for threads in [1, 2, 8] {
+        let engine = Engine::new(threads).unwrap();
+        assert_eq!(
+            engine.go_file_facts(root, "demo", &rel_paths, &ignored),
+            expected
+        );
+    }
+}

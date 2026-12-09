@@ -220,6 +220,20 @@ class Structure(NamedTuple):
     rows: tuple[ContainedRow, ...]
 
 
+class GoFileFacts(NamedTuple):
+    """What one Go file states for the project index on its own, read by
+    the Rust engine (docs/reports/PHASE3_GO.md, section 10, step 4): its
+    package clause as the tree names it (`extract_package_name`), or None;
+    its import map, as `_parse_go_imports` writes it, each first-party path
+    named by its package's qualified name, None when the file cannot be
+    read; and its build constraint in the canonical text
+    (`parsers/go/builds.py`), which its name gives when it cannot be read."""
+
+    clause: str | None
+    imports: Mapping[str, str] | None
+    constraint: str
+
+
 class ModuleClaim(NamedTuple):
     """A file a run parsed into the module map, as the frame's summary of it
     carries it: its place in the order the run parses its files, which is
@@ -415,6 +429,16 @@ class Engine(Protocol):
 
     def go_package_clauses(self, paths: Sequence[Path]) -> list[str | None]: ...
 
+    # Step 4's first part: what each Go file states for the project index
+    # on its own, `(clause, imports, constraint)` (`GoFileFacts`).
+    def go_file_facts(
+        self,
+        root: Path,
+        project_name: str,
+        rel_paths: Sequence[str],
+        ignored: Iterable[str],
+    ) -> list[tuple[str | None, list[tuple[str, str]] | None, str]]: ...
+
 
 class IgnoreRules(Protocol):
     """The ignore rules over one exclude set and one unignore set.
@@ -540,6 +564,30 @@ def new_ignore_rules(
     extension is from before them."""
     rules_type = getattr(rust_extension(), cs.EG_RUST_IGNORE_RULES, None)
     return None if rules_type is None else rules_type(exclude, unignore)
+
+
+def go_file_facts(
+    repo_path: Path, project_name: str, rel_paths: Sequence[str]
+) -> list[GoFileFacts]:
+    """What each Go file of `rel_paths` states for the project index, read by
+    the Rust engine, in order. A `go.mod` file under a folder the walk
+    ignores by name declares no module, as `discover_go_module_paths` reads
+    them. Raises RuntimeError when the extension is from before step 4: only
+    a preview of Go asks, and it must not quietly compare Python with
+    itself."""
+    made = engine()
+    if made is None or not hasattr(made, cs.EG_RUST_GO_FILE_FACTS):
+        raise RuntimeError(ls.ENGINE_GO_FACTS_UNAVAILABLE)
+    return [
+        GoFileFacts(
+            clause=clause,
+            imports=None if imports is None else dict(imports),
+            constraint=constraint,
+        )
+        for clause, imports, constraint in made.go_file_facts(
+            repo_path, project_name, rel_paths, cs.IGNORE_PATTERNS
+        )
+    ]
 
 
 def frame_file_plan(

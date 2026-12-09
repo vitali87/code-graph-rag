@@ -45,7 +45,13 @@ from .function_registry import FunctionRegistryTrie
 from .gloss_anchor import ParsedSource, parse_source
 from .gloss_repair import repair_mentions, repair_unanchored
 from .graph_query import _longer_project_prefixes
-from .handoff import clear_handoffs, write_file_plan, write_project_index
+from .handoff import (
+    clear_handoffs,
+    go_module_files,
+    module_language,
+    write_file_plan,
+    write_project_index,
+)
 from .index_engine import default_index_engine, resolve_index_engines
 from .interface_skip import (
     callers_to_reparse,
@@ -128,6 +134,7 @@ from .parsers.frontends.protocol import QueryCall
 from .parsers.go import interfaces as go_ifaces
 from .parsers.go import read_package_clause
 from .parsers.go import utils as go_utils
+from .parsers.go.builds import canonical_text
 from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
 from .parsers.go_frontend import find_go_module
 from .parsers.import_processor import ImportProcessor
@@ -10806,31 +10813,90 @@ class GraphUpdater:
 
     def _write_project_index(self, known_module_paths: dict[str, str]) -> None:
         """Write hand-off B, the project index, when a hand-off directory is
-        set: the registries pass 3 resolves calls against."""
+        set: the registries pass 3 resolves calls against.
+
+        With Go on the Rust engine (a preview, until Go joins the engine's
+        languages), what each Go file states on its own (its package clause,
+        its imports and its build constraint) is the engine's
+        (docs/reports/PHASE3_GO.md, section 10, step 4), so `both` compares
+        it with Python's."""
         if self.handoff_dir is None:
             return
         dp = self.factory.definition_processor
+        modules = dp.module_qn_to_file_path
+        imports = self._project_index_imports(known_module_paths)
+        packages: Mapping[str, str] = dp.go_package_names
+        constraints = {
+            rel_path: canonical_text(dp.go_builds.constraint(rel_path))
+            for rel_path in go_module_files(self.repo_path, modules)
+        }
+        if cs.SupportedLanguage.GO in self.rust_languages:
+            packages, imports, constraints = self._rust_go_file_facts(modules, imports)
         write_project_index(
             self.handoff_dir,
             self.repo_path,
             ProjectIndex(
-                modules=dp.module_qn_to_file_path,
+                modules=modules,
                 definitions=self.function_registry.items(),
                 simple_names=self.simple_name_lookup,
-                imports=self._project_index_imports(known_module_paths),
+                imports=imports,
                 parents=dp.class_inheritance,
                 go=GoProjectIndex(
-                    packages=dp.go_package_names,
+                    packages=packages,
                     methods=dp.go_methods,
                     interfaces=dp.go_interfaces,
                     proven=dp.go_proven_pairs,
                     guessed=dp.go_guessed_pairs,
                     pair_builds=dp.go_pair_builds,
                     return_types=dp.go_function_return_types,
-                    builds=dp.go_builds,
+                    constraints=constraints,
                 ),
             ),
         )
+
+    def _rust_go_file_facts(
+        self,
+        modules: Mapping[str, Path],
+        imports: Mapping[str, Mapping[str, str]],
+    ) -> tuple[dict[str, str], dict[str, Mapping[str, str]], dict[str, str]]:
+        """Go's package clauses, import maps and build constraints as the Rust
+        engine reads every Go file of the index, with the other languages'
+        maps as `imports` holds them.
+
+        Each Go map is re-pointed at its own language's stem siblings as the
+        run re-points every map once pass 2 is done (#2586), on a copy of the
+        import state, so the run's own maps stay as they are.
+        """
+        go_modules = [
+            (module_qn, cached_relative_path(path, self.repo_path).as_posix())
+            for module_qn, path in modules.items()
+            if module_language(path) == cs.SupportedLanguage.GO
+        ]
+        facts = engine_frame.go_file_facts(
+            self.repo_path, self.project_name, [rel for _, rel in go_modules]
+        )
+        go_qns = {module_qn for module_qn, _ in go_modules}
+        merged: dict[str, Mapping[str, str]] = {
+            module_qn: mapping
+            for module_qn, mapping in imports.items()
+            if module_qn not in go_qns
+        }
+        packages: dict[str, str] = {}
+        constraints: dict[str, str] = {}
+        detached = self.factory.import_processor.detached_copy()
+        siblings = detached.stem_sibling_modules(modules)
+        for (module_qn, rel_path), read in zip(go_modules, facts, strict=True):
+            constraints[rel_path] = read.constraint
+            if read.clause:
+                packages[module_qn] = read.clause
+            if read.imports is None:
+                continue
+            detached.import_mapping[module_qn] = dict(read.imports)
+            detached.point_module_imports_at_own_language_siblings(
+                module_qn, modules, siblings
+            )
+            merged[module_qn] = detached.import_mapping[module_qn]
+        return packages, merged, constraints
 
     def _project_index_imports(
         self, known_module_paths: dict[str, str]
