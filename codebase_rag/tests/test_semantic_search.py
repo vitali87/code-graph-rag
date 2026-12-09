@@ -379,6 +379,7 @@ async def test_semantic_search_tool_formats_results(
     assert "project.module.func1" in result
     assert "Function" in result
     assert "0.95" in result
+    assert "node_id: 1" in result
 
 
 @pytest.mark.skipif(

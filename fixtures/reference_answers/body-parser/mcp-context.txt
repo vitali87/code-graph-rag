@@ -4,6 +4,8 @@ isError: false
 {
   "target": "body-parser.lib.read.read",
   "resolved": "body-parser.lib.read.read",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1484,
   "pieces": [
@@ -135,11 +137,10 @@ isError: false
     "body-parser.lib.types.urlencoded.urlencoded (direct caller: the call line)",
     "body-parser.lib.types.urlencoded.urlencoded.parse (direct callee: its signature)",
     "body-parser.lib.types.urlencoded.urlencoded.urlencodedParser (direct caller: the call line)",
-    "body-parser.test.utils.type (direct callee: its signature)",
-    "body-parser.test.utils.verify (direct callee: its signature)",
-    "body-parser.test.urlencoded (test reaching it at depth 2 through body-parser.lib.types.text.text)",
-    "body-parser.test.urlencoded.expectKeyCount (test reaching it at depth 2 through body-parser.lib.types.text.text)"
+    "body-parser.test.utils.verify (direct callee: its signature)"
   ],
-  "omitted_count": 9,
-  "truncated": false
+  "omitted_count": 6,
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }

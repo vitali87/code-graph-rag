@@ -210,3 +210,26 @@ class TestExplain:
 
     def test_a_statement_without_a_plan_has_no_operators(self) -> None:
         assert Neo4jConnection(_PlanSession(None)).explain("RETURN 1") == []
+
+    def test_cursor_execute_wraps_query_with_timeout_when_requested(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import sys
+        import types
+
+        class _FakeQuery:
+            def __init__(self, text: str, timeout: float | None = None) -> None:
+                self.text = text
+                self.timeout = timeout
+
+        fake_neo4j = types.SimpleNamespace(Query=_FakeQuery)
+        monkeypatch.setitem(sys.modules, "neo4j", fake_neo4j)
+
+        session = FakeSession(keys=["n"], rows=[(1,)])
+        cur = Neo4jCursor(session)
+        cur.execute("MATCH (n) RETURN n", timeout_s=45.0)
+        assert len(session.calls) == 1
+        sent_query, sent_params = session.calls[0]
+        assert sent_params == {}
+        assert getattr(sent_query, "text", None) == "MATCH (n) RETURN n"
+        assert getattr(sent_query, "timeout", None) == 45.0

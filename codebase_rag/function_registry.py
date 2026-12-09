@@ -50,6 +50,9 @@ class FunctionRegistryTrie:
         "_type_twins",
         "_properties",
         "_property_names",
+        "_setters",
+        "_setter_names",
+        "_statics",
         "_member_aliases",
         "_aliases_by_target",
         "_alias_holders",
@@ -91,6 +94,9 @@ class FunctionRegistryTrie:
         self._type_twins: dict[QualifiedName, NodeType] = {}
         self._properties: set[QualifiedName] = set()
         self._property_names: set[str] = set()
+        self._setters: set[QualifiedName] = set()
+        self._setter_names: set[str] = set()
+        self._statics: set[QualifiedName] = set()
         # `Class.run` -> the methods a class body bound `run` to (issue
         # #2620); the alias is no node, so it never enters the trie.
         self._member_aliases: dict[QualifiedName, list[QualifiedName]] = {}
@@ -154,15 +160,37 @@ class FunctionRegistryTrie:
         """
         self._reserved = reservations
 
+    @staticmethod
+    def _natural_leaf(qualified_name: QualifiedName) -> str:
+        return qn_markers.strip_dup_marker(qualified_name).rsplit(cs.SEPARATOR_DOT, 1)[
+            -1
+        ]
+
     def mark_property(self, qualified_name: QualifiedName) -> None:
         self._properties.add(qualified_name)
-        self._property_names.add(qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1])
+        self._property_names.add(self._natural_leaf(qualified_name))
 
     def is_property(self, qualified_name: QualifiedName) -> bool:
         return qualified_name in self._properties
 
     def property_names(self) -> set[str]:
         return self._property_names
+
+    def mark_setter(self, qualified_name: QualifiedName) -> None:
+        self._setters.add(qualified_name)
+        self._setter_names.add(self._natural_leaf(qualified_name))
+
+    def is_setter(self, qualified_name: QualifiedName) -> bool:
+        return qualified_name in self._setters
+
+    def setter_names(self) -> set[str]:
+        return self._setter_names
+
+    def mark_static(self, qualified_name: QualifiedName) -> None:
+        self._statics.add(qualified_name)
+
+    def is_static(self, qualified_name: QualifiedName) -> bool:
+        return qualified_name in self._statics
 
     def mark_object_member(self, qualified_name: QualifiedName) -> None:
         self._object_members.add(qualified_name)
@@ -591,6 +619,19 @@ class FunctionRegistryTrie:
     def __setitem__(self, qualified_name: QualifiedName, func_type: NodeType) -> None:
         self.insert(qualified_name, func_type)
 
+    def _drop_indexed_mark(
+        self,
+        qualified_name: QualifiedName,
+        natural_simple: str,
+        marks: set[QualifiedName],
+        names: set[str],
+    ) -> None:
+        if qualified_name not in marks:
+            return
+        marks.discard(qualified_name)
+        if not any(self._natural_leaf(m) == natural_simple for m in marks):
+            names.discard(natural_simple)
+
     def __delitem__(self, qualified_name: QualifiedName) -> None:
         if qualified_name not in self._entries:
             return
@@ -613,13 +654,14 @@ class FunctionRegistryTrie:
                     self._duplicates.pop(natural, None)
         simple_name = qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
 
-        if qualified_name in self._properties:
-            self._properties.discard(qualified_name)
-            if not any(
-                p.rsplit(cs.SEPARATOR_DOT, 1)[-1] == simple_name
-                for p in self._properties
-            ):
-                self._property_names.discard(simple_name)
+        natural_simple = self._natural_leaf(qualified_name)
+        self._drop_indexed_mark(
+            qualified_name, natural_simple, self._properties, self._property_names
+        )
+        self._statics.discard(qualified_name)
+        self._drop_indexed_mark(
+            qualified_name, natural_simple, self._setters, self._setter_names
+        )
         self._object_members.discard(qualified_name)
         self._forget_object_binding(qualified_name)
         self._abstracts.discard(qualified_name)
@@ -724,13 +766,40 @@ class FunctionRegistryTrie:
     def __len__(self) -> int:
         return len(self._entries)
 
+    def _find_with_prefix_and_suffix_indexed(
+        self, prefix: str, suffix: str, suffix_pattern: str
+    ) -> list[QualifiedName]:
+        assert self._simple_name_lookup is not None
+        tail = suffix.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+        bucket = self._simple_name_lookup.get(tail)
+        if not bucket:
+            return []
+        if not prefix:
+            return sorted(
+                qn
+                for qn in bucket
+                if qn in self._entries and qn.endswith(suffix_pattern)
+            )
+        prefix_dot = f"{prefix}{cs.SEPARATOR_DOT}"
+        return sorted(
+            qn
+            for qn in bucket
+            if qn in self._entries
+            and qn.endswith(suffix_pattern)
+            and (qn == prefix or qn.startswith(prefix_dot))
+        )
+
     def find_with_prefix_and_suffix(
         self, prefix: str, suffix: str
     ) -> list[QualifiedName]:
+        suffix_pattern = f"{cs.SEPARATOR_DOT}{suffix}"
+        if self._simple_name_lookup is not None:
+            return self._find_with_prefix_and_suffix_indexed(
+                prefix, suffix, suffix_pattern
+            )
         node = self._navigate_to_prefix(prefix)
         if node is None:
             return []
-        suffix_pattern = f".{suffix}"
         matches = self._collect_from_subtree(
             node, lambda qn: qn.endswith(suffix_pattern)
         )
@@ -756,11 +825,16 @@ class FunctionRegistryTrie:
             if suffix in self._simple_name_lookup:
                 result = sorted(self._simple_name_lookup[suffix])
             elif cs.SEPARATOR_DOT in suffix:
-                # #513: the index only holds last segments, so a dotted
-                # suffix ("Class.method") always misses it; fall back to
-                # the linear scan instead of dropping the match.
+                # #513 / #3823: a dotted suffix ("Class.method") shares its last
+                # dot-segment with every matching qn, which insert() indexes in
+                # _simple_name_lookup; filter that bucket instead of scanning all
+                # entries.
+                tail = suffix.rsplit(cs.SEPARATOR_DOT, 1)[1]
+                suffix_pattern = f"{cs.SEPARATOR_DOT}{suffix}"
                 result = sorted(
-                    qn for qn in self._entries.keys() if qn.endswith(f".{suffix}")
+                    qn
+                    for qn in self._simple_name_lookup.get(tail, ())
+                    if qn in self._entries and qn.endswith(suffix_pattern)
                 )
             else:
                 # dot-free miss is authoritative: insert() indexes every

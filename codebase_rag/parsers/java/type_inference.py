@@ -299,9 +299,9 @@ class JavaTypeInferenceEngine(
 
     def _seed_captures(
         self, scope_node: ASTNode, types: dict[str, str], module_qn: str
-    ) -> None:
+    ) -> bool:
         if (capture := _capture_site(scope_node)) is None:
-            return
+            return False
         enclosing, site, body = capture
         # A field the class declares hides a captured local of the same name
         # (JLS 6.4.1), so `codec` in its methods is the field, not the
@@ -327,6 +327,7 @@ class JavaTypeInferenceEngine(
                 else None
             )
             types[name] = inherited or type_name
+        return True
 
     def _captures_at(
         self, enclosing: ASTNode, site: ASTNode, module_qn: str

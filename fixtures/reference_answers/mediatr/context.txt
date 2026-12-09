@@ -4,8 +4,10 @@ status: 0
 {
   "target": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.FindInterfacesThatClose(Type, Type)",
   "resolved": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.FindInterfacesThatClose(Type, Type)",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
-  "used_tokens": 1485,
+  "used_tokens": 1449,
   "pieces": [
     {
       "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.FindInterfacesThatClose(Type, Type)",
@@ -74,7 +76,7 @@ status: 0
       "tokens": 112
     },
     {
-      "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable, bool, MediatRServiceConfiguration, CancellationToken)",
+      "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)",
       "file": "src/MediatR/Registration/ServiceRegistrar.cs",
       "span": [
         107,
@@ -82,7 +84,7 @@ status: 0
       ],
       "why_included": "direct caller: the call line",
       "source": ".Where(t => t.IsConcrete() && t.FindInterfacesThatClose(openRequestInterface).Any())",
-      "tokens": 124
+      "tokens": 126
     },
     {
       "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.FindInterfacesThatClosesCore(Type, Type)",
@@ -96,41 +98,32 @@ status: 0
       "tokens": 109
     },
     {
-      "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_exceptions_from_behaviors",
+      "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_behavior_registration",
       "file": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
       "span": [
-        534,
-        553
+        691,
+        720
       ],
-      "why_included": "test reaching it at depth 3 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddBehavior(ServiceLifetime)@154",
-      "source": "[Fact]\n    public void Should_handle_exceptions_from_behaviors()\n    {\n        var output = new Logger();\n        IServiceCollection services = new ServiceCollection();\n        services.AddSingleton(output);\n        services.AddMediatR(cfg =>\n        {\n            cfg.RegisterServicesFromAssembly(typeof(Ping).Assembly);\n            cfg.AddBehavior<ThrowingBehavior>();\n        });\n        var provider = services.BuildServiceProvider();\n\n        var mediator = provider.GetRequiredService<IMediator>();\n\n        Should.Throw<Exception>(async () => await mediator.Send(new Ping {Message = \"Ping\"}));\n\n        output.Messages.ShouldContain(\"Ping Logged by Generic Type\");\n        output.Messages.ShouldContain(\"Logging generic exception\");\n    }",
-      "tokens": 303
-    },
-    {
-      "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.TypeResolutionTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.TypeResolutionTests.TypeResolutionTests",
-      "file": "test/MediatR.Tests/MicrosoftExtensionsDI/TypeResolutionTests.cs",
-      "span": [
-        17,
-        23
-      ],
-      "why_included": "test reaching it at depth 4 through mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration)",
-      "source": "public TypeResolutionTests()\n    {\n        IServiceCollection services = new ServiceCollection();\n        services.AddSingleton(new Logger());\n        services.AddMediatR(cfg => cfg.RegisterServicesFromAssemblyContaining(typeof(Ping)));\n        _provider = services.BuildServiceProvider();\n    }",
-      "tokens": 195
+      "why_included": "test reaching it at depth 2 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddBehavior(Type, ServiceLifetime)",
+      "source": "[Fact]\n    public void Should_handle_inferred_behavior_registration()\n    {\n        var cfg = new MediatRServiceConfiguration();\n        cfg.AddBehavior<InnerBehavior>();\n        cfg.AddBehavior(typeof(OuterBehavior));\n\n        cfg.BehaviorsToRegister.Count.ShouldBe(2);\n\n        cfg.BehaviorsToRegister[0].ServiceType.ShouldBe(typeof(IPipelineBehavior<Ping, Pong>));\n        cfg.BehaviorsToRegister[0].ImplementationType.ShouldBe(typeof(InnerBehavior));\n        cfg.BehaviorsToRegister[0].ImplementationFactory.ShouldBeNull();\n        cfg.BehaviorsToRegister[0].ImplementationInstance.ShouldBeNull();\n        cfg.BehaviorsToRegister[0].Lifetime.ShouldBe(ServiceLifetime.Transient);\n        cfg.BehaviorsToRegister[1].ServiceType.ShouldBe(typeof(IPipelineBehavior<Ping, Pong>));\n        cfg.BehaviorsToRegister[1].ImplementationType.ShouldBe(typeof(OuterBehavior));\n        cfg.BehaviorsToRegister[1].ImplementationFactory.ShouldBeNull();\n        cfg.BehaviorsToRegister[1].ImplementationInstance.ShouldBeNull();\n        cfg.BehaviorsToRegister[1].Lifetime.ShouldBe(ServiceLifetime.Transient);\n        \n        var services = new ServiceCollection();\n\n        cfg.RegisterServicesFromAssemblyContaining<Ping>();\n\n        Should.NotThrow(() =>\n        {\n            services.AddMediatR(cfg);\n            services.BuildServiceProvider();\n        });\n    }",
+      "tokens": 460
     }
   ],
   "omitted": [
+    "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_post_processor_registration (test reaching it at depth 2 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddRequestPostProcessor(Type, ServiceLifetime))",
+    "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_pre_processor_registration (test reaching it at depth 2 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddRequestPreProcessor(Type, ServiceLifetime))",
+    "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_stream_behavior_registration (test reaching it at depth 2 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddStreamBehavior(Type, ServiceLifetime))",
     "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_constrained_generics (test reaching it at depth 3 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddRequestPostProcessor(ServiceLifetime)@426)",
-    "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_behavior_registration (test reaching it at depth 3 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddBehavior(ServiceLifetime)@154)",
-    "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_post_processor_registration (test reaching it at depth 3 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddRequestPostProcessor(ServiceLifetime)@426)",
-    "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_pre_processor_registration (test reaching it at depth 3 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddRequestPreProcessor(ServiceLifetime)@340)",
-    "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_inferred_stream_behavior_registration (test reaching it at depth 3 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddStreamBehavior(ServiceLifetime)@255)",
+    "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_handle_exceptions_from_behaviors (test reaching it at depth 3 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddBehavior(ServiceLifetime)@154)",
     "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_register_correctly (test reaching it at depth 3 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddBehavior(ServiceLifetime)@154)",
     "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_register_pre_and_post_processors (test reaching it at depth 3 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddRequestPostProcessor(ServiceLifetime)@426)",
     "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Should_wrap_with_behavior (test reaching it at depth 3 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddBehavior(ServiceLifetime)@154)",
     "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.StreamPipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.StreamPipelineTests.Should_register_and_wrap_with_behavior (test reaching it at depth 3 through mediatr.src.MediatR.MicrosoftExtensionsDI.MediatrServiceConfiguration.Microsoft.Extensions.DependencyInjection.MediatRServiceConfiguration.AddStreamBehavior(ServiceLifetime)@255)",
-    "mediatr.test.MediatR.Tests.GenericRequestHandlerTests.GenericRequestHandlerTests.ShouldNotRegisterGenericHandlersWhenOptingOut (test reaching it at depth 4 through mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration))"
+    "mediatr.test.MediatR.Benchmarks.Benchmarks.Benchmarks.GlobalSetup (test reaching it at depth 4 through mediatr.src.MediatR.MicrosoftExtensionsDI.ServiceCollectionExtensions.Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions.AddMediatR(IServiceCollection, MediatRServiceConfiguration))"
   ],
-  "omitted_count": 28,
-  "truncated": false
+  "omitted_count": 42,
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }
 --- stderr

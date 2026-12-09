@@ -21,6 +21,7 @@ from ..utils import (
     get_cached_query,
     mark_js_ts_module_private,
     module_function_props,
+    node_site_properties,
     safe_decode_text,
     safe_decode_with_fallback,
     sorted_captures,
@@ -162,6 +163,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
                     (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, child_qn),
                     cs.RelationshipType.INHERITS,
                     (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, parent_qn),
+                    node_site_properties(parent_node),
                 )
 
                 logger.debug(

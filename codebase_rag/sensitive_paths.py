@@ -68,6 +68,31 @@ def is_git_internal(path: Path, root: Path) -> bool:
     return any(_within(path, git_dir) for git_dir in git_dirs)
 
 
+def is_vcs_internal(path: Path, root: Path) -> bool:
+    """Whether ``path`` inside ``root`` targets ``.git`` or another VCS metadata dir."""
+    parts = path.relative_to(root).parts
+    if any(
+        part.lower().rstrip(cs.WINDOWS_IGNORED_NAME_TAIL) in cs.VCS_METADATA_DIR_NAMES
+        for part in parts
+    ):
+        return True
+    return is_git_internal(path, root)
+
+
+def is_cgr_state_name(name: str) -> bool:
+    """Case- and Windows-trailing-char-insensitive check for cgr state filenames."""
+    return (
+        name.casefold().rstrip(cs.WINDOWS_IGNORED_NAME_TAIL)
+        in cs.CGR_STATE_FILENAMES_FOLDED
+    )
+
+
+def is_cgr_state_path(rel_posix: str) -> bool:
+    """Whether a repo-relative path names one of cgr's own state files."""
+    parts = Path(rel_posix).parts
+    return bool(parts) and is_cgr_state_name(parts[0]) and len(parts) == 1
+
+
 def _git_reported_dirs(path: Path, root: Path) -> list[Path]:
     """The git directory, and the shared one, that git itself uses for the
     folder `path` is in.

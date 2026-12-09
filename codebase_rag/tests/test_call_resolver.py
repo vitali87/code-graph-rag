@@ -26,6 +26,8 @@ class MockFunctionRegistry:
         self._suffix_index: dict[str, list[QualifiedName]] = defaultdict(list)
         self._properties: set[QualifiedName] = set()
         self._property_names: set[str] = set()
+        self._setters: set[QualifiedName] = set()
+        self._setter_names: set[str] = set()
         self._abstracts: set[QualifiedName] = set()
 
     def __contains__(self, qn: QualifiedName) -> bool:
@@ -91,6 +93,16 @@ class MockFunctionRegistry:
 
     def property_names(self) -> set[str]:
         return self._property_names
+
+    def mark_setter(self, qn: QualifiedName) -> None:
+        self._setters.add(qn)
+        self._setter_names.add(qn.rsplit(cs.SEPARATOR_DOT, 1)[-1])
+
+    def is_setter(self, qn: QualifiedName) -> bool:
+        return qn in self._setters
+
+    def setter_names(self) -> set[str]:
+        return self._setter_names
 
     def is_object_member(self, qn: QualifiedName) -> bool:
         return False

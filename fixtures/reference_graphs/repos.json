@@ -3,6 +3,7 @@
   {"name": "body-parser", "language": "javascript", "repository": "expressjs/body-parser", "commit": "0aa4e1128ef88c7f68a851a44c6adbbed35dbfd4"},
   {"name": "ky", "language": "typescript", "repository": "sindresorhus/ky", "commit": "4a427011ad7b4ab98bb5f02ecaa5375fba5addca"},
   {"name": "uuid", "language": "go", "repository": "google/uuid", "commit": "0f11ee6918f41a04c201eceeadf612a377bc7fbc"},
+  {"name": "afero", "language": "go", "repository": "spf13/afero", "commit": "399bb34ad9fd8a252ad1d8bfaef96279b66dc774"},
   {"name": "javapoet", "language": "java", "repository": "square/javapoet", "commit": "714e05ca60179285746604452324262b126dcb2d"},
   {"name": "anyhow", "language": "rust", "repository": "dtolnay/anyhow", "commit": "48be1caa24fa65467aaa8071eb698542e4fa1d43"},
   {"name": "cjson", "language": "c", "repository": "DaveGamble/cJSON", "commit": "acc76239bee01d8e9c858ae2cab296704e52d916"},
@@ -12,5 +13,6 @@
   {"name": "lume", "language": "lua", "repository": "rxi/lume", "commit": "b539dc74c7957a12722ef9c4a38554b662f10bcc"},
   {"name": "equatable", "language": "dart", "repository": "felangel/equatable", "commit": "834d16779c9eb36b1bc769a99a6f16f6605a9bb6"},
   {"name": "scopt", "language": "scala", "repository": "scopt/scopt", "commit": "2fa057d35517219a465d0181b83bc60f46e92646"},
-  {"name": "example-jl", "language": "julia", "repository": "JuliaLang/Example.jl", "commit": "f703bdd8c4ccb13da46fc7bf5be7bd6119b5aa10"}
+  {"name": "example-jl", "language": "julia", "repository": "JuliaLang/Example.jl", "commit": "f703bdd8c4ccb13da46fc7bf5be7bd6119b5aa10"},
+  {"name": "lean4-cli", "language": "lean", "repository": "leanprover/lean4-cli", "commit": "c830de39b67d5d447d854a4e390fff9bb0a9c897"}
 ]

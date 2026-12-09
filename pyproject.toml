@@ -1,6 +1,6 @@
 [project]
 name = "code-graph-rag"
-version = "0.7.134"
+version = "0.7.242"
 description = "The ultimate RAG for your monorepo. Query, understand, and edit multi-language codebases with the power of AI and knowledge graphs"
 readme = "PYPI_README.md"
 requires-python = ">=3.12"
@@ -90,7 +90,7 @@ dependencies = [
     # Windows x64, and has no sdist, so other platforms cannot install cgr.
     # The floor is the crate version this code was written against, raised
     # with each crate release.
-    "cgr-graph-rs>=0.1.20,<0.2",
+    "cgr-graph-rs>=0.1.32,<0.2",
 ]
 
 [project.scripts]
@@ -162,7 +162,7 @@ test = [
     "testcontainers>=4.9.0",
     "libclang>=18.1.1",
     "filelock>=3.12",
-    "ast-grep-py>=0.51.0",
+    "ast-grep-py>=0.51.3",
     "pyyaml>=6.0",
     # The suite exercises the Memgraph backend with a mocked server, but
     # imports the real driver's exception types to do it.
@@ -247,7 +247,7 @@ sqlite-vec = [
 ]
 
 ast-grep = [
-    "ast-grep-py>=0.51.0",
+    "ast-grep-py>=0.51.3",
     "pyyaml>=6.0",
 ]
 python-semantics = [
@@ -339,6 +339,14 @@ asyncio_mode = "auto"
 # and the engine-modes plugin `--engine-mode`, which picks the engine the
 # suite indexes on (docs/reports/PHASE1_SEAMS.md, section 2).
 addopts = "--dist=loadgroup -p codebase_rag.tests.suite_shards -p codebase_rag.tests.engine_modes"
+# A test still running after this many seconds, its fixtures included, has
+# every thread's stack written to stderr, and goes on: a hang the job's
+# 45-minute cap would cancel without a word names itself first (issue #3740:
+# every Windows worker sat at 30% for 30 minutes). The slowest test that is
+# not hung, test_engine_change_detection.py's shadow driver, takes 12 to 18
+# minutes on Windows, about half its shard, so it can pass 20 only in a run
+# the cap cancels anyway. Nested pytest sessions read it too.
+faulthandler_timeout = 1200
 testpaths = ["codebase_rag/tests"]
 norecursedirs = ["grammars", ".git", "__pycache__", "*.egg-info", ".venv", "venv"]
 python_files = ["test_*.py", "*_test.py"]

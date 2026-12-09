@@ -12,7 +12,7 @@ from ..decorators import validate_project_path
 from ..schemas import FileReadResult
 from ..sensitive_paths import is_sensitive_path
 from ..taint import ReadContentRecord
-from ..utils.source_encoding import source_codec
+from ..utils.source_encoding import SourceEncodingError, decode_for_read
 from . import tool_descriptions as td
 
 
@@ -47,13 +47,21 @@ class FileReader:
                 return FileReadResult(file_path=str(file_path), error_message=error_msg)
 
             try:
-                # In the encoding a Python file declares, as the indexer
-                # read it (issue #2901).
-                content = file_path.read_text(encoding=source_codec(file_path))
+                # In the encoding a Python file declares (#2901), a wide BOM
+                # (#3153), or U+FFFD replacement for non-UTF-8 non-Python text
+                # while keeping real binary files rejected (#3152).
+                raw_content = decode_for_read(file_path.read_bytes(), file_path)
+                content = raw_content.replace(cs.CRLF, cs.LINE_FEED).replace(
+                    cs.CARRIAGE_RETURN, cs.LINE_FEED
+                )
                 logger.info(ls.TOOL_FILE_READ_SUCCESS.format(path=file_path))
                 return FileReadResult(file_path=str(file_path), content=content)
-            except UnicodeDecodeError:
-                error_msg = te.UNICODE_DECODE.format(path=file_path)
+            except SourceEncodingError as exc:
+                error_msg = (
+                    te.UNICODE_DECODE.format(path=file_path)
+                    if exc.is_binary
+                    else str(exc)
+                )
                 logger.warning(ls.TOOL_FILE_BINARY.format(message=error_msg))
                 return FileReadResult(file_path=str(file_path), error_message=error_msg)
 

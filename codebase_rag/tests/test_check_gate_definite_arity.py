@@ -112,12 +112,23 @@ def _delta_with_sites(*verdicts: str) -> StructuralDelta:
             "new_duplicates": [],
             "new_import_cycles": [],
             "parse_errors": [],
+            "unresolved_references": [],
         },
     )
 
 
 def test_a_possibly_missing_site_is_no_finding() -> None:
     assert not has_findings(_delta_with_sites(cs.DELTA_ARITY_POSSIBLY_MISSING))
+
+
+def test_unresolved_reference_finding_trips_gate_but_hint_does_not() -> None:
+    hint_delta = dict(_delta_with_sites(cs.DELTA_ARITY_POSSIBLY_MISSING))
+    hint_delta["unresolved_references"] = [{"name": "dyn", "finding": False}]
+    assert not has_findings(cast(StructuralDelta, hint_delta))
+
+    finding_delta = dict(_delta_with_sites(cs.DELTA_ARITY_POSSIBLY_MISSING))
+    finding_delta["unresolved_references"] = [{"name": "gone", "finding": True}]
+    assert has_findings(cast(StructuralDelta, finding_delta))
 
 
 # Negative: what must not change.

@@ -69,6 +69,18 @@ CPP_FRONTEND_HYBRID_PENDING = (
 )
 CPP_FRONTEND_MACRO_CALLS = "Resolved {count} hybrid macro CALLS edge(s)"
 CPP_FRONTEND_EXPANSION_CALLS = "Resolved {count} hybrid expansion CALLS edge(s)"
+# The build lock the Go, C# and Java frontends share (parsers/build_lock.py).
+FRONTEND_BUILD_LOCK_UNUSABLE = (
+    "Frontend tool's build lock cannot be created ({error}); using tree-sitter"
+)
+FRONTEND_BUILD_LOCK_TIMED_OUT = (
+    "Frontend tool's build lock {lock} is still held by another process after "
+    "{seconds:g}s; using tree-sitter"
+)
+FRONTEND_BUILD_ARTIFACT_STALE = (
+    "Frontend tool's build finished but left {artifact} missing or older than "
+    "its sources; using tree-sitter"
+)
 CSHARP_FRONTEND_RUNNING = "--- C# Roslyn frontend: {path} ---"
 CSHARP_FRONTEND_UNAVAILABLE = (
     "C# Roslyn frontend enabled but dotnet is unavailable; using tree-sitter"
@@ -127,14 +139,18 @@ GO_FRONTEND_TOOLCHAIN_TOO_OLD = (
 )
 GO_FRONTEND_BUILD_FAILED_EARLIER = (
     "Go frontend tool failed to build with {version} on an earlier sync; using "
-    "tree-sitter. It is retried in {minutes} min, or sooner when Go or the "
-    "helper changes or {marker} is deleted"
+    "tree-sitter. It is retried in {minutes} min, or sooner when Go, a GO* "
+    "environment variable the build reads or the helper changes or {marker} "
+    "is deleted"
 )
 GO_FRONTEND_PARSE_FAILED = (
     "Go frontend produced no parseable JSON; using tree-sitter.\n"
     "stdout: {stdout}\nstderr: {stderr}"
 )
 GO_FRONTEND_RUN_FAILED = "Go frontend tool did not finish ({error}); using tree-sitter"
+GO_FRONTEND_RUN_NOT_UTF8 = (
+    "Go frontend tool printed output that is not UTF-8; using tree-sitter"
+)
 GO_FRONTEND_ANCHOR_DEGRADED = (
     "Go frontend tool failed for module anchor {anchor}; that module falls back "
     "to tree-sitter while the others keep their compiler facts. Recorded in "
@@ -143,6 +159,15 @@ GO_FRONTEND_ANCHOR_DEGRADED = (
 GO_FRONTEND_NO_FACTS = (
     "Go frontend produced no facts; every join falls back to tree-sitter. "
     "Tool diagnostics:\n{stderr}"
+)
+GO_FRONTEND_QUERY_FAILED = (
+    "Go frontend: `{command}` failed ({error}); pipes in the folders it would "
+    "name are not kept out of the type checker's loads"
+)
+GO_FRONTEND_REPLACE_LISTING_CUT = (
+    "Go frontend stopped listing the replace target {target} after {limit} "
+    "entries; a named pipe past them can still hold the type checker up until "
+    "its timeout"
 )
 # A run rooted at a path that is neither a file nor a directory used to walk
 # nothing and report success (issue #1651): a deleted or mistyped target was
@@ -179,6 +204,10 @@ REGISTRY_REHYDRATED = "Rehydrated {count} definitions from the graph for resolut
 IMPORT_STATE_RESTORED = (
     "Restored the imports of {count} unchanged modules the re-parsed files reach"
 )
+C_INCLUDERS_UNREAD = (
+    "Could not read which files include the re-parsed C/C++ headers; a call "
+    "in one may miss a static function of a file that includes it."
+)
 INCREMENTAL_REBUILD_INBOUND = "Restored {count} inbound edges from unchanged files"
 MARKDOWN_BROKEN_LINKS = (
     "{count} relative Markdown link(s) in {documents} document(s) point at files "
@@ -204,6 +233,10 @@ SQL_FUNCTIONS_UNPARSED = (
     "{path}: {count} CREATE FUNCTION statement(s) could not be parsed and are "
     "not in the graph (tree-sitter-sql cannot read their header, e.g. OUT/INOUT "
     "parameters)"
+)
+LEAN_DECLARATIONS_UNPARSED = (
+    "{path}: {count} Lean declaration(s) could not be parsed and are not in "
+    "the graph (tree-sitter-lean4 reads a subset of Lean's syntax)"
 )
 DEF_PARSE_FAILED = "Failed to parse or ingest {path}: {error}"
 DEF_PARSING_DEPENDENCY = "  Parsing dependency file: {path}"
@@ -492,6 +525,8 @@ PY_ENCODING_BOM_CONFLICT = (
     "{path}: a UTF-8 byte-order mark overrides the declared encoding "
     "{codec!r}; reading it as UTF-8"
 )
+CODE_RETRIEVER_DECODE_WARNING = "[CodeRetriever] Could not decode {path}: {error}"
+AST_GREP_SKIPPED_UNDECODABLE = "ast-grep skipped undecodable file {path}: {error}"
 REINGEST_UNREADABLE = (
     "Re-ingest could not read {path} after classifying it from disk "
     "({error}); it is not reported as re-parsed"
@@ -1322,6 +1357,11 @@ MCP_HTTP_EXPOSURE_REFUSED = (
 )
 MCP_HTTP_SERVER_READY = (
     "[GraphCode MCP] HTTP server ready. MCP endpoint: http://{host}:{port}/mcp"
+)
+MCP_HTTP_UNAUTHENTICATED_LOOPBACK = (
+    "[GraphCode MCP] Running without MCP_HTTP_AUTH_TOKEN on {host}:{port}; "
+    "relying on loopback binding and Host/Origin DNS-rebinding checks. "
+    "Set MCP_HTTP_AUTH_TOKEN to require bearer authentication."
 )
 
 # Incremental update logs

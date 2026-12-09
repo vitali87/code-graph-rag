@@ -15,7 +15,7 @@ status: 0
     "path": "src/MediatR/Pipeline/RequestExceptionActionProcessorBehavior.cs",
     "qualified_name": "mediatr.src.MediatR.Pipeline.RequestExceptionActionProcessorBehavior.RequestExceptionActionProcessorBehavior.GetActionsForException(Type, TRequest)",
     "resolution": "exact",
-    "through": "mediatr.src.MediatR.Internal.HandlersOrderer.HandlersOrderer.Prioritize(IList, TRequest)"
+    "through": "mediatr.src.MediatR.Internal.HandlersOrderer.HandlersOrderer.Prioritize(IList<object>, TRequest)"
   },
   {
     "arg_count": 2,
@@ -30,7 +30,7 @@ status: 0
     "path": "src/MediatR/Pipeline/RequestExceptionProcessorBehavior.cs",
     "qualified_name": "mediatr.src.MediatR.Pipeline.RequestExceptionProcessorBehavior.RequestExceptionProcessorBehavior.GetHandlersForException(Type, TRequest)",
     "resolution": "exact",
-    "through": "mediatr.src.MediatR.Internal.HandlersOrderer.HandlersOrderer.Prioritize(IList, TRequest)"
+    "through": "mediatr.src.MediatR.Internal.HandlersOrderer.HandlersOrderer.Prioritize(IList<object>, TRequest)"
   }
 ]
 --- stderr

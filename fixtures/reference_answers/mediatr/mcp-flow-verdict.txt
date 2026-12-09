@@ -1,4 +1,4 @@
-> tools/call flow_verdict {"sink_qualified_name": "mediatr.src.MediatR.Mediator.Mediator.PublishCore(IEnumerable, INotification, CancellationToken)", "source_qualified_name": "mediatr.src.MediatR.Mediator.Mediator.Send(TRequest, CancellationToken)"}
+> tools/call flow_verdict {"sink_qualified_name": "mediatr.src.MediatR.Mediator.Mediator.PublishCore(IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken)", "source_qualified_name": "mediatr.src.MediatR.Mediator.Mediator.Send(TRequest, CancellationToken)"}
 isError: false
 --- text
 {

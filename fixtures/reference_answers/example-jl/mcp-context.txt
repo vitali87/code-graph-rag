@@ -4,6 +4,8 @@ isError: false
 {
   "target": "example-jl.src.Example.Example.hello",
   "resolved": "example-jl.src.Example.Example.hello",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 162,
   "pieces": [
@@ -32,5 +34,7 @@ isError: false
   ],
   "omitted": [],
   "omitted_count": 0,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }
