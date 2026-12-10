@@ -31,7 +31,7 @@ through its receiver methods (`Core/Util.go`'s `T.M` under
 never take one's name: it joins by the first rule only, as a holder.
 """
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -106,21 +106,29 @@ class GoNameHolders:
             self.asked.add(key)
             module_qn = self.module_qn(key)
             self._go_by_module.setdefault(module_qn, set()).add(key)
-            folder = _folder(key)
-            while True:
-                for holder in self._files_in(folder):
-                    if (
-                        holder != key
-                        and holder not in skip
-                        and module_qn.startswith(
-                            f"{self.module_qn(holder)}{cs.SEPARATOR_DOT}"
-                        )
-                    ):
-                        wanted.setdefault(holder, set()).add(module_qn)
-                if not folder:
-                    break
-                folder = _folder(folder)
+            for holder in self._files_above(key, module_qn, skip):
+                wanted.setdefault(holder, set()).add(module_qn)
         return wanted
+
+    def _files_above(
+        self, key: str, module_qn: str, skip: Collection[str]
+    ) -> Iterator[str]:
+        """The files outside `skip`, in the folders on the path of the Go
+        file at `key`, whose module sits above its module `module_qn`."""
+        folder = _folder(key)
+        while True:
+            for holder in self._files_in(folder):
+                if (
+                    holder != key
+                    and holder not in skip
+                    and module_qn.startswith(
+                        f"{self.module_qn(holder)}{cs.SEPARATOR_DOT}"
+                    )
+                ):
+                    yield holder
+            if not folder:
+                return
+            folder = _folder(folder)
 
     def holders(
         self, rows: Iterable[ResultRow], wanted: Mapping[str, Collection[str]]

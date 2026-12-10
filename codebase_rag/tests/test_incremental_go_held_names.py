@@ -242,8 +242,9 @@ def test_a_failed_read_of_the_held_names_leaves_the_old_subtrees(
         return read(query, params)
 
     monkeypatch.setattr(store, "fetch_all", failing)
+    updater = _updater(store, root)
     with pytest.raises(RuntimeError, match="graph read failed"):
-        _updater(store, root).run(force=False)
+        updater.run(force=False)
 
     assert nodes - set(store.nodes) == set()
     assert edges - store.keyed_edges == set()
