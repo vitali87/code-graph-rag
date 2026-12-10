@@ -4434,6 +4434,307 @@ async def test_the_rename_handler_uses_the_guarded_reingest(tmp_path: Path) -> N
     )
 
 
+class TestProjectionWhitelistAndPositiveOwnership:
+    """Scoped Cypher must reject non-plain projections and enforce positive QN ownership."""
+
+    @pytest.mark.parametrize(
+        "cypher",
+        [
+            # Map projections hide property reads without `<entity>.<prop>`.
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, b { .name } AS leak",
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, b { .* } AS leak",
+            # Subscript property access escapes dot-notation matching.
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, b['name'] AS leak",
+            'MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, b["name"] AS leak',
+            # Backtick-escaped property reads escape identifier regex.
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, b.`name` AS leak",
+            # Entity-inspecting functions and bare entity returns.
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, properties(b) AS leak",
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, labels(b) AS leak",
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, keys(b) AS leak",
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, b AS leak",
+            # Comprehensions and UNWIND.
+            "MATCH (a:Function), (b:Function) RETURN a.qualified_name AS qn, [x IN [b] | x.name] AS leak",
+            "MATCH (b:Function) UNWIND [b.name] AS x RETURN x",
+            # Multi-byte Unicode characters whose `.upper()` expands length
+            # (`'ß'.upper() == 'SS'`) must never shift RETURN slice offsets.
+            "MATCH (a), (b) WHERE a.name = 'ßßßßßßßßßßßßß' "
+            "RETURN b.name AS x, a.qualified_name AS qn",
+        ],
+    )
+    def test_bypass_projections_and_unqualified_labels_are_refused(
+        self, cypher: str
+    ) -> None:
+        from codebase_rag.tools.codebase_query import requires_project_evidence
+
+        assert not requires_project_evidence(cypher, ALPHA)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("cypher", "row"),
+        [
+            (
+                "MATCH (f:File) RETURN f.qualified_name AS qn, f.path AS path",
+                {"qn": None, "path": "/beta/secret.py"},
+            ),
+            (
+                "MATCH (d:Folder) RETURN d.qualified_name AS qn, d.path AS path",
+                {"qn": None, "path": "/beta/dir"},
+            ),
+            (
+                "MATCH (p:Project) RETURN p.qualified_name AS qn, p.name AS name",
+                {"qn": None, "name": BETA},
+            ),
+            (
+                "MATCH (e:ExternalPackage) RETURN e.qualified_name AS qn, e.name AS name",
+                {"qn": None, "name": "requests"},
+            ),
+            (
+                "MATCH (e:ExternalModule) RETURN e.qualified_name AS qn",
+                {"qn": "os"},
+            ),
+            (
+                "MATCH (r:Resource) RETURN r.qualified_name AS qn, r.name AS name",
+                {"qn": None, "name": "config.yaml"},
+            ),
+        ],
+    )
+    async def test_unqualified_node_label_rows_are_dropped_by_row_scoping(
+        self, cypher: str, row: dict[str, object]
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from codebase_rag.tools.codebase_query import create_query_tool
+
+        cypher_gen = MagicMock()
+
+        async def _generate(_query: str) -> str:
+            return cypher
+
+        cypher_gen.generate = _generate
+        ingestor = MagicMock()
+        ingestor.fetch_read_only = MagicMock(return_value=[row])
+
+        tool = create_query_tool(ingestor, cypher_gen, project_name=ALPHA)
+        result = await tool.function("inspect unqualified nodes")
+        assert result.results == []
+
+    @pytest.mark.parametrize(
+        "cypher",
+        [
+            "MATCH (n:Function) RETURN DISTINCT n.qualified_name AS qn, n.name AS name",
+            "MATCH (n:Function) RETURN 'tag, with comma' AS tag, n.qualified_name AS qn",
+            "MATCH (f:File)-[:CONTAINS]->(m:Module) RETURN m.qualified_name AS qn",
+            "MATCH (n:Function) RETURN n.qualified_name AS qn, 'return value' AS tag",
+            "MATCH (n:Function) RETURN n.qualified_name AS qn, 'a LIMIT clause' AS note",
+            "MATCH (n:Function) RETURN DISTINCT 'a label' AS tag, n.qualified_name AS qn",
+            "MATCH (n:Function) RETURN n.qualified_name AS qn, 'trailing literal'",
+            "MATCH (n:Function) RETURN n.qualified_name AS qn /* evidence */, n.name AS name",
+            "MATCH (n:Function) RETURN n.qualified_name /* c */ AS /* c */ qn, n.name AS name",
+            "MATCH (n:Function) RETURN n.qualified_name AS qn;",
+            "MATCH (a:Function)-[r]->(b:Function) RETURN a.qualified_name AS qn, type(r) AS relationship;",
+            "MATCH (n:Function) RETURN n.qualified_name AS qn, labels(n) AS kind;",
+        ],
+    )
+    def test_legitimate_distinct_and_literal_queries_stay_allowed(
+        self, cypher: str
+    ) -> None:
+        from codebase_rag.tools.codebase_query import requires_project_evidence
+
+        evidence = requires_project_evidence(cypher, ALPHA)
+        assert evidence
+        assert evidence.required_qn_keys == ("qn",)
+
+    def test_trailing_semicolon_on_scoped_aggregate_stays_allowed(self) -> None:
+        from codebase_rag.tools.codebase_query import requires_project_evidence
+
+        cypher = (
+            f"MATCH (c:Function) WHERE c.qualified_name STARTS WITH '{ALPHA}.' "
+            "RETURN count(c) AS total;"
+        )
+        assert requires_project_evidence(cypher, ALPHA)
+
+    @pytest.mark.asyncio
+    async def test_unlabeled_null_qn_and_custom_project_names_are_dropped(
+        self,
+    ) -> None:
+        """Even if an unlabeled query returns File/Folder NULL QNs or a foreign
+        custom (non-derived) project name, positive ownership drops them."""
+        from unittest.mock import MagicMock
+
+        from codebase_rag.tools.codebase_query import create_query_tool
+
+        cypher_gen = MagicMock()
+
+        async def _generate(_query: str) -> str:
+            return "MATCH (n) RETURN n.qualified_name AS qn, n.path AS path"
+
+        cypher_gen.generate = _generate
+        ingestor = MagicMock()
+        ingestor.fetch_read_only = MagicMock(
+            return_value=[
+                {"qn": f"{ALPHA}.mod.fn", "path": "alpha/mod.py"},
+                # File/Folder/Project node with NULL qualified_name.
+                {"qn": None, "path": "/secret-beta/auth.py"},
+                # Foreign project with a custom CLI name (no `__<8hex>` digest).
+                {"qn": "custom_other_repo.auth.login", "path": "other/auth.py"},
+                # Foreign derived project.
+                {"qn": f"{BETA}.mod.fn", "path": "beta/mod.py"},
+            ]
+        )
+
+        tool = create_query_tool(ingestor, cypher_gen, project_name=ALPHA)
+        result = await tool.function("list all nodes")
+
+        assert result.results == [{"qn": f"{ALPHA}.mod.fn", "path": "alpha/mod.py"}]
+
+    @pytest.mark.asyncio
+    async def test_optional_match_null_second_entity_is_dropped(self) -> None:
+        from unittest.mock import MagicMock
+
+        from codebase_rag.tools.codebase_query import create_query_tool
+
+        cypher_gen = MagicMock()
+
+        async def _generate(_query: str) -> str:
+            return (
+                "MATCH (a:Function) OPTIONAL MATCH (b) "
+                "RETURN a.qualified_name AS a_qn, b.qualified_name AS b_qn, b.path AS path"
+            )
+
+        cypher_gen.generate = _generate
+        ingestor = MagicMock()
+        ingestor.fetch_read_only = MagicMock(
+            return_value=[
+                {
+                    "a_qn": f"{ALPHA}.mod.fn",
+                    "b_qn": None,
+                    "path": "/secret-beta/config.py",
+                },
+                {
+                    "a_qn": f"{ALPHA}.mod.fn",
+                    "b_qn": f"{ALPHA}.mod.helper",
+                    "path": "alpha/mod.py",
+                },
+            ]
+        )
+
+        tool = create_query_tool(ingestor, cypher_gen, project_name=ALPHA)
+        result = await tool.function("optional match")
+
+        assert result.results == [
+            {
+                "a_qn": f"{ALPHA}.mod.fn",
+                "b_qn": f"{ALPHA}.mod.helper",
+                "path": "alpha/mod.py",
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_duplicate_return_columns_refused_in_scoped_query_tool(self) -> None:
+        from unittest.mock import MagicMock
+
+        from codebase_rag.tools.codebase_query import create_query_tool
+
+        dup_query = (
+            "MATCH (f:File), (a:Function) "
+            "RETURN f.qualified_name AS qn, a.qualified_name AS qn, f.path AS path"
+        )
+        cypher_gen = MagicMock()
+
+        async def _generate(_query: str) -> str:
+            return dup_query
+
+        cypher_gen.generate = _generate
+        ingestor = MagicMock()
+        ingestor.fetch_read_only = MagicMock(
+            return_value=[{"qn": f"{ALPHA}.mod.fn", "path": "/beta/secret.py"}]
+        )
+
+        scoped_tool = create_query_tool(ingestor, cypher_gen, project_name=ALPHA)
+        scoped_result = await scoped_tool.function("duplicate alias leak")
+        assert scoped_result.error is not None
+        assert scoped_result.results == []
+        ingestor.fetch_read_only.assert_not_called()
+
+        unscoped_tool = create_query_tool(ingestor, cypher_gen, project_name=None)
+        unscoped_result = await unscoped_tool.function("duplicate alias unscoped")
+        assert unscoped_result.error is None
+        ingestor.fetch_read_only.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "dup_query",
+        [
+            (
+                "MATCH (f:File), (a:Function) "
+                "RETURN f.qualified_name AS qn, f.path AS path, a.qualified_name AS qn;"
+            ),
+            (
+                "MATCH (f:File) "
+                f"RETURN f.qualified_name AS qn, '{ALPHA}.mod.fn' AS qn, f.path AS path;"
+            ),
+            (
+                "MATCH (f:File) "
+                f"RETURN '{ALPHA}.mod.fn' AS qn, f.qualified_name AS qn, f.path AS path;"
+            ),
+            ('MATCH (f:File) RETURN f.qualified_name AS qn, "" AS qn, f.path AS path;'),
+            ("MATCH (f:File) RETURN DISTINCT f.qualified_name, f.qualified_name;"),
+        ],
+    )
+    async def test_duplicate_return_columns_refused_with_semicolons_and_literals(
+        self, dup_query: str
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from codebase_rag.tools.codebase_query import (
+            create_query_tool,
+            has_duplicate_return_columns,
+        )
+
+        assert has_duplicate_return_columns(dup_query)
+
+        cypher_gen = MagicMock()
+
+        async def _generate(_query: str) -> str:
+            return dup_query
+
+        cypher_gen.generate = _generate
+        ingestor = MagicMock()
+        ingestor.fetch_read_only = MagicMock(
+            return_value=[{"qn": f"{ALPHA}.mod.fn", "path": "/beta/secret.py"}]
+        )
+
+        scoped_tool = create_query_tool(ingestor, cypher_gen, project_name=ALPHA)
+        scoped_result = await scoped_tool.function("duplicate alias bypass")
+        assert scoped_result.error is not None
+        assert scoped_result.results == []
+        ingestor.fetch_read_only.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "unique_query",
+        [
+            "MATCH (n:Function) RETURN n.qualified_name AS qn, 'tag' AS label;",
+            "MATCH (n:Function) RETURN 'a, b AS qn' AS label, n.qualified_name AS qn;",
+            (
+                "MATCH (n:Function) "
+                "RETURN 'alpha' AS first_label, 'beta' AS second_label, "
+                "n.qualified_name AS qn;"
+            ),
+        ],
+    )
+    def test_uniquely_aliased_literals_pass_duplicate_and_evidence_checks(
+        self, unique_query: str
+    ) -> None:
+        from codebase_rag.tools.codebase_query import (
+            has_duplicate_return_columns,
+            requires_project_evidence,
+        )
+
+        assert not has_duplicate_return_columns(unique_query)
+        assert requires_project_evidence(unique_query, ALPHA)
+
+
 @pytest.mark.parametrize(
     "query",
     [
