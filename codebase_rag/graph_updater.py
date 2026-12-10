@@ -2198,6 +2198,9 @@ class GraphUpdater:
         # with Go on Rust, which only a preview makes. Set by pass 2, taken
         # at stage 6.
         self._go_engine_files: list[tuple[Path, str]] | None = None
+        # The index the engine read for such a run, held from its hand-back
+        # to the interface link, which runs on it in Python's place.
+        self._go_engine_index: engine_frame.GoIndexHandle | None = None
         # The parser fingerprint a full build will stamp, also deferred to the
         # commit point (issue #1634): stamped inside `_process_files` it
         # outlived a build that died before its final flush, and the next run
@@ -2646,7 +2649,10 @@ class GraphUpdater:
         # (resolver.interface_sole_impl_targets, no extra wiring). A miss on
         # either end drops the pair rather than risk a dangling edge. The
         # pairs replace the previous pass's, so a reused updater forgets one
-        # the compiler no longer proves.
+        # the compiler no longer proves. A run whose Go index the Rust engine
+        # reads joins them there, at stage 6 (go_engine.py).
+        if self._go_engine_files is not None:
+            return
         dp = self.factory.definition_processor
         proven: list[tuple[str, str]] = []
         for pair in dp.go_implements:
@@ -2679,6 +2685,10 @@ class GraphUpdater:
         # when it proved none; names and arities decide only elsewhere. Keyed
         # on the modules it analysed, not on whether it returned any facts.
         dp = self.factory.definition_processor
+        held, self._go_engine_index = self._go_engine_index, None
+        if held is not None:
+            self._link_go_interfaces_on_the_engine(held)
+            return
         dp.link_go_interfaces(
             frozenset(dp.go_analysed_roots),
             frozenset(dp.go_checked_files),
@@ -2687,6 +2697,46 @@ class GraphUpdater:
                 for position in dp.go_compared_types
                 if (located := dp.go_type_locations.get(position)) is not None
             ),
+        )
+
+    def _link_go_interfaces_on_the_engine(
+        self, held: engine_frame.GoIndexHandle
+    ) -> None:
+        """The type checker's join and the interface link, run by the Rust
+        engine on the Go index it read for this run, their rows written and
+        their tables taken in place of Python's (go_engine.py)."""
+        dp = self.factory.definition_processor
+        imports = self.factory.import_processor.import_mapping
+        go_modules = [
+            module_qn
+            for module_qn, path in dp.module_qn_to_file_path.items()
+            if get_language_for_extension(path.suffix) == cs.SupportedLanguage.GO
+        ]
+        link = go_engine.go_link(
+            held,
+            {qn: imports[qn] for qn in go_modules if qn in imports},
+            go_engine.other_definitions(self._go_registries()),
+            go_engine.GoFacts(
+                implements=dp.go_implements,
+                analysed_roots=dp.go_analysed_roots,
+                checked_files=dp.go_checked_files,
+                compared_types=dp.go_compared_types,
+            ),
+        )
+        go_engine.hand_back_link(
+            link,
+            go_engine.GoLinkRegistries(
+                replace_implementers=dp.replace_go_implementers,
+                proven=dp.go_proven_pairs,
+                guessed=dp.go_guessed_pairs,
+                parents=dp.class_inheritance,
+                pair_builds=dp.go_pair_builds,
+                shadows=dp.go_builtin_shadows,
+                variant_methods=dp.go_variant_methods,
+                declaration_variants=dp.go_declaration_variants,
+                parsed=dp.go_interfaces_parsed,
+            ),
+            self._sink,
         )
 
     def _join_csharp_partials(self) -> None:
@@ -3129,21 +3179,9 @@ class GraphUpdater:
                             index, key, cs.SupportedLanguage.PYTHON
                         )
                     )
-        dp = self.factory.definition_processor
         imports = self.factory.import_processor
-        into = go_engine.GoRegistries(
-            modules=dp.module_qn_to_file_path,
-            registry=self.function_registry,
-            import_processor=imports,
-            parents=dp.class_inheritance,
-            packages=dp.go_package_names,
-            methods=dp.go_methods,
-            return_types=dp.go_function_return_types,
-            builds=dp.go_builds,
-            class_owners=dp.class_owner_module,
-            locations=dp.function_locations,
-        )
-        parts = go_engine.go_index(
+        into = self._go_registries()
+        parts, self._go_engine_index = go_engine.go_index(
             self.repo_path,
             self.project_name,
             {key: filepath for filepath, key in files},
@@ -3154,6 +3192,24 @@ class GraphUpdater:
             go_engine.held_names(into),
         )
         go_engine.hand_back(parts, into)
+
+    def _go_registries(self) -> go_engine.GoRegistries:
+        """The run's registries the Go engine's hand-back writes into, and
+        what its link reads other languages' definitions from."""
+        dp = self.factory.definition_processor
+        return go_engine.GoRegistries(
+            modules=dp.module_qn_to_file_path,
+            registry=self.function_registry,
+            import_processor=self.factory.import_processor,
+            parents=dp.class_inheritance,
+            packages=dp.go_package_names,
+            methods=dp.go_methods,
+            return_types=dp.go_function_return_types,
+            builds=dp.go_builds,
+            interfaces=dp.go_interfaces,
+            class_owners=dp.class_owner_module,
+            locations=dp.function_locations,
+        )
 
     def _restore_reached_import_state(self, carried: Sequence[ResultRow] = ()) -> None:
         """Parse the imports of the unchanged modules re-parsed files reach.
@@ -3724,6 +3780,7 @@ class GraphUpdater:
         # a reused updater's previous one.
         self.committed = False
         self._go_engine_files = None
+        self._go_engine_index = None
         if self.handoff_dir is not None:
             clear_handoffs(self.handoff_dir)
         self._clear_python_inference_caches()
@@ -3923,6 +3980,7 @@ class GraphUpdater:
             # on the way out, Go receiver methods included.
             self._restore_pending_inbound_edges()
             self._go_engine_files = None
+            self._go_engine_index = None
         self._emit_deferred_type_edges()
 
         logger.info(ls.FOUND_FUNCTIONS, count=len(self.function_registry))

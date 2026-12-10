@@ -7,7 +7,9 @@
 //! clause (`go_package_names`), each method spec's signature with its
 //! package and file (`go_methods`), each free function's first result
 //! (`go_function_return_types`, keyed by the natural name pass 2 asked
-//! for, as Python keys it), and each file's build constraint (`GoBuilds`).
+//! for, as Python keys it), each interface's embedded types as written with
+//! its package and file (`go_interfaces`), and each file's build constraint
+//! (`GoBuilds`).
 //!
 //! A method with a receiver type waits for stage 6
 //! (`resolve_deferred_go_methods`): its type may be declared in another
@@ -34,7 +36,7 @@ const ROOT_FOLDER: &str = ".";
 const PATH_SEPARATOR: char = '/';
 const DOT: char = '.';
 /// The stem a test file's ends with (`cs.GO_TEST_FILE_SUFFIX`).
-const TEST_STEM_SUFFIX: &str = "_test";
+pub(crate) const TEST_STEM_SUFFIX: &str = "_test";
 /// What a receiver's type can be registered as (`_GO_TYPE_NODE_TYPES`).
 const TYPE_LABELS: [Label; 3] = [Label::Class, Label::Type, Label::Interface];
 
@@ -45,6 +47,17 @@ pub struct MethodSpec {
     pub signature: Signature,
     pub package: String,
     pub file: String,
+}
+
+/// The types a Go interface embeds, as written, its package, its file and
+/// its module (`GoInterfaceDecl`, and the module `go_interfaces_parsed`
+/// records, whose imports its embeds are resolved through).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceDecl {
+    pub embeds: Vec<String>,
+    pub package: String,
+    pub file: String,
+    pub module: String,
 }
 
 /// A receiver method waiting for stage 6, with the module and file that
@@ -62,6 +75,9 @@ pub struct GoIndex {
     pub packages: BTreeMap<String, String>,
     pub methods: BTreeMap<String, MethodSpec>,
     pub return_types: BTreeMap<String, String>,
+    /// Each interface's declaration, in the order its interface was
+    /// registered, as Python's dict holds them.
+    pub interfaces: Vec<(String, InterfaceDecl)>,
     /// Each Go file's build constraint, by its path from the root.
     pub builds: BTreeMap<String, Expr>,
     deferred: Vec<Deferred>,
@@ -91,6 +107,19 @@ impl GoIndex {
                         file: path.to_owned(),
                     },
                 );
+            }
+        }
+        for (at, embeds) in go.interfaces {
+            if let Some(interface_qn) = names.get(at) {
+                self.interfaces.push((
+                    interface_qn.clone(),
+                    InterfaceDecl {
+                        embeds,
+                        package: package.clone(),
+                        file: path.to_owned(),
+                        module: module_qn.to_owned(),
+                    },
+                ));
             }
         }
         for (at, first) in go.first_results {
@@ -126,14 +155,19 @@ fn folder(rel_path: &str) -> &str {
         .map_or("", |at| &rel_path[..at])
 }
 
-/// Whether a file is a `_test.go` file, by its stem as pathlib reads it.
-fn is_test_file(rel_path: &str) -> bool {
+/// A path's stem as pathlib reads it: its name less its suffix.
+pub(crate) fn stem(rel_path: &str) -> &str {
     let name = &rel_path[rel_path.rfind(PATH_SEPARATOR).map_or(0, |at| at + 1)..];
-    let stem = match name.rfind(DOT) {
+    match name.rfind(DOT) {
         Some(at) if at > 0 && at < name.len() - 1 => &name[..at],
         _ => name,
-    };
-    stem.ends_with(TEST_STEM_SUFFIX)
+    }
+}
+
+/// Whether a file is a `_test.go` file, by its stem as pathlib reads it
+/// (`is_test_file`).
+pub(crate) fn is_test_file(rel_path: &str) -> bool {
+    stem(rel_path).ends_with(TEST_STEM_SUFFIX)
 }
 
 /// The build decisions stage 6 asks, each set of constraints once.

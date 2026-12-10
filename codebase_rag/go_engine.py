@@ -14,8 +14,19 @@ functions' first results, build constraints). Everything after reads it:
 the interface link, the call pass and the project index hand-off, whose Go
 lines are then the engine's.
 
-Python's passes still run for Go and still write its rows, until the
-engine writes them (step 7). Only a full build hands back: an incremental
+Step 6 moves Go's interfaces: the engine keeps the index it read
+(`GoEngineIndex.held`) until stage 6, where it joins the pairs the type
+checker proved by their declaring positions and runs the interface link
+(`go_link`): each interface's embeds, the method sets, the implementations
+matched by name, the overrides, the links between the declarations one
+interface's method set joins, the builds each pair holds in and
+`implementers_unknown`. The run writes the link's rows in place of the ones
+Python's join and link wrote, and takes its tables in place of theirs
+(`hand_back_link`), which the call pass and the project index hand-off then
+read.
+
+Python's other passes still run for Go and still write its other rows, until
+the engine writes them (step 7). Only a full build hands back: an incremental
 run's registries hold what Python read back from the graph, which the
 engine's re-read replaces with its own change detection (step 8). With no
 preview nothing here runs.
@@ -23,7 +34,14 @@ preview nothing here runs.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, MutableMapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from pathlib import Path
 from typing import NamedTuple
 
@@ -33,18 +51,22 @@ from . import constants as cs
 from . import engine_frame
 from . import exceptions as ex
 from . import logs as ls
-from .engine_frame import GoModulePath, ModuleClaim, RawGoConstraint
+from .engine_frame import GoIndexHandle, GoModulePath, ModuleClaim, RawGoConstraint
 from .function_registry import FunctionRegistryTrie
 from .language_spec import get_language_for_extension
+from .parsers.frontends.protocol import ImplementsPair
 from .parsers.go.builds import Expr, GoBuilds
-from .parsers.go.interfaces import GoMethodSpec, GoSignature
+from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
 from .parsers.import_processor import ImportProcessor
+from .services import IngestorProtocol
 from .types_defs import (
     EngineDefinition,
     FunctionLocations,
     GoIndexParts,
+    GoLinkParts,
     HeldName,
     NodeType,
+    PropertyDict,
 )
 
 
@@ -64,8 +86,57 @@ class GoRegistries(NamedTuple):
     methods: MutableMapping[str, GoMethodSpec]
     return_types: MutableMapping[str, str]
     builds: GoBuilds
+    interfaces: MutableMapping[str, GoInterfaceDecl]
     class_owners: Mapping[str, str]
     locations: FunctionLocations
+
+
+class GoEngineIndex(NamedTuple):
+    """What the engine reads for Go at stage 6: its index as Python's
+    registries take it, and the index itself, held for the link."""
+
+    parts: GoIndexParts
+    held: GoIndexHandle
+
+
+class GoFacts(NamedTuple):
+    """The type checker's facts the join and the link read, as the
+    definition processor holds them: each proven pair by its two declaring
+    positions, the module roots it analysed, the files it type-checked and
+    the declarations it compared."""
+
+    implements: Iterable[ImplementsPair]
+    analysed_roots: Iterable[str]
+    checked_files: Iterable[str]
+    compared_types: Iterable[tuple[str, int, int]]
+
+
+# Swaps one source's Go (interface, implementer) pairs in the implementers
+# map for this pass's, keeping the other source's
+# (`GoInterfaceMixin.replace_go_implementers`).
+type ReplaceImplementers = Callable[
+    [set[tuple[str, str]], list[tuple[str, str]], set[tuple[str, str]]], None
+]
+
+
+class GoLinkRegistries(NamedTuple):
+    """The registries the join and the link fill, which the call resolver
+    holds by reference and so are refilled in place: the implementers of
+    each interface and its swap, the proven and guessed pairs, each
+    interface's parents, the builds of each pair, the predeclared names
+    each package declares, the build variants' methods, the interfaces
+    declared per build, and the interfaces pass 2 parsed, which the link
+    consumes."""
+
+    replace_implementers: ReplaceImplementers
+    proven: set[tuple[str, str]]
+    guessed: set[tuple[str, str]]
+    parents: MutableMapping[str, list[str]]
+    pair_builds: MutableMapping[tuple[str, str], Expr]
+    shadows: MutableMapping[str, frozenset[str]]
+    variant_methods: MutableMapping[str, dict[str, list[str]]]
+    declaration_variants: MutableMapping[str, tuple[str, ...]]
+    parsed: MutableMapping[str, str]
 
 
 def _expr(raw: RawGoConstraint) -> Expr:
@@ -82,7 +153,7 @@ def go_index(
     exclude: frozenset[str] | None,
     unignore: frozenset[str] | None,
     held: Sequence[HeldName] = (),
-) -> GoIndexParts:
+) -> GoEngineIndex:
     """The engine's index of a run's files for Go: `claims` are every file
     the run parses, in walk order, and `files` the walk's path of each, by
     its path from the root; `held` the names other languages' definitions
@@ -91,23 +162,37 @@ def go_index(
     raises on a pattern."""
     made = engine_frame.engine()
     naming = engine_frame.naming_rules()
-    if made is None or naming is None or not hasattr(made, cs.EG_RUST_GO_INDEX):
+    if (
+        made is None
+        or naming is None
+        or not hasattr(made, cs.EG_RUST_GO_INDEX)
+        or not hasattr(made, cs.EG_RUST_GO_LINK)
+    ):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
-    modules, definitions, parents, imports, packages, methods, results, builds = (
-        made.go_index(
-            repo_path,
-            project_name,
-            naming,
-            claims,
-            engine_frame.DOT_SUFFIX,
-            module_paths,
-            exclude,
-            unignore,
-            [
-                (name.qualified_name, name.natural, name.line, name.column, name.origin)
-                for name in held
-            ],
-        )
+    (
+        modules,
+        definitions,
+        parents,
+        imports,
+        packages,
+        methods,
+        results,
+        builds,
+        interfaces,
+        handle,
+    ) = made.go_index(
+        repo_path,
+        project_name,
+        naming,
+        claims,
+        engine_frame.DOT_SUFFIX,
+        module_paths,
+        exclude,
+        unignore,
+        [
+            (name.qualified_name, name.natural, name.line, name.column, name.origin)
+            for name in held
+        ],
     )
     taken = [
         EngineDefinition(
@@ -123,7 +208,7 @@ def go_index(
         for qn, natural, label, name, line, column, origin in definitions
     ]
     registered = {definition.qualified_name for definition in taken}
-    return GoIndexParts(
+    parts = GoIndexParts(
         modules={qn: files.get(rel, repo_path / rel) for qn, rel in modules},
         definitions=taken,
         parents=dict(parents),
@@ -136,7 +221,111 @@ def go_index(
         },
         return_types={qn: kind for qn, kind in results if qn in registered},
         builds={rel: _expr(raw) for rel, raw in builds},
+        interfaces={
+            qn: GoInterfaceDecl(tuple(embeds), package, file)
+            for qn, embeds, package, file in interfaces
+        },
         held=tuple(held),
+    )
+    return GoEngineIndex(parts, handle)
+
+
+def go_link(
+    held: GoIndexHandle,
+    imports: Mapping[str, Mapping[str, str]],
+    others: Sequence[tuple[str, str]],
+    facts: GoFacts,
+) -> GoLinkParts:
+    """The engine's join and interface link over the index it read for a
+    run (`held`), at stage 6: `imports` are the Go modules' import maps as
+    the run holds them then, `others` what other languages hold under the
+    Go modules' names (`other_definitions`), and `facts` the type
+    checker's. Raises `RuntimeError` when the extension holds no Go
+    engine."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_GO_LINK):
+        raise RuntimeError(ex.GO_ENGINE_MISSING)
+    (
+        relationships,
+        nodes,
+        proven,
+        guessed,
+        parents,
+        pair_builds,
+        shadows,
+        variant_methods,
+        declaration_variants,
+    ) = made.go_link(
+        held,
+        [(module_qn, list(mapping.items())) for module_qn, mapping in imports.items()],
+        others,
+        [
+            (
+                (pair.impl_file, pair.impl_line, pair.impl_col),
+                (pair.iface_file, pair.iface_line, pair.iface_col),
+            )
+            for pair in facts.implements
+        ],
+        sorted(facts.analysed_roots),
+        sorted(facts.checked_files),
+        sorted(facts.compared_types),
+    )
+    return GoLinkParts(
+        relationships=relationships,
+        nodes=nodes,
+        proven=proven,
+        guessed=guessed,
+        parents=dict(parents),
+        pair_builds={pair: _expr(raw) for pair, raw in pair_builds},
+        shadows={scope: frozenset(names) for scope, names in shadows},
+        variant_methods={
+            type_qn: {name: list(qns) for name, qns in methods}
+            for type_qn, methods in variant_methods
+        },
+        declaration_variants={qn: tuple(group) for qn, group in declaration_variants},
+    )
+
+
+def _refill[K, V](held: MutableMapping[K, V], fresh: Mapping[K, V]) -> None:
+    # In place: the call resolver holds the map.
+    held.clear()
+    held.update(fresh)
+
+
+def hand_back_link(
+    link: GoLinkParts, into: GoLinkRegistries, sink: IngestorProtocol
+) -> None:
+    """Write the engine's join and link into a run: their rows through
+    `sink`, in the order Python's join and link wrote them, and their tables
+    in place of what those would have filled."""
+    for start_label, start, rel_type, end_label, end, properties in link.relationships:
+        source = (cs.NodeLabel(start_label), cs.KEY_QUALIFIED_NAME, start)
+        target = (cs.NodeLabel(end_label), cs.KEY_QUALIFIED_NAME, end)
+        relationship = cs.RelationshipType(rel_type)
+        if properties is None:
+            sink.ensure_relationship_batch(source, relationship, target)
+        else:
+            written: PropertyDict = dict(properties)
+            sink.ensure_relationship_batch(source, relationship, target, written)
+    for label, properties in link.nodes:
+        sink.ensure_node_batch(cs.NodeLabel(label), dict(properties))
+    # As Python's join swaps the proven pairs, then its link the guessed.
+    into.replace_implementers(into.proven, list(link.proven), into.guessed)
+    into.replace_implementers(into.guessed, list(link.guessed), into.proven)
+    into.parents.update(link.parents)
+    _refill(into.pair_builds, link.pair_builds)
+    _refill(into.shadows, link.shadows)
+    _refill(into.variant_methods, link.variant_methods)
+    _refill(into.declaration_variants, link.declaration_variants)
+    into.parsed.clear()
+    if link.proven:
+        logger.info(ls.GO_FRONTEND_IMPLEMENTS_JOINED.format(count=len(link.proven)))
+    if link.guessed:
+        logger.info(ls.GO_IMPLICIT_IMPLEMENTS_LINKED.format(count=len(link.guessed)))
+    logger.debug(
+        ls.GO_ENGINE_LINKED.format(
+            relationships=len(link.relationships), interfaces=len(link.nodes)
+        )
     )
 
 
@@ -182,6 +371,24 @@ def held_names(into: GoRegistries) -> list[HeldName]:
     return [into.registry.held_name(qn) for qn in sorted(under)]
 
 
+def other_definitions(into: GoRegistries) -> list[tuple[str, str]]:
+    """What other languages hold directly under a Go module's name, each
+    `(qualified name, label)`, as the run's registry holds it at stage 6.
+    Python's link finds a declaration by name and reads its label in that
+    one registry, so a C# class `proj.Core.Util.Reader` of `namespace Util`
+    in `Core.cs` is a declaration of Go's package of `Core/Util.go` to it:
+    an embed `Reader` there means it as well as Go's own. The engine's link
+    takes them in (`link::Others`) and drops any it registered itself."""
+    go_modules = _go_modules(into)
+    declared = _declared_in(into, go_modules)
+    return [
+        (qn, label)
+        for module_qn in sorted(go_modules)
+        for qn, label in into.registry.find_with_prefix(module_qn)
+        if qn not in declared and qn.rpartition(cs.SEPARATOR_DOT)[0] == module_qn
+    ]
+
+
 def _replace_in_place[V](
     held: MutableMapping[str, V], stale: Iterable[str], fresh: Mapping[str, V]
 ) -> None:
@@ -223,6 +430,7 @@ def hand_back(parts: GoIndexParts, into: GoRegistries) -> None:
     _replace_in_place(into.packages, list(into.packages), parts.packages)
     _replace_in_place(into.methods, list(into.methods), parts.methods)
     _replace_in_place(into.return_types, list(into.return_types), parts.return_types)
+    _replace_in_place(into.interfaces, list(into.interfaces), parts.interfaces)
     for rel_path, constraint in parts.builds.items():
         into.builds.adopt(rel_path, constraint)
     logger.debug(

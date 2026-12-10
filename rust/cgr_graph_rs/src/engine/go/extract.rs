@@ -33,10 +33,10 @@ use super::syntax::{
     IMPORT_SPEC_LIST, INTERFACE_TYPE, INTERPRETED_STRING_LITERAL, MAP_TYPE, METHOD_DECLARATION,
     METHOD_ELEM, PACKAGE_CLAUSE, PACKAGE_IDENTIFIER, PARAMETER_DECLARATION, PARAMETER_LIST,
     PARENTHESIZED_EXPRESSION, POINTER_TYPE, QUALIFIED_TYPE, SLICE_TYPE, SOURCE_FILE, STRUCT_TYPE,
-    TYPE_ALIAS, TYPE_IDENTIFIER, TYPE_SPEC, VARIADIC_PARAMETER_DECLARATION,
+    TYPE_ALIAS, TYPE_ELEM, TYPE_IDENTIFIER, TYPE_SPEC, VARIADIC_PARAMETER_DECLARATION,
 };
 use crate::engine::ignore::python_str::strip;
-use crate::engine::merge::{Definition, Label, Parents};
+use crate::engine::merge::{Definition, Label, Parents, TypeLocation};
 
 /// What `str.strip('"')` takes off an import path's literal.
 const QUOTE: char = '"';
@@ -95,23 +95,27 @@ pub struct WrittenImport {
 /// Go's own facts of a file, which its summary carries beside the
 /// definitions: the package clause, each method spec's signature and each
 /// free function's first result (by the definition's place in the file's
-/// list), the receiver methods stage 6 places, and the file's build
-/// constraint.
+/// list), each interface's embedded types as written
+/// (`go_ifaces.embedded_types`), the receiver methods stage 6 places, and
+/// the file's build constraint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoFile {
     pub package: Option<String>,
     pub signatures: Vec<(usize, Signature)>,
     pub first_results: Vec<(usize, String)>,
+    pub interfaces: Vec<(usize, Vec<String>)>,
     pub receivers: Vec<Receiver>,
     pub constraint: Expr,
 }
 
-/// What one Go file declares, before its module is named.
+/// What one Go file declares, before its module is named: with its types'
+/// positions, which the type checker's facts name them by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Extracted {
     pub definitions: Vec<Definition>,
     pub parents: Vec<Parents>,
     pub imports: Vec<WrittenImport>,
+    pub type_locations: Vec<TypeLocation>,
     pub go: GoFile,
 }
 
@@ -128,10 +132,12 @@ pub fn extract(root: Node<'_>, source: &[u8], constraint: Expr) -> Extracted {
             .flat_map(|node| import_specs(*node))
             .filter_map(|spec| written_import(spec, source))
             .collect(),
+        type_locations: Vec::new(),
         go: GoFile {
             package: package_clause(root, source),
             signatures: Vec::new(),
             first_results: Vec::new(),
+            interfaces: Vec::new(),
             receivers: Vec::new(),
             constraint,
         },
@@ -249,9 +255,19 @@ impl Extracted {
             definition: index,
             parents: Vec::new(),
         });
+        // A type_spec starts at its name token, the position the type
+        // checker's facts name the type by (`_record_type_location`).
+        self.type_locations.push(TypeLocation {
+            definition: index,
+            line,
+            column,
+        });
         let Some(interface) = underlying.filter(|node| node.kind() == INTERFACE_TYPE) else {
             return;
         };
+        self.go
+            .interfaces
+            .push((index, embedded_types(interface, source)));
         for method in named_children(interface) {
             if method.kind() != METHOD_ELEM {
                 continue;
@@ -274,6 +290,18 @@ impl Extracted {
             });
         }
     }
+}
+
+/// Every element of an interface that is no method spec, as written
+/// (`embedded_types`): an embedded interface (`Reader`, `io.Writer`), or a
+/// type-set term (`~int | ~string`) that makes it a constraint.
+fn embedded_types(interface: Node<'_>, source: &[u8]) -> Vec<String> {
+    named_children(interface)
+        .into_iter()
+        .filter(|child| child.kind() == TYPE_ELEM)
+        .map(|child| text(child, source))
+        .filter(|written| !written.is_empty())
+        .collect()
 }
 
 /// A node's start: its line from 1 and its byte column from 0.
