@@ -224,7 +224,9 @@ def _cache_dir() -> Path:
     # (PR #2417 review). Each floor gets a cache directory of its own.
     required = _required_go_version()
     key = _dotted(required) if required is not None else _UNKNOWN_FLOOR
-    return settings.CGR_HOME.expanduser() / f"{_CACHE_DIR_PREFIX}-{key}"
+    # Absolute: `go build` runs in the cache's `src` folder, so a relative
+    # CGR_HOME's `-o` would put the helper under it, where nothing looks.
+    return (settings.CGR_HOME.expanduser() / f"{_CACHE_DIR_PREFIX}-{key}").absolute()
 
 
 def _newest_source_mtime() -> float:

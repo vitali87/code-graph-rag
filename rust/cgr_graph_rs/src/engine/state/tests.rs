@@ -103,6 +103,54 @@ fn json_nesting_stops_where_python_s_does_and_never_exhausts_the_stack() {
 }
 
 #[test]
+fn a_whole_document_decodes_as_json_loads_decodes_it() {
+    use json::{document, Node};
+    let found = document(r#" {"a": [1, -0, 2.5, true, null, "x", {}], "a": {"b": []}} "#);
+    let Ok(Node::Object(members)) = found else {
+        panic!("{found:?}");
+    };
+    assert_eq!(members.len(), 2);
+    assert_eq!(
+        members[0].1,
+        Node::Array(vec![
+            Node::Int("1".into()),
+            Node::Int("-0".into()),
+            Node::Float(2.5),
+            Node::Bool(true),
+            Node::Null,
+            Node::Str(Some("x".into())),
+            Node::Object(Vec::new()),
+        ])
+    );
+    assert_eq!(
+        members[1].1,
+        Node::Object(vec![(Some("b".into()), Node::Array(Vec::new()))])
+    );
+    // An int is kept as its digits, past what a float holds exactly.
+    assert_eq!(
+        document("9007199254740993").unwrap(),
+        Node::Int("9007199254740993".into())
+    );
+    for refused in [
+        "",
+        "[1,]",
+        "{\"a\" 1}",
+        "[1] [2]",
+        "\u{feff}[]",
+        "[\"\t\"]",
+        "{\"a\": }",
+    ] {
+        assert!(document(refused).is_err(), "{refused:?}");
+    }
+    let digits = "1".repeat(json::INT_MAX_STR_DIGITS + 1);
+    assert!(document(&digits).is_err());
+    let top = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    assert!(document(&top(json::MAX_NESTING)).is_ok());
+    assert!(document(&top(json::MAX_NESTING + 1)).is_err());
+    assert!(document(&top(1_000_000)).is_err());
+}
+
+#[test]
 fn floats_are_written_as_repr_writes_them() {
     for (value, repr) in [
         (0.0, "0.0"),
@@ -625,4 +673,67 @@ fn resolve_follows_dangling_links_and_stops_on_cycles() {
     symlink("loop_b", &loop_a).unwrap();
     symlink("loop_a", &loop_b).unwrap();
     assert_eq!(resolve(&loop_a), root.join("loop_a"));
+}
+
+#[cfg(unix)]
+#[test]
+fn single_file_under_unreadable_parent_is_unreadable_not_gone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("single-unreadable-parent");
+    let pkg = scratch.0.join("pkg");
+    fs::create_dir(&pkg).unwrap();
+    let target = pkg.join("a.py");
+    fs::write(&target, "def a():\n    return 1\n").unwrap();
+    let hash = md5_file(&target).unwrap();
+
+    let cache_path = scratch.0.join("hashes.json");
+    let mut old = Entries::new();
+    old.insert("pkg/a.py".to_owned(), hash);
+    old.insert("b.py".to_owned(), "deadbeef".to_owned());
+    publish_hash_cache(&cache_path, &old, now()).unwrap();
+
+    fs::set_permissions(&pkg, fs::Permissions::from_mode(0o000)).unwrap();
+    struct Restore<'a>(&'a Path);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+    let _guard = Restore(&pkg);
+
+    // Root ignores mode bits; skip if stat still succeeds.
+    if fs::metadata(&target).is_ok() {
+        return;
+    }
+
+    let base = baseline(BaselineInputs {
+        cache_path: &cache_path,
+        force: false,
+        single: true,
+        cache_dead: false,
+        project_mismatch: false,
+        parser_changed: false,
+        stale: BTreeSet::new(),
+    });
+    let engine = Engine::new(1).unwrap();
+    let changes = engine
+        .changes(
+            &base,
+            ChangeInputs {
+                repo: scratch.0.as_os_str(),
+                single: Some(SingleTarget {
+                    path: target.clone(),
+                    key: Some("pkg/a.py".to_owned()),
+                }),
+                graph_paths: None,
+            },
+            &no_rules(),
+        )
+        .unwrap();
+
+    assert_eq!(changes.gone, None);
+    assert!(changes.deleted.is_empty());
+    assert!(changes.unreadable.contains("pkg/a.py"));
+    assert_eq!(changes.hashes.get("pkg/a.py").map(String::as_str), Some(UNREADABLE));
 }

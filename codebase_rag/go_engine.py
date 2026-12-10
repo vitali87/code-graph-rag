@@ -60,6 +60,7 @@ from .parsers.import_processor import ImportProcessor
 from .services import IngestorProtocol
 from .types_defs import (
     EngineDefinition,
+    FunctionLocations,
     GoIndexParts,
     GoLinkParts,
     NodeType,
@@ -70,7 +71,10 @@ from .types_defs import (
 class GoRegistries(NamedTuple):
     """The registries a run fills for Go, which the hand-back writes into:
     the module map, the definition registry (with its simple names), the
-    import processor's maps, each class's parents, and Go's own tables."""
+    import processor's maps, each class's parents, and Go's own tables; and
+    the records of which module declared each type (`class_owners`) and
+    where each function and method registered (`locations`), which say what
+    Go's files registered."""
 
     modules: MutableMapping[str, Path]
     registry: FunctionRegistryTrie
@@ -81,6 +85,8 @@ class GoRegistries(NamedTuple):
     return_types: MutableMapping[str, str]
     builds: GoBuilds
     interfaces: MutableMapping[str, GoInterfaceDecl]
+    class_owners: Mapping[str, str]
+    locations: FunctionLocations
 
 
 class GoEngineIndex(NamedTuple):
@@ -309,15 +315,20 @@ def hand_back_link(
     )
 
 
-def _owner(qualified_name: str, modules: Collection[str]) -> str | None:
-    """The module a definition is declared in: the longest module name its
-    qualified name extends."""
-    head = qualified_name
-    while (dot := head.rfind(cs.SEPARATOR_DOT)) > 0:
-        head = head[:dot]
-        if head in modules:
-            return head
-    return None
+def _declared_in(into: GoRegistries, go_modules: Collection[str]) -> set[str]:
+    """What Go's files registered, by the module each definition was declared
+    in as the passes record it: a type's owner, and the module each function
+    and method registered its location under (a receiver or interface method
+    its name's). Not by the qualified name: a C# class `proj.Core.Util.Helper`
+    of `namespace Util` in `Core.cs` extends Go's module `proj.Core.Util`
+    (`Core/Util.go`), and is C#'s all the same."""
+    declared = {qn for qn, module in into.class_owners.items() if module in go_modules}
+    declared.update(
+        location.qualified_name
+        for (module, _line, _column), location in into.locations.items()
+        if module in go_modules
+    )
+    return declared
 
 
 def _replace_in_place[V](
@@ -338,11 +349,9 @@ def hand_back(parts: GoIndexParts, into: GoRegistries) -> None:
         for qn, path in into.modules.items()
         if get_language_for_extension(path.suffix) == cs.SupportedLanguage.GO
     }
-    modules = set(into.modules)
-    owned = {
-        qn for qn, _label in into.registry.items() if _owner(qn, modules) in go_modules
-    }
-    owned_parents = [qn for qn in into.parents if _owner(qn, modules) in go_modules]
+    declared = _declared_in(into, go_modules)
+    owned = {qn for qn, _label in into.registry.items() if qn in declared}
+    owned_parents = [qn for qn in into.parents if qn in declared]
     _replace_in_place(into.modules, go_modules, parts.modules)
     into.registry.replace_definitions(owned, parts.definitions)
     imports = into.import_processor
