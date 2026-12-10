@@ -22,7 +22,7 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag.checkout_state import state_file
 from codebase_rag.function_registry import FunctionRegistryTrie
-from codebase_rag.go_name_holders import GoNameHolders
+from codebase_rag.name_partners import NamePartners, go_declared_names
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.test_incremental_interface_skip import (
     _diff,
@@ -305,9 +305,8 @@ def test_a_failed_read_of_the_held_names_leaves_the_old_subtrees(
 
 _WALKED = (
     "Core.cs",
-    "Core/__init__.py",
+    "Core/methods.go",
     "Core/Util.go",
-    "Core/Util.py",
     "Core/x.go",
     "Core/Util/T.go",
     "Other.cs",
@@ -315,45 +314,79 @@ _WALKED = (
 )
 
 
-def test_a_holder_is_a_file_whose_module_sits_above_the_go_modules() -> None:
-    names = GoNameHolders("proj", _WALKED)
-    assert names.candidates(["Core/Util.go"], skip=()) == {
-        "Core.cs": {"proj.Core.Util"},
-        "Core/__init__.py": {"proj.Core.Util"},
+def _row(path: str, qn: str) -> ResultRow:
+    return {cs.KEY_PATH: path, cs.KEY_QUALIFIED_NAME: f"proj.{qn}"}
+
+
+_STORED = [
+    _row("Core.cs", "Core.Util.Helper"),
+    _row("Core/Util.go", "Core.Util.Helper@3"),
+    _row("Core/Util.go", "Core.Util.T"),
+    _row("Core/methods.go", "Core.Util.T.M@3"),
+    _row("Core/Util/T.go", "Core.Util.T.M"),
+    _row("Core/x.go", "Core.x.Other"),
+    _row("Other.cs", "Other.Util.Helper"),
+]
+
+
+def test_a_file_sharing_a_stored_name_with_a_changed_file_is_its_partner() -> None:
+    # Whatever the language, and whichever holds the plain name: the name
+    # comes back to the other once the changed file's goes.
+    partners = NamePartners("proj", _WALKED, _STORED)
+    assert partners.partners({"Core/Util/T.go"}, {}) == {"Core/methods.go"}
+    assert partners.entangled == {"Core/Util/T.go", "Core/methods.go"}
+    assert NamePartners("proj", _WALKED, _STORED).partners({"Core/Util.go"}, {}) == {
+        "Core.cs"
     }
-    # A Go file above another Go file's module is a holder too (its
-    # receiver methods); a file beside it, or under it, never is.
-    assert names.candidates(["Core/Util/T.go"], skip={"Core.cs"}) == {
-        "Core/__init__.py": {"proj.Core.Util.T"},
-        "Core/Util.go": {"proj.Core.Util.T"},
-        "Core/Util.py": {"proj.Core.Util.T"},
+
+
+def test_a_name_a_go_file_declares_now_finds_its_holder() -> None:
+    # `func M` added to `Core/Util/T.go`: only what sits under its module,
+    # spelled by what it declares, is looked for.
+    partners = NamePartners("proj", _WALKED, _STORED)
+    declared = {"Core/Util/T.go": frozenset({"M"})}
+    without_m = [row for row in _STORED if row[cs.KEY_PATH] != "Core/Util/T.go"]
+    assert NamePartners("proj", _WALKED, without_m).partners(
+        {"Core/Util/T.go"}, declared
+    ) == {"Core/methods.go"}
+    assert partners.partners({"Core/Util/T.go"}, {"Core/Util/T.go": frozenset()}) == {
+        "Core/methods.go"
     }
-    # Asked once per sync: the closure asks again each round.
-    assert names.candidates(["Core/Util.go"], skip=()) == {}
+    assert (
+        NamePartners("proj", _WALKED, without_m).partners(
+            {"Core/Util/T.go"}, {"Core/Util/T.go": frozenset({"N"})}
+        )
+        == set()
+    )
 
 
-def test_a_holder_counts_only_with_a_name_under_the_module() -> None:
-    names = GoNameHolders("proj", _WALKED)
-    wanted = names.candidates(["Core/Util.go"], skip=())
-    rows = [
-        {cs.KEY_PATH: "Core.cs", cs.KEY_QUALIFIED_NAME: "proj.Core.Util.Helper"},
-        {cs.KEY_PATH: "Core/__init__.py", cs.KEY_QUALIFIED_NAME: "proj.Core.Utility"},
-    ]
-    assert names.holders(rows, wanted) == {"Core.cs"}
-    assert names.entangled == {"Core.cs", "Core/Util.go"}
-
-
-def test_only_a_file_in_another_language_brings_in_the_go_files_under_it() -> None:
-    names = GoNameHolders("proj", _WALKED)
-    assert names.go_files_under(["Core.cs"]) == {
+def test_a_file_in_another_language_brings_in_the_go_files_under_it() -> None:
+    assert NamePartners("proj", _WALKED, []).partners({"Core.cs"}, {}) == {
+        "Core/methods.go",
         "Core/Util.go",
         "Core/x.go",
         "Core/Util/T.go",
     }
-    # A Go file's own names under another Go module are receiver methods,
-    # which never take a function's or a type's name.
-    assert names.go_files_under(["Core/Util.go"]) == set()
-    assert names.go_files_under(["Other.cs", "README.md"]) == set()
+    # A Go file's only names under another Go module are receiver methods,
+    # which register after every function and type and take neither's name.
+    assert NamePartners("proj", _WALKED, []).partners({"Core/Util.go"}, {}) == set()
+    assert (
+        NamePartners("proj", _WALKED, []).partners({"Other.cs", "README.md"}, {})
+        == set()
+    )
+
+
+def test_a_go_file_declares_its_functions_types_and_methods() -> None:
+    parsers, _ = load_parsers()
+    if cs.SupportedLanguage.GO not in parsers:
+        pytest.skip("go parser not available")
+    source = (
+        b"package util\n\ntype T struct{}\n\ntype I interface {\n\tRun()\n}\n\n"
+        b"func (T) M() {}\n\nfunc F() {\n\ttype Local int\n\tg := func() {}\n"
+        b"\t_ = g\n}\n"
+    )
+    tree = parsers[cs.SupportedLanguage.GO].parse(source)
+    assert go_declared_names(tree.root_node) == {"T", "I", "Run", "M", "F", "Local"}
 
 
 def test_a_name_an_unparsed_file_holds_takes_the_line_variant() -> None:

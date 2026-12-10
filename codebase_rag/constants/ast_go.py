@@ -27,6 +27,17 @@ TS_GO_FUNC_LITERAL = "func_literal"
 TS_GO_SOURCE_FILE = "source_file"
 TS_GO_FUNCTION_DECLARATION = "function_declaration"
 TS_GO_METHOD_DECLARATION = "method_declaration"
+# Every declaration whose name a Go definition's qualified name can spell:
+# functions, receiver methods, types and interface methods.
+TS_GO_NAMED_DECLARATIONS: frozenset[str] = frozenset(
+    {
+        TS_GO_FUNCTION_DECLARATION,
+        TS_GO_METHOD_DECLARATION,
+        TS_GO_TYPE_SPEC,
+        TS_GO_TYPE_ALIAS,
+        TS_GO_METHOD_ELEM,
+    }
+)
 TS_GO_CALL_EXPRESSION = "call_expression"
 TS_GO_IMPORT_DECLARATION = "import_declaration"
 TS_GO_PARAMETER_LIST = "parameter_list"

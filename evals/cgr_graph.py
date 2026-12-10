@@ -1817,14 +1817,8 @@ class _StatefulIngestor:
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
                 )
             case cs.CYPHER_PROJECT_DEFINITION_QNS:
-                return self._definition_qns_at_paths(
-                    None, _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
-                )
-            case cs.CYPHER_DEFINITION_QNS_AT_PATHS:
-                raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
-                return self._definition_qns_at_paths(
-                    set(raw_paths) if isinstance(raw_paths, list) else set(),
-                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                return self._project_definition_qns(
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
             case cs.CYPHER_ALL_DEFINITION_QNS:
                 prefix = _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
@@ -3345,22 +3339,19 @@ class _StatefulIngestor:
             if node_label == label and props.get(key) == path
         }
 
-    def _definition_qns_at_paths(
-        self, paths: set[str] | None, project_prefix: str
-    ) -> list[ResultRow]:
-        # Mirrors CYPHER_DEFINITION_QNS_AT_PATHS: each registered definition
-        # declared at one of `paths`, by its file and qualified name; every
-        # one of the project's for CYPHER_PROJECT_DEFINITION_QNS (no paths).
+    def _project_definition_qns(self, project_prefix: str) -> list[ResultRow]:
+        # Mirrors CYPHER_PROJECT_DEFINITION_QNS: each registered definition
+        # of the project, by its qualified name and file.
         rows: list[ResultRow] = []
         for (label, uid), props in self.nodes.items():
-            path = _text(props.get(cs.KEY_PATH))
             qn = _str(props.get(cs.KEY_QUALIFIED_NAME, uid))
-            if (
-                label in _DEFINITION_LABELS
-                and (paths is None or path in paths)
-                and qn.startswith(project_prefix)
-            ):
-                rows.append({cs.KEY_PATH: path, cs.KEY_QUALIFIED_NAME: qn})
+            if label in _DEFINITION_LABELS and qn.startswith(project_prefix):
+                rows.append(
+                    {
+                        cs.KEY_PATH: _text(props.get(cs.KEY_PATH)),
+                        cs.KEY_QUALIFIED_NAME: qn,
+                    }
+                )
         return rows
 
     def _foreign_member_rows(

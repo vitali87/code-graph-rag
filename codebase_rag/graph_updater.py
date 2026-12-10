@@ -43,7 +43,6 @@ from .dispatch_dependents import (
 from .function_registry import FunctionRegistryTrie
 from .gloss_anchor import ParsedSource, parse_source
 from .gloss_repair import repair_mentions, repair_unanchored
-from .go_name_holders import GoNameHolders
 from .graph_query import _longer_project_prefixes
 from .handoff import clear_handoffs, write_file_plan, write_project_index
 from .index_engine import default_index_engine, resolve_index_engines
@@ -62,6 +61,7 @@ from .language_spec import (
     get_language_spec,
     sql_object_reference_name,
 )
+from .name_partners import NamePartners, go_declared_names
 from .parser_fingerprint import compute_parser_fingerprint
 from .parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
 from .parsers import utils as parser_utils
@@ -7359,66 +7359,48 @@ class GraphUpdater:
             }
         )
 
-    def _go_name_holders(
-        self, eligible_by_key: Mapping[str, Path]
-    ) -> GoNameHolders | None:
-        """The walk's files by module qn for the Go name rules, or None when
-        the run cannot meet one: no Go file is walked, or every file
-        re-parses anyway."""
-        if self._is_full_build or not any(
-            key.endswith(cs.EXT_GO) for key in eligible_by_key
-        ):
-            return None
-        return GoNameHolders(self.project_name, tuple(eligible_by_key))
+    def _read_definition_rows(self) -> list[ResultRow]:
+        """Every definition the graph stores for this project, by qualified
+        name and file; none on a full build, which re-parses every file.
 
-    def _go_name_entangled_keys(
-        self,
-        touched: set[str],
-        eligible_by_key: Mapping[str, Path],
-        go_names: GoNameHolders | None,
-    ) -> set[str]:
-        """The files whose names the edited, added and deleted files at
-        `touched` can move: the holders of names under a touched Go file's
-        module, and the Go files under a touched file's in another language
-        (go_name_holders.py)."""
-        if go_names is None:
-            return set()
-        named = {
-            *self._go_name_holder_keys(touched, go_names, touched),
-            *go_names.go_files_under(touched),
-        }
-        return {key for key in named - touched if key in eligible_by_key}
-
-    def _go_name_holder_keys(
-        self,
-        go_keys: Iterable[str],
-        go_names: GoNameHolders | None,
-        skip: Collection[str],
-    ) -> list[str]:
-        """The files outside `skip` holding a definition under the module
-        name of one of the Go files at `go_keys`, read from the graph."""
-        if go_names is None or not isinstance(self.ingestor, QueryProtocol):
+        Read before any stale subtree is deleted: a failed read must leave
+        the old subtrees and the edges into them. It raises, since unread,
+        a re-parsed definition takes a name an unchanged one holds under a
+        completed hash commit, and the rehydration it stands in for aborts
+        an incremental run too.
+        """
+        if self._is_full_build or not isinstance(self.ingestor, QueryProtocol):
             return []
-        wanted = go_names.candidates(go_keys, skip)
-        if not wanted:
-            return []
-        try:
-            rows = self.ingestor.fetch_all(
-                cs.CYPHER_DEFINITION_QNS_AT_PATHS,
-                {
-                    cs.CYPHER_PARAM_PATHS: sorted(wanted),
-                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
-                },
+        return self._registered_rows(
+            self._owned_rows(
+                self.ingestor.fetch_all(
+                    cs.CYPHER_PROJECT_DEFINITION_QNS,
+                    {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT},
+                ),
+                cs.KEY_QUALIFIED_NAME,
             )
-        except Exception:
-            # Unread, the Go file's names come out as if nothing held them
-            # under a completed hash commit, so an incremental run aborts,
-            # as the member reads do.
-            if not self._is_full_build:
-                raise
-            logger.warning(ls.PRUNE_QUERY_FAILED, label="Go name holders")
-            return []
-        return sorted(go_names.holders(rows, wanted))
+        )
+
+    def _name_partner_keys(
+        self,
+        partners: NamePartners,
+        touched: set[str],
+        entries: Sequence[tuple[Path, str, bool, bytes]],
+    ) -> set[str]:
+        """The unchanged files whose names the files at `touched`, which the
+        run edits, adds, deletes or renames the module of, can move
+        (name_partners.py)."""
+        if self._is_full_build:
+            return set()
+        declared: dict[str, frozenset[str]] = {}
+        go_parser = self.parsers.get(cs.SupportedLanguage.GO)
+        for filepath, key, _new, data in entries:
+            if go_parser is not None and key in touched and key.endswith(cs.EXT_GO):
+                tree = go_parser.parse(
+                    grammar_bytes(data, cs.SupportedLanguage.GO, filepath)
+                )
+                declared[key] = go_declared_names(tree.root_node)
+        return partners.partners(touched, declared)
 
     def _member_files(
         self, keys: list[str], eligible_by_key: dict[str, Path]
@@ -9147,13 +9129,19 @@ class GraphUpdater:
         foreign_definers = self._foreign_definer_keys(
             {*reindexed_keys, *deleted_before_parse}
         )
-        # Before the dependents, which they join as targets: a Go file and the
-        # files holding names under its module name each other, so the names
+        # Before the dependents, which they join as targets: files whose
+        # definitions share a name are named against each other, so a name
         # either side holds can move with this run's edits, and callers bound
-        # to the old ones must re-parse too.
-        go_names = self._go_name_holders(eligible_by_key)
-        go_named = self._go_name_entangled_keys(
-            {*present, *deleted_before_parse}, eligible_by_key, go_names
+        # to the old one must re-parse too. The rows are read here, before
+        # any delete, and hold the unchanged files' names below as well.
+        stored_definitions = self._read_definition_rows()
+        partners = NamePartners(
+            self.project_name, tuple(eligible_by_key), stored_definitions
+        )
+        named = self._name_partner_keys(
+            partners,
+            {*present, *deleted_before_parse, *siblings},
+            scan.changed_entries,
         )
         added_entries, modified_entries = _added_and_modified_entries(
             scan.changed_entries, is_full_build
@@ -9194,7 +9182,7 @@ class GraphUpdater:
                                 *deleted_before_parse,
                                 *siblings,
                                 *foreign_definers,
-                                *go_named,
+                                *named,
                             }
                         ),
                         stable,
@@ -9202,7 +9190,7 @@ class GraphUpdater:
                     ),
                     *siblings,
                     *foreign_definers,
-                    *go_named,
+                    *named,
                     *waiters,
                 }
             ),
@@ -9238,7 +9226,6 @@ class GraphUpdater:
                 scan,
                 reindexed_keys,
                 held,
-                go_names,
             )
         # Pass 2 order decides which same-stem file claims the bare module
         # qn; a clean build processes files in walk order, so the re-parse
@@ -9276,11 +9263,6 @@ class GraphUpdater:
             [filepath for filepath, _key, _new, _bytes in scan.changed_entries]
         )
         self._flush_frontend_emission()
-        # Read before the deletes, as every other read the re-parse needs: a
-        # failed read must leave the old subtrees and the edges into them.
-        # The re-parsed files' own rows are left out, so the deletes change
-        # nothing it holds.
-        unparsed_names = self._read_unparsed_names(eligible_by_key)
         # Every old subtree goes BEFORE any file of this run is parsed, not
         # one by one as each file is reached: a same-stem sibling parsed
         # earlier claims the survivor's old module qn, the MERGE lands on the
@@ -9325,7 +9307,9 @@ class GraphUpdater:
         # earlier run's, also holds names no file of this run claimed
         # (docs/reports/PHASE2_FRAME.md, section 10).
         modules_fresh = not self.factory.definition_processor.module_qn_to_file_path
-        self.function_registry.hold_unparsed(unparsed_names)
+        self.function_registry.hold_unparsed(
+            self._unparsed_names(stored_definitions, eligible_by_key)
+        )
         with Progress(
             SpinnerColumn(),
             TextColumn(ls.PROGRESS_INDEXING_LABEL),
@@ -9336,7 +9320,7 @@ class GraphUpdater:
             task = progress.add_task("", total=len(eligible_files))
             _advance_past_settled(progress, task, scan)
 
-            pre_cleared = self._clear_go_entangled_state(scan.changed_entries, go_names)
+            pre_cleared = self._clear_entangled_state(scan.changed_entries, partners)
             for filepath, _file_key, is_new, file_bytes in scan.changed_entries:
                 if filepath not in pre_cleared:
                     self._clear_state_before_reparse(filepath, is_new)
@@ -9782,11 +9766,9 @@ class GraphUpdater:
         scan: _FileScan,
         reindexed_keys: list[str],
         held: Collection[str] | None = None,
-        go_names: GoNameHolders | None = None,
     ) -> list[str]:
         """Queue the callable-flow passers, then the files Go methods of the
-        re-parsed files hang in, the member files of everything re-parsed and
-        the files holding names under a re-parsed Go file's module (`go_names`),
+        re-parsed files hang in and the member files of everything re-parsed,
         until none brings in more. `held` names the edited files whose
         interface fingerprint held, so whose calls hand on what they did.
 
@@ -9861,18 +9843,6 @@ class GraphUpdater:
                 present,
                 eligible_by_key,
                 scan,
-                prefetched=planned_bytes,
-            )
-            # A Go file any rule above brought in registers its names after
-            # the files holding names under its module only if they re-parse
-            # too; their own names stay as they were, so not their callers.
-            holders = self._go_name_holder_keys(present, go_names, present)
-            reindexed_keys = self._queue_affected_callers(
-                holders,
-                present,
-                self._member_files(holders, eligible_by_key),
-                scan,
-                reindexed_keys,
                 prefetched=planned_bytes,
             )
             if len(present) == flowed:
@@ -10312,8 +10282,8 @@ class GraphUpdater:
                 in self._cpp_frontend_covered,
             )
 
-    def _read_unparsed_names(
-        self, eligible_by_key: Mapping[str, Path]
+    def _unparsed_names(
+        self, rows: Iterable[ResultRow], eligible_by_key: Mapping[str, Path]
     ) -> frozenset[str]:
         """Every name the walked files this run does not re-parse keep in the
         graph, for the registry to hold through the definition pass.
@@ -10321,24 +10291,10 @@ class GraphUpdater:
         A fresh index registers the files in walk order and receiver methods
         after them all, so a definition meets every name registered before
         it. A file left unparsed kept the name it was given beside the
-        others, so a re-parsed definition meets it as held. Each holder
-        whose name has to move with this run's files re-parses with them
-        (`go_name_holders.py`), and then holds nothing here.
+        others, so a re-parsed definition meets it as held. Each file whose
+        name has to move with this run's files re-parses with them
+        (`name_partners.py`), and then holds nothing here.
         """
-        if self._is_full_build or not isinstance(self.ingestor, QueryProtocol):
-            return frozenset()
-        # A failed read raises: unread, a re-parsed definition takes a name an
-        # unchanged one holds under a completed hash commit, and the
-        # rehydration this stands in for aborts an incremental run too.
-        rows = self._registered_rows(
-            self._owned_rows(
-                self.ingestor.fetch_all(
-                    cs.CYPHER_PROJECT_DEFINITION_QNS,
-                    {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT},
-                ),
-                cs.KEY_QUALIFIED_NAME,
-            )
-        )
         reparsed = self._reparsed_file_keys
         return frozenset(
             qn
@@ -10349,10 +10305,10 @@ class GraphUpdater:
             and path not in reparsed
         )
 
-    def _clear_go_entangled_state(
+    def _clear_entangled_state(
         self,
         entries: Sequence[tuple[Path, str, bool, bytes]],
-        go_names: GoNameHolders | None,
+        partners: NamePartners,
     ) -> set[Path]:
         """Drop the state of every re-parsed file the Go name rules paired,
         before any of them parses; the paths dropped.
@@ -10364,11 +10320,11 @@ class GraphUpdater:
         and took its `@line` variant, where a fresh index names the class
         first.
         """
-        if go_names is None or not go_names.entangled:
+        if not partners.entangled:
             return set()
         cleared: set[Path] = set()
         for filepath, file_key, is_new, _bytes in entries:
-            if file_key in go_names.entangled:
+            if file_key in partners.entangled:
                 self._clear_state_before_reparse(filepath, is_new)
                 cleared.add(filepath)
         return cleared
