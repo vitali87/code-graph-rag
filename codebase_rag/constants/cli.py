@@ -1008,6 +1008,44 @@ EDIT_UNDO_GRAPH_NOT_INDEXED = (
     "No graph to update: project {project} is not indexed "
     "(pass --project if the edit was made under another name)"
 )
+# MCP file lifecycle & undo operations (issue #3868).
+FILE_OP_OUTSIDE_ROOT = "Path {path!r} is outside the repository root"
+FILE_OP_RESTRICTED = "Refusing to modify restricted or sensitive path {path!r}"
+FILE_OP_NOT_FOUND = "File {path!r} does not exist"
+FILE_OP_IS_DIR = "Path {path!r} is a directory, not a regular file"
+FILE_OP_SAME_PATH = "Source and destination paths are identical: {path!r}"
+FILE_OP_DEST_INSIDE_SOURCE = "Destination {dest!r} cannot be inside source path {src!r}"
+FILE_OP_DEST_EXISTS = (
+    "Destination {path!r} already exists; pass overwrite=true to replace it"
+)
+FILE_OP_DELETE_HAS_USAGES = "Refusing to delete {path!r}: {count} live usage(s) remain; pass force=true to delete anyway"
+FILE_OP_DELETE_PLANNED = "Delete file {path!r}"
+FILE_OP_MOVE_PLANNED = "Move {src!r} -> {dst!r}"
+FILE_OP_MOVE_PARSE_FAILED = (
+    "Move aborted: rewriting imports would leave {files} unparsable"
+)
+FILE_OP_MOVE_UNREWRITABLE_IMPORTS = (
+    "Move aborted: cannot safely retarget import(s) in {sites}; "
+    "update them manually or pass rewrite_imports=false"
+)
+FILE_OP_MOVE_UNVERIFIABLE_PY_IMPORT = (
+    "Move aborted: cannot verify Python import path for {src!r} -> {dst!r}; "
+    "update imports manually or pass rewrite_imports=false"
+)
+FILE_OP_AMBIGUOUS_PROJECTS = (
+    "Multiple indexed projects match this repository ({projects}); "
+    "pass project explicitly"
+)
+MCP_DIFF_SENSITIVE_REDACTED = "[diff redacted: sensitive path {path!r}]"
+EDIT_KEY_AFTER_MODE = "after_mode"
+MCP_EDITS_COUNT_INVALID = "count must be at least 1, got {count}"
+KEY_REWRITTEN_IMPORTS = "rewritten_imports"
+KEY_RESTORED_FILES = "restored_files"
+KEY_GRAPH_SYNCED = "graph_synced"
+KEY_TRANSACTIONS = "transactions"
+KEY_UNDONE = "undone"
+KEY_USAGES = "usages"
+KEY_DELTA = "delta"
 EDIT_UNDO_GRAPH_STALE = (
     "The files are restored but the graph was not updated ({error}); it still "
     "describes the undone edit. Run '{command}' to bring it in line."
@@ -1582,6 +1620,73 @@ EXTRACT_STALE_CLOSURE = (
     "A function defined in the span reads `{name}`, which later code rebinds; "
     "moved out, it would keep reading the old value"
 )
+# Symbol CRUD edit operations (issue #3867).
+CRUD_EMPTY_SOURCE = "Replacement or new symbol source must not be empty"
+CRUD_NO_DEFINITION_IN_SOURCE = "Source contains no supported symbol definition to add"
+CRUD_STRICT_REQUIRES_REINGEST = (
+    "strict=True requires a re-ingest callback to verify postconditions before writing"
+)
+CRUD_DELETE_CAPTURE_INCOMPLETE = (
+    "Refusing safe delete in {project!r}: index omitted usage relationships "
+    "({relationships}; re-index with {groups}) or pass force"
+)
+CRUD_DELETE_IMPORTER_UNREMOVABLE = (
+    "Refusing to delete {qn}: importer(s) could not be cleaned safely ({sites}); "
+    "pass force to delete anyway"
+)
+CRUD_UNMEASURED_ROLLED_BACK = (
+    "Edit rolled back because re-ingest could not measure the graph ({error})"
+)
+CRUD_UNMEASURED_ROLLBACK_REFUSED = (
+    "Edit remains on disk because re-ingest failed ({error}) and rollback was "
+    "refused ({rollback_error}); rebuild the graph and check the working tree"
+)
+CRUD_TARGET_UNKNOWN = (
+    "No module, class, or file matches {target!r} in project {project!r}"
+)
+CRUD_TARGET_AMBIGUOUS = (
+    "Target {target!r} matches multiple definitions ({candidates}); "
+    "pass a qualified name to disambiguate"
+)
+CRUD_TARGET_NOT_CONTAINER = "{target!r} is a {label}; add_symbol requires a class, interface, enum, module, or file path"
+CRUD_TARGET_OUTSIDE_ROOT = "Target path {path!r} is outside the repository root"
+CRUD_TARGET_RESTRICTED = "Refusing to edit restricted or sensitive path {path!r}"
+CRUD_UNSUPPORTED_EXTENSION = "No parser grammar for {path!r}; unsupported source file"
+CRUD_NOT_EDITABLE = (
+    "{qn} is a {label}, which cannot be replaced or deleted as a symbol definition"
+)
+CRUD_NAME_COLLISION = "Target {target!r} already defines {names}; use replace_symbol to update an existing definition"
+CRUD_NO_CLASS_BODY = "Could not locate body of container {qn} in {path}"
+CRUD_LATE_CJS_BINDING = (
+    "Cannot safely move late CommonJS binding {binding!r} before an eager reference "
+    "without changing module initialization order"
+)
+CRUD_REINGEST_SKIPPED = "Re-ingest skipped edited file(s): {paths}"
+CRUD_ADD_PLANNED = "Add symbol into {path}"
+CRUD_ADD_PARSE_FAILED = "Add symbol rolled back: {files} would no longer parse"
+CRUD_ADD_CONTRACT_FAILED = "Add symbol rolled back, postcondition failed: {reasons}"
+CRUD_REPLACE_PLANNED = "Replace {qn} in {path}"
+CRUD_REPLACE_PARSE_FAILED = "Replace symbol rolled back: {files} would no longer parse"
+CRUD_REPLACE_CONTRACT_FAILED = (
+    "Replace symbol rolled back, postcondition failed: {reasons}"
+)
+CRUD_DELETE_PLANNED = "Delete {qn} from {path}"
+CRUD_DELETE_HAS_USAGES = (
+    "Refusing to delete {qn}: {count} live usage(s) remain; pass force to delete anyway"
+)
+CRUD_DELETE_PARSE_FAILED = "Delete symbol rolled back: {files} would no longer parse"
+CRUD_DELETE_CONTRACT_FAILED = (
+    "Delete symbol rolled back, postcondition failed: {reasons}"
+)
+KEY_USAGES = "usages"
+KEY_REMOVED_IMPORTS = "removed_imports"
+KEY_ADDED_SYMBOLS = "added_symbols"
+CLI_ERR_CRUD_SOURCE_REQUIRED = (
+    "Error: pass either --source or --source-file to supply the symbol source."
+)
+CLI_ERR_CRUD_SOURCE_BOTH = (
+    "Error: pass only one of --source or --source-file, not both."
+)
 EDIT_ROLLBACK_REFUSED = (
     "Edit failed its postcondition ({reasons}) and was not rolled back "
     "({error}); its files may remain modified; check the working tree"
@@ -1701,6 +1806,9 @@ CONTRACT_OP_CHANGE_SIGNATURE = "change_signature"
 CONTRACT_OP_MOVE = "move"
 CONTRACT_OP_EXTRACT = "extract"
 CONTRACT_OP_INLINE = "inline"
+CONTRACT_OP_ADD_SYMBOL = "add_symbol"
+CONTRACT_OP_REPLACE_SYMBOL = "replace_symbol"
+CONTRACT_OP_DELETE_SYMBOL = "delete_symbol"
 CONTRACT_RENAME_MISSING = "{old} was not renamed to {new}"
 CONTRACT_RENAME_UNEXPECTED = "unexpected rename: {pairs}"
 CONTRACT_SYMBOLS_MOVED = "symbol set changed: added {added}; removed {removed}"
@@ -1723,6 +1831,8 @@ DELTA_DECLARATION_LINE_START_PATTERN = rb"(?m)^[^\w\n]*"
 # `string_literal`, `template_string`, ...).
 DELTA_NON_CODE_NODE_WORDS = ("comment", "string")
 CONTRACT_DANGLING = "dangling callers: {sites}"
+CONTRACT_DANGLING_IMPORTERS = "dangling importers: {sites}"
+CONTRACT_ADDED_MISSING = "expected added symbol(s) missing from graph: {names}"
 # A dangling caller's `line_from` when its line is the base ref's: the call
 # could not be moved to where it is in the working tree (issue #3171).
 DANGLING_LINE_FROM_BASE = "base"
@@ -1855,7 +1965,10 @@ MSG_SEMANTIC_SOURCE_UNAVAILABLE = (
 )
 MSG_SEMANTIC_SOURCE_FORMAT = "Source code for node ID {id}:\n\n```\n{code}\n```"
 MSG_SEMANTIC_RESULT_HEADER = "Found {count} semantic matches for '{query}':\n\n"
-MSG_SEMANTIC_RESULT_FOOTER = "\n\nUse the qualified names above with other tools to get more details or source code."
+MSG_SEMANTIC_RESULT_FOOTER = (
+    "\n\nUse the qualified names or node IDs above with get_function_source or "
+    "other tools to get more details or source code."
+)
 SEMANTIC_BATCH_SIZE = 100
 SEMANTIC_TYPE_UNKNOWN = "Unknown"
 

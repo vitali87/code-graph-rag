@@ -13,7 +13,13 @@ from loguru import logger
 from .. import constants as cs
 from ..graph_query import QueryFn
 from ..graph_updater import ReingestAborted
-from .contract import Reingest, change_signature_expectation, measure, verify
+from .contract import (
+    Reingest,
+    change_signature_expectation,
+    measure,
+    measuring_transaction,
+    verify,
+)
 from .signature_spec import _CALL, SignatureReport
 from .transaction import TransactionConflict, undo_transaction
 
@@ -36,19 +42,19 @@ def enforce_contract(
     """Measure an applied change and undo it when its postcondition fails."""
     renames = tuple(sorted(set(expected_renames)))
     try:
-        delta = (
-            measure(
-                fetch_all,
-                project,
-                repo_root,
-                report.files,
-                reingest,
-                declared_renames=renames,
-                reshaped_renames=renames,
-            )
-            if renames
-            else measure(fetch_all, project, repo_root, report.files, reingest)
-        )
+        with measuring_transaction(report.transaction_id):
+            if renames:
+                delta = measure(
+                    fetch_all,
+                    project,
+                    repo_root,
+                    report.files,
+                    reingest,
+                    declared_renames=renames,
+                    reshaped_renames=renames,
+                )
+            else:
+                delta = measure(fetch_all, project, repo_root, report.files, reingest)
     # The transaction has landed; a graph that cannot be measured is
     # reported, never raised past the committed edit.
     except Exception as error:  # noqa: BLE001

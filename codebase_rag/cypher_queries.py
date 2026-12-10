@@ -965,6 +965,13 @@ ORDER BY coalesce(n.path, m.path)
 LIMIT 1
 """
 
+CYPHER_GET_DEFINITION_NODE_ID = f"""
+MATCH (n) WHERE n.qualified_name = $qn AND {_any_label("n", _GRAPH_DEFINITION_LABELS)}
+RETURN id(n) AS node_id
+ORDER BY id(n)
+LIMIT 1
+"""
+
 
 # Trace-ingestion fetches: every callable (plus Module, for module-level
 # callers) of one project, and the statically discovered CALLS pairs so
@@ -1136,6 +1143,15 @@ _DEAD_CODE_REL_TYPES = "|".join(
         RelationshipType.IMPLEMENTS.value,
     )
 )
+
+CYPHER_MODULE_QN_BY_PATH = """
+MATCH (m:Module)
+WHERE m.path = $path
+  AND (m.qualified_name = $project_name OR m.qualified_name STARTS WITH $project_prefix)
+RETURN m.qualified_name AS qualified_name
+ORDER BY m.qualified_name
+LIMIT 1
+"""
 
 CYPHER_DEAD_CODE_NODES = f"""MATCH (n)
 WHERE {_any_label("n", _DEAD_CODE_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
@@ -1928,7 +1944,8 @@ _DELTA_DEFINITION_FIELDS = """RETURN labels(n)[0] AS label, n.qualified_name AS 
        n.ast_fingerprint AS ast_fingerprint,
        n.ast_fingerprint_nodes AS ast_fingerprint_nodes,
        n.ast_branch_fingerprints AS ast_branch_fingerprints,
-       n.decorators AS decorators, n.modifiers AS modifiers"""
+       n.decorators AS decorators, n.modifiers AS modifiers,
+       n.namespace AS namespace"""
 CYPHER_DELTA_DEFINITIONS = f"""MATCH (n)
 WHERE {_any_label("n", _DELTA_DEFINITION_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
@@ -2030,8 +2047,8 @@ WHERE m.qualified_name STARTS WITH $project_prefix
           WHERE t.qualified_name <> longer_project
             AND NOT t.qualified_name STARTS WITH (longer_project + '.'))
 RETURN DISTINCT m.qualified_name AS from_qn, m.path AS from_path,
-       t.qualified_name AS to_qn, r.imported_name AS imported_name,
-       r.import_scope AS import_scope"""
+       t.qualified_name AS to_qn, t.path AS to_path,
+       r.imported_name AS imported_name, r.import_scope AS import_scope"""
 # The import statements that bind a symbol BY NAME into or out of the
 # touched files (issue #2516), one row per bound name: an importer of a
 # touched module still naming a symbol the edit removed, and a touched
@@ -2282,12 +2299,13 @@ def build_trace_confirm_calls_query(from_label: str, to_label: str) -> str:
 # Both are scoped to the renamed node's label: a TS `type input` and `function
 # input` are two nodes under one qualified name (issue #2520), and the return
 # annotation naming the type is not a site of the function.
-CYPHER_GRAPH_TYPE_EDGES = """MATCH (src)-[r:INHERITS|ACCEPTS|RETURNS]->(target)
+CYPHER_GRAPH_TYPE_EDGES = """MATCH (src)-[r:INHERITS|IMPLEMENTS|ACCEPTS|RETURNS]->(target)
 WHERE target.qualified_name = $qn AND $label IN labels(target)
   AND src.qualified_name STARTS WITH $project_prefix
 RETURN labels(src)[0] AS label, src.qualified_name AS qualified_name,
-       src.path AS path, type(r) AS rel_type, r.line AS line, r.col AS col,
-       r.end_line AS end_line, r.end_col AS end_col, r.resolution AS resolution"""
+       coalesce(r.path, src.path) AS path, type(r) AS rel_type, r.line AS line,
+       r.col AS col, r.end_line AS end_line, r.end_col AS end_col,
+       r.resolution AS resolution"""
 
 CYPHER_GRAPH_REFERENCES = """MATCH (src)-[r:REFERENCES|INSTANTIATES]->(target)
 WHERE target.qualified_name = $qn AND $label IN labels(target)

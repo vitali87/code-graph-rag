@@ -32,12 +32,20 @@ class MCPToolName(StrEnum):
     MOVE = "move"
     EXTRACT = "extract"
     INLINE = "inline"
+    # Graph-native symbol CRUD operations (issue #3867).
+    ADD_SYMBOL = "add_symbol"
+    REPLACE_SYMBOL = "replace_symbol"
+    DELETE_SYMBOL = "delete_symbol"
     CONTEXT = "context"
     QUERY_CODE_GRAPH = "query_code_graph"
     GET_CODE_SNIPPET = "get_code_snippet"
     SURGICAL_REPLACE_CODE = "surgical_replace_code"
     READ_FILE = "read_file"
     WRITE_FILE = "write_file"
+    DELETE_FILE = "delete_file"
+    MOVE_FILE = "move_file"
+    EDITS_SHOW = "edits_show"
+    EDITS_UNDO = "edits_undo"
     LIST_DIRECTORY = "list_directory"
     SEMANTIC_SEARCH = "semantic_search"
     STRUCTURAL_SEARCH = "structural_search"
@@ -86,6 +94,7 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.GET_CODE_SNIPPET,
         MCPToolName.READ_FILE,
         MCPToolName.LIST_DIRECTORY,
+        MCPToolName.EDITS_SHOW,
         MCPToolName.SEMANTIC_SEARCH,
         MCPToolName.STRUCTURAL_SEARCH,
         MCPToolName.FIND_DUPLICATE_CODE,
@@ -117,8 +126,14 @@ MCP_DESTRUCTIVE_TOOLS = frozenset(
         MCPToolName.MOVE,
         MCPToolName.EXTRACT,
         MCPToolName.INLINE,
+        MCPToolName.ADD_SYMBOL,
+        MCPToolName.REPLACE_SYMBOL,
+        MCPToolName.DELETE_SYMBOL,
         MCPToolName.SURGICAL_REPLACE_CODE,
         MCPToolName.WRITE_FILE,
+        MCPToolName.DELETE_FILE,
+        MCPToolName.MOVE_FILE,
+        MCPToolName.EDITS_UNDO,
         MCPToolName.STRUCTURAL_REPLACE,
     }
 )
@@ -228,6 +243,16 @@ class MCPParamName(StrEnum):
     START_LINE = "start_line"
     END_LINE = "end_line"
     BUDGET_TOKENS = "budget_tokens"
+    IMPORTS = "imports"
+    ALLOW_DUPLICATES = "allow_duplicates"
+    STRICT = "strict"
+    FORCE = "force"
+    SOURCE_PATH = "source_path"
+    DEST_PATH = "dest_path"
+    OVERWRITE = "overwrite"
+    REWRITE_IMPORTS = "rewrite_imports"
+    COUNT = "count"
+    INCLUDE_DIFF = "include_diff"
     INCLUDE_TESTS = "include_tests"
     INCLUDE_CLASSES = "include_classes"
     PUBLIC_ROOTS = "public_roots"
@@ -275,6 +300,15 @@ MCP_WRITE_SENSITIVE_REFUSED = (
 # A `path:line` target whose line no source file can reach; sent on, it
 # overflows the 64-bit Bolt integer in the driver.
 MCP_RESOLVE_LINE_OUT_OF_RANGE = "Line {line} of {path} is out of range."
+MCP_FUNCTION_SOURCE_TARGET_REQUIRED = (
+    "Provide either node_id or qualified_name to get_function_source."
+)
+MCP_FUNCTION_SOURCE_TARGET_EXCLUSIVE = (
+    "Provide either node_id or qualified_name to get_function_source, not both."
+)
+MCP_FUNCTION_SOURCE_QN_NOT_FOUND = (
+    "Could not find definition '{qualified_name}' in the graph."
+)
 
 # MCP response messages
 MCP_INDEX_SUCCESS = "Successfully indexed repository at {path}. Knowledge graph has been updated (previous data cleared)."
@@ -305,6 +339,11 @@ MCP_INCOMPLETE_MARKER_STUCK = (
     "{project} was processed, but its incomplete-run marker could not be "
     "cleared. Later scoped re-ingests will refuse until it goes. The next "
     "index or update retries the removal; check the graph store is writable."
+)
+MCP_HYDRATION_PURGED_INCOMPLETE = (
+    "Edit applied on disk, but cold hydration purged legacy structure for "
+    "project {project}; the graph remains marked incomplete until a full "
+    "update_repository or index_repository rebuilds it."
 )
 MCP_INCOMPLETE_MARKER_REQUIRED = (
     "Refusing to change the graph of {project}: the incomplete-run marker could "
@@ -561,4 +600,5 @@ MCP_KEY_ERROR_MESSAGE = "error_message"
 MCP_KEY_QUERY_USED = "query_used"
 MCP_KEY_SUMMARY = "summary"
 MCP_NOT_AVAILABLE = "N/A"
+MCP_REINGEST_UNAVAILABLE = "Scoped re-ingest is unavailable for this project."
 MCP_TOOL_NAME_QUERY = "query"

@@ -73,6 +73,7 @@ if TYPE_CHECKING:
     from ..types_defs import LanguageQueries
     from .handlers import LanguageHandler
     from .import_processor import ImportProcessor
+    from .type_facts import TypeFacts
 from .io_access import FLOW_REGISTERED_LANGUAGES
 
 
@@ -601,7 +602,9 @@ class DefinitionProcessor(
         )
 
     def emit_type_edges(
-        self, restore_imports: Callable[[str], None] | None = None
+        self,
+        restore_imports: Callable[[str], None] | None = None,
+        recover_facts: Callable[[PendingTypeFact], TypeFacts | None] | None = None,
     ) -> int:
         """Resolve queued return/parameter annotations into RETURNS/ACCEPTS.
 
@@ -639,7 +642,12 @@ class DefinitionProcessor(
             self.csharp_class_generic_arity,
         )
         resolver.join_partial_groups(self.csharp_partial_groups)
-        resolver.join_unparsed(self.rehydrated_definition_paths, restore_imports)
+        resolver.join_csharp_namespaces(
+            self.csharp_namespaced_qns, self.csharp_class_namespaced
+        )
+        resolver.join_unparsed(
+            self.rehydrated_definition_paths, restore_imports, recover_facts
+        )
         emitted = emit_type_edges(self.pending_type_facts, resolver, self.ingestor)
         # Parameter OF_TYPE edges resolve in the same pass, for the same
         # reason: the annotation may name a type from a later file.

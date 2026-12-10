@@ -52,6 +52,9 @@ Every top-level command, from the CLI's own help registry:
 | `cgr move` | Move a module-level definition to another module: importers rewritten, needed imports carried, refused when it would create an import cycle. |
 | `cgr extract` | Extract whole statements of a function (a line span) into a new function placed after it; inputs become parameters, outputs are returned. |
 | `cgr inline` | Inline a single-return function at every call site the graph knows and delete the definition once no caller remains. |
+| `cgr add-symbol` | Create a new function, method, or class in a module, class, or new file atomically with collision checks, parse gate, and postcondition verification. |
+| `cgr replace-symbol` | Replace an existing symbol definition by qualified name in one transaction with automatic indentation, parse gate, and structural delta verdict. |
+| `cgr delete-symbol` | Safely delete a symbol definition after verifying no live callers, references, type annotations, overrides, or implementors remain. |
 | `cgr context` | Print a graph-ranked context slice for a symbol, location or task within a token budget: source, caller lines, callee signatures, types, tests, docs. |
 | `cgr port` | Judge a port between languages: pair the functions of two implementations and compare their calls and arity, as JSON, no LLM. |
 | `cgr workspace` | Manage named groups of repositories |

@@ -6408,6 +6408,7 @@ class CallResolver:
                 qn
                 for qn in matches
                 if self.function_registry[qn] != cs.NodeLabel.METHOD.value
+                and cs.LUA_METHOD_SEPARATOR not in qn
             ]
         elif caller_language == cs.SupportedLanguage.PYTHON:
             # A bare Python name is looked up in local, enclosing, global and

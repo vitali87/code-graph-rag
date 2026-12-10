@@ -105,8 +105,10 @@ SEMANTIC_SEARCH = (
 )
 
 GET_FUNCTION_SOURCE = (
-    "Retrieves the source code for a specific function or method using its internal node ID, "
-    "typically obtained from a semantic search result."
+    "Retrieves the source code for a specific function, method, or class using "
+    "either its qualified_name (returned by resolve, definition, callers, "
+    "find_duplicate_code, or semantic_search) or its internal graph node_id "
+    "(returned by run_cypher or semantic_search)."
 )
 
 FILE_READER = (
@@ -589,6 +591,58 @@ MCP_INLINE = (
     "trace. One transaction, held to the postcondition contract; set "
     "`dry_run` to see the plan."
 )
+MCP_ADD_SYMBOL = (
+    "Create a new function, method, or class inside an existing class, "
+    "interface, enum, module, or file (creating the file when absent). "
+    "`target` is a module or class qualified name (or unique short name) or a "
+    "repo-relative source file path. Checks for name collisions in the target "
+    "scope, matches container indentation automatically, inserts any missing "
+    "`imports` at the top of the file, validates that the result parses, "
+    "commits in one undoable transaction, and verifies the postcondition "
+    "contract (no unexpected renames, dangling callers, new import cycles, or "
+    "new duplicates unless `allow_duplicates` is true). Set `dry_run` to "
+    "preview the diff without writing."
+)
+MCP_REPLACE_SYMBOL = (
+    "Replace an existing function, method, class, interface, enum, type, or "
+    "union definition by `qualified_name` in one undoable transaction. "
+    "Automatically preserves surrounding indentation, inserts any missing "
+    "`imports`, enforces the parse gate before writing, and re-ingests to "
+    "attach the structural delta and verdict. By default the verdict is "
+    "advisory; set `strict` to true to roll back automatically if the "
+    "replacement breaks callers or introduces import cycles or duplicates. "
+    "Set `dry_run` to preview the diff without writing."
+)
+MCP_DELETE_SYMBOL = (
+    "Safely delete a function, method, class, interface, enum, type, or union "
+    "definition by `qualified_name` in one undoable transaction. Inspects "
+    "live CALLS, REFERENCES, INSTANTIATES, INHERITS, IMPLEMENTS, ACCEPTS, "
+    "RETURNS, and OVERRIDES usages across the symbol and its descendants and "
+    "refuses with the full usage list unless `force` is true. Cleans unused "
+    "imports across importers, updates Python `__all__`, leaves `pass` when "
+    "removing the sole member of a Python class, enforces the parse gate, "
+    "and verifies the postcondition contract. Set `dry_run` to preview."
+)
+MCP_PARAM_ADD_TARGET = (
+    "Destination container: a module or class qualified name (or unique short "
+    "name), or a repo-relative file path (created if absent)."
+)
+MCP_PARAM_CRUD_SOURCE = (
+    "Complete source text of the new or replacement symbol definition."
+)
+MCP_PARAM_CRUD_IMPORTS = (
+    "Optional list of import lines to add to the file if not already present."
+)
+MCP_PARAM_ALLOW_DUPLICATES = (
+    "Allow inserting a symbol that duplicates an existing function's structure "
+    "(default false)."
+)
+MCP_PARAM_STRICT = (
+    "Roll back automatically if the postcondition contract fails (default false)."
+)
+MCP_PARAM_FORCE = (
+    "Delete even when live callers, references, or subtypes remain (default false)."
+)
 MCP_PARAM_START_LINE = "First line of the span to extract (1-based, inclusive)."
 MCP_PARAM_END_LINE = "Last line of the span to extract (1-based, inclusive)."
 MCP_PARAM_TARGET_MODULE = (
@@ -660,9 +714,61 @@ MCP_READ_FILE = (
 )
 
 MCP_WRITE_FILE = (
-    "Write content to a file, creating it if it doesn't exist."
+    "Write content to a file, creating it if it doesn't exist. "
+    "Recorded in edit history so it can be reversed with `edits_undo`."
     + _MCP_DELTA_NOTE
     + _MCP_PARSE_NOTE
+)
+
+MCP_DELETE_FILE = (
+    "Safely delete a file in the repository inside one undoable transaction. "
+    "When the project is indexed, inspects live IMPORTS and CALLS edges into "
+    "the file and refuses with the structured `usages` list unless `force` is "
+    "true. Refuses paths outside the repository root, under `.git`, or "
+    "matching sensitive-path rules. Re-ingests the deletion into the graph and "
+    "returns the structural delta alongside `transaction_id`. Set `dry_run` to "
+    "preview without deleting."
+)
+
+MCP_MOVE_FILE = (
+    "Atomically move or rename a file inside the repository in one undoable "
+    "transaction. Creates destination parent directories as needed, refuses "
+    "to overwrite an existing destination unless `overwrite` is true, "
+    "optionally retargets Python and JS/TS imports referencing the moved "
+    "module (default `rewrite_imports=true`) behind a parse gate, re-ingests "
+    "the moved and rewritten files into the graph, and returns the structural "
+    "delta alongside `transaction_id`. Set `dry_run` to preview."
+)
+
+MCP_EDITS_SHOW = (
+    "List the most recent recorded edit transactions for this repository, "
+    "newest first, with transaction IDs, timestamps, touched files, and "
+    "verification status. Set `include_diff` to true to include each "
+    "transaction's unified diff."
+)
+
+MCP_EDITS_UNDO = (
+    "Reverse the last `count` recorded edit transactions for this repository, "
+    "newest first, stopping at the first file that changed on disk since it "
+    "was edited. Re-ingests every restored or removed file into the graph so "
+    "subsequent graph queries immediately see the reverted state."
+)
+
+MCP_PARAM_FORCE_FILE = (
+    "Delete even when live importers or callers reference this file (default false)."
+)
+MCP_PARAM_SOURCE_PATH = "Repo-relative path of the existing file to move or rename."
+MCP_PARAM_DEST_PATH = "Repo-relative destination path for the moved file."
+MCP_PARAM_OVERWRITE = (
+    "Overwrite the destination file if it already exists (default false)."
+)
+MCP_PARAM_REWRITE_IMPORTS = (
+    "Automatically retarget Python and JS/TS imports pointing at the moved "
+    "module (default true)."
+)
+MCP_PARAM_EDITS_COUNT = "How many recent transactions to show or undo (minimum 1)."
+MCP_PARAM_INCLUDE_DIFF = (
+    "Include each transaction's unified diff in the output (default false)."
 )
 
 MCP_LIST_DIRECTORY = "List contents of a directory in the project."
@@ -694,8 +800,8 @@ MCP_PARAM_CONTENT = "Content to write to the file"
 MCP_PARAM_DIRECTORY_PATH = "Relative path to directory from project root (default: '.')"
 MCP_PARAM_TOP_K = "Max number of results to return (optional, default: 5)"
 MCP_PARAM_NODE_ID = (
-    "Internal graph node id of the function or method, as returned by "
-    "semantic_search results"
+    "Internal graph node id of the definition, as returned by run_cypher or "
+    "semantic_search. Provide either node_id or qualified_name."
 )
 MCP_PARAM_THRESHOLD = (
     "Similarity threshold between 0 and 1 for 'similar' groups (default: 0.8)"
@@ -894,12 +1000,19 @@ MCP_TOOLS: dict[MCPToolName, str] = {
     MCPToolName.MOVE: MCP_MOVE,
     MCPToolName.EXTRACT: MCP_EXTRACT,
     MCPToolName.INLINE: MCP_INLINE,
+    MCPToolName.ADD_SYMBOL: MCP_ADD_SYMBOL,
+    MCPToolName.REPLACE_SYMBOL: MCP_REPLACE_SYMBOL,
+    MCPToolName.DELETE_SYMBOL: MCP_DELETE_SYMBOL,
     MCPToolName.CONTEXT: MCP_CONTEXT,
     MCPToolName.QUERY_CODE_GRAPH: MCP_QUERY_CODE_GRAPH,
     MCPToolName.GET_CODE_SNIPPET: MCP_GET_CODE_SNIPPET,
     MCPToolName.SURGICAL_REPLACE_CODE: MCP_SURGICAL_REPLACE_CODE,
     MCPToolName.READ_FILE: MCP_READ_FILE,
     MCPToolName.WRITE_FILE: MCP_WRITE_FILE,
+    MCPToolName.DELETE_FILE: MCP_DELETE_FILE,
+    MCPToolName.MOVE_FILE: MCP_MOVE_FILE,
+    MCPToolName.EDITS_SHOW: MCP_EDITS_SHOW,
+    MCPToolName.EDITS_UNDO: MCP_EDITS_UNDO,
     MCPToolName.LIST_DIRECTORY: MCP_LIST_DIRECTORY,
     MCPToolName.SEMANTIC_SEARCH: MCP_SEMANTIC_SEARCH,
     MCPToolName.STRUCTURAL_SEARCH: MCP_STRUCTURAL_SEARCH,

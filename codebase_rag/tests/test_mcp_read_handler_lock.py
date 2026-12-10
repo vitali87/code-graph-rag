@@ -93,6 +93,8 @@ _NON_GRAPH_HANDLERS = frozenset(
         "structural_search",
         "read_file",
         "list_directory",
+        # Edit-history reader (#3868): reads the checkout JSONL log on disk only.
+        "edits_show",
         # Filesystem glob/text search handlers (#3869); they touch no graph state.
         "find_files",
         "search_text",
@@ -125,6 +127,13 @@ _GRAPH_WRITERS = frozenset(
         "surgical_replace_code",
         "write_file",
         "structural_replace",
+        "add_symbol",
+        "replace_symbol",
+        "delete_symbol",
+        # File lifecycle and transactional undo (#3868).
+        "delete_file",
+        "move_file",
+        "edits_undo",
         # Gloss node deletion (#3869).
         "delete_gloss",
     }
