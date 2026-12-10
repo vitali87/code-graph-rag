@@ -72,7 +72,7 @@ impl Repo {
         }];
         let index = Engine::new(threads)
             .unwrap()
-            .go_index(claims, &inputs, &module_paths)
+            .go_index(claims, &inputs, &module_paths, Vec::new())
             .unwrap();
         Repo { scratch, index }
     }

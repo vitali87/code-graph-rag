@@ -290,6 +290,16 @@ a type location's first claim holds. Two orders must be kept exactly:
   return types) are keyed by qualified name and filled in the same order,
   so a later declaration replaces an earlier one where Python's dicts do.
 
+While the other languages register in Python, the names they hold under a
+Go module's name are handed to the fold first (`go_engine.held_names`,
+`Registry::hold`): Python's one registry names Go's definitions around
+them, so a C# class `proj.Core.Util.Helper` of `namespace Util` in
+`Core.cs` leaves `func Helper` of `Core/Util.go` its `@line`. A plain
+holder was the first of its name, and a variant's claims are their final
+columns and files, so holding them before any registration names Go's as
+pass 2 does. The hand-back keeps them and makes their variants' claims
+again before the engine's.
+
 ### Stages 5 and 6: the type checker's facts and the interface link
 
 - **Proven pairs** (`_join_go_implements`): each pair's two declaring

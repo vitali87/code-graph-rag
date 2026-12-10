@@ -40,6 +40,7 @@ from collections.abc import (
     Iterable,
     Mapping,
     MutableMapping,
+    Sequence,
 )
 from pathlib import Path
 from typing import NamedTuple
@@ -63,6 +64,7 @@ from .types_defs import (
     FunctionLocations,
     GoIndexParts,
     GoLinkParts,
+    HeldName,
     NodeType,
     PropertyDict,
 )
@@ -150,11 +152,14 @@ def go_index(
     module_paths: list[GoModulePath],
     exclude: frozenset[str] | None,
     unignore: frozenset[str] | None,
+    held: Sequence[HeldName] = (),
 ) -> GoEngineIndex:
     """The engine's index of a run's files for Go: `claims` are every file
     the run parses, in walk order, and `files` the walk's path of each, by
-    its path from the root. Raises `RuntimeError` when the extension holds
-    no Go engine, and `ValueError` where Python raises on a pattern."""
+    its path from the root; `held` the names other languages' definitions
+    hold, which Go's are named around (`held_names`). Raises `RuntimeError`
+    when the extension holds no Go engine, and `ValueError` where Python
+    raises on a pattern."""
     made = engine_frame.engine()
     naming = engine_frame.naming_rules()
     if (
@@ -174,7 +179,7 @@ def go_index(
         results,
         builds,
         interfaces,
-        held,
+        handle,
     ) = made.go_index(
         repo_path,
         project_name,
@@ -184,6 +189,10 @@ def go_index(
         module_paths,
         exclude,
         unignore,
+        [
+            (name.qualified_name, name.natural, name.line, name.column, name.origin)
+            for name in held
+        ],
     )
     taken = [
         EngineDefinition(
@@ -216,8 +225,9 @@ def go_index(
             qn: GoInterfaceDecl(tuple(embeds), package, file)
             for qn, embeds, package, file in interfaces
         },
+        held=tuple(held),
     )
-    return GoEngineIndex(parts, held)
+    return GoEngineIndex(parts, handle)
 
 
 def go_link(
@@ -331,6 +341,32 @@ def _declared_in(into: GoRegistries, go_modules: Collection[str]) -> set[str]:
     return declared
 
 
+def _go_modules(into: GoRegistries) -> set[str]:
+    return {
+        qn
+        for qn, path in into.modules.items()
+        if get_language_for_extension(path.suffix) == cs.SupportedLanguage.GO
+    }
+
+
+def held_names(into: GoRegistries) -> list[HeldName]:
+    """The names other languages' definitions hold under a Go module's
+    name, which the engine must name Go's around as pass 2 does: Python
+    registers every language in one registry, so a C# class
+    `proj.Core.Util.Helper` of `namespace Util` in `Core.cs` leaves Go's
+    `func Helper` of `Core/Util.go` its `@line` (#3944 review). Only a name
+    under a Go module's can be one a Go definition asks for."""
+    go_modules = _go_modules(into)
+    declared = _declared_in(into, go_modules)
+    under = {
+        qn
+        for module_qn in go_modules
+        for qn, _label in into.registry.find_with_prefix(module_qn)
+        if qn not in declared
+    }
+    return [into.registry.held_name(qn) for qn in sorted(under)]
+
+
 def _replace_in_place[V](
     held: MutableMapping[str, V], stale: Iterable[str], fresh: Mapping[str, V]
 ) -> None:
@@ -344,16 +380,12 @@ def _replace_in_place[V](
 def hand_back(parts: GoIndexParts, into: GoRegistries) -> None:
     """Write the engine's index for Go into a run's registries, in place of
     what Python's passes registered for Go's files."""
-    go_modules = {
-        qn
-        for qn, path in into.modules.items()
-        if get_language_for_extension(path.suffix) == cs.SupportedLanguage.GO
-    }
+    go_modules = _go_modules(into)
     declared = _declared_in(into, go_modules)
     owned = {qn for qn, _label in into.registry.items() if qn in declared}
     owned_parents = [qn for qn in into.parents if qn in declared]
     _replace_in_place(into.modules, go_modules, parts.modules)
-    into.registry.replace_definitions(owned, parts.definitions)
+    into.registry.replace_definitions(owned, parts.definitions, parts.held)
     imports = into.import_processor
     for module_qn in go_modules - parts.modules.keys():
         imports.import_mapping.pop(module_qn, None)
