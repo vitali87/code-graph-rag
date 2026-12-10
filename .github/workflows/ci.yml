@@ -363,9 +363,17 @@ jobs:
           uv run --no-sync pytest -n auto -m "not integration" --tb=short --shard ${{ matrix.shard }}
 
   test-integration:
-    name: Integration Tests (ubuntu-latest)
+    name: Integration Tests (ubuntu-latest, shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
+    # Run in halves (`--shard`, codebase_rag/tests/suite_shards.py), each
+    # against its own Memgraph: the whole set took 17-24 min against this cap
+    # on main and was cancelled at 99% with no test failing, on main (run for
+    # 74ffaaec) and on PR #3941.
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
 
     steps:
       - name: Checkout code
@@ -415,7 +423,7 @@ jobs:
           MEMGRAPH_HOST: localhost
           MEMGRAPH_PORT: 7687
         run: |
-          uv run pytest -m "integration" -v --tb=short --cov=codebase_rag --cov-report=xml --cov-report=term
+          uv run pytest -m "integration" -v --tb=short --shard ${{ matrix.shard }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
       - name: Upload coverage to Codecov
         if: always()
