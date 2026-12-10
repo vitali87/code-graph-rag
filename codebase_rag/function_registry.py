@@ -360,33 +360,50 @@ class FunctionRegistryTrie:
         taken = {entry.qualified_name for entry in adopted}
         naturals = {qn_markers.natural_qn(qn) for qn in dropped}
         naturals.update(entry.natural for entry in adopted)
+        self._forget_definitions(dropped, taken)
+        self._forget_variants(naturals)
+        for entry in adopted:
+            self._adopt_definition(entry)
+
+    def _forget_definitions(
+        self,
+        dropped: Collection[QualifiedName],
+        taken: Collection[QualifiedName],
+    ) -> None:
+        # What `dropped` registered leaves the registry and every simple name
+        # it was found by; a name the engine took as well keeps its place.
         for qualified_name in dropped:
             if qualified_name not in taken:
                 del self[qualified_name]
-        if self._simple_name_lookup is not None:
-            for name, qualified_names in self._simple_name_lookup.items():
-                if not qualified_names.isdisjoint(dropped):
-                    qualified_names.difference_update(dropped)
-                    self._invalidate_ending_with_cache(name)
+        if self._simple_name_lookup is None:
+            return
+        for name, qualified_names in self._simple_name_lookup.items():
+            if not qualified_names.isdisjoint(dropped):
+                qualified_names.difference_update(dropped)
+                self._invalidate_ending_with_cache(name)
+
+    def _forget_variants(self, naturals: Collection[QualifiedName]) -> None:
+        # The buckets and claims are rebuilt from the engine's order.
         for natural in naturals:
             self._duplicates.pop(natural, None)
         for claims in (self._variant_columns, self._variant_origins):
             for variant in [v for v in claims if qn_markers.natural_qn(v) in naturals]:
                 del claims[variant]
-        for entry in adopted:
-            self.insert(entry.qualified_name, entry.label)
-            if self._simple_name_lookup is not None:
-                self._simple_name_lookup[entry.name].add(entry.qualified_name)
-            self._invalidate_ending_with_cache(entry.name)
-            if entry.qualified_name == entry.natural:
-                continue
-            bucket = self._duplicates.setdefault(entry.natural, [entry.natural])
-            if entry.qualified_name not in bucket:
-                bucket.append(entry.qualified_name)
-            line_variant = f"{entry.natural}{cs.DUP_QN_MARKER}{entry.line}"
-            self._variant_columns.setdefault(line_variant, entry.column)
-            if entry.origin is not None:
-                self._variant_origins.setdefault(entry.qualified_name, entry.origin)
+
+    def _adopt_definition(self, entry: EngineDefinition) -> None:
+        self.insert(entry.qualified_name, entry.label)
+        if self._simple_name_lookup is not None:
+            self._simple_name_lookup[entry.name].add(entry.qualified_name)
+        self._invalidate_ending_with_cache(entry.name)
+        if entry.qualified_name == entry.natural:
+            return
+        bucket = self._duplicates.setdefault(entry.natural, [entry.natural])
+        if entry.qualified_name not in bucket:
+            bucket.append(entry.qualified_name)
+        line_variant = f"{entry.natural}{cs.DUP_QN_MARKER}{entry.line}"
+        self._variant_columns.setdefault(line_variant, entry.column)
+        if entry.origin is not None:
+            self._variant_origins.setdefault(entry.qualified_name, entry.origin)
 
     def restore_variant(self, qualified_name: QualifiedName) -> None:
         """Rejoin a `@line` variant read back from the graph to its natural qn.
