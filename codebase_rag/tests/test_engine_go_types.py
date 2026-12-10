@@ -691,7 +691,6 @@ def test_a_build_that_prints_bytes_that_are_not_utf8_succeeds_alike(
     assert fake_go.builds() == 2
 
 
-@needs_posix
 def test_a_relative_home_s_cache_is_absolute_on_both_sides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -706,6 +705,7 @@ def test_a_relative_home_s_cache_is_absolute_on_both_sides(
     assert cache.parent == tmp_path / "relative-home"
 
 
+@needs_posix
 def test_a_cache_that_cannot_be_written_is_a_failed_build_alike(
     fake_go: FakeGo,
     tmp_path: Path,
