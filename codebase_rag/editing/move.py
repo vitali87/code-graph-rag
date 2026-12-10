@@ -38,7 +38,14 @@ from ..parser_loader import load_parsers
 from ..structural_delta import _longer_project_prefixes, import_cycles, snapshot
 from ..types_defs import ResultRow
 from ..utils.path_utils import base_module_qn
-from .contract import Reingest, Verdict, measure, move_expectation, verify
+from .contract import (
+    Reingest,
+    Verdict,
+    measure,
+    measuring_transaction,
+    move_expectation,
+    verify,
+)
 from .imports import (
     _JS_KEYWORD,
     _JS_NAMED,
@@ -1784,7 +1791,7 @@ class Mover:
         written, and `apply` replaces it with the committed diff.
         """
         staged = [
-            StagedFile(key, patcher.source(key), result.content)
+            StagedFile(key, patcher.raw_source(key), result.content)
             for key, result in patcher.apply().items()
         ]
         if new_content is not None:
@@ -2646,9 +2653,12 @@ class Mover:
         tx = EditTransaction(self.repo_root, project=self.project)
         results = patcher.stage_into(tx)
         broken = [key for key, result in results.items() if result.parses is False]
-        # What each staged file held when the move was planned: the patched
-        # bytes the edits were built from, and nothing at a new destination.
-        planned: dict[str, bytes | None] = {key: patcher.source(key) for key in results}
+        # What each staged file held when the move was planned: the raw on-disk
+        # bytes before patching (matching `staged.before`), and nothing at a new
+        # destination.
+        planned: dict[str, bytes | None] = {
+            key: patcher.raw_source(key) for key in results
+        }
         if new_content is not None:
             planned[report.new_path] = None
             # `stage_into` parses every patched file; a new destination is
@@ -2716,19 +2726,20 @@ class Mover:
             else ()
         )
         try:
-            delta = measure(
-                self.fetch_all,
-                self.project,
-                self.repo_root,
-                report.files,
-                self.reingest,
-                # An empty class has no fingerprint and no members to match
-                # the two sides by, so the delta cannot infer this rename;
-                # without it the move of one reads as a removal plus an
-                # addition.
-                declared_renames=(renamed,),
-                reshaped_renames=reshaped,
-            )
+            with measuring_transaction(report.transaction_id):
+                delta = measure(
+                    self.fetch_all,
+                    self.project,
+                    self.repo_root,
+                    report.files,
+                    self.reingest,
+                    # An empty class has no fingerprint and no members to match
+                    # the two sides by, so the delta cannot infer this rename;
+                    # without it the move of one reads as a removal plus an
+                    # addition.
+                    declared_renames=(renamed,),
+                    reshaped_renames=reshaped,
+                )
         # The move has landed; a graph that cannot be measured is reported,
         # never raised past the committed edit (as for change_signature).
         except Exception as error:  # noqa: BLE001

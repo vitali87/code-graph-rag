@@ -397,7 +397,13 @@ class Executor:
         if not writes:
             plan = compile_read(text, sig, self.json_arrow, walks)
             binds = {spec.placeholder: bind_value(spec, params) for spec in plan.params}
-            rows = self.conn.execute(plan.sql, binds).fetchall()
+            try:
+                rows = self.conn.execute(plan.sql, binds).fetchall()
+            except sqlite3.OperationalError as err:
+                if len(stmt.parts) == 1 and "nested too deep" in str(err):
+                    ctx = Ctx(dict(sig), self.json_arrow, walks)
+                    return _Run(self, ctx, params, max_ctes=10).single(stmt.parts[0])
+                raise
             return Result(
                 [c.name for c in plan.columns],
                 decode_rows([c.decode for c in plan.columns], rows, decode),
@@ -453,7 +459,14 @@ class Executor:
 class _Run:
     """One execution of a query that has updating clauses."""
 
-    def __init__(self, ex: Executor, ctx: Ctx, params: CypherParams) -> None:
+    def __init__(
+        self,
+        ex: Executor,
+        ctx: Ctx,
+        params: CypherParams,
+        *,
+        max_ctes: int | None = None,
+    ) -> None:
         self.ex = ex
         self.conn = ex.conn
         self.ctx = ctx
@@ -461,6 +474,7 @@ class _Run:
         self.qc = QueryCompiler(ctx)
         self.temps: list[str] = []
         self.mutates = False
+        self.max_ctes = max_ctes
 
     # ------------------------------------------------------------- lifecycle
 
@@ -481,6 +495,9 @@ class _Run:
                 return self._return(pipeline, stage, clause)
             if isinstance(clause, (*_READ_CLAUSES, a.Projection)):
                 stage = self.qc.clause(pipeline, stage, clause, after)
+                if self.max_ctes is not None and len(pipeline.ctes) >= self.max_ctes:
+                    stage = self._materialize(pipeline, stage)
+                    pipeline = Pipeline()
                 continue
             stage = self._materialize(pipeline, stage)
             pipeline = Pipeline()

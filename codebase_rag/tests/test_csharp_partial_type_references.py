@@ -449,16 +449,52 @@ def test_renaming_either_part_renames_every_part(temp_repo: Path, part: str) -> 
 
 
 @pytest.mark.parametrize("part", [FIRST_PART, SECOND_PART], ids=["first", "second"])
-def test_a_partial_class_named_by_a_parameter_refuses_and_writes_nothing(
+def test_a_partial_class_named_by_a_parameter_renames_every_part_and_parameter(
     temp_repo: Path, part: str
 ) -> None:
-    # The issue's files: the parameters are graph-known references with no
-    # site to rewrite, so the rename refuses whichever part it is given,
-    # instead of renaming one part and leaving the parameters behind.
+    # With exact ACCEPTS site properties (#2651), renaming either part of a
+    # partial class updates every part declaration AND every parameter typing
+    # that names it.
     root = temp_repo / PROJECT
     store, updater = _indexed(
         root, {"Order.cs": ORDER, "Order.Tax.cs": ORDER_TAX, "Ext.cs": EXT}
     )
+
+    report = rename(
+        root, store.fetch_all, PROJECT, part, "Purchase", reingest=updater.reingest
+    )
+
+    assert report.applied, report.message
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report.verdict
+    assert set(report.hierarchy) == {FIRST_PART, SECOND_PART}
+    sources = _cs_sources(root)
+    assert "public partial class Purchase {" in sources["Order.cs"]
+    assert "public partial class Purchase {" in sources["Order.Tax.cs"]
+    assert "Doubled(this Purchase o)" in sources["Ext.cs"]
+    assert "Plain(Purchase o)" in sources["Ext.cs"]
+    assert "new Purchase()" in sources["Ext.cs"]
+    leftover = {rel for rel, text in sources.items() if re.search(r"\bOrder\b", text)}
+    assert leftover == set(), sources
+
+
+@pytest.mark.parametrize("part", [FIRST_PART, SECOND_PART], ids=["first", "second"])
+def test_a_partial_class_with_siteless_parameter_edge_still_refuses(
+    temp_repo: Path, part: str
+) -> None:
+    # A legacy or siteless ACCEPTS edge still forces a refusal from whichever
+    # part is renamed, writing nothing.
+    root = temp_repo / PROJECT
+    store, updater = _indexed(
+        root, {"Order.cs": ORDER, "Order.Tax.cs": ORDER_TAX, "Ext.cs": EXT}
+    )
+    for edge, props in list(store.edge_props.items()):
+        if edge[2] == cs.RelationshipType.ACCEPTS.value:
+            store.edge_props[edge] = {
+                k: v
+                for k, v in props.items()
+                if k not in (cs.KEY_LINE, cs.KEY_COL, cs.KEY_END_LINE, cs.KEY_END_COL)
+            }
     before = _cs_sources(root)
 
     with pytest.raises(RenameRefused) as refused:

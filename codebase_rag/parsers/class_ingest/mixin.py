@@ -793,6 +793,7 @@ class ClassIngestMixin:
                 self.function_registry,
                 self.ingestor,
                 entry.base_index,
+                site_props=rel.site_properties(entry.site),
             )
             emitted += 1
         return emitted
@@ -2131,6 +2132,7 @@ class ClassIngestMixin:
                 entry.base_index,
                 parent_label=external_label,
                 resolution=resolution,
+                site_props=rel.site_properties(entry.site),
             )
             return
         # Dart has no `interface` keyword: `implements X` targets a
@@ -2141,6 +2143,12 @@ class ClassIngestMixin:
         interface_label = external_label or rel.get_node_type_for_inheritance(
             parent_qn, self.function_registry, type_position=True
         )
+        child_module = module_qn_for_entity(entry.child_qn, self.module_qn_to_file_path)
+        edge_path = (
+            entry.site_path
+            if entry.site_path is not None and child_module != entry.module_qn
+            else None
+        )
         rel.create_implements_relationship(
             child_type,
             entry.child_qn,
@@ -2148,6 +2156,7 @@ class ClassIngestMixin:
             self.ingestor,
             interface_label=interface_label,
             resolution=resolution,
+            site_props=rel.site_properties(entry.site, path=edge_path),
         )
         self.interface_implementers.setdefault(parent_qn, set()).add(entry.child_qn)
         if is_dart and not is_external:
@@ -2195,7 +2204,12 @@ class ClassIngestMixin:
             # removed file recorded, and an inline `mod` is not one of them.
             self.rust_impl_owner_module[class_qn] = module_qn
             trait_unrepresentable = not self._defer_rust_impl_trait(
-                class_node, trait_name, class_qn, owner_module_qn, impl_method_qns
+                class_node,
+                trait_name,
+                class_qn,
+                owner_module_qn,
+                impl_method_qns,
+                file_module_qn=module_qn,
             )
 
         body_node = class_node.child_by_field_name("body")
@@ -2352,6 +2366,8 @@ class ClassIngestMixin:
         class_qn: str,
         owner_module_qn: str,
         impl_method_qns: list[str],
+        *,
+        file_module_qn: str | None = None,
     ) -> bool:
         # `impl Trait for Type`: defer the IMPLEMENTS edge and register the
         # trait impl. False when the trait path is unrepresentable.
@@ -2368,6 +2384,27 @@ class ClassIngestMixin:
             # through an unrepresentable #[path] module has no referent at
             # all, so it is skipped entirely rather than bound to a
             # name-derived shadow trait (issue #1082).
+            trait_node = class_node.child_by_field_name(cs.FIELD_TRAIT)
+            if trait_node is not None and trait_node.type == cs.TS_GENERIC_TYPE:
+                trait_node = trait_node.child_by_field_name(cs.FIELD_TYPE) or trait_node
+            trait_site = (
+                (
+                    trait_node.start_point[0] + 1,
+                    trait_node.start_point[1],
+                    trait_node.end_point[0] + 1,
+                    trait_node.end_point[1],
+                )
+                if trait_node is not None
+                else None
+            )
+            owner_file = self.module_qn_to_file_path.get(
+                file_module_qn or owner_module_qn
+            )
+            site_path = (
+                owner_file.relative_to(self.repo_path).as_posix()
+                if owner_file is not None and owner_file.is_relative_to(self.repo_path)
+                else None
+            )
             trait_entry = DeferredInherit(
                 rel_type=cs.RelationshipType.IMPLEMENTS,
                 child_qn=class_qn,
@@ -2376,6 +2413,8 @@ class ClassIngestMixin:
                 base_index=0,
                 language=cs.SupportedLanguage.RUST,
                 alt_parent_qn=alt_trait_qn,
+                site=trait_site,
+                site_path=site_path,
             )
             self._deferred_inherits.append(trait_entry)
             # Collect this block's methods against the trait AS WRITTEN: if

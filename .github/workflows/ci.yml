@@ -459,8 +459,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          uv sync --extra treesitter-full --extra memgraph
-          uv add --dev pyinstaller
+          uv sync --locked --extra treesitter-full --extra memgraph
 
       - name: Build binary
         run: uv run python build_binary.py
