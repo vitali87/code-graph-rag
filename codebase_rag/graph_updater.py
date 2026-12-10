@@ -9214,6 +9214,11 @@ class GraphUpdater:
             [filepath for filepath, _key, _new, _bytes in scan.changed_entries]
         )
         self._flush_frontend_emission()
+        # Read before the deletes, as every other read the re-parse needs: a
+        # failed read must leave the old subtrees and the edges into them.
+        # The re-parsed files' own rows are left out, so the deletes change
+        # nothing it holds.
+        unparsed_names = self._read_unparsed_names(eligible_by_key)
         # Every old subtree goes BEFORE any file of this run is parsed, not
         # one by one as each file is reached: a same-stem sibling parsed
         # earlier claims the survivor's old module qn, the MERGE lands on the
@@ -9258,7 +9263,7 @@ class GraphUpdater:
         # earlier run's, also holds names no file of this run claimed
         # (docs/reports/PHASE2_FRAME.md, section 10).
         modules_fresh = not self.factory.definition_processor.module_qn_to_file_path
-        self._hold_unparsed_names(eligible_by_key)
+        self.function_registry.hold_unparsed(unparsed_names)
         with Progress(
             SpinnerColumn(),
             TextColumn(ls.PROGRESS_INDEXING_LABEL),
@@ -10239,9 +10244,11 @@ class GraphUpdater:
                 in self._cpp_frontend_covered,
             )
 
-    def _hold_unparsed_names(self, eligible_by_key: Mapping[str, Path]) -> None:
-        """Hold every name the walked files this run does not re-parse keep
-        in the graph, until it is read back after the definition pass.
+    def _read_unparsed_names(
+        self, eligible_by_key: Mapping[str, Path]
+    ) -> frozenset[str]:
+        """Every name the walked files this run does not re-parse keep in the
+        graph, for the registry to hold through the definition pass.
 
         A fresh index registers the files in walk order and receiver methods
         after them all, so a definition meets every name registered before
@@ -10250,10 +10257,8 @@ class GraphUpdater:
         whose name has to move with this run's files re-parses with them
         (`go_name_holders.py`), and then holds nothing here.
         """
-        registry = self.function_registry
-        registry.hold_unparsed(frozenset())
         if self._is_full_build or not isinstance(self.ingestor, QueryProtocol):
-            return
+            return frozenset()
         # A failed read raises: unread, a re-parsed definition takes a name an
         # unchanged one holds under a completed hash commit, and the
         # rehydration this stands in for aborts an incremental run too.
@@ -10267,15 +10272,13 @@ class GraphUpdater:
             )
         )
         reparsed = self._reparsed_file_keys
-        registry.hold_unparsed(
-            frozenset(
-                qn
-                for row in rows
-                if isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str)
-                and isinstance(path := row.get(cs.KEY_PATH), str)
-                and path in eligible_by_key
-                and path not in reparsed
-            )
+        return frozenset(
+            qn
+            for row in rows
+            if isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str)
+            and isinstance(path := row.get(cs.KEY_PATH), str)
+            and path in eligible_by_key
+            and path not in reparsed
         )
 
     def _clear_go_entangled_state(

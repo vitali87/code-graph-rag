@@ -9,7 +9,7 @@ walk order, receiver methods after every function and type, so the class
 keeps the name and the function takes `Helper@3`.
 
 A sync holds the names the files it does not re-parse keep
-(`GraphUpdater._hold_unparsed_names`), so a re-parsed definition meets
+(`GraphUpdater._read_unparsed_names`), so a re-parsed definition meets
 them as a fresh index does. A held name cannot move, though, and a Go file
 and a holder name each other both ways: the function took the name back
 once `Core.cs` went, and a holder walked after the Go file
