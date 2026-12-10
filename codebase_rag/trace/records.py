@@ -8,6 +8,8 @@ re-anchors them against the header's ``repo_root`` (or an override).
 from __future__ import annotations
 
 import json
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -176,6 +178,50 @@ def _parse_record(trace_path: Path, line_no: int, line: str) -> CallRecord:
         raise TraceFormatError(
             cs.TRACE_ERR_BAD_RECORD.format(path=trace_path, line=line_no)
         ) from e
+
+
+def ensure_regular_trace_file(trace_path: Path) -> os.stat_result:
+    """Stat ``trace_path`` and reject FIFOs, devices, or directories."""
+    st = trace_path.stat()
+    if not stat.S_ISREG(st.st_mode):
+        raise TraceFormatError(cs.TRACE_ERR_NOT_REGULAR_FILE.format(path=trace_path))
+    return st
+
+
+def read_bounded_trace_text(trace_path: Path, max_bytes: int | None = None) -> str:
+    """Read a regular UTF-8 trace file up to ``max_bytes`` without hanging."""
+    limit = cs.TRACE_MAX_DECOMPRESSED_BYTES if max_bytes is None else max_bytes
+    st = ensure_regular_trace_file(trace_path)
+    if st.st_size > limit:
+        raise TraceFormatError(
+            cs.TRACE_ERR_FILE_TOO_LARGE.format(path=trace_path, limit=limit)
+        )
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(trace_path, flags)
+    try:
+        fh = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with fh:
+        fst = os.fstat(fh.fileno())
+        if not stat.S_ISREG(fst.st_mode):
+            raise TraceFormatError(
+                cs.TRACE_ERR_NOT_REGULAR_FILE.format(path=trace_path)
+            )
+        if fst.st_size > limit:
+            raise TraceFormatError(
+                cs.TRACE_ERR_FILE_TOO_LARGE.format(path=trace_path, limit=limit)
+            )
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise TraceFormatError(
+            cs.TRACE_ERR_FILE_TOO_LARGE.format(path=trace_path, limit=limit)
+        )
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path)) from e
 
 
 def read_trace_file(trace_path: Path) -> tuple[TraceHeader, Iterator[CallRecord]]:

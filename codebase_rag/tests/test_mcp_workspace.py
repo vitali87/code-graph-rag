@@ -517,3 +517,117 @@ async def test_the_agent_query_tool_binds_an_indexed_default(
     # it and reading `str(...)` checked nothing: the real tool is async, so
     # the string was a coroutine's repr, never "Unknown project" (bot review).
     assert tool.function.__name__ == "query_codebase_knowledge_graph"
+
+
+@pytest.mark.anyio
+async def test_workspace_read_only_file_tools_target_member_repos_and_enforce_scope(
+    tmp_path: Path,
+) -> None:
+    """Issue #3937: read-only file/search/list tools accept optional `project`
+    so workspace agents can browse, search, and read any member repo."""
+    from codebase_rag import tool_errors as te
+    from codebase_rag.utils.path_utils import derive_project_name
+
+    repo_a = tmp_path / "a"
+    repo_b = tmp_path / "b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+    (repo_a / "a_mod.py").write_text("ALPHA_MARKER = 1\n", encoding="utf-8")
+    (repo_b / "b_mod.py").write_text(
+        "BETA_MARKER = 2\nSECOND_LINE = 3\n", encoding="utf-8"
+    )
+    (repo_b / ".env").write_text("SECRET=topsecret\n", encoding="utf-8")
+
+    ws = _workspace(tmp_path, ("a", ALPHA), ("b", BETA))
+    outside_reg = _registry(tmp_path, ws, root="elsewhere")
+
+    # 1. Schemas advertise optional `project` on all four read-only file tools.
+    schemas = {s.name: s for s in outside_reg.get_tool_schemas()}
+    for tool_name in (
+        cs.MCPToolName.FIND_FILES,
+        cs.MCPToolName.SEARCH_TEXT,
+        cs.MCPToolName.READ_FILE,
+        cs.MCPToolName.LIST_DIRECTORY,
+    ):
+        schema = schemas[tool_name]
+        assert cs.MCPParamName.PROJECT in schema.inputSchema["properties"]
+        assert cs.MCPParamName.PROJECT not in schema.inputSchema["required"]
+
+    # 2. Explicit `project` targets each member repo from an outside directory.
+    found_b = await outside_reg.find_files(pattern="*.py", project=BETA)
+    assert isinstance(found_b, dict)
+    assert found_b["files"] == ["b_mod.py"]
+
+    searched_b = await outside_reg.search_text("BETA_MARKER", project=BETA)
+    assert isinstance(searched_b, dict)
+    assert len(searched_b["matches"]) == 1
+    assert searched_b["matches"][0]["path"] == "b_mod.py"
+
+    full_b = await outside_reg.read_file("b_mod.py", project=BETA)
+    assert not isinstance(full_b, te.ToolFailure)
+    assert "BETA_MARKER = 2" in full_b
+
+    sliced_b = await outside_reg.read_file("b_mod.py", offset=0, limit=1, project=BETA)
+    assert not isinstance(sliced_b, te.ToolFailure)
+    assert "BETA_MARKER = 2" in sliced_b
+    assert "SECOND_LINE" not in sliced_b
+
+    listed_b = await outside_reg.list_directory(".", project=BETA)
+    assert not isinstance(listed_b, te.ToolFailure)
+    assert "b_mod.py" in listed_b
+
+    # Sensitive file in another workspace repo stays refused.
+    secret_b = await outside_reg.read_file(".env", project=BETA)
+    assert isinstance(secret_b, te.ToolFailure)
+
+    # 3. Ambiguous bare calls & outside-workspace projects are refused cleanly.
+    ambiguous = cs.MCP_WORKSPACE_DEFAULT_AMBIGUOUS.format(
+        workspace="ws", count=2, known=f"{ALPHA}, {BETA}"
+    )
+    outside = cs.MCP_PROJECT_OUTSIDE_WORKSPACE.format(
+        project="other__9999", workspace="ws", known=f"{ALPHA}, {BETA}"
+    )
+    assert await outside_reg.find_files() == {cs.DICT_KEY_ERROR: ambiguous}
+    assert await outside_reg.search_text("x") == {cs.DICT_KEY_ERROR: ambiguous}
+    bare_read = await outside_reg.read_file("b_mod.py")
+    assert isinstance(bare_read, te.ToolFailure)
+    assert bare_read == te.failure(ambiguous)
+    bare_list = await outside_reg.list_directory(".")
+    assert isinstance(bare_list, te.ToolFailure)
+    assert bare_list == te.failure(ambiguous)
+
+    assert await outside_reg.find_files(project="other__9999") == {
+        cs.DICT_KEY_ERROR: outside
+    }
+    assert await outside_reg.search_text("x", project="other__9999") == {
+        cs.DICT_KEY_ERROR: outside
+    }
+    outside_read = await outside_reg.read_file("b_mod.py", project="other__9999")
+    assert isinstance(outside_read, te.ToolFailure)
+    assert outside_read == te.failure(outside)
+    outside_list = await outside_reg.list_directory(".", project="other__9999")
+    assert isinstance(outside_list, te.ToolFailure)
+    assert outside_list == te.failure(outside)
+
+    # 4. Workspace launched from member `a` defaults bare calls to `a` and allows `project=BETA`.
+    in_a_reg = _registry(tmp_path, ws, root="a")
+    found_default = await in_a_reg.find_files(pattern="*.py")
+    assert isinstance(found_default, dict)
+    assert found_default["files"] == ["a_mod.py"]
+    found_other = await in_a_reg.find_files(pattern="*.py", project=BETA)
+    assert isinstance(found_other, dict)
+    assert found_other["files"] == ["b_mod.py"]
+
+    # 5. Non-workspace mode preserves default, accepts own project name, refuses foreign project.
+    plain_reg = _registry(tmp_path, None, root="a")
+    own_name = derive_project_name(repo_a)
+    assert (await plain_reg.find_files(pattern="*.py"))["files"] == ["a_mod.py"]
+    assert (await plain_reg.find_files(pattern="*.py", project=own_name))["files"] == [
+        "a_mod.py"
+    ]
+    assert await plain_reg.find_files(project="foreign__9999") == {
+        cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project="foreign__9999")
+    }
+    foreign_read = await plain_reg.read_file("a_mod.py", project="foreign__9999")
+    assert isinstance(foreign_read, te.ToolFailure)
+    assert "foreign__9999" in foreign_read

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import codecs
+import os
 from collections.abc import Generator, Iterator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -173,14 +174,20 @@ def test_returns_empty_on_read_error(
     cgrignore = temp_repo / CGRIGNORE_FILENAME
     cgrignore.write_text(encoding="utf-8", data="vendor")
 
-    original_open = Path.open
+    original_open = os.open
 
-    def mock_open(self: Path, *args, **kwargs):  # noqa: ANN002, ANN003
-        if self.name == CGRIGNORE_FILENAME:
+    def mock_open(
+        path: str | bytes | os.PathLike[str],
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        if Path(os.fsdecode(path)).name == CGRIGNORE_FILENAME:
             raise PermissionError("Cannot read")
-        return original_open(self, *args, **kwargs)
+        return original_open(path, flags, mode, dir_fd=dir_fd)
 
-    monkeypatch.setattr(Path, "open", mock_open)
+    monkeypatch.setattr(os, "open", mock_open)
 
     result = load_cgrignore_patterns(temp_repo)
     assert result == EMPTY_CGRIGNORE
@@ -513,3 +520,40 @@ class TestCgrignoreLoadedWithoutInteractiveSetup:
         assert result.exit_code == 0, result.output
         mock_prompt.assert_not_called()
         mock_load_cgrignore.assert_called_once()
+
+
+class TestIgnoreFileSymlinkAndSizeSafety:
+    """Repository .cgrignore and .gitignore must reject symlinks, FIFOs, and huge files."""
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks require POSIX")
+    def test_symlinked_cgrignore_and_gitignore_are_rejected(
+        self, temp_repo: Path, tmp_path: Path
+    ) -> None:
+        from codebase_rag.config import GITIGNORE_FILENAME, load_ignore_patterns
+
+        outside = tmp_path / "secret_patterns.txt"
+        outside.write_text("secret_dir/\n", encoding="utf-8")
+        (temp_repo / CGRIGNORE_FILENAME).symlink_to(outside)
+        (temp_repo / GITIGNORE_FILENAME).symlink_to(outside)
+
+        assert load_cgrignore_patterns(temp_repo) == EMPTY_CGRIGNORE
+        loaded = load_ignore_patterns(temp_repo)
+        assert "secret_dir/" not in loaded.exclude
+
+    def test_oversized_ignore_file_is_rejected(
+        self, temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from codebase_rag import config as cgr_config
+
+        monkeypatch.setattr(cgr_config.cs, "CGR_IGNORE_FILE_MAX_BYTES", 32)
+        (temp_repo / CGRIGNORE_FILENAME).write_text("vendor/\n" * 16, encoding="utf-8")
+
+        assert load_cgrignore_patterns(temp_repo) == EMPTY_CGRIGNORE
+
+    @pytest.mark.skipif(os.name == "nt", reason="mkfifo requires POSIX")
+    def test_fifo_ignore_file_is_rejected_without_blocking(
+        self, temp_repo: Path
+    ) -> None:
+        os.mkfifo(temp_repo / CGRIGNORE_FILENAME)
+
+        assert load_cgrignore_patterns(temp_repo) == EMPTY_CGRIGNORE

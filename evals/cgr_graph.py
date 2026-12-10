@@ -468,6 +468,7 @@ class _StatefulIngestor:
         cs.KEY_IS_EXPORTED,
         cs.KEY_RUST_CFG_TEST_MODS,
         cs.KEY_RUST_UNGATED_MODS,
+        cs.KEY_NAMESPACE,
     )
     _DELTA_SITE_RELS = frozenset(
         {
@@ -718,6 +719,9 @@ class _StatefulIngestor:
                             cs.KEY_FROM_QN: _result(fv),
                             cs.KEY_FROM_PATH: _result(props.get(cs.KEY_PATH)),
                             cs.KEY_TO_QN: _result(tv),
+                            cs.KEY_TO_PATH: _result(
+                                self.nodes.get((tl, tv), {}).get(cs.KEY_PATH)
+                            ),
                             cs.KEY_IMPORTED_NAME: _result(
                                 self.props_for(edge).get(cs.KEY_IMPORTED_NAME)
                             ),
@@ -875,13 +879,13 @@ class _StatefulIngestor:
     ) -> ResultRow:
         label, uid = node
         props = self.nodes.get(node, {})
+        edge_props = self.edge_props.get(edge, {})
         row: ResultRow = {
             cs.KEY_LABEL: label,
             cs.KEY_QUALIFIED_NAME: _result(uid),
-            cs.KEY_PATH: _result(props.get(cs.KEY_PATH)),
+            cs.KEY_PATH: _result(edge_props.get(cs.KEY_PATH) or props.get(cs.KEY_PATH)),
             cs.KEY_REL_TYPE: edge[2],
         }
-        edge_props = self.edge_props.get(edge, {})
         for key in keys:
             row[key] = _result(edge_props.get(key))
         return row
@@ -1271,6 +1275,7 @@ class _StatefulIngestor:
                 },
                 cq.CYPHER_GRAPH_TYPE_EDGES: {
                     cs.RelationshipType.INHERITS.value,
+                    cs.RelationshipType.IMPLEMENTS.value,
                     cs.RelationshipType.ACCEPTS.value,
                     cs.RelationshipType.RETURNS.value,
                 },
@@ -1396,6 +1401,22 @@ class _StatefulIngestor:
                             cs.KEY_END_LINE: _result(props.get(cs.KEY_END_LINE)),
                         }
                     )
+            return rows
+        if query == cq.CYPHER_CONTEXT_LEXICAL_CANDIDATES:
+            for (label, node_qn), props in self.nodes.items():
+                if label not in _DEFINITION_LABELS:
+                    continue
+                if not _str(node_qn).startswith(prefix):
+                    continue
+                rows.append(
+                    {
+                        cs.KEY_LABEL: label,
+                        cs.KEY_QUALIFIED_NAME: _result(node_qn),
+                        cs.KEY_NAME: _result(props.get(cs.KEY_NAME)),
+                        cs.KEY_PATH: _result(props.get(cs.KEY_PATH)),
+                        cs.KEY_DOCSTRING: _result(props.get(cs.KEY_DOCSTRING)),
+                    }
+                )
             return rows
         absolute = _str(params.get(cs.KEY_ABSOLUTE_PATH))
         module = cs.NodeLabel.MODULE.value
@@ -1622,6 +1643,7 @@ class _StatefulIngestor:
                 cq.CYPHER_CONTEXT_HOTNESS
                 | cq.CYPHER_CONTEXT_TYPES
                 | cq.CYPHER_CONTEXT_DOC_SECTIONS
+                | cq.CYPHER_CONTEXT_LEXICAL_CANDIDATES
             ):
                 return self._context_rows(query, params or {})
             case cs.CYPHER_ALL_FOLDER_PATHS:

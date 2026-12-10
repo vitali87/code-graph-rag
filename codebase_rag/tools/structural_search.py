@@ -11,7 +11,7 @@ from ..taint import ReadContentRecord
 from ..types_defs import StructuralSearchMatch
 from ..utils.dependencies import has_ast_grep
 from . import tool_descriptions as td
-from .ast_grep_service import AstGrepService
+from .ast_grep_service import AstGrepService, format_skipped_files
 
 
 def format_matches(matches: list[StructuralSearchMatch]) -> str:
@@ -37,19 +37,22 @@ def create_structural_search_tool(
         # server reports it with `isError: true` (issue #2785).
         if not has_ast_grep():
             return te.ToolFailure(cs.AST_GREP_NOT_AVAILABLE)
+        skipped: list[str] = []
         try:
             # offload to a thread: search does blocking os.walk + file reads
             # and CPU-bound AST parsing, which would stall the event loop.
             matches = await asyncio.to_thread(
-                service.search, pattern, language=language
+                service.search, pattern, language=language, skipped=skipped
             )
         # catch broadly: ast-grep-py's Rust bindings raise beyond ValueError
         # (RuntimeError and others); report it rather than crash the turn.
         except Exception as e:
             return te.ToolFailure(str(e))
         if not matches:
-            return cs.AST_GREP_NO_MATCHES.format(pattern=pattern)
-        formatted = format_matches(matches)
+            return format_skipped_files(
+                cs.AST_GREP_NO_MATCHES.format(pattern=pattern), skipped
+            )
+        formatted = format_skipped_files(format_matches(matches), skipped)
         if read_record is not None:
             # Matched lines are repository source; feed the egress taint gate
             # (issue #1128).

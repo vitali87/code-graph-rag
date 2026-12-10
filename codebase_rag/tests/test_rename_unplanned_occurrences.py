@@ -2368,28 +2368,30 @@ STUB_TARGETS = {
 
 
 @pytest.mark.parametrize("kind", sorted(STUB_TARGETS))
-def test_a_companion_stub_refuses_the_rename_by_default(
+def test_a_companion_stub_is_renamed_with_its_module_by_default(
     tmp_path: Path, kind: str
 ) -> None:
-    # Review of PR #2797 (Greptile): renaming `Widget` rewrote `widget.py`
-    # and reported success while `widget.pyi` still declared `class Widget`
-    # and annotated `peer: Widget`, so the module and its interface
-    # disagreed. The stub's own `class Widget` hid every use in it, as
-    # another module's same-named class would.
+    # Issue #3333: skipped sibling `.pyi` stubs are planned as exact sites
+    # alongside the `.py` module, so renaming `Widget`, `make`, or
+    # `Widget.spin` updates declarations, in-stub annotations, and `__all__`
+    # without needing `allow_heuristic`.
     qn, new_name, positions = STUB_TARGETS[kind]
+    old_name = qn.rsplit(".", 1)[-1]
     root = tmp_path / PROJECT
     root.mkdir()
-    store, _updater = _indexed(root, STUBBED)
-    before = _tree(root)
+    store, updater = _indexed(root, STUBBED)
 
-    graph = _query(store)
-    with pytest.raises(RenameRefused) as refused:
-        rename(root, graph, PROJECT, qn, new_name)
+    report = rename(
+        root, _query(store), PROJECT, qn, new_name, reingest=updater.reingest
+    )
 
-    assert [(s.path, s.line, s.col, s.resolution) for s in refused.value.unplanned] == [
-        ("pkg/widget.pyi", line, col, "unplanned") for line, col in positions
-    ]
-    assert _tree(root) == before
+    assert report.applied, report.message
+    assert report.unplanned == ()
+    planned = {(s.path, s.line, s.col) for s in report.sites}
+    for line, col in positions:
+        assert ("pkg/widget.pyi", line, col) in planned
+    for path in ("pkg/widget.py", "pkg/widget.pyi"):
+        assert (root / path).read_text() == STUBBED[path].replace(old_name, new_name)
 
 
 @pytest.mark.parametrize("kind", sorted(STUB_TARGETS))
@@ -2413,9 +2415,10 @@ def test_allow_heuristic_renames_the_companion_stub_with_its_module(
     )
 
     assert report.applied, report.message
-    assert [(s.path, s.line, s.col) for s in report.unplanned] == [
-        ("pkg/widget.pyi", line, col) for line, col in positions
-    ]
+    assert report.unplanned == ()
+    planned = {(s.path, s.line, s.col) for s in report.sites}
+    for line, col in positions:
+        assert ("pkg/widget.pyi", line, col) in planned
     # The stub's `__all__` follows the module's own.
     for path in ("pkg/widget.py", "pkg/widget.pyi"):
         assert (root / path).read_text() == STUBBED[path].replace(old_name, new_name)
@@ -2444,10 +2447,10 @@ def test_a_stub_is_held_to_the_module_it_declares(tmp_path: Path, where: str) ->
     store, _updater = _indexed(root, files)
 
     graph = _query(store)
-    with pytest.raises(RenameRefused) as refused:
-        rename(root, graph, PROJECT, qn, "assist", dry_run=True)
+    report = rename(root, graph, PROJECT, qn, "assist", dry_run=True)
 
-    assert [(s.path, s.line, s.col) for s in refused.value.unplanned] == [(stub, 1, 4)]
+    assert report.unplanned == ()
+    assert (stub, 1, 4) in {(s.path, s.line, s.col) for s in report.sites}
 
 
 UNRELATED_STUB = "class Widget: ...\n\npeer: Widget\n\ndef make() -> Widget: ...\n"
@@ -2901,13 +2904,22 @@ def test_an_import_of_the_target_under_its_own_name_is_held_to_the_plan(
     # Review of PR #2797: `from .widget import Widget as Widget` binds
     # `Widget` in the file, and that binding hid the import and every use
     # behind it as another symbol's, so the rename reported success and left
-    # them all under the old name.
+    # them all under the old name. For skipped `.pyi` stubs (#3333), these
+    # re-exports and their in-stub uses are now planned as exact stub sites.
     path, text, qn, positions = ALIAS_IMPORTERS[case]
     root = tmp_path / PROJECT
     root.mkdir()
     store, _updater = _indexed(root, {**ALIASED, path: text})
 
     graph = _unseen(store, path)
+    if path.endswith(".pyi"):
+        report = rename(root, graph, PROJECT, qn, "Renamed", dry_run=True)
+        assert report.unplanned == ()
+        planned = {(s.path, s.line, s.col) for s in report.sites}
+        for line, col in positions:
+            assert (path, line, col) in planned
+        return
+
     with pytest.raises(RenameRefused) as refused:
         rename(root, graph, PROJECT, qn, "Renamed", dry_run=True)
 
@@ -2937,9 +2949,15 @@ def test_allow_heuristic_renames_an_import_under_the_targets_own_name(
     )
 
     assert report.applied, report.message
-    assert [(s.path, s.line, s.col) for s in report.unplanned] == [
-        (path, line, col) for line, col in positions
-    ]
+    if path.endswith(".pyi"):
+        assert report.unplanned == ()
+        planned = {(s.path, s.line, s.col) for s in report.sites}
+        for line, col in positions:
+            assert (path, line, col) in planned
+    else:
+        assert [(s.path, s.line, s.col) for s in report.unplanned] == [
+            (path, line, col) for line, col in positions
+        ]
     assert (root / path).read_text() == text.replace(old_name, "Renamed")
 
 

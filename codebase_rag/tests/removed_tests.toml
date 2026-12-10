@@ -31,3 +31,29 @@ replaced_by = [
 ]
 reason = "Checked that a re-ingest whose cache backdate failed removed the cache and logged why. The cache is now published atomically, so a failed publish leaves the previous cache whole and correctly stamped: the first replacement checks the same removal and messages where that cache owes a skipped EXPOSES cleanup, the second that it is kept otherwise."
 pull_request = 3733
+
+[[removed]]
+test = "codebase_rag/tests/test_rename_unplanned_occurrences.py::test_a_companion_stub_refuses_the_rename_by_default"
+replaced_by = [
+    "codebase_rag/tests/test_rename_unplanned_occurrences.py::test_a_companion_stub_is_renamed_with_its_module_by_default",
+]
+reason = "Checked that renaming a Python symbol with a companion .pyi stub did not silently leave the stub stale by refusing by default until allow_heuristic was passed. Issue #3333 now plans skipped sibling .pyi declarations, in-stub references, and __all__ entries as exact sites by default; the replacement verifies the stub is planned and updated alongside the .py module without allow_heuristic."
+pull_request = 3880
+
+[[removed]]
+test = "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_named_by_a_parameter_refuses_and_writes_nothing"
+replaced_by = [
+    "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_named_by_a_parameter_renames_every_part_and_parameter",
+    "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_with_siteless_parameter_edge_still_refuses",
+]
+reason = "Checked that renaming a C# partial class named by a parameter refused because ACCEPTS edges carried no source site. With ACCEPTS site properties (#2651), the first replacement verifies renaming either part updates every part and parameter annotation cleanly, and the second preserves the refusal check when an ACCEPTS edge lacks site properties."
+pull_request = 3885
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_parity.py::TestGetFunctionSourceIsExposed::test_node_id_is_required"
+replaced_by = [
+    "codebase_rag/tests/test_mcp_parity.py::TestGetFunctionSourceIsExposed::test_accepts_node_id_or_qualified_name",
+    "codebase_rag/tests/test_mcp_function_source_and_workspace_crash.py::TestGetFunctionSourceAndSemanticNodeId::test_get_function_source_works_by_qualified_name_without_semantic_extra",
+]
+reason = "Checked that get_function_source required node_id when it was the only supported identifier. Issue #2758 allows identifying a definition by either node_id or qualified_name so get_function_source works without semantic extras; the replacements verify both properties are advertised with empty required list and that omitting both returns ToolFailure."
+pull_request = 3929

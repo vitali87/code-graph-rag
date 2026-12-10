@@ -512,6 +512,16 @@ class FunctionRegistryTrieProtocol(Protocol):
 
     def property_names(self) -> set[str]: ...
 
+    def mark_setter(self, qualified_name: QualifiedName) -> None: ...
+
+    def is_setter(self, qualified_name: QualifiedName) -> bool: ...
+
+    def setter_names(self) -> set[str]: ...
+
+    def mark_static(self, qualified_name: QualifiedName) -> None: ...
+
+    def is_static(self, qualified_name: QualifiedName) -> bool: ...
+
     def mark_object_member(self, qualified_name: QualifiedName) -> None: ...
 
     def is_object_member(self, qualified_name: QualifiedName) -> bool: ...
@@ -1544,6 +1554,12 @@ class PendingExpansionCall(NamedTuple):
     fallback_module_qn: str
 
 
+# 1-based line, 0-based UTF-8 byte column, end exclusive (matches node_site_properties).
+type SiteSpan = tuple[int, int, int, int]
+# Raw annotation text with its tree-sitter 0-based (row, byte_col) start point.
+type AnnotationSpan = tuple[str, int, int]
+
+
 class DeferredCppInherit(NamedTuple):
     """C++ INHERITS edge held back until every class is registered.
 
@@ -1559,6 +1575,7 @@ class DeferredCppInherit(NamedTuple):
     guess_qn: str
     namespace_path: str
     base_index: int
+    site: SiteSpan | None = None
 
 
 class DeferredLeanInstance(NamedTuple):
@@ -1604,6 +1621,11 @@ class DeferredInherit(NamedTuple):
     # name, so a TS interface sharing its name with a value (issue #2520)
     # cannot be told from that value by its qualified name alone.
     child_label: str | None = None
+    # Source span of the base/interface token for rename rewriting (#2651).
+    site: SiteSpan | None = None
+    # File holding `site` when the clause lives outside `child_qn`'s file
+    # (e.g. a Rust `impl Trait for Type` in another module).
+    site_path: str | None = None
 
 
 class RustTraitImpl(NamedTuple):
@@ -1677,6 +1699,16 @@ class PendingTypeFact(NamedTuple):
     # return edge that is missing (CodeRabbit, PR #3218).
     resolved_returns: frozenset[str] = frozenset()
     resolved_accepts: frozenset[str] = frozenset()
+    # Unstripped annotation text + 0-based start point for computing exact
+    # per-token site spans on RETURNS / ACCEPTS edges (issue #2651). None for
+    # facts requeued from stored graph properties without re-parsing.
+    return_span: AnnotationSpan | None = None
+    param_spans: tuple[AnnotationSpan | None, ...] | None = None
+    # 1-based declaration start line and 0-based start byte column for
+    # recovering annotation spans when a requeued unchanged definition first
+    # resolves a newly added type (#2651).
+    start_line: int | None = None
+    start_col: int | None = None
 
 
 class DeferredImportEdge(NamedTuple):

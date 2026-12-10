@@ -11,10 +11,14 @@ the README. The release workflow prepends feature entries via
 (dropping non-feature themes), and moves the marker below the block it
 inserted; hand edits remain welcome between releases and render too.
 
+- **Code Editor Enhancements**: The code editor now includes support for TypeScript, TSX, Go, and Rust dialects for change signatures, along with improvements to handling rename operations, project recording on edits, and resolving various code constructs.
+- **MCP Improvements**: The code analysis tool (MCP) has gained new features such as file lifecycle management, transactional undo, and enhanced scoping of graph statistics.
+- **Security Hardening**: Several security measures have been implemented, including hardening edit history paths, restricting tool access in CI workflows, and tightening authentication scopes.
+- **Delta Improvements**: The delta processing component now reports newly introduced unresolved references and uses more efficient lookup methods.
+<!-- latest-release-end -->
 - **Handoff Enhancements**: Go index sections, engine comparison, and a preview flag have been added to the handoff feature. Imports are now listed after incremental runs on a new updater, and deleted module imports are dropped from reused updaters.
 - **Go Type Checker Fixes**: Several fixes address issues with the Go type checker, including handling bad input as failed runs, ensuring bare calls name the package function, and managing GOFLAGS -modfile in various scenarios.
 - **Lean 4 Support**: Lean 4 is now officially supported.
-<!-- latest-release-end -->
 - **Engine Improvements**: The Rust engine now includes a thread pool for hashing files in input order, and its skeleton is complete. It performs discovery and file plan generation, checked against Python's walk on each index.
 - **Python and Rust Engine Integration**: Design phase 1 and 2 are complete, establishing the seams between the Python and Rust engines, with hand-off files being compared in both modes.
 - **Index Enhancements**: The GraphUpdater now resolves the index engine once, routing files through a single point. The Python engine writes its file plan and project index on request.

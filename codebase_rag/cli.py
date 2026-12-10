@@ -50,6 +50,11 @@ from .cli_runtime import app_context, connect_memgraph, dim, style
 from .config import load_ignore_patterns, settings, settings_errors
 from .console_marks import status_mark
 from .editing.cli import cli as edits_cli
+from .editing.crud_types import (
+    AddSymbolReport,
+    DeleteSymbolReport,
+    ReplaceSymbolReport,
+)
 from .editing.extract_types import ExtractReport, InlineReport
 from .editor_links import (
     EditorTemplateError,
@@ -1716,7 +1721,7 @@ def index(
 
 
 @app.command(
-    name=ch.CLICommandName.WATCH,
+    name=ch.CLICommandName.WATCH.value,
     help=ch.CMD_WATCH,
     short_help=ch.CMD_WATCH,
     epilog=ch.EXAMPLES_WATCH,
@@ -1785,7 +1790,7 @@ def watch_command(
 
 
 @app.command(
-    name="verify-index",
+    name=ch.CLICommandName.VERIFY_INDEX.value,
     help=ch.CMD_VERIFY_INDEX,
     short_help=ch.CMD_VERIFY_INDEX,
     rich_help_panel=ch.PANEL_GRAPH,
@@ -1811,7 +1816,7 @@ def verify_index_command(
 
 
 @app.command(
-    name="diff-index",
+    name=ch.CLICommandName.DIFF_INDEX.value,
     help=ch.CMD_DIFF_INDEX,
     short_help=ch.CMD_DIFF_INDEX,
     rich_help_panel=ch.PANEL_GRAPH,
@@ -2046,7 +2051,7 @@ def _mcp_server_notice(message: str) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.MCP_SERVER,
+    name=ch.CLICommandName.MCP_SERVER.value,
     help=ch.CMD_MCP_SERVER,
     short_help=ch.CMD_MCP_SERVER,
     epilog=ch.EXAMPLES_MCP_SERVER,
@@ -2104,7 +2109,7 @@ def mcp_server(
 
 
 @app.command(
-    name=ch.CLICommandName.GRAPH_LOADER,
+    name=ch.CLICommandName.GRAPH_LOADER.value,
     help=ch.CMD_GRAPH_LOADER,
     short_help=ch.CMD_GRAPH_LOADER,
     epilog=ch.EXAMPLES_GRAPH_LOADER,
@@ -2169,7 +2174,7 @@ def _run_delegated_group(group: click.Group, ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.LANGUAGE,
+    name=ch.CLICommandName.LANGUAGE.value,
     help=ch.CMD_LANGUAGE,
     short_help=ch.CMD_LANGUAGE,
     add_help_option=False,
@@ -2181,7 +2186,7 @@ def language_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.DAEMON,
+    name=ch.CLICommandName.DAEMON.value,
     help=ch.CMD_DAEMON,
     short_help=ch.CMD_DAEMON,
     add_help_option=False,
@@ -2193,7 +2198,7 @@ def daemon_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.WORKSPACE,
+    name=ch.CLICommandName.WORKSPACE.value,
     help=ch.CMD_WORKSPACE,
     short_help=ch.CMD_WORKSPACE,
     add_help_option=False,
@@ -2205,7 +2210,7 @@ def workspace_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.TRACE,
+    name=ch.CLICommandName.TRACE.value,
     help=ch.CMD_TRACE,
     short_help=ch.CMD_TRACE,
     add_help_option=False,
@@ -2217,7 +2222,7 @@ def trace_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.EDITS,
+    name=ch.CLICommandName.EDITS.value,
     help=ch.CMD_EDITS,
     short_help=ch.CMD_EDITS,
     add_help_option=False,
@@ -2229,7 +2234,7 @@ def edits_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.GRAPH,
+    name=ch.CLICommandName.GRAPH.value,
     help=ch.CMD_GRAPH,
     short_help=ch.CMD_GRAPH,
     add_help_option=False,
@@ -2241,7 +2246,7 @@ def graph_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.PORT,
+    name=ch.CLICommandName.PORT.value,
     help=ch.CMD_PORT,
     short_help=ch.CMD_PORT,
     add_help_option=False,
@@ -2253,7 +2258,7 @@ def port_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.CHECK,
+    name=ch.CLICommandName.CHECK.value,
     help=ch.CMD_CHECK,
     short_help=ch.CMD_CHECK,
     epilog=ch.EXAMPLES_CHECK,
@@ -2381,7 +2386,7 @@ def _mark_edit_partial(marker: "WriteMarker", project_name: str) -> str | None:
 
 
 @app.command(
-    name=ch.CLICommandName.RENAME,
+    name=ch.CLICommandName.RENAME.value,
     help=ch.CMD_RENAME,
     short_help=ch.CMD_RENAME,
     epilog=ch.EXAMPLES_RENAME,
@@ -2467,7 +2472,7 @@ def rename_command(
 
 
 @app.command(
-    name=ch.CLICommandName.MOVE,
+    name=ch.CLICommandName.MOVE.value,
     help=ch.CMD_MOVE,
     short_help=ch.CMD_MOVE,
     epilog=ch.EXAMPLES_MOVE,
@@ -2536,7 +2541,13 @@ def move_command(
 
 
 def _emit_edit_report(
-    report: ExtractReport | InlineReport,
+    report: (
+        ExtractReport
+        | InlineReport
+        | AddSymbolReport
+        | ReplaceSymbolReport
+        | DeleteSymbolReport
+    ),
     dry_run: bool,
     marker_error: str | None = None,
 ) -> None:
@@ -2546,12 +2557,15 @@ def _emit_edit_report(
     if marker_error is not None:
         typer.echo(marker_error, err=True)
         raise typer.Exit(code=1)
+    if getattr(report, "rollback_failed", False):
+        typer.echo(report.message, err=True)
+        raise typer.Exit(code=1)
     if not report.applied and not dry_run:
         raise typer.Exit(code=1)
 
 
 @app.command(
-    name=ch.CLICommandName.EXTRACT,
+    name=ch.CLICommandName.EXTRACT.value,
     help=ch.CMD_EXTRACT,
     short_help=ch.CMD_EXTRACT,
     epilog=ch.EXAMPLES_EXTRACT,
@@ -2621,7 +2635,7 @@ def extract_command(
 
 
 @app.command(
-    name=ch.CLICommandName.INLINE,
+    name=ch.CLICommandName.INLINE.value,
     help=ch.CMD_INLINE,
     short_help=ch.CMD_INLINE,
     epilog=ch.EXAMPLES_INLINE,
@@ -2685,8 +2699,256 @@ def inline_command(
     _emit_edit_report(report, dry_run, marker_error)
 
 
+def _read_crud_source(source: str | None, source_file: Path | None) -> str:
+    if source is not None and source_file is not None:
+        typer.echo(cs.CLI_ERR_CRUD_SOURCE_BOTH, err=True)
+        raise typer.Exit(code=2)
+    if source_file is not None:
+        return source_file.read_text(encoding=cs.ENCODING_UTF8)
+    if source is not None:
+        return sys.stdin.read() if source == "-" else source
+    typer.echo(cs.CLI_ERR_CRUD_SOURCE_REQUIRED, err=True)
+    raise typer.Exit(code=2)
+
+
 @app.command(
-    name=ch.CLICommandName.CHANGE_SIGNATURE,
+    name=ch.CLICommandName.ADD_SYMBOL.value,
+    help=ch.CMD_ADD_SYMBOL,
+    short_help=ch.CMD_ADD_SYMBOL,
+    epilog=ch.EXAMPLES_ADD_SYMBOL,
+    rich_help_panel=ch.PANEL_USE,
+)
+# Typer turns each parameter into one flag of the command (python:S107 accepted).
+def add_symbol_command(
+    target: str = typer.Argument(..., help=ch.HELP_ADD_TARGET),  # NOSONAR
+    source: str | None = typer.Option(None, "--source", "-s", help=ch.HELP_CRUD_SOURCE),
+    source_file: Path | None = typer.Option(
+        None,
+        "--source-file",
+        "-f",
+        exists=True,
+        dir_okay=False,
+        help=ch.HELP_CRUD_SOURCE_FILE,
+    ),
+    imports: list[str] = typer.Option([], "--import", "-i", help=ch.HELP_CRUD_IMPORT),
+    allow_duplicates: bool = typer.Option(
+        False, "--allow-duplicates", help=ch.HELP_ADD_ALLOW_DUPLICATES
+    ),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    project: str | None = typer.Option(None, "--project", help=ch.HELP_GRAPH_PROJECT),
+    dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
+) -> None:
+    from .editing.crud import CrudRefused, add_symbol
+    from .graph_cli import _project_and_fetch
+    from .graph_query import source_root_for
+
+    code = _read_crud_source(source, source_file)
+    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
+    with ingestor:
+        if source_root_for(fetch_all, name, repo_path) is None:
+            typer.echo(
+                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        parsers, queries = load_parsers()
+        from .graph_updater import GraphUpdater
+
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_path.resolve(),
+            parsers=parsers,
+            queries=queries,
+            project_name=name,
+        )
+        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
+            reingest,
+            marker,
+        ):
+            try:
+                report = add_symbol(
+                    repo_path.resolve(),
+                    fetch_all,
+                    name,
+                    target,
+                    code,
+                    imports=imports,
+                    allow_duplicates=allow_duplicates,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                )
+            except CrudRefused as refused:
+                typer.echo(str(refused), err=True)
+                raise typer.Exit(code=1) from refused
+            marker_error = (
+                _mark_edit_partial(marker, name) if report.graph_incomplete else None
+            )
+    _emit_edit_report(report, dry_run, marker_error)
+
+
+@app.command(
+    name=ch.CLICommandName.REPLACE_SYMBOL.value,
+    help=ch.CMD_REPLACE_SYMBOL,
+    short_help=ch.CMD_REPLACE_SYMBOL,
+    epilog=ch.EXAMPLES_REPLACE_SYMBOL,
+    rich_help_panel=ch.PANEL_USE,
+)
+# Typer turns each parameter into one flag of the command (python:S107 accepted).
+def replace_symbol_command(
+    qualified_name: str = typer.Argument(..., help=ch.HELP_REPLACE_QN),  # NOSONAR
+    source: str | None = typer.Option(None, "--source", "-s", help=ch.HELP_CRUD_SOURCE),
+    source_file: Path | None = typer.Option(
+        None,
+        "--source-file",
+        "-f",
+        exists=True,
+        dir_okay=False,
+        help=ch.HELP_CRUD_SOURCE_FILE,
+    ),
+    imports: list[str] = typer.Option([], "--import", "-i", help=ch.HELP_CRUD_IMPORT),
+    strict: bool = typer.Option(False, "--strict", help=ch.HELP_REPLACE_STRICT),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    project: str | None = typer.Option(None, "--project", help=ch.HELP_GRAPH_PROJECT),
+    dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
+) -> None:
+    from .editing.crud import CrudRefused, replace_symbol
+    from .graph_cli import _project_and_fetch
+    from .graph_query import source_root_for
+
+    code = _read_crud_source(source, source_file)
+    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
+    with ingestor:
+        if source_root_for(fetch_all, name, repo_path) is None:
+            typer.echo(
+                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        parsers, queries = load_parsers()
+        from .graph_updater import GraphUpdater
+
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_path.resolve(),
+            parsers=parsers,
+            queries=queries,
+            project_name=name,
+        )
+        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
+            reingest,
+            marker,
+        ):
+            try:
+                report = replace_symbol(
+                    repo_path.resolve(),
+                    fetch_all,
+                    name,
+                    qualified_name,
+                    code,
+                    imports=imports,
+                    strict=strict,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                )
+            except CrudRefused as refused:
+                typer.echo(str(refused), err=True)
+                raise typer.Exit(code=1) from refused
+            marker_error = (
+                _mark_edit_partial(marker, name) if report.graph_incomplete else None
+            )
+    _emit_edit_report(report, dry_run, marker_error)
+
+
+@app.command(
+    name=ch.CLICommandName.DELETE_SYMBOL.value,
+    help=ch.CMD_DELETE_SYMBOL,
+    short_help=ch.CMD_DELETE_SYMBOL,
+    epilog=ch.EXAMPLES_DELETE_SYMBOL,
+    rich_help_panel=ch.PANEL_USE,
+)
+def delete_symbol_command(
+    qualified_name: str = typer.Argument(..., help=ch.HELP_DELETE_QN),
+    force: bool = typer.Option(False, "--force", help=ch.HELP_DELETE_FORCE),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    project: str | None = typer.Option(None, "--project", help=ch.HELP_GRAPH_PROJECT),
+    dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
+) -> None:
+    from .editing.crud import CrudRefused, delete_symbol
+    from .graph_cli import _project_and_fetch
+    from .graph_query import source_root_for
+
+    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
+    with ingestor:
+        if source_root_for(fetch_all, name, repo_path) is None:
+            typer.echo(
+                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        parsers, queries = load_parsers()
+        from .graph_updater import GraphUpdater
+
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_path.resolve(),
+            parsers=parsers,
+            queries=queries,
+            project_name=name,
+        )
+        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
+            reingest,
+            marker,
+        ):
+            try:
+                report = delete_symbol(
+                    repo_path.resolve(),
+                    fetch_all,
+                    name,
+                    qualified_name,
+                    force=force,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                )
+            except CrudRefused as refused:
+                error_body = (
+                    {
+                        cs.DICT_KEY_ERROR: str(refused),
+                        cs.KEY_USAGES: list(refused.usages),
+                    }
+                    if refused.usages
+                    else {cs.DICT_KEY_ERROR: str(refused)}
+                )
+                typer.echo(
+                    json.dumps(error_body, indent=cs.MCP_JSON_INDENT, sort_keys=True)
+                )
+                typer.echo(str(refused), err=True)
+                raise typer.Exit(code=1) from refused
+            marker_error = (
+                _mark_edit_partial(marker, name) if report.graph_incomplete else None
+            )
+    _emit_edit_report(report, dry_run, marker_error)
+
+
+@app.command(
+    name=ch.CLICommandName.CHANGE_SIGNATURE.value,
     help=ch.CMD_CHANGE_SIGNATURE,
     short_help=ch.CMD_CHANGE_SIGNATURE,
     epilog=ch.EXAMPLES_CHANGE_SIGNATURE,
@@ -2786,7 +3048,7 @@ def change_signature_command(
 
 
 @app.command(
-    name=ch.CLICommandName.HELP,
+    name=ch.CLICommandName.HELP.value,
     help=ch.CMD_HELP,
     short_help=ch.CMD_HELP,
     epilog=ch.EXAMPLES_HELP,
@@ -2828,7 +3090,7 @@ def help_command(
 
 
 @app.command(
-    name=ch.CLICommandName.STOP,
+    name=ch.CLICommandName.STOP.value,
     help=ch.CMD_STOP,
     short_help=ch.CMD_STOP,
     rich_help_panel=ch.PANEL_MANAGE,
@@ -2844,7 +3106,7 @@ def stop_command() -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.STATUS,
+    name=ch.CLICommandName.STATUS.value,
     help=ch.CMD_STATUS,
     short_help=ch.CMD_STATUS,
     rich_help_panel=ch.PANEL_MANAGE,
@@ -2974,7 +3236,7 @@ def _sync_row(sync: ProjectSync, root_missing: bool = False) -> str:
 
 
 @app.command(
-    name=ch.CLICommandName.DOCTOR,
+    name=ch.CLICommandName.DOCTOR.value,
     help=ch.CMD_DOCTOR,
     short_help=ch.CMD_DOCTOR,
     rich_help_panel=ch.PANEL_MANAGE,
@@ -3067,7 +3329,7 @@ def _build_stats_table(
 
 
 @app.command(
-    name=ch.CLICommandName.CONTEXT,
+    name=ch.CLICommandName.CONTEXT.value,
     help=ch.CMD_CONTEXT,
     short_help=ch.CMD_CONTEXT,
     epilog=ch.EXAMPLES_CONTEXT,
@@ -3093,20 +3355,51 @@ def context_command(
     from .context_slice import context as build_context
     from .graph_cli import _project_and_fetch
     from .tools.semantic_search import semantic_code_search
+    from .utils.dependencies import has_semantic_dependencies
 
     name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
     with ingestor:  # type: ignore[attr-defined]
+        source_root = graph_query.read_source_root_for(fetch_all, name, repo_path)
+        source_warning: str | None = None
+        if source_root is None and (
+            stored := graph_query.stored_root_for(fetch_all, name)
+        ):
+            source_warning = cs.CONTEXT_SOURCE_UNAVAILABLE_WARNING.format(
+                repo_path=repo_path.resolve(),
+                project=name,
+                stored_root=stored,
+            )
         payload = build_context(
             fetch_all,
             name,
             target,
             budget,
-            graph_query.source_root_for(fetch_all, name, repo_path),
-            search=lambda text: semantic_code_search(ingestor, text, project=name),  # type: ignore[arg-type]
+            source_root,
+            search=(
+                (lambda text: semantic_code_search(ingestor, text, project=name))  # type: ignore[arg-type]
+                if has_semantic_dependencies()
+                else None
+            ),
+            source_warning=source_warning,
         )
     typer.echo(json.dumps(payload, indent=cs.MCP_JSON_INDENT))
+    if warning := payload.get("warning"):
+        typer.echo(warning, err=True)
     if payload["resolved"] is None:
-        typer.echo(cs.CONTEXT_UNRESOLVED.format(target=target), err=True)
+        if candidates := payload.get("candidates"):
+            typer.echo(
+                cs.CONTEXT_AMBIGUOUS.format(
+                    target=target, candidates=", ".join(candidates)
+                ),
+                err=True,
+            )
+        elif reason := payload.get("reason"):
+            typer.echo(
+                cs.CONTEXT_UNRESOLVED_REASON.format(target=target, reason=reason),
+                err=True,
+            )
+        else:
+            typer.echo(cs.CONTEXT_UNRESOLVED.format(target=target), err=True)
         raise typer.Exit(code=1)
     # Only the target's own trim marks a slice truncated, so truncated and
     # empty means not even its first line fitted.
@@ -3121,7 +3414,7 @@ def context_command(
 
 
 @app.command(
-    name=ch.CLICommandName.STATS,
+    name=ch.CLICommandName.STATS.value,
     help=ch.CMD_STATS,
     short_help=ch.CMD_STATS,
     epilog=ch.EXAMPLES_STATS,
@@ -3521,7 +3814,7 @@ def _refuse_without_endpoint_data(error: ex.EndpointDataMissingError) -> NoRetur
 
 
 @app.command(
-    name=ch.CLICommandName.DEAD_CODE,
+    name=ch.CLICommandName.DEAD_CODE.value,
     help=ch.DESC_DEAD_CODE,
     short_help=ch.CMD_DEAD_CODE,
     epilog=ch.EXAMPLES_DEAD_CODE,
@@ -3958,7 +4251,7 @@ def _open_duplicate_group(
 
 
 @app.command(
-    name=ch.CLICommandName.DUPLICATES,
+    name=ch.CLICommandName.DUPLICATES.value,
     help=ch.DESC_DUPLICATES,
     short_help=ch.CMD_DUPLICATES,
     epilog=ch.EXAMPLES_DUPLICATES,
@@ -4087,7 +4380,7 @@ def _project_to_delete(explicit: str | None, repo: Path | None) -> str:
 
 
 @app.command(
-    name=ch.CLICommandName.DELETE_PROJECT,
+    name=ch.CLICommandName.DELETE_PROJECT.value,
     help=ch.CMD_DELETE_PROJECT,
     short_help=ch.CMD_DELETE_PROJECT,
     epilog=ch.EXAMPLES_DELETE_PROJECT,
@@ -4426,7 +4719,7 @@ def _delete_pruned_vectors(
 
 
 @app.command(
-    name=ch.CLICommandName.PRUNE,
+    name=ch.CLICommandName.PRUNE.value,
     help=ch.CMD_PRUNE,
     short_help=ch.CMD_PRUNE,
     epilog=ch.EXAMPLES_PRUNE,
