@@ -17,6 +17,7 @@ it.
 from __future__ import annotations
 
 import codecs
+import json
 import os
 import shutil
 import subprocess
@@ -161,6 +162,30 @@ CORNERS: dict[str, dict[str, str]] = {
         "a.py": "class T:\n    pass\n",
         "z.go": "package m\n\ntype T struct{}\n",
         "m.go": "package m\n\nfunc (T) M() {}\n",
+    },
+    # A notebook of another language registers no module, so the Go file of
+    # its stem takes the name a notebook would (#3944 review).
+    "notebook_not_python_beside_go": {
+        "analysis.ipynb": json.dumps(
+            {
+                "cells": [
+                    {
+                        "cell_type": "code",
+                        "metadata": {},
+                        "source": ["x <- 1\n"],
+                        "outputs": [],
+                        "execution_count": None,
+                    }
+                ],
+                "metadata": {
+                    "kernelspec": {"language": "R", "name": "ir"},
+                    "language_info": {"name": "R"},
+                },
+                "nbformat": 4,
+                "nbformat_minor": 5,
+            }
+        ),
+        "analysis.ipynb.go": "package m\n\nfunc Plot() {}\n",
     },
     **{f"handoff_{name}": files for name, files in GO_SECTION_FIXTURES.items()},
 }
