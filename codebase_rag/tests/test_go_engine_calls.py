@@ -315,9 +315,8 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
         ),
     },
     # Two builds' bodies of one method on a shared type: the second is
-    # `T.M@3`, but Python records a receiver method's location at its name
-    # alone and its call pass looks the caller up at `func`, so both bodies'
-    # calls are `T.M`'s, on both engines (PR #3950 review).
+    # `T.M@3`, recorded at its declaration as well as its name, so each
+    # body's calls are its own copy's (#3951, #3952).
     "variant_receiver_bodies": {
         "p/t.go": "package p\n\ntype T struct{}\n\nfunc a() {}\n\nfunc b() {}\n",
         "p/m_linux.go": "package p\n\nfunc (T) M() {\n\ta()\n}\n",
@@ -419,7 +418,12 @@ class TestTheEnginesCallsArePythons:
         # The comparison above would pass on two empty passes: these do not.
         files = {
             f"{name}/{rel}": text
-            for name in ("bare_never_method", "dispatch", "callable_flow")
+            for name in (
+                "bare_never_method",
+                "dispatch",
+                "callable_flow",
+                "variant_receiver_bodies",
+            )
             for rel, text in CALL_CORNERS[name].items()
         }
         repo = _write(tmp_path / "repo", files)
@@ -448,6 +452,17 @@ class TestTheEnginesCallsArePythons:
             row[1] == f"{flow}.run" and row[4] == f"{flow}.greet"
             for row in found.flow_rows
         )
+        # Each build's copy of `T.M` calls out of its own body (#3951).
+        variants = "demo.variant_receiver_bodies.p.t"
+        assert {
+            (row[1], row[4])
+            for row in rows
+            if row[1].startswith(f"{variants}.T.M")
+            and row[2] == cs.RelationshipType.CALLS
+        } == {
+            (f"{variants}.T.M", f"{variants}.a"),
+            (f"{variants}.T.M@3", f"{variants}.b"),
+        }
 
     def test_on_every_go_snippet_the_tests_write(
         self, tmp_path: Path, called: Calls

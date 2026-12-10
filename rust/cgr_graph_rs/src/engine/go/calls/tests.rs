@@ -957,3 +957,34 @@ fn each_nested_redeclaration_reads_the_enclosing_one() {
         assert!(has(&found, &edge), "{edge}: {:?}", edges(&found));
     }
 }
+
+// Two builds' copies of one method on a shared type: the second is `T.M@3`,
+// found at its declaration, where the pass looks a body's caller up, so each
+// body's calls are its own copy's (#3951, Python's #3952).
+
+#[test]
+fn each_build_s_copy_of_a_receiver_method_calls_out_of_its_own_body() {
+    let found = calls(
+        "variant_receiver_bodies",
+        &[
+            (
+                "p/t.go",
+                "package p\n\ntype T struct{}\n\nfunc a() {}\n\nfunc b() {}\n",
+            ),
+            ("p/m_linux.go", "package p\n\nfunc (T) M() {\n\ta()\n}\n"),
+            ("p/m_windows.go", "package p\n\nfunc (T) M() {\n\tb()\n}\n"),
+        ],
+    );
+
+    let method_calls: BTreeSet<String> = edges(&found)
+        .into_iter()
+        .filter(|edge| edge.starts_with("proj.p.t.T.M"))
+        .collect();
+    assert_eq!(
+        method_calls,
+        BTreeSet::from([
+            "proj.p.t.T.M -CALLS-> proj.p.t.a [exact]".to_owned(),
+            "proj.p.t.T.M@3 -CALLS-> proj.p.t.b [exact]".to_owned(),
+        ])
+    );
+}
