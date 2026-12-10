@@ -59,6 +59,11 @@ PY_TWO_HOLDER = (
     "class Other:\n    def X(self):\n        return 2\n"
 )
 PY_OTHER = "def X():\n    return 3\n"
+PY_OTHER_WITHOUT_X = "def Y():\n    return 3\n"
+# `Other.X` alone: walked after `Core/Other.py` as `Core/__init__.py`, before
+# it as `Core.py`.
+PY_OTHER_HOLDER = "class Other:\n    def X(self):\n        return 2\n"
+CS_OTHER = "namespace Other {\n    public class X {}\n}\n"
 
 # The receiver type in one file, its method in another: `(T).M` of
 # `Core/methods.go` is `proj.Core.Util.T.M`, under the module of the file
@@ -204,6 +209,32 @@ SCENARIOS: list[tuple[str, dict[str, str], _Edits, cs.NodeLabel, str]] = [
         {"Core/Util/T.go": None},
         cs.NodeLabel.METHOD,
         "proj.Core.Util.T.M",
+    ),
+    # A name a changed file adds where an unchanged file already holds it,
+    # outside any Go module. Walked after the holder, the new function takes
+    # `X@1`; walked before it, the plain name, and the holder's method `X@2`.
+    (
+        "python-adds-name-a-later-file-holds",
+        {"Core/__init__.py": PY_OTHER_HOLDER, "Core/Other.py": PY_OTHER_WITHOUT_X},
+        {"Core/Other.py": PY_OTHER},
+        cs.NodeLabel.FUNCTION,
+        "proj.Core.Other.X",
+    ),
+    (
+        "python-adds-name-an-earlier-file-holds",
+        {"Core.py": PY_OTHER_HOLDER, "Core/Other.py": PY_OTHER_WITHOUT_X},
+        {"Core/Other.py": PY_OTHER},
+        cs.NodeLabel.FUNCTION,
+        "proj.Core.Other.X@1",
+    ),
+    (
+        # `Core.cs` is walked before `Core/Other.py`, whose `def X` it now
+        # names too; with no `Core/__init__.py` the C# module stays bare.
+        "csharp-added-with-name-a-later-file-holds",
+        {"Core/Other.py": PY_OTHER},
+        {"Core.cs": CS_OTHER},
+        cs.NodeLabel.CLASS,
+        "proj.Core.Other.X",
     ),
 ]
 
