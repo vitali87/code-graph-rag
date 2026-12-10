@@ -364,7 +364,12 @@ with its own caches (the plan's target design, step 4):
   pointer receivers, embedded promotion, dispatch through an interface to
   its implementers in the builds that hold each pair, the build-variant
   siblings of a callee, function values as REFERENCES, composite literals as
-  INSTANTIATES.
+  INSTANTIATES. Python's lookups read its one registry, so what another
+  language holds under a Go module's name (a C# class `proj.Core.Util.Helper`
+  of `namespace Util` in `Core.cs`) is found as Go's own is: `Helper()` in
+  `Core/Util.go` names that class. The run hands every such name with its
+  label to the engine at stage 6 (`go_engine.other_definitions`), and the
+  call pass's registry holds those whose label a Go declaration takes.
 - **Edge properties.** `line`, `col`, `end_line`, `end_col`, `arg_count`,
   `kwarg_names`, `spread_args` and `resolution`, as the site recorder writes
   them (#1522).
