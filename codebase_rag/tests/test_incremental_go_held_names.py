@@ -30,6 +30,7 @@ from codebase_rag.tests.test_incremental_interface_skip import (
     _snapshot,
     _updater,
 )
+from codebase_rag.types_defs import PropertyDict, ResultRow
 from evals.cgr_graph import _StatefulIngestor
 
 CS_HOLDER = "namespace Util {\n    public class Helper {}\n}\n"
@@ -216,6 +217,36 @@ def test_a_sync_names_go_definitions_as_a_fresh_index_does(
     assert expected_qn in names, sorted(names)
     clean = _clean(root)
     assert synced == clean, _diff(synced, clean)
+
+
+@pytest.mark.usefixtures("_needs_go_csharp_python")
+def test_a_failed_read_of_the_held_names_leaves_the_old_subtrees(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The stale-subtree deletes run only once every pre-parse read has
+    # succeeded; the held names are one, so their failure must not leave the
+    # changed files' definitions and the edges into them deleted.
+    root = temp_repo / "proj"
+    _materialise(root, {"Core.cs": CS_HOLDER, **GO_PACKAGE})
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+    nodes = set(store.nodes)
+    edges = store.keyed_edges
+    _apply_after_cache(root, {"Core/Util.go": GO_UTIL_MOVED})
+
+    read = store.fetch_all
+
+    def failing(query: str, params: PropertyDict | None = None) -> list[ResultRow]:
+        if query == cs.CYPHER_PROJECT_DEFINITION_QNS:
+            raise RuntimeError("graph read failed")
+        return read(query, params)
+
+    monkeypatch.setattr(store, "fetch_all", failing)
+    with pytest.raises(RuntimeError, match="graph read failed"):
+        _updater(store, root).run(force=False)
+
+    assert nodes - set(store.nodes) == set()
+    assert edges - store.keyed_edges == set()
 
 
 _WALKED = (
