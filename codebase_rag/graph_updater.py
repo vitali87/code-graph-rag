@@ -3218,6 +3218,7 @@ class GraphUpdater:
             interfaces=dp.go_interfaces,
             class_owners=dp.class_owner_module,
             locations=dp.function_locations,
+            read_back=dp.rehydrated_definition_paths,
         )
 
     def _restore_reached_import_state(self, carried: Sequence[ResultRow] = ()) -> None:

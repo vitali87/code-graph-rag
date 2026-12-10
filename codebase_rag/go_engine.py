@@ -97,9 +97,10 @@ class GoRegistries(NamedTuple):
     """The registries a run fills for Go, which the hand-back writes into:
     the module map, the definition registry (with its simple names), the
     import processor's maps, each class's parents, and Go's own tables; and
-    the records of which module declared each type (`class_owners`) and
-    where each function and method registered (`locations`), which say what
-    Go's files registered."""
+    the records of which module declared each type (`class_owners`), where
+    each function and method registered (`locations`) and which file each
+    definition an incremental run read back from the graph was declared in
+    (`read_back`), which say what Go's files registered."""
 
     modules: MutableMapping[str, Path]
     registry: FunctionRegistryTrie
@@ -112,6 +113,7 @@ class GoRegistries(NamedTuple):
     interfaces: MutableMapping[str, GoInterfaceDecl]
     class_owners: Mapping[str, str]
     locations: FunctionLocations
+    read_back: Mapping[str, str]
 
 
 class GoEngineIndex(NamedTuple):
@@ -458,14 +460,20 @@ def _declared_in(into: GoRegistries, go_modules: Collection[str]) -> set[str]:
     """What Go's files registered, by the module each definition was declared
     in as the passes record it: a type's owner, and the module each function
     and method registered its location under (a receiver or interface method
-    its name's). Not by the qualified name: a C# class `proj.Core.Util.Helper`
-    of `namespace Util` in `Core.cs` extends Go's module `proj.Core.Util`
+    its name's), and on an incremental run every definition read back for a
+    Go file: a sync re-parses some of Go's files, and the rest of Go's
+    definitions are in the registry as the graph held them, Go's all the
+    same. Not by the qualified name: a C# class `proj.Core.Util.Helper` of
+    `namespace Util` in `Core.cs` extends Go's module `proj.Core.Util`
     (`Core/Util.go`), and is C#'s all the same."""
     declared = {qn for qn, module in into.class_owners.items() if module in go_modules}
     declared.update(
         location.qualified_name
         for (module, _line, _column), location in into.locations.items()
         if module in go_modules
+    )
+    declared.update(
+        qn for qn, path in into.read_back.items() if path.endswith(cs.EXT_GO)
     )
     return declared
 

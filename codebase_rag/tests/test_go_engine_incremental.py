@@ -243,6 +243,24 @@ SYNC_CORNERS: dict[str, Corner] = {
     "unchanged_types_file": (_BOX_TYPE_CALLS, _UTIL_EDITED),
     "interface_method_chain": (_INTERFACE_CHAIN, _LOG_EDITED),
     "imported_result": (_IMPORTED_RESULT, _LOG_EDITED),
+    # `Core.cs`'s `namespace Util` holds `demo.Core.Util.<name>` under Go's
+    # module of `Core/Util.go` (#3944 review): Go's `Helper` is its `@line`
+    # variant in a fresh index, and a sync moves that line.
+    "held_name": (
+        {
+            "Core.cs": "namespace Util {\n    public class Helper {}\n}\n",
+            "Core/Util.go": (
+                "package util\n\nfunc Helper() {}\n\nfunc Use() {\n\tHelper()\n}\n"
+            ),
+            "Core/x.go": "package util\n\nfunc Other() {\n\tHelper()\n}\n",
+        },
+        {
+            "Core/Util.go": (
+                "package util\n\n// moved\nfunc Helper() {}\n\n"
+                "func Use() {\n\tHelper()\n}\n"
+            ),
+        },
+    ),
 }
 
 
@@ -375,6 +393,14 @@ def _assert_engines_agree(python: Synced, rust: Synced, fresh: bool = False) -> 
     _assert_same(python.graph, rust.graph, "graph")
 
 
+# The corners whose sync differs from a fresh index on Python's side too, so
+# on both engines alike. `held_name`: Python's sync names Go's definitions
+# around the names its registry holds, and an unchanged `Core.cs`'s C#
+# class is not among them, so the sync's `Helper` is plain where a fresh
+# index's is `Helper@4` beside the class.
+_PYTHONS_SYNC_IS_NOT_FRESH = frozenset({"held_name"})
+
+
 def _assert_fresh(synced: Synced, scratch: Path) -> None:
     """The engine's sync left what a fresh index of the edited repository
     writes (the plan apart, which says what the sync re-parsed)."""
@@ -450,6 +476,10 @@ class TestASyncIsPythons:
         )
         assert _walked_go(called.of(rust.held)) == reparsed
         _assert_engines_agree(python, rust)
+        if corner in _PYTHONS_SYNC_IS_NOT_FRESH:
+            with pytest.raises(AssertionError):
+                _assert_fresh(rust, tmp_path / "fresh")
+            return
         _assert_fresh(rust, tmp_path / "fresh")
 
     def test_the_plan_names_the_engines_siblings_as_dependents(
