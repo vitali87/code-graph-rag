@@ -135,3 +135,87 @@ def test_go_package_level_var_function_binding_edges(tmp_path: Path) -> None:
     calls = _edges_by_caller(root, cs.RelationshipType.CALLS.value)
     assert "demo.app.help.DefaultShowHelp" in calls.get("demo.app.help.Run", set()), calls
     assert "demo.app.help.DefaultShowHelp" in calls.get("demo.cmd.main.Main", set()), calls
+
+
+def test_python_module_var_rebound_in_control_flow_is_conservative(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "demo"
+    root.mkdir()
+    (root / "mod.py").write_text(
+        "def f():\n"
+        "    return 1\n\n"
+        "def g():\n"
+        "    return 2\n\n"
+        "X = f\n"
+        "if True:\n"
+        "    X = g\n\n"
+        "def run():\n"
+        "    return X()\n",
+        encoding="utf-8",
+    )
+
+    calls = _edges_by_caller(root, cs.RelationshipType.CALLS.value)
+    assert "demo.mod.f" not in calls.get("demo.mod.run", set()), calls
+
+
+def test_python_external_qualified_alias_does_not_hit_local_same_name(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "demo"
+    root.mkdir()
+    (root / "mod.py").write_text(
+        "import os\n\n"
+        "def getcwd():\n"
+        "    return 'local'\n\n"
+        "alias = os.getcwd\n\n"
+        "def run():\n"
+        "    return alias()\n",
+        encoding="utf-8",
+    )
+
+    calls = _edges_by_caller(root, cs.RelationshipType.CALLS.value)
+    assert "demo.mod.getcwd" not in calls.get("demo.mod.run", set()), calls
+
+
+def test_go_package_var_written_in_init_is_conservative(tmp_path: Path) -> None:
+    root = tmp_path / "demo"
+    (root / "app").mkdir(parents=True)
+    (root / "go.mod").write_text("module example.com/demo\n\ngo 1.22\n", encoding="utf-8")
+    (root / "app" / "hook.go").write_text(
+        "package app\n\n"
+        "func f() {}\n"
+        "func g() {}\n\n"
+        "var Hook = f\n\n"
+        "func init() {\n"
+        "\tHook = g\n"
+        "}\n\n"
+        "func Run() {\n"
+        "\tHook()\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    calls = _edges_by_caller(root, cs.RelationshipType.CALLS.value)
+    assert "demo.app.hook.f" not in calls.get("demo.app.hook.Run", set()), calls
+
+
+def test_go_external_qualified_var_does_not_hit_local_same_name(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "demo"
+    (root / "app").mkdir(parents=True)
+    (root / "go.mod").write_text("module example.com/demo\n\ngo 1.22\n", encoding="utf-8")
+    (root / "app" / "hook.go").write_text(
+        "package app\n\n"
+        'import "fmt"\n\n'
+        "func Println() {}\n\n"
+        "var Hook = fmt.Println\n\n"
+        "func Run() {\n"
+        "\t_, _ = Hook()\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    calls = _edges_by_caller(root, cs.RelationshipType.CALLS.value)
+    assert "demo.app.hook.Println" not in calls.get("demo.app.hook.Run", set()), calls
