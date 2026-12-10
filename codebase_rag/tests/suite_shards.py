@@ -13,13 +13,6 @@ the shard holding the fewest tests so far, so the split stays balanced and is
 a pure function of the collected items. Every xdist worker and every shard
 collects the same items, so they all compute the same partition.
 
-The one exception is a test marked `reruns(*paths)`, which reruns those test
-files in a child pytest. Counted as one test of its file it hid that work: the
-change-detection shadow reran ~3,400 tests, so Windows shard 4/4 took twice
-as long as the others and was cancelled at the cap (main, run 48282083496).
-Such a test is placed on its own, apart from its file, and weighs as many
-tests as the files it reruns hold, so the split balances what each shard runs.
-
 Loaded as a plugin from pyproject's `addopts` (`-p`), not from conftest: an
 option is only registered by a conftest pytest loads at startup, and a bare
 `pytest` -- CI's invocation, relying on `testpaths` -- loads the tests-dir
@@ -28,7 +21,7 @@ conftest too late, so `--shard` would be rejected as unrecognized.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Protocol
 
 import pytest
@@ -39,12 +32,6 @@ SHARD_HELP = (
     "Tests are split by file; the N shards together run every test exactly once."
 )
 SHARD_SPEC_INVALID = "--shard expects 'I/N' with 1 <= I <= N, got {spec!r}"
-RERUNS_MARKER = "reruns"
-RERUNS_MARKER_HELP = (
-    "reruns(*paths): the test reruns these test files (as node ids spell them) "
-    "in a child pytest; --shard places it apart from its file, weighing as many "
-    "tests as they hold"
-)
 
 
 class ShardItem(Protocol):
@@ -83,45 +70,24 @@ def assign_files(sizes: dict[str, int], count: int) -> dict[str, int]:
 
 
 def split_items[T: ShardItem](
-    items: Sequence[T],
-    index: int,
-    count: int,
-    reruns: Mapping[str, Sequence[str]] | None = None,
+    items: Sequence[T], index: int, count: int
 ) -> tuple[list[T], list[T]]:
-    """Return (kept, deselected) for shard `index` of `count`, order preserved.
-
-    `reruns` maps the node id of a test that reruns test files in a child
-    pytest to those files' paths. Such a test is a unit of its own, keyed by
-    its node id, weighing one plus the tests the files hold.
-    """
-    reruns = reruns or {}
-
-    def unit_of(item: T) -> str:
-        return item.nodeid if item.nodeid in reruns else _file_of(item.nodeid)
-
+    """Return (kept, deselected) for shard `index` of `count`, order preserved."""
     sizes: dict[str, int] = {}
     for item in items:
-        unit = unit_of(item)
-        sizes[unit] = sizes.get(unit, 0) + 1
-    file_sizes = {path: size for path, size in sizes.items() if path not in reruns}
-    for nodeid, paths in reruns.items():
-        if nodeid in sizes:
-            sizes[nodeid] += sum(file_sizes.get(path, 0) for path in paths)
+        path = _file_of(item.nodeid)
+        sizes[path] = sizes.get(path, 0) + 1
     assignment = assign_files(sizes, count)
     kept: list[T] = []
     dropped: list[T] = []
     for item in items:
-        target = kept if assignment[unit_of(item)] == index else dropped
+        target = kept if assignment[_file_of(item.nodeid)] == index else dropped
         target.append(item)
     return kept, dropped
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(SHARD_OPTION, default=None, metavar="I/N", help=SHARD_HELP)
-
-
-def pytest_configure(config: pytest.Config) -> None:
-    config.addinivalue_line("markers", RERUNS_MARKER_HELP)
 
 
 # trylast: the split must see the set `-m` already deselected, or a shard's
@@ -137,12 +103,7 @@ def pytest_collection_modifyitems(
         index, count = parse_shard(spec)
     except ValueError as exc:
         raise pytest.UsageError(str(exc)) from exc
-    reruns = {
-        item.nodeid: [str(path) for path in marker.args]
-        for item in items
-        if (marker := item.get_closest_marker(RERUNS_MARKER)) is not None
-    }
-    kept, dropped = split_items(items, index, count, reruns)
+    kept, dropped = split_items(items, index, count)
     if dropped:
         config.hook.pytest_deselected(items=dropped)
     items[:] = kept

@@ -13,7 +13,8 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.trace.cpuprofile import convert_cpuprofile
-from codebase_rag.trace.records import read_trace_file
+from codebase_rag.trace.records import TraceFormatError, read_trace_file
+from codebase_rag.trace.sourcemap import SourceMapIndex, SourceMapOutcome
 
 
 def _frame(function_name, url, line):
@@ -373,32 +374,31 @@ def test_other_unc_repositories_stay_excluded(
     "source_directory", ["src", "node_modules", "NODE_MODULES", "Node_Modules"]
 )
 def test_unc_remapped_paths_keep_case_and_scope(
-    tmp_path: Path, source_directory: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_directory: str
 ) -> None:
     repo_root = Path("//nas/cgr-profile-tests/my repo 项目")
     source_path = (
         Path("//NAS/cgr-profile-tests/my repo 项目") / source_directory / "MixedCase.ts"
     )
-    generated = tmp_path / "bundle.js"
-    generated.write_text("//# sourceMappingURL=bundle.js.map\n", encoding="utf-8")
-    generated.with_suffix(".js.map").write_text(
-        json.dumps(
-            {
-                "version": 3,
-                "sources": [source_path.as_posix()],
-                "names": [],
-                "mappings": "AAAA;AAKA",
-            }
-        ),
-        encoding="utf-8",
+    generated_url = (
+        "file://nas/cgr-profile-tests/my%20repo%20%E9%A1%B9%E7%9B%AE/dist/bundle.js"
     )
+    remapped_lines = {0: 1, 1: 6}
+
+    def _fake_remap(
+        self: SourceMapIndex, path: str, line: int, column: int
+    ) -> tuple[tuple[str, int] | None, SourceMapOutcome]:
+        del self, path, column
+        return (source_path.as_posix(), remapped_lines[line]), SourceMapOutcome.RESOLVED
+
+    monkeypatch.setattr(SourceMapIndex, "remap_detailed", _fake_remap)
     profile_path = tmp_path / "remapped.cpuprofile"
     profile_path.write_text(
         json.dumps(
             {
                 "nodes": [
-                    _node(1, _frame("caller", generated.as_uri(), 0), children=[2]),
-                    _node(2, _frame("callee", generated.as_uri(), 1), hit_count=7),
+                    _node(1, _frame("caller", generated_url, 0), children=[2]),
+                    _node(2, _frame("callee", generated_url, 1), hit_count=7),
                 ]
             }
         ),
@@ -460,3 +460,85 @@ def test_http_frames_stay_outside_the_project(tmp_path: Path) -> None:
     assert [(record.caller.qualname, record.callee.qualname) for record in records] == [
         ("caller", "callee")
     ]
+
+
+class TestCpuprofileContainmentSecurity:
+    """Untrusted .cpuprofile URLs must never read outside repo_root."""
+
+    def test_out_of_root_url_never_reaches_sourcemap_lookup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / "src" / "app.ts").write_text("export const x = 1;\n", encoding="utf-8")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        evil_js = outside / "evil.js"
+        evil_js.write_text(
+            "console.log(1)\n//# sourceMappingURL=evil.js.map\n", encoding="utf-8"
+        )
+        (outside / "evil.js.map").write_text(
+            json.dumps(
+                {
+                    "version": 3,
+                    "sources": [(repo / "src" / "app.ts").as_posix()],
+                    "names": [],
+                    "mappings": "AAAA",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        seen_paths: list[str] = []
+        original_remap = SourceMapIndex.remap_detailed
+
+        def _spy(
+            self: SourceMapIndex, path: str, line: int, column: int
+        ) -> tuple[tuple[str, int] | None, SourceMapOutcome]:
+            seen_paths.append(path)
+            return original_remap(self, path, line, column)
+
+        monkeypatch.setattr(SourceMapIndex, "remap_detailed", _spy)
+
+        traversal_url = f"file://{repo.resolve().as_posix()}/dist/../../outside/evil.js"
+        profile = {
+            "nodes": [
+                _node(1, _frame("root", evil_js.as_uri(), 0), children=[2]),
+                _node(2, _frame("trav", traversal_url, 0), children=[3]),
+                _node(
+                    3,
+                    _frame("unc", "file://attacker.invalid/share/evil.js", 0),
+                    hit_count=5,
+                ),
+            ]
+        }
+        profile_path = tmp_path / "attack.cpuprofile"
+        profile_path.write_text(json.dumps(profile), encoding="utf-8")
+        output = tmp_path / "out.jsonl"
+
+        count = convert_cpuprofile(profile_path, repo, output)
+
+        assert count == 0
+        assert seen_paths == []
+
+    def test_oversized_cpuprofile_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(cs, "TRACE_MAX_DECOMPRESSED_BYTES", 64)
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        profile_path = tmp_path / "big.cpuprofile"
+        profile_path.write_text("{" + " " * 128 + "}", encoding="utf-8")
+
+        with pytest.raises(TraceFormatError, match="exceeds the"):
+            convert_cpuprofile(profile_path, repo, tmp_path / "out.jsonl")
+
+    @pytest.mark.skipif(os.name == "nt", reason="mkfifo requires POSIX")
+    def test_fifo_cpuprofile_refused_without_blocking(self, tmp_path: Path) -> None:
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        fifo = tmp_path / "pipe.cpuprofile"
+        os.mkfifo(fifo)
+
+        with pytest.raises(TraceFormatError, match="not a regular file"):
+            convert_cpuprofile(fifo, repo, tmp_path / "out.jsonl")

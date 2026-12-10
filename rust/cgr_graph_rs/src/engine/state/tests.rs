@@ -626,3 +626,66 @@ fn resolve_follows_dangling_links_and_stops_on_cycles() {
     symlink("loop_a", &loop_b).unwrap();
     assert_eq!(resolve(&loop_a), root.join("loop_a"));
 }
+
+#[cfg(unix)]
+#[test]
+fn single_file_under_unreadable_parent_is_unreadable_not_gone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("single-unreadable-parent");
+    let pkg = scratch.0.join("pkg");
+    fs::create_dir(&pkg).unwrap();
+    let target = pkg.join("a.py");
+    fs::write(&target, "def a():\n    return 1\n").unwrap();
+    let hash = md5_file(&target).unwrap();
+
+    let cache_path = scratch.0.join("hashes.json");
+    let mut old = Entries::new();
+    old.insert("pkg/a.py".to_owned(), hash);
+    old.insert("b.py".to_owned(), "deadbeef".to_owned());
+    publish_hash_cache(&cache_path, &old, now()).unwrap();
+
+    fs::set_permissions(&pkg, fs::Permissions::from_mode(0o000)).unwrap();
+    struct Restore<'a>(&'a Path);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+    let _guard = Restore(&pkg);
+
+    // Root ignores mode bits; skip if stat still succeeds.
+    if fs::metadata(&target).is_ok() {
+        return;
+    }
+
+    let base = baseline(BaselineInputs {
+        cache_path: &cache_path,
+        force: false,
+        single: true,
+        cache_dead: false,
+        project_mismatch: false,
+        parser_changed: false,
+        stale: BTreeSet::new(),
+    });
+    let engine = Engine::new(1).unwrap();
+    let changes = engine
+        .changes(
+            &base,
+            ChangeInputs {
+                repo: scratch.0.as_os_str(),
+                single: Some(SingleTarget {
+                    path: target.clone(),
+                    key: Some("pkg/a.py".to_owned()),
+                }),
+                graph_paths: None,
+            },
+            &no_rules(),
+        )
+        .unwrap();
+
+    assert_eq!(changes.gone, None);
+    assert!(changes.deleted.is_empty());
+    assert!(changes.unreadable.contains("pkg/a.py"));
+    assert_eq!(changes.hashes.get("pkg/a.py").map(String::as_str), Some(UNREADABLE));
+}

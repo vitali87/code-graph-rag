@@ -381,7 +381,7 @@ impl Engine {
         };
         let mut gone = None;
         if let Some(path) = &single_path {
-            if !eligible.is_empty() && fs::metadata(path).is_err() {
+            if !eligible.is_empty() && target_vanished(path, Some(path)) {
                 gone = Some(eligible[0].1.clone());
                 eligible.clear();
             }

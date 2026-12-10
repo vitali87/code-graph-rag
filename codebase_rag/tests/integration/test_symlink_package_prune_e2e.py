@@ -13,8 +13,6 @@ from codebase_rag import constants as cs
 from codebase_rag.checkout_state import state_file
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers import structure_processor
-from codebase_rag.utils import path_utils
 
 if TYPE_CHECKING:
     from codebase_rag.services.graph_service import MemgraphIngestor
@@ -49,7 +47,6 @@ def _repo(root: Path, name: str) -> Path:
 def test_an_upgraded_sync_drops_a_linked_package_and_keeps_its_target(
     memgraph_ingestor: MemgraphIngestor,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = _repo(tmp_path, "repo")
     (repo / "app").mkdir()
@@ -57,11 +54,28 @@ def test_an_upgraded_sync_drops_a_linked_package_and_keeps_its_target(
         (repo / "app" / "vendored").symlink_to(Path("../pkg"), target_is_directory=True)
     except OSError:
         pytest.skip("symlinks need privileges on this host")
-    # The graph a build before the fix left: the link's own Package.
-    with monkeypatch.context() as patched:
-        for module in (path_utils, structure_processor):
-            patched.setattr(module, "is_symlink_entry", lambda _path: False)
-        _updater(memgraph_ingestor, repo, "proj").run(force=True)
+    # The graph a build before the fix left: the link's own Package, sharing
+    # its target's resolved absolute_path.
+    _updater(memgraph_ingestor, repo, "proj").run(force=True)
+    memgraph_ingestor.ensure_node_batch(
+        cs.NodeLabel.PACKAGE,
+        {
+            cs.KEY_QUALIFIED_NAME: "proj.app.vendored",
+            cs.KEY_NAME: "vendored",
+            cs.KEY_PATH: "app/vendored",
+            cs.KEY_ABSOLUTE_PATH: (repo / "pkg").resolve().as_posix(),
+        },
+    )
+    memgraph_ingestor.ensure_relationship_batch(
+        (
+            cs.NodeLabel.FOLDER,
+            cs.KEY_ABSOLUTE_PATH,
+            (repo / "app").resolve().as_posix(),
+        ),
+        cs.RelationshipType.CONTAINS_PACKAGE,
+        (cs.NodeLabel.PACKAGE, cs.KEY_QUALIFIED_NAME, "proj.app.vendored"),
+    )
+    memgraph_ingestor.flush_all()
     assert {"proj.pkg", "proj.app.vendored"} <= _packages(memgraph_ingestor)
     # The upgrade changes the parser fingerprint (the fix edits fingerprinted
     # sources), which is what sends the first sync past the in-sync fast path.
