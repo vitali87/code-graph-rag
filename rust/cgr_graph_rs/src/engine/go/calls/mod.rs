@@ -120,16 +120,7 @@ impl Engine {
     /// that names no module of the index, yields nothing; one that cannot be
     /// read is named in `unreadable`.
     pub fn go_calls(&self, inputs: &CallInputs<'_>, paths: &[String]) -> Calls {
-        let view = View::new(
-            inputs.index,
-            inputs.link,
-            inputs.root,
-            inputs.project,
-            inputs.imports,
-            inputs.others,
-            inputs.facts,
-            inputs.checked_files,
-        );
+        let view = View::new(inputs);
         let found: Vec<Walked> = self.map_init_ordered(paths, super::go_parser, |parser, path| {
             let Some(module_qn) = view.path_to_module.get(path) else {
                 return Walked::Skipped;

@@ -15,11 +15,12 @@ use std::sync::{Mutex, OnceLock};
 use crate::engine::go::builds::{all_of, any_of, decide, file_constraint, holds_wherever, Expr};
 use crate::engine::go::index::{is_test_file, stem, Location, MethodSpec};
 use crate::engine::go::interfaces::Signature as LinkSignature;
-use crate::engine::go::link::{strip_dup_marker, Link, Others};
+use crate::engine::go::link::strip_dup_marker;
 use crate::engine::merge::registry::{container_of, last_part};
 use crate::engine::merge::{Label, ProjectIndex};
 
 use super::resolve::{free_functions, protocol_impls, FreeFunctions};
+use super::CallInputs;
 
 pub(crate) const DOT: char = '.';
 pub(crate) const PATH_SEPARATOR: char = '/';
@@ -88,16 +89,17 @@ pub struct View<'a> {
 }
 
 impl<'a> View<'a> {
-    pub fn new(
-        index: &'a ProjectIndex,
-        link: &'a Link,
-        root: &'a Path,
-        project: &'a str,
-        imports: &'a HashMap<String, HashMap<String, String>>,
-        others: &Others,
-        facts: &'a SiteFacts,
-        checked_files: &'a BTreeSet<String>,
-    ) -> View<'a> {
+    pub fn new(inputs: &CallInputs<'a>) -> View<'a> {
+        let CallInputs {
+            index,
+            link,
+            root,
+            project,
+            imports,
+            others,
+            facts,
+            checked_files,
+        } = *inputs;
         let mut path_to_module = HashMap::new();
         let mut folder_modules: HashMap<String, Vec<String>> = HashMap::new();
         for (qn, module) in &index.modules {
