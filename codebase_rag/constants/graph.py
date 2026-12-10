@@ -1371,9 +1371,13 @@ CYPHER_PROJECT_TYPE_EDGE_TARGETS = (
     "t.qualified_name AS target_qn"
 )
 
+# Every label a definition the function registry holds is written under.
+_REGISTERED_DEFINITION = (
+    "(n:Function OR n:Method OR n:Class OR n:Interface OR n:Enum OR n:Type OR n:Union) "
+)
+
 CYPHER_ALL_DEFINITION_QNS = (
-    "MATCH (n) WHERE (n:Function OR n:Method OR n:Class OR n:Interface "
-    "OR n:Enum OR n:Type OR n:Union) "
+    f"MATCH (n) WHERE {_REGISTERED_DEFINITION}"
     "AND n.qualified_name STARTS WITH $project_prefix "
     "RETURN n.qualified_name AS qualified_name, head(labels(n)) AS label, "
     "n.name AS name, "
@@ -1516,6 +1520,15 @@ CYPHER_MEMBER_OWNER_PATHS = (
     "AND (m.qualified_name = $project_name "
     "OR m.qualified_name STARTS WITH $project_prefix) "
     "RETURN DISTINCT m.path AS path"
+)
+# The definitions declared at $paths, by qualified name: a Go definition
+# registers under its `@line` variant when one of them already holds its
+# name, so a sync re-parses those files with it (go_name_holders.py).
+CYPHER_DEFINITION_QNS_AT_PATHS = (
+    f"MATCH (n) WHERE {_REGISTERED_DEFINITION}"
+    "AND n.path IN $paths "
+    "AND n.qualified_name STARTS WITH $project_prefix "
+    "RETURN n.path AS path, n.qualified_name AS qualified_name"
 )
 CYPHER_AFFECTED_CALLER_PATHS = (
     "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "

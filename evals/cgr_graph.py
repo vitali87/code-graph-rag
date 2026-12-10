@@ -1816,6 +1816,12 @@ class _StatefulIngestor:
                     _text(params.get(cs.KEY_PROJECT_NAME)) if params else None,
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
                 )
+            case cs.CYPHER_DEFINITION_QNS_AT_PATHS:
+                raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
+                return self._definition_qns_at_paths(
+                    set(raw_paths) if isinstance(raw_paths, list) else set(),
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                )
             case cs.CYPHER_ALL_DEFINITION_QNS:
                 prefix = _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 defs: list[ResultRow] = []
@@ -3334,6 +3340,23 @@ class _StatefulIngestor:
             for (node_label, uid), props in self.nodes.items()
             if node_label == label and props.get(key) == path
         }
+
+    def _definition_qns_at_paths(
+        self, paths: set[str], project_prefix: str
+    ) -> list[ResultRow]:
+        # Mirrors CYPHER_DEFINITION_QNS_AT_PATHS: each registered definition
+        # declared at one of `paths`, by its file and qualified name.
+        rows: list[ResultRow] = []
+        for (label, uid), props in self.nodes.items():
+            path = _text(props.get(cs.KEY_PATH))
+            qn = _str(props.get(cs.KEY_QUALIFIED_NAME, uid))
+            if (
+                label in _DEFINITION_LABELS
+                and path in paths
+                and qn.startswith(project_prefix)
+            ):
+                rows.append({cs.KEY_PATH: path, cs.KEY_QUALIFIED_NAME: qn})
+        return rows
 
     def _foreign_member_rows(
         self,

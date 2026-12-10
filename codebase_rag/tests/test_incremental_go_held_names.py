@@ -21,6 +21,7 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.checkout_state import state_file
+from codebase_rag.go_name_holders import GoNameHolders
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.test_incremental_interface_skip import (
     _diff,
@@ -179,3 +180,56 @@ def test_a_sync_names_go_definitions_as_a_fresh_index_does(
     assert expected_qn in names, sorted(names)
     clean = _clean(root)
     assert synced == clean, _diff(synced, clean)
+
+
+_WALKED = (
+    "Core.cs",
+    "Core/__init__.py",
+    "Core/Util.go",
+    "Core/Util.py",
+    "Core/x.go",
+    "Core/Util/T.go",
+    "Other.cs",
+    "README.md",
+)
+
+
+def test_a_holder_is_a_file_whose_module_sits_above_the_go_modules() -> None:
+    names = GoNameHolders("proj", _WALKED)
+    assert names.candidates(["Core/Util.go"], skip=()) == {
+        "Core.cs": {"proj.Core.Util"},
+        "Core/__init__.py": {"proj.Core.Util"},
+    }
+    # A Go file above another Go file's module is a holder too (its
+    # receiver methods); a file beside it, or under it, never is.
+    assert names.candidates(["Core/Util/T.go"], skip={"Core.cs"}) == {
+        "Core/__init__.py": {"proj.Core.Util.T"},
+        "Core/Util.go": {"proj.Core.Util.T"},
+        "Core/Util.py": {"proj.Core.Util.T"},
+    }
+    # Asked once per sync: the closure asks again each round.
+    assert names.candidates(["Core/Util.go"], skip=()) == {}
+
+
+def test_a_holder_counts_only_with_a_name_under_the_module() -> None:
+    names = GoNameHolders("proj", _WALKED)
+    wanted = names.candidates(["Core/Util.go"], skip=())
+    rows = [
+        {cs.KEY_PATH: "Core.cs", cs.KEY_QUALIFIED_NAME: "proj.Core.Util.Helper"},
+        {cs.KEY_PATH: "Core/__init__.py", cs.KEY_QUALIFIED_NAME: "proj.Core.Utility"},
+    ]
+    assert names.holders(rows, wanted) == {"Core.cs"}
+    assert names.entangled == {"Core.cs", "Core/Util.go"}
+
+
+def test_only_a_file_in_another_language_brings_in_the_go_files_under_it() -> None:
+    names = GoNameHolders("proj", _WALKED)
+    assert names.go_files_under(["Core.cs"]) == {
+        "Core/Util.go",
+        "Core/x.go",
+        "Core/Util/T.go",
+    }
+    # A Go file's own names under another Go module are receiver methods,
+    # which never take a function's or a type's name.
+    assert names.go_files_under(["Core/Util.go"]) == set()
+    assert names.go_files_under(["Other.cs", "README.md"]) == set()
