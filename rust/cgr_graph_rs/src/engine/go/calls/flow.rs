@@ -3,7 +3,7 @@
 //! parameter are followed along the calls that pass them on, and each lands
 //! as a CALLS edge where the parameter is invoked.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::resolve::Resolution;
 use super::view::View;
@@ -18,22 +18,24 @@ type Slot = (String, String);
 /// The finalize's rows, over the files' flows in walk order.
 pub fn finalize(view: &View<'_>, flows: &[&FileFlow]) -> Vec<Row> {
     let mut rows = Vec::new();
-    // `_flow_param_names`: one dict over the pass, the last write winning.
-    let mut param_names: Vec<(String, Vec<String>)> = Vec::new();
+    // `_flow_param_names`: one dict over the pass, the last write winning,
+    // kept in the order of each function's first write. Every Go function
+    // writes, so it is keyed as Python's dict is.
+    let mut param_names: Vec<(&String, &Vec<String>)> = Vec::new();
+    let mut param_at: HashMap<&str, usize> = HashMap::new();
     for flow in flows {
         for (qn, names) in &flow.param_names {
-            match param_names.iter_mut().find(|(held, _)| held == qn) {
-                Some(entry) => entry.1 = names.clone(),
-                None => param_names.push((qn.clone(), names.clone())),
+            match param_at.get(qn.as_str()) {
+                Some(&at) => param_names[at].1 = names,
+                None => {
+                    param_at.insert(qn, param_names.len());
+                    param_names.push((qn, names));
+                }
             }
         }
     }
-    let names_of = |qn: &str| -> Option<&Vec<String>> {
-        param_names
-            .iter()
-            .find(|(held, _)| held == qn)
-            .map(|(_, names)| names)
-    };
+    let names_of =
+        |qn: &str| -> Option<&Vec<String>> { param_at.get(qn).map(|&at| param_names[at].1) };
     // `_merged_returned_callables`: Go records no returned calls.
     let mut returned: HashMap<&str, BTreeSet<&String>> = HashMap::new();
     for flow in flows {
@@ -47,6 +49,8 @@ pub fn finalize(view: &View<'_>, flows: &[&FileFlow]) -> Vec<Row> {
     // `_callable_flow_slots`.
     let mut seeds: HashMap<Slot, BTreeSet<String>> = HashMap::new();
     let mut edges: Vec<(Slot, Vec<Slot>)> = Vec::new();
+    let mut edge_at: HashMap<Slot, usize> = HashMap::new();
+    let mut linked: HashSet<(Slot, Slot)> = HashSet::new();
     for arg in flows.iter().flat_map(|flow| &flow.args) {
         let Some(param) = names_of(&arg.callee_qn).and_then(|names| names.get(arg.position)) else {
             continue;
@@ -59,13 +63,15 @@ pub fn finalize(view: &View<'_>, flows: &[&FileFlow]) -> Vec<Row> {
                 .insert(arg.source_concrete.clone());
         } else {
             let source = (arg.source_caller.clone(), arg.source_param.clone());
-            match edges.iter_mut().find(|(held, _)| *held == slot) {
-                Some((_, sources)) => {
-                    if !sources.contains(&source) {
-                        sources.push(source);
-                    }
+            if !linked.insert((slot.clone(), source.clone())) {
+                continue;
+            }
+            match edge_at.get(&slot) {
+                Some(&at) => edges[at].1.push(source),
+                None => {
+                    edge_at.insert(slot.clone(), edges.len());
+                    edges.push((slot, vec![source]));
                 }
-                None => edges.push((slot, vec![source])),
             }
         }
     }
@@ -142,7 +148,7 @@ pub fn finalize(view: &View<'_>, flows: &[&FileFlow]) -> Vec<Row> {
             .unwrap_or(&empty_site)
     };
     // `_emit_callable_param_calls`.
-    for (func_qn, _) in &param_names {
+    for &(func_qn, _) in &param_names {
         let Some(invoked) = view.index.go.callable_params.get(func_qn) else {
             continue;
         };
