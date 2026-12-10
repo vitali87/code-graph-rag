@@ -17,18 +17,20 @@ as a fresh index does. A held name cannot move, though, so a file whose
 name the run's edits can move re-parses with them, in walk order:
 
 - one with a stored definition sharing its natural name with a stored
-  definition of a file the run edits, deletes or renames the module of:
-  the name it lost or took may come back (`partners`);
-- one holding a name a definition of an edited or added file now takes
+  definition of a file the run re-parses: the name it lost or took may
+  come back (`partners`);
+- one holding a name a definition of a re-parsed file now takes
   (`GraphUpdater._probe_held_names`): its holder may be walked after that
   file, and then has to give the name up. Which names a file declares now is
-  known only once its definitions are registered, so those files register
-  first in a throwaway registry holding the same names, before the run
-  writes anything, and only the files with another file's stored name under
-  their module, the only place one of theirs can land.
+  known only once its definitions are registered, so the run's files
+  register first in a throwaway registry holding the same names, before
+  the run writes anything; only the files with another file's stored name
+  under their module, the only place one of theirs can land.
 
-Neither can move another file's name in turn: the holder re-parses
-unchanged, and its other names sit beside the stored ones they always did.
+A file brought in moves names in turn: once `Core/__init__.py`'s nested
+class `Helper` takes the plain name, so does its method, `Helper.M`, which
+`Core/Util/Helper.py` holds. So both rules run again from the files each
+round brings in, to a fixpoint (`GraphUpdater._name_partner_keys`).
 """
 
 from bisect import bisect_left
@@ -76,6 +78,8 @@ class NamePartners:
     the module of (`touched`), and the definitions the graph stores for them
     by qualified name and path, read before any of them is deleted.
 
+    Every query takes `reparsed`, the files the run re-parses so far: only
+    the walked files outside it hold their names through the run.
     `entangled` collects both sides of every pair found.
     """
 
@@ -84,56 +88,60 @@ class NamePartners:
     rows: Sequence[ResultRow]
     touched: frozenset[str]
     entangled: set[str] = field(default_factory=set)
-    _by_natural: dict[str, set[str]] | None = field(
+    _paths_by_natural: dict[str, set[str]] | None = field(
         default=None, init=False, repr=False
     )
-    _touched_by_natural: dict[str, set[str]] = field(
+    _naturals_by_path: dict[str, set[str]] = field(
         default_factory=dict, init=False, repr=False
     )
     _naturals: list[str] = field(default_factory=list, init=False, repr=False)
 
     def _index(self) -> dict[str, set[str]]:
-        # The unchanged walked files' stored names, by natural name.
-        if self._by_natural is None:
-            walked = set(self.keys) - self.touched
-            self._by_natural = {}
+        # The walked files' stored names by natural name, and every stored
+        # file's natural names (a deleted file's among them).
+        if self._paths_by_natural is None:
+            walked = set(self.keys)
+            self._paths_by_natural = {}
             for row in self.rows:
                 qn = row.get(cs.KEY_QUALIFIED_NAME)
                 path = row.get(cs.KEY_PATH)
                 if not isinstance(qn, str) or not isinstance(path, str):
                     continue
-                if path in self.touched:
-                    self._touched_by_natural.setdefault(natural_qn(qn), set()).add(path)
-                elif path in walked:
-                    self._by_natural.setdefault(natural_qn(qn), set()).add(path)
-            self._naturals = sorted(self._by_natural)
-        return self._by_natural
+                natural = natural_qn(qn)
+                self._naturals_by_path.setdefault(path, set()).add(natural)
+                if path in walked:
+                    self._paths_by_natural.setdefault(natural, set()).add(path)
+            self._naturals = sorted(self._paths_by_natural)
+        return self._paths_by_natural
 
-    def partners(self) -> set[str]:
-        """The unchanged files with a stored definition sharing its natural
-        name with a stored definition of a touched file."""
+    def partners(self, sources: Iterable[str], reparsed: Collection[str]) -> set[str]:
+        """The walked files outside `reparsed` with a stored definition
+        sharing its natural name with a stored definition of a file at
+        `sources`."""
         by_natural = self._index()
+        skip = frozenset(reparsed)
         found: set[str] = set()
-        for natural, sources in self._touched_by_natural.items():
-            self._pair(sources, by_natural.get(natural, set()), found)
+        for source in sources:
+            for natural in self._naturals_by_path.get(source, ()):
+                self._pair({source}, by_natural.get(natural, set()) - skip, found)
         return found
 
-    def to_probe(self, keys: Iterable[str]) -> list[str]:
-        """The touched files at `keys` with another file's stored name under
-        their module: only there can a name one of theirs takes be held."""
-        self._index()
+    def to_probe(self, keys: Iterable[str], reparsed: Collection[str]) -> list[str]:
+        """The files at `keys` with a stored name of a walked file outside
+        `reparsed` under their module: only there can a name one of theirs
+        takes be held."""
+        by_natural = self._index()
+        skip = frozenset(reparsed)
         return [
             key
             for key in keys
-            if key in self.touched
-            and next(
-                _under(
+            if any(
+                by_natural[natural] - skip
+                for natural in _under(
                     self._naturals,
                     f"{base_module_qn(Path(key), self.project_name)}{cs.SEPARATOR_DOT}",
-                ),
-                None,
+                )
             )
-            is not None
         ]
 
     def held(self, reparsed: Collection[str]) -> frozenset[str]:
@@ -148,13 +156,16 @@ class NamePartners:
             and path not in reparsed
         )
 
-    def holders(self, taken: Iterable[str], probed: Collection[str]) -> set[str]:
-        """The unchanged files holding a name in `taken`, the held names the
-        `probed` files' definitions met."""
+    def holders(
+        self, taken: Iterable[str], probed: Collection[str], reparsed: Collection[str]
+    ) -> set[str]:
+        """The walked files outside `reparsed` holding a name in `taken`, the
+        held names the `probed` files' definitions met."""
         by_natural = self._index()
+        skip = frozenset(reparsed)
         found: set[str] = set()
         for natural in taken:
-            self._pair(set(probed), by_natural.get(natural, set()), found)
+            self._pair(set(probed), by_natural.get(natural, set()) - skip, found)
         return found
 
     def _pair(self, sources: set[str], partners: set[str], found: set[str]) -> None:

@@ -403,15 +403,24 @@ def test_a_file_sharing_a_stored_name_with_a_changed_file_is_its_partner() -> No
     # Whatever the language, and whichever holds the plain name: the name
     # comes back to the other once the changed file's goes.
     partners = _partners("Core/Util/T.go")
-    assert partners.partners() == {"Core/methods.go"}
+    assert partners.partners({"Core/Util/T.go"}, {"Core/Util/T.go"}) == {
+        "Core/methods.go"
+    }
     assert partners.entangled == {"Core/Util/T.go", "Core/methods.go"}
-    assert _partners("Core/Util.go").partners() == {"Core.cs"}
-    assert _partners("Core/x.go", "README.md").partners() == set()
+    assert _partners().partners({"Core/Util.go"}, {"Core/Util.go"}) == {"Core.cs"}
+    # A file the run re-parses already is no partner to look for.
+    assert _partners().partners({"Core/Util.go"}, {"Core/Util.go", "Core.cs"}) == set()
+    quiet = {"Core/x.go", "README.md"}
+    assert _partners().partners(quiet, quiet) == set()
 
 
 def test_only_a_file_with_another_files_name_under_its_module_is_probed() -> None:
     touched = ("Core/Util/T.go", "Core/x.go", "Other.cs", "Core.cs")
-    assert _partners(*touched).to_probe(touched) == ["Core/Util/T.go", "Core.cs"]
+    partners = _partners(*touched)
+    assert partners.to_probe(touched, set(touched)) == ["Core/Util/T.go", "Core.cs"]
+    # Once every file holding a name under its module re-parses too, a
+    # file has none left to take.
+    assert partners.to_probe(["Core/Util/T.go"], {*touched, "Core/methods.go"}) == []
 
 
 def test_a_held_name_a_probed_file_takes_brings_in_its_holder() -> None:
@@ -419,9 +428,9 @@ def test_a_held_name_a_probed_file_takes_brings_in_its_holder() -> None:
     held = partners.held({"Core/Util/T.go"})
     assert "proj.Core.Util.T.M@3" in held
     assert "proj.Core.Util.T.M" not in held
-    assert partners.holders({"proj.Core.Util.T.M"}, {"Core/Util/T.go"}) == {
-        "Core/methods.go"
-    }
+    assert partners.holders(
+        {"proj.Core.Util.T.M"}, {"Core/Util/T.go"}, {"Core/Util/T.go"}
+    ) == {"Core/methods.go"}
     assert partners.entangled == {"Core/Util/T.go", "Core/methods.go"}
 
 

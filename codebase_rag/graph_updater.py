@@ -7385,27 +7385,70 @@ class GraphUpdater:
         self,
         partners: NamePartners,
         entries: Sequence[tuple[Path, str, bool, bytes]],
+        eligible_by_key: Mapping[str, Path],
     ) -> set[str]:
         """The unchanged files whose names the files the run edits, adds,
-        deletes or renames the module of can move (name_partners.py)."""
+        deletes or renames the module of can move (name_partners.py).
+
+        Found to a fixpoint: a file brought in re-parses with names that can
+        move too, a nested class's method once the class takes the plain
+        name, so each round looks again from the files it brought in, and
+        probes every file of the run so far as one walk-ordered pass. It
+        ends once a round brings in nothing, within the number of files.
+        """
         if self._is_full_build:
             return set()
-        found = partners.partners()
-        probed = set(partners.to_probe(key for _path, key, _new, _data in entries))
-        if probed:
-            taken = self._probe_held_names(
-                [entry for entry in entries if entry[1] in probed],
-                partners.held(partners.touched | found),
+        walk_order = {key: index for index, key in enumerate(eligible_by_key)}
+        changed = {key: (path, data) for path, key, _new, data in entries}
+        reparsed = set(partners.touched)
+        sources: set[str] = set(partners.touched)
+        while sources:
+            joined = partners.partners(sources, reparsed)
+            reparsed |= joined
+            probed = partners.to_probe(
+                sorted(reparsed & walk_order.keys(), key=walk_order.__getitem__),
+                reparsed,
             )
-            found |= partners.holders(taken, probed)
-        return found
+            taken = (
+                self._probe_held_names(
+                    self._probe_sources(probed, changed, eligible_by_key),
+                    partners.held(reparsed),
+                )
+                if probed
+                else frozenset()
+            )
+            held_by = partners.holders(taken, probed, reparsed)
+            reparsed |= held_by
+            sources = joined | held_by
+        return reparsed - partners.touched
+
+    def _probe_sources(
+        self,
+        keys: Sequence[str],
+        changed: Mapping[str, tuple[Path, bytes]],
+        eligible_by_key: Mapping[str, Path],
+    ) -> list[tuple[Path, bytes]]:
+        """What each file at `keys` is probed with, in order: a changed file's
+        bytes as this run read them, another's as they are on disk."""
+        sources: list[tuple[Path, bytes]] = []
+        for key in keys:
+            if key in changed:
+                sources.append(changed[key])
+                continue
+            path = eligible_by_key[key]
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            sources.append((path, self._delombok_overlay.get(key, raw)))
+        return sources
 
     def _probe_held_names(
         self,
-        entries: Sequence[tuple[Path, str, bool, bytes]],
+        sources: Sequence[tuple[Path, bytes]],
         held: frozenset[str],
     ) -> frozenset[str]:
-        """The `held` names the definitions of `entries` take, registered as
+        """The `held` names the definitions of `sources` take, registered as
         the run's definition pass will register them but into a registry and
         processors of their own, which nothing reads afterwards.
 
@@ -7435,7 +7478,7 @@ class GraphUpdater:
         # sees them, so each probed module is named as it will be.
         factory.module_qn_to_file_path.update(self.factory.module_qn_to_file_path)
         structure = self.factory.structure_processor.structural_elements
-        for filepath, _key, _new, data in entries:
+        for filepath, data in sources:
             route = self._route(filepath)
             if route.tier == cs.FileTier.TREE_SITTER and route.language is not None:
                 factory.definition_processor.process_file(
@@ -9181,7 +9224,7 @@ class GraphUpdater:
             self._read_definition_rows(),
             frozenset({*present, *deleted_before_parse, *siblings}),
         )
-        named = self._name_partner_keys(partners, scan.changed_entries)
+        named = self._name_partner_keys(partners, scan.changed_entries, eligible_by_key)
         added_entries, modified_entries = _added_and_modified_entries(
             scan.changed_entries, is_full_build
         )
