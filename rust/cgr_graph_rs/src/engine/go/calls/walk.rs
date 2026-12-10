@@ -11,7 +11,7 @@ use super::infer::{
     self, binding_scopes, call_var_bindings, callee_segments, children, declared_type_at, field,
     infer_value_type, local_bindings, local_variable_types, name_text, named_children,
     span_bindings, text, type_identifier_text, unparenthesized, written_type_text, Bindings,
-    SpanBinding, ValueType, UNTYPED,
+    DeclaredTypes, SpanBinding, ValueType, UNTYPED,
 };
 use super::resolve::{Callee, Locals, Resolution, Resolver};
 use super::view::{container_of_or_empty, last, View, DOT};
@@ -284,16 +284,16 @@ fn returned_names(node: Node<'_>, source: &[u8]) -> Vec<String> {
 
 /// The caller's value types for its span bindings (`value_type` and
 /// `span_type` of `collect_go_span_bindings`).
-struct SpanTyper<'x, 'r, 'v, 'a, 't> {
-    resolver: std::cell::RefCell<&'x mut Resolver<'v, 'a>>,
-    _r: std::marker::PhantomData<&'r ()>,
+struct SpanTyper<'x, 'v, 'a, 't> {
+    resolver: &'x Resolver<'v, 'a>,
     module_qn: &'x str,
     var_types: &'x Locals,
     bindings: &'x Bindings<'t>,
     source: &'x [u8],
+    declared: DeclaredTypes,
 }
 
-impl ValueType for SpanTyper<'_, '_, '_, '_, '_> {
+impl ValueType for SpanTyper<'_, '_, '_, '_> {
     fn value_type(&self, value: Node<'_>) -> Option<String> {
         if let Some(typed) = infer_value_type(value, self.source) {
             return Some(typed);
@@ -312,24 +312,22 @@ impl ValueType for SpanTyper<'_, '_, '_, '_, '_> {
                 self,
                 self.source,
             ) {
-                let in_scope = self
-                    .resolver
-                    .borrow()
-                    .go_span_type(&declared, self.module_qn);
+                let in_scope = self.resolver.go_span_type(&declared, self.module_qn);
                 if !in_scope.is_empty() {
                     infer::set(&mut receiver_types, segments[0].clone(), in_scope);
                 }
             }
         }
         self.resolver
-            .borrow_mut()
             .go_call_return_type(&segments, self.module_qn, &receiver_types)
     }
 
     fn span_type(&self, type_name: &str) -> String {
-        self.resolver
-            .borrow()
-            .go_span_type(type_name, self.module_qn)
+        self.resolver.go_span_type(type_name, self.module_qn)
+    }
+
+    fn declared_types(&self) -> &DeclaredTypes {
+        &self.declared
     }
 }
 
@@ -625,14 +623,14 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         let module_qn = self.module_qn.clone();
         let spans = {
             let typer = SpanTyper {
-                resolver: std::cell::RefCell::new(&mut *self.resolver),
-                _r: std::marker::PhantomData,
+                resolver: &*self.resolver,
                 module_qn: &module_qn,
                 var_types: &locals,
                 bindings: &bindings,
                 source: self.source,
+                declared: DeclaredTypes::default(),
             };
-            span_bindings(caller.node, &typer, self.source)
+            span_bindings(caller.node, &bindings, &typer, self.source)
         };
         caller.locals = Some(locals);
         caller.spans = spans;

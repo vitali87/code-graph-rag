@@ -56,6 +56,25 @@ _CHILD_TIMEOUT_SECONDS = 300
 _GO_TYPES_MODULE = "module example.com/m\n\ngo 1.22\n"
 _UNFETCHED = "yaml"
 
+
+def _nested_redeclarations(depth: int) -> str:
+    """`depth` blocks nested in one function, each redeclaring `x` from the
+    enclosing block's `x`: `x` is `T<n>` in block `n`."""
+    parts = ["package n\n\n"]
+    for n in range(depth + 1):
+        parts.append(
+            f"type T{n} struct{{}}\n\nfunc (T{n}) Next() T{n + 1} "
+            f"{{ return T{n + 1}{{}} }}\n\nfunc (T{n}) Mark() {{}}\n\n"
+        )
+    parts.append("func Walk() {\n\tx := T0{}\n\tx.Mark()\n")
+    for n in range(1, depth + 1):
+        indent = "\t" * n
+        parts.append(f"{indent}{{\n{indent}\tx := x.Next()\n{indent}\tx.Mark()\n")
+    parts.extend("\t" * n + "}\n" for n in range(depth, 0, -1))
+    parts.append("}\n")
+    return "".join(parts)
+
+
 CALL_CORNERS: dict[str, dict[str, str]] = {
     "bare_never_method": {
         "w/w.go": (
@@ -260,6 +279,9 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
         ),
         "Core/x.go": "package util\n\nfunc Other() {\n\tHelper()\n\tf := Helper\n\tf()\n}\n",
     },
+    # Each block's `x := x.Next()` reads the enclosing block's `x`, whose
+    # type is inferred once per caller (PR #3950 review).
+    "nested_redeclarations": {"n/n.go": _nested_redeclarations(8)},
     # A sibling file's result types each package's local, from the one
     # table of free functions a run builds (PR #3950 review).
     "sibling_results": {

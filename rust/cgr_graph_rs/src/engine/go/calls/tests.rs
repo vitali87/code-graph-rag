@@ -916,3 +916,44 @@ fn a_factory_in_a_chain_is_its_package_s_function_by_name() {
         .any(|edge| edge.starts_with("proj.q.use.Use")
             && (edge.contains("V.Run") || edge.contains("W.Run"))));
 }
+
+// Each block's `x := x.Next()` reads the enclosing block's `x`, whose type
+// is inferred once per caller (#3950 review).
+
+/// `depth` blocks nested in one function, each redeclaring `x` from the
+/// enclosing block's `x` and marking it: `x` is `T<depth>` in block `depth`.
+fn nested_redeclarations(depth: usize) -> String {
+    let mut text = String::from("package n\n\n");
+    for level in 0..=depth {
+        text.push_str(&format!(
+            "type T{level} struct{{}}\n\nfunc (T{level}) Next() T{} {{ return T{}{{}} }}\n\n\
+             func (T{level}) Mark() {{}}\n\n",
+            level + 1,
+            level + 1
+        ));
+    }
+    text.push_str("func Walk() {\n\tx := T0{}\n\tx.Mark()\n");
+    for level in 1..=depth {
+        let indent = "\t".repeat(level);
+        text.push_str(&format!(
+            "{indent}{{\n{indent}\tx := x.Next()\n{indent}\tx.Mark()\n"
+        ));
+    }
+    for level in (1..=depth).rev() {
+        text.push_str(&format!("{}}}\n", "\t".repeat(level)));
+    }
+    text.push_str("}\n");
+    text
+}
+
+#[test]
+fn each_nested_redeclaration_reads_the_enclosing_one() {
+    let depth = 40;
+    let text = nested_redeclarations(depth);
+    let found = calls("nested", &[("n/n.go", text.as_str())]);
+
+    for level in 0..=depth {
+        let edge = format!("proj.n.n.Walk -CALLS-> proj.n.n.T{level}.Mark [exact]");
+        assert!(has(&found, &edge), "{edge}: {:?}", edges(&found));
+    }
+}
