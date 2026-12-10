@@ -6,14 +6,15 @@ another file can hold a name under a Go module's: `Core.cs`'s
 `namespace Util { class Helper }` is `proj.Core.Util.Helper`, the name
 `func Helper` of `Core/Util.go` derives too. A fresh index registers in
 walk order, receiver methods after every function and type, so the class
-keeps the name and the function takes `Helper@3`. A sync re-parses only
-some files and reads the others' definitions back after its re-parse, so a
-re-parsed Go function found the name free, and a Go file it did not
-re-parse kept whatever name a holder added, edited or deleted beside it
-had left it.
+keeps the name and the function takes `Helper@3`.
 
-The two are named against each other both ways, so a sync re-parses them
-together, in walk order, as a fresh index registers them:
+A sync holds the names the files it does not re-parse keep
+(`GraphUpdater._hold_unparsed_names`), so a re-parsed definition meets
+them as a fresh index does. A held name cannot move, though, and a Go file
+and a holder name each other both ways: the function took the name back
+once `Core.cs` went, and a holder walked after the Go file
+(`Core/__init__.py`) gives its name up once the function appears. So a sync
+re-parses the two together, in walk order, as a fresh index registers them:
 
 - a Go file it re-parses brings in every file the graph says holds a
   definition under its module's name, whatever their language;

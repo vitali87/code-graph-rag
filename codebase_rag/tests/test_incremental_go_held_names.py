@@ -21,6 +21,7 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.checkout_state import state_file
+from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.go_name_holders import GoNameHolders
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.test_incremental_interface_skip import (
@@ -268,3 +269,20 @@ def test_only_a_file_in_another_language_brings_in_the_go_files_under_it() -> No
     # which never take a function's or a type's name.
     assert names.go_files_under(["Core/Util.go"]) == set()
     assert names.go_files_under(["Other.cs", "README.md"]) == set()
+
+
+def test_a_name_an_unparsed_file_holds_takes_the_line_variant() -> None:
+    registry = FunctionRegistryTrie()
+    registry.hold_unparsed(frozenset({"proj.Core.Util.Helper"}))
+    assert registry.register_unique_qn("proj.Core.Util.Helper", 4) == (
+        "proj.Core.Util.Helper@4"
+    )
+    assert registry.variants("proj.Core.Util.Helper") == [
+        "proj.Core.Util.Helper",
+        "proj.Core.Util.Helper@4",
+    ]
+    # Lifted once the graph is read back: the holder is an entry by then.
+    registry.hold_unparsed(frozenset())
+    assert registry.register_unique_qn("proj.Core.Util.Use", 6) == (
+        "proj.Core.Util.Use"
+    )

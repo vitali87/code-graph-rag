@@ -1521,6 +1521,13 @@ CYPHER_MEMBER_OWNER_PATHS = (
     "OR m.qualified_name STARTS WITH $project_prefix) "
     "RETURN DISTINCT m.path AS path"
 )
+# Every definition's qualified name and file, for the names a sync's
+# re-parsed files must meet as a fresh index meets them (issue #3946).
+CYPHER_PROJECT_DEFINITION_QNS = (
+    f"MATCH (n) WHERE {_REGISTERED_DEFINITION}"
+    "AND n.qualified_name STARTS WITH $project_prefix "
+    "RETURN n.qualified_name AS qualified_name, n.path AS path"
+)
 # The definitions declared at $paths, by qualified name: a Go definition
 # registers under its `@line` variant when one of them already holds its
 # name, so a sync re-parses those files with it (go_name_holders.py).

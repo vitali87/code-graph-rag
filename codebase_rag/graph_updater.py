@@ -5026,6 +5026,9 @@ class GraphUpdater:
         # into files that were not re-parsed still resolve and their edges are
         # re-emitted. Without this, editing one file drops cross-file CALLS /
         # INSTANTIATES into any unchanged file (issue #532, outbound half).
+        # Read back below, as entries: the hold kept them through the
+        # definition pass and the deferred Go methods only.
+        self.function_registry.hold_unparsed(frozenset())
         if not isinstance(self.ingestor, QueryProtocol):
             return
         self._go_clauses_read.clear()
@@ -9255,6 +9258,7 @@ class GraphUpdater:
         # earlier run's, also holds names no file of this run claimed
         # (docs/reports/PHASE2_FRAME.md, section 10).
         modules_fresh = not self.factory.definition_processor.module_qn_to_file_path
+        self._hold_unparsed_names(eligible_by_key)
         with Progress(
             SpinnerColumn(),
             TextColumn(ls.PROGRESS_INDEXING_LABEL),
@@ -10234,6 +10238,45 @@ class GraphUpdater:
                 and cached_relative_path(filepath, self.repo_path).as_posix()
                 in self._cpp_frontend_covered,
             )
+
+    def _hold_unparsed_names(self, eligible_by_key: Mapping[str, Path]) -> None:
+        """Hold every name the walked files this run does not re-parse keep
+        in the graph, until it is read back after the definition pass.
+
+        A fresh index registers the files in walk order and receiver methods
+        after them all, so a definition meets every name registered before
+        it. A file left unparsed kept the name it was given beside the
+        others, so a re-parsed definition meets it as held. Each holder
+        whose name has to move with this run's files re-parses with them
+        (`go_name_holders.py`), and then holds nothing here.
+        """
+        registry = self.function_registry
+        registry.hold_unparsed(frozenset())
+        if self._is_full_build or not isinstance(self.ingestor, QueryProtocol):
+            return
+        # A failed read raises: unread, a re-parsed definition takes a name an
+        # unchanged one holds under a completed hash commit, and the
+        # rehydration this stands in for aborts an incremental run too.
+        rows = self._registered_rows(
+            self._owned_rows(
+                self.ingestor.fetch_all(
+                    cs.CYPHER_PROJECT_DEFINITION_QNS,
+                    {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT},
+                ),
+                cs.KEY_QUALIFIED_NAME,
+            )
+        )
+        reparsed = self._reparsed_file_keys
+        registry.hold_unparsed(
+            frozenset(
+                qn
+                for row in rows
+                if isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str)
+                and isinstance(path := row.get(cs.KEY_PATH), str)
+                and path in eligible_by_key
+                and path not in reparsed
+            )
+        )
 
     def _clear_go_entangled_state(
         self,
