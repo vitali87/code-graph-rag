@@ -233,12 +233,15 @@ def go_index(
 def go_link(
     held: GoIndexHandle,
     imports: Mapping[str, Mapping[str, str]],
+    others: Sequence[tuple[str, str]],
     facts: GoFacts,
 ) -> GoLinkParts:
     """The engine's join and interface link over the index it read for a
     run (`held`), at stage 6: `imports` are the Go modules' import maps as
-    the run holds them then, and `facts` the type checker's. Raises
-    `RuntimeError` when the extension holds no Go engine."""
+    the run holds them then, `others` what other languages hold under the
+    Go modules' names (`other_definitions`), and `facts` the type
+    checker's. Raises `RuntimeError` when the extension holds no Go
+    engine."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_GO_LINK):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
@@ -255,6 +258,7 @@ def go_link(
     ) = made.go_link(
         held,
         [(module_qn, list(mapping.items())) for module_qn, mapping in imports.items()],
+        others,
         [
             (
                 (pair.impl_file, pair.impl_line, pair.impl_col),
@@ -365,6 +369,24 @@ def held_names(into: GoRegistries) -> list[HeldName]:
         if qn not in declared
     }
     return [into.registry.held_name(qn) for qn in sorted(under)]
+
+
+def other_definitions(into: GoRegistries) -> list[tuple[str, str]]:
+    """What other languages hold directly under a Go module's name, each
+    `(qualified name, label)`, as the run's registry holds it at stage 6.
+    Python's link finds a declaration by name and reads its label in that
+    one registry, so a C# class `proj.Core.Util.Reader` of `namespace Util`
+    in `Core.cs` is a declaration of Go's package of `Core/Util.go` to it:
+    an embed `Reader` there means it as well as Go's own. The engine's link
+    takes them in (`link::Others`) and drops any it registered itself."""
+    go_modules = _go_modules(into)
+    declared = _declared_in(into, go_modules)
+    return [
+        (qn, label)
+        for module_qn in sorted(go_modules)
+        for qn, label in into.registry.find_with_prefix(module_qn)
+        if qn not in declared and qn.rpartition(cs.SEPARATOR_DOT)[0] == module_qn
+    ]
 
 
 def _replace_in_place[V](

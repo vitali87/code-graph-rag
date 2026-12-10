@@ -486,12 +486,14 @@ class Engine(Protocol):
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
     # join and the interface link at stage 6, on the index `go_index` read,
-    # given each Go module's imports as the run holds them then and the type
-    # checker's facts.
+    # given each Go module's imports and every definition directly under a
+    # Go module's name `(qn, label)` as the run holds them then, and the
+    # type checker's facts.
     def go_link(
         self,
         index: GoIndexHandle,
         imports: Sequence[tuple[str, Sequence[tuple[str, str]]]],
+        others: Sequence[tuple[str, str]],
         implements: Sequence[tuple[GoPosition, GoPosition]],
         analysed: Sequence[str],
         checked: Sequence[str],

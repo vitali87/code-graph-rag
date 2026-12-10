@@ -781,11 +781,13 @@ impl PyEngine {
     /// Stages 5 and 6 for Go over `index`, the one `go_index` handed back:
     /// the type checker's proven pairs joined by position and the interface
     /// link (`engine::go::link`). `imports` are each Go module's import map
-    /// as the run holds it at stage 6, `implements` each proven pair as two
-    /// `(file, line, column)` positions (the implementer's, the
-    /// interface's), `analysed` the module roots the type checker analysed,
-    /// `checked` the files it type-checked and `compared` the declarations it
-    /// compared. Crosses as `GoLinkParts`' fields (`go_engine.py`): the
+    /// as the run holds it at stage 6, `others` every definition directly
+    /// under a Go module's name in the run's registry then, each `(qualified
+    /// name, label)` (`link::Others` keeps other languages'), `implements`
+    /// each proven pair as two `(file, line, column)` positions (the
+    /// implementer's, the interface's), `analysed` the module roots the type
+    /// checker analysed, `checked` the files it type-checked and `compared`
+    /// the declarations it compared. Crosses as `GoLinkParts`' fields (`go_engine.py`): the
     /// relationship rows `(start label, start qn, rel_type, end label, end
     /// qn, properties or None)` and the node rows `(label, properties)`, in
     /// the order Python writes them, then the proven and guessed pairs, each
@@ -798,6 +800,7 @@ impl PyEngine {
         py: Python<'py>,
         index: &PyGoIndex,
         imports: Vec<(String, Vec<(String, String)>)>,
+        others: Vec<(String, String)>,
         implements: Vec<((String, usize, usize), (String, usize, usize))>,
         analysed: Vec<String>,
         checked: Vec<String>,
@@ -814,11 +817,13 @@ impl PyEngine {
             compared,
         };
         let found = py.detach(|| {
+            let others = link::Others::new(&index.index, others);
             link::link(
                 &index.index,
                 &index.root,
                 &index.project_name,
                 &imports,
+                &others,
                 &facts,
             )
         });
