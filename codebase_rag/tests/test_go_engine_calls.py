@@ -38,6 +38,7 @@ from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.go_frontend import go_frontend_available
+from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
 from codebase_rag.tests.test_engine_go import _go_snippets
 from codebase_rag.tests.test_go_engine_index import _write
 from codebase_rag.tests.test_go_engine_interfaces import (
@@ -270,6 +271,21 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
         ),
         "Core/x.go": "package util\n\nfunc Other() T { return T{N: 2} }\n",
     },
+}
+
+
+# A dispatcher `.cgr.toml` declares, naming a SQL routine and a Go function
+# in its first argument.
+STRING_DISPATCH: dict[str, str] = {
+    STRING_CALL_CONFIG: '[[string_calls]]\ncallee = "callProc"\narg_index = 0\n',
+    "db/app.sql": (
+        "CREATE FUNCTION app.refresh() RETURNS void AS $$ BEGIN END; $$ "
+        "LANGUAGE plpgsql;\n"
+    ),
+    "w/w.go": (
+        "package w\n\nfunc callProc(name string) {}\n\nfunc reload() {}\n\n"
+        'func Run() {\n\tcallProc("app.refresh")\n\tcallProc("reload")\n}\n'
+    ),
 }
 
 
@@ -510,6 +526,25 @@ class TestTheRunTakesTheEnginesCalls:
         Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
 
         assert called.made == []
+
+    def test_a_declared_string_dispatch_keeps_pythons_pass(
+        self, tmp_path: Path, called: Calls
+    ) -> None:
+        # Python's pass adds an edge to what a declared dispatcher names in a
+        # string beside the edge to the dispatcher; the engine has no such
+        # edge, so such a run walks Go's calls in Python (PR #3950 review).
+        repo = _write(tmp_path / "repo", STRING_DISPATCH)
+
+        python, rust = _both(repo, tmp_path)
+
+        caller = '"demo.w.w.Run"'
+        for routine in ('"demo.db.app.app.refresh"', '"demo.w.w.reload"'):
+            assert any(
+                "\tCALLS\t" in line and caller in line and routine in line
+                for line in python.graph
+            )
+        _assert_same(python, rust)
+        assert called.of(rust) == []
 
     def test_a_file_it_cannot_read_again_is_marked_for_the_next_sync(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls

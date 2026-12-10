@@ -10922,11 +10922,14 @@ class GraphUpdater:
         """An empty list to gather the run's Go files in when the Rust engine
         walks their calls (go_engine.py): a full build whose Go index and link
         were the engine's, with the I/O group, whose walks read Go's trees in
-        Python until step 9 of phase 3, off. None on any other run."""
+        Python until step 9 of phase 3, off, and no `[[string_calls]]`
+        dispatcher declared, whose edges to the routine a string names only
+        Python's pass emits (CodeRabbit, PR #3950). None on any other run."""
         if (
             self._go_engine_calls is None
             or only is not None
             or self.capture.enabled_rels & cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.IO]
+            or self.factory.call_processor.declares_string_calls
         ):
             return None
         return []
