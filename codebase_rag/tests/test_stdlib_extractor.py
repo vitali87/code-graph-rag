@@ -1139,3 +1139,94 @@ class TestStdlibExtractorStaticSafety:
         assert ans == "go version go1.26"
         kwargs = mock_run.call_args.kwargs
         assert kwargs["env"][cs.GO_ENV_GOTOOLCHAIN] == cs.GO_ENV_GOTOOLCHAIN_LOCAL
+
+    def test_dunder_all_only_subpackages_resolve_as_submodules(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        pkg = site_dir / "myxml"
+        (pkg / "etree").mkdir(parents=True)
+        (pkg / "etree" / "__init__.py").write_text("", encoding="utf-8")
+        (pkg / "main.py").write_text("def main(): pass\n", encoding="utf-8")
+        (pkg / "__init__.py").write_text(
+            "from .main import main\n__all__ = ['etree', 'main', 'dynamic_fn']\n",
+            encoding="utf-8",
+        )
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor()
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path("xml.etree", cs.SupportedLanguage.PYTHON)
+                == "xml.etree"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "unittest.main", cs.SupportedLanguage.PYTHON
+                )
+                == "unittest"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "myxml.etree", cs.SupportedLanguage.PYTHON
+                )
+                == "myxml.etree"
+            )
+            assert (
+                extractor.extract_module_path("myxml.main", cs.SupportedLanguage.PYTHON)
+                == "myxml"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "myxml.dynamic_fn", cs.SupportedLanguage.PYTHON
+                )
+                == "myxml"
+            )
+
+    def test_installed_namespace_package_keeps_full_module_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        repo_dir = tmp_path / "repo"
+        repo_dir.mkdir()
+        cloud_dir = site_dir / "google" / "cloud"
+        cloud_dir.mkdir(parents=True)
+        (cloud_dir / "storage.py").write_text(
+            "class Client: pass\ndef connect(): pass\n", encoding="utf-8"
+        )
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor(repo_path=repo_dir, project_name="demo")
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "google.cloud.storage", cs.SupportedLanguage.PYTHON
+                )
+                == "google.cloud.storage"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "google.cloud.storage.connect", cs.SupportedLanguage.PYTHON
+                )
+                == "google.cloud.storage"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "google.cloud.storage.Client", cs.SupportedLanguage.PYTHON
+                )
+                == "google.cloud.storage"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "missing_pkg.sub.func", cs.SupportedLanguage.PYTHON
+                )
+                == "missing_pkg.sub"
+            )

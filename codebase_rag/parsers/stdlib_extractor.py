@@ -57,13 +57,11 @@ def _collect_assign_exports(
         if literals:
             var_strings[target.id] = set(literals)
         if target.id == cs.PY_DUNDER_ALL:
-            names.update(literals)
             all_names.update(literals)
 
 
 def _collect_all_method_call(
     node: ast.Expr,
-    names: set[str],
     all_names: set[str],
     var_strings: dict[str, set[str]],
 ) -> None:
@@ -78,14 +76,12 @@ def _collect_all_method_call(
         return
     if call.func.attr == "extend":
         extra = _extract_string_literals(call.args[0], var_strings)
-        names.update(extra)
         all_names.update(extra)
     elif (
         call.func.attr == "append"
         and isinstance(call.args[0], ast.Constant)
         and isinstance(call.args[0].value, str)
     ):
-        names.add(call.args[0].value)
         all_names.add(call.args[0].value)
 
 
@@ -127,10 +123,9 @@ def _collect_stmt_exports(
                 target_name == cs.PY_DUNDER_ALL
             ):
                 extra = _extract_string_literals(node.value, var_strings)
-                names.update(extra)
                 all_names.update(extra)
             case ast.Expr():
-                _collect_all_method_call(node, names, all_names, var_strings)
+                _collect_all_method_call(node, all_names, var_strings)
             case ast.ImportFrom():
                 _collect_import_from_exports(node, names, submodules, wildcards)
             case ast.If():
@@ -457,6 +452,13 @@ def _collect_module_exports_recursive(
             )
         )
 
+    # Names listed only in `__all__` (e.g. `xml/__init__.py` listing `etree`)
+    # may name subpackages rather than leaf entities; keep them in wildcard
+    # exports, and only add non-submodule `__all__` entries to `names`.
+    # Explicit bindings (e.g. `from .main import main` in `unittest`) stay in
+    # `names` even when a same-named submodule exists.
+    names.update(all_names - submodules)
+
     # Python `from mod import *` copies `__all__` when statically defined,
     # otherwise public (non-underscore) bindings from `mod`.
     wildcard_exports = (
@@ -486,11 +488,13 @@ def _static_module_info(
 
 
 def _is_known_installed_root(module_name: str) -> bool:
+    if not module_name.isidentifier():
+        return False
     if module_name in sys.stdlib_module_names:
         return True
     roots = _installed_package_roots()
     _, _, exists = _find_module_sources(roots, (module_name,))
-    return exists
+    return exists or any(is_enterable_dir(root / module_name) for root in roots)
 
 
 def _stdlib_module_has_entity(module_parts: tuple[str, ...], entity_name: str) -> bool:
