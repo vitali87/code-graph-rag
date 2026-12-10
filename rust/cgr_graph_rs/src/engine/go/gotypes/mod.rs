@@ -218,6 +218,18 @@ fn run_tool_once(
     }
 }
 
+/// An anchor's path from the repository, and the name its facts record it
+/// by: `.` for the repository's own.
+fn recorded_anchor(repo: &Path, anchor: &Path) -> (String, String) {
+    let prefix = pypath::posix_relative(repo, anchor).unwrap_or_default();
+    let recorded = if prefix.is_empty() {
+        ROOT_ANCHOR.to_owned()
+    } else {
+        prefix.clone()
+    };
+    (prefix, recorded)
+}
+
 /// `run_go_frontend(repo, ignored_dirs)`, once Python has found `go`: the
 /// helper built (or reused), run on each module anchor with the overlay,
 /// and its answers merged.
@@ -236,15 +248,35 @@ pub fn type_facts(request: &Request<'_>) -> Outcome {
     };
     let in_repo = in_repo_modules(request.modules);
     let hidden = overlay::hidden_paths(request.go, request.repo, &anchors, limits, events);
-    let overlay = overlay::overlay_without(&hidden);
     let mut merged = Facts::default();
+    let overlay = match overlay::overlay_without(&hidden) {
+        Ok(overlay) => overlay,
+        Err(why) => {
+            // A load the overlay was to protect may wait on a pipe until
+            // its timeout: none runs, and each module keeps the heuristics.
+            events.warn(
+                events::RUN_FAILED,
+                vec![(
+                    "error",
+                    events::text(format!(
+                        "the overlay keeping {} special files out of its loads could not be written: {why}",
+                        hidden.len()
+                    )),
+                )],
+            );
+            for anchor in &anchors {
+                merged.degraded_modules.push(recorded_anchor(request.repo, anchor).1);
+                events.warn(
+                    events::ANCHOR_DEGRADED,
+                    vec![("anchor", Field::Path(anchor.clone()))],
+                );
+            }
+            outcome.facts = merged;
+            return outcome;
+        }
+    };
     for anchor in &anchors {
-        let prefix = pypath::posix_relative(request.repo, anchor).unwrap_or_default();
-        let recorded = if prefix.is_empty() {
-            ROOT_ANCHOR.to_owned()
-        } else {
-            prefix.clone()
-        };
+        let (prefix, recorded) = recorded_anchor(request.repo, anchor);
         let env = run_env(
             request.ignored_dirs,
             overlay.as_ref().map(|o| o.file.as_path()),

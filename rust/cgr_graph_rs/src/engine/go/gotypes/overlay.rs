@@ -771,19 +771,33 @@ pub(crate) fn absolute_or_as_is(path: PathBuf) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
 }
 
-/// `_overlay_without(paths)`: an overlay file leaving `paths` out of the
-/// helper's build, in a new folder only this user may enter, or `None`
-/// when there are none (or no folder can be made: the run then goes on
-/// without one, as before #3736).
-pub fn overlay_without(paths: &[PathBuf]) -> Option<Overlay> {
-    if paths.is_empty() {
-        return None;
+/// The folders an overlay's folder is tried in, as `tempfile.gettempdir`
+/// tries them: `TMPDIR`, `TEMP` and `TMP` when set, then the system's own,
+/// then the working folder; each absolute, as `tempfile` makes Python's,
+/// since the helper hands the path to `go`, which runs in each anchor's
+/// folder (#3943 review).
+fn temp_bases() -> Vec<PathBuf> {
+    let mut bases: Vec<PathBuf> = ["TMPDIR", "TEMP", "TMP"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    #[cfg(windows)]
+    bases.extend([r"C:\TEMP", r"C:\TMP", r"\TEMP", r"\TMP"].map(PathBuf::from));
+    #[cfg(not(windows))]
+    bases.extend(["/tmp", "/var/tmp", "/usr/tmp"].map(PathBuf::from));
+    if let Ok(cwd) = std::env::current_dir() {
+        bases.push(cwd);
     }
-    // Absolute, as `tempfile` makes Python's: the helper hands the path to
-    // `go`, which runs in each anchor's folder, and a relative TMPDIR
-    // would name a file there instead (#3943 review).
-    let base = absolute_or_as_is(std::env::temp_dir());
+    bases.into_iter().map(absolute_or_as_is).collect()
+}
+
+/// An overlay leaving `paths` out, in a new folder under `base` only this
+/// user may enter; why not, when no folder there can be made or written.
+pub(super) fn overlay_in(base: &Path, paths: &[PathBuf]) -> Result<Overlay, String> {
     let builder = private_folders();
+    let mut why = String::new();
     for _ in 0..100 {
         let count = OVERLAYS.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
@@ -793,14 +807,40 @@ pub fn overlay_without(paths: &[PathBuf]) -> Option<Overlay> {
             "{OVERLAY_DIR_PREFIX}-{}-{count}-{nanos}",
             std::process::id()
         ));
-        if builder.create(&folder).is_err() {
-            continue;
+        if let Err(error) = builder.create(&folder) {
+            why = error.to_string();
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                continue;
+            }
+            return Err(why);
         }
         let file = folder.join(OVERLAY_FILE);
         let overlay = Overlay { folder, file };
-        return fs::write(&overlay.file, overlay_text(paths))
-            .is_ok()
-            .then_some(overlay);
+        return match fs::write(&overlay.file, overlay_text(paths)) {
+            Ok(()) => Ok(overlay),
+            // Dropping it removes the folder.
+            Err(error) => Err(error.to_string()),
+        };
     }
-    None
+    Err(why)
+}
+
+/// `_overlay_without(paths)`: an overlay file leaving `paths` out of the
+/// helper's build, in a new folder only this user may enter, or `None` when
+/// there are none. Each folder `temp_bases` names is tried in turn; when
+/// none takes it, the error says why, and the loads that needed it must not
+/// run, as Python's never do: its `TemporaryDirectory` raises (#3943
+/// review).
+pub fn overlay_without(paths: &[PathBuf]) -> Result<Option<Overlay>, String> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let mut why = String::new();
+    for base in temp_bases() {
+        match overlay_in(&base, paths) {
+            Ok(overlay) => return Ok(Some(overlay)),
+            Err(error) => why = error,
+        }
+    }
+    Err(why)
 }
