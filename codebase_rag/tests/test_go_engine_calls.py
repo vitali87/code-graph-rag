@@ -28,19 +28,23 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, go_engine, index_engine
+from codebase_rag.canonical_graph import canonical
 from codebase_rag.capture import ALL_ENABLED
 from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.index_engine import parse_index_engine
+from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.go_frontend import go_frontend_available
 from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
 from codebase_rag.tests.test_engine_go import _go_snippets
-from codebase_rag.tests.test_go_engine_index import _write
+from codebase_rag.tests.test_go_engine_index import _embedded_graph, _write
 from codebase_rag.tests.test_go_engine_interfaces import (
     Indexed,
     _assert_same,
@@ -610,28 +614,11 @@ class TestTheRunTakesTheEnginesCalls:
     ) -> None:
         # Read by the hash pass, out of reach by stage 7: its calls are
         # missing, so its unchanged hash must not let the next sync skip it
-        # (PR #3950 review). Only this test's own run: `--engine-mode both`
-        # indexes the repository again.
+        # (PR #3950 review).
         repo = _write(tmp_path / "repo", CALL_CORNERS["passed_sibling"])
-        caller = repo / "p" / "b.go"
-        text = caller.read_bytes()
-        real = GraphUpdater._run_go_calls_on_the_engine
-        blocked: list[Path] = []
-
-        def out_of_reach(updater: GraphUpdater, paths: list[Path]) -> None:
-            if blocked:
-                real(updater, paths)
-                return
-            blocked.append(caller)
-            caller.unlink()
-            caller.mkdir()
-            try:
-                real(updater, paths)
-            finally:
-                caller.rmdir()
-                caller.write_bytes(text)
-
-        monkeypatch.setattr(GraphUpdater, "_run_go_calls_on_the_engine", out_of_reach)
+        _out_of_reach_at_stage_7(
+            monkeypatch, repo / "p" / "b.go", as_folder=True, back=True
+        )
 
         rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
 
@@ -645,6 +632,125 @@ class TestTheRunTakesTheEnginesCalls:
         (found,) = called.of(rust)
         assert found.unreadable == ["p/b.go"]
         assert [file.path for file in found.files] == ["p/a.go"]
+
+    def test_a_file_gone_at_stage_7_and_back_is_read_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Back with the same bytes before the run ends, its hash would say
+        # it is unchanged and the next sync would leave its calls missing
+        # (PR #3950 review).
+        repo = _write(tmp_path / "repo", _CALLER_AND_CALLEE)
+        _out_of_reach_at_stage_7(
+            monkeypatch, repo / "p" / "b.go", as_folder=False, back=True
+        )
+
+        first, second = _two_syncs(repo, tmp_path / "rust")
+
+        assert first.hashes["p/b.go"] == cs.HASH_CACHE_UNREADABLE
+        assert _USE_CALLS_HELPER not in first.calls
+        assert _USE_CALLS_HELPER in second.calls
+        assert second.hashes["p/b.go"] != cs.HASH_CACHE_UNREADABLE
+
+    def test_a_file_gone_at_stage_7_for_good_is_deleted_by_the_next_sync(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The mark does not keep a file gone for good: the next sync
+        # reconciles the cache's names whatever their hashes hold.
+        repo = _write(tmp_path / "repo", _CALLER_AND_CALLEE)
+        _out_of_reach_at_stage_7(
+            monkeypatch, repo / "p" / "b.go", as_folder=False, back=False
+        )
+
+        first, second = _two_syncs(repo, tmp_path / "rust")
+
+        assert first.hashes["p/b.go"] == cs.HASH_CACHE_UNREADABLE
+        assert "p/b.go" not in second.hashes
+        assert not any('"demo.p.b' in line for line in second.graph)
+        assert any('"demo.p.a.helper"' in line for line in second.graph)
+
+
+# A caller in one file of a package and its callee in another.
+_CALLER_AND_CALLEE: dict[str, str] = {
+    "p/a.go": "package p\n\nfunc helper() {}\n",
+    "p/b.go": "package p\n\nfunc Use() {\n\thelper()\n}\n",
+}
+_USE_CALLS_HELPER = ("demo.p.b.Use", "demo.p.a.helper")
+
+
+def _out_of_reach_at_stage_7(
+    monkeypatch: pytest.MonkeyPatch, path: Path, *, as_folder: bool, back: bool
+) -> None:
+    """The first run's stage 7 finds `path` gone, or a folder in its place
+    when `as_folder`, and it is back with its bytes once stage 7 ends when
+    `back`. Only the first run's: `--engine-mode both` indexes the
+    repository again, and a later sync reads what is there."""
+    text = path.read_bytes()
+    real = GraphUpdater._run_go_calls_on_the_engine
+    taken: list[Path] = []
+
+    def out_of_reach(updater: GraphUpdater, paths: list[Path]) -> None:
+        if taken:
+            real(updater, paths)
+            return
+        taken.append(path)
+        path.unlink()
+        if as_folder:
+            path.mkdir()
+        try:
+            real(updater, paths)
+        finally:
+            if as_folder:
+                path.rmdir()
+            if back:
+                path.write_bytes(text)
+
+    monkeypatch.setattr(GraphUpdater, "_run_go_calls_on_the_engine", out_of_reach)
+
+
+class Synced(NamedTuple):
+    """What one sync left: the hash cache it published, its graph's CALLS
+    as (caller, callee), and the graph as lines."""
+
+    hashes: dict[str, str]
+    calls: set[tuple[str, str]]
+    graph: list[str]
+
+
+def _two_syncs(repo: Path, scratch: Path) -> tuple[Synced, Synced]:
+    """`repo` indexed afresh with Go on the engine, then synced again by a
+    new updater on the same graph and state, as `cgr` syncs it."""
+    parsers, queries = load_parsers()
+    if L.GO not in parsers:
+        pytest.skip("go parser not available")
+    synced: list[Synced] = []
+    with _embedded_graph(scratch / "graph.sqlite") as ingestor:
+        for force in (True, False):
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=_PROJECT,
+                skip_embeddings=True,
+                state_dir=scratch / "state",
+                index_engine=parse_index_engine(f"{L.GO}=rust"),
+            ).run(force=force)
+            export = json.loads(
+                json.dumps(ingestor.export_graph_to_dict(), ensure_ascii=False)
+            )
+            hashes = json.loads(
+                (scratch / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+            graph = canonical(export, repo)
+            calls = {
+                (fields[3].strip('"'), fields[5].strip('"'))
+                for line in graph
+                if (fields := line.split("\t"))[1] == cs.RelationshipType.CALLS
+            }
+            synced.append(Synced(hashes, calls, graph))
+    return synced[0], synced[1]
 
 
 def _engine_calls(repo: Path, threads: int) -> GoCallParts:
