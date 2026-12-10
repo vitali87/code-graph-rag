@@ -60,6 +60,21 @@ PY_TWO_HOLDER = (
 )
 PY_OTHER = "def X():\n    return 3\n"
 
+# The receiver type in one file, its method in another: `(T).M` of
+# `Core/methods.go` is `proj.Core.Util.T.M`, under the module of the file
+# declaring `T`, not its own, and so is `func M` of `Core/Util/T.go`.
+GO_TYPE_ONLY = "package util\n\ntype T struct{}\n"
+GO_METHOD_ONLY = "package util\n\nfunc (T) M() {}\n"
+
+
+def _split_receiver(methods_file: str, sub: str) -> dict[str, str]:
+    return {
+        "Core/Util.go": GO_TYPE_ONLY,
+        methods_file: GO_METHOD_ONLY,
+        "Core/Util/T.go": sub,
+    }
+
+
 _Edits = dict[str, str | None]
 
 SCENARIOS: list[tuple[str, dict[str, str], _Edits, cs.NodeLabel, str]] = [
@@ -151,6 +166,44 @@ SCENARIOS: list[tuple[str, dict[str, str], _Edits, cs.NodeLabel, str]] = [
         {"Core/Util.go": GO_RECEIVER_MOVED},
         cs.NodeLabel.METHOD,
         "proj.Core.Util.T.M@6",
+    ),
+    # A receiver method declared beside its type's file, not in it. Both
+    # walk orders: `Core/A.go` before the type's file, `Core/methods.go`
+    # after it.
+    (
+        "subpackage-renames-function-beside-split-method",
+        _split_receiver("Core/methods.go", GO_SUBPACKAGE),
+        {"Core/Util/T.go": GO_SUBPACKAGE_WITHOUT_M},
+        cs.NodeLabel.METHOD,
+        "proj.Core.Util.T.M",
+    ),
+    (
+        "subpackage-renames-function-beside-split-method-walked-first",
+        _split_receiver("Core/A.go", GO_SUBPACKAGE),
+        {"Core/Util/T.go": GO_SUBPACKAGE_WITHOUT_M},
+        cs.NodeLabel.METHOD,
+        "proj.Core.Util.T.M",
+    ),
+    (
+        "subpackage-adds-function-beside-split-method",
+        _split_receiver("Core/methods.go", GO_SUBPACKAGE_WITHOUT_M),
+        {"Core/Util/T.go": GO_SUBPACKAGE},
+        cs.NodeLabel.METHOD,
+        "proj.Core.Util.T.M@3",
+    ),
+    (
+        "subpackage-adds-function-beside-split-method-walked-first",
+        _split_receiver("Core/A.go", GO_SUBPACKAGE_WITHOUT_M),
+        {"Core/Util/T.go": GO_SUBPACKAGE},
+        cs.NodeLabel.METHOD,
+        "proj.Core.Util.T.M@3",
+    ),
+    (
+        "subpackage-deleted-beside-split-method",
+        _split_receiver("Core/methods.go", GO_SUBPACKAGE),
+        {"Core/Util/T.go": None},
+        cs.NodeLabel.METHOD,
+        "proj.Core.Util.T.M",
     ),
 ]
 
