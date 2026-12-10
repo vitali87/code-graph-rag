@@ -8,10 +8,16 @@
 //! and its properties in order, then the edge from what contains it, each
 //! end a `(label, key, value)` node identifier.
 //!
-//! The Go engine's methods (`go_*`, `engine::go`) are its skeleton, which
-//! nothing a user runs calls yet. A Go build constraint crosses as
-//! `builds.Expr`'s fields in order, `(op, name, parts, size, depth)`, each
-//! of `parts` the same.
+//! The Go engine's methods (`go_*`, `engine::go`), which nothing a user
+//! runs calls yet: only a run under the preview asks for Go's index. A Go
+//! build constraint crosses as `builds.Expr`'s fields in order, `(op, name,
+//! parts, size, depth)`, each of `parts` the same. The type checker's facts
+//! (`go_type_facts`) cross as `GoSemanticFacts`' fields in order, each a
+//! list: call sites as `(file, line, col, name, target_file, target_line,
+//! target_col)`, external sites as `(file, line, col, name)`, pairs as
+//! `(file, line, col, interface_file, interface_line, interface_col)`, the
+//! degraded and analysed anchors, the checked files and the compared types
+//! as `(file, line, col)`; each event as `(template, level, {field: value})`.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
@@ -20,13 +26,17 @@ use std::path::PathBuf;
 
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyList, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 
 use super::discover;
 use super::go::builds::Expr;
-use super::go::syntax;
+use super::go::gotypes::events::{Event, Field};
+use super::go::gotypes::payload::{self as gotypes_payload, Facts, InRepoModules};
+use super::go::gotypes::{self, Limits, Request};
+use super::go::imports::ModulePath;
+use super::go::{syntax, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
-use super::merge::{self, FileSummary, NamingInputs};
+use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
 use super::state::{self, json, Entries};
 use super::structure;
@@ -660,10 +670,159 @@ impl PyEngine {
         py.detach(|| self.engine.go_build_decisions(&root, &groups))
     }
 
+    /// The project's index with Go's part filled, for the files a run
+    /// parses (`claims`, each `(walk_index, path from the root, language)`,
+    /// as `module_plan` takes them), Go's imports mapped through
+    /// `module_paths` (`(module path, dotted folder, folder)`, as the module
+    /// discovery found them). Go's part crosses as `GoIndexParts`' fields
+    /// (`codebase_rag/go_engine.py`): the Go modules, the registrations in
+    /// order, each class's parents, each Go module's imports, the package
+    /// clauses, the method signatures, the first results and each Go file's
+    /// build constraint. `held` are the names other languages' definitions
+    /// hold, each `(qualified name, natural name, line, column, file)` as
+    /// `merge::Held` reads them. Raises `ValueError` where Python raises on
+    /// a pattern pathspec refuses. The interpreter lock is released
+    /// meanwhile.
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, module_paths, exclude = None, unignore = None, held = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn go_index<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        project_name: String,
+        naming: &PyModuleNaming,
+        claims: Vec<(usize, String, String)>,
+        dot_suffix: bool,
+        module_paths: Vec<(String, String, PathBuf)>,
+        exclude: Option<&Bound<'py, PyAny>>,
+        unignore: Option<&Bound<'py, PyAny>>,
+        held: Option<HeldNames>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
+        let inputs = NamingInputs {
+            root: &root,
+            project_name: &project_name,
+            rules: &rules,
+            naming: &naming.naming,
+            dot_suffix,
+        };
+        let module_paths: Vec<ModulePath> = module_paths
+            .into_iter()
+            .map(|(module_path, dotted, anchor)| ModulePath {
+                module_path,
+                dotted,
+                anchor,
+            })
+            .collect();
+        let held: Vec<Held> = held
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(qualified_name, natural, line, column, origin)| Held {
+                qualified_name,
+                natural,
+                line,
+                column,
+                origin,
+            })
+            .collect();
+        let index = py
+            .detach(|| self.engine.go_index(claims, &inputs, &module_paths, held))
+            .map_err(value_error)?;
+        go_index_tuple(py, index)
+    }
+
     /// `read_package_clause(path)` for each Go file of `paths`, in order.
     /// The interpreter lock is released while the files are read.
     fn go_package_clauses(&self, py: Python<'_>, paths: Vec<PathBuf>) -> Vec<Option<String>> {
         py.detach(|| self.engine.go_package_clauses(&paths))
+    }
+
+    /// The type checker driver's bounds (`engine::go::gotypes::Limits`), by
+    /// the names `go_type_facts` takes them under: seconds, entries and
+    /// tries.
+    #[classattr]
+    #[pyo3(name = "GO_TYPES_LIMITS")]
+    fn go_types_limits(py: Python<'_>) -> PyResult<Py<PyDict>> {
+        let limits = Limits::default();
+        let found = PyDict::new(py);
+        found.set_item(LIMIT_PROBE, limits.probe.as_secs_f64())?;
+        found.set_item(LIMIT_BUILD, limits.build.as_secs_f64())?;
+        found.set_item(LIMIT_RUN, limits.run.as_secs_f64())?;
+        found.set_item(LIMIT_QUERY, limits.query.as_secs_f64())?;
+        found.set_item(LIMIT_LISTING, limits.listing)?;
+        found.set_item(LIMIT_FAILURE_TTL, limits.failure_ttl)?;
+        found.set_item(LIMIT_LOCK_TRIES, limits.lock_tries)?;
+        found.set_item(LIMIT_LOCK_POLL, limits.lock_poll.as_secs_f64())?;
+        Ok(found.unbind())
+    }
+
+    /// The `logs.py` templates the driver's events name.
+    #[classattr]
+    #[pyo3(name = "GO_TYPES_EVENTS")]
+    fn go_types_events() -> Vec<&'static str> {
+        gotypes::events::KEYS.to_vec()
+    }
+
+    /// `run_go_frontend(repo, ignored_dirs)` once Python has found `go`:
+    /// the helper in `helper` built under `cgr_home` (or reused), run on
+    /// each module anchor of `module_paths` (`discover_go_module_paths`'s
+    /// `(module, dotted, folder)`), and its answers read, as `(facts,
+    /// events)` (see the module's doc). `limits` overrides any of
+    /// `GO_TYPES_LIMITS`. The interpreter lock is released meanwhile.
+    #[pyo3(signature = (repo, module_paths, go, helper, cgr_home, ignored_dirs, limits = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn go_type_facts<'py>(
+        &self,
+        py: Python<'py>,
+        repo: PathBuf,
+        module_paths: Vec<(String, String, PathBuf)>,
+        go: PathBuf,
+        helper: PathBuf,
+        cgr_home: PathBuf,
+        ignored_dirs: Vec<String>,
+        limits: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let limits = limits_from(limits)?;
+        let modules: Vec<(String, PathBuf)> = module_paths
+            .into_iter()
+            .map(|(module, _, anchor)| (module, anchor))
+            .collect();
+        let request = Request {
+            repo: &repo,
+            modules: &modules,
+            go: &go,
+            helper: &helper,
+            cgr_home: &cgr_home,
+            ignored_dirs: &ignored_dirs,
+            limits,
+        };
+        let outcome = py.detach(|| gotypes::type_facts(&request));
+        (
+            facts_tuple(py, &outcome.facts)?,
+            events_list(py, &outcome.events.0)?,
+        )
+            .into_pyobject(py)
+    }
+
+    /// What `_run_tool_once` makes of the raw output of a run that exited
+    /// 0, the UTF-8 check and then `_parse_payload(stdout, stderr,
+    /// in_repo_modules)`, each in-repo module mapped to its resolved
+    /// folders: `(facts, events)`, `facts` None where the answer is refused.
+    fn go_types_payload<'py>(
+        &self,
+        py: Python<'py>,
+        stdout: &[u8],
+        stderr: &[u8],
+        in_repo_modules: Vec<(String, Vec<PathBuf>)>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let in_repo: InRepoModules = in_repo_modules
+            .into_iter()
+            .map(|(module, folders)| (module, folders.into_iter().collect()))
+            .collect();
+        let mut events = gotypes::events::Events::default();
+        let facts = gotypes_payload::read_output(stdout, stderr, &in_repo, &mut events);
+        let facts = facts.map(|facts| facts_tuple(py, &facts)).transpose()?;
+        (facts, events_list(py, &events.0)?).into_pyobject(py)
     }
 
     /// `load_ignore_patterns(root)` as the frame reads the two ignore files
@@ -689,6 +848,121 @@ impl PyEngine {
     }
 }
 
+/// The names `GO_TYPES_LIMITS` and `go_type_facts`' `limits` use.
+const LIMIT_PROBE: &str = "probe_timeout";
+const LIMIT_BUILD: &str = "build_timeout";
+const LIMIT_RUN: &str = "run_timeout";
+const LIMIT_QUERY: &str = "query_timeout";
+const LIMIT_LISTING: &str = "listing_limit";
+const LIMIT_FAILURE_TTL: &str = "failure_ttl";
+const LIMIT_LOCK_TRIES: &str = "lock_tries";
+const LIMIT_LOCK_POLL: &str = "lock_poll";
+
+fn seconds(value: &Bound<'_, PyAny>) -> PyResult<std::time::Duration> {
+    let seconds: f64 = value.extract()?;
+    std::time::Duration::try_from_secs_f64(seconds)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// The default bounds with `overrides` applied; `ValueError` for a name
+/// `GO_TYPES_LIMITS` lacks.
+fn limits_from(overrides: Option<&Bound<'_, PyDict>>) -> PyResult<Limits> {
+    let mut limits = Limits::default();
+    let Some(overrides) = overrides else {
+        return Ok(limits);
+    };
+    for (name, value) in overrides.iter() {
+        let name: String = name.extract()?;
+        match name.as_str() {
+            LIMIT_PROBE => limits.probe = seconds(&value)?,
+            LIMIT_BUILD => limits.build = seconds(&value)?,
+            LIMIT_RUN => limits.run = seconds(&value)?,
+            LIMIT_QUERY => limits.query = seconds(&value)?,
+            LIMIT_LISTING => limits.listing = value.extract()?,
+            LIMIT_FAILURE_TTL => limits.failure_ttl = value.extract()?,
+            LIMIT_LOCK_TRIES => limits.lock_tries = value.extract()?,
+            LIMIT_LOCK_POLL => limits.lock_poll = seconds(&value)?,
+            _ => return Err(PyValueError::new_err(format!("no limit named {name}"))),
+        }
+    }
+    Ok(limits)
+}
+
+/// The type checker's facts as they cross to Python (see the module's doc).
+fn facts_tuple<'py>(py: Python<'py>, facts: &Facts) -> PyResult<Bound<'py, PyTuple>> {
+    let calls: Vec<_> = facts
+        .call_sites
+        .iter()
+        .map(|(site, callee)| {
+            (
+                site.file.as_str(),
+                site.line,
+                site.col,
+                site.name.as_str(),
+                callee.file.as_str(),
+                callee.line,
+                callee.col,
+            )
+        })
+        .collect();
+    let externals: Vec<_> = facts
+        .external_sites
+        .iter()
+        .map(|site| (site.file.as_str(), site.line, site.col, site.name.as_str()))
+        .collect();
+    let implements: Vec<_> = facts
+        .implements
+        .iter()
+        .map(|pair| {
+            (
+                pair.implementer.file.as_str(),
+                pair.implementer.line,
+                pair.implementer.col,
+                pair.interface.file.as_str(),
+                pair.interface.line,
+                pair.interface.col,
+            )
+        })
+        .collect();
+    let compared: Vec<_> = facts
+        .compared_types
+        .iter()
+        .map(|at| (at.file.as_str(), at.line, at.col))
+        .collect();
+    let checked: Vec<&str> = facts.checked_files.iter().map(String::as_str).collect();
+    (
+        calls,
+        externals,
+        implements,
+        &facts.degraded_modules,
+        &facts.analysed_modules,
+        checked,
+        compared,
+    )
+        .into_pyobject(py)
+}
+
+/// The driver's events as they cross to Python (see the module's doc).
+fn events_list<'py>(py: Python<'py>, events: &[Event]) -> PyResult<Bound<'py, PyList>> {
+    let rows = events
+        .iter()
+        .map(|event| {
+            let fields = PyDict::new(py);
+            for (name, value) in &event.fields {
+                match value {
+                    Field::Text(text) => fields.set_item(name, text)?,
+                    Field::Int(number) => fields.set_item(name, number)?,
+                    Field::Float(number) => fields.set_item(name, number)?,
+                    Field::Path(path) => fields.set_item(name, path.as_os_str())?,
+                    Field::Optional(text) => fields.set_item(name, text)?,
+                }
+            }
+            (event.key, event.level.name(), fields).into_pyobject(py)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    PyList::new(py, rows)
+}
+
 /// A Go build constraint as it crosses to Python (see the module's doc).
 /// Its nesting is capped (`builds::MAX_EXPR_DEPTH`), which bounds the
 /// recursion.
@@ -704,6 +978,71 @@ fn constraint_tuple<'py>(py: Python<'py>, constraint: &Expr) -> PyResult<Bound<'
         PyTuple::new(py, parts)?,
         constraint.size(),
         constraint.depth(),
+    )
+        .into_pyobject(py)
+}
+
+/// The names other languages' definitions hold, as they cross from Python
+/// (see `go_index`).
+type HeldNames = Vec<(String, String, usize, usize, Option<String>)>;
+
+/// Go's part of a project index as it crosses to Python (see `go_index`).
+fn go_index_tuple(py: Python<'_>, index: merge::ProjectIndex) -> PyResult<Bound<'_, PyTuple>> {
+    let go_modules: Vec<(String, String)> = index
+        .modules
+        .iter()
+        .filter(|(_, module)| module.language == GO_LANGUAGE)
+        .map(|(qn, module)| (qn.clone(), module.path.clone()))
+        .collect();
+    let registered: Vec<_> = index
+        .registry
+        .registered()
+        .iter()
+        .map(|entry| {
+            (
+                entry.qualified_name.clone(),
+                entry.natural.clone(),
+                entry.label.name(),
+                entry.name.clone(),
+                entry.line,
+                entry.column,
+                entry.origin.clone(),
+            )
+        })
+        .collect();
+    let imports: Vec<(String, Vec<(String, String)>)> = go_modules
+        .iter()
+        .filter_map(|(qn, _)| Some((qn.clone(), index.imports.get(qn)?.clone())))
+        .collect();
+    let methods: Vec<_> = index
+        .go
+        .methods
+        .into_iter()
+        .map(|(qn, spec)| {
+            (
+                qn,
+                spec.signature.params,
+                spec.signature.results,
+                spec.package,
+                spec.file,
+            )
+        })
+        .collect();
+    let builds = index
+        .go
+        .builds
+        .iter()
+        .map(|(path, constraint)| Ok((path.clone(), constraint_tuple(py, constraint)?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    (
+        go_modules,
+        registered,
+        index.parents.into_iter().collect::<Vec<_>>(),
+        imports,
+        index.go.packages.into_iter().collect::<Vec<_>>(),
+        methods,
+        index.go.return_types.into_iter().collect::<Vec<_>>(),
+        builds,
     )
         .into_pyobject(py)
 }

@@ -91,3 +91,10 @@ path = "fuzz_targets/go_build_constraint.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "gotypes_payload"
+path = "fuzz_targets/gotypes_payload.rs"
+test = false
+doc = false
+bench = false

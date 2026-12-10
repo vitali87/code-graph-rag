@@ -9,8 +9,21 @@
 //! clause (`package`), the two things `editing/rename.py` asks of a Go file
 //! without parsing it. Each answers exactly as the Python it ports, on any
 //! number of threads.
+//!
+//! Step 4 adds the definitions (`extract`, section 3's stage 4): each Go
+//! file of a run read and summarised on the pool, its imports mapped to the
+//! modules they bind (`imports`), the summaries folded in walk order by the
+//! merge, and the receiver methods placed at stage 6 (`index`). What it
+//! builds is Python's registries for Go, which a run under the preview
+//! takes in place of its own (`codebase_rag/go_engine.py`). Step 5 adds the
+//! type checker's driver (`gotypes`), which builds, runs and reads the Go
+//! helper as `frontend.py` does.
 
 pub mod builds;
+pub mod extract;
+pub mod gotypes;
+pub mod imports;
+pub mod index;
 pub mod package;
 pub mod syntax;
 #[cfg(test)]
@@ -23,8 +36,19 @@ use std::path::{Path, PathBuf};
 
 use tree_sitter::{Language, Parser, Tree};
 
+use super::ignore::PatternError;
+use super::merge::{FileSummary, Held, Import, NamingInputs, ProjectIndex};
 use super::Engine;
 use builds::Expr;
+use extract::Extracted;
+use imports::ModulePath;
+
+/// The language a claim names Go by (`cs.SupportedLanguage.GO`).
+pub const GO_LANGUAGE: &str = "go";
+
+/// A file a run parses into the module map: its place in the plan, its path
+/// from the root and the language it is read as (`ModuleClaim`).
+pub type Claim = (usize, String, String);
 
 /// The Go grammar compiled into the crate, the release `uv.lock` holds for
 /// the Python package (`grammars`).
@@ -87,6 +111,49 @@ pub(crate) fn read_head(path: &Path, limit: usize) -> Option<Vec<u8>> {
     let mut head = Vec::new();
     file.take(limit as u64).read_to_end(&mut head).ok()?;
     Some(head)
+}
+
+/// The byte-order marks of the wide encodings, longest first (the UTF-32
+/// LE mark begins with the UTF-16 LE one), each with its byte order and
+/// code unit size (`_WIDE_BOMS`).
+const WIDE_MARKS: [(&[u8], bool, usize); 4] = [
+    (b"\xff\xfe\x00\x00", true, 4),
+    (b"\x00\x00\xfe\xff", false, 4),
+    (b"\xff\xfe", true, 2),
+    (b"\xfe\xff", false, 2),
+];
+
+/// A UTF-16 or UTF-32 source marked by its BOM, as the UTF-8 the grammar
+/// reads (`grammar_bytes`, #3153); None for any other source, or one that
+/// does not decode, which is parsed as it is.
+fn wide_source(source: &[u8]) -> Option<Vec<u8>> {
+    let &(mark, little, size) = WIDE_MARKS
+        .iter()
+        .find(|(mark, ..)| source.starts_with(mark))?;
+    let units = &source[mark.len()..];
+    if !units.len().is_multiple_of(size) {
+        return None;
+    }
+    let unit = |bytes: &[u8]| -> u32 {
+        let fold = |value: u32, byte: &u8| (value << 8) | u32::from(*byte);
+        if little {
+            bytes.iter().rev().fold(0, fold)
+        } else {
+            bytes.iter().fold(0, fold)
+        }
+    };
+    let text: String = if size == 2 {
+        let code_units = units.chunks(2).map(|pair| unit(pair) as u16);
+        char::decode_utf16(code_units)
+            .collect::<Result<_, _>>()
+            .ok()?
+    } else {
+        units
+            .chunks(4)
+            .map(|quad| char::from_u32(unit(quad)))
+            .collect::<Option<_>>()?
+    };
+    Some(text.into_bytes())
 }
 
 /// The whole regular file at `path`, as `read_head` reads a head.
@@ -169,6 +236,80 @@ impl Engine {
             .collect();
         let decided = self.map_ordered(&sets, |set| builds::decide(set.iter().cloned()));
         slots.into_iter().map(|slot| decided[slot]).collect()
+    }
+
+    /// The project's index for a run's files (`claims`), with Go's part
+    /// filled: every Go file read and summarised on the pool, its imports
+    /// mapped through `module_paths`, the summaries folded in walk order
+    /// with every other file's claim, and the receiver methods placed. A Go
+    /// file that cannot be read claims nothing, as Python parses nothing of
+    /// it. The names other languages' definitions hold (`held`) are taken
+    /// first (`Registry::hold`). An error where Python raises on a pattern
+    /// pathspec refuses.
+    pub fn go_index(
+        &self,
+        claims: Vec<Claim>,
+        inputs: &NamingInputs<'_>,
+        module_paths: &[ModulePath],
+        held: Vec<Held>,
+    ) -> Result<ProjectIndex, PatternError> {
+        let root = inputs.root;
+        let go: Vec<&Claim> = claims
+            .iter()
+            .filter(|(_, _, language)| language == GO_LANGUAGE)
+            .collect();
+        let read: Vec<Option<Extracted>> =
+            self.map_init_ordered(&go, go_parser, |parser, claim| {
+                let rel_path = &claim.1;
+                let read = read_whole(&joined(root, rel_path))?;
+                let source = wide_source(&read).unwrap_or(read);
+                let tree = parser.as_mut()?.parse(&source, None)?;
+                let constraint = builds::file_constraint(root, rel_path);
+                Some(extract::extract(tree.root_node(), &source, constraint))
+            });
+        let written: BTreeSet<String> = read
+            .iter()
+            .flatten()
+            .flat_map(|file| file.imports.iter().map(|import| import.path.clone()))
+            .collect();
+        let targets: HashMap<String, String> =
+            imports::import_targets(module_paths, inputs.project_name, &written)
+                .into_iter()
+                .collect();
+        let mut extracted: HashMap<usize, Extracted> = go
+            .iter()
+            .zip(read)
+            .filter_map(|(claim, file)| Some((claim.0, file?)))
+            .collect();
+        let summaries = claims
+            .into_iter()
+            .filter_map(|(walk_index, path, language)| {
+                let mut summary = FileSummary::new(walk_index, path, language);
+                if summary.language != GO_LANGUAGE {
+                    return Some(summary);
+                }
+                let file = extracted.remove(&walk_index)?;
+                summary.definitions = file.definitions;
+                summary.parents = file.parents;
+                summary.imports = file
+                    .imports
+                    .into_iter()
+                    .map(|import| Import {
+                        target: targets[&import.path].clone(),
+                        local: import.local,
+                    })
+                    .collect();
+                summary.go = Some(file.go);
+                Some(summary)
+            })
+            .collect();
+        let mut holding = ProjectIndex::default();
+        for name in held {
+            holding.registry.hold(name);
+        }
+        let mut index = self.merge_into(holding, summaries, inputs)?;
+        index::place_receivers(&mut index);
+        Ok(index)
     }
 
     /// The `package` clause of each Go file of `paths`

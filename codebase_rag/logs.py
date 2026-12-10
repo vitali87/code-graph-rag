@@ -1670,6 +1670,10 @@ CAPTURE_RESOLVED = "Capture enabled: {rels}"
 # Index engine selection logs. Rust asked for by name is warned about, once per
 # process; asked through a default it is only noted, since a `.env` that works
 # on one build must not warn on another.
+GO_ENGINE_HANDED_BACK = (
+    "The Rust engine's Go index replaced Python's: {modules} modules, "
+    "{definitions} definitions"
+)
 INDEX_ENGINE_NOT_ON_RUST = (
     "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
     "index it on; {language} indexes on Python"

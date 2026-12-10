@@ -25,7 +25,7 @@ from tree_sitter import Node, Parser, QueryCursor
 
 from . import constants as cs
 from . import cypher_queries as cq
-from . import engine_frame
+from . import engine_frame, go_engine
 from . import exceptions as ex
 from . import logs as ls
 from .analyzers import FindingAnalyzer
@@ -2194,6 +2194,11 @@ class GraphUpdater:
         self._pending_hash_cache: tuple[Path, FileHashCache] | None = None
         self._pending_dir_mtimes: tuple[Path, DirMtimesCache] | None = None
         self._pending_cache_observed_at: float | None = None
+        # The files of a run, in walk order, that the Rust engine reads Go's
+        # index from when the run hands it back (go_engine.py): a full build
+        # with Go on Rust, which only a preview makes. Set by pass 2, taken
+        # at stage 6.
+        self._go_engine_files: list[tuple[Path, str]] | None = None
         # The parser fingerprint a full build will stamp, also deferred to the
         # commit point (issue #1634): stamped inside `_process_files` it
         # outlived a build that died before its final flush, and the next run
@@ -2962,6 +2967,9 @@ class GraphUpdater:
         # After rehydration, which tells a re-export from a definition, and
         # before every stage below that resolves through the import maps.
         self._restore_reached_import_state(carried)
+        # After every registration Go's files make in Python and before any
+        # stage that reads them, the interface link first.
+        self._hand_back_go_index()
 
         # After rehydration: an incremental run re-parses the `.cpp` holding
         # an out-of-class method while its class stays in an unchanged
@@ -3095,6 +3103,58 @@ class GraphUpdater:
         )
         if typed:
             logger.info(ls.TYPE_EDGES_EMITTED, count=typed)
+
+    def _hand_back_go_index(self) -> None:
+        """Take the Rust engine's Go index in place of what pass 2 and the
+        receiver methods registered for Go, on a run that read its files for
+        it (go_engine.py); on any other, nothing."""
+        files, self._go_engine_files = self._go_engine_files, None
+        if files is None:
+            return
+        # A notebook claims a module only when pass 2 parsed it as Python, as
+        # `_compare_module_plan` builds its claims: one of another language
+        # registers none (#3944 review).
+        notebooks = {
+            path for path, _language in self._parsed_files if is_notebook_path(path)
+        }
+        claims: list[engine_frame.ModuleClaim] = []
+        for index, (filepath, key) in enumerate(files):
+            match self._route(filepath):
+                case FileRoute(tier=cs.FileTier.TREE_SITTER, language=language) if (
+                    language is not None
+                ):
+                    claims.append(engine_frame.ModuleClaim(index, key, language))
+                case FileRoute(tier=cs.FileTier.NOTEBOOK) if filepath in notebooks:
+                    claims.append(
+                        engine_frame.ModuleClaim(
+                            index, key, cs.SupportedLanguage.PYTHON
+                        )
+                    )
+        dp = self.factory.definition_processor
+        imports = self.factory.import_processor
+        into = go_engine.GoRegistries(
+            modules=dp.module_qn_to_file_path,
+            registry=self.function_registry,
+            import_processor=imports,
+            parents=dp.class_inheritance,
+            packages=dp.go_package_names,
+            methods=dp.go_methods,
+            return_types=dp.go_function_return_types,
+            builds=dp.go_builds,
+            class_owners=dp.class_owner_module,
+            locations=dp.function_locations,
+        )
+        parts = go_engine.go_index(
+            self.repo_path,
+            self.project_name,
+            {key: filepath for filepath, key in files},
+            claims,
+            imports.go_module_paths,
+            self.exclude_paths,
+            self.unignore_paths,
+            go_engine.held_names(into),
+        )
+        go_engine.hand_back(parts, into)
 
     def _restore_reached_import_state(self, carried: Sequence[ResultRow] = ()) -> None:
         """Parse the imports of the unchanged modules re-parsed files reach.
@@ -3664,6 +3724,7 @@ class GraphUpdater:
         # First, so an interrupt anywhere below reads this run's answer, not
         # a reused updater's previous one.
         self.committed = False
+        self._go_engine_files = None
         if self.handoff_dir is not None:
             clear_handoffs(self.handoff_dir)
         self._clear_python_inference_caches()
@@ -3862,6 +3923,7 @@ class GraphUpdater:
             # their targets' subtrees are already gone, so it restores them
             # on the way out, Go receiver methods included.
             self._restore_pending_inbound_edges()
+            self._go_engine_files = None
         self._emit_deferred_type_edges()
 
         logger.info(ls.FOUND_FUNCTIONS, count=len(self.function_registry))
@@ -9308,6 +9370,13 @@ class GraphUpdater:
                 )
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
+        self._go_engine_files = (
+            eligible_files
+            if cs.SupportedLanguage.GO in self.rust_languages
+            and self._is_full_build
+            and self._single_file is None
+            else None
+        )
         # A run a file failed in is re-raised below, its map never used.
         self._compare_module_plan(
             eligible_files,
@@ -9436,15 +9505,14 @@ class GraphUpdater:
         return preexisting_paths
 
     def _single_target_vanished(self, filepath: Path) -> bool:
-        if self._single_file is None or filepath != self._single_file:
-            return False
-        try:
-            os.lstat(filepath)
-        except FileNotFoundError:
-            return True
-        except OSError:
-            return False
-        return False
+        # Gone as `_vanished` judges any path: a dangling link, or a path
+        # through what is now a regular file, is gone for good, while a
+        # folder the target is out of reach in keeps it (#3943 review).
+        return (
+            self._single_file is not None
+            and filepath == self._single_file
+            and _vanished(filepath)
+        )
 
     def _record_unreadable_change(self, scan: _FileScan, path: Path, key: str) -> None:
         scan.current_file_keys.discard(key)
