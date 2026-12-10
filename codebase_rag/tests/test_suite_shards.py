@@ -98,6 +98,74 @@ class TestSplitItems:
         assert split_items(_suite(sizes), 2, 3) == ([], _suite(sizes))
 
 
+class TestReruns:
+    """A test that reruns files in a child pytest weighs what it reruns."""
+
+    RERUN = "r.py::test_rerun"
+
+    def test_it_weighs_the_tests_of_the_files_it_reruns(self) -> None:
+        sizes = {"a.py": 10, "b.py": 10, "c.py": 10, "d.py": 10}
+        items = [*_suite(sizes), _Item(self.RERUN)]
+        reruns = {self.RERUN: ["a.py", "b.py"]}
+        for index in range(2):
+            kept = split_items(items, index, 2, reruns)[0]
+            if _Item(self.RERUN) in kept:
+                # 21 tests' worth: only one file of 10 joins it.
+                assert len(kept) == 11, kept
+                return
+        raise AssertionError("the rerunning test is in no shard")
+
+    def test_it_is_placed_apart_from_its_file(self) -> None:
+        items = [
+            *_suite({"a.py": 10, "b.py": 10, "r.py": 10}),
+            _Item(self.RERUN),
+        ]
+        reruns = {self.RERUN: ["a.py", "b.py"]}
+        shards = [split_items(items, index, 2, reruns)[0] for index in range(2)]
+        alone = next(shard for shard in shards if _Item(self.RERUN) in shard)
+        assert alone == [_Item(self.RERUN)]
+
+    @pytest.mark.parametrize("count", [1, 2, 3, 5])
+    def test_shards_still_partition_the_suite_exactly(self, count: int) -> None:
+        reruns = {
+            "tests/test_000.py::rerun_a": ["tests/test_001.py", "tests/test_002.py"],
+            "tests/test_003.py::rerun_b": ["tests/test_004.py", "missing.py"],
+        }
+        items = [*_suite(SUITE_SIZES), *(_Item(nodeid) for nodeid in reruns)]
+        ran = [
+            item
+            for index in range(count)
+            for item in split_items(items, index, count, reruns)[0]
+        ]
+        assert sorted(ran, key=lambda i: i.nodeid) == sorted(
+            items, key=lambda i: i.nodeid
+        )
+
+    def test_the_plugin_reads_the_marker(self, pytester: pytest.Pytester) -> None:
+        tests = "".join(f"def test_{n}():\n    pass\n\n\n" for n in range(10))
+        pytester.makepyfile(test_a=tests, test_b=tests, test_c=tests)
+        pytester.makepyfile(
+            test_r=(
+                "import pytest\n\n\n"
+                + tests
+                + "@pytest.mark.reruns('test_a.py', 'test_b.py', 'test_c.py')\n"
+                "def test_rerun():\n    pass\n"
+            )
+        )
+        shard = pytester.runpytest(
+            "--collect-only",
+            "-q",
+            "-p",
+            "codebase_rag.tests.suite_shards",
+            "--shard",
+            "1/2",
+        )
+        assert shard.ret == pytest.ExitCode.OK, shard.outlines
+        collected = [line for line in shard.outlines if "::" in line]
+        # 31 tests' worth fills shard 1 alone; its file's ten go to shard 2.
+        assert collected == ["test_r.py::test_rerun"]
+
+
 def _collect(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [

@@ -61,11 +61,13 @@ from codebase_rag.tests.test_symlink_policy import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TESTS = Path(__file__).resolve().parent
 SHADOW_PLUGIN = "codebase_rag.tests.change_shadow"
-# Workers of the child pytest that reruns the sync tests under the shadow.
-# It repeats ~3,400 tests and is the last test still running in its CI
-# shard: on two workers it took 25-30+ min on Windows, past the job's
-# 45 min cap once with every other test done (main, run 48282083496).
-SHADOW_WORKERS = 4
+# The shadowed files are rerun in parts, each a test that `--shard` places on
+# its own (`reruns`, suite_shards.py). Rerun whole they were ~3,400 tests in
+# one test on one shard: Windows shard 4/4 took twice as long as the others
+# and was cancelled at the 45 min cap (main, run 48282083496).
+SHADOW_PARTS = 4
+# Workers of each part's child pytest.
+SHADOW_WORKERS = 2
 # The tests that rerun under the shadow: every test file that syncs a
 # repository more than once or reads its state files, found as the files
 # naming the state files, the in-sync check or a re-hash after the cache.
@@ -1210,8 +1212,42 @@ def _shadowed_test_files() -> list[str]:
     )
 
 
+def _shadow_parts() -> list[list[str]]:
+    files = _shadowed_test_files()
+    return [files[part::SHADOW_PARTS] for part in range(SHADOW_PARTS)]
+
+
+def _node_path(name: str) -> str:
+    # As pytest spells a node id's file, for the `reruns` marker.
+    return (TESTS / name).relative_to(REPO_ROOT).as_posix()
+
+
+def test_the_shadow_parts_rerun_every_shadowed_file_once(
+    request: pytest.FixtureRequest,
+) -> None:
+    files = _shadowed_test_files()
+    assert len(files) > 50, files
+    parts = _shadow_parts()
+    assert sorted(name for part in parts for name in part) == files
+    assert all(parts), parts
+    # Spelt otherwise, `--shard` would find no tests in the files a part
+    # reruns and weigh it as one test.
+    assert request.node.nodeid.partition("::")[0] == _node_path(Path(__file__).name)
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param(
+            part,
+            marks=pytest.mark.reruns(*map(_node_path, part)),
+            id=f"part{index}",
+        )
+        for index, part in enumerate(_shadow_parts())
+    ],
+)
 def test_every_existing_incremental_sync_test_agrees_with_the_frame(
-    tmp_path: Path,
+    tmp_path: Path, files: list[str]
 ) -> None:
     # The existing tests that sync a repository more than once or read its
     # state files, with every run's change detection and every reading and
@@ -1220,8 +1256,6 @@ def test_every_existing_incremental_sync_test_agrees_with_the_frame(
     # what it compared, added up here.
     env = child_env()
     env[CHANGE_SHADOW_DIR_ENV] = str(tmp_path)
-    files = _shadowed_test_files()
-    assert len(files) > 50, files
     result = subprocess.run(
         [
             sys.executable,
@@ -1258,6 +1292,7 @@ def test_every_existing_incremental_sync_test_agrees_with_the_frame(
         key: sum(report[key] for report in reports)
         for key in ("changes", "readings", "writings")
     }
-    assert total["changes"] > 500, total
-    assert total["readings"] > 500, total
-    assert total["writings"] > 200, total
+    # A part's share of the whole run's floors: 500, 500 and 200.
+    assert total["changes"] > 500 // SHADOW_PARTS, total
+    assert total["readings"] > 500 // SHADOW_PARTS, total
+    assert total["writings"] > 200 // SHADOW_PARTS, total
