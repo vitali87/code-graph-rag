@@ -322,6 +322,9 @@ def _convert_profile(
             profile_file, output=resolved_output, workload=workload
         )
 
+    from .records import ensure_regular_trace_file, read_bounded_trace_text
+
+    ensure_regular_trace_file(profile_file)
     with profile_file.open("rb") as fh:
         magic = fh.read(2)
 
@@ -336,7 +339,7 @@ def _convert_profile(
             workload=workload,
         )
 
-    raw = json.loads(profile_file.read_text(encoding="utf-8"))
+    raw = json.loads(read_bounded_trace_text(profile_file))
     looks_like_cpuprofile = (isinstance(raw, dict) and "nodes" in raw) or (
         profile_file.suffix == ".cpuprofile"
     )
