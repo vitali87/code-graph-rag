@@ -290,6 +290,16 @@ a type location's first claim holds. Two orders must be kept exactly:
   return types) are keyed by qualified name and filled in the same order,
   so a later declaration replaces an earlier one where Python's dicts do.
 
+While the other languages register in Python, the names they hold under a
+Go module's name are handed to the fold first (`go_engine.held_names`,
+`Registry::hold`): Python's one registry names Go's definitions around
+them, so a C# class `proj.Core.Util.Helper` of `namespace Util` in
+`Core.cs` leaves `func Helper` of `Core/Util.go` its `@line`. A plain
+holder was the first of its name, and a variant's claims are their final
+columns and files, so holding them before any registration names Go's as
+pass 2 does. The hand-back keeps them and makes their variants' claims
+again before the engine's.
+
 ### Stages 5 and 6: the type checker's facts and the interface link
 
 - **Proven pairs** (`_join_go_implements`): each pair's two declaring
@@ -311,7 +321,13 @@ a type location's first claim holds. Two orders must be kept exactly:
   OVERRIDES of each implementer's methods; the links between declarations
   one interface's method set joins (a union-find, so each set is joined as
   a tree); the builds each pair holds in; and `implementers_unknown` on
-  every interface, so a sync clears a mark that no longer holds.
+  every interface, so a sync clears a mark that no longer holds. Python's
+  link finds declarations by name and reads their labels in its one
+  registry, so what another language holds directly under a Go module's
+  name (the C# class above) is a declaration of that Go package to it: an
+  embed, a predeclared name or a build variant may name it. The run hands
+  those to the engine's link at stage 6 (`go_engine.other_definitions`,
+  `link::Others`).
 - **Build constraints** (`builds.py`): the expression parser with its
   limits (depth 100, 1,000 tokens), `all_of`, `any_of` and `negate` with
   their simplifications, and `decide`, which enumerates every known GOOS and

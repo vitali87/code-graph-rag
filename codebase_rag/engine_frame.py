@@ -277,6 +277,9 @@ type RawGoConstraint = tuple[str, str, tuple[RawGoConstraint, ...], int, int]
 # `GoIndexParts`' order: each definition `(qn, natural, label, name, line,
 # column, origin)`, each method `(qn, params, results, package, file)`.
 type RawGoDefinition = tuple[str, str, str, str, int, int, str | None]
+# A name another language holds, as `go_index` takes it: `HeldName`'s fields
+# in order, `(qn, natural, line, column, origin)`.
+type RawHeldName = tuple[str, str, int, int, str | None]
 type RawGoMethod = tuple[str, list[str], list[str], str, str]
 type RawGoIndex = tuple[
     list[tuple[str, str]],
@@ -482,16 +485,19 @@ class Engine(Protocol):
         module_paths: Sequence[GoModulePath],
         exclude: Iterable[str] | None = None,
         unignore: Iterable[str] | None = None,
+        held: Sequence[RawHeldName] | None = None,
     ) -> RawGoIndex: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
     # join and the interface link at stage 6, on the index `go_index` read,
-    # given each Go module's imports as the run holds them then and the type
-    # checker's facts.
+    # given each Go module's imports and every definition directly under a
+    # Go module's name `(qn, label)` as the run holds them then, and the
+    # type checker's facts.
     def go_link(
         self,
         index: GoIndexHandle,
         imports: Sequence[tuple[str, Sequence[tuple[str, str]]]],
+        others: Sequence[tuple[str, str]],
         implements: Sequence[tuple[GoPosition, GoPosition]],
         analysed: Sequence[str],
         checked: Sequence[str],

@@ -17,10 +17,16 @@
 //! the order Python wrote them, the join's first.
 //!
 //! Python's registries are of every language; the engine's index holds
-//! Go's. Every step reads only Go's declarations, as Python's do, but for
-//! one: an embed `pkg.X` looks for `X` among any language's interfaces in
-//! `pkg`'s folder, where Python's registry can find a TypeScript or Java
-//! interface of that name. The link here finds Go's alone.
+//! Go's. Where Python's steps find a declaration by name and read its label,
+//! they find what another language holds directly under a Go module's name
+//! too (a C# class `proj.Core.Util.Reader` of `namespace Util` in `Core.cs`,
+//! under Go's module `proj.Core.Util` of `Core/Util.go`): a declaration of
+//! that Go package to them. The run hands those over (`Others`), and the
+//! link here finds them as Python's does. One case stays Python's alone: an
+//! embed `pkg.X` looks for `X` among any language's interfaces in `pkg`'s
+//! folder, where Python's registry can find a TypeScript or Java interface
+//! of that name in a module of its own. The link here finds only Go's and
+//! those others.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -170,18 +176,64 @@ pub struct Link {
     pub declaration_variants: Vec<(String, Vec<String>)>,
 }
 
+/// The definitions other languages hold directly under a Go module's name,
+/// as Python's one registry holds them at stage 6: each one's label, None
+/// for one no Go declaration takes (a C# enum), and the names Python finds
+/// each by (`simple_name_lookup`: its last dotted part, and that part less
+/// a duplicate's `@line`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Others {
+    labels: HashMap<String, Option<Label>>,
+    named: HashMap<String, BTreeSet<String>>,
+}
+
+impl Others {
+    /// `found`, each `(qualified name, label as Python spells it)`, less
+    /// what `index` registered itself: Go's own definitions.
+    pub fn new(index: &ProjectIndex, found: Vec<(String, String)>) -> Others {
+        let mut others = Others::default();
+        for (qualified_name, label) in found {
+            if index.registry.label(&qualified_name).is_some() {
+                continue;
+            }
+            let last = last_part(&qualified_name);
+            for name in [last, strip_dup_marker(last)] {
+                others
+                    .named
+                    .entry(name.to_owned())
+                    .or_default()
+                    .insert(qualified_name.clone());
+            }
+            let label = LABELS.into_iter().find(|known| known.name() == label);
+            others.labels.insert(qualified_name, label);
+        }
+        others
+    }
+}
+
+/// Every label a Go declaration takes.
+const LABELS: [Label; 5] = [
+    Label::Function,
+    Label::Method,
+    Label::Class,
+    Label::Interface,
+    Label::Type,
+];
+
 /// The join and the link over `index`, its imports as `imports` holds them
 /// (the run's maps, stage 6 having pointed them at their own language's
-/// modules), with the type checker's `facts`; `root` is the repository's
-/// root and `project_name` its project.
+/// modules), and what other languages hold under its modules' names as
+/// `others` holds it, with the type checker's `facts`; `root` is the
+/// repository's root and `project_name` its project.
 pub fn link(
     index: &ProjectIndex,
     root: &Path,
     project_name: &str,
     imports: &HashMap<String, HashMap<String, String>>,
+    others: &Others,
     facts: &Facts,
 ) -> Link {
-    let mut linker = Linker::new(index, root, project_name, imports);
+    let mut linker = Linker::new(index, root, project_name, imports, others);
     let proven = linker.join(facts);
     linker.interfaces(facts, proven);
     linker.out
@@ -242,6 +294,7 @@ struct Linker<'a> {
     root: &'a Path,
     project_name: &'a str,
     imports: &'a HashMap<String, HashMap<String, String>>,
+    others: &'a Others,
     decider: Decider,
     /// The methods' declarations in the order they were registered, as
     /// Python's `go_methods` holds them.
@@ -267,6 +320,7 @@ impl<'a> Linker<'a> {
         root: &'a Path,
         project_name: &'a str,
         imports: &'a HashMap<String, HashMap<String, String>>,
+        others: &'a Others,
     ) -> Linker<'a> {
         let mut methods = Vec::with_capacity(index.go.methods.len());
         let mut variants: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -288,6 +342,7 @@ impl<'a> Linker<'a> {
             root,
             project_name,
             imports,
+            others,
             decider: Decider::default(),
             methods,
             variants,
@@ -305,8 +360,12 @@ impl<'a> Linker<'a> {
         }
     }
 
+    /// `function_registry.get(qn)`, of Go's definitions and the others.
     fn label(&self, qn: &str) -> Option<Label> {
-        self.index.registry.label(qn)
+        self.index
+            .registry
+            .label(qn)
+            .or_else(|| self.others.labels.get(qn).copied().flatten())
     }
 
     /// The constraint of the Go file at `rel_path` (`GoBuilds.constraint`):
@@ -334,18 +393,25 @@ impl<'a> Linker<'a> {
             .map_or("", |module| module.path.as_str())
     }
 
-    /// `function_registry.find_ending_with(name)`, of Go's definitions.
+    /// `function_registry.find_ending_with(name)`, of Go's definitions and
+    /// the others, sorted.
     fn ending_with(&self, name: &str) -> Vec<&'a String> {
         let registry = &self.index.registry;
-        if !name.contains(DOT) {
-            return registry.named(name).collect();
-        }
-        let suffix = format!("{DOT}{name}");
-        let mut found: Vec<&String> = registry
-            .labels()
-            .keys()
-            .filter(|qn| qn.ends_with(&suffix))
-            .collect();
+        let others = self.others;
+        let mut found: Vec<&String> = if name.contains(DOT) {
+            let suffix = format!("{DOT}{name}");
+            registry
+                .labels()
+                .keys()
+                .chain(others.labels.keys())
+                .filter(|qn| qn.ends_with(&suffix))
+                .collect()
+        } else {
+            registry
+                .named(name)
+                .chain(others.named.get(name).into_iter().flatten())
+                .collect()
+        };
         found.sort();
         found
     }
@@ -509,7 +575,7 @@ impl<'a> Linker<'a> {
             proven: &proven,
             memo: HashMap::new(),
         };
-        let types = implementer_types(index, &owners);
+        let types = self.implementer_types(&owners);
         // Once for both readers, as Python does (#3823).
         let covered = covering(&full.sets, &types);
         let guessed = self.link_implicit(&mut pairs, facts, &compared, &covered);
@@ -755,6 +821,20 @@ impl<'a> Linker<'a> {
             owners.add(owner, key, declaration);
         }
         owners
+    }
+
+    /// `_go_implementer_types`: each type that can carry methods, with its
+    /// method set, in the owners' order.
+    fn implementer_types<'o>(&self, owners: &'o Owners) -> Vec<(&'o str, TypeMethods<'o>)> {
+        owners
+            .method_sets
+            .iter()
+            .filter(|(qn, _)| {
+                self.label(qn)
+                    .is_some_and(|label| IMPLEMENTER_LABELS.contains(&label))
+            })
+            .map(|(qn, methods)| (qn.as_str(), methods.iter().collect()))
+            .collect()
     }
 
     /// `_share_go_variant_methods`: a type each build declares again is one
@@ -1398,25 +1478,6 @@ impl PairBuilds<'_> {
         !linker.decider.impossible([scope.clone(), holding.clone()])
             && !linker.decider.holds_wherever(scope, holding)
     }
-}
-
-/// `_go_implementer_types`: each type that can carry methods, with its
-/// method set, in the owners' order.
-fn implementer_types<'o>(
-    index: &ProjectIndex,
-    owners: &'o Owners,
-) -> Vec<(&'o str, TypeMethods<'o>)> {
-    owners
-        .method_sets
-        .iter()
-        .filter(|(qn, _)| {
-            index
-                .registry
-                .label(qn)
-                .is_some_and(|label| IMPLEMENTER_LABELS.contains(&label))
-        })
-        .map(|(qn, methods)| (qn.as_str(), methods.iter().collect()))
-        .collect()
 }
 
 /// The Go pairs `interface_implementers` holds once the join and the link

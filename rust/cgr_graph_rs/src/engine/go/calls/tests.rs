@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use super::view::SiteFacts;
 use super::{CallInputs, Calls, Property, Row};
 use crate::engine::go::imports::ModulePath;
-use crate::engine::go::link::{link, Facts};
+use crate::engine::go::link::{link, Facts, Others};
 use crate::engine::go::GO_LANGUAGE;
 use crate::engine::ignore::IgnoreRules;
 use crate::engine::merge::{NamingInputs, NamingRules};
@@ -66,13 +66,22 @@ fn calls_on(threads: usize, name: &str, files: &[(&str, &str)], facts: &SiteFact
         anchor: root.clone(),
     }];
     let engine = Engine::new(threads).unwrap();
-    let index = engine.go_index(claims, &inputs, &module_paths).unwrap();
+    let index = engine
+        .go_index(claims, &inputs, &module_paths, Vec::new())
+        .unwrap();
     let imports: HashMap<String, HashMap<String, String>> = index
         .imports
         .iter()
         .map(|(module_qn, pairs)| (module_qn.clone(), pairs.iter().cloned().collect()))
         .collect();
-    let linked = link(&index, &root, PROJECT, &imports, &Facts::default());
+    let linked = link(
+        &index,
+        &root,
+        PROJECT,
+        &imports,
+        &Others::default(),
+        &Facts::default(),
+    );
     let checked = BTreeSet::new();
     let call_inputs = CallInputs {
         index: &index,

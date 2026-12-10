@@ -25,6 +25,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -35,6 +36,7 @@ from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.go.builds import Expr
 from codebase_rag.parsers.go_frontend import go_frontend_available
 from codebase_rag.tests.test_engine_go import _go_snippets
 from codebase_rag.tests.test_go_engine_index import (
@@ -142,6 +144,47 @@ def _cascade(count: int) -> dict[str, str]:
 
 
 _UNDECIDED = "//go:build " + " && ".join(f"(t{k} || !t{k + 1})" for k in range(13))
+
+# Python's link reads its one registry, so what another language holds
+# directly under a Go module's name is one of that package's declarations
+# to it: here `Core.cs`'s `namespace Util` beside Go's `Core/Util.go`
+# (#3944 review), whose classes and interface are `demo.Core.Util.<name>`.
+_CORE_UTIL = "Core/Util.go"
+HELD_CORNERS: dict[str, dict[str, str]] = {
+    # The embed `Reader` names the package's interface and the C# class:
+    # two declarations one build compiles, so it resolves to neither.
+    "embed": {
+        "Core.cs": "namespace Util {\n    public class Reader {}\n}\n",
+        "Core/io.go": "package util\n\ntype Reader interface {\n\tRead()\n}\n",
+        _CORE_UTIL: (
+            "package util\n\ntype ReadCloser interface {\n\tReader\n\tClose()\n}\n\n"
+            "type File struct{}\n\nfunc (File) Read() {}\n\nfunc (File) Close() {}\n"
+        ),
+    },
+    # A C# class named `error` is the package's own `error` to the embed.
+    "shadow": {
+        "Core.cs": "namespace Util {\n    public class error {}\n}\n",
+        _CORE_UTIL: (
+            "package util\n\ntype Fault interface {\n\terror\n\tCode() int\n}\n\n"
+            'type Failure struct{}\n\nfunc (Failure) Error() string { return "" }\n'
+            "func (Failure) Code() int { return 1 }\n"
+        ),
+    },
+    # The C# interface `Shape` is a build variant of Windows' `Shape`, as
+    # Linux builds `Core/Util.go`.
+    "variant": {
+        "Core.cs": "namespace Util {\n    public interface Shape {\n"
+        "        double Area();\n    }\n}\n",
+        _CORE_UTIL: "//go:build linux\n\npackage util\n\nfunc Use() {}\n",
+        "Core/shape_windows.go": (
+            "package util\n\ntype Shape interface {\n\tArea() float64\n}\n"
+        ),
+        "Core/sq.go": (
+            "package util\n\ntype Square struct{}\n\n"
+            "func (Square) Area() float64 { return 1 }\n"
+        ),
+    },
+}
 
 # The shapes of the link, each a repository of its own.
 LINK_CORNERS: dict[str, dict[str, str]] = {
@@ -267,6 +310,7 @@ LINK_CORNERS: dict[str, dict[str, str]] = {
     },
     **{f"corner_{name}": files for name, files in CORNERS.items()},
     **{f"handoff_{name}": files for name, files in GO_SECTION_FIXTURES.items()},
+    **{f"held_{name}": files for name, files in HELD_CORNERS.items()},
 }
 
 
@@ -360,6 +404,32 @@ def linked(monkeypatch: pytest.MonkeyPatch) -> Links:
     return made
 
 
+class LinkTables(NamedTuple):
+    """The tables the link fills that the index and the graph do not show:
+    the predeclared names each package declares, the interfaces each build
+    declares again, the methods build variants share, each pair's builds
+    and the implementers of each interface."""
+
+    shadows: dict[str, frozenset[str]]
+    declaration_variants: dict[str, tuple[str, ...]]
+    variant_methods: dict[str, dict[str, list[str]]]
+    pair_builds: dict[tuple[str, str], Expr]
+    implementers: dict[str, set[str]]
+
+
+def _tables(indexed: Indexed) -> LinkTables:
+    dp = indexed.updater.factory.definition_processor
+    return LinkTables(
+        shadows=dict(dp.go_builtin_shadows),
+        declaration_variants=dict(dp.go_declaration_variants),
+        variant_methods=dict(dp.go_variant_methods),
+        pair_builds=dict(dp.go_pair_builds),
+        implementers={
+            qn: set(found) for qn, found in dp.interface_implementers.items()
+        },
+    )
+
+
 def _go_kinds(lines: list[str], kind: cs.HandoffKind) -> list[str]:
     return [line for line in lines if line.startswith(f"{kind}\t")]
 
@@ -409,6 +479,27 @@ class TestTheEnginesLinkIsPythons:
         }
         assert _go_kinds(rust.index, cs.HandoffKind.GO_IMPLEMENTS)
         assert _go_kinds(rust.index, cs.HandoffKind.GO_INTERFACE)
+
+    @pytest.mark.parametrize("corner", sorted(HELD_CORNERS))
+    def test_what_another_language_holds_under_a_go_module_counts_as_in_python(
+        self, corner: str, tmp_path: Path, linked: Links
+    ) -> None:
+        repo = _write(tmp_path / "repo", HELD_CORNERS[corner])
+
+        python, rust = _both(repo, tmp_path)
+
+        assert len(linked.of(rust.updater)) == 1
+        tables = _tables(rust)
+        assert tables == _tables(python)
+        # The C# declaration is one of the package's to the link.
+        match corner:
+            case "embed":
+                assert not tables.implementers.get("demo.Core.Util.ReadCloser")
+            case "shadow":
+                assert "error" in tables.shadows["Core:util"]
+            case "variant":
+                (group,) = tables.declaration_variants.values()
+                assert "demo.Core.Util.Shape" in group
 
     def test_on_every_go_snippet_the_tests_write(
         self, tmp_path: Path, linked: Links
@@ -591,7 +682,9 @@ def _engine_link(repo: Path, threads: int) -> GoLinkParts:
         parts, held = go_engine.go_index(
             repo, _PROJECT, dict(files), claims, [], None, None
         )
-        return go_engine.go_link(held, parts.imports, go_engine.GoFacts((), (), (), ()))
+        return go_engine.go_link(
+            held, parts.imports, (), go_engine.GoFacts((), (), (), ())
+        )
 
 
 @pytest.fixture(scope="module")
@@ -649,7 +742,7 @@ files = sorted((p.relative_to(repo).as_posix(), p) for p in repo.rglob("*") if p
 claims = [engine_frame.ModuleClaim(i, rel, cs.SupportedLanguage.GO)
           for i, (rel, _p) in enumerate(files) if rel.endswith(cs.EXT_GO)]
 parts, held = go_engine.go_index(repo, "demo", dict(files), claims, [], None, None)
-link = go_engine.go_link(held, parts.imports, go_engine.GoFacts((), (), (), ()))
+link = go_engine.go_link(held, parts.imports, (), go_engine.GoFacts((), (), (), ()))
 lines = [repr(row) for row in link.relationships]
 lines += [repr(row) for row in link.nodes]
 lines += [repr(link.proven), repr(link.guessed)]

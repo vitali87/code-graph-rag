@@ -49,7 +49,7 @@ use std::path::{Path, PathBuf};
 use tree_sitter::{Language, Parser, Tree};
 
 use super::ignore::PatternError;
-use super::merge::{FileSummary, Import, NamingInputs, ProjectIndex};
+use super::merge::{FileSummary, Held, Import, NamingInputs, ProjectIndex};
 use super::Engine;
 use builds::Expr;
 use extract::Extracted;
@@ -255,12 +255,15 @@ impl Engine {
     /// mapped through `module_paths`, the summaries folded in walk order
     /// with every other file's claim, and the receiver methods placed. A Go
     /// file that cannot be read claims nothing, as Python parses nothing of
-    /// it. An error where Python raises on a pattern pathspec refuses.
+    /// it. The names other languages' definitions hold (`held`) are taken
+    /// first (`Registry::hold`). An error where Python raises on a pattern
+    /// pathspec refuses.
     pub fn go_index(
         &self,
         claims: Vec<Claim>,
         inputs: &NamingInputs<'_>,
         module_paths: &[ModulePath],
+        held: Vec<Held>,
     ) -> Result<ProjectIndex, PatternError> {
         let root = inputs.root;
         let go: Vec<&Claim> = claims
@@ -313,7 +316,11 @@ impl Engine {
                 Some(summary)
             })
             .collect();
-        let mut index = self.merge(summaries, inputs)?;
+        let mut holding = ProjectIndex::default();
+        for name in held {
+            holding.registry.hold(name);
+        }
+        let mut index = self.merge_into(holding, summaries, inputs)?;
         index::place_receivers(&mut index);
         Ok(index)
     }
