@@ -682,7 +682,9 @@ def _engine_link(repo: Path, threads: int) -> GoLinkParts:
         parts, held = go_engine.go_index(
             repo, _PROJECT, dict(files), claims, [], None, None
         )
-        return go_engine.go_link(held, parts.imports, go_engine.GoFacts((), (), (), ()))
+        return go_engine.go_link(
+            held, parts.imports, (), go_engine.GoFacts((), (), (), ())
+        )
 
 
 @pytest.fixture(scope="module")
@@ -740,7 +742,7 @@ files = sorted((p.relative_to(repo).as_posix(), p) for p in repo.rglob("*") if p
 claims = [engine_frame.ModuleClaim(i, rel, cs.SupportedLanguage.GO)
           for i, (rel, _p) in enumerate(files) if rel.endswith(cs.EXT_GO)]
 parts, held = go_engine.go_index(repo, "demo", dict(files), claims, [], None, None)
-link = go_engine.go_link(held, parts.imports, go_engine.GoFacts((), (), (), ()))
+link = go_engine.go_link(held, parts.imports, (), go_engine.GoFacts((), (), (), ()))
 lines = [repr(row) for row in link.relationships]
 lines += [repr(row) for row in link.nodes]
 lines += [repr(link.proven), repr(link.guessed)]
