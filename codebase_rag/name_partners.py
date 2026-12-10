@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import constants as cs
+from .services import IngestorProtocol
 from .types_defs import PropertyDict, PropertyValue, ResultRow
 from .utils.path_utils import base_module_qn
 from .utils.qn_markers import natural_qn
@@ -52,7 +53,7 @@ def _under(ordered: Sequence[str], prefix: str) -> Iterator[str]:
         index += 1
 
 
-class DiscardingIngestor:
+class DiscardingIngestor(IngestorProtocol):
     """A sink that keeps nothing, for a definition pass whose only output
     is the registry it fills."""
 
@@ -170,5 +171,5 @@ class NamePartners:
 
     def _pair(self, sources: set[str], partners: set[str], found: set[str]) -> None:
         if partners:
-            found |= partners
-            self.entangled |= sources | partners
+            found.update(partners)
+            self.entangled.update(sources, partners)
