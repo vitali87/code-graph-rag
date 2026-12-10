@@ -737,3 +737,62 @@ fn single_file_under_unreadable_parent_is_unreadable_not_gone() {
     assert!(changes.unreadable.contains("pkg/a.py"));
     assert_eq!(changes.hashes.get("pkg/a.py").map(String::as_str), Some(UNREADABLE));
 }
+
+#[cfg(unix)]
+#[test]
+fn single_file_that_can_never_be_read_again_is_gone() {
+    use std::os::unix::fs::symlink;
+
+    // A dangling link where the file was, and a file where its folder was:
+    // gone for good, as `vanished` judges any path (#3943 review).
+    for (name, replace) in [
+        ("single-dangling", true),
+        ("single-parent-a-file", false),
+    ] {
+        let scratch = Scratch::new(name);
+        let pkg = scratch.0.join("pkg");
+        fs::create_dir(&pkg).unwrap();
+        let target = pkg.join("a.py");
+        fs::write(&target, "def a():\n    return 1\n").unwrap();
+        let hash = md5_file(&target).unwrap();
+        let cache_path = scratch.0.join("hashes.json");
+        let mut old = Entries::new();
+        old.insert("pkg/a.py".to_owned(), hash);
+        publish_hash_cache(&cache_path, &old, now()).unwrap();
+        if replace {
+            fs::remove_file(&target).unwrap();
+            symlink(scratch.0.join("nowhere.py"), &target).unwrap();
+        } else {
+            fs::remove_dir_all(&pkg).unwrap();
+            fs::write(&pkg, "not a folder\n").unwrap();
+        }
+
+        let base = baseline(BaselineInputs {
+            cache_path: &cache_path,
+            force: false,
+            single: true,
+            cache_dead: false,
+            project_mismatch: false,
+            parser_changed: false,
+            stale: BTreeSet::new(),
+        });
+        let changes = Engine::new(1)
+            .unwrap()
+            .changes(
+                &base,
+                ChangeInputs {
+                    repo: scratch.0.as_os_str(),
+                    single: Some(SingleTarget {
+                        path: target.clone(),
+                        key: Some("pkg/a.py".to_owned()),
+                    }),
+                    graph_paths: None,
+                },
+                &no_rules(),
+            )
+            .unwrap();
+
+        assert_eq!(changes.gone.as_deref(), Some("pkg/a.py"), "{name}");
+        assert!(!changes.unreadable.contains("pkg/a.py"), "{name}");
+    }
+}

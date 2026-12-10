@@ -15,8 +15,11 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.checkout_state import state_file
@@ -302,3 +305,44 @@ def test_a_single_file_under_unreadable_parent_is_not_deleted(
     assert not deletes, f"unreadable target under locked dir was deleted: {deletes}"
     assert ("Function", "proj.pkg.module_a.func_a") in store.nodes
     assert _cache(temp_repo).get("pkg/module_a.py") == cs.HASH_CACHE_UNREADABLE
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+@pytest.mark.parametrize("replacement", ["dangling_link", "parent_now_a_file"])
+def test_a_target_that_can_never_be_read_again_is_a_deletion(
+    temp_repo: Path, replacement: str
+) -> None:
+    # A dangling link where the file was, or a file where its folder was:
+    # gone for good, so its subtree goes, as `_vanished` judges any other
+    # path; only a permission failure keeps it (#3943 review).
+    pkg = temp_repo / "pkg"
+    pkg.mkdir()
+    (pkg / "module_a.py").write_text("def func_a():\n    pass\n")
+    (temp_repo / "module_b.py").write_text("def func_b():\n    pass\n")
+    store = _StatefulIngestor()
+    _create_graph_updater(temp_repo, store).run()
+    store.flush_all()
+    assert "pkg/module_a.py" in _cache(temp_repo)
+
+    target = pkg / "module_a.py"
+    updater = _create_graph_updater(target, store)
+    if replacement == "dangling_link":
+        target.unlink()
+        target.symlink_to(temp_repo / "nowhere.py")
+    else:
+        shutil.rmtree(pkg)
+        pkg.write_text("not a folder\n")
+    with patch.object(store, "execute_write", wraps=store.execute_write) as spy:
+        updater.run()
+    store.flush_all()
+
+    deletes = [
+        params.get(cs.KEY_PATH)
+        for query, params in _writes(spy)
+        if query == cs.CYPHER_DELETE_MODULE
+    ]
+    assert "pkg/module_a.py" in deletes, deletes
+    assert not any(
+        qn.startswith("proj.pkg.module_a") for qn in updater.function_registry.keys()
+    )
+    assert "pkg/module_a.py" not in _cache(temp_repo)

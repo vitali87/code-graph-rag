@@ -9416,15 +9416,14 @@ class GraphUpdater:
         return preexisting_paths
 
     def _single_target_vanished(self, filepath: Path) -> bool:
-        if self._single_file is None or filepath != self._single_file:
-            return False
-        try:
-            os.lstat(filepath)
-        except FileNotFoundError:
-            return True
-        except OSError:
-            return False
-        return False
+        # Gone as `_vanished` judges any path: a dangling link, or a path
+        # through what is now a regular file, is gone for good, while a
+        # folder the target is out of reach in keeps it (#3943 review).
+        return (
+            self._single_file is not None
+            and filepath == self._single_file
+            and _vanished(filepath)
+        )
 
     def _record_unreadable_change(self, scan: _FileScan, path: Path, key: str) -> None:
         scan.current_file_keys.discard(key)
