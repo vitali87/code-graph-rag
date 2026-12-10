@@ -3131,6 +3131,18 @@ class GraphUpdater:
                     )
         dp = self.factory.definition_processor
         imports = self.factory.import_processor
+        into = go_engine.GoRegistries(
+            modules=dp.module_qn_to_file_path,
+            registry=self.function_registry,
+            import_processor=imports,
+            parents=dp.class_inheritance,
+            packages=dp.go_package_names,
+            methods=dp.go_methods,
+            return_types=dp.go_function_return_types,
+            builds=dp.go_builds,
+            class_owners=dp.class_owner_module,
+            locations=dp.function_locations,
+        )
         parts = go_engine.go_index(
             self.repo_path,
             self.project_name,
@@ -3139,22 +3151,9 @@ class GraphUpdater:
             imports.go_module_paths,
             self.exclude_paths,
             self.unignore_paths,
+            go_engine.held_names(into),
         )
-        go_engine.hand_back(
-            parts,
-            go_engine.GoRegistries(
-                modules=dp.module_qn_to_file_path,
-                registry=self.function_registry,
-                import_processor=imports,
-                parents=dp.class_inheritance,
-                packages=dp.go_package_names,
-                methods=dp.go_methods,
-                return_types=dp.go_function_return_types,
-                builds=dp.go_builds,
-                class_owners=dp.class_owner_module,
-                locations=dp.function_locations,
-            ),
-        )
+        go_engine.hand_back(parts, into)
 
     def _restore_reached_import_state(self, carried: Sequence[ResultRow] = ()) -> None:
         """Parse the imports of the unchanged modules re-parsed files reach.

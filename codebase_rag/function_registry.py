@@ -10,6 +10,7 @@ from . import constants as cs
 from .types_defs import (
     EngineDefinition,
     FunctionRegistry,
+    HeldName,
     NodeType,
     OverloadSignature,
     QualifiedName,
@@ -339,10 +340,30 @@ class FunctionRegistryTrie:
             )
         return variant
 
+    def held_name(self, qualified_name: QualifiedName) -> HeldName:
+        """`qualified_name` as another engine takes it into its naming: its
+        natural name and, for a variant, the line it names, the column that
+        line is claimed at and the file it carried. The claims are the
+        registry's final ones, so the engine can hold the name before any
+        registration of its own whatever order Python registered them in."""
+        natural = qn_markers.natural_qn(qualified_name)
+        line = qn_markers.marker_line(qualified_name)
+        if qualified_name == natural or line is None:
+            return HeldName(qualified_name, natural, 0, 0, None)
+        claim = f"{natural}{cs.DUP_QN_MARKER}{line}"
+        return HeldName(
+            qualified_name,
+            natural,
+            line,
+            self._variant_columns.get(claim, 0),
+            self._variant_origins.get(qualified_name),
+        )
+
     def replace_definitions(
         self,
         dropped: Collection[QualifiedName],
         adopted: Iterable[EngineDefinition],
+        held: Iterable[HeldName] = (),
     ) -> None:
         """Hold another engine's definitions in place of `dropped`.
 
@@ -355,6 +376,10 @@ class FunctionRegistryTrie:
         engine's order, as registering them here would have built them, so a
         later registration of one of these names is numbered as it would be
         on a registry that had registered them itself.
+
+        `held` are the names other languages' definitions hold, which the
+        engine named around (`held_name`): they stay as they are, and their
+        variants' claims and places in their buckets are made again first.
         """
         adopted = list(adopted)
         taken = {entry.qualified_name for entry in adopted}
@@ -362,6 +387,15 @@ class FunctionRegistryTrie:
         naturals.update(entry.natural for entry in adopted)
         self._forget_definitions(dropped, taken)
         self._forget_variants(naturals)
+        for name in held:
+            if name.natural in naturals:
+                self._claim_variant(
+                    name.qualified_name,
+                    name.natural,
+                    name.line,
+                    name.column,
+                    name.origin,
+                )
         for entry in adopted:
             self._adopt_definition(entry)
 
@@ -395,15 +429,29 @@ class FunctionRegistryTrie:
         if self._simple_name_lookup is not None:
             self._simple_name_lookup[entry.name].add(entry.qualified_name)
         self._invalidate_ending_with_cache(entry.name)
-        if entry.qualified_name == entry.natural:
+        self._claim_variant(
+            entry.qualified_name, entry.natural, entry.line, entry.column, entry.origin
+        )
+
+    def _claim_variant(
+        self,
+        qualified_name: QualifiedName,
+        natural: QualifiedName,
+        line: int,
+        column: int,
+        origin: str | None,
+    ) -> None:
+        # A variant's place in its bucket and its claims, as registering it
+        # would have made them.
+        if qualified_name == natural:
             return
-        bucket = self._duplicates.setdefault(entry.natural, [entry.natural])
-        if entry.qualified_name not in bucket:
-            bucket.append(entry.qualified_name)
-        line_variant = f"{entry.natural}{cs.DUP_QN_MARKER}{entry.line}"
-        self._variant_columns.setdefault(line_variant, entry.column)
-        if entry.origin is not None:
-            self._variant_origins.setdefault(entry.qualified_name, entry.origin)
+        bucket = self._duplicates.setdefault(natural, [natural])
+        if qualified_name not in bucket:
+            bucket.append(qualified_name)
+        line_variant = f"{natural}{cs.DUP_QN_MARKER}{line}"
+        self._variant_columns.setdefault(line_variant, column)
+        if origin is not None:
+            self._variant_origins.setdefault(qualified_name, origin)
 
     def restore_variant(self, qualified_name: QualifiedName) -> None:
         """Rejoin a `@line` variant read back from the graph to its natural qn.

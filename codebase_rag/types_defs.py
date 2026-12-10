@@ -941,6 +941,20 @@ class EngineDefinition(NamedTuple):
     origin: str | None
 
 
+class HeldName(NamedTuple):
+    """A name another language's definition holds in the registry, as the
+    Rust engine takes it into its naming (`Registry::hold`): the name, the
+    natural name it is a variant of (itself when plain), and for a variant
+    the line it names, the column that line is claimed at and the file it
+    carried, if any."""
+
+    qualified_name: str
+    natural: str
+    line: int
+    column: int
+    origin: str | None
+
+
 class GoIndexParts(NamedTuple):
     """Go's part of the Rust engine's project index (docs/reports/
     PHASE3_GO.md, section 3), as Python's registries hold it: the Go
@@ -957,6 +971,8 @@ class GoIndexParts(NamedTuple):
     methods: Mapping[str, GoMethodSpec]
     return_types: Mapping[str, str]
     builds: Mapping[str, Expr]
+    # The names other languages held, which the engine named around.
+    held: Sequence[HeldName] = ()
 
 
 class GoProjectIndex(NamedTuple):

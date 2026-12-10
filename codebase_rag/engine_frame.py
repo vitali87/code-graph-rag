@@ -271,6 +271,9 @@ type RawGoConstraint = tuple[str, str, tuple[RawGoConstraint, ...], int, int]
 # `GoIndexParts`' order: each definition `(qn, natural, label, name, line,
 # column, origin)`, each method `(qn, params, results, package, file)`.
 type RawGoDefinition = tuple[str, str, str, str, int, int, str | None]
+# A name another language holds, as `go_index` takes it: `HeldName`'s fields
+# in order, `(qn, natural, line, column, origin)`.
+type RawHeldName = tuple[str, str, int, int, str | None]
 type RawGoMethod = tuple[str, list[str], list[str], str, str]
 type RawGoIndex = tuple[
     list[tuple[str, str]],
@@ -447,6 +450,7 @@ class Engine(Protocol):
         module_paths: Sequence[GoModulePath],
         exclude: Iterable[str] | None = None,
         unignore: Iterable[str] | None = None,
+        held: Sequence[RawHeldName] | None = None,
     ) -> RawGoIndex: ...
 
     # The Go type checker's driver (phase 3, step 5; go_type_checker.py),

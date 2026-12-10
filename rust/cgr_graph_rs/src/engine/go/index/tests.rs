@@ -11,7 +11,7 @@ use super::super::imports::ModulePath;
 use super::super::GO_LANGUAGE;
 use super::MethodSpec;
 use crate::engine::ignore::IgnoreRules;
-use crate::engine::merge::{Label, NamingInputs, NamingRules, ProjectIndex};
+use crate::engine::merge::{Held, Label, NamingInputs, NamingRules, ProjectIndex};
 use crate::engine::tests::Scratch;
 use crate::engine::Engine;
 
@@ -46,6 +46,15 @@ fn index_on(threads: usize, name: &str, files: &[(&str, &str)]) -> ProjectIndex 
 }
 
 fn indexed(threads: usize, root: &Path, files: &[(&str, &str)]) -> ProjectIndex {
+    indexed_holding(threads, root, files, Vec::new())
+}
+
+fn indexed_holding(
+    threads: usize,
+    root: &Path,
+    files: &[(&str, &str)],
+    held: Vec<Held>,
+) -> ProjectIndex {
     let claims = files
         .iter()
         .enumerate()
@@ -74,7 +83,7 @@ fn indexed(threads: usize, root: &Path, files: &[(&str, &str)]) -> ProjectIndex 
     }];
     Engine::new(threads)
         .unwrap()
-        .go_index(claims, &inputs, &module_paths)
+        .go_index(claims, &inputs, &module_paths, held)
         .unwrap()
 }
 
@@ -446,7 +455,10 @@ fn a_wide_source_is_read_as_the_utf_8_it_holds() {
 
     let index = indexed(1, &scratch.0, &[("a.go", ""), ("b.go", ""), ("c.go", "")]);
 
-    assert_eq!(named(&index, "Caf\u{e9}"), ["proj.a.Caf\u{e9}", "proj.b.Caf\u{e9}"]);
+    assert_eq!(
+        named(&index, "Caf\u{e9}"),
+        ["proj.a.Caf\u{e9}", "proj.b.Caf\u{e9}"]
+    );
     assert_eq!(index.go.packages.get("proj.c"), None);
 }
 
@@ -485,7 +497,12 @@ fn of_two_modules_of_one_path_the_one_holding_the_package_wins() {
 
     let index = Engine::new(1)
         .unwrap()
-        .go_index(claims, &inputs, &[module("stub"), module("real")])
+        .go_index(
+            claims,
+            &inputs,
+            &[module("stub"), module("real")],
+            Vec::new(),
+        )
         .unwrap();
 
     assert_eq!(
@@ -497,4 +514,35 @@ fn of_two_modules_of_one_path_the_one_holding_the_package_wins() {
             ("gone".to_owned(), "proj.stub.gone".to_owned()),
         ]
     );
+}
+
+fn held(qualified_name: &str, natural: &str, (line, column): (usize, usize)) -> Held {
+    Held {
+        qualified_name: qualified_name.to_owned(),
+        natural: natural.to_owned(),
+        line,
+        column,
+        origin: None,
+    }
+}
+
+#[test]
+fn a_name_another_language_holds_leaves_go_its_line() {
+    // `Core.cs`'s `namespace Util { class Helper {} }` holds what Go's
+    // `func Helper` of `Core/Util.go` asks for (#3944 review).
+    let files = [("Core/Util.go", "package util\n\nfunc Helper() {}\n")];
+    let scratch = Scratch::new("go-index-held");
+    let path = scratch.0.join(files[0].0);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, files[0].1).unwrap();
+    fs::write(scratch.0.join("go.mod"), format!("module {MODULE_PATH}\n")).unwrap();
+    let helper = format!("{PROJECT}.Core.Util.Helper");
+
+    let index = indexed_holding(1, &scratch.0, &files, vec![held(&helper, &helper, (0, 0))]);
+
+    let taken = format!("{helper}@3");
+    assert_eq!(definitions(&index), [(taken.clone(), Label::Function)]);
+    // The holder is neither registered nor found by name here.
+    assert_eq!(named(&index, "Helper"), [taken]);
+    assert_eq!(index.registry.label(&helper), None);
 }

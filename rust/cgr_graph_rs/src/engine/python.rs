@@ -36,7 +36,7 @@ use super::go::gotypes::{self, Limits, Request};
 use super::go::imports::ModulePath;
 use super::go::{syntax, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
-use super::merge::{self, FileSummary, NamingInputs};
+use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
 use super::state::{self, json, Entries};
 use super::structure;
@@ -678,9 +678,12 @@ impl PyEngine {
     /// (`codebase_rag/go_engine.py`): the Go modules, the registrations in
     /// order, each class's parents, each Go module's imports, the package
     /// clauses, the method signatures, the first results and each Go file's
-    /// build constraint. Raises `ValueError` where Python raises on a
-    /// pattern pathspec refuses. The interpreter lock is released meanwhile.
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, module_paths, exclude = None, unignore = None))]
+    /// build constraint. `held` are the names other languages' definitions
+    /// hold, each `(qualified name, natural name, line, column, file)` as
+    /// `merge::Held` reads them. Raises `ValueError` where Python raises on
+    /// a pattern pathspec refuses. The interpreter lock is released
+    /// meanwhile.
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, module_paths, exclude = None, unignore = None, held = None))]
     #[allow(clippy::too_many_arguments)]
     fn go_index<'py>(
         &self,
@@ -693,6 +696,7 @@ impl PyEngine {
         module_paths: Vec<(String, String, PathBuf)>,
         exclude: Option<&Bound<'py, PyAny>>,
         unignore: Option<&Bound<'py, PyAny>>,
+        held: Option<HeldNames>,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
         let inputs = NamingInputs {
@@ -710,8 +714,19 @@ impl PyEngine {
                 anchor,
             })
             .collect();
+        let held: Vec<Held> = held
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(qualified_name, natural, line, column, origin)| Held {
+                qualified_name,
+                natural,
+                line,
+                column,
+                origin,
+            })
+            .collect();
         let index = py
-            .detach(|| self.engine.go_index(claims, &inputs, &module_paths))
+            .detach(|| self.engine.go_index(claims, &inputs, &module_paths, held))
             .map_err(value_error)?;
         go_index_tuple(py, index)
     }
@@ -966,6 +981,10 @@ fn constraint_tuple<'py>(py: Python<'py>, constraint: &Expr) -> PyResult<Bound<'
     )
         .into_pyobject(py)
 }
+
+/// The names other languages' definitions hold, as they cross from Python
+/// (see `go_index`).
+type HeldNames = Vec<(String, String, usize, usize, Option<String>)>;
 
 /// Go's part of a project index as it crosses to Python (see `go_index`).
 fn go_index_tuple(py: Python<'_>, index: merge::ProjectIndex) -> PyResult<Bound<'_, PyTuple>> {
