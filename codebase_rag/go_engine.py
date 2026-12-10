@@ -42,7 +42,8 @@ read back from the graph (`GraphUpdater._go_read_back`): its index on a
 sync is a fresh index's, and its rows are written for the re-parsed files
 alone. The files a sync re-parses beside each Go file it re-parses or
 deletes are the engine's (`go_package_siblings`), and the run's file plan
-names them as dependents.
+names them as dependents: a changed file's whole folder, and an unchanged
+one's method owners, from the pairs Python reads in the graph (#3781).
 
 Step 9 gives the I/O group its view of Go: with the `io` capture group on,
 the engine's call pass also lists each Go caller where Python's call pass
@@ -93,6 +94,7 @@ from .parsers.import_processor import ImportProcessor
 from .services import IngestorProtocol
 from .types_defs import (
     EngineDefinition,
+    FunctionLocations,
     GoCaller,
     GoCallParts,
     GoCallRow,
@@ -107,7 +109,10 @@ from .types_defs import (
 class GoRegistries(NamedTuple):
     """The registries a run fills for Go, which the hand-back writes into:
     the module map, the definition registry (with its simple names), the
-    import processor's maps, each class's parents, and Go's own tables."""
+    import processor's maps, each class's parents, and Go's own tables; and
+    the records of which module declared each type (`class_owners`) and
+    where each function and method registered (`locations`), which say what
+    Go's files registered."""
 
     modules: MutableMapping[str, Path]
     registry: FunctionRegistryTrie
@@ -118,6 +123,8 @@ class GoRegistries(NamedTuple):
     return_types: MutableMapping[str, str]
     builds: GoBuilds
     interfaces: MutableMapping[str, GoInterfaceDecl]
+    class_owners: Mapping[str, str]
+    locations: FunctionLocations
 
 
 class GoEngineIndex(NamedTuple):
@@ -251,16 +258,27 @@ def go_index(
     return GoEngineIndex(parts, held)
 
 
-def go_package_siblings(changed: Iterable[str], walked: Iterable[str]) -> list[str]:
-    """Go's same-folder rule on the engine: the walked Go files beside a Go
-    file of `changed` (the files a sync re-parses or deletes, each by its
-    path from the root), which re-parse with it, sorted. `walked` are the
-    run's files by the same paths. Raises `RuntimeError` when the extension
-    holds no Go engine."""
+def go_package_siblings(
+    changed: Iterable[str],
+    walked: Iterable[str],
+    reparsed: Iterable[str] = (),
+    owners: Iterable[tuple[str, str]] = (),
+) -> list[str]:
+    """Go's same-folder rule on the engine: the walked files a sync re-parses
+    as dependents beside its Go files, sorted, each by its path from the
+    root, as `walked`, the run's files, are. A Go file of `changed`, whose
+    source changed, which is new or which is gone, brings every Go file of
+    its folder. A Go file of `reparsed`, the files the sync re-parses, brings
+    the owner of each of its `(member, owner)` pairs in `owners`: the files
+    declaring the types its methods hang off, as the graph holds them
+    (issue #3781). Raises `RuntimeError` when the extension holds no Go
+    engine."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_GO_SIBLINGS):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
-    return made.go_package_siblings(sorted(set(changed)), list(walked))
+    return made.go_package_siblings(
+        sorted(set(changed)), sorted(set(reparsed)), sorted(set(owners)), list(walked)
+    )
 
 
 def go_link(
@@ -468,15 +486,20 @@ def hand_back_link(
     )
 
 
-def _owner(qualified_name: str, modules: Collection[str]) -> str | None:
-    """The module a definition is declared in: the longest module name its
-    qualified name extends."""
-    head = qualified_name
-    while (dot := head.rfind(cs.SEPARATOR_DOT)) > 0:
-        head = head[:dot]
-        if head in modules:
-            return head
-    return None
+def _declared_in(into: GoRegistries, go_modules: Collection[str]) -> set[str]:
+    """What Go's files registered, by the module each definition was declared
+    in as the passes record it: a type's owner, and the module each function
+    and method registered its location under (a receiver or interface method
+    its name's). Not by the qualified name: a C# class `proj.Core.Util.Helper`
+    of `namespace Util` in `Core.cs` extends Go's module `proj.Core.Util`
+    (`Core/Util.go`), and is C#'s all the same."""
+    declared = {qn for qn, module in into.class_owners.items() if module in go_modules}
+    declared.update(
+        location.qualified_name
+        for (module, _line, _column), location in into.locations.items()
+        if module in go_modules
+    )
+    return declared
 
 
 def _replace_in_place[V](
@@ -497,11 +520,9 @@ def hand_back(parts: GoIndexParts, into: GoRegistries) -> None:
         for qn, path in into.modules.items()
         if get_language_for_extension(path.suffix) == cs.SupportedLanguage.GO
     }
-    modules = set(into.modules)
-    owned = {
-        qn for qn, _label in into.registry.items() if _owner(qn, modules) in go_modules
-    }
-    owned_parents = [qn for qn in into.parents if _owner(qn, modules) in go_modules]
+    declared = _declared_in(into, go_modules)
+    owned = {qn for qn, _label in into.registry.items() if qn in declared}
+    owned_parents = [qn for qn in into.parents if qn in declared]
     _replace_in_place(into.modules, go_modules, parts.modules)
     into.registry.replace_definitions(owned, parts.definitions)
     imports = into.import_processor

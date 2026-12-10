@@ -30,6 +30,8 @@ pub const REPLACE_LISTING_CUT: &str = "GO_FRONTEND_REPLACE_LISTING_CUT";
 pub const BUILD_LOCK_UNUSABLE: &str = "FRONTEND_BUILD_LOCK_UNUSABLE";
 /// `ls.FRONTEND_BUILD_LOCK_TIMED_OUT`, the build lock's: `lock`, `seconds`.
 pub const BUILD_LOCK_TIMED_OUT: &str = "FRONTEND_BUILD_LOCK_TIMED_OUT";
+/// `ls.FRONTEND_BUILD_ARTIFACT_STALE`, the build lock's: `artifact`.
+pub const BUILD_ARTIFACT_STALE: &str = "FRONTEND_BUILD_ARTIFACT_STALE";
 
 /// Every template an event names, so a test can hold each to `logs.py`.
 pub const KEYS: &[&str] = &[
@@ -45,6 +47,7 @@ pub const KEYS: &[&str] = &[
     REPLACE_LISTING_CUT,
     BUILD_LOCK_UNUSABLE,
     BUILD_LOCK_TIMED_OUT,
+    BUILD_ARTIFACT_STALE,
 ];
 
 /// The level Python logs an event at, as loguru names it.

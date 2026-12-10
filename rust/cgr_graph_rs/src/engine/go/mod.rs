@@ -15,7 +15,9 @@
 //! modules they bind (`imports`), the summaries folded in walk order by the
 //! merge, and the receiver methods placed at stage 6 (`index`). What it
 //! builds is Python's registries for Go, which a run under the preview
-//! takes in place of its own (`codebase_rag/go_engine.py`).
+//! takes in place of its own (`codebase_rag/go_engine.py`). Step 5 adds the
+//! type checker's driver (`gotypes`), which builds, runs and reads the Go
+//! helper as `frontend.py` does.
 //!
 //! Step 5 adds the type checker's driver (`gotypes`), which builds, runs and
 //! reads the Go helper as `frontend.py` does.
@@ -28,7 +30,8 @@
 //!
 //! Step 8 adds Go's part of change detection (`changes`): the same-folder
 //! rule, which names the files a sync re-parses beside each Go file it
-//! re-parses or deletes.
+//! re-parses or deletes: a changed file's whole folder, and an unchanged
+//! one's method owners, from pairs Python reads in the graph.
 
 pub mod builds;
 pub mod calls;

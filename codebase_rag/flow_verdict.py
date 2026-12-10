@@ -72,7 +72,7 @@ WHERE (m.qualified_name STARTS WITH $project_prefix
    OR m.qualified_name = $project_name)
   AND coalesce(m.{cs.KEY_FLOW_COVERED}, false) = false
   AND NOT m.path STARTS WITH '{cs.INLINE_MODULE_PATH_PREFIX}'
-RETURN m.path AS path
+RETURN m.qualified_name AS qn, m.path AS path
 ORDER BY path
 """
 

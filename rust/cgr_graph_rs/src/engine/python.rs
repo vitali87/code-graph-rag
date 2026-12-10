@@ -11,16 +11,16 @@
 //! The Go engine's methods (`go_*`, `engine::go`), which nothing a user
 //! runs calls yet: only a run under the preview asks for Go's index. A Go
 //! build constraint crosses as `builds.Expr`'s fields in order, `(op, name,
-//! parts, size, depth)`, each of `parts` the same. `go_index` hands the
-//! index back with a `GoIndex`, which holds it until stage 6 hands it to
-//! `go_link`, the type checker's join and the interface link. The type
-//! checker's facts (`go_type_facts`) cross as `GoSemanticFacts`' fields in
-//! order, each a list: call sites as `(file, line, col, name, target_file,
-//! target_line, target_col)`, external sites as `(file, line, col, name)`,
-//! pairs as `(file, line, col, interface_file, interface_line,
-//! interface_col)`, the degraded and analysed anchors, the checked files and
-//! the compared types as `(file, line, col)`; each event as `(template,
-//! level, {field: value})`.
+//! parts, size, depth)`, each of `parts` the same. The type checker's facts
+//! (`go_type_facts`) cross as `GoSemanticFacts`' fields in order, each a
+//! list: call sites as `(file, line, col, name, target_file, target_line,
+//! target_col)`, external sites as `(file, line, col, name)`, pairs as
+//! `(file, line, col, interface_file, interface_line, interface_col)`, the
+//! degraded and analysed anchors, the checked files and the compared types
+//! as `(file, line, col)`; each event as `(template, level, {field: value})`.
+//! `go_index` hands the index back with a `GoIndex`, which holds it until
+//! stage 6 hands it to `go_link`, the type checker's join and the interface
+//! link.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -935,13 +935,22 @@ impl PyEngine {
         (files, rows_tuple(&found.flow_rows)?).into_pyobject(py)
     }
 
-    /// Go's same-folder rule (`engine::go::changes`): the walked Go files
-    /// beside a Go file of `changed`, the keys a sync re-parses or deletes,
-    /// which re-parse with it as its dependents, sorted. `walked` are the
-    /// run's files, each by its path from the root.
+    /// Go's same-folder rule (`engine::go::changes`): the walked files a
+    /// sync re-parses as dependents beside its Go files, sorted. A Go file
+    /// of `changed`, the keys whose source changed, the new ones and the
+    /// deleted ones, brings every walked Go file of its folder; a Go file of
+    /// `reparsed`, the keys the sync re-parses, brings the owner of each of
+    /// its `(member, owner)` pairs in `owners`, the files declaring the types
+    /// its methods hang off, which Python reads from the graph. `walked` are
+    /// the run's files, each by its path from the root.
     #[staticmethod]
-    fn go_package_siblings(changed: Vec<String>, walked: Vec<String>) -> Vec<String> {
-        changes::package_siblings(&changed, &walked)
+    fn go_package_siblings(
+        changed: Vec<String>,
+        reparsed: Vec<String>,
+        owners: Vec<(String, String)>,
+        walked: Vec<String>,
+    ) -> Vec<String> {
+        changes::package_siblings(&changed, &reparsed, &owners, &walked)
     }
 
     /// `read_package_clause(path)` for each Go file of `paths`, in order.

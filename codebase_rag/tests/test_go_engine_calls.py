@@ -13,10 +13,11 @@ and on the engine and compare the project index hand-offs and the stored
 graphs line for line: every corner of the resolution (method values,
 embedded promotion, generics, dot imports, the rule that a bare call never
 names a method, chains, literals, closures, ranges, shadowing, build
-variants, interface dispatch, factories and callable parameters), the type
-checker's facts on and off, and every Go snippet the Go tests write. The
-rows are the same on one thread, two and every core, at another path and
-under another hash seed; without a preview no run asks for them.
+variants, interface dispatch, factories, callable parameters and functions
+passed by name), the type checker's facts on and off, and every Go snippet
+the Go tests write. The rows are the same on one thread, two and every core,
+at another path and under another hash seed; without a preview no run asks
+for them.
 """
 
 from __future__ import annotations
@@ -151,6 +152,93 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
             "\tgo func() { fn() }()\n}\n\nfunc pass(fn func()) {\n\trun(fn)\n}\n\n"
             "func wrap() func(func()) { return run }\n\n"
             "func Main() {\n\trun(greet)\n\tpass(greet)\n\tw := wrap()\n\tw(greet)\n}\n"
+        ),
+    },
+    # A callable passed by name is resolved as a call by that name is: the
+    # local it names, not the package function it shadows (#2571), a sibling
+    # file's function exactly, and never a method (#3783).
+    "passed_local": {
+        "p/p.go": (
+            "package p\n\nfunc authors(authors []string) int {\n"
+            "\treturn len(authors)\n}\n"
+        ),
+    },
+    "passed_sibling": {
+        "p/a.go": "package p\n\nfunc handler() {}\n",
+        "p/b.go": (
+            'package p\n\nimport "sort"\n\nfunc Use(xs []int) {\n'
+            "\tsort.Slice(xs, handler)\n}\n"
+        ),
+    },
+    # A function value stored in a composite literal is resolved in its
+    # caller: a parameter of its name makes the sibling file's function a
+    # guess, and with none it stays exact.
+    "table_shadowed": {
+        "p/a.go": "package p\n\nfunc handler(i, j int) bool { return i < j }\n",
+        "p/b.go": (
+            "package p\n\nfunc TableParam(handler func(int, int) bool) {\n"
+            "\txs := []func(int, int) bool{handler}\n\t_ = xs\n}\n\n"
+            "func TablePkg() {\n\txs := []func(int, int) bool{handler}\n\t_ = xs\n}\n"
+        ),
+    },
+    "passed_bare_name": {
+        "p/p.go": (
+            'package p\n\nimport "fmt"\n\ntype T struct{}\n\n'
+            'func (t T) format() string { return "" }\n\n'
+            "func (t T) Printf(format string) {\n\tfmt.Println(format)\n}\n"
+        ),
+    },
+    # The local hides the function only where it is in scope, so a passed
+    # name is resolved at its own position: before an inner block declaring
+    # the name, or after the block closes, it is the package's function
+    # (PR #3829 review). A factory bound there stays exact.
+    "passed_around_block": {
+        "p/p.go": (
+            'package p\n\nimport "sort"\n\n'
+            "func helper(i, j int) bool { return i < j }\n\n"
+            "func run(f func(int, int) bool) bool { return f(1, 2) }\n\n"
+            "func Before(xs []int) {\n\tsort.Slice(xs, helper)\n\tkept := helper\n"
+            "\t_ = kept\n\tif true {\n\t\thelper := 1\n\t\t_ = helper + 1\n\t}\n}\n\n"
+            "func After(xs []int) func(int, int) bool {\n\tif true {\n"
+            "\t\thelper := 1\n\t\t_ = helper + 1\n\t}\n\tsort.Slice(xs, helper)\n"
+            "\tkept := helper\n\t_ = kept\n\trun(helper)\n\treturn helper\n}\n"
+        ),
+    },
+    "passed_inside_block": {
+        "p/p.go": (
+            'package p\n\nimport "sort"\n\n'
+            "func helper(i, j int) bool { return i < j }\n\n"
+            "func Inside(xs []int) {\n\tif true {\n"
+            "\t\thelper := func(i, j int) bool { return i > j }\n"
+            "\t\tsort.Slice(xs, helper)\n\t}\n}\n"
+        ),
+    },
+    "factory_after_block": {
+        "p/p.go": (
+            "package p\n\nfunc helper(i, j int) bool { return i < j }\n\n"
+            "func factory() func(int, int) bool { return helper }\n\n"
+            "func Alias() {\n\tif true {\n\t\tfactory := 1\n\t\t_ = factory + 1\n"
+            "\t}\n\tf := factory()\n\tf(1, 2)\n}\n"
+        ),
+    },
+    # A factory hands back a function by name or through its package, read
+    # out of the return's expression list and called through the local the
+    # factory's call is bound to in its own position; two values, or a
+    # parameter of the function's name, hand back nothing exact (#3834).
+    "returned_callables": {
+        "go.mod": _GO_TYPES_MODULE,
+        "util/u.go": "package util\n\nfunc Helper() {}\n",
+        "r/r.go": (
+            'package r\n\nimport "example.com/m/util"\n\n'
+            "func helper() {}\n\nfunc other() {}\n\n"
+            "func named() func() { return helper }\n\n"
+            "func selected() func() { return util.Helper }\n\n"
+            "func pair() (func(), error) { return helper, nil }\n\n"
+            "func shadowed(helper func()) func() { return helper }\n\n"
+            "func Named() {\n\tf := named()\n\tf()\n}\n\n"
+            "func Selected() {\n\tn, f := 1, selected()\n\t_ = n\n\tf()\n}\n\n"
+            "func Pair() {\n\tf, _ := pair()\n\tf()\n}\n\n"
+            "func Shadowed() {\n\tf := shadowed(other)\n\tf()\n}\n"
         ),
     },
     "self_receivers": {

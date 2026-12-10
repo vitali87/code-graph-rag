@@ -17,6 +17,7 @@ it.
 from __future__ import annotations
 
 import codecs
+import json
 import os
 import shutil
 import subprocess
@@ -144,6 +145,47 @@ CORNERS: dict[str, dict[str, str]] = {
         "app/app.go": (
             'package app\n\nimport "example.com/m"\n\nfunc Run() { m.Helper() }\n'
         ),
+    },
+    # A C# class of `namespace Util` in `Core.cs` is `demo.Core.Util.Helper`,
+    # extending the name of the Go module `Core/Util.go`: still C#'s, which
+    # the hand-back must keep (#3944 review).
+    "namespace_beside_a_go_module": {
+        "Core.cs": (
+            "namespace Util {\n    public class Helper {\n"
+            "        public void Run() {}\n    }\n}\n"
+        ),
+        "Core/Util.go": "package util\n\nfunc F() {}\n",
+    },
+    # A Go method's receiver named like a Python class beside the package:
+    # only the Go type takes it (#3944 review).
+    "receiver_beside_a_python_class": {
+        "a.py": "class T:\n    pass\n",
+        "z.go": "package m\n\ntype T struct{}\n",
+        "m.go": "package m\n\nfunc (T) M() {}\n",
+    },
+    # A notebook of another language registers no module, so the Go file of
+    # its stem takes the name a notebook would (#3944 review).
+    "notebook_not_python_beside_go": {
+        "analysis.ipynb": json.dumps(
+            {
+                "cells": [
+                    {
+                        "cell_type": "code",
+                        "metadata": {},
+                        "source": ["x <- 1\n"],
+                        "outputs": [],
+                        "execution_count": None,
+                    }
+                ],
+                "metadata": {
+                    "kernelspec": {"language": "R", "name": "ir"},
+                    "language_info": {"name": "R"},
+                },
+                "nbformat": 4,
+                "nbformat_minor": 5,
+            }
+        ),
+        "analysis.ipynb.go": "package m\n\nfunc Plot() {}\n",
     },
     **{f"handoff_{name}": files for name, files in GO_SECTION_FIXTURES.items()},
 }

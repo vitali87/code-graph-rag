@@ -160,7 +160,9 @@ def _function_declarations(root: ASTNode) -> Mapping[str, tuple[ASTNode, ...]]:
         if declared := _declared_function(current):
             name, function = declared
             found.setdefault(name, []).append(function)
-        stack.extend(reversed(current.children))
+        stack.extend(
+            c for c in reversed(current.named_children) if c.named_child_count > 0
+        )
     return MappingProxyType({name: tuple(nodes) for name, nodes in found.items()})
 
 
@@ -464,17 +466,50 @@ class JsTypeInferenceEngine:
         language: cs.SupportedLanguage | None,
     ) -> list[_PlainWrite]:
         # Records the function's own typed declarators and returns the plain
-        # writes to names it may hold: its own, and its nested functions'
-        # writes to names no declaration of theirs holds at the write.
-        writes: list[_PlainWrite] = []
+        # writes to names it holds a type for: its own, and its nested
+        # functions' writes to names no declaration of theirs holds at the
+        # write. Walk own body first so a scope with no typed locals (such as
+        # a bundled library's outer IIFE) never walks its nested functions.
         body = func_node.child_by_field_name(cs.FIELD_BODY)
-        # Each node with the nested functions around it, empty while still in
-        # this function's own body.
-        stack: list[tuple[ASTNode, tuple[ASTNode, ...]]] = (
-            [(child, ()) for child in reversed(body.children)] if body else []
+        if body is None:
+            return []
+        own_write_nodes, nested_roots = self._scan_own_scope_body(
+            body, func_node, scopes, annotated, module_qn, language
         )
-        while stack:
-            current, nested = stack.pop()
+        typed_names = {
+            name
+            for names in scopes.values()
+            for name, qn in names.items()
+            if qn is not None
+        }
+        if not typed_names:
+            return []
+        writes: list[_PlainWrite] = [
+            self._js_plain_write_from_target(name, node, module_qn, language)
+            for name, node in own_write_nodes
+            if name in typed_names
+        ]
+        self._collect_nested_scope_writes(
+            nested_roots, typed_names, root, module_qn, language, writes
+        )
+        return writes
+
+    def _scan_own_scope_body(
+        self,
+        body: ASTNode,
+        func_node: ASTNode,
+        scopes: _OwnScopes,
+        annotated: _OwnAnnotations,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> tuple[list[tuple[str, ASTNode]], list[ASTNode]]:
+        own_write_nodes: list[tuple[str, ASTNode]] = []
+        nested_roots: list[ASTNode] = []
+        own_stack: list[ASTNode] = [
+            c for c in reversed(body.named_children) if c.named_child_count > 0
+        ]
+        while own_stack:
+            current = own_stack.pop()
             # A class `static { ... }` block is a scope of its own, as a
             # function is: its `var r` is not the function's `r` (Greptile
             # on #3331).
@@ -482,17 +517,54 @@ class JsTypeInferenceEngine:
                 current.type in cs.JS_TS_FUNCTION_NODES
                 or current.type == cs.TS_CLASS_STATIC_BLOCK
             ):
-                nested = (*nested, current)
-            elif not nested and current.type == cs.TS_VARIABLE_DECLARATOR:
+                nested_roots.append(current)
+                continue
+            if current.type == cs.TS_VARIABLE_DECLARATOR:
                 self._record_own_declarator(
                     current, func_node, scopes, annotated, module_qn, language
                 )
+            elif (target := self._js_plain_write_target(current)) is not None:
+                own_write_nodes.append((target, current))
+            own_stack.extend(
+                c for c in reversed(current.named_children) if c.named_child_count > 0
+            )
+        return own_write_nodes, nested_roots
+
+    def _collect_nested_scope_writes(
+        self,
+        nested_roots: list[ASTNode],
+        typed_names: set[str],
+        root: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+        writes: list[_PlainWrite],
+    ) -> None:
+        stack: list[tuple[ASTNode, tuple[ASTNode, ...]]] = [
+            (child, (scope,))
+            for scope in reversed(nested_roots)
+            for child in reversed(scope.named_children)
+            if child.named_child_count > 0
+        ]
+        while stack:
+            current, nested = stack.pop()
+            if (
+                current.type in cs.JS_TS_FUNCTION_NODES
+                or current.type == cs.TS_CLASS_STATIC_BLOCK
+            ):
+                nested = (*nested, current)
             elif (
-                write := self._js_plain_write(current, module_qn, language)
-            ) and not self._js_written_in_own_scope(write, nested, root, language):
-                writes.append(write)
-            stack.extend((child, nested) for child in reversed(current.children))
-        return writes
+                name := self._js_plain_write_target(current)
+            ) is not None and name in typed_names:
+                write = self._js_plain_write_from_target(
+                    name, current, module_qn, language
+                )
+                if not self._js_written_in_own_scope(write, nested, root, language):
+                    writes.append(write)
+            stack.extend(
+                (child, nested)
+                for child in reversed(current.named_children)
+                if child.named_child_count > 0
+            )
 
     def _js_written_in_own_scope(
         self,
@@ -557,13 +629,8 @@ class JsTypeInferenceEngine:
         )
         annotated.update(((span, name), annotation) for name in typed)
 
-    def _js_plain_write(
-        self,
-        node: ASTNode,
-        module_qn: str,
-        language: cs.SupportedLanguage | None,
-    ) -> _PlainWrite | None:
-        # `r = v` or `r ??= v`: the name written, where, and v's type.
+    @staticmethod
+    def _js_plain_write_target(node: ASTNode) -> str | None:
         if node.type not in (
             cs.TS_JS_ASSIGNMENT_EXPRESSION,
             cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
@@ -572,9 +639,15 @@ class JsTypeInferenceEngine:
         left = node.child_by_field_name(cs.FIELD_LEFT)
         if left is None or left.type != cs.TS_IDENTIFIER:
             return None
-        name = safe_decode_text(left)
-        if not name:
-            return None
+        return safe_decode_text(left) or None
+
+    def _js_plain_write_from_target(
+        self,
+        name: str,
+        node: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> _PlainWrite:
         value = node.child_by_field_name(cs.TS_FIELD_RIGHT)
         value_type = (
             self._infer_js_variable_type_from_value(value, module_qn, language)
@@ -582,6 +655,18 @@ class JsTypeInferenceEngine:
             else None
         )
         return name, node.start_byte, value_type
+
+    def _js_plain_write(
+        self,
+        node: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> _PlainWrite | None:
+        # `r = v` or `r ??= v`: the name written, where, and v's type.
+        name = self._js_plain_write_target(node)
+        if name is None:
+            return None
+        return self._js_plain_write_from_target(name, node, module_qn, language)
 
     def _seed_interface_parameters(
         self, caller_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -633,7 +718,9 @@ class JsTypeInferenceEngine:
         assigned: dict[str, list[tuple[ASTNode, ASTNode]]] = {}
         self._scoped_parameters(caller_node, found)
         stack: list[tuple[ASTNode, ASTNode]] = [
-            (child, caller_node) for child in reversed(caller_node.children)
+            (child, caller_node)
+            for child in reversed(caller_node.named_children)
+            if child.named_child_count > 0
         ]
         while stack:
             node, owner = stack.pop()
@@ -648,7 +735,11 @@ class JsTypeInferenceEngine:
                 assigned.setdefault(name, []).append((node, owner))
             else:
                 self._scoped_binding(node, owner, found)
-            stack.extend((child, owner) for child in reversed(node.children))
+            stack.extend(
+                (child, owner)
+                for child in reversed(node.named_children)
+                if child.named_child_count > 0
+            )
         names = _ScopedNames(found, assigned, module_qn, language, local_var_types)
         return [
             binding
@@ -944,7 +1035,9 @@ class JsTypeInferenceEngine:
             node = stack.pop()
             if node.type == cs.TS_JS_FOR_IN_STATEMENT:
                 self._seed_one_for_of(node, local_var_types, module_qn)
-            stack.extend(reversed(node.children))
+            stack.extend(
+                c for c in reversed(node.named_children) if c.named_child_count > 0
+            )
 
     @staticmethod
     def _for_of_binding(node: ASTNode) -> tuple[str, ASTNode] | None:
@@ -1767,7 +1860,9 @@ class JsTypeInferenceEngine:
         whole = (callable_node.start_byte, callable_node.end_byte)
         for name in self._js_parameter_names(callable_node):
             index.setdefault(name, []).append(whole)
-        stack: list[ASTNode] = list(callable_node.children)
+        stack: list[ASTNode] = [
+            c for c in callable_node.named_children if c.named_child_count > 0
+        ]
         while stack:
             node = stack.pop()
             names, span = self._js_node_bindings(node, callable_node, strict)
@@ -1779,7 +1874,7 @@ class JsTypeInferenceEngine:
                 node.type not in _JS_NESTED_CALLABLE_TYPES
                 and node.type not in _JS_CLASS_NODE_TYPES
             ):
-                stack.extend(node.children)
+                stack.extend(c for c in node.named_children if c.named_child_count > 0)
         return index
 
     def _js_node_bindings(

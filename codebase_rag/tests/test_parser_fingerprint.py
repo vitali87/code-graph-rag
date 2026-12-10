@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from loguru import logger
 
-from codebase_rag import config, graph_updater, index_engine
+from codebase_rag import config, index_engine
 from codebase_rag import constants as cs
 from codebase_rag import logs as ls
 from codebase_rag import parser_fingerprint as pf
@@ -391,25 +391,41 @@ class TestFingerprintStamping:
         re-parses that file alone under the current parser (#1983). The
         re-index may therefore vouch for its parser; holding the stamp back
         would make the next run re-index every file to repair one."""
+        from codebase_rag import engine_frame
+
         (py_project / "module_b.py").write_text("def func_b():\n    pass\n")
         _make_updater(py_project, mock_ingestor).run()
         _fingerprint_path(py_project).write_text(STALE_FINGERPRINT, encoding="utf-8")
 
-        real_hash = graph_updater._hash_file_with_bytes
+        real_changes = engine_frame.frame_changes
 
-        def refuse_module_b(filepath: Path) -> tuple[str, bytes] | None:
-            if filepath.name == "module_b.py":
-                return None
-            return real_hash(filepath)
+        def refuse_module_b(
+            baseline: engine_frame.ChangeBaseline,
+            inputs: engine_frame.StateInputs,
+            single: tuple[Path, str | None] | None,
+            graph_paths: frozenset[str] | None,
+        ) -> engine_frame.FileChanges | None:
+            found = real_changes(baseline, inputs, single, graph_paths)
+            assert found is not None
+            hashes = tuple(
+                (k, cs.HASH_CACHE_UNREADABLE if k == "module_b.py" else v)
+                for k, v in found.hashes
+            )
+            return found._replace(
+                hashes=hashes,
+                unreadable=tuple(sorted({*found.unreadable, "module_b.py"})),
+                current=found.current - {"module_b.py"},
+                changed=tuple((k, n) for k, n in found.changed if k != "module_b.py"),
+            )
 
         updater = _make_updater(py_project, mock_ingestor)
-        monkeypatch.setattr(graph_updater, "_hash_file_with_bytes", refuse_module_b)
+        monkeypatch.setattr(engine_frame, "frame_changes", refuse_module_b)
         updater.run()
 
         stored = _fingerprint_path(py_project).read_text(encoding="utf-8").strip()
         assert stored == compute_parser_fingerprint(repo_path=py_project)
 
-        monkeypatch.setattr(graph_updater, "_hash_file_with_bytes", real_hash)
+        monkeypatch.setattr(engine_frame, "frame_changes", real_changes)
         retry = _make_updater(py_project, mock_ingestor)
         assert retry._is_already_in_sync() is False
         retry.run()
@@ -426,24 +442,31 @@ class TestFingerprintStamping:
         has not covered the project and must not vouch for the parser it ran
         under, or the next run reads back a matching fingerprint and
         fast-paths over the old parser's rows (bot review)."""
+        from codebase_rag import engine_frame
+
         (py_project / "module_b.py").write_text("def func_b():\n    pass\n")
         _make_updater(py_project, mock_ingestor).run()
         _fingerprint_path(py_project).write_text(STALE_FINGERPRINT, encoding="utf-8")
 
-        real_hash = graph_updater._hash_file_with_bytes
-        real_vanished = graph_updater._vanished
+        real_changes = engine_frame.frame_changes
 
-        def refuse_module_b(filepath: Path) -> tuple[str, bytes] | None:
-            if filepath.name == "module_b.py":
-                return None
-            return real_hash(filepath)
-
-        def module_b_gone(filepath: Path) -> bool:
-            return filepath.name == "module_b.py" or real_vanished(filepath)
+        def refuse_unmarked_module_b(
+            baseline: engine_frame.ChangeBaseline,
+            inputs: engine_frame.StateInputs,
+            single: tuple[Path, str | None] | None,
+            graph_paths: frozenset[str] | None,
+        ) -> engine_frame.FileChanges | None:
+            found = real_changes(baseline, inputs, single, graph_paths)
+            assert found is not None
+            return found._replace(
+                hashes=tuple((k, v) for k, v in found.hashes if k != "module_b.py"),
+                unreadable=tuple(sorted({*found.unreadable, "module_b.py"})),
+                current=found.current - {"module_b.py"},
+                changed=tuple((k, n) for k, n in found.changed if k != "module_b.py"),
+            )
 
         updater = _make_updater(py_project, mock_ingestor)
-        monkeypatch.setattr(graph_updater, "_hash_file_with_bytes", refuse_module_b)
-        monkeypatch.setattr(graph_updater, "_vanished", module_b_gone)
+        monkeypatch.setattr(engine_frame, "frame_changes", refuse_unmarked_module_b)
         updater.run()
 
         stored = _fingerprint_path(py_project).read_text(encoding="utf-8").strip()

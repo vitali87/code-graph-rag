@@ -53,8 +53,8 @@ HEX_DIGITS = b"0123456789abcdefABCDEF"
 
 # The longest the PR fuzz job may hold a pull request, and the share of it
 # the image build and the corpus download need before fuzzing starts.
-PR_JOB_MINUTES = 30
-PR_BUILD_SECONDS = 900
+PR_JOB_MINUTES = 45
+PR_BUILD_SECONDS = 1500
 
 
 def _ids(path: Path) -> str:
@@ -507,9 +507,9 @@ def test_the_pr_job_fuzzes_every_core_within_its_bound() -> None:
 
 
 def test_the_bound_check_refuses_a_budget_the_timeout_cannot_hold() -> None:
-    assert holds_a_pull_request({"timeout-minutes": 30}, {"fuzz-seconds": 1200})
+    assert holds_a_pull_request({"timeout-minutes": 45}, {"fuzz-seconds": 1500})
     assert holds_a_pull_request({"timeout-minutes": 60}, {"fuzz-seconds": 60})
-    assert not holds_a_pull_request({"timeout-minutes": 30}, {"fuzz-seconds": 600})
+    assert not holds_a_pull_request({"timeout-minutes": 45}, {"fuzz-seconds": 600})
 
 
 def scheduled_seconds(value: str | int) -> int:

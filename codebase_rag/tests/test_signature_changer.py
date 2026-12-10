@@ -195,9 +195,7 @@ def test_unknown_definition_is_refused(
 def test_definition_in_an_unsupported_language_is_refused(temp_repo: Path) -> None:
     root, store, _updater = _indexed(
         temp_repo,
-        {
-            "web/lib.go": "package web\n\nfunc helper(a int, b int) int {\n\treturn a + b\n}\n"
-        },
+        {"web/lib.lean": "def helper (a : Nat) (b : Nat) : Nat := a + b\n"},
     )
     with pytest.raises(SignatureRefused, match="does not support yet"):
         change_signature(

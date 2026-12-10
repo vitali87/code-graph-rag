@@ -644,3 +644,155 @@ fn a_bad_name_is_dropped_and_a_bad_hash_kept_as_unreadable() {
     );
     assert!(changes.deleted.is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn resolve_follows_dangling_links_and_stops_on_cycles() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new("resolve-dangling");
+    let root = resolve(&scratch.0);
+
+    // Dangling relative symlink (and a child path beneath it).
+    let dangling = scratch.0.join("vanished");
+    symlink("gone", &dangling).unwrap();
+    assert_eq!(resolve(&dangling), root.join("gone"));
+    assert_eq!(
+        resolve(&dangling.join("leaf.py")),
+        root.join("gone/leaf.py")
+    );
+
+    // Chained dangling symlinks.
+    let chain = scratch.0.join("first");
+    symlink("vanished", &chain).unwrap();
+    assert_eq!(resolve(&chain), root.join("gone"));
+
+    // Symlink cycle terminates cleanly without unbounded recursion.
+    let loop_a = scratch.0.join("loop_a");
+    let loop_b = scratch.0.join("loop_b");
+    symlink("loop_b", &loop_a).unwrap();
+    symlink("loop_a", &loop_b).unwrap();
+    assert_eq!(resolve(&loop_a), root.join("loop_a"));
+}
+
+#[cfg(unix)]
+#[test]
+fn single_file_under_unreadable_parent_is_unreadable_not_gone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("single-unreadable-parent");
+    let pkg = scratch.0.join("pkg");
+    fs::create_dir(&pkg).unwrap();
+    let target = pkg.join("a.py");
+    fs::write(&target, "def a():\n    return 1\n").unwrap();
+    let hash = md5_file(&target).unwrap();
+
+    let cache_path = scratch.0.join("hashes.json");
+    let mut old = Entries::new();
+    old.insert("pkg/a.py".to_owned(), hash);
+    old.insert("b.py".to_owned(), "deadbeef".to_owned());
+    publish_hash_cache(&cache_path, &old, now()).unwrap();
+
+    fs::set_permissions(&pkg, fs::Permissions::from_mode(0o000)).unwrap();
+    struct Restore<'a>(&'a Path);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+    let _guard = Restore(&pkg);
+
+    // Root ignores mode bits; skip if stat still succeeds.
+    if fs::metadata(&target).is_ok() {
+        return;
+    }
+
+    let base = baseline(BaselineInputs {
+        cache_path: &cache_path,
+        force: false,
+        single: true,
+        cache_dead: false,
+        project_mismatch: false,
+        parser_changed: false,
+        stale: BTreeSet::new(),
+    });
+    let engine = Engine::new(1).unwrap();
+    let changes = engine
+        .changes(
+            &base,
+            ChangeInputs {
+                repo: scratch.0.as_os_str(),
+                single: Some(SingleTarget {
+                    path: target.clone(),
+                    key: Some("pkg/a.py".to_owned()),
+                }),
+                graph_paths: None,
+            },
+            &no_rules(),
+        )
+        .unwrap();
+
+    assert_eq!(changes.gone, None);
+    assert!(changes.deleted.is_empty());
+    assert!(changes.unreadable.contains("pkg/a.py"));
+    assert_eq!(changes.hashes.get("pkg/a.py").map(String::as_str), Some(UNREADABLE));
+}
+
+#[cfg(unix)]
+#[test]
+fn single_file_that_can_never_be_read_again_is_gone() {
+    use std::os::unix::fs::symlink;
+
+    // A dangling link where the file was, and a file where its folder was:
+    // gone for good, as `vanished` judges any path (#3943 review).
+    for (name, replace) in [
+        ("single-dangling", true),
+        ("single-parent-a-file", false),
+    ] {
+        let scratch = Scratch::new(name);
+        let pkg = scratch.0.join("pkg");
+        fs::create_dir(&pkg).unwrap();
+        let target = pkg.join("a.py");
+        fs::write(&target, "def a():\n    return 1\n").unwrap();
+        let hash = md5_file(&target).unwrap();
+        let cache_path = scratch.0.join("hashes.json");
+        let mut old = Entries::new();
+        old.insert("pkg/a.py".to_owned(), hash);
+        publish_hash_cache(&cache_path, &old, now()).unwrap();
+        if replace {
+            fs::remove_file(&target).unwrap();
+            symlink(scratch.0.join("nowhere.py"), &target).unwrap();
+        } else {
+            fs::remove_dir_all(&pkg).unwrap();
+            fs::write(&pkg, "not a folder\n").unwrap();
+        }
+
+        let base = baseline(BaselineInputs {
+            cache_path: &cache_path,
+            force: false,
+            single: true,
+            cache_dead: false,
+            project_mismatch: false,
+            parser_changed: false,
+            stale: BTreeSet::new(),
+        });
+        let changes = Engine::new(1)
+            .unwrap()
+            .changes(
+                &base,
+                ChangeInputs {
+                    repo: scratch.0.as_os_str(),
+                    single: Some(SingleTarget {
+                        path: target.clone(),
+                        key: Some("pkg/a.py".to_owned()),
+                    }),
+                    graph_paths: None,
+                },
+                &no_rules(),
+            )
+            .unwrap();
+
+        assert_eq!(changes.gone.as_deref(), Some("pkg/a.py"), "{name}");
+        assert!(!changes.unreadable.contains("pkg/a.py"), "{name}");
+    }
+}

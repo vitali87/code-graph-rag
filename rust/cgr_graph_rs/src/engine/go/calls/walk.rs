@@ -18,7 +18,7 @@ use super::resolve::{Callee, Locals, Resolution, Resolver};
 use super::view::{container_of_or_empty, last, View, DOT};
 use super::{Property, Row};
 use crate::engine::go::syntax::{
-    ARGUMENT_LIST, ASSIGNMENT_STATEMENT, BINARY_EXPRESSION, BLOCK, CALL_EXPRESSION,
+    ARGUMENT_LIST, ASSIGNMENT_STATEMENT, BINARY_EXPRESSION, BLOCK, CALL_EXPRESSION, COMMA, COMMENT,
     COMMUNICATION_CASE, COMPOSITE_LITERAL, DEFAULT_CASE, EXPRESSION_CASE, EXPRESSION_LIST,
     FIELD_ARGUMENTS, FIELD_BODY, FIELD_FIELD, FIELD_FUNCTION, FIELD_NAME, FIELD_OPERAND,
     FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RIGHT, FIELD_TYPE, FIELD_VALUE, FUNCTION_DECLARATION,
@@ -245,6 +245,46 @@ fn exceeds_receiver_chain_cap(call: Node<'_>) -> bool {
         }
     }
     false
+}
+
+/// A node's named children that hold named children of their own, as
+/// `_collect_returned_callables` walks a function's body.
+fn with_named_children(node: Node<'_>) -> Vec<Node<'_>> {
+    named_children(node)
+        .into_iter()
+        .filter(|child| child.named_child_count() > 0)
+        .collect()
+}
+
+/// A node's named children other than comments.
+fn uncommented(node: Node<'_>) -> Vec<Node<'_>> {
+    named_children(node)
+        .into_iter()
+        .filter(|child| child.kind() != COMMENT)
+        .collect()
+}
+
+/// `_returned_names`: the names and members a return hands back, each the
+/// one expression of its list, so `return helper, nil` hands back none.
+fn returned_names(node: Node<'_>, source: &[u8]) -> Vec<String> {
+    let mut names = Vec::new();
+    for returned in named_children(node) {
+        let value = if returned.kind() == EXPRESSION_LIST {
+            if children(returned).iter().any(|child| child.kind() == COMMA) {
+                continue;
+            }
+            match uncommented(returned).as_slice() {
+                [only] => *only,
+                _ => continue,
+            }
+        } else {
+            returned
+        };
+        if matches!(value.kind(), IDENTIFIER | SELECTOR_EXPRESSION) {
+            names.extend(name_text(value, source));
+        }
+    }
+    names
 }
 
 /// The caller's value types for its span bindings (`value_type` and
@@ -754,8 +794,10 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     };
                     let saved = (self.site.clone(), self.resolution);
                     self.set_site(Some(inner));
+                    // Resolved in its caller, whose local of the name makes
+                    // the package's function only a guess.
                     if matches!(inner.kind(), IDENTIFIER | SELECTOR_EXPRESSION) {
-                        self.callback_edge_as(caller, label, inner, CALLS, None);
+                        self.callback_edge_as(caller, label, inner, CALLS, Some(&caller.qn));
                     }
                     (self.site, self.resolution) = saved;
                 }
@@ -930,13 +972,16 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             return;
         }
         let arg_text = self.text(arg);
+        // The value's own site, as a call's: with none, a local declared in
+        // any block of the caller, before or after the value, would hide the
+        // package function it names (PR #3829 review).
         let resolved = self.resolver.resolve(
             &arg_text,
             &self.module_qn.clone(),
             caller.locals.as_ref(),
             caller.class_context.as_deref(),
             caller_qn,
-            None,
+            Some(arg.start_byte()),
         );
         if let Some((res_label, res_qn)) = resolved {
             let target = if res_label == Label::Class {
@@ -1046,26 +1091,25 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 );
             }
         }
-        // `_collect_returned_callables`.
-        let mut stack: Vec<Node<'_>> = children(caller.node);
+        // `_collect_returned_callables`: this scope's own returns, each read
+        // and not walked into.
+        let mut stack: Vec<Node<'_>> = with_named_children(caller.node);
         while let Some(node) = stack.pop() {
             if BOUNDARIES.contains(&node.kind()) {
                 continue;
             }
             if node.kind() == RETURN_STATEMENT {
-                for returned in named_children(node) {
-                    if returned.kind() == IDENTIFIER {
-                        if let Some(name) = name_text(returned, self.source) {
-                            self.record_returned_callable(caller, &name);
-                        }
-                    }
+                for name in returned_names(node, self.source) {
+                    self.record_returned_callable(caller, &name, node.start_byte());
                 }
+                continue;
             }
-            stack.extend(children(node));
+            stack.extend(with_named_children(node));
         }
     }
 
-    fn record_returned_callable(&mut self, caller: &Caller<'_>, name: &str) {
+    /// `_record_returned_callable`, at the return statement's site.
+    fn record_returned_callable(&mut self, caller: &Caller<'_>, name: &str, call_point: usize) {
         let nested = format!("{}{DOT}{name}", caller.qn);
         let target = if self.view().contains(&nested) {
             nested
@@ -1076,10 +1120,16 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 caller.locals.as_ref(),
                 caller.class_context.as_deref(),
                 Some(&caller.qn),
-                None,
+                Some(call_point),
             );
+            // A parameter or local of the name makes the package's function
+            // only the name trie's guess, which a factory never hands back.
             match resolved {
-                Some((Label::Function | Label::Method | Label::Class, qn)) => qn,
+                Some((Label::Function | Label::Method | Label::Class, qn))
+                    if self.resolver.last_resolution == Resolution::Exact =>
+                {
+                    qn
+                }
                 _ => return,
             }
         };
@@ -1127,7 +1177,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 caller.locals.as_ref(),
                 caller.class_context.as_deref(),
                 caller.resolve_as.as_deref(),
-                None,
+                Some(arg.start_byte()),
             );
             if let Some((Label::Function | Label::Method | Label::Class, qn)) = resolved {
                 self.out.flow.args.push(FlowArg {
@@ -1174,7 +1224,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     caller.locals.as_ref(),
                     caller.class_context.as_deref(),
                     caller.resolve_as.as_deref(),
-                    None,
+                    Some(arg.start_byte()),
                 );
                 if let Some((res_label, res_qn)) = resolved {
                     self.record_passed(callee_label, callee_qn, &param_name, res_label, &res_qn);
@@ -1278,7 +1328,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                             caller.locals.as_ref(),
                             caller.class_context.as_deref(),
                             Some(&caller.qn),
-                            None,
+                            Some(arg.start_byte()),
                         )
                         .filter(|(label, _)| {
                             matches!(label, Label::Function | Label::Method | Label::Class)
@@ -1314,15 +1364,12 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     field(node, crate::engine::go::syntax::FIELD_LEFT),
                     field(node, FIELD_RIGHT),
                 ) {
-                    let names: Vec<Node<'_>> = named_children(left)
-                        .into_iter()
-                        .filter(|n| n.kind() == IDENTIFIER)
-                        .collect();
-                    let calls: Vec<Node<'_>> = named_children(right)
-                        .into_iter()
-                        .filter(|n| n.kind() == CALL_EXPRESSION)
-                        .collect();
-                    for (name_node, call) in names.into_iter().zip(calls) {
+                    // `_go_factory_bindings`: each name with the value in its
+                    // own position, `n, f := 1, factory()` binding `f`.
+                    for (name_node, call) in uncommented(left).into_iter().zip(uncommented(right)) {
+                        if name_node.kind() != IDENTIFIER || call.kind() != CALL_EXPRESSION {
+                            continue;
+                        }
                         let Some(var) = name_text(name_node, self.source) else {
                             continue;
                         };
@@ -1337,7 +1384,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                             caller.locals.as_ref(),
                             caller.class_context.as_deref(),
                             Some(&caller.qn),
-                            None,
+                            Some(node.start_byte()),
                         );
                         if let Some((_, qn)) = resolved {
                             let exact = self.resolver.last_resolution == Resolution::Exact;

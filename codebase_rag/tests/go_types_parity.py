@@ -68,7 +68,7 @@ _PATCHABLE = (
     (subprocess, ("run", "Popen")),
     (shutil, ("which", "copy2")),
     (tempfile, ("TemporaryDirectory",)),
-    (os, ("scandir", "lstat", "readlink")),
+    (os, ("scandir", "lstat", "stat", "readlink")),
 )
 # The names of `frontend.py` that may differ from the session's start: this
 # wrap, and the cache's folder, which the engine is told of.

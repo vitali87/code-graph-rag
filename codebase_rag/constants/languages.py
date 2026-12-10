@@ -56,6 +56,7 @@ EXT_CS = ".cs"
 EXT_DART = ".dart"
 EXT_SQL = ".sql"
 EXT_JL = ".jl"
+EXT_LEAN = ".lean"
 # Data file extensions
 EXT_JSON = ".json"
 
@@ -108,6 +109,7 @@ CS_EXTENSIONS = (EXT_CS,)
 DART_EXTENSIONS = (EXT_DART,)
 SQL_EXTENSIONS = (EXT_SQL,)
 JULIA_EXTENSIONS = (EXT_JL,)
+LEAN_EXTENSIONS = (EXT_LEAN,)
 
 # Package indicator files
 PKG_INIT_PY = "__init__.py"
@@ -216,6 +218,20 @@ GO_FLAG_VALUE_SEPARATOR = "="
 # it leaves the module cache the build fills writable, so a shared cache
 # stays deletable. Every other flag is meant for the indexed module.
 GO_FLAG_MODCACHERW = frozenset({"-modcacherw", "--modcacherw"})
+# Go's own settings file, where `go env -w` keeps a setting (PR #3804
+# review). GOENV names it, and `off` turns it off; unset or empty, it is
+# `go/env` in the user's config folder: %AppData% on Windows, $HOME/Library/
+# Application Support on macOS and iOS, and elsewhere $XDG_CONFIG_HOME when
+# that is an absolute path, else $HOME/.config.
+GO_ENV_GOENV = "GOENV"
+GO_ENV_FILE_OFF = "off"
+GO_ENV_FILE_PARTS = ("go", "env")
+GO_ENV_WINDOWS_CONFIG = "APPDATA"
+GO_ENV_HOME = "HOME"
+GO_ENV_XDG_CONFIG_HOME = "XDG_CONFIG_HOME"
+GO_ENV_APPLE_PLATFORMS = frozenset({"darwin", "ios"})
+GO_ENV_APPLE_CONFIG_PARTS = ("Library", "Application Support")
+GO_ENV_UNIX_CONFIG = ".config"
 # A `replace` can name any folder, `/` or a home directory included, so the
 # listing of one for the pipes, sockets and devices Go would open there stops
 # after this many entries.
@@ -341,6 +357,7 @@ class SupportedLanguage(StrEnum):
     DART = "dart"
     SQL = "sql"
     JULIA = "julia"
+    LEAN = "lean"
 
 
 # The languages the C/C++ frontends cover (issue #1524 re-runs them per file).
@@ -350,8 +367,17 @@ C_FAMILY_LANGUAGES = frozenset({SupportedLanguage.C, SupportedLanguage.CPP})
 # cgr-graph-rs (crate_grammars.py), never with a Python package's: the
 # patched C and C++ forks (issues #555 and #2424), which a PyPI install cannot
 # fetch from git, so both engines parse them alike on every install
-# (docs/reports/PHASE2_FRAME.md, section 11).
-CRATE_GRAMMAR_LANGUAGES = frozenset({SupportedLanguage.C, SupportedLanguage.CPP})
+# (docs/reports/PHASE2_FRAME.md, section 11); and Lean 4, whose grammar is
+# published as a crate alone (issue #3838).
+CRATE_GRAMMAR_LANGUAGES = frozenset(
+    {SupportedLanguage.C, SupportedLanguage.CPP, SupportedLanguage.LEAN}
+)
+
+# The languages py-tree-sitter parses with the extension's copy of the Python
+# package's grammar whose external scanner cannot write past the runtime's
+# buffer (crate_grammars.py): tree-sitter-python's overruns it 511
+# indentation levels deep and crashes the process (issue #3831).
+BOUNDED_SCANNER_LANGUAGES = frozenset({SupportedLanguage.PYTHON})
 
 # Languages whose definitions store `positional_params` with the optionality
 # the signature declares (issue #2517); Python stores CPython's positional
@@ -510,6 +536,11 @@ LANGUAGE_METADATA: dict[SupportedLanguage, LanguageMetadata] = {
         LanguageStatus.FULL,
         "Modules, struct/abstract/primitive types with single-supertype <: inheritance (the grammar error-recovers a comma supertype list), concise methods, inner constructors, macros (separate @ namespace), arrow functions, using/import, broadcast calls",
         "Julia",
+    ),
+    SupportedLanguage.LEAN: LanguageMetadata(
+        LanguageStatus.FULL,
+        "def/theorem/lemma/abbrev/instance/opaque/axiom declarations, structures, type classes and inductive types with their fields and constructors, extends inheritance, instances as implementations, namespaces, sections and open, attributes, modifiers and doc comments, imports resolved to modules, Lake packages, every use of a declaration as a call (applications, proof terms, tactic arguments, dot notation on typed locals). The grammar reads a subset of Lean's extensible syntax: a command it cannot parse keeps its declaration and loses only what could not be read",
+        "Lean 4",
     ),
 }
 

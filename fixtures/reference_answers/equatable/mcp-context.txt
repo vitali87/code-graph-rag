@@ -4,6 +4,8 @@ isError: false
 {
   "target": "equatable.lib.src.equatable_utils.objectsEquals",
   "resolved": "equatable.lib.src.equatable_utils.objectsEquals",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1476,
   "pieces": [
@@ -186,5 +188,7 @@ isError: false
     "equatable.test.equatable_utils_test.main (test reaching it at depth 1 through equatable.lib.src.equatable_utils.objectsEquals)"
   ],
   "omitted_count": 10,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }

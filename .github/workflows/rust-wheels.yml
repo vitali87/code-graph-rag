@@ -50,7 +50,9 @@ jobs:
             echo "The crate is new on this branch."
             exit 0
           fi
-          if git diff --quiet "$BASE"...HEAD -- "$CRATE/src" "$CRATE/Cargo.toml" "$CRATE/Cargo.lock"; then
+          # `shims` holds the path crates compiled into the library beside
+          # `src` (Cargo.toml, `[patch.crates-io]`).
+          if git diff --quiet "$BASE"...HEAD -- "$CRATE/src" "$CRATE/shims" "$CRATE/Cargo.toml" "$CRATE/Cargo.lock"; then
             echo "The library is unchanged."
             exit 0
           fi
@@ -88,7 +90,7 @@ jobs:
       # build tools come from no cache another run could have written.
       # setup-uv's default would cache a dispatched publish.
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
 
@@ -144,7 +146,7 @@ jobs:
       # build tools come from no cache another run could have written.
       # setup-uv's default would cache a dispatched publish.
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
 
@@ -187,7 +189,7 @@ jobs:
       # build tools come from no cache another run could have written.
       # setup-uv's default would cache a dispatched publish.
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
 
@@ -248,7 +250,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           # Only a pull request's run uses the cache: in publish.yml's run
           # every job can upload an artifact that publish-rust then ships.
@@ -315,7 +317,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           # Only a pull request's run uses the cache: in publish.yml's run
           # every job can upload an artifact that publish-rust then ships.

@@ -22,6 +22,8 @@ left out where the file cannot tell (issue #3162).
 from __future__ import annotations
 
 import difflib
+import os
+import subprocess
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import NamedTuple, NotRequired, TypedDict
@@ -211,22 +213,11 @@ class TestReachRow(TypedDict):
     through: str
 
 
-def _owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]:
-    """Whether `project_name`, and not a longer-named registered project it
-    is a dotted prefix of, owns a qualified name (issue #1982).
-
-    Every read here is scoped by `STARTS WITH $project_prefix`, and `foo.`
-    selects `foo.bar`'s rows too. The owner is the LONGEST registered
-    project name the qn sits under, the way the updater and the gloss
-    repair decide it; the project list is read once per call, and a failed
-    read keeps the prefix rule rather than dropping every row.
-    """
+def _build_owner_check(
+    rows: list[ResultRow], project_name: str
+) -> Callable[[str], bool]:
     prefix = _prefix(project_name)
     names: set[str] = {project_name}
-    try:
-        rows = fetch_all(cq.CYPHER_LIST_PROJECTS, None)
-    except Exception:
-        rows = []
     for row in rows:
         name = row.get(cs.KEY_NAME)
         if isinstance(name, str) and name:
@@ -242,6 +233,29 @@ def _owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]
         return True
 
     return owns
+
+
+def _owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]:
+    """Whether `project_name`, and not a longer-named registered project it
+    is a dotted prefix of, owns a qualified name (issue #1982).
+
+    Every read here is scoped by `STARTS WITH $project_prefix`, and `foo.`
+    selects `foo.bar`'s rows too. The owner is the LONGEST registered
+    project name the qn sits under, the way the updater and the gloss
+    repair decide it; the project list is read once per call, and a failed
+    read keeps the prefix rule rather than dropping every row.
+    """
+    try:
+        rows = fetch_all(cq.CYPHER_LIST_PROJECTS, None)
+    except Exception:
+        rows = []
+    return _build_owner_check(rows, project_name)
+
+
+def _strict_owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]:
+    """Like `_owner_check`, but propagates project-list read failures."""
+    rows = fetch_all(cq.CYPHER_LIST_PROJECTS, None)
+    return _build_owner_check(rows, project_name)
 
 
 def _prefix(project_name: str) -> str:
@@ -478,6 +492,41 @@ def _span_width(symbol: SymbolRow) -> int:
     return (symbol["end_line"] or 0) - (symbol["start_line"] or 0)
 
 
+def strip_param_list(qn: str) -> str:
+    """Strip a trailing parameter list `(...)` (Java/C# methods) from `qn` (#3317)."""
+    if not qn.endswith(")"):
+        return qn
+    depth = 0
+    for index in range(len(qn) - 1, -1, -1):
+        ch = qn[index]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                return qn[:index]
+    return qn
+
+
+def _matches_suffix(qn: str, target: str, natural: set[str]) -> bool:
+    if qn == target:
+        return False
+    dot_target = f"{cs.SEPARATOR_DOT}{target}"
+    if qn.endswith(dot_target) or qn in natural:
+        return True
+    if cs.SEPARATOR_DOT not in target or "(" in target:
+        return False
+    stripped = strip_param_list(qn)
+    return stripped == target or stripped.endswith(dot_target)
+
+
+def resolve_name_tiers(
+    fetch_all: QueryFn, project_name: str, target: str
+) -> tuple[list[SymbolRow], list[SymbolRow], list[SymbolRow]]:
+    """The definitions a name matches: exact, dotted suffix, and bare name."""
+    return _resolve_name_tiers(fetch_all, project_name, target)
+
+
 def _resolve_name_tiers(
     fetch_all: QueryFn, project_name: str, target: str
 ) -> tuple[list[SymbolRow], list[SymbolRow], list[SymbolRow]]:
@@ -507,13 +556,7 @@ def _resolve_name_tiers(
     }
     exact = [s for s in symbols if s["qualified_name"] == target]
     suffix = [
-        s
-        for s in symbols
-        if s["qualified_name"] != target
-        and (
-            s["qualified_name"].endswith(f"{cs.SEPARATOR_DOT}{target}")
-            or s["qualified_name"] in natural
-        )
+        s for s in symbols if _matches_suffix(s["qualified_name"], target, natural)
     ]
     by_name = [s for s in symbols if s not in exact and s not in suffix]
     return exact, suffix, by_name
@@ -633,6 +676,106 @@ def _resolve_location(
 
 
 # --- definition ---------------------------------------------------------------
+
+
+def stored_root_for(fetch_all: QueryFn, project_name: str) -> str | None:
+    """The stored repository root recorded on `project_name`'s Project node."""
+    return _stored_root(fetch_all, project_name)
+
+
+def _clean_git_env() -> dict[str, str]:
+    """Environment without Git repository-routing variables."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key not in cs.GIT_LOCATION_ENV_VARS
+    }
+
+
+def _git_repo_identity(
+    directory: Path, env: dict[str, str]
+) -> tuple[Path, str, str] | None:
+    """`(common_git_dir, repo_relative_prefix, head_commit)` for `directory`."""
+    if not directory.is_dir():
+        return None
+    try:
+        completed = subprocess.run(
+            [
+                cs.SHELL_CMD_GIT,
+                "rev-parse",
+                "--git-common-dir",
+                "--show-prefix",
+                "HEAD",
+            ],
+            cwd=directory,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding=cs.ENCODING_UTF8,
+            errors=cs.DECODE_ERRORS_REPLACE,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode != 0:
+        return None
+    lines = completed.stdout.splitlines()
+    if len(lines) < 3 or not lines[0].strip() or not lines[2].strip():
+        return None
+    common_dir = (directory / lines[0].strip()).resolve()
+    prefix = lines[1]
+    head_commit = lines[2].strip()
+    return common_dir, prefix, head_commit
+
+
+def _git_clean_worktree(directory: Path, env: dict[str, str]) -> bool:
+    """True when tracked files in `directory` match its checked-out `HEAD`."""
+    try:
+        completed = subprocess.run(
+            [cs.SHELL_CMD_GIT, "status", "--porcelain", "--untracked-files=no"],
+            cwd=directory,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding=cs.ENCODING_UTF8,
+            errors=cs.DECODE_ERRORS_REPLACE,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0 and not completed.stdout.strip()
+
+
+def read_source_root_for(
+    fetch_all: QueryFn, project_name: str, repo_root: Path
+) -> Path | None:
+    """`repo_root` for read-only excerpts: exact root or matching clean worktree (#3294).
+
+    Edit operations keep `source_root_for` (exact match only) so a write never
+    lands in a sibling checkout. Read-only context slices can read from a
+    sibling git worktree only when it shares the same common git directory,
+    prefix, and checked-out `HEAD` commit with clean tracked files so indexed
+    line spans remain valid.
+    """
+    stored = _stored_root(fetch_all, project_name)
+    if not stored:
+        return None
+    local = repo_root.resolve()
+    indexed = Path(stored).resolve()
+    if indexed == local:
+        return local
+    env = _clean_git_env()
+    local_id = _git_repo_identity(local, env)
+    if local_id is None:
+        return None
+    indexed_id = _git_repo_identity(indexed, env)
+    if indexed_id is None or local_id != indexed_id:
+        return None
+    if _git_clean_worktree(local, env) and _git_clean_worktree(indexed, env):
+        return local
+    return None
 
 
 def source_root_for(
@@ -1297,11 +1440,15 @@ class ReachIndex:
                 reverse.setdefault(dst, set()).add(src)
         return cls(nodes, reverse)
 
-    def _walk(self, qualified_name: str) -> tuple[dict[str, int], dict[str, str]]:
+    def _walk(
+        self, qualified_name: str, max_depth: int | None = None
+    ) -> tuple[dict[str, int], dict[str, str]]:
         depth_of: dict[str, int] = {qualified_name: 0}
         through_of: dict[str, str] = {qualified_name: qualified_name}
         frontier = [qualified_name]
-        while frontier:
+        depth = 0
+        while frontier and (max_depth is None or depth < max_depth):
+            depth += 1
             next_frontier: list[str] = []
             for qn in sorted(frontier):
                 for caller in sorted(self._reverse.get(qn, ())):
@@ -1327,8 +1474,10 @@ class ReachIndex:
             end if isinstance(end, int) else 0,
         )
 
-    def tests_reaching(self, qualified_name: str) -> list[TestReachRow]:
-        depth_of, through_of = self._walk(qualified_name)
+    def tests_reaching(
+        self, qualified_name: str, max_depth: int | None = None
+    ) -> list[TestReachRow]:
+        depth_of, through_of = self._walk(qualified_name, max_depth)
         out: list[TestReachRow] = []
         for qn, depth in depth_of.items():
             if qn == qualified_name:
@@ -1355,15 +1504,19 @@ def tests_reaching(
     fetch_all: QueryFn,
     project_name: str,
     qualified_name: str,
+    max_depth: int | None = None,
 ) -> list[TestReachRow]:
     """Test symbols from which `qualified_name` is reachable, with distance.
 
     Walks CALLS / REFERENCES / INSTANTIATES backwards over the project's
     edges (the dead-code fetch, one query each for nodes and edges) and keeps
     the reached definitions the dead-code root classifier calls tests, so
-    Rust `#[cfg(test)]` modules count exactly as they do there.
+    Rust `#[cfg(test)]` modules count exactly as they do there. `max_depth`
+    stops the walk that many hops out; None walks the whole closure.
     """
-    return ReachIndex.build(fetch_all, project_name).tests_reaching(qualified_name)
+    return ReachIndex.build(fetch_all, project_name).tests_reaching(
+        qualified_name, max_depth
+    )
 
 
 # --- cross-service edges (issue #1603) ---------------------------------------
@@ -1658,3 +1811,198 @@ def did_you_mean(names: Sequence[str]) -> str:
     if not names:
         return ""
     return cs.GRAPH_DID_YOU_MEAN.format(names=cs.SEPARATOR_COMMA_SPACE.join(names))
+
+
+_FIND_PATH_REL_TYPES = frozenset(
+    {
+        cs.RelationshipType.CALLS.value,
+        cs.RelationshipType.REFERENCES.value,
+        cs.RelationshipType.INSTANTIATES.value,
+        cs.RelationshipType.IMPORTS.value,
+        cs.RelationshipType.INHERITS.value,
+        cs.RelationshipType.IMPLEMENTS.value,
+        cs.RelationshipType.FLOWS_TO.value,
+    }
+)
+_FIND_PATH_MAX_DEPTH = 10
+
+
+class PathHop(TypedDict):
+    source: str
+    target: str
+    relationship: str
+    path: str | None
+    line: int | None
+    col: int | None
+
+
+class PathResult(TypedDict):
+    found: bool
+    source: str
+    sink: str
+    length: int
+    hops: list[PathHop]
+    error: NotRequired[str]
+
+
+def _resolve_path_endpoint(
+    fetch_all: QueryFn, project_name: str, target: str
+) -> tuple[str | None, str | None]:
+    from .gloss import _is_refusal, resolve_one
+
+    resolved = resolve_one(fetch_all, project_name, target)
+    if _is_refusal(resolved):
+        return None, str(resolved.get(cs.DICT_KEY_ERROR, ""))
+    return resolved["qualified_name"], None
+
+
+def _edge_sort_key(row: ResultRow) -> tuple[str, str, str, str, int, int]:
+    return (
+        str(row.get("src") or ""),
+        str(row.get("dst") or ""),
+        str(row.get(cs.KEY_REL_TYPE) or ""),
+        str(row.get(cs.KEY_PATH) or ""),
+        int(line) if isinstance(line := row.get(cs.KEY_LINE), int) else -1,
+        int(col) if isinstance(col := row.get(cs.KEY_COL), int) else -1,
+    )
+
+
+def _row_to_hop(row: ResultRow) -> PathHop:
+    line = row.get(cs.KEY_LINE)
+    col = row.get(cs.KEY_COL)
+    path = row.get(cs.KEY_PATH)
+    return PathHop(
+        source=str(row.get("src") or ""),
+        target=str(row.get("dst") or ""),
+        relationship=str(row.get(cs.KEY_REL_TYPE) or ""),
+        path=path if isinstance(path, str) else None,
+        line=line if isinstance(line, int) and not isinstance(line, bool) else None,
+        col=col if isinstance(col, int) and not isinstance(col, bool) else None,
+    )
+
+
+def _reconstruct_hops(
+    parents: dict[str, PathHop], source_qn: str, sink_qn: str
+) -> list[PathHop]:
+    hops: list[PathHop] = []
+    current = sink_qn
+    while current != source_qn:
+        hop = parents[current]
+        hops.append(hop)
+        current = hop["source"]
+    hops.reverse()
+    return hops
+
+
+def _parse_path_rels(
+    rel_types: Sequence[str] | None,
+) -> tuple[frozenset[str] | None, str | None]:
+    if rel_types is None:
+        return _FIND_PATH_REL_TYPES, None
+    requested = {r.upper() for r in rel_types if r}
+    invalid = sorted(requested - _FIND_PATH_REL_TYPES)
+    if invalid:
+        return None, cs.FIND_PATH_BAD_RELS.format(
+            invalid=", ".join(invalid),
+            allowed=", ".join(sorted(_FIND_PATH_REL_TYPES)),
+        )
+    return (frozenset(requested) if requested else _FIND_PATH_REL_TYPES), None
+
+
+def _bfs_shortest_path(
+    fetch_all: QueryFn,
+    project_name: str,
+    source_qn: str,
+    sink_qn: str,
+    depth_limit: int,
+    allowed: frozenset[str],
+    owns: Callable[[str], bool],
+) -> list[PathHop] | None:
+    prefix = _prefix(project_name)
+    visited = {source_qn}
+    frontier = [source_qn]
+    parents: dict[str, PathHop] = {}
+    for _ in range(depth_limit):
+        if not frontier:
+            return None
+        rows = fetch_all(
+            cq.CYPHER_GRAPH_OUTGOING_EDGES,
+            {cs.KEY_QNS: frontier, cs.KEY_PROJECT_PREFIX: prefix},
+        )
+        next_frontier: list[str] = []
+        for row in sorted(rows, key=_edge_sort_key):
+            rel_type = str(row.get(cs.KEY_REL_TYPE) or "")
+            dst = str(row.get("dst") or "")
+            if not dst or rel_type not in allowed or dst in visited or not owns(dst):
+                continue
+            visited.add(dst)
+            parents[dst] = _row_to_hop(row)
+            if dst == sink_qn:
+                return _reconstruct_hops(parents, source_qn, sink_qn)
+            next_frontier.append(dst)
+        frontier = next_frontier
+    return None
+
+
+def _path_error(source: str, sink: str, error: str) -> PathResult:
+    return PathResult(
+        found=False,
+        source=source,
+        sink=sink,
+        length=0,
+        hops=[],
+        error=error,
+    )
+
+
+def find_path(
+    fetch_all: QueryFn,
+    project_name: str,
+    source: str,
+    sink: str,
+    *,
+    max_depth: int = 6,
+    rel_types: Sequence[str] | None = None,
+) -> PathResult:
+    """Find the shortest deterministic directed path from `source` to `sink` (#3869)."""
+    allowed, rel_err = _parse_path_rels(rel_types)
+    if rel_err is not None or allowed is None:
+        return _path_error(source, sink, rel_err or "")
+
+    try:
+        owns = _strict_owner_check(fetch_all, project_name)
+    except Exception as error:
+        return _path_error(
+            source,
+            sink,
+            cs.FIND_PATH_PROJECT_LIST_FAILED.format(project=project_name, error=error),
+        )
+
+    source_qn, src_err = _resolve_path_endpoint(fetch_all, project_name, source)
+    if src_err is not None or source_qn is None or not owns(source_qn):
+        return _path_error(
+            source,
+            sink,
+            src_err or cs.FIND_PATH_UNKNOWN.format(target=source, project=project_name),
+        )
+    sink_qn, sink_err = _resolve_path_endpoint(fetch_all, project_name, sink)
+    if sink_err is not None or sink_qn is None or not owns(sink_qn):
+        return _path_error(
+            source_qn,
+            sink,
+            sink_err or cs.FIND_PATH_UNKNOWN.format(target=sink, project=project_name),
+        )
+    if source_qn == sink_qn:
+        return PathResult(found=True, source=source_qn, sink=sink_qn, length=0, hops=[])
+
+    depth_limit = max(1, min(int(max_depth), _FIND_PATH_MAX_DEPTH))
+    hops = _bfs_shortest_path(
+        fetch_all, project_name, source_qn, sink_qn, depth_limit, allowed, owns
+    )
+    if hops is None:
+        return PathResult(
+            found=False, source=source_qn, sink=sink_qn, length=0, hops=[]
+        )
+    return PathResult(
+        found=True, source=source_qn, sink=sink_qn, length=len(hops), hops=hops
+    )

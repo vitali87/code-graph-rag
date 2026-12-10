@@ -3,12 +3,14 @@
 //! to `src/` and built to `out/gotypes` under the host's own `GOOS` and
 //! `GOARCH`, reused while it is newer than the newest of its sources. The
 //! build reads none of the indexed module's settings: GOWORK is `off` and
-//! GOFLAGS keeps only its `-modcacherw` fields (#3806). The `go` on `PATH`
-//! is held to the directive before reuse and before a build, a failed build
-//! is remembered in `.build-failed` and not retried with the same Go and
-//! the same Go settings for an hour or until the sources change, and every
-//! build runs under the lock Python's takes (`lock`).
+//! GOFLAGS keeps only its `-modcacherw` fields (#3806), one kept in Go's
+//! settings file by `go env -w` included (PR #3807 review). The `go` on
+//! `PATH` is held to the directive before reuse and before a build, a
+//! failed build is remembered in `.build-failed` and not retried with the
+//! same Go and the same Go settings for an hour or until the sources
+//! change, and every build runs under the lock Python's takes (`lock`).
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -20,9 +22,10 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use super::events::{self, text, Events, Field};
+use super::go_env::{go_setting, kept_settings, HOST};
 use super::goflags::{self, GOFLAGS};
 use super::lock::{build_cached_artifact, Raised};
-use super::overlay::{GOWORK, GOWORK_OFF};
+use super::overlay::{absolute_or_as_is, GOWORK, GOWORK_OFF};
 use super::process::{self, Env, Finished};
 use super::pypath::mkdir_parents;
 use super::pytext::{
@@ -103,9 +106,12 @@ pub fn required_go_version(helper: &Path) -> Option<Vec<u64>> {
 
 /// `_cache_dir()`: the cache of the Go the helper requires, one per floor,
 /// so a helper an older Go built while the floor was lower is never reused.
+///
+/// Absolute: `go build` runs in the cache's `src` folder, so a relative
+/// `-o` would put the helper under it, where nothing looks (#3943 review).
 pub fn cache_dir(cgr_home: &Path, helper: &Path) -> PathBuf {
     let key = required_go_version(helper).map_or_else(|| UNKNOWN_FLOOR.to_owned(), |v| dotted(&v));
-    cgr_home.join(format!("{CACHE_DIR_PREFIX}-{key}"))
+    absolute_or_as_is(cgr_home.join(format!("{CACHE_DIR_PREFIX}-{key}")))
 }
 
 /// `newest_source_mtime`: the newest `st_mtime` of the helper's sources, a
@@ -149,13 +155,14 @@ pub fn go_env() -> Env {
 /// `GOARCH`, whatever the analysis reads, and none of the indexed module's
 /// settings: GOWORK `off` and GOFLAGS cut to its `-modcacherw` fields, each
 /// set even when unset, so Go reads neither from its own settings file
-/// (#3806).
-pub(super) fn host_build_env() -> Env {
+/// (#3806). The GOFLAGS cut is the one the build in `cache`'s `src` takes,
+/// so a `-modcacherw` kept in that file is kept (PR #3807 review).
+pub(super) fn host_build_env(cache: &Path) -> Env {
     let mut env = go_env();
     for name in TARGET_ENV {
         env.remove(name);
     }
-    let goflags = env.get(GOFLAGS).map(OsStr::to_owned).unwrap_or_default();
+    let goflags = go_setting(GOFLAGS, &cache.join(SOURCE_DIR), &env);
     env.set(GOFLAGS, goflags::build_goflags(&goflags));
     env.set(GOWORK, GOWORK_OFF);
     env
@@ -171,17 +178,28 @@ fn setting_name(name: &OsStr) -> Vec<u32> {
     }
 }
 
-/// `_go_settings(env)`: the SHA-256, in hex, of `NAME=VALUE\0` for each
-/// variable of `env` whose name starts with GO, sorted by name and encoded
-/// as Python encodes the strs it holds for them. A failed build is
-/// remembered against it, so a change to one builds again (#3806).
-pub(super) fn go_settings(env: &Env) -> String {
-    let mut found: Vec<(Vec<u32>, Vec<u32>)> = env
-        .iter()
-        .map(|(name, value)| (setting_name(name), code_points(value)))
-        .filter(|(name, _)| name.starts_with(&GO_SETTING_PREFIX))
-        .collect();
-    found.sort();
+/// `_go_settings(env, folder)`: the SHA-256, in hex, of `NAME=VALUE\0` for
+/// each Go setting a build in `folder` with `env` takes, sorted by name and
+/// encoded as Python encodes the strs it holds for them: every variable
+/// whose name starts with GO and whose value is not empty, from `env` where
+/// it gives one, else from Go's settings file (`go_settings`, #3815). A
+/// failed build is remembered against it, so a change to one, in the
+/// environment or by `go env -w`, builds again (#3806).
+pub(super) fn go_settings(env: &Env, folder: &Path) -> String {
+    let mut found: BTreeMap<Vec<u32>, Vec<u32>> = BTreeMap::new();
+    let points = |text: &str| -> Vec<u32> { text.chars().map(u32::from).collect() };
+    for (name, value) in kept_settings(HOST, folder, env) {
+        let name = points(&name);
+        if !value.is_empty() && name.starts_with(&GO_SETTING_PREFIX) {
+            found.insert(name, points(&value));
+        }
+    }
+    for (name, value) in env.iter() {
+        let name = setting_name(name);
+        if !value.is_empty() && name.starts_with(&GO_SETTING_PREFIX) {
+            found.insert(name, code_points(value));
+        }
+    }
     let mut digest = Sha256::new();
     for (name, value) in found {
         Digest::update(&mut digest, backslashed_utf8(&name));
@@ -380,7 +398,7 @@ fn compile_tool(
         out.join(BINARY_NAME).into_os_string(),
         THIS_FOLDER.into(),
     ];
-    match process::run(go, &args, Some(&src), &host_build_env(), limits.build) {
+    match process::run(go, &args, Some(&src), &host_build_env(cache), limits.build) {
         Finished::TimedOut => {
             let stderr = format!("timed out after {}s", seconds_text(limits.build));
             events.warn(events::BUILD_FAILED, vec![("stderr", text(stderr))]);
@@ -452,9 +470,10 @@ pub fn build_tool(
         );
         return None;
     }
+    let cache = cache_dir(cgr_home, helper);
     let inputs = BuildInputs {
         go_version: version.as_deref(),
-        go_settings: go_settings(&host_build_env()),
+        go_settings: go_settings(&host_build_env(&cache), &cache.join(SOURCE_DIR)),
     };
     match cached_tool(go, helper, cgr_home, &inputs, limits, events) {
         Ok(found) => found,
@@ -490,6 +509,7 @@ fn cached_tool(
         |events: &mut Events| compile_and_remember(go, helper, &cache, inputs, limits, events);
     let built = build_cached_artifact(
         &cache,
+        &binary,
         BUILD_LOCK,
         &fresh,
         &mut compile,

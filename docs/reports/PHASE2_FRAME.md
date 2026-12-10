@@ -134,13 +134,13 @@ Moved by the procedure in `AGENTS.md`, as the first step:
 
 | Job | Today | Phase 2 | Stays in Python until |
 |---|---|---|---|
-| The walk and the ignore rules | `walk_eligible_files` (`utils/path_utils.py`), `config.py` | Rust | Phase 5 removes Python's |
-| File hashes | One file at a time in `_scan_eligible_file` | Rust, on every core | Phase 5 |
-| Change detection, the file half: state folder, hash cache, folder times, the in-sync check, new, changed and deleted files | `graph_updater.py` | Rust, given the graph's paths by Python | Phase 5 |
+| The walk and the ignore rules | `walk_eligible_files` (`utils/path_utils.py`), `config.py` | Rust | Indexing shadow removed (#3766); non-indexing callers (`editing/`, `cpp_frontend/qn.py`, CLI/MCP ignore loading) move in phases 4, 5, 7 and 8 |
+| File hashes | One file at a time in `_scan_eligible_file` | Rust, on every core | Removed (#3766) |
+| Change detection, the file half: state folder, hash cache, folder times, the in-sync check, new, changed and deleted files | `graph_updater.py` | Rust, given the graph's paths by Python | Indexing shadow removed (#3766); state-file I/O helpers kept for `reingest` and commit until phase 5 |
 | Change detection, the graph half: graph-lost checks, dependents, subtree deletion, sync time, unfinished-run markers | `graph_updater.py` | Python | Each language's dependents move with it; Go's same-folder rule in phase 3 |
 | The route of each file | `_route` | Python | Phase 3, when the frame drives parsing; `_route` stays the one place it is decided |
-| The structure pass: Package and Folder nodes, `structural_elements` | `structure_processor.py` (311 lines) | Rust builds the rows and the map; Python writes them at today's point | Phase 5 |
-| File nodes | Python | Rust builds the rows | Phase 5 |
+| The structure pass: Package and Folder nodes, `structural_elements` | `structure_processor.py` (311 lines) | Rust builds the rows and the map; Python writes them at today's point | Removed (#3766) |
+| File nodes | Python | Rust builds the rows | Removed (#3766) |
 | The module-name plan (which file claims a bare module name) | `definition_processor.py` | Rust computes it and it is compared; Python's is used | Phase 3 uses Rust's |
 | The Project node | Python | Python | Phase 8 |
 
@@ -157,19 +157,28 @@ language, so it gets its own switch:
 - **An internal flag**, `engine_frame.ENABLED`, like `native_trees.ENABLED`
   for the bridge. It is not a setting and not part of the public surface. It
   stays off until the last step of the phase.
-- **A shadow check in production.** Once the flag is on, Python's walk,
-  hashes and structure still run beside Rust's, at today's cost. On any
-  difference cgr logs one warning naming the first differing paths, uses
-  Python's answer for that run, and carries on. A user can never get a worse
-  index than today's. The shadow goes in phase 5 with Python's walk.
-- **In tests the shadow is strict.** The `both` cells (Ubuntu, 3.13) compare
-  the frame with Python on every index, whether or not any language is on
-  Rust, and fail with the differing lines. This needs no second index: the
-  frame is compared at the end of stage 3 and after the structure pass. The
-  `rust` cells (Windows and macOS, 3.13) turn the flag on with the strict
-  shadow, so Windows and macOS paths are checked too.
-- **On the pinned repositories**, `scripts/handoff.py check` compares the
-  frame's file plan with Python's, in the reference-graphs job.
+- **A shadow check in production.** Once the flag was on, Python's walk,
+  hashes, change detection, structure and File rows ran beside Rust's in
+  production, falling back to Python on any difference. After clean releases
+  with no field warnings, #3766 removed those five Python shadow copies:
+  every index run now calls the Rust engine directly and propagates any frame
+  error as the run's error. Only the module-name plan remains shadow-compared
+  until phase 3 turns languages over to Rust.
+- **Accepted Windows corners (#3778).** Two Windows corners where Python's
+  old shadow and the Rust frame could still part ways after #3779 are
+  accepted with the cutover: a dangling junction pointing inside the
+  repository (whose `Folder` row's `absolute_path` can differ) and real
+  (non-junction) folders nested past the 260-character limit when Windows
+  long paths are disabled.
+- **In tests the shadow is strict.** The `both` and `rust` cells still keep
+  the strict frame check for the remaining shadow-compared hook (module
+  names), failing on any difference. The `discovery_shadow`, `change_shadow`
+  and `structure_shadow` plugins were retired in #3766; `ignore_rules_shadow`
+  and `module_shadow` stay until non-indexing ignore loading and module
+  naming move.
+- **On the pinned repositories**, `scripts/handoff.py check` continues to
+  compare the frame's ignore-file reading and module-name plan with Python's
+  in the reference-graphs job.
 
 ## 5. Discovery: what the Rust walk copies
 
@@ -198,7 +207,14 @@ copies it rule for rule.
    `.svn` are kept only when an unignore spells a path through them;
    built-in directory names (`constants/languages.py`) are kept only for
    `src/bin` or when an unignore could match inside. Links are never
-   followed; the root is followed when it is itself a link.
+   followed; the root is followed when it is itself a link. A link is what
+   Python calls one: on Windows only a reparse point tagged as a symbolic
+   link. A junction naming a folder inside the root is a folder, entered;
+   one naming a folder outside it, or one the walk entered on its way down
+   to it (by real path, so a cycle through other junctions too), is left out
+   and reported as a link, judged by its target as `os.readlink` reads it (a
+   dangling one too): nothing beyond `--repo-path` is indexed through one,
+   and none is entered again at every level (#3740).
 6. **Files**, in order: compiled and temporary suffixes are skipped; a
    matching exclude skips; files inside version-control directories not
    kept are skipped; `.min.js` and `.min.css` are skipped unless an unignore
@@ -236,9 +252,10 @@ Kept as they are, because users see them and changing them is a behaviour
 change for after the rewrite: only the root `.gitignore` is read (#2454),
 `.gitignore` excludes beat the generated-source rescue (#3129), no shebang
 detection (#3210), `.h` files are C++ (#2696), no detection of generated
-files (#3213). Two more are copied and recorded for the same decision later:
-a `.env` file and a submodule's `.git` file get File nodes, and a bare `!`
-line walks every built-in directory.
+files (#3213). Three more are copied and recorded for the same decision
+later: a `.env` file and a submodule's `.git` file get File nodes, a bare `!`
+line walks every built-in directory, and a Windows junction naming a folder
+inside the root, and on no walk's way down to it, is walked (#3740).
 
 ## 6. Change detection: the file half
 
@@ -560,8 +577,9 @@ Phase 2 is done when all of these hold:
   upgrade is acceptable: the fingerprint change in #3725 causes one, and
   most releases already do, because the fingerprint hashes cgr's own
   sources.
-- **The shadow's cost** is today's walk and hashing, kept for one phase.
-  *Recommendation:* accept it; it ends in phase 5.
+- **The shadow's cost** was today's walk and hashing, kept until #3766 removed
+  the five cut-over indexing shadows after clean releases. Only the
+  module-name shadow remains until phase 3.
 - **Free-threaded Python.** py-tree-sitter turns the interpreter lock back
   on. *Recommendation:* no action; the engine runs its own threads with the
   lock released.

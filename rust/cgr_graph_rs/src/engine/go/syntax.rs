@@ -25,6 +25,7 @@ names! {
         BLOCK = "block",
         CALL_EXPRESSION = "call_expression",
         CHANNEL_TYPE = "channel_type",
+        COMMENT = "comment",
         COMMUNICATION_CASE = "communication_case",
         COMPOSITE_LITERAL = "composite_literal",
         CONST_DECLARATION = "const_declaration",
@@ -101,6 +102,9 @@ names! {
 names! {
     /// Anonymous node kinds: the tokens read by their text.
     TOKENS {
+        /// A return of two values or more (`return f, nil`) hands back no
+        /// one callable.
+        COMMA = ",",
         /// `for k, v := range xs` declares its variables; `=` assigns ones
         /// declared before.
         DECLARE_ASSIGN = ":=",

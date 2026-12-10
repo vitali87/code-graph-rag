@@ -545,7 +545,9 @@ def test_member_access_still_matches_a_getter_function_expression(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
     # express's request.js shape: the getter is a call argument, so its own
-    # name is body-scoped, but `req.host` is a property read, not a bare name.
+    # name is body-scoped, but `req.host` on the imported request module is a
+    # property read, not a bare name (and not a read off an untyped parameter,
+    # which #2609/#3822 drop for JS/TS passed members).
     root = temp_repo / "getter"
     project = _index(
         root,
@@ -558,7 +560,8 @@ def test_member_access_still_matches_a_getter_function_expression(
                 "defineGetter(req, 'host', function host () { return 'h' })\n"
             ),
             "lib/app.js": (
-                "function handle (req, res) { res.end(String(req.host)) }\n"
+                "var req = require('./request')\n"
+                "function handle (res) { res.end(String(req.host)) }\n"
                 "module.exports = handle\n"
             ),
         },

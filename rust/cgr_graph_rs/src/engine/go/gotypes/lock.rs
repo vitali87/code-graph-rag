@@ -10,6 +10,8 @@
 //! is warned of. A lock that cannot be created (no permission, a read-only
 //! file system, a folder on its path that is a file) stays that way for
 //! every retry, so it is warned of at once and the build falls back (#3794).
+//! A build that succeeded but left no fresh artifact is warned of too, since
+//! neither it nor the lock has said why there is none (PR #3800 review).
 
 use std::fs::{self, File, OpenOptions};
 use std::path::Path;
@@ -199,11 +201,14 @@ fn clear_stale_legacy_lock_dir(lock: &Path) {
 }
 
 /// `build_cached_artifact(cache, artifact, fresh, compile, lock_name, tries,
-/// poll)`: whether the artifact is fresh afterwards, built at most once
-/// across every cgr sharing `cache`; `Err` for an error `fresh` or
-/// `compile` raised. The lock makes the cache's folder.
+/// poll)`: whether `artifact` is fresh afterwards, built at most once
+/// across every cgr sharing `cache`, after one warning when it is not;
+/// `Err` for an error `fresh` or `compile` raised. The lock makes the
+/// cache's folder.
+#[allow(clippy::too_many_arguments)]
 pub fn build_cached_artifact(
     cache: &Path,
+    artifact: &Path,
     lock_name: &str,
     fresh: &dyn Fn() -> Result<bool, Raised>,
     compile: &mut dyn FnMut(&mut Events) -> Result<bool, Raised>,
@@ -219,5 +224,17 @@ pub fn build_cached_artifact(
     };
     let built = fresh()? || compile(events)?;
     drop(held);
-    Ok(built && fresh()?)
+    if !built {
+        return Ok(false);
+    }
+    if fresh()? {
+        return Ok(true);
+    }
+    // The build reported success: one that wrote elsewhere, or clocks that
+    // make what it wrote older than its sources.
+    events.warn(
+        events::BUILD_ARTIFACT_STALE,
+        vec![("artifact", Field::Path(artifact.to_path_buf()))],
+    );
+    Ok(false)
 }

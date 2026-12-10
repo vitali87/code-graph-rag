@@ -16,9 +16,11 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
+from collections import deque
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -30,6 +32,7 @@ from ... import constants as cs
 from ... import logs as ls
 from ...config import settings
 from ...utils.path_utils import (
+    is_junction_left_out,
     is_regular_file,
     is_special_file_entry,
     is_symlink_entry,
@@ -37,6 +40,7 @@ from ...utils.path_utils import (
 from ..build_lock import artifact_fresh, build_cached_artifact, newest_source_mtime
 from ..frontend_mode import resolve_frontend_mode
 from ..go.module_paths import discover_go_module_paths
+from .go_env import go_setting, go_settings
 
 # Call-site join key: (rel_file, name_token_line, name_token_byte_col, simple_name).
 # The NAME token, not the call-expression start: nested calls (`make().Handle(x)`
@@ -131,6 +135,8 @@ _UNKNOWN_FLOOR = "unknown"
 # #2395, #3806). The time is stored in the file, not read from its mtime, which
 # copying or restoring the cache can reset (PR #2417 review).
 _BUILD_FAILED_MARKER = ".build-failed"
+# The cache folder the helper is built in, from a copy of its sources.
+_BUILD_SRC = "src"
 _MARKER_GO_VERSION = "go_version"
 _MARKER_GO_SETTINGS = "go_settings"
 _MARKER_FAILED_AT = "failed_at"
@@ -218,7 +224,9 @@ def _cache_dir() -> Path:
     # (PR #2417 review). Each floor gets a cache directory of its own.
     required = _required_go_version()
     key = _dotted(required) if required is not None else _UNKNOWN_FLOOR
-    return settings.CGR_HOME.expanduser() / f"{_CACHE_DIR_PREFIX}-{key}"
+    # Absolute: `go build` runs in the cache's `src` folder, so a relative
+    # CGR_HOME's `-o` would put the helper under it, where nothing looks.
+    return (settings.CGR_HOME.expanduser() / f"{_CACHE_DIR_PREFIX}-{key}").absolute()
 
 
 def _newest_source_mtime() -> float:
@@ -282,13 +290,16 @@ def _host_build_env() -> dict[str, str]:
     #3806): in the helper's folder the build failed to open a relative
     -modfile, took an absolute one or the user's go.work as the helper's
     own, or found no vendor folder for -mod=vendor. Both are set even when
-    unset, so Go does not read either from its own settings file.
+    unset, so Go does not read either from its own settings file; a
+    -modcacherw kept there by `go env -w` is kept all the same (PR #3807
+    review).
     """
     env = {key: value for key, value in os.environ.items() if key not in _TARGET_ENV}
+    goflags = go_setting(cs.GO_ENV_GOFLAGS, str(_cache_dir() / _BUILD_SRC), env)
     return {
         **env,
         **_GO_ENV,
-        cs.GO_ENV_GOFLAGS: _build_goflags(env.get(cs.GO_ENV_GOFLAGS, "")),
+        cs.GO_ENV_GOFLAGS: _build_goflags(goflags),
         cs.GO_ENV_GOWORK: cs.GO_WORK_OFF,
     }
 
@@ -304,18 +315,15 @@ def _build_goflags(goflags: str) -> str:
     return _GOFLAGS_JOIN.join(kept) or _NO_GOFLAGS
 
 
-def _go_settings(env: Mapping[str, str]) -> str:
-    """A digest of the Go settings in `env`: every variable whose name
-    starts with GO, sorted by name. A failed build is remembered against
-    it, so a change to one, such as a GOPROXY or GOMODCACHE that caused
-    the failure, builds again (issue #3806). A digest, since the marker
-    sits in a cache every repository shares and a GOPROXY can carry a
-    token."""
-    found = sorted(
-        (name, value)
-        for name, value in env.items()
-        if name.startswith(_GO_SETTING_PREFIX)
-    )
+def _go_settings(env: Mapping[str, str], folder: str) -> str:
+    """A digest of the effective Go settings a build in `folder` with `env`
+    sees: every non-empty variable whose name starts with GO (from `env` when
+    set and non-empty, else from Go's settings file, matching `go_setting`),
+    sorted by name. A failed build is remembered against it, so a change to
+    one, whether in the environment or via `go env -w`, builds again (issues
+    #3806, #3815). A digest, since the marker sits in a cache every repository
+    shares and a GOPROXY can carry a token."""
+    found = sorted(go_settings(folder, env, prefix=_GO_SETTING_PREFIX).items())
     text = "".join(f"{name}={value}\0" for name, value in found)
     return hashlib.sha256(
         text.encode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_BACKSLASHREPLACE)
@@ -484,7 +492,13 @@ def _build_tool(go: str) -> Path | None:
         )
         return None
     try:
-        return _cached_tool(go, _BuildInputs(version, _go_settings(_host_build_env())))
+        return _cached_tool(
+            go,
+            _BuildInputs(
+                version,
+                _go_settings(_host_build_env(), str(_cache_dir() / _BUILD_SRC)),
+            ),
+        )
     except OSError as error:
         # A CGR_HOME that cannot be written, or a `go` that cannot start, is
         # a failed build, and the error ended the index (#3792). It is not
@@ -499,7 +513,7 @@ def _cached_tool(go: str, inputs: _BuildInputs) -> Path | None:
     """The helper from the cache, built there first when it is stale, or
     None after one warning."""
     cache = _cache_dir()
-    src = cache / "src"
+    src = cache / _BUILD_SRC
     out = cache / "out"
     binary = out / _BINARY_NAME
     if artifact_fresh(binary, _newest_source_mtime):
@@ -693,55 +707,167 @@ def _prefix_facts(facts: GoSemanticFacts, prefix: str) -> GoSemanticFacts:
 
 
 def _special_files(repo_path: Path) -> list[str]:
-    """Every pipe, socket or device in the repository, or link to one.
+    """Every pipe, socket or device in the repository, or reached through a
+    link inside it.
 
     The helper's loads open each source file of every package they reach,
     and opening a named pipe blocks until something writes to it: one
     `zz.go` pipe hung the run (issue #3736). Every folder is listed, those
     cgr ignores too, because Go loads them all the same: `./...` reaches
-    `build/`, and a `replace` reaches a sibling module's folders. Only an
-    entry the directory listing does not already show to be a regular file
-    or a folder costs a `stat`. The paths are absolute, as Go reads an
-    overlay's relative ones from the folder each load runs in.
+    `build/`, a `replace` reaches a sibling module's folders, and an import
+    resolves through directory symlinks by their link-spelled path (issue
+    #3814). Every unlinked folder is listed first, and each linked subtree is
+    capped at `GO_REPLACE_TARGET_MAX_ENTRIES` with a warning. Only an entry
+    the directory listing does not already show to be a regular file or a
+    folder costs a `stat`. The paths are absolute, as Go reads an overlay's
+    relative ones from the folder each load runs in.
     """
-    found, _complete = _special_entries(os.path.abspath(repo_path))
-    return sorted(found)
+    root = os.path.abspath(repo_path)
+    found, links, _complete = _walk_unlinked(root, limit=None)
+    for link_path in sorted(links):
+        found.extend(_bounded_linked_entries(link_path, root))
+    return sorted(set(found))
 
 
-def _special_entries(root: str, limit: int | None = None) -> tuple[list[str], bool]:
-    """The pipes, sockets and devices under `root`, and links to one, each
-    spelled from `root`, and whether the listing ended before `limit`
-    entries. Links are never followed, so no listing loops; a folder that
-    cannot be listed is passed over."""
+def _dir_id(path: str) -> tuple[bool, tuple[int, int] | None]:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False, None
+    if not stat.S_ISDIR(st.st_mode):
+        return False, None
+    return True, (st.st_dev, st.st_ino) if st.st_ino != 0 else None
+
+
+def _chain_dir_ids(dir_path: str, root: str) -> set[tuple[int, int]]:
+    """`(st_dev, st_ino)` for every directory along the path from `root` down
+    to `dir_path`, so a link pointing back to any ancestor stops without
+    preventing the same target from being listed under two distinct spellings."""
+    ids: set[tuple[int, int]] = set()
+    current = dir_path
+    while True:
+        is_dir, dir_id = _dir_id(current)
+        if is_dir and dir_id is not None:
+            ids.add(dir_id)
+        if current == root:
+            break
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return ids
+
+
+def _walk_unlinked(root: str, limit: int | None) -> tuple[list[str], list[str], bool]:
+    """List every unlinked folder under `root`, collecting pipes/sockets/devices
+    and non-looping directory symlinks; return whether the listing finished
+    within `limit` entries."""
     found: list[str] = []
+    links: list[str] = []
     seen = 0
     pending = [root]
+    top = Path(root)
     while pending:
+        current = pending.pop()
         try:
-            with os.scandir(pending.pop()) as entries:
+            with os.scandir(current) as entries:
                 for entry in entries:
                     seen += 1
                     if limit is not None and seen > limit:
+                        return found, links, False
+                    _sort_entry(entry, current, root, top, pending, links, found)
+        except OSError:
+            continue
+    return found, links, True
+
+
+def _walk_linked_subtree(
+    link_root: str, anchor_root: str, limit: int
+) -> tuple[list[str], bool]:
+    """List a linked directory subtree spelled through `link_root`, unlinked
+    folders first, stopping at ancestor-chain loops and capped at `limit`
+    entries (issue #3814)."""
+    found: list[str] = []
+    unlinked = [link_root]
+    nested_links: deque[str] = deque()
+    seen = 0
+    top = Path(link_root)
+    while unlinked or nested_links:
+        current = unlinked.pop() if unlinked else nested_links.popleft()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > limit:
                         return found, False
-                    if entry.is_dir(follow_symlinks=False):
-                        pending.append(entry.path)
-                    elif _is_special(entry):
-                        found.append(entry.path)
+                    _sort_entry(
+                        entry,
+                        current,
+                        anchor_root,
+                        top,
+                        unlinked,
+                        nested_links,
+                        found,
+                    )
         except OSError:
             continue
     return found, True
 
 
-def _is_special(entry: os.DirEntry[str]) -> bool:
-    """Whether a listed entry that is no folder is a pipe, socket or device,
-    or a link to one. One the listing shows to be a regular file costs no
-    `stat`."""
-    if entry.is_file(follow_symlinks=False):
-        return False
-    path = entry.path
-    return is_special_file_entry(path) or (
-        is_symlink_entry(path) and is_special_file_entry(os.path.realpath(path))
+def _bounded_linked_entries(link_path: str, anchor_root: str) -> list[str]:
+    entries, complete = _walk_linked_subtree(
+        link_path, anchor_root, cs.GO_REPLACE_TARGET_MAX_ENTRIES
     )
+    if not complete:
+        logger.warning(
+            ls.GO_FRONTEND_REPLACE_LISTING_CUT.format(
+                target=link_path, limit=cs.GO_REPLACE_TARGET_MAX_ENTRIES
+            )
+        )
+    return entries
+
+
+def _sort_entry(
+    entry: os.DirEntry[str],
+    dir_path: str,
+    anchor_root: str,
+    top: Path,
+    unlinked: list[str],
+    links: list[str] | deque[str],
+    found: list[str],
+) -> None:
+    """Queue a listed folder for listing, record a non-looping directory link,
+    or keep a pipe, socket or device. A Windows junction looping onto the way
+    down is left out as the repository walk leaves it out (issue #3740)."""
+    if entry.is_dir(follow_symlinks=False):
+        if not is_junction_left_out(entry.path, top):
+            unlinked.append(entry.path)
+        return
+    if entry.is_symlink():
+        _sort_link_entry(entry.path, dir_path, anchor_root, links, found)
+        return
+    if not entry.is_file(follow_symlinks=False) and is_special_file_entry(entry.path):
+        found.append(entry.path)
+
+
+def _sort_link_entry(
+    path: str,
+    dir_path: str,
+    anchor_root: str,
+    links: list[str] | deque[str],
+    found: list[str],
+) -> None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return
+    if stat.S_ISDIR(st.st_mode):
+        target_id = (st.st_dev, st.st_ino) if st.st_ino != 0 else None
+        if target_id is None or target_id not in _chain_dir_ids(dir_path, anchor_root):
+            links.append(path)
+        return
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+        found.append(path)
 
 
 # One entry of what `go mod edit -json` or `go work edit -json` prints: a
@@ -870,30 +996,34 @@ def _split_modfile(goflags: str) -> _SplitGoFlags:
     return _SplitGoFlags(modfile, "".join(kept))
 
 
-def _modfile_flag() -> str:
-    """The module file the -modfile in the helper's GOFLAGS names, as Go
-    reads the flag, or empty for the module's go.mod (issue #3797).
+def _modfile_flag(module: str) -> str:
+    """The module file the -modfile in the GOFLAGS of the helper's loads in
+    `module` names, as Go reads the flag, or empty for the module's go.mod
+    (issue #3797).
 
-    GOFLAGS is read from the environment the helper runs in, as GOWORK is,
-    so one kept in Go's own settings file by `go env -w` is not looked for.
+    GOFLAGS is the one Go takes there, from the environment or else from
+    Go's own settings file, where `go env -w` keeps it (PR #3804 review).
     `go env GOMOD` cannot answer in its place: `go env` takes no -modfile,
     and names the go.mod all the same.
     """
-    return _split_modfile(os.environ.get(cs.GO_ENV_GOFLAGS, "")).modfile
+    return _split_modfile(go_setting(cs.GO_ENV_GOFLAGS, module)).modfile
 
 
-def _without_modfile(env: Mapping[str, str]) -> dict[str, str]:
-    """`env` with every -modfile taken out of its GOFLAGS, for the helper's
-    run, which keeps the rest of GOFLAGS and the user's GOWORK.
+def _without_modfile(env: Mapping[str, str], module: str) -> dict[str, str]:
+    """`env` with every -modfile taken out of the GOFLAGS the helper's loads
+    in `module` take, for the helper's run, which keeps the rest of GOFLAGS
+    and the user's GOWORK.
 
     Its loads take the file as a build flag instead (issue #3805):
     go/packages asks Go its version with GO111MODULE=off, and without the
     build flags, before it loads, and Go refuses -modfile outside module
     mode, so the inherited flag failed every run. As a build flag it still
-    reaches every load, run from the module's folder as before. A GOFLAGS
-    with nothing else stays set, as a blank.
+    reaches every load, run from the module's folder as before. That
+    GOFLAGS can come from Go's own settings file, where `go env -w` keeps
+    it, so a -modfile cut out of it is overridden by setting GOFLAGS (PR
+    #3807 review). A GOFLAGS with nothing else stays set, as a blank.
     """
-    goflags = env.get(cs.GO_ENV_GOFLAGS, "")
+    goflags = go_setting(cs.GO_ENV_GOFLAGS, module, env)
     rest = _split_modfile(goflags).rest
     if rest == goflags:
         return dict(env)
@@ -934,10 +1064,10 @@ def _active_workfile(go: str, module: str) -> str | None:
     `go env GOWORK`, run there with the helper's environment, answers as
     the loads choose. It is not run when GOWORK is `off`, nor when GOWORK
     is unset and no folder above holds a go.work, the usual case, where Go
-    finds none either; a GOWORK kept in Go's own settings file by `go env
-    -w` is then not looked for.
+    finds none either. GOWORK is the one Go takes there, from the
+    environment or else from Go's own settings file (PR #3804 review).
     """
-    chosen = os.environ.get(cs.GO_ENV_GOWORK, "")
+    chosen = go_setting(cs.GO_ENV_GOWORK, module)
     if chosen == cs.GO_WORK_OFF:
         return None
     if chosen in cs.GO_WORK_SEARCH and not _workfile_above(module):
@@ -965,20 +1095,22 @@ def _loaded_folders(go: str, anchors: list[Path]) -> list[str]:
     loads the workspace's modules too, wherever they are. A go.work can
     sit above the repository or be named by GOWORK, so each anchor's is
     asked for (PR #3777 review); each is read once. Go refuses -modfile in
-    a workspace before it loads a package, so a workspace then sends the
-    loads nowhere (issue #3797).
+    a workspace before it loads a package, so a workspace then sends that
+    anchor's loads nowhere (issue #3797).
     """
-    modules = [os.path.abspath(anchor) for anchor in anchors]
-    active = {module: _active_workfile(go, module) for module in modules}
-    if modfile := _modfile_flag():
-        return [
-            folder
-            for module, workfile in active.items()
-            if workfile is None
-            for folder in _local_replace_targets(go, module, modfile)
-        ]
     folders: list[str] = []
-    for workfile in dict.fromkeys(filter(None, active.values())):
+    modules: list[str] = []
+    workfiles: dict[str, None] = {}
+    for module in [os.path.abspath(anchor) for anchor in anchors]:
+        workfile = _active_workfile(go, module)
+        if modfile := _modfile_flag(module):
+            if workfile is None:
+                folders.extend(_local_replace_targets(go, module, modfile))
+            continue
+        modules.append(module)
+        if workfile is not None:
+            workfiles[workfile] = None
+    for workfile in workfiles:
         used, replaced = _workspace_folders(go, workfile)
         modules.extend(used)
         folders.extend(used + replaced)
@@ -1006,14 +1138,17 @@ def _listed_with_repository(repo: str, target: str) -> bool:
 
 
 def _bounded_special_entries(folder: str) -> list[str]:
-    entries, complete = _special_entries(folder, cs.GO_REPLACE_TARGET_MAX_ENTRIES)
+    found, links, complete = _walk_unlinked(folder, cs.GO_REPLACE_TARGET_MAX_ENTRIES)
     if not complete:
         logger.warning(
             ls.GO_FRONTEND_REPLACE_LISTING_CUT.format(
                 target=folder, limit=cs.GO_REPLACE_TARGET_MAX_ENTRIES
             )
         )
-    return entries
+        return found
+    for link_path in sorted(links):
+        found.extend(_bounded_linked_entries(link_path, folder))
+    return found
 
 
 def _reached_special_files(go: str, repo_path: Path, anchors: list[Path]) -> list[str]:
@@ -1067,11 +1202,14 @@ def _run_tool_once(
     in yields empty facts and is fine, while a timed-out or crashed run means
     that module was never analysed at all (issue #1462).
     """
+    # The helper's loads run in the module's folder, where Go reads a
+    # relative GOENV from.
+    module = os.path.abspath(module_root)
     env = {
-        **_without_modfile(os.environ),
+        **_without_modfile(os.environ, module),
         **_GO_ENV,
         "CGR_IGNORE_DIRS": ",".join(sorted(ignored_dirs)),
-        _MODFILE_ENV: _modfile_flag(),
+        _MODFILE_ENV: _modfile_flag(module),
     }
     if overlay is not None:
         env[_OVERLAY_ENV] = str(overlay)
