@@ -303,12 +303,19 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
   test-unit-base:
-    name: Unit Tests (base install)
+    name: Unit Tests (base install, shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
     # A base install ships only the test extra: no treesitter-full, semantic
     # or milvus. Grammar- and optional-dependency-gated tests must SKIP here,
     # not fail (issues #1371 and #1410); this job keeps that enforced.
+    # Run in halves (`--shard`, codebase_rag/tests/suite_shards.py): the whole
+    # suite took 18-29 min against this cap on main and was cancelled at 96%
+    # with no test failing (PR #3941).
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
 
     steps:
       - name: Checkout code
@@ -353,7 +360,7 @@ jobs:
 
       - name: Run unit tests on the base install
         run: |
-          uv run --no-sync pytest -n auto -m "not integration" --tb=short
+          uv run --no-sync pytest -n auto -m "not integration" --tb=short --shard ${{ matrix.shard }}
 
   test-integration:
     name: Integration Tests (ubuntu-latest)
