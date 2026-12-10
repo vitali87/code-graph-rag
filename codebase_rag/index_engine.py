@@ -11,9 +11,10 @@ on the Rust engine while its port is under way, before the build lists it:
 a selection asking for it on Rust then gets it there. It is a module flag,
 not a setting, as `engine_frame.ENABLED` is: the test plugin's
 `--engine-preview` and the scripts' `--preview` set it, in their own process
-only, so nothing a user or a gating cell runs ever reaches it. While the
-engine holds none of a previewed language's analysis, Python's passes still
-index its files, and a preview compares Python with itself.
+only, so nothing a user or a gating cell runs ever reaches it. The engine
+holds what its port has moved so far: for Go, its definitions, which a full
+build under the preview takes in place of Python's (go_engine.py), while
+Python's passes still write its rows.
 """
 
 from __future__ import annotations

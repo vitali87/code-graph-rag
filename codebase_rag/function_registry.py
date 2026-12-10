@@ -4,11 +4,13 @@
 # property/object-member/abstract markers, callable params.
 
 import sys
-from collections.abc import Callable, ItemsView, Iterable, KeysView
+from collections.abc import Callable, Collection, ItemsView, Iterable, KeysView
 
 from . import constants as cs
 from .types_defs import (
+    EngineDefinition,
     FunctionRegistry,
+    HeldName,
     NodeType,
     OverloadSignature,
     QualifiedName,
@@ -337,6 +339,119 @@ class FunctionRegistryTrie:
                 f"{cs.DUP_QN_COLUMN_MARKER}{start_col + _ORIGIN_SLOT * slot}"
             )
         return variant
+
+    def held_name(self, qualified_name: QualifiedName) -> HeldName:
+        """`qualified_name` as another engine takes it into its naming: its
+        natural name and, for a variant, the line it names, the column that
+        line is claimed at and the file it carried. The claims are the
+        registry's final ones, so the engine can hold the name before any
+        registration of its own whatever order Python registered them in."""
+        natural = qn_markers.natural_qn(qualified_name)
+        line = qn_markers.marker_line(qualified_name)
+        if qualified_name == natural or line is None:
+            return HeldName(qualified_name, natural, 0, 0, None)
+        claim = f"{natural}{cs.DUP_QN_MARKER}{line}"
+        return HeldName(
+            qualified_name,
+            natural,
+            line,
+            self._variant_columns.get(claim, 0),
+            self._variant_origins.get(qualified_name),
+        )
+
+    def replace_definitions(
+        self,
+        dropped: Collection[QualifiedName],
+        adopted: Iterable[EngineDefinition],
+        held: Iterable[HeldName] = (),
+    ) -> None:
+        """Hold another engine's definitions in place of `dropped`.
+
+        The Rust engine registers a language's definitions itself, with
+        `register_unique_qn`'s rules, and hands them back in the order it
+        made them (docs/reports/PHASE3_GO.md, section 3). What `dropped`
+        registered leaves every name it was found by; a name the engine took
+        as well keeps its place in the registry. The duplicate buckets and
+        the lines and files each variant claimed are rebuilt from the
+        engine's order, as registering them here would have built them, so a
+        later registration of one of these names is numbered as it would be
+        on a registry that had registered them itself.
+
+        `held` are the names other languages' definitions hold, which the
+        engine named around (`held_name`): they stay as they are, and their
+        variants' claims and places in their buckets are made again first.
+        """
+        adopted = list(adopted)
+        taken = {entry.qualified_name for entry in adopted}
+        naturals = {qn_markers.natural_qn(qn) for qn in dropped}
+        naturals.update(entry.natural for entry in adopted)
+        self._forget_definitions(dropped, taken)
+        self._forget_variants(naturals)
+        for name in held:
+            if name.natural in naturals:
+                self._claim_variant(
+                    name.qualified_name,
+                    name.natural,
+                    name.line,
+                    name.column,
+                    name.origin,
+                )
+        for entry in adopted:
+            self._adopt_definition(entry)
+
+    def _forget_definitions(
+        self,
+        dropped: Collection[QualifiedName],
+        taken: Collection[QualifiedName],
+    ) -> None:
+        # What `dropped` registered leaves the registry and every simple name
+        # it was found by; a name the engine took as well keeps its place.
+        for qualified_name in dropped:
+            if qualified_name not in taken:
+                del self[qualified_name]
+        if self._simple_name_lookup is None:
+            return
+        for name, qualified_names in self._simple_name_lookup.items():
+            if not qualified_names.isdisjoint(dropped):
+                qualified_names.difference_update(dropped)
+                self._invalidate_ending_with_cache(name)
+
+    def _forget_variants(self, naturals: Collection[QualifiedName]) -> None:
+        # The buckets and claims are rebuilt from the engine's order.
+        for natural in naturals:
+            self._duplicates.pop(natural, None)
+        for claims in (self._variant_columns, self._variant_origins):
+            for variant in [v for v in claims if qn_markers.natural_qn(v) in naturals]:
+                del claims[variant]
+
+    def _adopt_definition(self, entry: EngineDefinition) -> None:
+        self.insert(entry.qualified_name, entry.label)
+        if self._simple_name_lookup is not None:
+            self._simple_name_lookup[entry.name].add(entry.qualified_name)
+        self._invalidate_ending_with_cache(entry.name)
+        self._claim_variant(
+            entry.qualified_name, entry.natural, entry.line, entry.column, entry.origin
+        )
+
+    def _claim_variant(
+        self,
+        qualified_name: QualifiedName,
+        natural: QualifiedName,
+        line: int,
+        column: int,
+        origin: str | None,
+    ) -> None:
+        # A variant's place in its bucket and its claims, as registering it
+        # would have made them.
+        if qualified_name == natural:
+            return
+        bucket = self._duplicates.setdefault(natural, [natural])
+        if qualified_name not in bucket:
+            bucket.append(qualified_name)
+        line_variant = f"{natural}{cs.DUP_QN_MARKER}{line}"
+        self._variant_columns.setdefault(line_variant, column)
+        if origin is not None:
+            self._variant_origins.setdefault(qualified_name, origin)
 
     def restore_variant(self, qualified_name: QualifiedName) -> None:
         """Rejoin a `@line` variant read back from the graph to its natural qn.

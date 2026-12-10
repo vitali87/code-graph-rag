@@ -267,6 +267,47 @@ type PlannedModule = tuple[str, str, str]
 # A Go build constraint as the Go engine hands it back: `builds.Expr`'s
 # fields in order, `(op, name, parts, size, depth)`, each part the same.
 type RawGoConstraint = tuple[str, str, tuple[RawGoConstraint, ...], int, int]
+# Go's part of the engine's project index (`Engine.go_index`), in
+# `GoIndexParts`' order: each definition `(qn, natural, label, name, line,
+# column, origin)`, each method `(qn, params, results, package, file)`.
+type RawGoDefinition = tuple[str, str, str, str, int, int, str | None]
+# A name another language holds, as `go_index` takes it: `HeldName`'s fields
+# in order, `(qn, natural, line, column, origin)`.
+type RawHeldName = tuple[str, str, int, int, str | None]
+type RawGoMethod = tuple[str, list[str], list[str], str, str]
+type RawGoIndex = tuple[
+    list[tuple[str, str]],
+    list[RawGoDefinition],
+    list[tuple[str, list[str]]],
+    list[tuple[str, list[tuple[str, str]]]],
+    list[tuple[str, str]],
+    list[RawGoMethod],
+    list[tuple[str, str]],
+    list[tuple[str, RawGoConstraint]],
+]
+# The Go type checker's facts as the engine hands them back
+# (`Engine.go_type_facts`), `GoSemanticFacts`' fields in order: call sites
+# `(file, line, col, name, target_file, target_line, target_col)`, external
+# sites `(file, line, col, name)`, pairs `(file, line, col, interface_file,
+# interface_line, interface_col)`, the degraded and analysed anchors, the
+# checked files and the compared types `(file, line, col)`.
+type RawGoSite = tuple[str, int, int, str]
+type RawGoPosition = tuple[str, int, int]
+type RawGoTypeFacts = tuple[
+    list[tuple[str, int, int, str, str, int, int]],
+    list[RawGoSite],
+    list[tuple[str, int, int, str, int, int]],
+    list[str],
+    list[str],
+    list[str],
+    list[RawGoPosition],
+]
+# One thing the driver has to say: the `logs.py` template it names, the
+# level Python logs it at, and the template's fields.
+type RawGoTypeEvent = tuple[str, str, dict[str, str | int | None]]
+# A Go module the discovery found: its module path, its folder from the root
+# dotted, and its folder (`discover_go_module_paths`).
+type GoModulePath = tuple[str, str, Path]
 
 
 class Engine(Protocol):
@@ -395,6 +436,48 @@ class Engine(Protocol):
     ) -> list[bool | None]: ...
 
     def go_package_clauses(self, paths: Sequence[Path]) -> list[str | None]: ...
+
+    # Go's definitions (phase 3, step 4; go_engine.py), which only a run
+    # under the preview asks for: the project index of a run's files with
+    # Go's part filled, read on the pool and folded in walk order.
+    def go_index(
+        self,
+        root: Path,
+        project_name: str,
+        naming: ModuleNaming,
+        claims: Sequence[ModuleClaim],
+        dot_suffix: bool,
+        module_paths: Sequence[GoModulePath],
+        exclude: Iterable[str] | None = None,
+        unignore: Iterable[str] | None = None,
+        held: Sequence[RawHeldName] | None = None,
+    ) -> RawGoIndex: ...
+
+    # The Go type checker's driver (phase 3, step 5; go_type_checker.py),
+    # which nothing a user runs calls yet: `run_go_frontend` once `go` is
+    # found, and `_parse_payload` on one run's raw output, each with the
+    # events Python logs. `GO_TYPES_LIMITS` holds the bounds `limits`
+    # overrides, `GO_TYPES_EVENTS` every template an event names.
+    GO_TYPES_LIMITS: dict[str, float | int]
+    GO_TYPES_EVENTS: list[str]
+
+    def go_type_facts(
+        self,
+        repo: Path,
+        module_paths: Sequence[GoModulePath],
+        go: Path,
+        helper: Path,
+        cgr_home: Path,
+        ignored_dirs: Sequence[str],
+        limits: dict[str, float | int] | None = None,
+    ) -> tuple[RawGoTypeFacts, list[RawGoTypeEvent]]: ...
+
+    def go_types_payload(
+        self,
+        stdout: bytes,
+        stderr: bytes,
+        in_repo_modules: Sequence[tuple[str, Sequence[Path]]],
+    ) -> tuple[RawGoTypeFacts | None, list[RawGoTypeEvent]]: ...
 
 
 class IgnoreRules(Protocol):
@@ -1031,8 +1114,9 @@ def require_changes(
 
 
 # Whether this Python gives a name ending in a dot a suffix (3.14 on), which
-# the frame's File rows are told, so their extension is this Python's.
-_DOT_SUFFIX: bool = (
+# the frame's File rows and module names are told, so their extension is this
+# Python's.
+DOT_SUFFIX: bool = (
     PurePath(cs.FRAME_TRAILING_DOT_NAME).suffix == cs.FRAME_TRAILING_DOT_SUFFIX
 )
 # Whether this Python's `Path.resolve()` raises on a loop of links, as it
@@ -1121,7 +1205,7 @@ def frame_file_rows(
         project_name,
         list(elements),
         list(paths),
-        _DOT_SUFFIX,
+        DOT_SUFFIX,
         _LOOP_RAISES,
         _case_table(),
     )
@@ -1303,7 +1387,7 @@ def frame_module_plan(
             project_name,
             naming,
             list(claims),
-            _DOT_SUFFIX,
+            DOT_SUFFIX,
             exclude,
             unignore,
         )

@@ -1,0 +1,268 @@
+//! Go's own tables in the project index, and stage 6's receiver methods
+//! (docs/reports/PHASE3_GO.md, section 3).
+//!
+//! The fold fills the tables file by file, in walk order, keyed by
+//! qualified name as the definition processor keys them, so a later entry
+//! replaces an earlier one where Python's dicts do: each module's package
+//! clause (`go_package_names`), each method spec's signature with its
+//! package and file (`go_methods`), each free function's first result
+//! (`go_function_return_types`, keyed by the natural name pass 2 asked
+//! for, as Python keys it), and each file's build constraint (`GoBuilds`).
+//!
+//! A method with a receiver type waits for stage 6
+//! (`resolve_deferred_go_methods`): its type may be declared in another
+//! file of the package, registered after it. Once every file's definitions
+//! are in, each is placed in the order its file was walked, under the type
+//! `_resolve_go_container_qn` chooses: the same file's, else one its
+//! package declares and its file sees, a build compiling it preferred among
+//! several, else the same file's name as a fallback.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use super::builds::{decide, Expr};
+use super::extract::{GoFile, Receiver, Signature};
+use crate::engine::merge::registry::container_of;
+use crate::engine::merge::{Label, ProjectIndex};
+
+#[cfg(test)]
+mod tests;
+
+/// Between a package's folder and its clause (`package_key`).
+const PACKAGE_SEPARATOR: char = ':';
+/// The folder of a file at the root (`PurePosixPath("a.go").parent`).
+const ROOT_FOLDER: &str = ".";
+const PATH_SEPARATOR: char = '/';
+const DOT: char = '.';
+/// The stem a test file's ends with (`cs.GO_TEST_FILE_SUFFIX`).
+const TEST_STEM_SUFFIX: &str = "_test";
+/// What a receiver's type can be registered as (`_GO_TYPE_NODE_TYPES`).
+const TYPE_LABELS: [Label; 3] = [Label::Class, Label::Type, Label::Interface];
+
+/// A method's signature, the package declaring it (`package_key`) and its
+/// file (`GoMethodSpec`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MethodSpec {
+    pub signature: Signature,
+    pub package: String,
+    pub file: String,
+}
+
+/// A receiver method waiting for stage 6, with the module and file that
+/// declare it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Deferred {
+    module_qn: String,
+    path: String,
+    receiver: Receiver,
+}
+
+/// Go's own tables, and the receiver methods stage 6 places.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GoIndex {
+    pub packages: BTreeMap<String, String>,
+    pub methods: BTreeMap<String, MethodSpec>,
+    pub return_types: BTreeMap<String, String>,
+    /// Each Go file's build constraint, by its path from the root.
+    pub builds: BTreeMap<String, Expr>,
+    deferred: Vec<Deferred>,
+}
+
+impl GoIndex {
+    /// Fold a Go file's facts: `names` are the qualified names its
+    /// definitions took, in order, and `naturals` the names they asked for.
+    pub(crate) fn fold(
+        &mut self,
+        module_qn: &str,
+        path: &str,
+        (names, naturals): (&[String], &[String]),
+        go: GoFile,
+    ) {
+        if let Some(clause) = &go.package {
+            self.packages.insert(module_qn.to_owned(), clause.clone());
+        }
+        let package = package_key(path, go.package.as_deref());
+        for (at, signature) in go.signatures {
+            if let Some(method_qn) = names.get(at) {
+                self.methods.insert(
+                    method_qn.clone(),
+                    MethodSpec {
+                        signature,
+                        package: package.clone(),
+                        file: path.to_owned(),
+                    },
+                );
+            }
+        }
+        for (at, first) in go.first_results {
+            // Under the name it asked for: pass 2 records it under the
+            // natural name, not the `@line` one a duplicate took.
+            if let Some(natural) = naturals.get(at) {
+                self.return_types.insert(natural.clone(), first);
+            }
+        }
+        self.builds.insert(path.to_owned(), go.constraint);
+        self.deferred
+            .extend(go.receivers.into_iter().map(|receiver| Deferred {
+                module_qn: module_qn.to_owned(),
+                path: path.to_owned(),
+                receiver,
+            }));
+    }
+}
+
+/// `package_key(rel_path, clause)`: a package is its folder and its clause.
+pub fn package_key(rel_path: &str, clause: Option<&str>) -> String {
+    let folder = rel_path
+        .rfind(PATH_SEPARATOR)
+        .map_or(ROOT_FOLDER, |at| &rel_path[..at]);
+    format!("{folder}{PACKAGE_SEPARATOR}{}", clause.unwrap_or_default())
+}
+
+/// A file's folder, for telling two files of one package apart from two
+/// of different folders.
+fn folder(rel_path: &str) -> &str {
+    rel_path
+        .rfind(PATH_SEPARATOR)
+        .map_or("", |at| &rel_path[..at])
+}
+
+/// Whether a file is a `_test.go` file, by its stem as pathlib reads it.
+fn is_test_file(rel_path: &str) -> bool {
+    let name = &rel_path[rel_path.rfind(PATH_SEPARATOR).map_or(0, |at| at + 1)..];
+    let stem = match name.rfind(DOT) {
+        Some(at) if at > 0 && at < name.len() - 1 => &name[..at],
+        _ => name,
+    };
+    stem.ends_with(TEST_STEM_SUFFIX)
+}
+
+/// The build decisions stage 6 asks, each set of constraints once.
+struct Builds<'a> {
+    constraints: &'a BTreeMap<String, Expr>,
+    decided: HashMap<BTreeSet<Expr>, Option<bool>>,
+}
+
+impl Builds<'_> {
+    /// Whether one build certainly compiles both files
+    /// (`GoBuilds.together`).
+    fn together(&mut self, first: &str, second: &str) -> bool {
+        let key: BTreeSet<Expr> = [first, second]
+            .iter()
+            .map(|path| {
+                self.constraints
+                    .get(*path)
+                    .cloned()
+                    .unwrap_or_else(Expr::always)
+            })
+            .collect();
+        *self
+            .decided
+            .entry(key)
+            .or_insert_with_key(|key| decide(key.iter().cloned()))
+            == Some(true)
+    }
+}
+
+/// Stage 6: each receiver method placed under its type, in the order its
+/// file was walked, and registered with its file, as
+/// `resolve_deferred_go_methods` registers it.
+pub fn place_receivers(index: &mut ProjectIndex) {
+    let deferred = std::mem::take(&mut index.go.deferred);
+    let constraints = index.go.builds.clone();
+    let mut builds = Builds {
+        constraints: &constraints,
+        decided: HashMap::new(),
+    };
+    for entry in deferred {
+        let container = container_of_receiver(index, &entry, &mut builds);
+        let Some(name) = entry.receiver.name else {
+            continue;
+        };
+        let natural = format!("{container}{DOT}{name}");
+        let method_qn = index.registry.register(
+            natural,
+            name,
+            Label::Method,
+            (entry.receiver.line, entry.receiver.column),
+            Some(&entry.path),
+        );
+        let clause = index.go.packages.get(&entry.module_qn).map(String::as_str);
+        index.go.methods.insert(
+            method_qn,
+            MethodSpec {
+                signature: entry.receiver.signature,
+                package: package_key(&entry.path, clause),
+                file: entry.path,
+            },
+        );
+    }
+}
+
+/// `_resolve_go_container_qn`.
+fn container_of_receiver(
+    index: &ProjectIndex,
+    entry: &Deferred,
+    builds: &mut Builds<'_>,
+) -> String {
+    let receiver_type = &entry.receiver.receiver_type;
+    let same_file = format!("{}{DOT}{receiver_type}", entry.module_qn);
+    if index.registry.label(&same_file).is_some() {
+        return same_file;
+    }
+    let visible: Vec<&String> = index
+        .registry
+        .named(receiver_type)
+        .filter(|qn| {
+            index
+                .registry
+                .label(qn)
+                .is_some_and(|label| TYPE_LABELS.contains(&label))
+                && visible_from(index, container_of(qn), entry)
+        })
+        .collect();
+    let chosen = if visible.len() > 1 {
+        let building: Vec<&String> = visible
+            .iter()
+            .copied()
+            .filter(|qn| {
+                let type_path = index
+                    .modules
+                    .get(container_of(qn))
+                    .map_or("", |module| module.path.as_str());
+                builds.together(&entry.path, type_path)
+            })
+            .collect();
+        building.first().or(visible.first()).copied()
+    } else {
+        visible.first().copied()
+    };
+    chosen.cloned().unwrap_or(same_file)
+}
+
+/// `_go_type_visible_from`: whether a type of `type_module` is one the
+/// receiver's file sees: in its folder and package, and not a test file's
+/// unless the receiver's file is a test file too.
+fn visible_from(index: &ProjectIndex, type_module: &str, entry: &Deferred) -> bool {
+    let type_path = index
+        .modules
+        .get(type_module)
+        .map(|module| module.path.as_str());
+    if let Some(type_path) = type_path {
+        if !is_test_file(&entry.path) && is_test_file(type_path) {
+            return false;
+        }
+    }
+    let packages = &index.go.packages;
+    if let (Some(method_package), Some(type_package)) =
+        (packages.get(&entry.module_qn), packages.get(type_module))
+    {
+        if method_package != type_package {
+            return false;
+        }
+    }
+    match type_path {
+        Some(type_path) => folder(type_path) == folder(&entry.path),
+        // A type of no module the index holds: Python's qn-prefix fallback.
+        None => container_of(type_module) == container_of(&entry.module_qn),
+    }
+}

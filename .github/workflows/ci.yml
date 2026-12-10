@@ -631,9 +631,23 @@ jobs:
           GOTOOLCHAIN: local
         run: go build ./...
 
+      # The Rust engine's driver of the type checker (phase 3, step 5) is held
+      # to frontend.py here: test_engine_go_types.py on fakes, the overlay
+      # layouts and the pinned uuid and afero, and, with --go-types-parity,
+      # every run of the type checker the Go tests below make, compared.
       - name: Run Go frontend tests
         run: |
-          uv run --no-sync pytest codebase_rag/tests/test_go_frontend.py -v --tb=short
+          uv run --no-sync pytest -n auto --tb=short -rs \
+            -p codebase_rag.tests.go_types_parity --go-types-parity \
+            codebase_rag/tests/test_engine_go_types.py \
+            codebase_rag/tests/test_go_*.py \
+            codebase_rag/tests/test_gotypes_test_packages.py \
+            codebase_rag/tests/test_symlink_policy.py \
+            codebase_rag/tests/test_reingest.py \
+            codebase_rag/tests/test_tracked_source_dirs.py \
+            codebase_rag/tests/test_generic_method_fallback.py \
+            codebase_rag/tests/test_graph_updater_phase_order.py \
+            codebase_rag/tests/test_incremental_deleted_state.py
 
   # Tests that need a toolchain skip where it is missing, and the unit jobs
   # install only Go: `tsc`, a .NET 10 SDK and Lua were absent on every runner,

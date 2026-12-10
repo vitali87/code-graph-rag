@@ -9,7 +9,7 @@ use std::path::Path;
 use super::super::ignore::{IgnoreRules, PatternError};
 use super::super::tests::Scratch;
 use super::super::Engine;
-use super::{FileSummary, NamingInputs, NamingRules, ProjectIndex};
+use super::{FileSummary, Held, Label, NamingInputs, NamingRules, ProjectIndex, Registry};
 
 const PROJECT_NAME: &str = "proj";
 
@@ -438,8 +438,69 @@ fn nothing_fills_the_other_sections_yet() {
     .unwrap();
 
     assert_eq!(index.modules.len(), 1);
-    assert!(index.definitions.is_empty());
+    assert!(index.registry.registered().is_empty());
     assert!(index.parents.is_empty());
     assert!(index.imports.is_empty());
     assert!(index.type_locations.is_empty());
+    assert_eq!(index.go, Default::default());
+}
+
+fn held(
+    qualified_name: &str,
+    natural: &str,
+    (line, column): (usize, usize),
+    origin: Option<&str>,
+) -> Held {
+    Held {
+        qualified_name: qualified_name.to_owned(),
+        natural: natural.to_owned(),
+        line,
+        column,
+        origin: origin.map(str::to_owned),
+    }
+}
+
+#[test]
+fn a_held_plain_name_makes_the_first_registration_a_variant() {
+    let mut registry = Registry::default();
+    registry.hold(held("p.m.F", "p.m.F", (0, 0), None));
+
+    assert_eq!(
+        registry.register(
+            "p.m.F".to_owned(),
+            "F".to_owned(),
+            Label::Function,
+            (3, 0),
+            None
+        ),
+        "p.m.F@3"
+    );
+    assert_eq!(registry.label("p.m.F"), None);
+    assert!(registry
+        .registered()
+        .iter()
+        .all(|entry| entry.qualified_name != "p.m.F"));
+}
+
+#[test]
+fn a_held_variant_keeps_its_line_s_column_and_its_file() {
+    let mut registry = Registry::default();
+    // Another language's `p.m.F@3`, its line claimed at column 4, and its
+    // `p.m.F@5` from `x.cs`.
+    registry.hold(held("p.m.F@3", "p.m.F", (3, 4), None));
+    registry.hold(held("p.m.F@5", "p.m.F", (5, 0), Some("x.cs")));
+    let mut register = |line, column, origin| {
+        registry.register(
+            "p.m.F".to_owned(),
+            "F".to_owned(),
+            Label::Method,
+            (line, column),
+            origin,
+        )
+    };
+
+    // A variant holds no plain name: the first registration takes it.
+    assert_eq!(register(1, 0, None), "p.m.F");
+    assert_eq!(register(3, 0, None), "p.m.F@3_0");
+    assert_eq!(register(5, 0, Some("m.go")), "p.m.F@5_10000");
 }

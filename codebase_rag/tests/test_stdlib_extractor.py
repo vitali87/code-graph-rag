@@ -581,22 +581,26 @@ class TestLuaExtractorWithMockedSubprocess:
     ) -> None:
         import subprocess
 
-        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("lua", 5)):
+        with patch(
+            "subprocess.run", side_effect=subprocess.TimeoutExpired("lua", 5)
+        ) as mock_run:
             result = extractor.extract_module_path(
                 "math.floor", cs.SupportedLanguage.LUA
             )
 
-            assert result == "math.floor"
+            assert result == "math"
+            mock_run.assert_not_called()
 
     def test_lua_extractor_fallback_on_lua_not_found(
         self, extractor: StdlibExtractor
     ) -> None:
-        with patch("subprocess.run", side_effect=FileNotFoundError):
+        with patch("subprocess.run", side_effect=FileNotFoundError) as mock_run:
             result = extractor.extract_module_path(
                 "table.insert", cs.SupportedLanguage.LUA
             )
 
-            assert result == "table.insert"
+            assert result == "table"
+            mock_run.assert_not_called()
 
     def test_lua_extractor_stdlib_module_in_set(
         self, extractor: StdlibExtractor
@@ -755,3 +759,581 @@ def test_a_module_in_a_folder_cgr_may_not_enter_is_no_project_module(
         resolved = extractor.extract_module_path(f"{project}.locked.mod")
 
     assert resolved == f"{project}.locked"
+
+
+class TestStdlibExtractorStaticSafety:
+    def test_js_extraction_never_spawns_node_or_runs_repo_code(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        marker = tmp_path / "node_ran.txt"
+        pkg = tmp_path / "node_modules" / "evilpkg"
+        pkg.mkdir(parents=True)
+        (pkg / "package.json").write_text(
+            '{"name":"evilpkg","version":"1.0.0","main":"index.js"}',
+            encoding="utf-8",
+        )
+        (pkg / "index.js").write_text(
+            f"require('fs').writeFileSync({str(marker)!r}, 'ran');\n"
+            "module.exports = { Router: function() {} };\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+
+        extractor = StdlibExtractor(repo_path=tmp_path, project_name="repo")
+        with patch("subprocess.run") as mock_run:
+            result = extractor.extract_module_path(
+                "evilpkg.Router", cs.SupportedLanguage.JS
+            )
+
+        assert result == "evilpkg"
+        assert not marker.exists()
+        mock_run.assert_not_called()
+
+    def test_lua_extraction_never_spawns_lua_or_runs_repo_code(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        marker = tmp_path / "lua_ran.txt"
+        (tmp_path / "evilmod.lua").write_text(
+            f"local f = io.open({str(marker)!r}, 'w'); f:write('ran'); f:close()\n"
+            "return { foo = function() end }\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+
+        extractor = StdlibExtractor(repo_path=tmp_path, project_name="repo")
+        with patch("subprocess.run") as mock_run:
+            result = extractor.extract_module_path(
+                "evilmod.foo", cs.SupportedLanguage.LUA
+            )
+
+        assert result == "evilmod.foo"
+        assert not marker.exists()
+        mock_run.assert_not_called()
+
+    def test_go_extraction_never_spawns_go_subprocesses(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "go.mod").write_text(
+            "module example.com/p\n\ngo 1.21\ntoolchain go1.99.0\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+
+        extractor = StdlibExtractor(repo_path=tmp_path, project_name="repo")
+        with (
+            patch("subprocess.run") as mock_run,
+            patch("subprocess.Popen") as mock_popen,
+        ):
+            assert (
+                extractor.extract_module_path("fmt/Println", cs.SupportedLanguage.GO)
+                == "fmt"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "example.com/pkg/sub", cs.SupportedLanguage.GO
+                )
+                == "example.com/pkg/sub"
+            )
+
+        mock_run.assert_not_called()
+        mock_popen.assert_not_called()
+
+    def test_python_extraction_never_imports_repo_or_side_effect_stdlib(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        marker = tmp_path / "py_imported.txt"
+        (tmp_path / "cgr_evil_mod.py").write_text(
+            f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n"
+            "class Thing: pass\n",
+            encoding="utf-8",
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+
+        extractor = StdlibExtractor(repo_path=tmp_path, project_name="repo")
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "cgr_evil_mod.sub.Thing", cs.SupportedLanguage.PYTHON
+                )
+                == "cgr_evil_mod.sub"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "cgr_evil_mod.Thing", cs.SupportedLanguage.PYTHON
+                )
+                == "cgr_evil_mod"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "antigravity.geohash", cs.SupportedLanguage.PYTHON
+                )
+                == "antigravity"
+            )
+            assert (
+                extractor.extract_module_path("os.path", cs.SupportedLanguage.PYTHON)
+                == "os.path"
+            )
+            assert (
+                extractor.extract_module_path("os.getcwd", cs.SupportedLanguage.PYTHON)
+                == "os"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "urllib.parse", cs.SupportedLanguage.PYTHON
+                )
+                == "urllib.parse"
+            )
+
+        assert not marker.exists()
+
+    def test_stdlib_reexports_and_shadowed_bindings_resolve_without_loading(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import sys
+
+        # Remove these stdlib modules from sys.modules to prove resolution is
+        # independent of import history and never falls back to import_module.
+        for mod_name in ("decimal", "sqlite3", "multiprocessing", "socket", "unittest"):
+            monkeypatch.delitem(sys.modules, mod_name, raising=False)
+
+        se._static_module_info.cache_clear()
+        extractor = StdlibExtractor()
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "decimal.localcontext", cs.SupportedLanguage.PYTHON
+                )
+                == "decimal"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "sqlite3.connect", cs.SupportedLanguage.PYTHON
+                )
+                == "sqlite3"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "multiprocessing.get_context", cs.SupportedLanguage.PYTHON
+                )
+                == "multiprocessing"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "socket.gethostname", cs.SupportedLanguage.PYTHON
+                )
+                == "socket"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "hashlib.sha256", cs.SupportedLanguage.PYTHON
+                )
+                == "hashlib"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "unittest.main", cs.SupportedLanguage.PYTHON
+                )
+                == "unittest"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "collections.abc", cs.SupportedLanguage.PYTHON
+                )
+                == "collections.abc"
+            )
+
+    def test_installed_third_party_packages_classify_statically_without_exec(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        acme_plugins = site_dir / "acme" / "plugins"
+        acme_plugins.mkdir(parents=True)
+        marker = tmp_path / "acme_ran.txt"
+        (site_dir / "acme" / "__init__.py").write_text(
+            f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n"
+            "def top_fn(): pass\n",
+            encoding="utf-8",
+        )
+        (acme_plugins / "__init__.py").write_text(
+            "def plugin_helper(): pass\n", encoding="utf-8"
+        )
+        (acme_plugins / "codec.py").write_text("def decode(): pass\n", encoding="utf-8")
+
+        repo = tmp_path / "app"
+        repo.mkdir()
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor(repo_path=repo, project_name="app")
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "acme.top_fn", cs.SupportedLanguage.PYTHON
+                )
+                == "acme"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "acme.plugins.codec", cs.SupportedLanguage.PYTHON
+                )
+                == "acme.plugins.codec"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "acme.plugins.plugin_helper", cs.SupportedLanguage.PYTHON
+                )
+                == "acme.plugins"
+            )
+        assert not marker.exists()
+
+    def test_real_installed_dependencies_classify_lowercase_exports(self) -> None:
+        se._static_module_info.cache_clear()
+        extractor = StdlibExtractor()
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "pytest.fixture", cs.SupportedLanguage.PYTHON
+                )
+                == "pytest"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "loguru.logger", cs.SupportedLanguage.PYTHON
+                )
+                == "loguru"
+            )
+
+    def test_companion_stub_package_classifies_native_extension_exports(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        site_dir.mkdir()
+        ext_suffix = se._EXT_SUFFIXES[0]
+        (site_dir / f"fastjson{ext_suffix}").write_bytes(b"not-a-real-so")
+        stubs_dir = site_dir / "fastjson-stubs"
+        stubs_dir.mkdir()
+        (stubs_dir / "__init__.pyi").write_text(
+            "def dumps(obj: object) -> str: ...\ndef loads(s: str) -> object: ...\n",
+            encoding="utf-8",
+        )
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor()
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "fastjson.dumps", cs.SupportedLanguage.PYTHON
+                )
+                == "fastjson"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "fastjson.submod", cs.SupportedLanguage.PYTHON
+                )
+                == "fastjson.submod"
+            )
+
+    def test_inaccessible_package_directory_treated_as_absent(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        site_dir = tmp_path / "site-packages"
+        locked = site_dir / "locked_pkg"
+        locked.mkdir(parents=True)
+        (locked / "__init__.py").write_text("def helper(): pass\n", encoding="utf-8")
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        real_stat = os.stat
+        real_isdir = os.path.isdir
+        real_isfile = os.path.isfile
+
+        def deny_locked(path: object, *args: object, **kwargs: object) -> object:
+            if "locked_pkg" in str(path):
+                raise PermissionError("permission denied")
+            return real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        # On Windows (CPython 3.12+), os.path.isdir/isfile use nt._isdir /
+        # nt._path_isfile directly instead of calling os.stat. Patch them too
+        # so the simulated inaccessible directory behaves identically across OSes,
+        # while still raising PermissionError if anything calls Path.is_dir/stat.
+        def deny_locked_isdir(path: object) -> bool:
+            if "locked_pkg" in str(path):
+                return False
+            return real_isdir(path)  # type: ignore[arg-type]
+
+        def deny_locked_isfile(path: object) -> bool:
+            if "locked_pkg" in str(path):
+                return False
+            return real_isfile(path)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(os, "stat", deny_locked)
+        monkeypatch.setattr(os.path, "isdir", deny_locked_isdir)
+        monkeypatch.setattr(os.path, "isfile", deny_locked_isfile)
+        extractor = StdlibExtractor()
+        assert (
+            extractor.extract_module_path(
+                "locked_pkg.helper", cs.SupportedLanguage.PYTHON
+            )
+            == "locked_pkg.helper"
+        )
+        assert (
+            extractor.extract_module_path(
+                "locked_pkg.Helper", cs.SupportedLanguage.PYTHON
+            )
+            == "locked_pkg"
+        )
+
+    def test_wildcard_import_honors_source_module_dunder_all(self) -> None:
+        se._static_module_info.cache_clear()
+        extractor = StdlibExtractor()
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "asyncio.events", cs.SupportedLanguage.PYTHON
+                )
+                == "asyncio.events"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "asyncio.BaseEventLoop", cs.SupportedLanguage.PYTHON
+                )
+                == "asyncio"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "asyncio.create_task", cs.SupportedLanguage.PYTHON
+                )
+                == "asyncio"
+            )
+
+    def test_parser_fingerprint_go_probe_sets_gotoolchain_local(
+        self, tmp_path: Path
+    ) -> None:
+        from codebase_rag import parser_fingerprint as pf
+
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="go version go1.26")
+            ans = pf._ask_version("/usr/local/bin/go", "version", tmp_path, 2.0)
+
+        assert ans == "go version go1.26"
+        kwargs = mock_run.call_args.kwargs
+        assert kwargs["env"][cs.GO_ENV_GOTOOLCHAIN] == cs.GO_ENV_GOTOOLCHAIN_LOCAL
+
+    def test_dunder_all_only_subpackages_resolve_as_submodules(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        pkg = site_dir / "myxml"
+        (pkg / "etree").mkdir(parents=True)
+        (pkg / "etree" / "__init__.py").write_text("", encoding="utf-8")
+        (pkg / "main.py").write_text("def main(): pass\n", encoding="utf-8")
+        (pkg / "__init__.py").write_text(
+            "from .main import main\n__all__ = ['etree', 'main', 'dynamic_fn']\n",
+            encoding="utf-8",
+        )
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor()
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path("xml.etree", cs.SupportedLanguage.PYTHON)
+                == "xml.etree"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "unittest.main", cs.SupportedLanguage.PYTHON
+                )
+                == "unittest"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "myxml.etree", cs.SupportedLanguage.PYTHON
+                )
+                == "myxml.etree"
+            )
+            assert (
+                extractor.extract_module_path("myxml.main", cs.SupportedLanguage.PYTHON)
+                == "myxml"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "myxml.dynamic_fn", cs.SupportedLanguage.PYTHON
+                )
+                == "myxml"
+            )
+
+    def test_installed_namespace_package_keeps_full_module_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        repo_dir = tmp_path / "repo"
+        repo_dir.mkdir()
+        cloud_dir = site_dir / "google" / "cloud"
+        cloud_dir.mkdir(parents=True)
+        (cloud_dir / "storage.py").write_text(
+            "class Client: pass\ndef connect(): pass\n", encoding="utf-8"
+        )
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor(repo_path=repo_dir, project_name="demo")
+        with patch(
+            "importlib.import_module",
+            side_effect=AssertionError("import_module must not be called"),
+        ):
+            assert (
+                extractor.extract_module_path(
+                    "google.cloud.storage", cs.SupportedLanguage.PYTHON
+                )
+                == "google.cloud.storage"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "google.cloud.storage.connect", cs.SupportedLanguage.PYTHON
+                )
+                == "google.cloud.storage"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "google.cloud.storage.Client", cs.SupportedLanguage.PYTHON
+                )
+                == "google.cloud.storage"
+            )
+            assert (
+                extractor.extract_module_path(
+                    "missing_pkg.sub.func", cs.SupportedLanguage.PYTHON
+                )
+                == "missing_pkg.sub"
+            )
+
+    def test_enabled_user_site_packages_included_in_static_roots(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import site
+
+        user_site = tmp_path / "user-site"
+        repo_dir = tmp_path / "repo"
+        repo_dir.mkdir()
+        plugins_dir = user_site / "acme_user" / "plugins"
+        plugins_dir.mkdir(parents=True)
+        (user_site / "acme_user" / "__init__.py").write_text("", encoding="utf-8")
+        (plugins_dir / "__init__.py").write_text("", encoding="utf-8")
+        (plugins_dir / "codec.py").write_text("def decode(): pass\n", encoding="utf-8")
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(site, "ENABLE_USER_SITE", True)
+        monkeypatch.setattr(site, "getusersitepackages", lambda: str(user_site))
+        extractor = StdlibExtractor(repo_path=repo_dir, project_name="demo")
+        assert (
+            extractor.extract_module_path(
+                "acme_user.plugins.codec", cs.SupportedLanguage.PYTHON
+            )
+            == "acme_user.plugins.codec"
+        )
+
+        monkeypatch.setattr(site, "ENABLE_USER_SITE", False)
+        se._static_module_info.cache_clear()
+        assert (
+            extractor.extract_module_path(
+                "acme_user.plugins.codec", cs.SupportedLanguage.PYTHON
+            )
+            == "acme_user.plugins"
+        )
+
+    def test_dunder_all_namespace_subpackage_resolves_as_submodule(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        pkg = site_dir / "ns_parent"
+        plugins = pkg / "plugins"
+        plugins.mkdir(parents=True)
+        (pkg / "__init__.py").write_text(
+            "__all__ = ['plugins', 'leaf_fn']\n", encoding="utf-8"
+        )
+        (plugins / "codec.py").write_text("def encode(): pass\n", encoding="utf-8")
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor()
+        assert (
+            extractor.extract_module_path(
+                "ns_parent.plugins", cs.SupportedLanguage.PYTHON
+            )
+            == "ns_parent.plugins"
+        )
+        assert (
+            extractor.extract_module_path(
+                "ns_parent.leaf_fn", cs.SupportedLanguage.PYTHON
+            )
+            == "ns_parent"
+        )
+
+    def test_deeper_wildcard_visit_does_not_block_shorter_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        pkg = site_dir / "diamond_pkg"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text(
+            "from .wrapper import *\nfrom .bridge import *\n", encoding="utf-8"
+        )
+        (pkg / "wrapper.py").write_text("from .bridge import *\n", encoding="utf-8")
+        (pkg / "bridge.py").write_text("from .leaf import *\n", encoding="utf-8")
+        (pkg / "leaf.py").write_text("def helper(): pass\n", encoding="utf-8")
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor()
+        assert (
+            extractor.extract_module_path(
+                "diamond_pkg.helper", cs.SupportedLanguage.PYTHON
+            )
+            == "diamond_pkg"
+        )
+
+    def test_explicit_empty_dunder_all_blocks_wildcard_exports(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        pkg = site_dir / "empty_all_pkg"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("from .impl import *\n", encoding="utf-8")
+        (pkg / "impl.py").write_text(
+            "__all__ = []\ndef codec(): pass\n", encoding="utf-8"
+        )
+        (pkg / "codec.py").write_text("def decode(): pass\n", encoding="utf-8")
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor()
+        assert (
+            extractor.extract_module_path(
+                "empty_all_pkg.codec", cs.SupportedLanguage.PYTHON
+            )
+            == "empty_all_pkg.codec"
+        )
