@@ -745,8 +745,10 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     };
                     let saved = (self.site.clone(), self.resolution);
                     self.set_site(Some(inner));
+                    // Resolved in its caller, whose local of the name makes
+                    // the package's function only a guess.
                     if matches!(inner.kind(), IDENTIFIER | SELECTOR_EXPRESSION) {
-                        self.callback_edge_as(caller, label, inner, CALLS, None);
+                        self.callback_edge_as(caller, label, inner, CALLS, Some(&caller.qn));
                     }
                     (self.site, self.resolution) = saved;
                 }

@@ -170,6 +170,17 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
             "\tsort.Slice(xs, handler)\n}\n"
         ),
     },
+    # A function value stored in a composite literal is resolved in its
+    # caller: a parameter of its name makes the sibling file's function a
+    # guess, and with none it stays exact.
+    "table_shadowed": {
+        "p/a.go": "package p\n\nfunc handler(i, j int) bool { return i < j }\n",
+        "p/b.go": (
+            "package p\n\nfunc TableParam(handler func(int, int) bool) {\n"
+            "\txs := []func(int, int) bool{handler}\n\t_ = xs\n}\n\n"
+            "func TablePkg() {\n\txs := []func(int, int) bool{handler}\n\t_ = xs\n}\n"
+        ),
+    },
     "passed_bare_name": {
         "p/p.go": (
             'package p\n\nimport "fmt"\n\ntype T struct{}\n\n'

@@ -503,6 +503,41 @@ fn a_function_of_a_sibling_file_passed_by_name_is_exact() {
 }
 
 #[test]
+fn a_table_entry_shadowed_by_a_parameter_is_a_guess() {
+    let found = calls(
+        "table_shadowed",
+        &[
+            (
+                "a.go",
+                "package p\n\nfunc handler(i, j int) bool { return i < j }\n",
+            ),
+            (
+                "b.go",
+                "package p\n\n\
+                 func TableParam(handler func(int, int) bool) {\n\
+                 \txs := []func(int, int) bool{handler}\n\t_ = xs\n}\n\n\
+                 func TablePkg() {\n\txs := []func(int, int) bool{handler}\n\t_ = xs\n}\n",
+            ),
+        ],
+    );
+    // A function value stored in a composite literal is resolved in its
+    // caller, so the parameter it names makes the sibling file's function
+    // only the name trie's guess; with no such local it stays exact.
+    assert_eq!(
+        resolutions(&found, "proj.b.TableParam", "CALLS", "proj.a.handler"),
+        BTreeSet::from(["heuristic".to_owned()]),
+        "{:?}",
+        edges(&found)
+    );
+    assert_eq!(
+        resolutions(&found, "proj.b.TablePkg", "CALLS", "proj.a.handler"),
+        exact(),
+        "{:?}",
+        edges(&found)
+    );
+}
+
+#[test]
 fn a_bare_name_passed_in_a_method_names_no_method() {
     let found = calls(
         "passed_bare",
