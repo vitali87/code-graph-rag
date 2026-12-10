@@ -3159,6 +3159,12 @@ class GraphUpdater:
         files, self._go_engine_files = self._go_engine_files, None
         if files is None:
             return
+        # A notebook claims a module only when pass 2 parsed it as Python, as
+        # `_compare_module_plan` builds its claims: one of another language
+        # registers none (#3944 review).
+        notebooks = {
+            path for path, _language in self._parsed_files if is_notebook_path(path)
+        }
         claims: list[engine_frame.ModuleClaim] = []
         for index, (filepath, key) in enumerate(files):
             match self._route(filepath):
@@ -3166,7 +3172,7 @@ class GraphUpdater:
                     language is not None
                 ):
                     claims.append(engine_frame.ModuleClaim(index, key, language))
-                case FileRoute(tier=cs.FileTier.NOTEBOOK):
+                case FileRoute(tier=cs.FileTier.NOTEBOOK) if filepath in notebooks:
                     claims.append(
                         engine_frame.ModuleClaim(
                             index, key, cs.SupportedLanguage.PYTHON
