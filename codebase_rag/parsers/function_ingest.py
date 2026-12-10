@@ -1494,7 +1494,10 @@ class FunctionIngestMixin:
         # and DEFINES_METHOD parent anchored to the real type node, not a phantom
         # under the method's own module.
         same_file = f"{module_qn}{cs.SEPARATOR_DOT}{receiver_type}"
-        if self.function_registry.get(same_file) is not None:
+        if (
+            self.function_registry.get(same_file) is not None
+            and self._go_type_module(same_file) == module_qn
+        ):
             return same_file
         method_file = self.module_qn_to_file_path.get(module_qn)
         visible = sorted(
@@ -1502,7 +1505,7 @@ class FunctionIngestMixin:
             for qn in self.simple_name_lookup.get(receiver_type, set())
             if self.function_registry.get(qn) in _GO_TYPE_NODE_TYPES
             and self._go_type_visible_from(
-                qn.rsplit(cs.SEPARATOR_DOT, 1)[0], module_qn, method_file
+                self._go_type_module(qn), module_qn, method_file
             )
         )
         if len(visible) > 1:
@@ -1519,9 +1522,28 @@ class FunctionIngestMixin:
             visible = building or visible
         return visible[0] if visible else same_file
 
+    def _go_type_module(self, type_qn: str) -> str:
+        # The module whose file the visibility checks read: the type's qn's
+        # parent, as Go declares types at a package's top level, unless
+        # another language declared it. A C# class `proj.Core.Util.T` of
+        # `namespace Util` in `Core.cs` sits under Go's module
+        # `proj.Core.Util` (`Core/Util.go`) and is `Core.cs`'s all the same,
+        # so it takes no Go method there (#3944).
+        derived = type_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
+        owner = self.class_owner_module.get(type_qn)
+        if owner is None or owner == derived:
+            return derived
+        owner_file = self.module_qn_to_file_path.get(owner)
+        if (
+            owner_file is not None
+            and get_language_for_extension(owner_file.suffix) != cs.SupportedLanguage.GO
+        ):
+            return owner
+        return derived
+
     def _go_type_rel_file(self, type_qn: str) -> str:
         return go_utils.rel_file(
-            self.module_qn_to_file_path.get(type_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]),
+            self.module_qn_to_file_path.get(self._go_type_module(type_qn)),
             self.repo_path,
         )
 
