@@ -65,6 +65,18 @@ PY_OTHER_WITHOUT_X = "def Y():\n    return 3\n"
 PY_OTHER_HOLDER = "class Other:\n    def X(self):\n        return 2\n"
 CS_OTHER = "namespace Other {\n    public class X {}\n}\n"
 
+# A cascade: dropping Go's `Helper` gives `Core/__init__.py`'s nested class
+# the plain `proj.Core.Util.Helper`, and with it its method, line 3, the name
+# `proj.Core.Util.Helper.M` an unchanged file below holds.
+PY_NESTED_HOLDER = (
+    "class Util:\n    class Helper:\n        def M(self):\n            return 1\n"
+)
+PY_HELPER_M = "def M():\n    return 1\n"
+# One level deeper: the file below holds `M` as a class whose method `Z`
+# another file holds too; once the class gives up the name, `Z` frees up.
+PY_HELPER_CLASS_M = "class M:\n    def Z(self):\n        return 1\n"
+PY_Z = "def Z():\n    return 1\n"
+
 # The receiver type in one file, its method in another: `(T).M` of
 # `Core/methods.go` is `proj.Core.Util.T.M`, under the module of the file
 # declaring `T`, not its own, and so is `func M` of `Core/Util/T.go`.
@@ -235,6 +247,29 @@ SCENARIOS: list[tuple[str, dict[str, str], _Edits, cs.NodeLabel, str]] = [
         {"Core.cs": CS_OTHER},
         cs.NodeLabel.CLASS,
         "proj.Core.Other.X",
+    ),
+    (
+        "partner-takes-name-a-file-below-holds",
+        {
+            "Core/__init__.py": PY_NESTED_HOLDER,
+            "Core/Util/Helper.py": PY_HELPER_M,
+            **GO_PACKAGE,
+        },
+        {"Core/Util.go": GO_UTIL_WITHOUT_HELPER},
+        cs.NodeLabel.METHOD,
+        "proj.Core.Util.Helper.M",
+    ),
+    (
+        "partner-takes-name-whose-holder-frees-another",
+        {
+            "Core/__init__.py": PY_NESTED_HOLDER,
+            "Core/Util/Helper.py": PY_HELPER_CLASS_M,
+            "Core/Util/Helper/M.py": PY_Z,
+            **GO_PACKAGE,
+        },
+        {"Core/Util.go": GO_UTIL_WITHOUT_HELPER},
+        cs.NodeLabel.FUNCTION,
+        "proj.Core.Util.Helper.M.Z",
     ),
 ]
 
