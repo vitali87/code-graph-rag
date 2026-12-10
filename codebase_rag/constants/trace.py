@@ -63,8 +63,15 @@ TRACE_QUALNAME_ANONYMOUS = "<anonymous>"
 TRACE_JS_FILE_URL_PREFIX = "file://"
 TRACE_JS_LOCAL_FILE_HOST = "localhost"
 TRACE_JS_UNC_PATH = "//{host}{path}"
+TRACE_UNC_PREFIX = "//"
+TRACE_SOURCEMAP_TAIL_BYTES = 64 * 1024
+TRACE_MAX_SOURCEMAP_BYTES = 64 * 1024 * 1024
 
 TRACE_ERR_BAD_CPUPROFILE = "{path} is not a V8 .cpuprofile (missing node tree)."
+TRACE_ERR_FILE_TOO_LARGE = (
+    "{path} exceeds the {limit}-byte trace limit; refusing to load it."
+)
+TRACE_ERR_NOT_REGULAR_FILE = "{path} is not a regular file; refusing to load it."
 
 # dotnet-trace speedscope markers.
 TRACE_ERR_BAD_SPEEDSCOPE = (
