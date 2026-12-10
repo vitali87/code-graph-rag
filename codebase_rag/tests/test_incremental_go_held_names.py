@@ -48,6 +48,15 @@ GO_PACKAGE = {"Core/Util.go": GO_UTIL, "Core/x.go": GO_OTHER}
 GO_RECEIVER = "package util\n\ntype T struct{}\n\nfunc (T) M() {}\n"
 GO_SUBPACKAGE = "package t\n\nfunc M() {}\n"
 GO_SUBPACKAGE_WITHOUT_M = "package t\n\nfunc N() {}\n"
+GO_RECEIVER_MOVED = "package util\n\ntype T struct{}\n\n// moved\nfunc (T) M() {}\n"
+
+# A holder of Go's name that also collides with a file in its own language:
+# `Other.X` is `proj.Core.Other.X`, as is `def X` of `Core/Other.py`.
+PY_TWO_HOLDER = (
+    "class Util:\n    def Helper(self):\n        return 1\n\n\n"
+    "class Other:\n    def X(self):\n        return 2\n"
+)
+PY_OTHER = "def X():\n    return 3\n"
 
 _Edits = dict[str, str | None]
 
@@ -114,6 +123,32 @@ SCENARIOS: list[tuple[str, dict[str, str], _Edits, cs.NodeLabel, str]] = [
         {"Core/Util/T.go": GO_SUBPACKAGE_WITHOUT_M},
         cs.NodeLabel.METHOD,
         "proj.Core.Util.T.M",
+    ),
+    (
+        # `Core/Other.py` is walked before `Core/__init__.py`, so the method
+        # holds `X@7`; re-parsing the holder for Go's sake must keep it.
+        "holder-keeps-its-other-collision",
+        {"Core/__init__.py": PY_TWO_HOLDER, "Core/Other.py": PY_OTHER, **GO_PACKAGE},
+        {"Core/Util.go": GO_UTIL_MOVED},
+        cs.NodeLabel.METHOD,
+        "proj.Core.Other.X@7",
+    ),
+    (
+        # The mirror: `Core.py` is walked first and keeps `Other.X` plain.
+        "earlier-holder-keeps-its-other-name",
+        {"Core.py": PY_TWO_HOLDER, "Core/Other.py": PY_OTHER, **GO_PACKAGE},
+        {"Core/Util.go": GO_UTIL_MOVED},
+        cs.NodeLabel.METHOD,
+        "proj.Core.Other.X",
+    ),
+    (
+        # The unchanged function sits in a file below the re-parsed one, and
+        # a receiver method registers after every function.
+        "go-receiver-method-edited-beside-subpackage",
+        {"Core/Util.go": GO_RECEIVER, "Core/Util/T.go": GO_SUBPACKAGE},
+        {"Core/Util.go": GO_RECEIVER_MOVED},
+        cs.NodeLabel.METHOD,
+        "proj.Core.Util.T.M@6",
     ),
 ]
 
