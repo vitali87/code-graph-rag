@@ -1230,3 +1230,110 @@ class TestStdlibExtractorStaticSafety:
                 )
                 == "missing_pkg.sub"
             )
+
+    def test_enabled_user_site_packages_included_in_static_roots(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import site
+
+        user_site = tmp_path / "user-site"
+        repo_dir = tmp_path / "repo"
+        repo_dir.mkdir()
+        plugins_dir = user_site / "acme_user" / "plugins"
+        plugins_dir.mkdir(parents=True)
+        (user_site / "acme_user" / "__init__.py").write_text("", encoding="utf-8")
+        (plugins_dir / "__init__.py").write_text("", encoding="utf-8")
+        (plugins_dir / "codec.py").write_text("def decode(): pass\n", encoding="utf-8")
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(site, "ENABLE_USER_SITE", True)
+        monkeypatch.setattr(site, "getusersitepackages", lambda: str(user_site))
+        extractor = StdlibExtractor(repo_path=repo_dir, project_name="demo")
+        assert (
+            extractor.extract_module_path(
+                "acme_user.plugins.codec", cs.SupportedLanguage.PYTHON
+            )
+            == "acme_user.plugins.codec"
+        )
+
+        monkeypatch.setattr(site, "ENABLE_USER_SITE", False)
+        se._static_module_info.cache_clear()
+        assert (
+            extractor.extract_module_path(
+                "acme_user.plugins.codec", cs.SupportedLanguage.PYTHON
+            )
+            == "acme_user.plugins"
+        )
+
+    def test_dunder_all_namespace_subpackage_resolves_as_submodule(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        pkg = site_dir / "ns_parent"
+        plugins = pkg / "plugins"
+        plugins.mkdir(parents=True)
+        (pkg / "__init__.py").write_text(
+            "__all__ = ['plugins', 'leaf_fn']\n", encoding="utf-8"
+        )
+        (plugins / "codec.py").write_text("def encode(): pass\n", encoding="utf-8")
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor()
+        assert (
+            extractor.extract_module_path(
+                "ns_parent.plugins", cs.SupportedLanguage.PYTHON
+            )
+            == "ns_parent.plugins"
+        )
+        assert (
+            extractor.extract_module_path(
+                "ns_parent.leaf_fn", cs.SupportedLanguage.PYTHON
+            )
+            == "ns_parent"
+        )
+
+    def test_deeper_wildcard_visit_does_not_block_shorter_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        pkg = site_dir / "diamond_pkg"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text(
+            "from .wrapper import *\nfrom .bridge import *\n", encoding="utf-8"
+        )
+        (pkg / "wrapper.py").write_text("from .bridge import *\n", encoding="utf-8")
+        (pkg / "bridge.py").write_text("from .leaf import *\n", encoding="utf-8")
+        (pkg / "leaf.py").write_text("def helper(): pass\n", encoding="utf-8")
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor()
+        assert (
+            extractor.extract_module_path(
+                "diamond_pkg.helper", cs.SupportedLanguage.PYTHON
+            )
+            == "diamond_pkg"
+        )
+
+    def test_explicit_empty_dunder_all_blocks_wildcard_exports(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site_dir = tmp_path / "site-packages"
+        pkg = site_dir / "empty_all_pkg"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("from .impl import *\n", encoding="utf-8")
+        (pkg / "impl.py").write_text(
+            "__all__ = []\ndef codec(): pass\n", encoding="utf-8"
+        )
+        (pkg / "codec.py").write_text("def decode(): pass\n", encoding="utf-8")
+
+        se._static_module_info.cache_clear()
+        monkeypatch.setattr(se, "_installed_package_roots", lambda: (site_dir,))
+        extractor = StdlibExtractor()
+        assert (
+            extractor.extract_module_path(
+                "empty_all_pkg.codec", cs.SupportedLanguage.PYTHON
+            )
+            == "empty_all_pkg.codec"
+        )
