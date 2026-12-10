@@ -13,7 +13,7 @@ use super::goflags::{self, GOFLAGS};
 use super::payload::{self, InRepoModules, Pair, Position, SiteKey};
 use super::process::Env;
 #[cfg(unix)]
-use super::pypath::{dirname, is_within, join, normpath, parts_below};
+use super::pypath::{dirname, is_within, join, normpath, parts_below, posix_relative};
 use super::pytext::{int_of_str, list_repr, repr, seconds_text, shlex_join, shlex_quote};
 use super::{build, overlay, Limits};
 
@@ -441,9 +441,12 @@ fn each_linked_folder_is_cut_on_its_own_after_every_unlinked_one() {
 fn the_overlay_is_written_as_json_dumps_writes_it() {
     let text = overlay::overlay_text(&[PathBuf::from("/r/zz.go"), PathBuf::from("/r/é.go")]);
     assert_eq!(text, r#"{"Replace": {"/r/zz.go": "", "/r/\u00e9.go": ""}}"#);
-    assert!(overlay::overlay_without(&[]).is_none());
-    let written = overlay::overlay_without(&[PathBuf::from("/r/zz.go")]).unwrap();
+    assert!(overlay::overlay_without(&[]).unwrap().is_none());
+    let written = overlay::overlay_without(&[PathBuf::from("/r/zz.go")])
+        .unwrap()
+        .unwrap();
     let file = written.file.clone();
+    assert!(file.is_absolute());
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
         r#"{"Replace": {"/r/zz.go": ""}}"#
@@ -1490,4 +1493,43 @@ fn the_cache_and_the_overlay_folder_are_absolute_whatever_home_and_tmpdir_say() 
     assert!(base.ends_with("relative-tmp"));
     let already = std::env::temp_dir();
     assert_eq!(overlay::absolute_or_as_is(already.clone()), std::path::absolute(&already).unwrap());
+}
+
+#[test]
+fn a_folder_that_takes_no_overlay_says_why() {
+    // The caller then tries the next folder, and runs no load when none
+    // takes it (#3943 review).
+    let scratch = Scratch::new("gotypes-overlay-base");
+    let not_a_folder = scratch.0.join("file");
+    fs::write(&not_a_folder, "").unwrap();
+    let paths = [PathBuf::from("/r/zz.go")];
+
+    assert!(!overlay::overlay_in(&not_a_folder, &paths)
+        .err()
+        .unwrap()
+        .is_empty());
+    let written = overlay::overlay_in(&scratch.0, &paths).unwrap();
+    assert!(written.file.starts_with(&scratch.0));
+}
+
+#[test]
+fn an_anchor_under_a_dot_root_keeps_its_path() {
+    // pathlib drops `.` parts: `sub` relative to `.` is `sub`, not the root.
+    assert_eq!(
+        posix_relative(Path::new("."), Path::new("sub")).as_deref(),
+        Some("sub")
+    );
+    assert_eq!(
+        posix_relative(Path::new("."), Path::new("./sub/deep")).as_deref(),
+        Some("sub/deep")
+    );
+    assert_eq!(
+        posix_relative(Path::new("."), Path::new(".")).as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        posix_relative(Path::new("/r"), Path::new("/r/sub")).as_deref(),
+        Some("sub")
+    );
+    assert_eq!(posix_relative(Path::new("/r"), Path::new("/s")), None);
 }

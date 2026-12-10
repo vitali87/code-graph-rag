@@ -354,8 +354,17 @@ pub fn parts_below(root: &Path, target: &Path) -> Vec<OsString> {
 /// The path from `root` to `anchor`, its parts joined by `/`, as
 /// `anchor.relative_to(root).as_posix()` spells it; empty for `root`
 /// itself.
+///
+/// Both are read as pathlib reads them, `.` parts dropped, so a root of `.`
+/// holds `sub` as `sub` (#3943 review).
 pub fn posix_relative(root: &Path, anchor: &Path) -> Option<String> {
-    let rest = anchor.strip_prefix(root).ok()?;
+    let lexical = |path: &Path| -> PathBuf {
+        path.components()
+            .filter(|component| !matches!(component, Component::CurDir))
+            .collect()
+    };
+    let (root, anchor) = (lexical(root), lexical(anchor));
+    let rest = anchor.strip_prefix(&root).ok()?;
     let parts: Vec<String> = rest
         .components()
         .filter_map(|component| match component {
