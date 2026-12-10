@@ -3,8 +3,8 @@
 docs/reports/PHASE3_GO.md, section 10 (step 2). The plugin's option sets
 `index_engine.PREVIEW` for the session, so `--engine-mode both` compares
 every repository holding a previewed language without a test patching the
-build's list. While the engine holds none of Go's analysis, that compares
-Python with itself and finds no difference. These tests run a session of
+build's list. Go's Rust side is the engine's index of its definitions
+(go_engine.py), which finds no difference from Python's. These tests run a session of
 their own in a child process, as test_engine_modes.py's do.
 """
 

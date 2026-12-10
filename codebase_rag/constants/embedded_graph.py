@@ -585,6 +585,9 @@ FRAME_RESOLVE_LOOP_RAISES_BEFORE = (3, 13)
 # module-name plan, compared as the `module` lines of `index.txt`.
 EG_RUST_MODULE_NAMING = "ModuleNaming"
 EG_RUST_MODULE_PLAN = "module_plan"
+# The Go engine's index (go_engine.py), which an extension from before phase
+# 3's step 4 lacks.
+EG_RUST_GO_INDEX = "go_index"
 # The grammars compiled into it (crate_grammars.py), which an extension from
 # before phase 2's step 9 lacks, and the method that hands one to
 # py-tree-sitter, as a grammar package's `language` does.

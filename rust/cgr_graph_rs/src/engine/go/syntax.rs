@@ -45,6 +45,8 @@ names! {
         IDENTIFIER = "identifier",
         IF_STATEMENT = "if_statement",
         IMPORT_DECLARATION = "import_declaration",
+        IMPORT_SPEC = "import_spec",
+        IMPORT_SPEC_LIST = "import_spec_list",
         INDEX_EXPRESSION = "index_expression",
         INTERFACE_TYPE = "interface_type",
         INTERPRETED_STRING_LITERAL = "interpreted_string_literal",

@@ -8,16 +8,16 @@
 //! and its properties in order, then the edge from what contains it, each
 //! end a `(label, key, value)` node identifier.
 //!
-//! The Go engine's methods (`go_*`, `engine::go`) are its skeleton, which
-//! nothing a user runs calls yet. A Go build constraint crosses as
-//! `builds.Expr`'s fields in order, `(op, name, parts, size, depth)`, each
-//! of `parts` the same. The type checker's facts (`go_type_facts`) cross
-//! as `GoSemanticFacts`' fields in order, each a list: call sites as
-//! `(file, line, col, name, target_file, target_line, target_col)`,
-//! external sites as `(file, line, col, name)`, pairs as `(file, line,
-//! col, interface_file, interface_line, interface_col)`, the degraded and
-//! analysed anchors, the checked files and the compared types as `(file,
-//! line, col)`; each event as `(template, level, {field: value})`.
+//! The Go engine's methods (`go_*`, `engine::go`), which nothing a user
+//! runs calls yet: only a run under the preview asks for Go's index. A Go
+//! build constraint crosses as `builds.Expr`'s fields in order, `(op, name,
+//! parts, size, depth)`, each of `parts` the same. The type checker's facts
+//! (`go_type_facts`) cross as `GoSemanticFacts`' fields in order, each a
+//! list: call sites as `(file, line, col, name, target_file, target_line,
+//! target_col)`, external sites as `(file, line, col, name)`, pairs as
+//! `(file, line, col, interface_file, interface_line, interface_col)`, the
+//! degraded and analysed anchors, the checked files and the compared types
+//! as `(file, line, col)`; each event as `(template, level, {field: value})`.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
@@ -33,9 +33,10 @@ use super::go::builds::Expr;
 use super::go::gotypes::events::{Event, Field};
 use super::go::gotypes::payload::{self as gotypes_payload, Facts, InRepoModules};
 use super::go::gotypes::{self, Limits, Request};
-use super::go::syntax;
+use super::go::imports::ModulePath;
+use super::go::{syntax, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
-use super::merge::{self, FileSummary, NamingInputs};
+use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
 use super::state::{self, json, Entries};
 use super::structure;
@@ -669,6 +670,67 @@ impl PyEngine {
         py.detach(|| self.engine.go_build_decisions(&root, &groups))
     }
 
+    /// The project's index with Go's part filled, for the files a run
+    /// parses (`claims`, each `(walk_index, path from the root, language)`,
+    /// as `module_plan` takes them), Go's imports mapped through
+    /// `module_paths` (`(module path, dotted folder, folder)`, as the module
+    /// discovery found them). Go's part crosses as `GoIndexParts`' fields
+    /// (`codebase_rag/go_engine.py`): the Go modules, the registrations in
+    /// order, each class's parents, each Go module's imports, the package
+    /// clauses, the method signatures, the first results and each Go file's
+    /// build constraint. `held` are the names other languages' definitions
+    /// hold, each `(qualified name, natural name, line, column, file)` as
+    /// `merge::Held` reads them. Raises `ValueError` where Python raises on
+    /// a pattern pathspec refuses. The interpreter lock is released
+    /// meanwhile.
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, module_paths, exclude = None, unignore = None, held = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn go_index<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        project_name: String,
+        naming: &PyModuleNaming,
+        claims: Vec<(usize, String, String)>,
+        dot_suffix: bool,
+        module_paths: Vec<(String, String, PathBuf)>,
+        exclude: Option<&Bound<'py, PyAny>>,
+        unignore: Option<&Bound<'py, PyAny>>,
+        held: Option<HeldNames>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
+        let inputs = NamingInputs {
+            root: &root,
+            project_name: &project_name,
+            rules: &rules,
+            naming: &naming.naming,
+            dot_suffix,
+        };
+        let module_paths: Vec<ModulePath> = module_paths
+            .into_iter()
+            .map(|(module_path, dotted, anchor)| ModulePath {
+                module_path,
+                dotted,
+                anchor,
+            })
+            .collect();
+        let held: Vec<Held> = held
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(qualified_name, natural, line, column, origin)| Held {
+                qualified_name,
+                natural,
+                line,
+                column,
+                origin,
+            })
+            .collect();
+        let index = py
+            .detach(|| self.engine.go_index(claims, &inputs, &module_paths, held))
+            .map_err(value_error)?;
+        go_index_tuple(py, index)
+    }
+
     /// `read_package_clause(path)` for each Go file of `paths`, in order.
     /// The interpreter lock is released while the files are read.
     fn go_package_clauses(&self, py: Python<'_>, paths: Vec<PathBuf>) -> Vec<Option<String>> {
@@ -916,6 +978,71 @@ fn constraint_tuple<'py>(py: Python<'py>, constraint: &Expr) -> PyResult<Bound<'
         PyTuple::new(py, parts)?,
         constraint.size(),
         constraint.depth(),
+    )
+        .into_pyobject(py)
+}
+
+/// The names other languages' definitions hold, as they cross from Python
+/// (see `go_index`).
+type HeldNames = Vec<(String, String, usize, usize, Option<String>)>;
+
+/// Go's part of a project index as it crosses to Python (see `go_index`).
+fn go_index_tuple(py: Python<'_>, index: merge::ProjectIndex) -> PyResult<Bound<'_, PyTuple>> {
+    let go_modules: Vec<(String, String)> = index
+        .modules
+        .iter()
+        .filter(|(_, module)| module.language == GO_LANGUAGE)
+        .map(|(qn, module)| (qn.clone(), module.path.clone()))
+        .collect();
+    let registered: Vec<_> = index
+        .registry
+        .registered()
+        .iter()
+        .map(|entry| {
+            (
+                entry.qualified_name.clone(),
+                entry.natural.clone(),
+                entry.label.name(),
+                entry.name.clone(),
+                entry.line,
+                entry.column,
+                entry.origin.clone(),
+            )
+        })
+        .collect();
+    let imports: Vec<(String, Vec<(String, String)>)> = go_modules
+        .iter()
+        .filter_map(|(qn, _)| Some((qn.clone(), index.imports.get(qn)?.clone())))
+        .collect();
+    let methods: Vec<_> = index
+        .go
+        .methods
+        .into_iter()
+        .map(|(qn, spec)| {
+            (
+                qn,
+                spec.signature.params,
+                spec.signature.results,
+                spec.package,
+                spec.file,
+            )
+        })
+        .collect();
+    let builds = index
+        .go
+        .builds
+        .iter()
+        .map(|(path, constraint)| Ok((path.clone(), constraint_tuple(py, constraint)?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    (
+        go_modules,
+        registered,
+        index.parents.into_iter().collect::<Vec<_>>(),
+        imports,
+        index.go.packages.into_iter().collect::<Vec<_>>(),
+        methods,
+        index.go.return_types.into_iter().collect::<Vec<_>>(),
+        builds,
     )
         .into_pyobject(py)
 }
