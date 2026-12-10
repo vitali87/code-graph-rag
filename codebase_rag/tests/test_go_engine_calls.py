@@ -260,6 +260,15 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
         ),
         "Core/x.go": "package util\n\nfunc Other() {\n\tHelper()\n\tf := Helper\n\tf()\n}\n",
     },
+    # Two builds' bodies of one method on a shared type: the second is
+    # `T.M@3`, but Python records a receiver method's location at its name
+    # alone and its call pass looks the caller up at `func`, so both bodies'
+    # calls are `T.M`'s, on both engines (PR #3950 review).
+    "variant_receiver_bodies": {
+        "p/t.go": "package p\n\ntype T struct{}\n\nfunc a() {}\n\nfunc b() {}\n",
+        "p/m_linux.go": "package p\n\nfunc (T) M() {\n\ta()\n}\n",
+        "p/m_windows.go": "package p\n\nfunc (T) M() {\n\tb()\n}\n",
+    },
     # No method hangs off `T`: Python's receiver placement names them
     # otherwise than step 4's, which is step 4's to settle.
     "held_type": {
