@@ -35,7 +35,7 @@ def test_module_path_lookup_failure_forces_delete_before_reingest(
     deleted_paths = {
         c.args[1][cs.KEY_PATH]
         for c in mock_ingestor.execute_write.call_args_list
-        if c.args[0] == cs.CYPHER_DELETE_MODULE
+        if c.args[0] in (cs.CYPHER_DELETE_MODULE, cs.CYPHER_DELETE_FILE_DEFINITIONS)
     }
     assert "m.py" in deleted_paths, deleted_paths
 
@@ -60,7 +60,7 @@ def test_fully_unreadable_graph_still_completes_the_rebuild(
     deleted_paths = {
         c.args[1][cs.KEY_PATH]
         for c in mock_ingestor.execute_write.call_args_list
-        if c.args[0] == cs.CYPHER_DELETE_MODULE
+        if c.args[0] in (cs.CYPHER_DELETE_MODULE, cs.CYPHER_DELETE_FILE_DEFINITIONS)
     }
     assert "m.py" in deleted_paths, deleted_paths
     module_qns = {
@@ -169,7 +169,7 @@ def test_non_row_module_path_answer_reads_as_empty(
     deleted_paths = {
         c.args[1][cs.KEY_PATH]
         for c in mock_ingestor.execute_write.call_args_list
-        if c.args[0] == cs.CYPHER_DELETE_MODULE
+        if c.args[0] in (cs.CYPHER_DELETE_MODULE, cs.CYPHER_DELETE_FILE_DEFINITIONS)
     }
     assert "m.py" not in deleted_paths, deleted_paths
 
