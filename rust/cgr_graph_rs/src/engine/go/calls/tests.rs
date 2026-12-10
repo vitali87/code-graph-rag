@@ -623,6 +623,55 @@ fn a_factory_bound_after_the_block_of_its_local_keeps_its_call() {
     );
 }
 
+/// Factories handing back a function: by name, through its package, as one
+/// of two values, and by a parameter's name (#3834).
+const RETURNED: &str = "package main\n\nimport \"example.com/m/util\"\n\n\
+     func helper() {}\n\nfunc other() {}\n\n\
+     func named() func() { return helper }\n\n\
+     func selected() func() { return util.Helper }\n\n\
+     func pair() (func(), error) { return helper, nil }\n\n\
+     func shadowed(helper func()) func() { return helper }\n\n\
+     func Named() {\n\tf := named()\n\tf()\n}\n\n\
+     func Selected() {\n\tn, f := 1, selected()\n\t_ = n\n\tf()\n}\n\n\
+     func Pair() {\n\tf, _ := pair()\n\tf()\n}\n\n\
+     func Shadowed() {\n\tf := shadowed(other)\n\tf()\n}\n";
+
+#[test]
+fn a_function_a_factory_returns_is_called_through_its_local() {
+    let found = calls(
+        "returned_callables",
+        &[
+            ("util/u.go", "package util\n\nfunc Helper() {}\n"),
+            ("main.go", RETURNED),
+        ],
+    );
+    // A single returned value, a name or a package's member, is read out of
+    // the return's expression list, and `n, f := 1, selected()` binds `f`,
+    // the name in the call's own position.
+    assert!(
+        has(&found, "proj.main.Named -CALLS-> proj.main.helper [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(
+        has(
+            &found,
+            "proj.main.Selected -CALLS-> proj.util.u.Helper [exact]"
+        ),
+        "{:?}",
+        edges(&found)
+    );
+    // `return helper, nil` hands back no one callable, and a parameter
+    // named `helper` makes the package function only the name trie's guess.
+    for caller in ["proj.main.Pair", "proj.main.Shadowed"] {
+        assert!(
+            resolutions(&found, caller, "CALLS", "proj.main.helper").is_empty(),
+            "{caller}: {:?}",
+            edges(&found)
+        );
+    }
+}
+
 #[test]
 fn the_same_rows_on_one_thread_two_and_four() {
     let files = [
