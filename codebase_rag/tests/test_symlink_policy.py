@@ -47,7 +47,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.language_spec import has_other_language_sibling
 from codebase_rag.main import detect_excludable_directories
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers import java_generated, structure_processor
+from codebase_rag.parsers import java_generated
 from codebase_rag.parsers.contracts import discover_contract_operations
 from codebase_rag.parsers.csharp_frontend.frontend import (
     find_csharp_project,
@@ -418,16 +418,16 @@ class TestJunctions:
         walked = [
             rel for _d, _n, rel in walk_eligible_files(repo, on_symlink=reported.append)
         ]
-        derived = structure_processor.StructureProcessor(
-            ingestor=_MockIngestor(),
-            repo_path=repo,
-            project_name="repo",
-            queries={},
-        )._directories_to_derive(None)
+        # Structure derivation moved to Rust (#3766), whose junction loop
+        # policy is checked directly in test_engine_structure.py; keep checking
+        # Python's remaining walkers here.
+        tree_dirs = {
+            Path(dirpath) for dirpath, _dirs, _files in path_utils.walk_tree(repo)
+        }
 
         assert walked == ["F/x.py"]
         assert sorted(reported) == ["F/J1", "F/J2", "top"]
-        assert derived == {repo, repo / "F"}
+        assert tree_dirs == {repo, repo / "F"}
 
     def test_the_walk_and_the_structure_pass_leave_out_one_naming_a_folder_outside(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -446,16 +446,13 @@ class TestJunctions:
         walked = [
             rel for _d, _n, rel in walk_eligible_files(repo, on_symlink=reported.append)
         ]
-        derived = structure_processor.StructureProcessor(
-            ingestor=_MockIngestor(),
-            repo_path=repo,
-            project_name="repo",
-            queries={},
-        )._directories_to_derive(None)
+        tree_dirs = {
+            Path(dirpath) for dirpath, _dirs, _files in path_utils.walk_tree(repo)
+        }
 
         assert walked == ["alias/a.py", "real/a.py"]
         assert reported == ["elsewhere"]
-        assert derived == {repo, repo / "alias", repo / "real"}
+        assert tree_dirs == {repo, repo / "alias", repo / "real"}
 
     def test_a_walk_of_its_own_enters_only_the_junctions_the_walk_enters(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -628,7 +625,7 @@ def _remove_indexed_file(
 
 class TestIncrementalSync:
     def test_a_link_in_an_unchanged_directory_is_dropped_by_the_next_sync(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path
     ) -> None:
         # No link at the root, whose mtime the cache write itself moves: only
         # the cached files' own check can see that `sub/linked.py` is a link.
@@ -636,15 +633,14 @@ class TestIncrementalSync:
         repo = tmp_path / "repo"
         _write(repo / "main.py", "def main():\n    return 0\n")
         _write(repo / "sub" / "own.py", "def own():\n    return 1\n")
-        _link(repo / "sub" / "linked.py", "../../outside/x.py")
+        linked = _write(repo / "sub" / "linked.py", "def outside_fn():\n    return 1\n")
         store = _StatefulIngestor()
-        with monkeypatch.context() as patched:
-            for module in (path_utils, structure_processor):
-                patched.setattr(
-                    module, "is_symlink_entry", lambda _path: False, raising=False
-                )
-            _stateful_updater(repo, store).run(force=True)
+        _stateful_updater(repo, store).run(force=True)
         assert "repo.sub.linked.outside_fn" in _function_qns(store)
+        sub_stat = (repo / "sub").stat()
+        linked.unlink()
+        _link(linked, "../../outside/x.py")
+        os.utime(repo / "sub", ns=(sub_stat.st_atime_ns, sub_stat.st_mtime_ns))
 
         _stateful_updater(repo, store).run()
 
@@ -680,17 +676,31 @@ class TestIncrementalSync:
         assert _stateful_updater(layout, store)._is_already_in_sync() is True
 
     def test_an_older_index_loses_its_link_nodes_on_the_next_sync(
-        self, layout: Path, monkeypatch: pytest.MonkeyPatch
+        self, layout: Path
     ) -> None:
         # A graph built before the fix holds the links' modules; the next
-        # ordinary sync removes them, leaving the target's.
+        # ordinary sync removes them, leaving the target's. Seed the older
+        # graph by indexing real copies at the link paths first, sharing the
+        # target's absolute path on the linked Package as #2451 did, then
+        # restoring the symlinks.
+        alias = layout / "pkg" / "alias.py"
+        vendored = layout / "app" / "vendored"
+        alias.unlink()
+        vendored.unlink()
+        shutil.copy2(layout / "pkg" / "core.py", alias)
+        shutil.copytree(layout / "pkg", vendored, symlinks=True)
+        for extra in ("alias.py", "linked.py", "linkdir", "broken.py"):
+            if (candidate := vendored / extra).is_symlink() or candidate.exists():
+                candidate.unlink()
         store = _StatefulIngestor()
-        with monkeypatch.context() as patched:
-            for module in (path_utils, structure_processor):
-                patched.setattr(
-                    module, "is_symlink_entry", lambda _path: False, raising=False
-                )
-            _stateful_updater(layout, store).run(force=True)
+        _stateful_updater(layout, store).run(force=True)
+        store.nodes[(cs.NodeLabel.PACKAGE.value, "repo.app.vendored")][
+            cs.KEY_ABSOLUTE_PATH
+        ] = (layout / "pkg").resolve().as_posix()
+        alias.unlink()
+        shutil.rmtree(vendored)
+        _link(alias, "core.py")
+        _link(vendored, "../pkg", directory=True)
         assert "repo.pkg.alias.helper" in _function_qns(store)
         assert (cs.NodeLabel.PACKAGE.value, "repo.app.vendored") in store.nodes
 

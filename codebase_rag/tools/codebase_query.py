@@ -86,6 +86,33 @@ _MAGNITUDE_AGGREGATED_ENTITY_RE = re.compile(
 # `[A-Z_][A-Z0-9_]*`, which cannot match whitespace, so nothing overlaps.
 _AGGREGATE_OPERAND_RE = re.compile(r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(([^)]*)\)")
 
+# Plain projection term patterns: every comma-separated term in a scoped
+# RETURN clause must match one of these or a sole aggregate call.
+_IDENT_RE = re.compile(cs.CYPHER_IDENT_PATTERN)
+_PLAIN_PROPERTY_RE = re.compile(cs.CYPHER_PLAIN_PROPERTY_PATTERN)
+_REL_TYPE_CALL_RE = re.compile(cs.CYPHER_REL_TYPE_CALL_PATTERN)
+_NUMERIC_LITERAL_RE = re.compile(cs.CYPHER_NUMERIC_LITERAL_PATTERN)
+_QUOTED_STRING_RE = re.compile(cs.CYPHER_QUOTED_STRING_PATTERN)
+# 1-to-1 ASCII uppercasing table: guaranteed to preserve exact string length
+# for every Unicode character (unlike `str.upper()`, where `'ß'.upper() == 'SS'`
+# shifts character offsets across the query).
+_ASCII_UPPER_TABLE = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+)
+
+
+def _ascii_upper(text: str) -> str:
+    return text.translate(_ASCII_UPPER_TABLE)
+
+
+# Entity aliases inspected by `labels(n)` so `RETURN a.qualified_name, labels(b)`
+# still requires `b.qualified_name` attribution.
+_LABELS_ENTITY_CI_RE = re.compile(r"\bLABELS\(\s*([A-Z_]\w*)\s*\)", re.IGNORECASE)
+_LEADING_DISTINCT_RE = re.compile(rf"^{cs.CYPHER_DISTINCT_KEYWORD}\s+")
+# Match a single whitespace character before `AS` so leading blanked string
+# literals in `projection` are not consumed into the `AS` separator span.
+_ALIAS_SPLIT_RE = re.compile(rf"\s{re.escape(cs.CYPHER_ALIAS_KEYWORD.strip())}\s+")
+
 # A term that is NOTHING BUT one aggregate call, alias already stripped. Used
 # to reject an aggregate sharing its term with anything else.
 _SOLE_AGGREGATE_RE = re.compile(r"\s*(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\([^)]*\)\s*")
@@ -193,6 +220,55 @@ class EntityAttribution:
     optional: bool = False
 
 
+def _lookup_required_qn_value(
+    row: ResultRow,
+    lower_map: ResultRow,
+    key: str,
+    *,
+    allow_bare_fallback: bool,
+) -> tuple[bool, object]:
+    if key in row:
+        return True, row[key]
+    lookup = key.lower()
+    if lookup in lower_map:
+        return True, lower_map[lookup]
+    if (
+        allow_bare_fallback
+        and cs.SEPARATOR_DOT in lookup
+        and cs.CYPHER_QUALIFIED_NAME_TOKEN.lower() in lower_map
+    ):
+        return True, lower_map[cs.CYPHER_QUALIFIED_NAME_TOKEN.lower()]
+    return False, None
+
+
+def _row_has_required_project_evidence(
+    row: ResultRow,
+    project_name: str,
+    prefix: str,
+    required_qn_keys: tuple[str, ...],
+) -> bool:
+    """Whether every projected ``qualified_name`` column belongs to ``project_name``.
+
+    Drops rows where a projected ``qualified_name`` is missing, ``None`` (such
+    as ``File``/``Folder``/``Project`` nodes or unmatched ``OPTIONAL MATCH``
+    entities), non-string, or outside ``project_name`` (including custom
+    non-derived project names).
+    """
+    if not required_qn_keys:
+        return True
+    lower_map = {str(k).lower(): v for k, v in row.items()}
+    allow_bare_fallback = len(required_qn_keys) == 1
+    for key in required_qn_keys:
+        found, value = _lookup_required_qn_value(
+            row, lower_map, key, allow_bare_fallback=allow_bare_fallback
+        )
+        if not found or not isinstance(value, str):
+            return False
+        if value != project_name and not value.startswith(prefix):
+            return False
+    return True
+
+
 def scope_rows_to_project(
     rows: list[ResultRow],
     project_name: str | None,
@@ -200,6 +276,7 @@ def scope_rows_to_project(
     *,
     require_positive: bool = False,
     entity_columns: Sequence[EntityAttribution] | None = None,
+    required_qn_keys: tuple[str, ...] = (),
 ) -> list[ResultRow]:
     """`rows` restricted to one project, or unchanged when none is given.
 
@@ -218,10 +295,15 @@ def scope_rows_to_project(
     said "every string VALUE", written while describing the recursion, and
     dict keys were genuinely unreachable by it.
 
-    A row naming no project at all is kept: `RETURN count(n)` identifies
-    nobody, and discarding it would turn scoping into silent data loss.
-    Such rows are also unattributable, which is why
-    `requires_project_evidence` refuses a scoped query that produces them.
+    When `required_qn_keys` is supplied (from `requires_project_evidence`),
+    every named `qualified_name` column must ALSO positively belong to
+    `project_name` (non-null string matching `project_name` or starting with
+    `f"{project_name}."`), closing leaks from `File`/`Folder`/`Project` nodes
+    whose `qualified_name` is `None` and from custom non-derived project names.
+
+    A row naming no project at all is kept when `required_qn_keys` is empty:
+    `RETURN count(n)` identifies nobody, and discarding it would turn scoping
+    into silent data loss.
     """
     if not project_name:
         return rows
@@ -253,6 +335,10 @@ def scope_rows_to_project(
             or _contains_gloss_id(row)
         ):
             continue
+        if not _row_has_required_project_evidence(
+            row, project_name, prefix, required_qn_keys
+        ):
+            continue
         kept.append(row)
     return kept
 
@@ -265,9 +351,28 @@ class ProjectEvidence:
 
     refusal: cs.ScopeRefusal | None = None
     subjects: tuple[str, ...] = ()
+    required_qn_keys: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
         return self.refusal is None
+
+
+def _extract_scoped_projection(
+    executable: str, restrictable: str
+) -> tuple[str, str] | None:
+    projection_span = _return_clause_span(executable, trim_source=restrictable)
+    if projection_span is None:
+        return None
+    proj_start, proj_end = projection_span
+    projection = _ascii_upper(executable[proj_start:proj_end])
+    raw_projection = restrictable[proj_start:proj_end]
+    if not raw_projection.strip():
+        return None
+    if distinct_match := _LEADING_DISTINCT_RE.match(_ascii_upper(raw_projection)):
+        offset = distinct_match.end()
+        projection = projection[offset:]
+        raw_projection = raw_projection[offset:]
+    return projection, raw_projection
 
 
 def requires_project_evidence(
@@ -314,13 +419,20 @@ def requires_project_evidence(
         {match.group(0) for match in _UNANALYSABLE_RE.finditer(executable.upper())}
     ):
         return ProjectEvidence(cs.ScopeRefusal.UNANALYSABLE, tuple(constructs))
-    projection = _return_clause(executable)
-    if not projection:
+    # Locate the RETURN projection on `executable` (both comments and quoted
+    # literals blanked, same offsets) so strings like `'return value'` or
+    # `'a LIMIT clause'` are never misread as clause boundaries, while trimming
+    # outer whitespace against `restrictable` so leading/trailing string
+    # literals are preserved.
+    extracted = _extract_scoped_projection(executable, restrictable)
+    if extracted is None:
         return ProjectEvidence(cs.ScopeRefusal.NO_RETURN)
-    # A projection term must be a bare property read or an aggregate over
-    # one. `left(b.qualified_name, 3)` mentions a qualified name without
-    # attributing `b`, so a transformed term cannot count as evidence.
-    if not _every_term_is_plain(projection):
+    projection, raw_projection = extracted
+    # A projection term must be a bare property read, a sole aggregate, or a
+    # plain constant literal. Map projections (`b { .name }`), subscripts
+    # (`b['name']`), backtick properties, bare entities, and function calls
+    # cannot be attributed by the row filter.
+    if not _every_term_is_plain(projection, raw_projection):
         return ProjectEvidence(cs.ScopeRefusal.TRANSFORMED_TERM)
     # EVERY AGGREGATED ENTITY MUST BE RESTRICTED, checked BEFORE the
     # attributability branch below, which returns early and would make this
@@ -372,7 +484,8 @@ def requires_project_evidence(
                 cs.ScopeRefusal.UNATTRIBUTED_ENTITY,
                 tuple(unattributed),
             )
-        return ProjectEvidence()
+        required_keys = _projected_qualified_name_keys(projection, raw_projection)
+        return ProjectEvidence(required_qn_keys=required_keys)
     # An aggregate exposes no NAMES but does expose a MAGNITUDE: a scoped
     # caller receiving `count(n)` over every indexed project learns the
     # size of projects they did not ask about. So it counts as evidence
@@ -495,35 +608,79 @@ def _without_inert_text(cypher_query: str) -> str:
     return _INERT_TEXT_RE.sub(_blank, cypher_query)
 
 
-def _every_term_is_plain(projection: str) -> bool:
-    """Whether every returned term is a bare property read or an aggregate.
+def _projection_term_spans(projection: str) -> list[tuple[int, int]]:
+    """Comma-separated ``(start, end)`` spans inside a blanked projection."""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for idx, ch in enumerate(projection):
+        if ch == cs.CHAR_COMMA:
+            spans.append((start, idx))
+            start = idx + 1
+    spans.append((start, len(projection)))
+    return spans
 
-    `left(b.qualified_name, 3)` mentions a qualified name without
-    attributing `b` -- the value returned is a fragment, and the row filter
-    would judge the row on a string that is not a qualified name at all.
 
-    Aggregates are allowed because they name nobody; a bare alias with no
-    property read (a literal, a parameter) is allowed for the same reason.
-    """
-    for term in projection.split(cs.CHAR_COMMA):
-        reads = _PROPERTY_READ_RE.findall(term)
-        if not reads:
-            continue
-        bare = term.split(cs.CYPHER_ALIAS_KEYWORD, 1)[0].strip()
+def _projected_qualified_name_keys(
+    projection: str, raw_projection: str
+) -> tuple[str, ...]:
+    """Result dict column key(s) carrying plain ``<entity>.qualified_name``."""
+    keys: list[str] = []
+    for start, end in _projection_term_spans(projection):
+        term = projection[start:end]
+        raw_term = raw_projection[start:end]
+        if alias_match := _ALIAS_SPLIT_RE.search(term):
+            bare = term[: alias_match.start()].strip()
+            col_key = raw_term[alias_match.end() :].strip()
+        else:
+            bare = term.strip()
+            col_key = raw_term.strip()
         if has_aggregate_call(term):
-            # An aggregate excuses ITSELF, not whatever shares its term. This
-            # skipped the whole term, so `count(a.qualified_name) +
-            # left(b.qualified_name, 3)` rode along and returned a truncated
-            # foreign name the row filter cannot recognise as a qualified
-            # name at all. The term must BE the aggregate (issue #1494).
-            if not _SOLE_AGGREGATE_RE.fullmatch(bare):
-                return False
             continue
-        entity, prop = reads[0]
-        # The term must be exactly `<entity>.<prop>`, optionally aliased.
-        if bare != f"{entity}{cs.SEPARATOR_DOT}{prop}":
+        if match := _PLAIN_PROPERTY_RE.fullmatch(bare):
+            _entity, prop = match.group(0).split(cs.SEPARATOR_DOT, 1)
+            if prop == cs.CYPHER_QUALIFIED_NAME_TOKEN and col_key:
+                keys.append(col_key)
+    return tuple(keys)
+
+
+def _is_plain_projection_term(term: str, raw_term: str) -> bool:
+    if alias_match := _ALIAS_SPLIT_RE.search(term):
+        bare = term[: alias_match.start()].strip()
+        raw_bare = raw_term[: alias_match.start()].strip()
+        alias = term[alias_match.end() :].strip()
+        if not _IDENT_RE.fullmatch(alias):
             return False
-    return True
+    else:
+        bare = term.strip()
+        raw_bare = raw_term.strip()
+    if not bare:
+        # Blanked to empty only when the raw term was a single quoted literal.
+        return bool(_QUOTED_STRING_RE.fullmatch(raw_bare))
+    if has_aggregate_call(bare):
+        # An aggregate excuses ITSELF, not whatever shares its term.
+        return bool(_SOLE_AGGREGATE_RE.fullmatch(bare))
+    return bool(
+        _PLAIN_PROPERTY_RE.fullmatch(bare)
+        or _REL_TYPE_CALL_RE.fullmatch(bare)
+        or _NUMERIC_LITERAL_RE.fullmatch(bare)
+        or bare in cs.CYPHER_LITERAL_OPERANDS
+    )
+
+
+def _every_term_is_plain(projection: str, raw_projection: str | None = None) -> bool:
+    """Whether every returned term is a plain property read, sole aggregate, or literal.
+
+    Rejects map projections (`b { .name }`), subscripts (`b['name']`),
+    backtick-escaped properties, comprehensions, bare entity returns, and
+    function calls (`left(b.qualified_name, 3)`, `properties(b)`).
+    """
+    if any(ch in cs.CYPHER_DISALLOWED_PROJECTION_CHARS for ch in projection):
+        return False
+    source_raw = projection if raw_projection is None else raw_projection
+    return all(
+        _is_plain_projection_term(projection[start:end], source_raw[start:end])
+        for start, end in _projection_term_spans(projection)
+    )
 
 
 def _every_aggregate_operand_is_bindable(projection: str) -> bool:
@@ -551,14 +708,14 @@ def _every_aggregate_operand_is_bindable(projection: str) -> bool:
 
 
 def _raw_return_clause(executable: str) -> str:
-    """Case-preserving text of the final RETURN clause, post-RETURN clauses stripped."""
-    upper = executable.upper()
-    marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
-    if marker < 0:
+    """Case-preserving text of the final RETURN clause, post-RETURN clauses and `;` stripped."""
+    span = _return_clause_span(executable)
+    if span is None:
         return ""
-    raw = executable[marker + len(cs.CYPHER_RETURN_KEYWORD) :]
-    if cut := _POST_RETURN_CI_RE.search(raw):
-        raw = raw[: cut.start()]
+    start, end = span
+    raw = executable[start:end]
+    if distinct_match := _LEADING_DISTINCT_RE.match(_ascii_upper(raw)):
+        raw = raw[distinct_match.end() :]
     return raw
 
 
@@ -743,18 +900,26 @@ def _record_aggregate_columns(term: str, other_cols: dict[str, list[str]]) -> No
         other_cols.setdefault(ent, []).append(col)
 
 
+def _return_term_column_name(term: str, raw_term: str) -> str:
+    matches = list(_ALIAS_SPLIT_RE.finditer(term))
+    col = raw_term[matches[-1].end() :] if matches else raw_term
+    return col.strip().strip("`").casefold()
+
+
 def has_duplicate_return_columns(cypher_query: str) -> bool:
     """Whether two RETURN terms map to the same output column name."""
-    raw_projection = _raw_return_clause(_without_inert_text(cypher_query))
-    if not raw_projection:
+    extracted = _extract_scoped_projection(
+        _without_inert_text(cypher_query),
+        _without_comments(cypher_query),
+    )
+    if extracted is None:
         return False
+    projection, raw_projection = extracted
     seen: set[str] = set()
-    for term in raw_projection.split(cs.CHAR_COMMA):
-        stripped = term.strip()
-        if not stripped:
+    for start, end in _projection_term_spans(projection):
+        col = _return_term_column_name(projection[start:end], raw_projection[start:end])
+        if not col:
             continue
-        alias = _extract_term_alias(stripped)
-        col = (alias if alias is not None else stripped).strip("`").casefold()
         if col in seen:
             return True
         seen.add(col)
@@ -835,7 +1000,8 @@ def _entities_only_ever_aggregated(projection: str) -> set[str]:
 
 
 def _unattributed_entities(
-    projection: str, restricted: set[str] | None = None
+    projection: str,
+    restricted: set[str] | None = None,
 ) -> list[str]:
     """The entities read in `projection` that do not also project their qn.
 
@@ -875,6 +1041,8 @@ def _unattributed_entities(
     for entity, prop in _PROPERTY_READ_CI_RE.findall(projection):
         reads.setdefault(entity, set()).add(prop.upper())
     for entity in _AGGREGATED_ENTITY_CI_RE.findall(projection):
+        reads.setdefault(entity, set())
+    for entity in _LABELS_ENTITY_CI_RE.findall(projection):
         reads.setdefault(entity, set())
     # Only an alias that reads NO properties may be exempted: one appearing
     # both as `c.name` and inside `count(c)` exposes a name that still has to
@@ -1018,22 +1186,38 @@ def _alias_is_restricted(body: str, alias: str, project_upper: str) -> bool:
     return pattern.search(body) is not None
 
 
-def _return_clause(cypher_query: str) -> str:
-    """The uppercased RETURN projection, without trailing ORDER BY / LIMIT.
-
-    Evidence has to be in what the query RETURNS. A substring match over
-    the whole query counted `WHERE n.qualified_name STARTS WITH ...` as
-    evidence while the projection returned only `n.name` -- precisely the
-    unattributable rows this guard exists to refuse.
-    """
-    upper = cypher_query.upper()
+def _return_clause_span(
+    cypher_query: str, *, trim_source: str | None = None
+) -> tuple[int, int] | None:
+    """The ``(start, end)`` slice of the RETURN projection, stripped of whitespace and `;`."""
+    # ASCII-only uppercasing keeps offsets 1-to-1 with `cypher_query` and
+    # `trim_source` even when non-ASCII characters like `ß` appear before RETURN.
+    upper = _ascii_upper(cypher_query)
     marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
     if marker < 0:
+        return None
+    start = marker + len(cs.CYPHER_RETURN_KEYWORD)
+    end = len(upper)
+    if cut := _POST_RETURN_RE.search(upper[start:end]):
+        end = start + cut.start()
+    trim_text = upper if trim_source is None else trim_source
+    while start < end and trim_text[start].isspace():
+        start += 1
+    while end > start and (
+        trim_text[end - 1].isspace()
+        or trim_text[end - 1] == cs.CYPHER_STATEMENT_TERMINATOR
+    ):
+        end -= 1
+    return start, end
+
+
+def _return_clause(cypher_query: str) -> str:
+    """The uppercased RETURN projection, without trailing ORDER BY / LIMIT."""
+    span = _return_clause_span(cypher_query)
+    if span is None:
         return ""
-    projection = upper[marker + len(cs.CYPHER_RETURN_KEYWORD) :]
-    if cut := _POST_RETURN_RE.search(projection):
-        projection = projection[: cut.start()]
-    return projection.strip()
+    start, end = span
+    return cypher_query[start:end].upper()
 
 
 def _looks_like_a_qualified_name(value: str) -> bool:
@@ -1338,9 +1522,17 @@ def _scope_refusal(
     # cross-project read against the shared graph. The rows never reached
     # the caller, but the database served them, which is the part a caller
     # can neither see nor undo.
-    if project_name is None or (
-        evidence := requires_project_evidence(cypher_query, project_name)
-    ):
+    if project_name is None:
+        return None
+    if has_duplicate_return_columns(cypher_query):
+        message = cs.MCP_RUN_CYPHER_DUPLICATE_COLUMN
+        return QueryGraphData(
+            query_used=cypher_query,
+            results=[],
+            summary=message,
+            error=message,
+        )
+    if evidence := requires_project_evidence(cypher_query, project_name):
         return None
     message = unscopeable_message(evidence, project_name)
     # `error` as well as `summary`: MCP callers distinguish a refusal from a
@@ -1393,6 +1585,19 @@ async def _run_query(
     return await _fetch(ingestor, attempt.query)
 
 
+def _scope_query_results(
+    outcome: list[ResultRow], cypher_query: str, project_name: str | None
+) -> list[ResultRow]:
+    if project_name is None:
+        return outcome
+    required_qn_keys = requires_project_evidence(
+        cypher_query, project_name
+    ).required_qn_keys
+    return scope_rows_to_project(
+        outcome, project_name, required_qn_keys=required_qn_keys
+    )
+
+
 def create_query_tool(
     ingestor: ReadOnlyQueryProtocol,
     cypher_gen: CypherQueryGenerator,
@@ -1418,7 +1623,7 @@ def create_query_tool(
             # Before the row cap and the token truncation, so a scoped query
             # spends its budget on rows the caller can actually use rather
             # than on another project's rows that are about to be dropped.
-            results = scope_rows_to_project(outcome, project_name)
+            results = _scope_query_results(outcome, cypher_query, project_name)
 
             total_count = len(results)
             if total_count > settings.QUERY_RESULT_ROW_CAP:

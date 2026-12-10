@@ -180,14 +180,23 @@ class TestDirPruning:
     def test_excluded_dir_stays_pruned_despite_unignore(
         self, exclude: str, unignore: str, dirname: str
     ) -> None:
-        updater = self._updater(frozenset({exclude}), frozenset({unignore}))
-        assert not updater._should_keep_dir(dirname, "")
+        from codebase_rag import engine_frame
+
+        rules = engine_frame.new_ignore_rules(
+            frozenset({exclude}), frozenset({unignore})
+        )
+        assert rules is not None
+        assert not rules.should_keep_dir(dirname, "")
 
     def test_builtin_pruned_dir_kept_when_unignore_targets_beneath(self) -> None:
-        updater = self._updater(None, frozenset({"bin/keep.py"}))
-        assert updater._should_keep_dir("bin", "")
-        updater_none = self._updater(None, None)
-        assert not updater_none._should_keep_dir("bin", "")
+        from codebase_rag import engine_frame
+
+        rules = engine_frame.new_ignore_rules(None, frozenset({"bin/keep.py"}))
+        rules_none = engine_frame.new_ignore_rules(None, None)
+        assert rules is not None
+        assert rules_none is not None
+        assert rules.should_keep_dir("bin", "")
+        assert not rules_none.should_keep_dir("bin", "")
 
 
 class TestDirectoryStructureRescue:
@@ -427,7 +436,7 @@ class TestVcsMetadataLeavesAnOlderGraph:
         )
 
     def test_an_older_index_loses_its_metadata_folders_on_the_next_sync(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path
     ) -> None:
         # The walk rule is a fingerprint input, so an upgrade that changes it
         # makes the next sync re-parse and prune rather than take the in-sync
@@ -439,9 +448,18 @@ class TestVcsMetadataLeavesAnOlderGraph:
         for folder in ("hooks", "objects/12", "refs/heads"):
             (repo / ".git" / folder).mkdir(parents=True)
         store = _StatefulIngestor()
-        with monkeypatch.context() as old_rule:
-            old_rule.setattr(cs, "VCS_METADATA_DIRS", frozenset())
-            self._index(repo, store)
+        self._index(repo, store)
+        # Seed the graph with the `.git` Folders an older build before #3642
+        # would have written, leaving the checkout state untouched so only the
+        # older parser fingerprint forces the next sync to re-parse and prune.
+        parsers, queries = load_parsers()
+        GraphUpdater(
+            ingestor=store,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            unignore_paths=frozenset({".git"}),
+        ).factory.structure_processor.identify_structure()
         assert ".git/objects/12" in _folder_paths(store)
         self._stamp_an_older_parser(repo)
 
