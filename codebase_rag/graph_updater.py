@@ -2724,6 +2724,7 @@ class GraphUpdater:
         link = go_engine.go_link(
             held,
             {qn: imports[qn] for qn in go_modules if qn in imports},
+            go_engine.other_definitions(self._go_registries()),
             go_engine.GoFacts(
                 implements=dp.go_implements,
                 analysed_roots=dp.go_analysed_roots,
@@ -3187,8 +3188,8 @@ class GraphUpdater:
                             index, key, cs.SupportedLanguage.PYTHON
                         )
                     )
-        dp = self.factory.definition_processor
         imports = self.factory.import_processor
+        into = self._go_registries()
         parts, self._go_engine_index = go_engine.go_index(
             self.repo_path,
             self.project_name,
@@ -3197,22 +3198,26 @@ class GraphUpdater:
             imports.go_module_paths,
             self.exclude_paths,
             self.unignore_paths,
+            go_engine.held_names(into),
         )
-        go_engine.hand_back(
-            parts,
-            go_engine.GoRegistries(
-                modules=dp.module_qn_to_file_path,
-                registry=self.function_registry,
-                import_processor=imports,
-                parents=dp.class_inheritance,
-                packages=dp.go_package_names,
-                methods=dp.go_methods,
-                return_types=dp.go_function_return_types,
-                builds=dp.go_builds,
-                interfaces=dp.go_interfaces,
-                class_owners=dp.class_owner_module,
-                locations=dp.function_locations,
-            ),
+        go_engine.hand_back(parts, into)
+
+    def _go_registries(self) -> go_engine.GoRegistries:
+        """The run's registries the Go engine's hand-back writes into, and
+        what its link reads other languages' definitions from."""
+        dp = self.factory.definition_processor
+        return go_engine.GoRegistries(
+            modules=dp.module_qn_to_file_path,
+            registry=self.function_registry,
+            import_processor=self.factory.import_processor,
+            parents=dp.class_inheritance,
+            packages=dp.go_package_names,
+            methods=dp.go_methods,
+            return_types=dp.go_function_return_types,
+            builds=dp.go_builds,
+            interfaces=dp.go_interfaces,
+            class_owners=dp.class_owner_module,
+            locations=dp.function_locations,
         )
 
     def _restore_reached_import_state(self, carried: Sequence[ResultRow] = ()) -> None:

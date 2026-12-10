@@ -247,6 +247,27 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
             "func (self *T) B() { self.next.A() }\n\nfunc (t *T) C() { t.next.next.B() }\n"
         ),
     },
+    # `Core.cs`'s `namespace Util` holds `demo.Core.Util.<name>` under Go's
+    # module of `Core/Util.go` (#3944 review), so Go's `Helper` and `T` are
+    # their `@line` variants, and Python's resolver reads its one registry.
+    "held_function": {
+        "Core.cs": "namespace Util {\n    public class Helper {}\n}\n",
+        "Core/Util.go": (
+            "package util\n\nfunc Helper() {}\n\nfunc Use() {\n\tHelper()\n}\n"
+        ),
+        "Core/x.go": "package util\n\nfunc Other() {\n\tHelper()\n\tf := Helper\n\tf()\n}\n",
+    },
+    # No method hangs off `T`: Python's receiver placement names them
+    # otherwise than step 4's, which is step 4's to settle.
+    "held_type": {
+        "Core.cs": "namespace Util {\n    public class T {}\n}\n",
+        "Core/Util.go": (
+            "package util\n\ntype T struct{ N int }\n\n"
+            "func New() T { return T{} }\n\n"
+            "func Use() *T {\n\tvar t T\n\t_ = t\n\treturn &T{N: 1}\n}\n"
+        ),
+        "Core/x.go": "package util\n\nfunc Other() T { return T{N: 2} }\n",
+    },
 }
 
 
@@ -509,7 +530,7 @@ def _engine_calls(repo: Path, threads: int) -> GoCallParts:
         parts, held = go_engine.go_index(
             repo, _PROJECT, dict(files), claims, [], None, None
         )
-        go_engine.go_link(held, parts.imports, go_engine.GoFacts((), (), (), ()))
+        go_engine.go_link(held, parts.imports, (), go_engine.GoFacts((), (), (), ()))
         return go_engine.go_calls(
             held,
             [claim.rel_path for claim in claims],
@@ -571,7 +592,7 @@ files = sorted((p.relative_to(repo).as_posix(), p) for p in repo.rglob("*") if p
 claims = [engine_frame.ModuleClaim(i, rel, cs.SupportedLanguage.GO)
           for i, (rel, _p) in enumerate(files) if rel.endswith(cs.EXT_GO)]
 parts, held = go_engine.go_index(repo, "demo", dict(files), claims, [], None, None)
-go_engine.go_link(held, parts.imports, go_engine.GoFacts((), (), (), ()))
+go_engine.go_link(held, parts.imports, (), go_engine.GoFacts((), (), (), ()))
 found = go_engine.go_calls(held, [c.rel_path for c in claims], go_engine.GoCallFacts({}, (), ()))
 lines = [repr(row) for file in found.files for row in file.rows]
 lines += [repr((file.path, file.module_qn, list(file.unresolved))) for file in found.files]
