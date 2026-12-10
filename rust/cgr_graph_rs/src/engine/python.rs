@@ -833,22 +833,24 @@ impl PyEngine {
             checked_files: checked.into_iter().collect(),
             compared,
         };
-        let found = py.detach(|| {
+        let (found, others) = py.detach(|| {
             let others = link::Others::new(&index.index, others);
-            link::link(
+            let found = link::link(
                 &index.index,
                 &index.root,
                 &index.project_name,
                 &imports,
                 &others,
                 &facts,
-            )
+            );
+            (found, others)
         });
         let tuple = go_link_tuple(py, &found)?;
         if let Ok(mut held) = index.linked.lock() {
             *held = Some(std::sync::Arc::new(Linked {
                 link: found,
                 imports,
+                others,
             }));
         }
         Ok(tuple)
@@ -904,6 +906,7 @@ impl PyEngine {
                 root: &index.root,
                 project: &index.project_name,
                 imports: &linked.imports,
+                others: &linked.others,
                 facts: &facts,
                 checked_files: &checked,
             };
@@ -1204,10 +1207,12 @@ pub struct PyGoIndex {
     linked: std::sync::Mutex<Option<std::sync::Arc<Linked>>>,
 }
 
-/// What stage 6 hands stage 7: the link and the run's Go import maps.
+/// What stage 6 hands stage 7: the link, the run's Go import maps and what
+/// other languages hold under the Go modules' names.
 struct Linked {
     link: link::Link,
     imports: HashMap<String, HashMap<String, String>>,
+    others: link::Others,
 }
 
 /// What `go_calls` says when stage 6 has not run on the index.

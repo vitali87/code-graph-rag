@@ -466,20 +466,21 @@ def held_names(into: GoRegistries) -> list[HeldName]:
 
 
 def other_definitions(into: GoRegistries) -> list[tuple[str, str]]:
-    """What other languages hold directly under a Go module's name, each
-    `(qualified name, label)`, as the run's registry holds it at stage 6.
-    Python's link finds a declaration by name and reads its label in that
-    one registry, so a C# class `proj.Core.Util.Reader` of `namespace Util`
-    in `Core.cs` is a declaration of Go's package of `Core/Util.go` to it:
-    an embed `Reader` there means it as well as Go's own. The engine's link
-    takes them in (`link::Others`) and drops any it registered itself."""
+    """What other languages hold under a Go module's name, each `(qualified
+    name, label)`, as the run's registry holds it at stage 6. Python's link
+    and call pass find a definition by name and read its label in that one
+    registry, so a C# class `proj.Core.Util.Reader` of `namespace Util` in
+    `Core.cs` is a declaration of Go's package of `Core/Util.go` to them: an
+    embed `Reader` there means it as well as Go's own, and a call `Reader()`
+    in `Core/Util.go` names it. The engine takes them in (`link::Others`)
+    and drops any it registered itself."""
     go_modules = _go_modules(into)
     declared = _declared_in(into, go_modules)
     return [
         (qn, label)
         for module_qn in sorted(go_modules)
         for qn, label in into.registry.find_with_prefix(module_qn)
-        if qn not in declared and qn.rpartition(cs.SEPARATOR_DOT)[0] == module_qn
+        if qn not in declared
     ]
 
 

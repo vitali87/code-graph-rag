@@ -170,6 +170,7 @@ fn run(root: &PathBuf, threads: usize) -> (ProjectIndex, Link, Calls) {
         root,
         project: PROJECT,
         imports: &imports,
+        others: &Others::default(),
         facts: &facts,
         checked_files: &checked,
     };
