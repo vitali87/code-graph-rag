@@ -216,11 +216,13 @@ _UNRESOLVABLE_PATH_ERRORS = (OSError, RuntimeError, ValueError)
 
 def _resolve(path: Path) -> Path:
     # From 3.13 Path.resolve no longer raises on a loop: it returns one of the
-    # loop's own links unresolved. A result that is still a symlink is that
-    # loop, so it raises here as 3.12 does, and a loop gets the same verdict
-    # on every supported interpreter.
+    # loop's own links unresolved. A result that is still a symlink, or sits
+    # beneath one (`loop/sub`), is that loop, so it raises here as 3.12 does,
+    # and a loop gets the same verdict on every supported interpreter.
+    # os.path.islink instead of Path.is_symlink: before 3.14 Path.is_symlink
+    # raises ENAMETOOLONG on an overlong component instead of returning False.
     resolved = path.resolve()
-    if resolved.is_symlink():
+    if any(os.path.islink(part) for part in (resolved, *resolved.parents)):
         raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
     return resolved
 
@@ -2655,8 +2657,10 @@ def _option_value_escapes(arg: str, root: Path) -> bool:
 
 
 def _escapes_root(candidate: Path, root: Path) -> bool:
-    if not os.path.lexists(candidate):
-        return False
+    # Resolve even when `candidate` does not exist on disk: a path through an
+    # escaping symlink to a missing or non-directory child (`linked_file/{`,
+    # `linked_dir/missing`) makes os.path.lexists return False while still
+    # resolving outside `root` (fuzz_shell_command).
     try:
         return not _resolve(candidate).is_relative_to(root)
     except _UNRESOLVABLE_PATH_ERRORS:

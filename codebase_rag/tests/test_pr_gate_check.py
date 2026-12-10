@@ -1852,6 +1852,16 @@ class TestAggregatedJobsCoversEveryDeclaredDependency:
             == "Unit Tests"
         )
 
+    def test_the_sharded_integration_matrix_cell_resolves_to_integration_tests(
+        self,
+    ) -> None:
+        assert (
+            check_pr_gated.aggregated_job_for(
+                "Integration Tests (ubuntu-latest, shard 1/2)"
+            )
+            == "Integration Tests"
+        )
+
     def test_a_missing_dependency_still_running_counts_as_pending(self) -> None:
         """The consequence of the omission, not just the omission."""
         rollup = [

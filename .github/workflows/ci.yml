@@ -356,9 +356,17 @@ jobs:
           uv run --no-sync pytest -n auto -m "not integration" --tb=short
 
   test-integration:
-    name: Integration Tests (ubuntu-latest)
+    name: Integration Tests (ubuntu-latest, shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Sequential pytest against one Memgraph container reached 24-25 min
+    # against the 25 min cap and cancelled healthy runs at 99%. Splitting into
+    # halves with `--shard` gives each job its own container and cuts wall time
+    # roughly in half while keeping every integration test gated.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
 
     steps:
       - name: Checkout code
@@ -407,8 +415,9 @@ jobs:
         env:
           MEMGRAPH_HOST: localhost
           MEMGRAPH_PORT: 7687
+          COVERAGE_CORE: sysmon
         run: |
-          uv run pytest -m "integration" -v --tb=short --cov=codebase_rag --cov-report=xml --cov-report=term
+          uv run pytest -m "integration" -v --tb=short --shard ${{ matrix.shard }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
       - name: Upload coverage to Codecov
         if: always()
