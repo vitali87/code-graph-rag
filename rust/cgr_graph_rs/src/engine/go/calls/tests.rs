@@ -66,7 +66,7 @@ fn calls_holding(
 }
 
 /// `calls_holding`, listing each file's callers when `io`.
-pub(super) fn calls_with(
+fn calls_with(
     threads: usize,
     name: &str,
     files: &[(&str, &str)],

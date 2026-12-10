@@ -204,7 +204,27 @@ IO_CORNERS: dict[str, dict[str, str]] = {
             "}\n"
         ),
     },
+    # `Core.cs`'s `namespace Util` holds `demo.Core.Util.Helper` under Go's
+    # module of `Core/Util.go`, so Go's `Helper` is its `@line` variant, a
+    # caller that writes and a callee another file of the package hands a
+    # value; `Use`'s `Helper(...)`, in its own file, names the C# class, as
+    # Python's one registry does (step 4's naming, step 7's calls).
+    "held_names": {
+        "Core.cs": "namespace Util {\n    public class Helper {}\n}\n",
+        "Core/Util.go": (
+            'package util\n\nimport "os"\n\n'
+            "func Helper(s string) {\n"
+            '\tos.WriteFile("held.txt", []byte(s), 0o600)\n}\n\n'
+            'func Use() {\n\tHelper(os.Getenv("A"))\n}\n'
+        ),
+        "Core/x.go": (
+            'package util\n\nimport "os"\n\n'
+            'func Other() {\n\tHelper(os.Getenv("B"))\n}\n'
+        ),
+    },
 }
+_HELD_CLASS = "demo.Core.Util.Helper"
+_HELD_FUNCTION = f"{_HELD_CLASS}@5"
 
 
 @pytest.fixture(autouse=True)
@@ -272,6 +292,33 @@ class TestTheIoGroupsViewIsPythons:
         assert called.callers(rust.updater)
         # The corner must keep exercising the group.
         assert _io_lines(python.graph)
+        _assert_same(python, rust)
+
+    def test_a_held_name_is_listed_and_keyed_as_pythons_call_pass_names_it(
+        self, tmp_path: Path, called: Calls
+    ) -> None:
+        repo = _write(tmp_path / "repo", IO_CORNERS["held_names"])
+
+        python, rust = _both(repo, tmp_path)
+
+        listed = {
+            caller.qualified_name: {
+                callee for callee, _ in caller.callees.values() if callee is not None
+            }
+            for caller in called.callers(rust.updater)
+        }
+        assert _HELD_FUNCTION in listed, sorted(listed)
+        assert listed["demo.Core.Util.Use"] >= {(cs.NodeLabel.CLASS, _HELD_CLASS)}
+        assert listed["demo.Core.x.Other"] >= {(cs.NodeLabel.FUNCTION, _HELD_FUNCTION)}
+        # The writer's edge, and the value `Other` hands it, are keyed by
+        # the name Python's call pass gives `Helper`.
+        held = [
+            line for line in _io_lines(python.graph) if f'"{_HELD_FUNCTION}"' in line
+        ]
+        assert {line.split("\t")[1] for line in held} == {
+            cs.RelationshipType.WRITES_TO,
+            cs.RelationshipType.FLOWS_TO,
+        }, _io_lines(python.graph)
         _assert_same(python, rust)
 
     def test_on_every_go_snippet_the_tests_write(
