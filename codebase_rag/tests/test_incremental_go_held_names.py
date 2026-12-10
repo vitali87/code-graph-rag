@@ -22,7 +22,7 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag.checkout_state import state_file
 from codebase_rag.function_registry import FunctionRegistryTrie
-from codebase_rag.name_partners import NamePartners, go_declared_names
+from codebase_rag.name_partners import NamePartners
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.test_incremental_interface_skip import (
     _diff,
@@ -360,64 +360,34 @@ _STORED = [
 ]
 
 
+def _partners(*touched: str) -> NamePartners:
+    return NamePartners("proj", _WALKED, _STORED, frozenset(touched))
+
+
 def test_a_file_sharing_a_stored_name_with_a_changed_file_is_its_partner() -> None:
     # Whatever the language, and whichever holds the plain name: the name
     # comes back to the other once the changed file's goes.
-    partners = NamePartners("proj", _WALKED, _STORED)
-    assert partners.partners({"Core/Util/T.go"}, {}) == {"Core/methods.go"}
+    partners = _partners("Core/Util/T.go")
+    assert partners.partners() == {"Core/methods.go"}
     assert partners.entangled == {"Core/Util/T.go", "Core/methods.go"}
-    assert NamePartners("proj", _WALKED, _STORED).partners({"Core/Util.go"}, {}) == {
-        "Core.cs"
-    }
+    assert _partners("Core/Util.go").partners() == {"Core.cs"}
+    assert _partners("Core/x.go", "README.md").partners() == set()
 
 
-def test_a_name_a_go_file_declares_now_finds_its_holder() -> None:
-    # `func M` added to `Core/Util/T.go`: only what sits under its module,
-    # spelled by what it declares, is looked for.
-    partners = NamePartners("proj", _WALKED, _STORED)
-    declared = {"Core/Util/T.go": frozenset({"M"})}
-    without_m = [row for row in _STORED if row[cs.KEY_PATH] != "Core/Util/T.go"]
-    assert NamePartners("proj", _WALKED, without_m).partners(
-        {"Core/Util/T.go"}, declared
-    ) == {"Core/methods.go"}
-    assert partners.partners({"Core/Util/T.go"}, {"Core/Util/T.go": frozenset()}) == {
+def test_only_a_file_with_another_files_name_under_its_module_is_probed() -> None:
+    touched = ("Core/Util/T.go", "Core/x.go", "Other.cs", "Core.cs")
+    assert _partners(*touched).to_probe(touched) == ["Core/Util/T.go", "Core.cs"]
+
+
+def test_a_held_name_a_probed_file_takes_brings_in_its_holder() -> None:
+    partners = _partners("Core/Util/T.go")
+    held = partners.held({"Core/Util/T.go"})
+    assert "proj.Core.Util.T.M@3" in held
+    assert "proj.Core.Util.T.M" not in held
+    assert partners.holders({"proj.Core.Util.T.M"}, {"Core/Util/T.go"}) == {
         "Core/methods.go"
     }
-    assert (
-        NamePartners("proj", _WALKED, without_m).partners(
-            {"Core/Util/T.go"}, {"Core/Util/T.go": frozenset({"N"})}
-        )
-        == set()
-    )
-
-
-def test_a_file_in_another_language_brings_in_the_go_files_under_it() -> None:
-    assert NamePartners("proj", _WALKED, []).partners({"Core.cs"}, {}) == {
-        "Core/methods.go",
-        "Core/Util.go",
-        "Core/x.go",
-        "Core/Util/T.go",
-    }
-    # A Go file's only names under another Go module are receiver methods,
-    # which register after every function and type and take neither's name.
-    assert NamePartners("proj", _WALKED, []).partners({"Core/Util.go"}, {}) == set()
-    assert (
-        NamePartners("proj", _WALKED, []).partners({"Other.cs", "README.md"}, {})
-        == set()
-    )
-
-
-def test_a_go_file_declares_its_functions_types_and_methods() -> None:
-    parsers, _ = load_parsers()
-    if cs.SupportedLanguage.GO not in parsers:
-        pytest.skip("go parser not available")
-    source = (
-        b"package util\n\ntype T struct{}\n\ntype I interface {\n\tRun()\n}\n\n"
-        b"func (T) M() {}\n\nfunc F() {\n\ttype Local int\n\tg := func() {}\n"
-        b"\t_ = g\n}\n"
-    )
-    tree = parsers[cs.SupportedLanguage.GO].parse(source)
-    assert go_declared_names(tree.root_node) == {"T", "I", "Run", "M", "F", "Local"}
+    assert partners.entangled == {"Core/Util/T.go", "Core/methods.go"}
 
 
 def test_a_name_an_unparsed_file_holds_takes_the_line_variant() -> None:
@@ -430,6 +400,7 @@ def test_a_name_an_unparsed_file_holds_takes_the_line_variant() -> None:
         "proj.Core.Util.Helper",
         "proj.Core.Util.Helper@4",
     ]
+    assert registry.held_taken() == {"proj.Core.Util.Helper"}
     # Lifted once the graph is read back: the holder is an entry by then.
     registry.hold_unparsed(frozenset())
     assert registry.register_unique_qn("proj.Core.Util.Use", 6) == (
