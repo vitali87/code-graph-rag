@@ -225,23 +225,21 @@ impl<'a> View<'a> {
     /// dotted suffix matches whole trailing parts.
     pub fn ending_with(&self, suffix: &str) -> Vec<String> {
         if suffix.contains(DOT) {
-            let tail = format!("{DOT}{suffix}");
-            return self
-                .sorted_names
-                .iter()
-                .filter(|qn| qn.ends_with(&tail))
-                .cloned()
-                .collect();
+            return self.with_prefix_and_suffix("", suffix);
         }
-        let mut found: Vec<String> = self
-            .index
-            .registry
-            .named(suffix)
-            .chain(self.other_named.get(suffix).into_iter().flatten())
-            .cloned()
-            .collect();
+        let mut found: Vec<String> = self.named(suffix).cloned().collect();
         found.sort();
         found
+    }
+
+    /// The names found by `name` (`simple_name_lookup[name]`): every
+    /// registered name and other language's whose last part is `name`,
+    /// among others, unsorted.
+    fn named(&self, name: &str) -> impl Iterator<Item = &String> {
+        self.index
+            .registry
+            .named(name)
+            .chain(self.other_named.get(name).into_iter().flatten())
     }
 
     /// `find_with_prefix`: the names at or under `prefix`, part by part.
@@ -259,13 +257,23 @@ impl<'a> View<'a> {
             .collect()
     }
 
-    /// `find_with_prefix_and_suffix`.
+    /// `find_with_prefix_and_suffix`, sorted: a name ending with `.suffix`
+    /// has the suffix's last part as its own, so only the names found by
+    /// that part are read (`_find_with_prefix_and_suffix_indexed`), never
+    /// the whole package.
     pub fn with_prefix_and_suffix(&self, prefix: &str, suffix: &str) -> Vec<String> {
         let tail = format!("{DOT}{suffix}");
-        self.with_prefix(prefix)
-            .into_iter()
-            .filter(|qn| qn.ends_with(&tail))
-            .collect()
+        let under = format!("{prefix}{DOT}");
+        let mut found: Vec<String> = self
+            .named(last(suffix))
+            .filter(|qn| {
+                qn.ends_with(&tail)
+                    && (prefix.is_empty() || qn.as_str() == prefix || qn.starts_with(&under))
+            })
+            .cloned()
+            .collect();
+        found.sort();
+        found
     }
 
     /// `has_prefix`.

@@ -881,3 +881,38 @@ fn a_sibling_file_s_result_types_each_package_s_locals() {
         assert!(has(&found, edge), "{edge}: {:?}", edges(&found));
     }
 }
+
+// A factory in a chain is its package's function of that name: not a
+// method of it, nor a subpackage's (#3950 review).
+
+#[test]
+fn a_factory_in_a_chain_is_its_package_s_function_by_name() {
+    let files = [
+        (
+            "q/f.go",
+            "package q\n\ntype T struct{}\n\nfunc (t *T) Run() {}\n\n\
+             func Factory() *T { return &T{} }\n\n\
+             type W struct{}\n\nfunc (w *W) Run() {}\n\nfunc (w *W) Factory() *W { return w }\n",
+        ),
+        (
+            "q/use.go",
+            "package q\n\nfunc Use() {\n\tFactory().Run()\n}\n",
+        ),
+        (
+            "q/sub/f.go",
+            "package sub\n\ntype V struct{}\n\nfunc (v *V) Run() {}\n\n\
+             func Factory() *V { return &V{} }\n",
+        ),
+    ];
+    let found = calls("factory_suffix", &files);
+
+    assert!(
+        has(&found, "proj.q.use.Use -CALLS-> proj.q.f.T.Run [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(!edges(&found)
+        .iter()
+        .any(|edge| edge.starts_with("proj.q.use.Use")
+            && (edge.contains("V.Run") || edge.contains("W.Run"))));
+}

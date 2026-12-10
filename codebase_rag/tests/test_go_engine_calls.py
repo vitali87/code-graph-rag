@@ -274,6 +274,20 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
         ),
         "b/use.go": "package b\n\nfunc Use() {\n\tx := New()\n\tx.Run()\n}\n",
     },
+    # A factory in a chain is its package's function of that name: not a
+    # method of it, nor a subpackage's (PR #3950 review).
+    "factory_suffix": {
+        "q/f.go": (
+            "package q\n\ntype T struct{}\n\nfunc (t *T) Run() {}\n\n"
+            "func Factory() *T { return &T{} }\n\ntype W struct{}\n\n"
+            "func (w *W) Run() {}\n\nfunc (w *W) Factory() *W { return w }\n"
+        ),
+        "q/use.go": "package q\n\nfunc Use() {\n\tFactory().Run()\n}\n",
+        "q/sub/f.go": (
+            "package sub\n\ntype V struct{}\n\nfunc (v *V) Run() {}\n\n"
+            "func Factory() *V { return &V{} }\n"
+        ),
+    },
     # Two builds' bodies of one method on a shared type: the second is
     # `T.M@3`, but Python records a receiver method's location at its name
     # alone and its call pass looks the caller up at `func`, so both bodies'
