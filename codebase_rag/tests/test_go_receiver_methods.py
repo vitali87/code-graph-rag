@@ -242,6 +242,7 @@ def test_container_resolution_uses_directory_for_disambiguated_modules() -> None
             "proj.svc.ops": "shapes",
             "proj.svc.types.go": "shapes",
         }
+        class_owner_module = {"proj.svc.types.go.Point": "proj.svc.types.go"}
 
         def _get_docstring(self, node: object, language: object) -> str | None:
             return None
