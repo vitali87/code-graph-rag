@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use crate::engine::go::builds::{all_of, any_of, decide, file_constraint, holds_wherever, Expr};
 use crate::engine::go::index::{is_test_file, stem, Location, MethodSpec};
@@ -18,6 +18,8 @@ use crate::engine::go::interfaces::Signature as LinkSignature;
 use crate::engine::go::link::{strip_dup_marker, Link, Others};
 use crate::engine::merge::registry::{container_of, last_part};
 use crate::engine::merge::{Label, ProjectIndex};
+
+use super::resolve::{free_functions, protocol_impls, FreeFunctions};
 
 pub(crate) const DOT: char = '.';
 pub(crate) const PATH_SEPARATOR: char = '/';
@@ -78,6 +80,11 @@ pub struct View<'a> {
     pub shadows: HashMap<String, HashSet<String>>,
     /// The constraints decided so far, per set of constraints.
     decided: Mutex<HashMap<BTreeSet<Expr>, Option<bool>>>,
+    /// The resolver's tables of the whole index, built at the first file
+    /// that asks and read by every file after (`free_functions`,
+    /// `protocol_impls`).
+    free_functions: OnceLock<FreeFunctions>,
+    protocol_impls: OnceLock<HashMap<String, String>>,
 }
 
 impl<'a> View<'a> {
@@ -178,7 +185,19 @@ impl<'a> View<'a> {
                 .map(|(scope, names)| (scope.clone(), names.iter().cloned().collect()))
                 .collect(),
             decided: Mutex::new(HashMap::new()),
+            free_functions: OnceLock::new(),
+            protocol_impls: OnceLock::new(),
         }
+    }
+
+    /// Go's free functions by package and name, with their first results.
+    pub fn free_functions(&self) -> &FreeFunctions {
+        self.free_functions.get_or_init(|| free_functions(self))
+    }
+
+    /// The protocol each class implements by name.
+    pub fn protocol_impls(&self) -> &HashMap<String, String> {
+        self.protocol_impls.get_or_init(|| protocol_impls(self))
     }
 
     // The function registry.

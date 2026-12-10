@@ -852,3 +852,32 @@ fn a_file_it_cannot_read_again_is_named_unreadable() {
         .any(|edge| edge.starts_with("proj.p.b.")));
     assert!(calls("readable", &files).unreadable.is_empty());
 }
+
+// A sibling file's result types each package's local, from the one table
+// of free functions a run builds (#3950 review).
+
+#[test]
+fn a_sibling_file_s_result_types_each_package_s_locals() {
+    let files = [
+        (
+            "a/new.go",
+            "package a\n\ntype T struct{}\n\nfunc (t *T) Run() {}\n\nfunc New() *T { return nil }\n",
+        ),
+        ("a/use.go", "package a\n\nfunc Use() {\n\tx := New()\n\tx.Run()\n}\n"),
+        (
+            "b/new.go",
+            "package b\n\ntype U struct{}\n\nfunc (u *U) Run() {}\n\nfunc New() *U { return nil }\n",
+        ),
+        ("b/use.go", "package b\n\nfunc Use() {\n\tx := New()\n\tx.Run()\n}\n"),
+        ("b/more.go", "package b\n\nfunc More() {\n\ty := New()\n\ty.Run()\n}\n"),
+    ];
+    let found = calls("sibling_results", &files);
+
+    for edge in [
+        "proj.a.use.Use -CALLS-> proj.a.new.T.Run [exact]",
+        "proj.b.use.Use -CALLS-> proj.b.new.U.Run [exact]",
+        "proj.b.more.More -CALLS-> proj.b.new.U.Run [exact]",
+    ] {
+        assert!(has(&found, edge), "{edge}: {:?}", edges(&found));
+    }
+}

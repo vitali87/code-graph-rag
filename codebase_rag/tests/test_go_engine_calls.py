@@ -260,6 +260,20 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
         ),
         "Core/x.go": "package util\n\nfunc Other() {\n\tHelper()\n\tf := Helper\n\tf()\n}\n",
     },
+    # A sibling file's result types each package's local, from the one
+    # table of free functions a run builds (PR #3950 review).
+    "sibling_results": {
+        "a/new.go": (
+            "package a\n\ntype T struct{}\n\nfunc (t *T) Run() {}\n\n"
+            "func New() *T { return nil }\n"
+        ),
+        "a/use.go": "package a\n\nfunc Use() {\n\tx := New()\n\tx.Run()\n}\n",
+        "b/new.go": (
+            "package b\n\ntype U struct{}\n\nfunc (u *U) Run() {}\n\n"
+            "func New() *U { return nil }\n"
+        ),
+        "b/use.go": "package b\n\nfunc Use() {\n\tx := New()\n\tx.Run()\n}\n",
+    },
     # Two builds' bodies of one method on a shared type: the second is
     # `T.M@3`, but Python records a receiver method's location at its name
     # alone and its call pass looks the caller up at `func`, so both bodies'

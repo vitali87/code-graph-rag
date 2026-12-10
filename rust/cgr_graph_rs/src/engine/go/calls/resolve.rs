@@ -67,13 +67,11 @@ pub struct Resolver<'v, 'a> {
     cache: HashMap<String, (Option<Callee>, Resolution)>,
     /// `go_local_scopes`: each caller's local names and their spans.
     pub local_scopes: HashMap<String, HashMap<String, Vec<(usize, usize)>>>,
-    protocol_impls: Option<HashMap<String, String>>,
-    free_fn_index: Option<FreeFunctions>,
 }
 
-/// Go's free functions by (package folder, name): each declaration's
-/// (first result, whether it is in a test file) and its qualified names.
-type FreeFunctions = HashMap<(String, String), Vec<((Option<String>, bool), Vec<String>)>>;
+/// Go's free functions by (package, name): for each (package clause,
+/// whether in an external test package), the first results declared.
+pub type FreeFunctions = HashMap<(String, String), Vec<((Option<String>, bool), Vec<String>)>>;
 
 impl<'v, 'a> Resolver<'v, 'a> {
     pub fn new(view: &'v View<'a>) -> Resolver<'v, 'a> {
@@ -82,8 +80,6 @@ impl<'v, 'a> Resolver<'v, 'a> {
             last_resolution: Resolution::Exact,
             cache: HashMap::new(),
             local_scopes: HashMap::new(),
-            protocol_impls: None,
-            free_fn_index: None,
         }
     }
 
@@ -211,10 +207,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
             return Some((label, qn));
         };
         let (class_qn, method_name) = (&qn[..dot], &qn[dot + 1..]);
-        let impls = self
-            .protocol_impls
-            .get_or_insert_with(|| protocol_impls(self.view));
-        let Some(impl_qn) = impls.get(class_qn) else {
+        let Some(impl_qn) = self.view.protocol_impls().get(class_qn) else {
             return Some((label, qn));
         };
         let redirected = format!("{impl_qn}{DOT}{method_name}");
@@ -1496,29 +1489,11 @@ impl<'v, 'a> Resolver<'v, 'a> {
 
     /// `_go_file_package` (`file_package_qn`).
     pub fn go_file_package(&self, module_qn: &str) -> String {
-        match self.view.module_path(module_qn) {
-            Some(path) => {
-                let mut package = self.view.project.to_owned();
-                for part in folder(path).split('/').filter(|part| !part.is_empty()) {
-                    package.push(DOT);
-                    package.push_str(part);
-                }
-                package
-            }
-            None => container_of_or_empty(module_qn).to_owned(),
-        }
+        file_package(self.view, module_qn)
     }
 
     fn go_external_test(&self, module_qn: &str) -> bool {
-        let stem = match self.view.module_path(module_qn) {
-            Some(path) => file_stem(path).to_owned(),
-            None => last(module_qn).to_owned(),
-        };
-        stem.ends_with(TEST_SUFFIX)
-            && self
-                .view
-                .package(module_qn)
-                .is_some_and(|clause| clause.ends_with(TEST_SUFFIX))
+        external_test(self.view, module_qn)
     }
 
     /// `_go_span_type`.
@@ -1535,7 +1510,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
 
     /// `_infer_go_call_return_type`.
     pub fn go_call_return_type(
-        &mut self,
+        &self,
         segments: &[String],
         module_qn: &str,
         var_types: &Locals,
@@ -1572,7 +1547,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
         (!return_type.contains(DOT)).then(|| return_type.to_owned())
     }
 
-    fn go_free_fn_return_type(&mut self, name: &str, module_qn: &str) -> Option<String> {
+    fn go_free_fn_return_type(&self, name: &str, module_qn: &str) -> Option<String> {
         if let Some(hit) = self
             .view
             .first_result(&format!("{module_qn}{DOT}{name}"))
@@ -1592,37 +1567,12 @@ impl<'v, 'a> Resolver<'v, 'a> {
     }
 
     fn go_package_fn_return_type(
-        &mut self,
+        &self,
         package_qn: &str,
         name: &str,
         admits: impl Fn(Option<&str>, bool) -> bool,
     ) -> Option<String> {
-        if self.free_fn_index.is_none() {
-            let mut index: FreeFunctions = HashMap::new();
-            for (qn, return_type) in &self.view.index.go.return_types {
-                let Some(at) = qn.rfind(DOT) else { continue };
-                let (module_qn, fn_name) = (&qn[..at], &qn[at + 1..]);
-                let package = self.go_file_package(module_qn);
-                if package.is_empty() {
-                    continue;
-                }
-                let scope = (
-                    self.view.package(module_qn).map(str::to_owned),
-                    self.go_external_test(module_qn),
-                );
-                let by_clause = index.entry((package, fn_name.to_owned())).or_default();
-                match by_clause.iter_mut().find(|(held, _)| *held == scope) {
-                    Some((_, types)) => {
-                        if !types.contains(return_type) {
-                            types.push(return_type.clone());
-                        }
-                    }
-                    None => by_clause.push((scope, vec![return_type.clone()])),
-                }
-            }
-            self.free_fn_index = Some(index);
-        }
-        let index = self.free_fn_index.as_ref()?;
+        let index = self.view.free_functions();
         let mut returns: Vec<&String> = Vec::new();
         for ((clause, external), types) in index.get(&(package_qn.to_owned(), name.to_owned()))? {
             if admits(clause.as_deref(), *external) {
@@ -1637,7 +1587,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
     }
 
     fn go_package_call_return_type(
-        &mut self,
+        &self,
         qualifier: &str,
         name: &str,
         module_qn: &str,
@@ -1937,8 +1887,65 @@ pub fn one_declaration(
         .flatten()
 }
 
-/// The protocol a class implements by name (`_protocol_impl_map`).
-fn protocol_impls(view: &View<'_>) -> HashMap<String, String> {
+/// `_go_file_package` (`file_package_qn`): the package a module's file is
+/// in, by its folder.
+fn file_package(view: &View<'_>, module_qn: &str) -> String {
+    match view.module_path(module_qn) {
+        Some(path) => {
+            let mut package = view.project.to_owned();
+            for part in folder(path).split('/').filter(|part| !part.is_empty()) {
+                package.push(DOT);
+                package.push_str(part);
+            }
+            package
+        }
+        None => container_of_or_empty(module_qn).to_owned(),
+    }
+}
+
+/// Whether a module is a test file of an external test package.
+fn external_test(view: &View<'_>, module_qn: &str) -> bool {
+    let stem = match view.module_path(module_qn) {
+        Some(path) => file_stem(path).to_owned(),
+        None => last(module_qn).to_owned(),
+    };
+    stem.ends_with(TEST_SUFFIX)
+        && view
+            .package(module_qn)
+            .is_some_and(|clause| clause.ends_with(TEST_SUFFIX))
+}
+
+/// `_go_free_fn_index`: every free function's first result by package and
+/// name, read off the whole index, so built once per run (`View`).
+pub(super) fn free_functions(view: &View<'_>) -> FreeFunctions {
+    let mut index: FreeFunctions = HashMap::new();
+    for (qn, return_type) in &view.index.go.return_types {
+        let Some(at) = qn.rfind(DOT) else { continue };
+        let (module_qn, fn_name) = (&qn[..at], &qn[at + 1..]);
+        let package = file_package(view, module_qn);
+        if package.is_empty() {
+            continue;
+        }
+        let scope = (
+            view.package(module_qn).map(str::to_owned),
+            external_test(view, module_qn),
+        );
+        let by_clause = index.entry((package, fn_name.to_owned())).or_default();
+        match by_clause.iter_mut().find(|(held, _)| *held == scope) {
+            Some((_, types)) => {
+                if !types.contains(return_type) {
+                    types.push(return_type.clone());
+                }
+            }
+            None => by_clause.push((scope, vec![return_type.clone()])),
+        }
+    }
+    index
+}
+
+/// The protocol a class implements by name (`_protocol_impl_map`), read
+/// off the whole index, so built once per run (`View`).
+pub(super) fn protocol_impls(view: &View<'_>) -> HashMap<String, String> {
     let mut protocols: HashSet<&String> = HashSet::new();
     let mut by_simple: HashMap<&str, Vec<&String>> = HashMap::new();
     for (qn, bases) in view.all_parents() {
