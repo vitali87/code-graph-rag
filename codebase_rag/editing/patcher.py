@@ -33,7 +33,11 @@ from tree_sitter import Node, Parser
 from .. import constants as cs
 from ..language_spec import get_language_for_extension
 from ..parser_loader import load_parsers
-from ..utils.source_encoding import encode_source, python_source_view
+from ..utils.source_encoding import (
+    SourceEncodingError,
+    encode_source,
+    strict_python_source_view,
+)
 
 
 class SpanEdit(NamedTuple):
@@ -407,6 +411,8 @@ class Patcher:
         self._parsers = parsers
         self._overlay = overlay or {}
         self._sources: dict[str, bytes] = {}
+        self._raw_disk: dict[str, bytes] = {}
+        self._raw_sources: dict[str, bytes] = {}
         # A Python file declaring a non-UTF-8 encoding is patched in the
         # UTF-8 view its graph columns address and re-encoded on apply.
         self._codecs: dict[str, str] = {}
@@ -437,13 +443,28 @@ class Patcher:
                     # A file that vanished or became unreadable between the
                     # check and the read is the same refusal as a missing one.
                     raise PatcherError(cs.PATCH_NO_FILE.format(path=key)) from error
-            view, codec = python_source_view(
-                raw, _language_for(Path(key)), self.repo_root / key
-            )
+                self._raw_disk[key] = raw
+            try:
+                view, codec = strict_python_source_view(
+                    raw,
+                    _language_for(Path(key)),
+                    self.repo_root / key,
+                    display_path=key,
+                )
+            except SourceEncodingError as error:
+                raise PatcherError(str(error)) from error
             if codec is not None:
                 self._codecs[key] = codec
+            self._raw_sources[key] = raw
             self._sources[key] = view
         return self._sources[key]
+
+    def raw_source(self, file: str | Path) -> bytes:
+        """The exact on-disk (or overlay) bytes read before UTF-8 decoding."""
+        key = self._relative(file)
+        if key not in self._raw_sources:
+            self.source(file)
+        return self._raw_sources[key]
 
     def _encoded(self, key: str, content: bytes) -> bytes:
         # Written back in the encoding the file declares: as UTF-8, a
@@ -566,7 +587,9 @@ class Patcher:
             )
         return results
 
-    def stage_into(self, transaction: _Stager) -> dict[str, PatchResult]:
+    def stage_into(
+        self, transaction: _Stager, *, check_unchanged: bool = False
+    ) -> dict[str, PatchResult]:
         """Apply, then stage every result that still parses into `transaction`.
 
         A file whose patch no longer parses is not staged: the batch's
@@ -588,8 +611,19 @@ class Patcher:
         checked by nothing is defensible; telling the caller it was checked
         is not (issue #1580).
         """
+        from .transaction import EditTransaction
+
         results = self.apply()
         for key, result in results.items():
             if result.parses is not False:
-                transaction.stage(key, result.content)
+                if (
+                    check_unchanged
+                    and isinstance(transaction, EditTransaction)
+                    and key in self._raw_disk
+                ):
+                    transaction.stage(
+                        key, result.content, expected_before=self._raw_disk[key]
+                    )
+                else:
+                    transaction.stage(key, result.content)
         return results

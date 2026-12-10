@@ -4,6 +4,8 @@ status: 0
 {
   "target": "lume.lume.lume.count",
   "resolved": "lume.lume.lume.count",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1448,
   "pieces": [
@@ -164,6 +166,8 @@ status: 0
   ],
   "omitted": [],
   "omitted_count": 0,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }
 --- stderr

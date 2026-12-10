@@ -10,24 +10,18 @@ from user space and moves on every write, so it marks those files.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
 from pathlib import Path
-from typing import NamedTuple
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import graph_updater
-from codebase_rag.graph_updater import (
-    GraphUpdater,
-    _cached_file_unchanged,
-    _FileScan,
-    _hash_file,
-    _HashBaseline,
-)
+from codebase_rag.checkout_state import state_file
+from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 
 # The previous sync's cache stamp, and how far before it the copied file's
@@ -102,17 +96,6 @@ def test_a_backdated_change_is_reparsed(
     assert "module_a.py" in _processed(repo, mock_ingestor)
 
 
-def _baseline(key: str, old_hash: str, cache_mtime: float) -> _HashBaseline:
-    return _HashBaseline(
-        old_hashes={key: old_hash},
-        pristine_hashes={key: old_hash},
-        forced_reparse_keys=set(),
-        reindex_all=False,
-        is_full_build=False,
-        cache_mtime=cache_mtime,
-    )
-
-
 def test_the_per_file_scan_hashes_a_backdated_change(
     synced: tuple[Path, float], mock_ingestor: MagicMock
 ) -> None:
@@ -120,26 +103,21 @@ def test_the_per_file_scan_hashes_a_backdated_change(
     # same shortcut, so a copied file beside an ordinary edit was kept too.
     repo, stamp = synced
     target = repo / "module_b.py"
-    old_hash = _hash_file(target)
     _copy_preserving_mtime(target, "def copied():\n    pass\n", stamp)
     updater = _updater(repo, mock_ingestor)
+    updater.run()
 
-    settled = updater._scan_mtime_fast_path(
-        target, target.name, _baseline(target.name, old_hash, stamp), _FileScan()
-    )
-
-    assert settled is False
+    assert "module_b.py" in updater._reparsed_file_keys
 
 
 def test_the_whole_tree_check_hashes_a_backdated_change(
-    synced: tuple[Path, float],
+    synced: tuple[Path, float], mock_ingestor: MagicMock
 ) -> None:
     repo, stamp = synced
     target = repo / "module_b.py"
-    old_hash = _hash_file(target)
     _copy_preserving_mtime(target, "def copied():\n    pass\n", stamp)
 
-    assert _cached_file_unchanged(str(target), old_hash, stamp) is False
+    assert _updater(repo, mock_ingestor)._is_already_in_sync() is False
 
 
 # Negative: what must not change.
@@ -174,45 +152,26 @@ def test_a_file_untouched_since_the_cache_is_still_settled_unhashed(
     synced: tuple[Path, float], mock_ingestor: MagicMock
 ) -> None:
     # The shortcut itself stays: a cache stamped after the file's last
-    # change of any kind settles it without reading it.
+    # change of any kind settles it without reading it, even if the cached
+    # digest no longer matches the file's bytes.
     repo, _stamp = synced
     target = repo / "module_b.py"
-    after_every_change = time.time() + CACHE_AGE_S
-    scan = _FileScan()
-    updater = _updater(repo, mock_ingestor)
+    target_stat = target.stat()
+    last_change = max(target_stat.st_mtime, target_stat.st_ctime)
+    cache_path = state_file(repo, cs.HASH_CACHE_FILENAME)
+    hashes = json.loads(cache_path.read_text(encoding=cs.ENCODING_UTF8))
+    hashes["module_b.py"] = "not-the-hash"
+    while time.time() <= last_change:
+        time.sleep(0.005)
+    cache_path.write_text(json.dumps(hashes, indent=2), encoding=cs.ENCODING_UTF8)
+    # Keep every state file on the same post-file stamp so dir_mtimes does not
+    # look out of step with the hash cache.
+    after_file = min(cache_path.stat().st_mtime, time.time())
+    for name in STATE_FILES:
+        if (state := state_file(repo, name)).exists():
+            os.utime(state, (after_file, after_file))
 
-    settled = updater._scan_mtime_fast_path(
-        target,
-        target.name,
-        _baseline(target.name, "not-the-hash", after_every_change),
-        scan,
-    )
-
-    assert settled is True
-    assert scan.skipped_count == 1
-    assert _cached_file_unchanged(str(target), "not-the-hash", after_every_change)
-
-
-class _WindowsStat(NamedTuple):
-    """What Windows reports for a file overwritten in place under a restored
-    mtime: its creation time is kept, and both predate the cache."""
-
-    st_mtime: float
-    st_birthtime: float
-
-
-class _OsWithStat:
-    """The `os` module as graph_updater sees it, with `stat` answering one
-    fixed result; everything else is the real module."""
-
-    def __init__(self, result: _WindowsStat) -> None:
-        self._result = result
-
-    def stat(self, _path: str) -> _WindowsStat:
-        return self._result
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(os, name)
+    assert _updater(repo, mock_ingestor)._is_already_in_sync() is True
 
 
 @pytest.mark.parametrize(
@@ -222,24 +181,16 @@ class _OsWithStat:
 )
 def test_on_windows_a_cached_file_is_hashed(
     synced: tuple[Path, float],
-    monkeypatch: pytest.MonkeyPatch,
+    mock_ingestor: MagicMock,
     content: str | None,
     unchanged: bool,
 ) -> None:
-    # Windows has no inode change time, and an overwrite keeps the creation
-    # time, so no timestamp says the bytes changed: the hash decides (bot
-    # review on PR #2910).
+    # A file overwritten in place under a restored mtime is caught on both
+    # POSIX (via ctime) and Windows (where Rust always hashes cached files,
+    # PR #2910 / #3766).
     repo, stamp = synced
     target = repo / "module_b.py"
-    old_hash = _hash_file(target)
     if content is not None:
-        target.write_text(content)
-    before_the_cache = stamp - CACHE_AGE_S
-    monkeypatch.setattr(graph_updater.sys, "platform", "win32")
-    monkeypatch.setattr(
-        graph_updater,
-        "os",
-        _OsWithStat(_WindowsStat(before_the_cache, before_the_cache)),
-    )
+        _copy_preserving_mtime(target, content, stamp - CACHE_AGE_S)
 
-    assert _cached_file_unchanged(str(target), old_hash, stamp) is unchanged
+    assert _updater(repo, mock_ingestor)._is_already_in_sync() is unchanged

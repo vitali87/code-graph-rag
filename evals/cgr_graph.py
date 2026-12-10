@@ -241,6 +241,8 @@ _AFFECTED_CALLER_RELS = frozenset(
 _FLOW_DEFINITION_LABELS = frozenset(
     {cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value}
 )
+# Labels CYPHER_FLOW_CALLABLE_NAMES selects on (functions, methods, classes).
+_FLOW_CALLABLE_LABELS = _FLOW_DEFINITION_LABELS | frozenset({cs.NodeLabel.CLASS.value})
 # Labels CYPHER_PROJECT_ROUTE_HANDLERS selects on.
 _ROUTE_HANDLER_LABELS = frozenset(
     {cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value}
@@ -314,6 +316,29 @@ def _shadowed_by_longer_owner(
         or qualified_name.startswith(f"{project_name}{cs.SEPARATOR_DOT}")
         for project_name in longer_project_prefixes
     )
+
+
+# What C# overload ranking reads of an unchanged definition (PR 2814 review),
+# returned by CYPHER_ALL_DEFINITION_QNS beside the extension-method entry.
+_CSHARP_RANKING_KEYS = (
+    cs.KEY_POSITIONAL_PARAMS,
+    cs.KEY_MODIFIERS,
+    cs.KEY_TYPE_PARAMETERS,
+    cs.KEY_TYPE_CONSTRAINTS,
+    cs.KEY_IMPLICIT_CONVERSION,
+    cs.KEY_PARAMETER_MODES,
+    cs.KEY_GENERIC_BASES,
+    cs.KEY_TYPE_PARAMETER_VARIANCES,
+    cs.KEY_VALUE_TYPE,
+    cs.KEY_BASE_TYPES,
+    cs.KEY_INDEXER_TYPES,
+    cs.KEY_FIELD_TYPES,
+)
+
+
+def _csharp_ranking_columns(props: dict[str, PropertyValue]) -> ResultRow:
+    # The read-back's C# ranking columns, each as stored or None.
+    return {key: _result(props.get(key)) for key in _CSHARP_RANKING_KEYS}
 
 
 def _int(value: PropertyValue) -> int | None:
@@ -443,6 +468,7 @@ class _StatefulIngestor:
         cs.KEY_IS_EXPORTED,
         cs.KEY_RUST_CFG_TEST_MODS,
         cs.KEY_RUST_UNGATED_MODS,
+        cs.KEY_NAMESPACE,
     )
     _DELTA_SITE_RELS = frozenset(
         {
@@ -693,6 +719,9 @@ class _StatefulIngestor:
                             cs.KEY_FROM_QN: _result(fv),
                             cs.KEY_FROM_PATH: _result(props.get(cs.KEY_PATH)),
                             cs.KEY_TO_QN: _result(tv),
+                            cs.KEY_TO_PATH: _result(
+                                self.nodes.get((tl, tv), {}).get(cs.KEY_PATH)
+                            ),
                             cs.KEY_IMPORTED_NAME: _result(
                                 self.props_for(edge).get(cs.KEY_IMPORTED_NAME)
                             ),
@@ -850,13 +879,13 @@ class _StatefulIngestor:
     ) -> ResultRow:
         label, uid = node
         props = self.nodes.get(node, {})
+        edge_props = self.edge_props.get(edge, {})
         row: ResultRow = {
             cs.KEY_LABEL: label,
             cs.KEY_QUALIFIED_NAME: _result(uid),
-            cs.KEY_PATH: _result(props.get(cs.KEY_PATH)),
+            cs.KEY_PATH: _result(edge_props.get(cs.KEY_PATH) or props.get(cs.KEY_PATH)),
             cs.KEY_REL_TYPE: edge[2],
         }
-        edge_props = self.edge_props.get(edge, {})
         for key in keys:
             row[key] = _result(edge_props.get(key))
         return row
@@ -897,6 +926,28 @@ class _StatefulIngestor:
                     row = self._graph_call_row(edge, other)
                     row[through_key] = _result(node[1])
                     rows.append(row)
+        return rows
+
+    def _graph_importer_rows(self, params: PropertyDict) -> list[ResultRow]:
+        """One hop of an importer walk: the IMPORTS edges from a project
+        Module into a Module in `$qns`, each row naming that one as `to_qn`
+        (the re-export walk, #2573; the C/C++ includer walk, #3802)."""
+        prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
+        qns = params.get(cs.KEY_QNS)
+        imports = cs.RelationshipType.IMPORTS.value
+        rows: list[ResultRow] = []
+        for qn in qns if isinstance(qns, list) else []:
+            for edge in self._in.get((_MODULE_LABEL, _str(qn)), ()):
+                source = (edge[0], edge[1])
+                if (
+                    edge[2] != imports
+                    or source[0] != _MODULE_LABEL
+                    or not self._in_project(source, prefix)
+                ):
+                    continue
+                row = self._graph_edge_row(edge, self._GRAPH_IMPORT_KEYS, source)
+                row[cs.KEY_TO_QN] = _result(qn)
+                rows.append(row)
         return rows
 
     def _project_root_rows(self, params: PropertyDict) -> list[ResultRow]:
@@ -1224,6 +1275,7 @@ class _StatefulIngestor:
                 },
                 cq.CYPHER_GRAPH_TYPE_EDGES: {
                     cs.RelationshipType.INHERITS.value,
+                    cs.RelationshipType.IMPLEMENTS.value,
                     cs.RelationshipType.ACCEPTS.value,
                     cs.RelationshipType.RETURNS.value,
                 },
@@ -1349,6 +1401,22 @@ class _StatefulIngestor:
                             cs.KEY_END_LINE: _result(props.get(cs.KEY_END_LINE)),
                         }
                     )
+            return rows
+        if query == cq.CYPHER_CONTEXT_LEXICAL_CANDIDATES:
+            for (label, node_qn), props in self.nodes.items():
+                if label not in _DEFINITION_LABELS:
+                    continue
+                if not _str(node_qn).startswith(prefix):
+                    continue
+                rows.append(
+                    {
+                        cs.KEY_LABEL: label,
+                        cs.KEY_QUALIFIED_NAME: _result(node_qn),
+                        cs.KEY_NAME: _result(props.get(cs.KEY_NAME)),
+                        cs.KEY_PATH: _result(props.get(cs.KEY_PATH)),
+                        cs.KEY_DOCSTRING: _result(props.get(cs.KEY_DOCSTRING)),
+                    }
+                )
             return rows
         absolute = _str(params.get(cs.KEY_ABSOLUTE_PATH))
         module = cs.NodeLabel.MODULE.value
@@ -1561,6 +1629,8 @@ class _StatefulIngestor:
                 | cq.CYPHER_GRAPH_CALLEES_OF
             ):
                 return self._graph_rows(query, params or {})
+            case cq.CYPHER_GRAPH_IMPORTERS_OF:
+                return self._graph_importer_rows(params or {})
             case cs.CYPHER_SAME_NAMED_CSHARP_TYPES:
                 return self._same_named_csharp_type_rows(params or {})
             case cq.CYPHER_GRAPH_GO_IMPLEMENTERS_UNKNOWN:
@@ -1573,6 +1643,7 @@ class _StatefulIngestor:
                 cq.CYPHER_CONTEXT_HOTNESS
                 | cq.CYPHER_CONTEXT_TYPES
                 | cq.CYPHER_CONTEXT_DOC_SECTIONS
+                | cq.CYPHER_CONTEXT_LEXICAL_CANDIDATES
             ):
                 return self._context_rows(query, params or {})
             case cs.CYPHER_ALL_FOLDER_PATHS:
@@ -1725,6 +1796,12 @@ class _StatefulIngestor:
                     set(raw_names) if isinstance(raw_names, list) else set(),
                     _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
                 )
+            case cs.CYPHER_FLOW_CALLABLE_NAMES:
+                raw_names = params.get(cs.CYPHER_PARAM_NAMES) if params else None
+                return self._flow_callable_name_rows(
+                    set(raw_names) if isinstance(raw_names, list) else set(),
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                )
             case cs.CYPHER_MEMBER_OWNER_PATHS:
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
                 return self._member_owner_rows(
@@ -1834,6 +1911,7 @@ class _StatefulIngestor:
                         ),
                         cs.KEY_FIELD_TYPES: _texts(props.get(cs.KEY_FIELD_TYPES)),
                     }
+                    row.update(_csharp_ranking_columns(props))
                     defs.append(row)
                 return defs
             case cs.CYPHER_PROJECT_TYPE_EDGE_TARGETS:
@@ -2082,6 +2160,9 @@ class _StatefulIngestor:
                         cs.KEY_LABEL: label,
                         cs.KEY_GO_PACKAGE: _text(props.get(cs.KEY_GO_PACKAGE)),
                         cs.KEY_PHP_NAMESPACE: _text(props.get(cs.KEY_PHP_NAMESPACE)),
+                        # The read-back leaves out the modules of files
+                        # parsing registers none of, told by this (#3790).
+                        cs.KEY_PATH: _text(props.get(cs.KEY_PATH)),
                     }
                     module_rows.append(module_row)
                 return module_rows
@@ -2253,6 +2334,8 @@ class _StatefulIngestor:
                 return self._linking_document_rows(params or {})
             case cs.CYPHER_PACKAGE_URI_IMPORTS:
                 return self._package_uri_import_rows(params or {})
+            case cs.CYPHER_LEAN_MODULES:
+                return self._lean_module_rows(params or {})
             case (
                 cs.CYPHER_INTERFACE_FINGERPRINTS
                 | cs.CYPHER_INTERFACE_BOUNDARY_EDGES
@@ -2999,6 +3082,24 @@ class _StatefulIngestor:
             for path, from_qn, uri, to_qn in sorted(found)
         ]
 
+    def _lean_module_rows(self, params: PropertyDict) -> list[ResultRow]:
+        # CYPHER_LEAN_MODULES: every Lean module, by path, whose imports a
+        # lakefile added or removed can change.
+        prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
+        if not prefix:
+            return []
+        found: set[tuple[str, str]] = set()
+        for (label, uid), props in self.nodes.items():
+            if label != _MODULE_LABEL or not _str(uid).startswith(prefix):
+                continue
+            path = _str(props.get(cs.KEY_PATH))
+            if path.endswith(cs.EXT_LEAN):
+                found.add((path, _str(uid)))
+        return [
+            {cs.KEY_CALLER_PATH: path, cs.KEY_QUALIFIED_NAME: qn}
+            for path, qn in sorted(found)
+        ]
+
     def _broken_link_rows(self, params: PropertyDict) -> list[ResultRow]:
         # CYPHER_BROKEN_LINK_DOCUMENTS (issue #2458): emulated rather than left
         # to fall through, since an unanswered query returns [] here, which
@@ -3108,6 +3209,23 @@ class _StatefulIngestor:
             ):
                 rows.add((path, name))
         return [{cs.KEY_PATH: path, cs.KEY_NAME: name} for path, name in sorted(rows)]
+
+    def _flow_callable_name_rows(self, names: set[str], prefix: str) -> list[ResultRow]:
+        """CYPHER_FLOW_CALLABLE_NAMES: each function, method or class name in
+        `names` defined in the project."""
+        found: set[str] = set()
+        for (label, uid), props in self.nodes.items():
+            path = props.get(cs.KEY_PATH)
+            name = props.get(cs.KEY_NAME)
+            if (
+                label in _FLOW_CALLABLE_LABELS
+                and isinstance(path, str)
+                and isinstance(name, str)
+                and name in names
+                and str(_text(uid)).startswith(prefix)
+            ):
+                found.add(name)
+        return [{cs.KEY_NAME: name} for name in sorted(found)]
 
     def _edges_into(self, paths: set[str]) -> list[_EdgeKey]:
         # Every edge whose TARGET node lives at one of `paths`, through the

@@ -27,12 +27,14 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.checkout_state import state_file
+from codebase_rag.graph_updater import GraphUpdater, ReingestAborted, _FileScan
 from codebase_rag.tests.test_incremental_interface_skip import (
     PROJECT,
     _clean,
@@ -45,6 +47,7 @@ from codebase_rag.tests.test_incremental_reparse_scope import (
     _late_flow_sync,
     treesitter_go,  # noqa: F401 -- the fixture, by name
 )
+from codebase_rag.types_defs import PropertyDict, ResultRow
 from evals.cgr_graph import _StatefulIngestor
 
 _LOG = "def log(msg):\n    print(msg)\n"
@@ -506,6 +509,33 @@ CALL_SITE_EDITS: dict[str, tuple[dict[str, str], dict[str, str | None]]] = {
             + "\nexport function main() {\n  return runCallback(handler);\n}\n"
         },
     ),
+    # A handed class reaches an invocation (`run_callback(Job)` emits
+    # INSTANTIATES): the receiver must join just as for a handed function.
+    "gains-a-handed-class": (
+        {"registry.py": _RUN, "jobs.py": "class Job:\n    pass\n"},
+        {
+            "entry.py": (
+                "from jobs import Job\nfrom registry import run_callback\n\n\n"
+                "def main():\n    return run_callback(Job)\n"
+            )
+        },
+    ),
+    # A depth-2 chained factory return (`outer()()(handler)` across three
+    # files): cold sync must walk middle.py and invoke.py as well as outer.py.
+    "gains-a-depth-2-chained-factory-callback": (
+        {
+            "invoke.py": "def invoke(cb):\n    return cb()\n",
+            "middle.py": "from invoke import invoke\n\n\ndef middle():\n    return invoke\n",
+            "outer.py": "from middle import middle\n\n\ndef outer():\n    return middle\n",
+            "cbs.py": _CALLBACKS,
+        },
+        {
+            "entry.py": (
+                "from cbs import h1\nfrom outer import outer\n\n\n"
+                "def main():\n    return outer()()(h1)\n"
+            )
+        },
+    ),
 }
 
 
@@ -718,3 +748,279 @@ def test_a_new_go_call_site_brings_in_its_receiver(temp_repo: Path, mode: str) -
         {"entry/entry.go": caller},
         mode,
     )
+
+
+# Two functions sharing the simple name `run` invoke position 0 under
+# different parameter names (`cb` vs `fn`): both keyword names must be kept so
+# `wrap` forwarding via `run(fn=cb)` brings in `entry.py`.
+_SAME_NAME_KEYWORD_FILES = {
+    "util.py": _LOG,
+    "a.py": "from util import log\n\n\ndef run(cb):\n    log(1)\n    return cb()\n",
+    "b.py": "from util import log\n\n\ndef run(fn):\n    log(1)\n    return fn()\n",
+    "wrap.py": "from b import run\n\n\ndef wrap(cb):\n    return run(fn=cb)\n",
+    "entry.py": (
+        "from wrap import wrap\n\n\ndef handler():\n    return 1\n\n\n"
+        "def main():\n    return wrap(handler)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_same_named_invokers_preserve_all_keyword_parameter_names(
+    temp_repo: Path, mode: str
+) -> None:
+    root = temp_repo / PROJECT
+    _materialise(root, _SAME_NAME_KEYWORD_FILES)
+    assert (f"{PROJECT}.b.run", f"{PROJECT}.entry.handler") in _flow_edges(root)
+    got = _late_flow_sync(root, _EDIT, mode)
+    assert {"a.py", "b.py", "wrap.py", "entry.py"} <= got, sorted(got)
+
+
+def test_ctor_param_rename_invalidation_on_reused_updater(temp_repo: Path) -> None:
+    # Changing `self.old = handler` to `self.handler = handler` on a reused
+    # updater must drop the stale `handler -> old` rename so `spec.handler()`
+    # binds `h1` just like a fresh index.
+    before = {
+        "spec.py": (
+            "class Spec:\n    def __init__(self, handler):\n"
+            "        self.old = handler\n"
+        ),
+        "cbs.py": _CALLBACKS,
+        "site.py": _SITE,
+        "fire.py": (
+            "from spec import Spec\n\n\ndef fire(spec: Spec):\n    return spec.old()\n"
+        ),
+    }
+    after: dict[str, str | None] = {
+        "spec.py": _SPEC,
+        "site.py": _SITE + "# edited\n",
+        "fire.py": _FIRE,
+    }
+    _resync(temp_repo, before, after, "reused")
+
+
+class _FlowCallerOutage(_StatefulIngestor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.down = False
+
+    def fetch_all(
+        self, query: str, params: PropertyDict | None = None
+    ) -> list[ResultRow]:
+        if self.down and query == cs.CYPHER_FLOW_CALLER_TARGETS:
+            raise RuntimeError("flow caller lookup failed")
+        return super().fetch_all(query, params)
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_incremental_sync_aborts_when_flow_caller_lookup_fails(
+    temp_repo: Path, mode: str
+) -> None:
+    root = temp_repo / PROJECT
+    files = {
+        "util.py": _LOG,
+        "registry.py": _INVOKER,
+        "entry.py": (
+            "from registry import run_callback\n\n\n"
+            "def handler():\n    return 1\n\n\n"
+            "def main():\n    return run_callback(handler)\n"
+        ),
+    }
+    _materialise(root, files)
+    store = _FlowCallerOutage()
+    _updater(store, root).run(force=True)
+    _apply_files(root, files, {**files, **_EDIT})
+    synced = _updater(store, root)
+    cache = state_file(root, cs.HASH_CACHE_FILENAME)
+    hashes = cache.read_bytes()
+    store.down = True
+    if mode == "new":
+        with pytest.raises(RuntimeError, match="flow caller lookup failed"):
+            synced.run()
+    else:
+        with pytest.raises(ReingestAborted, match="flow caller lookup failed"):
+            synced.reingest([root / "util.py"])
+    assert cache.read_bytes() == hashes
+    assert not synced.committed
+
+
+def test_reingest_pins_flow_source_bytes_used_for_planning(temp_repo: Path) -> None:
+    # A flow-source file edited without changing its interface stays in `held`
+    # while `_without_flow_sources` removes it from `stable`. Mutating it on
+    # disk right before writes start must not make reingest parse/hash bytes
+    # that the callable-flow plan never saw.
+    root = temp_repo / PROJECT
+    before = {"registry.py": _RUN, "cbs.py": _CALLBACKS, "entry.py": _PASS_H1}
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    planned = _PASS_H1 + "# comment\n"
+    _apply_files(root, before, {**before, "entry.py": planned})
+
+    def mutate_after_plan() -> None:
+        (root / "entry.py").write_text(_PASS_H1.replace("h1", "h2"), encoding="utf-8")
+
+    synced = _updater(store, root)
+    synced.reingest([root / "entry.py"], before_write=mutate_after_plan)
+    # The graph must reflect `planned` (still calling h1, not h2).
+    calls = {
+        (edge[1], edge[4])
+        for edge in _snapshot(store)[1]
+        if edge[2] == cs.RelationshipType.CALLS.value
+    }
+    assert (f"{PROJECT}.registry.run_callback", f"{PROJECT}.cbs.h1") in calls, calls
+    assert (f"{PROJECT}.registry.run_callback", f"{PROJECT}.cbs.h2") not in calls, calls
+    # And the committed hash matches `planned`, so a subsequent sync sees h2.
+    _updater(store, root).run()
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_unreadable_flow_receiver_aborts_before_deletion_and_recovers(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    # CodeRabbit, PR #3812: an unreadable candidate receiver must abort
+    # planning before any deletion rather than being cached as an empty file
+    # and letting the new caller commit without the callback edge.
+    root = temp_repo / PROJECT
+    before = {"registry.py": _RUN, "cbs.py": _CALLBACKS}
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    _apply_files(root, before, {**before, "entry.py": _PASS_H1})
+    cache = state_file(root, cs.HASH_CACHE_FILENAME)
+    hashes = cache.read_bytes()
+    registry_path = (root / "registry.py").resolve()
+    real_read_bytes = Path.read_bytes
+
+    def fail_on_registry(self: Path) -> bytes:
+        if self.resolve() == registry_path:
+            raise PermissionError("receiver temporarily unreadable")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_on_registry)
+    synced = _updater(store, root)
+    if mode == "new":
+        with pytest.raises(PermissionError, match="receiver temporarily unreadable"):
+            synced.run()
+    else:
+        with pytest.raises(ReingestAborted, match="receiver temporarily unreadable"):
+            synced.reingest([root / "entry.py"])
+    assert cache.read_bytes() == hashes
+    assert not synced.committed
+
+    monkeypatch.undo()
+    retry = _updater(store, root)
+    if mode == "new":
+        retry.run()
+    else:
+        retry.reingest([root / "entry.py"])
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+def test_batch_flow_closure_uses_same_bytes_for_analysis_and_parse(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # CodeRabbit, PR #3812: if a candidate receiver mutates on disk between
+    # candidate analysis and queuing, analysis and parsing must still see the
+    # same bytes rather than combining v1's flow scan with v2's parse.
+    other_src = "def fire(cb):\n    return cb()\n"
+    v2_registry = (
+        "from pkg.other import fire\n\n\ndef run_callback(cb):\n    return fire(cb)\n"
+    )
+    entry_src = (
+        "from cbs import h1\n"
+        "from pkg.registry import run_callback\n\n\n"
+        "def main():\n    return run_callback(h1)\n"
+    )
+    root = temp_repo / PROJECT
+    before = {
+        "pkg/__init__.py": "",
+        "pkg/other.py": other_src,
+        "pkg/registry.py": _RUN,
+        "cbs.py": _CALLBACKS,
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    _apply_files(root, before, {**before, "entry.py": entry_src})
+    registry_path = root / "pkg" / "registry.py"
+    real_queue = GraphUpdater._queue_affected_callers
+    mutated = False
+
+    def mutate_before_queue(
+        self: GraphUpdater,
+        caller_keys: list[str],
+        present: set[str],
+        eligible_by_key: dict[str, Path],
+        scan: _FileScan,
+        reindexed_keys: list[str],
+        prefetched: Mapping[str, bytes] | None = None,
+    ) -> list[str]:
+        nonlocal mutated
+        if not mutated and "pkg/registry.py" in caller_keys:
+            mutated = True
+            registry_path.write_text(v2_registry, encoding="utf-8")
+        return real_queue(
+            self,
+            caller_keys,
+            present,
+            eligible_by_key,
+            scan,
+            reindexed_keys,
+            prefetched=prefetched,
+        )
+
+    monkeypatch.setattr(GraphUpdater, "_queue_affected_callers", mutate_before_queue)
+    _updater(store, root).run()
+    monkeypatch.undo()
+
+    calls = {
+        (edge[1], edge[4])
+        for edge in _snapshot(store)[1]
+        if edge[2] == cs.RelationshipType.CALLS.value
+    }
+    assert mutated
+    assert (
+        f"{PROJECT}.pkg.registry.run_callback",
+        f"{PROJECT}.cbs.h1",
+    ) in calls, calls
+
+    _updater(store, root).run()
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_wrapper_added_in_same_sync_brings_in_existing_receiver(
+    temp_repo: Path, mode: str
+) -> None:
+    # Greptile, PR #3812: adding both a forwarding wrapper (`wrap.py`) and its
+    # caller (`entry.py`) in the same sync must still follow `wrap` to the
+    # already-indexed receiver (`registry.py`) so `run_callback -> h1` is emitted.
+    wrap_src = (
+        "from registry import run_callback\n\n\n"
+        "def wrap(cb):\n    return run_callback(cb)\n"
+    )
+    entry_src = (
+        "from cbs import h1\n"
+        "from wrap import wrap\n\n\n"
+        "def main():\n    return wrap(h1)\n"
+    )
+    root = temp_repo / PROJECT
+    before = {"registry.py": _RUN, "cbs.py": _CALLBACKS}
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    after = {**before, "wrap.py": wrap_src, "entry.py": entry_src}
+    _apply_files(root, before, after)
+    synced = _updater(store, root)
+    if mode == "new":
+        synced.run()
+    else:
+        synced.reingest([root / "wrap.py", root / "entry.py"])
+
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))

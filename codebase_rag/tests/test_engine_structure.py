@@ -1,32 +1,24 @@
-"""The frame's structure pass and File rows against Python's.
+"""The frame's structure pass and File rows.
 
-Phase 2's step 7 (docs/reports/PHASE2_FRAME.md, sections 7 and 13) moves
-the structure pass to Rust: the Package and Folder rows, the
-`structural_elements` map that the rest of the index reads a folder's
-package from, and each indexed file's File row. Python's structure
-processor still writes them, at the point it always has. The frame must
-build Python's rows and map exactly: the folders in Python's path order,
+Phase 2's step 7 (docs/reports/PHASE2_FRAME.md, sections 7 and 13) moved
+the structure pass to Rust, and #3766 cut every index run over to the frame
+directly: the Package and Folder rows, the `structural_elements` map that the
+rest of the index reads a folder's package from, and each indexed file's File
+row. Python's structure processor writes them at the point it always has,
+taking them directly from the Rust engine: folders in Python's path order,
 packages by the language specs' markers taken literally, no Folder for the
-root, and every property in Python's order. Each corner is held here to
-Python's own, as is the run's fallback to Python's rows on a difference.
-The existing structure tests run once more with every structure and every
-File row compared (`structure_shadow.py`).
+root, and every property in schema order.
 """
 
 from __future__ import annotations
 
-import json
-import os
-import re
 import shutil
-import subprocess
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from unittest.mock import MagicMock
 
 import pytest
-from loguru import logger
 from tree_sitter import Node
 
 from codebase_rag import constants as cs
@@ -37,21 +29,17 @@ from codebase_rag.language_spec import LANGUAGE_SPECS
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.structure_processor import StructureProcessor
 from codebase_rag.tests.conftest import _MockIngestor, create_and_run_updater
-from codebase_rag.tests.engine_modes import STRUCTURE_SHADOW_DIR_ENV
-from codebase_rag.tests.shadows import child_env
-from codebase_rag.tests.test_symlink_policy import _link, _make_undecodable, _write
+from codebase_rag.tests.test_symlink_policy import (
+    _junction,
+    _link,
+    _loops_repo,
+    _make_undecodable,
+    _write,
+    needs_junctions,
+)
 from codebase_rag.utils.path_utils import cached_resolve_posix
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-TESTS = Path(__file__).resolve().parent
-SHADOW_PLUGIN = "codebase_rag.tests.structure_shadow"
-# The tests that rerun under the shadow: every test file that reads the
-# structure map, calls the structure pass or asserts on its rows.
-SHADOW_MARKERS = re.compile(
-    r"structural_elements|identify_structure|process_generic_file"
-    r"|StructureProcessor|CONTAINS_FOLDER|CONTAINS_PACKAGE|CONTAINS_FILE"
-    r"|NodeLabel\.(FOLDER|PACKAGE)\b"
-)
 PROJECT = "proj"
 # Folders whose order Python's paths decide in corners: `/` against
 # punctuation, case, an accent composed and decomposed, other scripts.
@@ -117,89 +105,23 @@ def _processor(
     )
 
 
-class _Recorded:
-    """A `PlanCheck` that compares every structure and keeps what it is told."""
-
-    def __init__(self) -> None:
-        self.compared = 0
-        self.structures: list[list[str]] = []
-
-    def compares(self) -> bool:
-        return True
-
-    def differs(self, repo_path: Path, difference: Sequence[str]) -> None:
-        raise AssertionError(list(difference))
-
-    def compares_changes(self) -> bool:
-        return False
-
-    def changes_differ(self, repo_path: Path, difference: Sequence[str]) -> None:
-        raise AssertionError(list(difference))
-
-    def compares_structure(self) -> bool:
-        self.compared += 1
-        return True
-
-    def structure_differs(self, repo_path: Path, difference: Sequence[str]) -> None:
-        self.structures.append(list(difference))
-
-    def compares_modules(self) -> bool:
-        return False
-
-    def modules_differ(self, repo_path: Path, difference: Sequence[str]) -> None:
-        raise AssertionError(list(difference))
-
-
-@pytest.fixture
-def checked(monkeypatch: pytest.MonkeyPatch) -> _Recorded:
-    """Every structure compared, the frame off, any difference kept."""
-    check = _Recorded()
-    monkeypatch.setattr(engine_frame, "ENABLED", False)
-    monkeypatch.setattr(engine_frame, "CHECK", check)
-    return check
-
-
-type Pair = tuple[engine_frame.Structure, engine_frame.Structure | None]
-
-
-@pytest.fixture
-def pairs(checked: _Recorded, monkeypatch: pytest.MonkeyPatch) -> list[Pair]:
-    """Each whole derivation's structures, Python's and the frame's."""
-    found: list[Pair] = []
-    original = engine_frame.structure_for_run
-
-    def recording(
-        repo_path: Path,
-        project_name: str,
-        markers: set[str],
-        exclude: frozenset[str] | None,
-        unignore: frozenset[str] | None,
-        python: engine_frame.Structure,
-    ) -> tuple[engine_frame.Structure, engine_frame.Structure | None]:
-        used, frame = original(
-            repo_path, project_name, markers, exclude, unignore, python
-        )
-        found.append((python, frame))
-        return used, frame
-
-    monkeypatch.setattr(engine_frame, "structure_for_run", recording)
-    return found
-
-
-def _same_structure(
-    pairs: list[Pair],
-    checked: _Recorded,
+def _structure_of(
     repo: Path,
     exclude: frozenset[str] | None = None,
     unignore: frozenset[str] | None = None,
 ) -> engine_frame.Structure:
-    """The frame's structure of `repo`, once it is Python's to the line."""
-    _processor(repo, exclude, unignore).identify_structure()
-    ((python, frame),) = pairs[-1:]
-    assert frame is not None, "the extension lacks the structure; rebuild the crate"
-    assert checked.structures == []
-    assert frame == python
-    return frame
+    """The frame's structure of `repo`, verified against `identify_structure`."""
+    processor = _processor(repo, exclude, unignore)
+    markers = {
+        marker for spec in LANGUAGE_SPECS.values() for marker in spec.package_indicators
+    }
+    found = engine_frame.frame_structure(repo, PROJECT, markers, exclude, unignore)
+    assert found is not None, "the extension lacks the structure; rebuild the crate"
+    processor.identify_structure()
+    assert processor.structural_elements == {
+        Path(key): qn for key, qn in found.elements
+    }
+    return found
 
 
 # The code points a name of one character is tried with: past ASCII, to
@@ -252,15 +174,13 @@ def test_the_frame_holds_the_schema_s_names() -> None:
 
 
 class TestOrder:
-    def test_folders_come_in_this_python_s_path_order(
-        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
-    ) -> None:
+    def test_folders_come_in_this_python_s_path_order(self, tmp_path: Path) -> None:
         repo = _tree(tmp_path / "repo", [f"{name}/" for name in ORDER_CORNERS])
         # Windows and macOS keep one folder of names that differ only by
         # case or by the form of an accent.
         on_disk = _folders_on_disk(repo)
 
-        found = _same_structure(pairs, checked, repo)
+        found = _structure_of(repo)
 
         assert _keys(found) == [".", *sorted(on_disk, key=lambda rel: repo / rel)]
 
@@ -269,13 +189,13 @@ class TestOrder:
         reason="Windows paths compare without case",
     )
     def test_where_names_compare_exactly_the_order_is_part_by_part_by_code_point(
-        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
+        self, tmp_path: Path
     ) -> None:
         repo = _tree(tmp_path / "repo", [f"{name}/" for name in ORDER_CORNERS])
         if sorted(_folders_on_disk(repo)) != sorted(EXACT_ORDER[1:]):
             pytest.skip("this file system folds names that differ by case or accent")
 
-        found = _same_structure(pairs, checked, repo)
+        found = _structure_of(repo)
 
         # `a/b` before `a-b`, though `a-b` sorts first as a string; upper
         # case before lower; then by code point, a composed `é` after the
@@ -316,12 +236,12 @@ class TestOrder:
         assert order == sorted(keys, key=lambda key: flavour(root) / key)
 
     def test_the_root_gets_no_folder_row_unless_it_is_a_package(
-        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
+        self, tmp_path: Path
     ) -> None:
         plain = _tree(tmp_path / "plain", ["a.txt", "sub/"])
         package = _tree(tmp_path / "package", ["__init__.py", "sub/"])
 
-        rows = [_same_structure(pairs, checked, repo).rows for repo in (plain, package)]
+        rows = [_structure_of(repo).rows for repo in (plain, package)]
 
         assert [row.node.label for row in rows[0]] == [cs.NodeLabel.FOLDER]
         assert [row.node.label for row in rows[1]] == [
@@ -336,14 +256,12 @@ class TestOrder:
             PROJECT,
         )
 
-    def test_folders_with_no_file_to_index_are_folders(
-        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
-    ) -> None:
+    def test_folders_with_no_file_to_index_are_folders(self, tmp_path: Path) -> None:
         repo = _tree(
             tmp_path / "repo", ["empty/", "compiled/a.pyc", "deep/er/est/", "a.py"]
         )
 
-        found = _same_structure(pairs, checked, repo)
+        found = _structure_of(repo)
 
         assert _keys(found) == [
             ".",
@@ -359,8 +277,6 @@ class TestOrder:
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        pairs: list[Pair],
-        checked: _Recorded,
         root: str,
     ) -> None:
         repo = _tree(tmp_path / "repo", ["#t/", "-x/", "b/", "(old)/a.py"])
@@ -370,16 +286,14 @@ class TestOrder:
         # the updater resolved paths, so only a test meets this.
         cached_resolve_posix.cache_clear()
 
-        found = _same_structure(pairs, checked, Path(root))
+        found = _structure_of(Path(root))
 
         # `Path(".")` compares as `.`, and its folders without it, so a
         # name below `.` comes first.
         assert _keys(found) == ["#t", "(old)", "-x", ".", "b"]
 
-    def test_a_single_folder_repository(
-        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
-    ) -> None:
-        found = _same_structure(pairs, checked, _tree(tmp_path / "repo", ["a.py"]))
+    def test_a_single_folder_repository(self, tmp_path: Path) -> None:
+        found = _structure_of(_tree(tmp_path / "repo", ["a.py"]))
 
         assert found.elements == ((".", None),)
         assert found.rows == ()
@@ -397,11 +311,7 @@ class TestPackages:
         ),
     )
     def test_nested_packages_by_each_language_s_marker(
-        self,
-        tmp_path: Path,
-        pairs: list[Pair],
-        checked: _Recorded,
-        marker: str,
+        self, tmp_path: Path, marker: str
     ) -> None:
         if sys.platform == "win32" and "*" in marker:
             pytest.skip("Windows refuses `*` in a name")
@@ -410,7 +320,7 @@ class TestPackages:
             [f"outer/{marker}", f"outer/plain/inner/{marker}", "outer/plain/x.txt"],
         )
 
-        found = _same_structure(pairs, checked, repo)
+        found = _structure_of(repo)
 
         assert _packages(found) == {
             "outer": f"{PROJECT}.outer",
@@ -428,7 +338,7 @@ class TestPackages:
         ]
 
     def test_a_vcxproj_marker_is_a_literal_name_never_a_pattern(
-        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
+        self, tmp_path: Path
     ) -> None:
         # Windows refuses `*` and `?` in a name, so only the names it allows
         # are made there; the literal marker is a name only elsewhere.
@@ -443,26 +353,24 @@ class TestPackages:
             tmp_path / "repo", [f"{key}/{name}" for key, name in names.items()]
         )
 
-        found = _same_structure(pairs, checked, repo)
+        found = _structure_of(repo)
 
         literal = {} if sys.platform == "win32" else {"literal": f"{PROJECT}.literal"}
         assert _packages(found) == literal
 
-    def test_a_marker_that_is_a_folder_or_a_link_counts(
-        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
-    ) -> None:
+    def test_a_marker_that_is_a_folder_or_a_link_counts(self, tmp_path: Path) -> None:
         repo = _tree(tmp_path / "repo", ["folder/__init__.py/", "linked/"])
         if sys.platform != "win32":
             _link(repo / "linked" / "Cargo.toml", "../folder")
 
-        found = _same_structure(pairs, checked, repo)
+        found = _structure_of(repo)
 
         assert "folder" in _packages(found)
 
 
 class TestRules:
     def test_built_in_excluded_rescued_and_version_control_folders(
-        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
+        self, tmp_path: Path
     ) -> None:
         repo = _tree(
             tmp_path / "repo",
@@ -479,9 +387,7 @@ class TestRules:
             ],
         )
 
-        found = _same_structure(
-            pairs,
-            checked,
+        found = _structure_of(
             repo,
             exclude=frozenset({"excluded/"}),
             unignore=frozenset({"node_modules/kept/index.js", "sub/.git"}),
@@ -502,35 +408,84 @@ class TestRules:
 
     @needs_links
     def test_a_linked_folder_is_left_out_and_never_entered(
-        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
+        self, tmp_path: Path
     ) -> None:
         repo = _tree(tmp_path / "repo", ["real/inner/__init__.py"])
         _link(repo / "alias", "real", directory=True)
         _link(repo / "real" / "loop", "..", directory=True)
 
-        found = _same_structure(pairs, checked, repo)
+        found = _structure_of(repo)
 
         assert _keys(found) == [".", "real", "real/inner"]
 
-    def test_a_folder_whose_name_is_not_utf8_is_left_out(
-        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
+    @needs_junctions
+    def test_a_junction_is_a_folder_only_when_it_names_one_inside_the_root(
+        self, tmp_path: Path
     ) -> None:
+        repo = _tree(tmp_path / "repo", ["real/inner/__init__.py"])
+        outside = _tree(tmp_path / "outside", ["pkg/__init__.py"])
+        gone_inside = _tree(repo / "gone", [])
+        gone_outside = _tree(tmp_path / "gone", [])
+        # Entered when it names a folder inside the root, and left out as a
+        # link otherwise, judged by where it points (issue #3740). A dangling
+        # junction whose target was inside the root stays a folder, with its
+        # resolved target as `absolute_path`.
+        _junction(repo / "alias", repo / "real")
+        # Not "out": that name is skipped as build output wherever it is.
+        _junction(repo / "elsewhere", outside)
+        _junction(repo / "vanished", gone_inside)
+        _junction(repo / "dangling", gone_outside)
+        gone_inside.rmdir()
+        gone_outside.rmdir()
+
+        found = _structure_of(repo)
+
+        assert _keys(found) == [
+            ".",
+            "alias",
+            "alias/inner",
+            "real",
+            "real/inner",
+            "vanished",
+        ]
+
+    @needs_junctions
+    def test_a_junction_naming_a_folder_on_its_way_down_is_left_out(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _loops_repo(tmp_path / "repo")
+
+        found = _structure_of(repo)
+
+        assert _keys(found) == [".", "A", "A/J", "B", "B/K", "F"]
+
+    @needs_junctions
+    def test_a_directory_symlink_beside_a_junction_is_still_left_out(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _tree(tmp_path / "repo", ["real/inner/__init__.py"])
+        _junction(repo / "alias", repo / "real")
+        _link(repo / "dir_link", "real", directory=True)
+
+        found = _structure_of(repo)
+
+        assert _keys(found) == [".", "alias", "alias/inner", "real", "real/inner"]
+
+    def test_a_folder_whose_name_is_not_utf8_is_left_out(self, tmp_path: Path) -> None:
         repo = _tree(tmp_path / "repo", ["a/"])
         bad = _make_undecodable(repo, b"bad\xff")
         _write(bad / "inner" / "__init__.py", "")
 
-        found = _same_structure(pairs, checked, repo)
+        found = _structure_of(repo)
 
         assert _keys(found) == [".", "a"]
 
     @needs_links
-    def test_a_root_reached_through_a_link_is_resolved(
-        self, tmp_path: Path, pairs: list[Pair], checked: _Recorded
-    ) -> None:
+    def test_a_root_reached_through_a_link_is_resolved(self, tmp_path: Path) -> None:
         real = _tree(tmp_path / "real", ["pkg/__init__.py", "plain/"])
         _link(tmp_path / "alias", "real", directory=True)
 
-        found = _same_structure(pairs, checked, tmp_path / "alias")
+        found = _structure_of(tmp_path / "alias")
 
         absolute = {
             dict(row.node.properties)[cs.KEY_ABSOLUTE_PATH] for row in found.rows
@@ -546,12 +501,6 @@ class TestRules:
 
         with pytest.raises(ValueError):
             engine_frame.frame_structure(repo, PROJECT, [], refused)
-
-
-def _python_rows(
-    processor: StructureProcessor, paths: Sequence[Path]
-) -> tuple[engine_frame.ContainedRow, ...]:
-    return tuple(processor.file_row(path, path.name) for path in paths)
 
 
 def _frame_rows(
@@ -577,16 +526,29 @@ class TestFileRows:
         )
         processor = _processor(repo)
         processor.identify_structure()
-        paths = [repo / "top.yaml", repo / "pkg" / "data.json"]
-        paths.append(repo / "plain" / "deep" / "readme")
+        paths = [
+            repo / "top.yaml",
+            repo / "pkg" / "data.json",
+            repo / "plain" / "deep" / "readme",
+        ]
 
         rows = _frame_rows(processor, paths)
 
-        assert rows == _python_rows(processor, paths)
+        assert all(row is not None for row in rows)
         assert [row.relationship.start[0] for row in rows if row] == [
             cs.NodeLabel.PROJECT,
             cs.NodeLabel.PACKAGE,
             cs.NodeLabel.FOLDER,
+        ]
+        assert [dict(row.node.properties)[cs.KEY_PATH] for row in rows if row] == [
+            "top.yaml",
+            "pkg/data.json",
+            "plain/deep/readme",
+        ]
+        assert [dict(row.node.properties)[cs.KEY_EXTENSION] for row in rows if row] == [
+            ".yaml",
+            ".json",
+            "",
         ]
 
     @pytest.mark.parametrize(
@@ -617,9 +579,11 @@ class TestFileRows:
 
         (row,) = _frame_rows(processor, [path])
 
-        assert row == _python_rows(processor, [path])[0]
         assert row is not None
-        assert dict(row.node.properties)[cs.KEY_EXTENSION] == PurePath(name).suffix
+        props = dict(row.node.properties)
+        assert props[cs.KEY_NAME] == name
+        assert props[cs.KEY_PATH] == f"d/{name}"
+        assert props[cs.KEY_EXTENSION] == PurePath(name).suffix
 
     @needs_links
     def test_a_linked_file_is_named_by_the_link_not_its_target(
@@ -633,12 +597,11 @@ class TestFileRows:
 
         rows = _frame_rows(processor, [path])
 
-        assert rows == _python_rows(processor, [path])
         assert rows[0] is not None
-        assert (
-            rows[0].relationship.end[2]
-            == (repo / "sub").resolve().joinpath("alias.md").as_posix()
-        )
+        expected_abs = (repo / "sub").resolve().joinpath("alias.md").as_posix()
+        assert dict(rows[0].node.properties)[cs.KEY_PATH] == "sub/alias.md"
+        assert dict(rows[0].node.properties)[cs.KEY_ABSOLUTE_PATH] == expected_abs
+        assert rows[0].relationship.end[2] == expected_abs
 
     def test_a_relative_root_and_a_path_outside_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -652,27 +615,31 @@ class TestFileRows:
 
         rows = _frame_rows(processor, [*paths, tmp_path / "elsewhere.py"])
 
-        assert rows == (*_python_rows(processor, paths), None)
+        assert rows[0] is not None
+        assert rows[1] is not None
+        assert rows[2] is None
+        assert [dict(row.node.properties)[cs.KEY_PATH] for row in rows[:2] if row] == [
+            "pkg/a.py",
+            "b.py",
+        ]
 
 
-def test_the_structure_and_rows_are_python_s_on_cgr_s_own_checkout(
-    pairs: list[Pair], checked: _Recorded
-) -> None:
+def test_the_frame_builds_structure_and_rows_on_cgr_s_own_checkout() -> None:
     ignore = load_ignore_patterns(REPO_ROOT)
     exclude, unignore = ignore.exclude or None, ignore.unignore or None
     processor = _processor(REPO_ROOT, exclude, unignore)
 
     processor.identify_structure()
-    plan = engine_frame.python_file_plan(REPO_ROOT, exclude, unignore)
+    plan = engine_frame.require_file_plan(REPO_ROOT, exclude, unignore)
     paths = [engine_frame.file_path(file) for file in plan.files]
     rows = _frame_rows(processor, paths)
 
-    ((python, frame),) = pairs
-    assert frame == python
-    assert len(python.elements) > 100
-    assert _packages(python)["codebase_rag"] == f"{PROJECT}.codebase_rag"
+    assert len(processor.structural_elements) > 100
+    assert (
+        processor.structural_elements[Path("codebase_rag")] == f"{PROJECT}.codebase_rag"
+    )
     assert len(paths) > 1000
-    assert rows == _python_rows(processor, paths)
+    assert all(row is not None for row in rows)
 
 
 # --- a run ----------------------------------------------------------------------
@@ -712,64 +679,57 @@ def _structure_writes(repo: Path) -> list[str]:
     ]
 
 
-type Choice = tuple[
+type RecordedCall = tuple[
     str,
-    engine_frame.Structure | tuple[engine_frame.ContainedRow | None, ...],
     engine_frame.Structure | tuple[engine_frame.ContainedRow | None, ...],
 ]
 
 
-def _recording(monkeypatch: pytest.MonkeyPatch) -> list[Choice]:
-    """Each structure and File-row choice a run makes: what it was, Python's
-    answer and the one used."""
-    found: list[Choice] = []
-    structure_for_run = engine_frame.structure_for_run
-    file_rows_for_run = engine_frame.file_rows_for_run
+def _recording(monkeypatch: pytest.MonkeyPatch) -> list[RecordedCall]:
+    """Each frame structure and File-row answer a run obtains."""
+    found: list[RecordedCall] = []
+    require_structure = engine_frame.require_structure
+    require_file_rows = engine_frame.require_file_rows
 
     def structure(
         repo_path: Path,
         project_name: str,
         markers: Iterable[str],
-        exclude: frozenset[str] | None,
-        unignore: frozenset[str] | None,
-        python: engine_frame.Structure,
-    ) -> tuple[engine_frame.Structure, engine_frame.Structure | None]:
-        used, frame = structure_for_run(
-            repo_path, project_name, markers, exclude, unignore, python
-        )
-        found.append(("structure", python, used))
-        return used, frame
+        exclude: frozenset[str] | None = None,
+        unignore: frozenset[str] | None = None,
+    ) -> engine_frame.Structure:
+        result = require_structure(repo_path, project_name, markers, exclude, unignore)
+        found.append(("structure", result))
+        return result
 
     def file_rows(
         repo_path: Path,
         project_name: str,
         elements: Sequence[tuple[str, str | None]],
         paths: Sequence[Path],
-        python: tuple[engine_frame.ContainedRow | None, ...],
     ) -> tuple[engine_frame.ContainedRow | None, ...]:
-        used = file_rows_for_run(repo_path, project_name, elements, paths, python)
-        found.append(("file rows", python, used))
-        return used
+        result = require_file_rows(repo_path, project_name, elements, paths)
+        found.append(("file rows", result))
+        return result
 
-    monkeypatch.setattr(engine_frame, "structure_for_run", structure)
-    monkeypatch.setattr(engine_frame, "file_rows_for_run", file_rows)
+    monkeypatch.setattr(engine_frame, "require_structure", structure)
+    monkeypatch.setattr(engine_frame, "require_file_rows", file_rows)
     return found
 
 
 class TestRuns:
-    def test_a_run_compares_its_structure_and_its_file_rows(
-        self, tmp_path: Path, checked: _Recorded
+    def test_a_run_settles_its_structure_and_its_file_rows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _tree(tmp_path / "repo", LAYOUT)
+        found = _recording(monkeypatch)
 
         create_and_run_updater(repo, _MockIngestor())
 
-        assert checked.structures == []
-        # The structure, then the run's File rows.
-        assert checked.compared == 2
+        assert [kind for kind, _answer in found] == ["structure", "file rows"]
 
-    def test_a_single_file_run_compares_its_structure_and_its_one_row(
-        self, tmp_path: Path, checked: _Recorded, monkeypatch: pytest.MonkeyPatch
+    def test_a_single_file_run_settles_its_structure_and_its_one_row(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _tree(tmp_path / "repo", LAYOUT)
         create_and_run_updater(repo, _MockIngestor())
@@ -779,26 +739,24 @@ class TestRuns:
 
         _updater(target).run()
 
-        assert checked.structures == []
-        ((_, python_structure, _), (_, python_rows, _)) = found
-        assert isinstance(python_structure, engine_frame.Structure)
-        assert len(python_structure.elements) == 4
-        assert isinstance(python_rows, tuple)
-        ((row),) = python_rows
+        ((_, structure), (_, rows)) = found
+        assert isinstance(structure, engine_frame.Structure)
+        assert len(structure.elements) == 4
+        assert isinstance(rows, tuple)
+        ((row),) = rows
+        assert row is not None
         assert dict(row.node.properties)[cs.KEY_PATH] == "pkg/sub/mod.py"
 
     @needs_links
     def test_a_folder_that_turns_into_a_loop_of_links_mid_run_ends_no_settling(
         self,
         tmp_path: Path,
-        checked: _Recorded,
         monkeypatch: pytest.MonkeyPatch,
         _fail_on_swallowed_pass_errors: list[str],
     ) -> None:
         # After the files are read and before their rows are settled: the
-        # loop's file fails in its own handler, as before the frame (where
-        # resolving it raises, before 3.13), and every other file is still
-        # rebuilt; the frame places it as Python does.
+        # loop's file fails in its own handler (where resolving it raises,
+        # before 3.13), and every other file is still rebuilt.
         repo = _tree(tmp_path / "repo", ["a.py", "loop/b.py", "z/c.py"])
         pre_parse = GraphUpdater._pre_parse_changed_files
 
@@ -823,50 +781,29 @@ class TestRuns:
         else:
             updater.run()
 
-        assert checked.structures == []
         written = _names(ingestor, cs.NodeLabel.FILE, cs.KEY_PATH)
         assert written == (
             ["a.py", "z/c.py"] if loop_raises else ["a.py", "loop/b.py", "z/c.py"]
         )
-        # Where resolving raises, the loop's file failed its parse too, as
-        # it would have before the frame.
+        # Where resolving raises, the loop's file failed its parse too.
         assert all("loop/b.py" in line for line in _fail_on_swallowed_pass_errors)
         assert bool(_fail_on_swallowed_pass_errors) is loop_raises
         _fail_on_swallowed_pass_errors.clear()
 
-    @pytest.mark.parametrize("enabled", [False, True])
     def test_a_run_writes_today_s_rows_in_today_s_order(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(engine_frame, "CHECK", None)
-        monkeypatch.setattr(engine_frame, "ENABLED", False)
-        today = _structure_writes(_tree(tmp_path / "a" / "repo", LAYOUT))
-        monkeypatch.setattr(engine_frame, "ENABLED", enabled)
         found = _recording(monkeypatch)
+        written = _structure_writes(_tree(tmp_path / "repo", LAYOUT))
 
-        written = _structure_writes(_tree(tmp_path / "b" / "repo", LAYOUT))
-
-        assert written == today
         # Three folders and four files, each a node and its edge.
-        assert len(today) == 2 * 7
-        assert "(<NodeLabel.PACKAGE: 'Package'>, {" in today[0]
-        assert "<RelationshipType.CONTAINS_PACKAGE: " in today[1]
-        # With the frame on, what was written was the frame's.
-        assert [(kind, used is not python) for kind, python, used in found] == (
-            [("structure", True), ("file rows", True)]
-            if enabled
-            else [("structure", False)]
-        )
+        assert len(written) == 2 * 7
+        assert "(<NodeLabel.PACKAGE: 'Package'>, {" in written[0]
+        assert "<RelationshipType.CONTAINS_PACKAGE: " in written[1]
+        assert [kind for kind, _answer in found] == ["structure", "file rows"]
 
 
-# --- choosing the answer --------------------------------------------------------
-
-
-@pytest.fixture
-def production(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The frame on, as it will be in production, with no check in place."""
-    monkeypatch.setattr(engine_frame, "ENABLED", True)
-    monkeypatch.setattr(engine_frame, "CHECK", None)
+# --- using the frame directly --------------------------------------------------
 
 
 def _shouting(row: engine_frame.ContainedRow, key: str) -> engine_frame.ContainedRow:
@@ -879,8 +816,7 @@ def _shouting(row: engine_frame.ContainedRow, key: str) -> engine_frame.Containe
 
 
 def _plant_structure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The frame's structure, planted with a difference: its last row's
-    name in capitals."""
+    """The frame's structure, planted with its last row's name in capitals."""
     original = engine_frame.frame_structure
 
     def planted(
@@ -899,8 +835,7 @@ def _plant_structure(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _plant_file_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The frame's File rows, planted with a difference: each extension in
-    capitals."""
+    """The frame's File rows, planted with each extension in capitals."""
     original = engine_frame.frame_file_rows
 
     def planted(
@@ -920,16 +855,6 @@ def _plant_file_rows(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _names(ingestor: _MockIngestor, label: str, key: str) -> list[str]:
     return sorted(row[key] for row in _labelled(ingestor, label))
-
-
-def _warnings(run: Callable[[], object]) -> list[str]:
-    warned: list[str] = []
-    sink = logger.add(lambda message: warned.append(str(message)), level="WARNING")
-    try:
-        run()
-    finally:
-        logger.remove(sink)
-    return warned
 
 
 def _labelled(ingestor: _MockIngestor, label: str) -> list[dict[str, str]]:
@@ -1010,245 +935,37 @@ class TestComparison:
 
 
 class TestChoosing:
-    def test_off_and_unchecked_the_frame_is_never_asked(
+    def test_a_run_uses_the_frame_s_structure_and_file_rows(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(engine_frame, "ENABLED", False)
-        monkeypatch.setattr(engine_frame, "CHECK", None)
-
-        def refusing(*_args: object) -> None:
-            raise AssertionError("the frame was asked")
-
-        monkeypatch.setattr(engine_frame, "frame_structure", refusing)
-        monkeypatch.setattr(engine_frame, "frame_file_rows", refusing)
+        _plant_structure(monkeypatch)
+        _plant_file_rows(monkeypatch)
         ingestor = _MockIngestor()
 
         create_and_run_updater(_tree(tmp_path / "repo", LAYOUT), ingestor)
 
-        assert len(_labelled(ingestor, cs.NodeLabel.FILE)) == 4
-
-    def test_on_a_difference_one_warning_names_it_and_python_s_rows_are_written(
-        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        repo = _tree(tmp_path / "repo", LAYOUT)
-        _plant_structure(monkeypatch)
-        ingestor = _MockIngestor()
-
-        warned = _warnings(lambda: create_and_run_updater(repo, ingestor))
-
-        differs = [line for line in warned if "folder structure" in line]
-        assert len(differs) == 1
-        assert str(repo) in differs[0]
-        assert "- node\tFolder\tpath=plain\tname=plain\t" in differs[0]
-        assert _names(ingestor, cs.NodeLabel.FOLDER, cs.KEY_NAME) == ["plain", "sub"]
-
-    def test_file_rows_that_differ_fall_back_too(
-        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        repo = _tree(tmp_path / "repo", LAYOUT)
-        _plant_file_rows(monkeypatch)
-        ingestor = _MockIngestor()
-
-        warned = _warnings(lambda: create_and_run_updater(repo, ingestor))
-
-        differs = [line for line in warned if "File rows" in line]
-        assert len(differs) == 1
-        assert (
-            "- node\tFile\tpath=top.json\tname=top.json\textension=.json\t"
-            in differs[0]
-        )
+        assert _names(ingestor, cs.NodeLabel.FOLDER, cs.KEY_NAME) == ["PLAIN", "sub"]
         assert _names(ingestor, cs.NodeLabel.FILE, cs.KEY_EXTENSION) == [
-            ".json",
-            ".md",
-            ".py",
-            ".py",
+            ".JSON",
+            ".MD",
+            ".PY",
+            ".PY",
         ]
 
-    def test_a_frame_that_raises_falls_back(
-        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
+    def test_a_frame_structure_failure_is_the_run_s_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def raising(*_args: object) -> None:
             raise ValueError("refused")
 
+        repo = _tree(tmp_path / "repo", LAYOUT)
         monkeypatch.setattr(engine_frame, "frame_structure", raising)
-        ingestor = _MockIngestor()
 
-        warned = _warnings(
-            lambda: create_and_run_updater(_tree(tmp_path / "repo", LAYOUT), ingestor)
-        )
+        with pytest.raises(ValueError, match="refused"):
+            create_and_run_updater(repo, _MockIngestor())
 
-        assert sum("raised\trefused" in line for line in warned) == 1
-        assert len(_labelled(ingestor, cs.NodeLabel.FOLDER)) == 2
-        # No structure of the frame's, so no File rows of its either.
-        assert len(_labelled(ingestor, cs.NodeLabel.FILE)) == 4
+        monkeypatch.undo()
+        monkeypatch.setattr(engine_frame, "frame_file_rows", raising)
 
-    @pytest.mark.parametrize("enabled", [False, True])
-    def test_a_check_is_told_of_the_difference_instead(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        checked: _Recorded,
-        enabled: bool,
-    ) -> None:
-        monkeypatch.setattr(engine_frame, "ENABLED", enabled)
-        _plant_structure(monkeypatch)
-        _plant_file_rows(monkeypatch)
-        ingestor = _MockIngestor()
-
-        create_and_run_updater(_tree(tmp_path / "repo", LAYOUT), ingestor)
-
-        structure, file_rows = checked.structures
-        assert [line[:2] for line in structure] == ["- ", "+ "]
-        assert structure[1].startswith("+ node\tFolder\tpath=plain\tname=PLAIN\t")
-        assert len(file_rows) == 2 * 4
-        # Strict: with the frame on, the run goes on with the frame's rows.
-        folders = _names(ingestor, cs.NodeLabel.FOLDER, cs.KEY_NAME)
-        extensions = _names(ingestor, cs.NodeLabel.FILE, cs.KEY_EXTENSION)
-        assert folders == (["PLAIN", "sub"] if enabled else ["plain", "sub"])
-        assert (".PY" in extensions) is enabled
-
-    def test_a_check_that_cannot_compare_leaves_the_frame_out(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checked: _Recorded
-    ) -> None:
-        monkeypatch.setattr(engine_frame, "ENABLED", True)
-        monkeypatch.setattr(checked, "compares_structure", lambda: False)
-        _plant_structure(monkeypatch)
-        ingestor = _MockIngestor()
-
-        create_and_run_updater(_tree(tmp_path / "repo", LAYOUT), ingestor)
-
-        assert checked.structures == []
-        assert _names(ingestor, cs.NodeLabel.FOLDER, cs.KEY_NAME) == ["plain", "sub"]
-
-
-# Where a run with the frame off and no check in place was reported asked
-# for its structure (#3754): after every change-detection test, in one
-# process, and in that order. Their own shadow driver, which reruns other
-# files in a process of its own, is left out. The walk's choosing tests go
-# between them: one failed under the discovery shadow the same way.
-OFF_AND_UNCHECKED = "test_engine_structure.py::TestChoosing::test_off_and_unchecked_the_frame_is_never_asked"
-SHADOW_PLUGINS = (
-    "codebase_rag.tests.ignore_rules_shadow",
-    "codebase_rag.tests.discovery_shadow",
-    "codebase_rag.tests.change_shadow",
-    SHADOW_PLUGIN,
-)
-CHANGE_DETECTION_TESTS = "test_engine_change_detection.py"
-PLAN_CHOOSING_TESTS = "test_engine_discovery.py::TestPlanForRun"
-CHANGE_DETECTION_DRIVER = (
-    "test_engine_change_detection.py"
-    "::test_every_existing_incremental_sync_test_agrees_with_the_frame"
-)
-
-
-@pytest.mark.parametrize("shadow", [None, *SHADOW_PLUGINS])
-def test_a_run_with_the_frame_off_is_unasked_after_the_change_detection_tests(
-    shadow: str | None,
-) -> None:
-    # Also under each shadow plugin, which compares the frame with Python
-    # wherever a test asks Python: the structure shadow compared each File
-    # row whatever the test had set, so this test failed under it with "the
-    # frame was asked", and a run planted with a difference failed under the
-    # discovery shadow. Each now compares only while its own check is in
-    # place.
-    plugins = () if shadow is None else ("-p", shadow)
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            "-p",
-            "no:randomly",
-            "-n",
-            "0",
-            *plugins,
-            *(
-                (TESTS / name).relative_to(REPO_ROOT).as_posix()
-                for name in (
-                    CHANGE_DETECTION_TESTS,
-                    PLAN_CHOOSING_TESTS,
-                    OFF_AND_UNCHECKED,
-                )
-            ),
-            # By its node id, which is the path from the root.
-            "--deselect",
-            (TESTS / CHANGE_DETECTION_DRIVER).relative_to(REPO_ROOT).as_posix(),
-        ],
-        cwd=REPO_ROOT,
-        env=child_env(),
-        capture_output=True,
-        text=True,
-        encoding=cs.ENCODING_UTF8,
-        check=False,
-        timeout=1800,
-    )
-    output = result.stdout + result.stderr
-    assert result.returncode == 0, output[-8000:]
-    assert re.search(r"\b\d{2,} passed", output), output[-4000:]
-
-
-def _shadowed_test_files() -> list[str]:
-    return sorted(
-        path.name
-        for path in TESTS.glob("test_*.py")
-        if path.name != Path(__file__).name
-        and SHADOW_MARKERS.search(path.read_text(encoding=cs.ENCODING_UTF8))
-    )
-
-
-def test_every_existing_structure_test_agrees_with_the_frame(tmp_path: Path) -> None:
-    # The existing tests that read the structure map, call the structure
-    # pass or assert on its rows, with every structure and every File row
-    # compared with the frame's; any difference fails the test that made
-    # it. On two workers of their own: each writes what it compared, added
-    # up here.
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith(("PYTEST_XDIST", "PYTEST_CURRENT_TEST"))
-    }
-    env[STRUCTURE_SHADOW_DIR_ENV] = str(tmp_path)
-    files = _shadowed_test_files()
-    assert len(files) > 30, files
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            "-n",
-            "2",
-            "-p",
-            SHADOW_PLUGIN,
-            *(str(TESTS / name) for name in files),
-        ],
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding=cs.ENCODING_UTF8,
-        check=False,
-        timeout=3600,
-    )
-    output = result.stdout + result.stderr
-    assert result.returncode == 0, output[-8000:]
-    reports = [
-        json.loads(path.read_text(encoding=cs.ENCODING_UTF8))
-        for path in tmp_path.glob("*.json")
-    ]
-    assert len(reports) == 3, output[-4000:]
-    differences = [line for report in reports for line in report["differences"]]
-    assert differences == [], differences[:20]
-    total = {
-        key: sum(report[key] for report in reports) for key in ("structures", "rows")
-    }
-    # Hundreds of each even on a base install, which skips the tests of
-    # every grammar it lacks (710 structures and 924 rows there; about
-    # 1,450 and 1,970 with them all).
-    assert total["structures"] > 300, total
-    assert total["rows"] > 300, total
+        with pytest.raises(ValueError, match="refused"):
+            create_and_run_updater(repo, _MockIngestor())

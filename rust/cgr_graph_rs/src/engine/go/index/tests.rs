@@ -243,7 +243,7 @@ fn a_package_clause_parts_one_folder_in_two() {
 #[test]
 fn build_variant_pairs_keep_each_files_declaration() {
     let index = index(
-        "go-variants",
+        "go-index-variants",
         &[
             ("v/t.go", "package v\n\ntype T struct{}\n"),
             ("v/m_linux.go", "package v\n\nfunc (T) M() {}\n"),

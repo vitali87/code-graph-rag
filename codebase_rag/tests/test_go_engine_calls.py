@@ -170,6 +170,17 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
             "\tsort.Slice(xs, handler)\n}\n"
         ),
     },
+    # A function value stored in a composite literal is resolved in its
+    # caller: a parameter of its name makes the sibling file's function a
+    # guess, and with none it stays exact.
+    "table_shadowed": {
+        "p/a.go": "package p\n\nfunc handler(i, j int) bool { return i < j }\n",
+        "p/b.go": (
+            "package p\n\nfunc TableParam(handler func(int, int) bool) {\n"
+            "\txs := []func(int, int) bool{handler}\n\t_ = xs\n}\n\n"
+            "func TablePkg() {\n\txs := []func(int, int) bool{handler}\n\t_ = xs\n}\n"
+        ),
+    },
     "passed_bare_name": {
         "p/p.go": (
             'package p\n\nimport "fmt"\n\ntype T struct{}\n\n'
@@ -208,6 +219,26 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
             "func factory() func(int, int) bool { return helper }\n\n"
             "func Alias() {\n\tif true {\n\t\tfactory := 1\n\t\t_ = factory + 1\n"
             "\t}\n\tf := factory()\n\tf(1, 2)\n}\n"
+        ),
+    },
+    # A factory hands back a function by name or through its package, read
+    # out of the return's expression list and called through the local the
+    # factory's call is bound to in its own position; two values, or a
+    # parameter of the function's name, hand back nothing exact (#3834).
+    "returned_callables": {
+        "go.mod": _GO_TYPES_MODULE,
+        "util/u.go": "package util\n\nfunc Helper() {}\n",
+        "r/r.go": (
+            'package r\n\nimport "example.com/m/util"\n\n'
+            "func helper() {}\n\nfunc other() {}\n\n"
+            "func named() func() { return helper }\n\n"
+            "func selected() func() { return util.Helper }\n\n"
+            "func pair() (func(), error) { return helper, nil }\n\n"
+            "func shadowed(helper func()) func() { return helper }\n\n"
+            "func Named() {\n\tf := named()\n\tf()\n}\n\n"
+            "func Selected() {\n\tn, f := 1, selected()\n\t_ = n\n\tf()\n}\n\n"
+            "func Pair() {\n\tf, _ := pair()\n\tf()\n}\n\n"
+            "func Shadowed() {\n\tf := shadowed(other)\n\tf()\n}\n"
         ),
     },
     "self_receivers": {

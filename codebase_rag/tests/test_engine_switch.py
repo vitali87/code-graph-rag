@@ -1,15 +1,11 @@
 """The engine's frame switched on, as users run it.
 
-Phase 2's last step (docs/reports/PHASE2_FRAME.md, sections 4 and 13) turns
-`engine_frame.ENABLED` on with no check in place: Python's walk, hashes,
-change detection and structure run beside the frame's on every index. A
-run that finds no difference goes on with the frame's answers. The first
-difference, or anything the frame raises, a panic in the extension
-included, is named in the run's one warning, and the run goes on with
-Python's answers from that hook on, the frame asked no more, so its index
-is the one Python alone makes. Each of the frame's answers is planted with
-a difference, and made to raise, in turn, on a first index and on a sync
-after an edit.
+Issue #3766 removed the Python shadow copies for the walk, change detection,
+structure pass and File rows: each run now uses the Rust engine directly, and
+an error or panic from any of those cut-over hooks is the run's error. Only
+the module-name plan remains shadow-compared until Phase 3 turns languages over
+to Rust: a difference or failure there warns once per run and keeps Python's
+module map.
 """
 
 from __future__ import annotations
@@ -17,7 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 from typing import NamedTuple
@@ -44,6 +40,8 @@ FIRST_INDEX = (
 )
 SYNC = ("in_sync", *FIRST_INDEX)
 ANSWERS = frozenset(SYNC)
+SHADOWED = frozenset({"module_plan"})
+CUT_OVER = ANSWERS - SHADOWED
 # What every one of the frame's warnings starts with (logs.py).
 FRAME_WARNING = "The Rust engine's "
 FILES = {
@@ -72,41 +70,12 @@ FIRST = Scenario("first index", FIRST_INDEX)
 EDIT = Scenario("sync after an edit", SYNC)
 
 
-def _flip_in_sync(answer: bool) -> bool:
-    return not answer
-
-
-def _drop_last_row(answer: tuple[list, list]) -> tuple[list, list]:
-    elements, rows = answer
-    return elements, rows[:-1]
-
-
-def _drop_last_file(answer: tuple[list, ...]) -> tuple[list, ...]:
-    files, dirs, symlinks, special, undecodable, hashes = answer
-    return files[:-1], dirs, symlinks, special, undecodable, hashes[:-1]
-
-
-def _flip_full_build(answer: tuple) -> tuple:
-    cache_mtime, full_build, *rest = answer
-    return (cache_mtime, not full_build, *rest)
-
-
-def _lose_last_row(answer: list) -> list:
-    return [*answer[:-1], None]
-
-
 def _drop_first_module(answer: list) -> list:
     return answer[1:]
 
 
-# A difference planted in each answer the frame gives: the raw answer, as
-# the engine hands it to Python, changed.
+# A difference planted in the remaining shadow-compared hook.
 DIFFERENCES: dict[str, Callable] = {
-    "in_sync": _flip_in_sync,
-    "structure": _drop_last_row,
-    "file_plan": _drop_last_file,
-    "changes": _flip_full_build,
-    "file_rows": _lose_last_row,
     "module_plan": _drop_first_module,
 }
 
@@ -146,56 +115,12 @@ class Planted:
         return call
 
 
-class Answers:
-    """What each of the frame's hooks returned on the runs it watched:
-    whether the run went on with Python's answer, the object it was given."""
-
-    def __init__(self) -> None:
-        self.used: list[tuple[str, bool]] = []
-
-    def python_s(self) -> list[str]:
-        return [name for name, python in self.used if python]
-
-    def frame_s(self) -> list[str]:
-        return [name for name, python in self.used if not python]
-
-
 @pytest.fixture
 def production(monkeypatch: pytest.MonkeyPatch) -> None:
     """The frame as users run it: on, with no check in place, which the
     `rust` and `both` cells put in for their whole session."""
     monkeypatch.setattr(engine_frame, "ENABLED", True)
     monkeypatch.setattr(engine_frame, "CHECK", None)
-
-
-@pytest.fixture
-def answers(monkeypatch: pytest.MonkeyPatch) -> Answers:
-    """Each hook watched, as the updater and the structure pass call them."""
-    found = Answers()
-
-    def watch(name: str, used_of: Callable[[object], object]) -> None:
-        original = getattr(engine_frame, name)
-
-        def watched(*args: object) -> object:
-            returned = original(*args)
-            found.used.append((name, used_of(returned) is args[-1]))
-            return returned
-
-        monkeypatch.setattr(engine_frame, name, watched)
-
-    for name in ("plan_for_run", "changes_for_run", "file_rows_for_run"):
-        watch(name, _itself)
-    watch("structure_for_run", _first)
-    return found
-
-
-def _itself(returned: object) -> object:
-    return returned
-
-
-def _first(returned: object) -> object:
-    assert isinstance(returned, tuple)
-    return returned[0]
 
 
 def _plant(monkeypatch: pytest.MonkeyPatch, planted: Planted) -> Planted:
@@ -287,32 +212,12 @@ def _with_root_shown(text: str, roots: tuple[str, ...]) -> str:
     return text
 
 
-def _python_alone(root: Path, scenario: Scenario) -> Indexed:
-    """The scenario's run as Python alone makes it: the frame off."""
+def _clean_run(root: Path, scenario: Scenario) -> Indexed:
+    """The scenario's run with an unplanted engine, as a baseline."""
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(engine_frame, "ENABLED", False)
+        patch.setattr(engine_frame, "ENABLED", True)
         patch.setattr(engine_frame, "CHECK", None)
         return _indexed(_prepared(root, scenario))
-
-
-# The hooks `Answers` watches, by the engine's method each asks: the ones
-# whose answer is an object the run goes on with. The in-sync verdict is a
-# bool, the same object on both sides when they agree, and the module names
-# are always Python's (section 3).
-WATCHED = {
-    "structure": "structure_for_run",
-    "file_plan": "plan_for_run",
-    "changes": "changes_for_run",
-    "file_rows": "file_rows_for_run",
-}
-
-
-def _watched_before(scenario: Scenario, method: str | None) -> list[str]:
-    """The watched hooks a run asks before `method`, in order: every one
-    of them when `method` is None."""
-    asks = list(scenario.asks)
-    before = asks if method is None else asks[: asks.index(method)]
-    return [WATCHED[name] for name in before if name in WATCHED]
 
 
 def _asked_through(scenario: Scenario, method: str) -> list[str]:
@@ -351,11 +256,13 @@ SCENARIOS = [FIRST, EDIT]
 SCENARIO_IDS = [scenario.name for scenario in SCENARIOS]
 
 
-def _cases(methods: frozenset[str]) -> Iterator[object]:
-    for scenario in SCENARIOS:
-        for method in scenario.asks:
-            if method in methods:
-                yield pytest.param(scenario, method, id=f"{scenario.name}-{method}")
+def _cases(methods: frozenset[str]) -> list[object]:
+    return [
+        pytest.param(scenario, method, id=f"{scenario.name}-{method}")
+        for scenario in SCENARIOS
+        for method in scenario.asks
+        if method in methods
+    ]
 
 
 class TestARun:
@@ -365,23 +272,17 @@ class TestARun:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         production: None,
-        answers: Answers,
         scenario: Scenario,
     ) -> None:
-        python = _python_alone(tmp_path / "python", scenario)
         repo = _prepared(tmp_path / "frame", scenario)
-        answers.used.clear()
         planted = _plant(monkeypatch, Planted(_real_engine()))
 
         run = _indexed(repo)
 
         assert planted.asked == list(scenario.asks)
         assert run.warnings == []
-        assert answers.frame_s() == _watched_before(scenario, None)
-        assert answers.python_s() == []
-        assert run.writes == python.writes
-        assert run.cache == python.cache
-        assert run.in_sync is python.in_sync is False
+        assert sorted(run.cache) == sorted(FILES)
+        assert run.in_sync is False
 
     @pytest.mark.parametrize(("scenario", "method"), _cases(frozenset(DIFFERENCES)))
     def test_with_a_difference_warns_once_and_goes_on_with_python_s_answers(
@@ -389,46 +290,40 @@ class TestARun:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         production: None,
-        answers: Answers,
         scenario: Scenario,
         method: str,
     ) -> None:
-        python = _python_alone(tmp_path / "python", scenario)
+        clean = _clean_run(tmp_path / "clean", scenario)
         repo = _prepared(tmp_path / "frame", scenario)
-        answers.used.clear()
         planted = _plant(
             monkeypatch, Planted(_real_engine(), method, DIFFERENCES[method])
         )
 
         run = _indexed(repo)
 
-        # Asked up to the difference, and no more.
         assert planted.asked == _asked_through(scenario, method)
         (warning,) = run.warnings
         assert str(repo) in warning
         assert "this run uses Python's" in warning
-        assert answers.frame_s() == _watched_before(scenario, method)
-        assert run.writes == python.writes
-        assert run.cache == python.cache
-        assert run.in_sync is python.in_sync is False
+        assert run.writes == clean.writes
+        assert run.cache == clean.cache
+        assert run.in_sync is clean.in_sync is False
 
     @pytest.mark.parametrize("failure", ["panic", "error"])
-    @pytest.mark.parametrize(("scenario", "method"), _cases(ANSWERS))
+    @pytest.mark.parametrize(("scenario", "method"), _cases(SHADOWED))
     def test_whose_frame_raises_warns_once_and_goes_on_with_python_s_answers(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         production: None,
-        answers: Answers,
         scenario: Scenario,
         method: str,
         failure: str,
     ) -> None:
         kind = _panic_type() if failure == "panic" else RuntimeError
         error = kind(FAILURE_MESSAGE)
-        python = _python_alone(tmp_path / "python", scenario)
+        clean = _clean_run(tmp_path / "clean", scenario)
         repo = _prepared(tmp_path / "frame", scenario)
-        answers.used.clear()
         planted = _plant(monkeypatch, Planted(_real_engine(), method, error=error))
 
         run = _indexed(repo)
@@ -437,17 +332,37 @@ class TestARun:
         (warning,) = run.warnings
         assert str(repo) in warning
         assert f"raised\t{kind.__name__}: {FAILURE_MESSAGE}" in warning
-        assert answers.frame_s() == _watched_before(scenario, method)
-        assert run.writes == python.writes
-        assert run.cache == python.cache
-        assert run.in_sync is python.in_sync is False
+        assert run.writes == clean.writes
+        assert run.cache == clean.cache
+        assert run.in_sync is clean.in_sync is False
+
+    @pytest.mark.parametrize("failure", ["panic", "error"])
+    @pytest.mark.parametrize(("scenario", "method"), _cases(CUT_OVER))
+    def test_a_cut_over_frame_failure_raises_out_of_the_run(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        production: None,
+        scenario: Scenario,
+        method: str,
+        failure: str,
+    ) -> None:
+        kind = _panic_type() if failure == "panic" else RuntimeError
+        error = kind(FAILURE_MESSAGE)
+        repo = _prepared(tmp_path / "frame", scenario)
+        planted = _plant(monkeypatch, Planted(_real_engine(), method, error=error))
+
+        with pytest.raises(kind, match=FAILURE_MESSAGE):
+            _indexed(repo)
+
+        assert planted.asked == _asked_through(scenario, method)
 
     def test_goes_back_to_python_s_answers_for_itself_only(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, production: None
     ) -> None:
         repo = _repo(tmp_path)
         planted = _plant(
-            monkeypatch, Planted(_real_engine(), "file_plan", _drop_last_file)
+            monkeypatch, Planted(_real_engine(), "module_plan", _drop_first_module)
         )
         first = _indexed(repo)
         _edit(repo)
@@ -462,7 +377,7 @@ class TestARun:
         # the frame for every answer again.
         assert len(first.warnings) == 1
         assert len(second.warnings) == 1
-        assert planted.asked == _asked_through(EDIT, "file_plan")
+        assert planted.asked == _asked_through(EDIT, "module_plan")
         assert third.warnings == []
         assert clean.asked == list(EDIT.asks)
 
@@ -472,27 +387,30 @@ class TestOneRun:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, production: None
     ) -> None:
         repo = _repo(tmp_path)
-        _plant(monkeypatch, Planted(_real_engine(), "file_plan", _drop_last_file))
-        python = engine_frame.python_file_plan(repo)
+        _plant(monkeypatch, Planted(_real_engine(), "module_plan", _drop_first_module))
+        claims = [
+            engine_frame.ModuleClaim(0, "a.py", cs.SupportedLanguage.PYTHON),
+            engine_frame.ModuleClaim(1, "pkg/b.py", cs.SupportedLanguage.PYTHON),
+        ]
+        python = {"repo.a": repo / "a.py", "repo.pkg.b": repo / "pkg" / "b.py"}
 
-        def twice() -> tuple[list[engine_frame.FilePlan], list[str]]:
+        def twice() -> list[str]:
             warned: list[str] = []
             sink = logger.add(
                 lambda message: warned.append(str(message)), level="WARNING"
             )
             try:
-                used = [
-                    engine_frame.plan_for_run(repo, None, None, python)
-                    for _ in range(2)
-                ]
+                for _ in range(2):
+                    engine_frame.modules_for_run(
+                        repo, "repo", claims, None, None, python
+                    )
             finally:
                 logger.remove(sink)
-            return used, [line for line in warned if FRAME_WARNING in line]
+            return [line for line in warned if FRAME_WARNING in line]
 
-        outside, warned_outside = twice()
-        inside, warned_inside = engine_frame.one_run(twice)()
+        warned_outside = twice()
+        warned_inside = engine_frame.one_run(twice)()
 
-        assert all(used is python for used in [*outside, *inside])
         assert len(warned_outside) == 2
         assert len(warned_inside) == 1
 
@@ -502,10 +420,19 @@ class TestOneRun:
         repo = _repo(tmp_path)
         _plant(
             monkeypatch,
+            Planted(_real_engine(), "module_plan", error=KeyboardInterrupt()),
+        )
+        claims = [engine_frame.ModuleClaim(0, "a.py", cs.SupportedLanguage.PYTHON)]
+
+        with pytest.raises(KeyboardInterrupt):
+            engine_frame.modules_for_run(
+                repo, "repo", claims, None, None, {"repo.a": repo / "a.py"}
+            )
+
+        _plant(
+            monkeypatch,
             Planted(_real_engine(), "file_plan", error=KeyboardInterrupt()),
         )
 
         with pytest.raises(KeyboardInterrupt):
-            engine_frame.plan_for_run(
-                repo, None, None, engine_frame.python_file_plan(repo)
-            )
+            engine_frame.require_file_plan(repo)

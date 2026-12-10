@@ -1,14 +1,11 @@
 """The frame's walk and file plan against Python's walk.
 
-Phase 2's step 5 (docs/reports/PHASE2_FRAME.md, sections 4, 5 and 13) moves
-the repository walk to Rust. The frame's file plan must be the one
-`walk_eligible_files` gives: the files in walk order, each with the md5 the
-sync records, the folders listed, and the entries reported as links, special
-files and names that are not UTF-8. Each corner of the walk's order and of
-its rules is checked here against Python's own walk, as are its reading of
-the ignore files and the run's fallback to Python's plan on a difference.
-The existing walk and ignore tests run once more with every walk and every
-reading of the ignore files compared (`discovery_shadow.py`).
+Phase 2's step 5 (docs/reports/PHASE2_FRAME.md, sections 4, 5 and 13) moved
+the repository walk to Rust, and #3766 cut every index run over to the frame's
+file plan directly. The frame's walk must still agree with `walk_eligible_files`
+(which non-indexing callers keep until later phases): the files in walk order,
+each with the md5 the sync records, the folders listed, and the entries
+reported as links, special files and names that are not UTF-8.
 """
 
 from __future__ import annotations
@@ -28,33 +25,23 @@ from codebase_rag import constants as cs
 from codebase_rag import engine_frame
 from codebase_rag.checkout_state import state_file
 from codebase_rag.config import load_ignore_patterns
-from codebase_rag.tests.conftest import _MockIngestor, create_and_run_updater
-from codebase_rag.tests.shadows import child_env
+from codebase_rag.tests.conftest import (
+    _MockIngestor,
+    create_and_run_updater,
+    get_node_names,
+)
 from codebase_rag.tests.test_symlink_policy import (
+    _junction,
     _link,
+    _loops_repo,
     _make_undecodable,
     _write,
     needs_fifo,
+    needs_junctions,
 )
 from codebase_rag.utils.path_utils import readable_name
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-TESTS = Path(__file__).resolve().parent
-SHADOW_PLUGIN = "codebase_rag.tests.discovery_shadow"
-# The tests whose walks and ignore files are compared once more.
-SHADOWED_TEST_FILES = (
-    "test_symlink_policy.py",
-    "test_ignored_file_suffixes.py",
-    "test_qn_walk_order_parity.py",
-    "test_realtime_walk_parity.py",
-    "test_interactive_setup_persisted.py",
-    "test_gitignore_patterns.py",
-    "test_gitignore_negation.py",
-    "test_gitignore_ignore_semantics.py",
-    "test_cgrignore.py",
-    "test_exclude_patterns.py",
-    "test_tracked_source_dirs.py",
-)
 needs_permissions = pytest.mark.skipif(
     sys.platform == "win32" or os.geteuid() == 0,
     reason="POSIX permissions, which root reads past",
@@ -378,6 +365,90 @@ class TestLinks:
         assert plan.dirs[1].dirpath == f"{root}{os.sep}pkg"
 
 
+def _junctions_repo(tmp_path: Path) -> Path:
+    """A repository holding a junction to a folder inside it, one to a folder
+    outside it, and two whose folders are gone, one inside and one outside.
+    No junction names an ancestor, so each walk ends."""
+    repo = _tree(tmp_path / "repo", ["b.py", "real/a.py"])
+    outside = _tree(tmp_path / "outside", ["secret.py"])
+    gone_inside, gone_outside = repo / "gone", tmp_path / "gone"
+    gone_inside.mkdir()
+    gone_outside.mkdir()
+    _junction(repo / "alias", repo / "real")
+    # Not "out": that name is skipped as build output wherever it is.
+    _junction(repo / "elsewhere", outside)
+    _junction(repo / "vanished", gone_inside)
+    _junction(repo / "dangling", gone_outside)
+    gone_inside.rmdir()
+    gone_outside.rmdir()
+    return repo
+
+
+@needs_junctions
+class TestJunctions:
+    """A junction is no link to `os.path.islink`, so the walk enters one that
+    names a folder inside the repository, and leaves out as a link one that
+    names a folder outside it, judged by where it points (issue #3740)."""
+
+    def test_a_junction_is_entered_only_when_it_names_a_folder_inside(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _junctions_repo(tmp_path)
+
+        plan = _same_plan(repo)
+
+        assert _rel_paths(plan) == ["b.py", "alias/a.py", "real/a.py"]
+        # One whose folder inside is gone is a folder that cannot be listed.
+        assert _keys(plan) == [cs.ROOT_DIR_KEY, "alias", "real"]
+        assert sorted(plan.symlinks) == ["dangling", "elsewhere"]
+
+    def test_a_junction_naming_a_folder_on_its_way_down_is_left_out_as_a_link(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _loops_repo(tmp_path / "repo")
+
+        plan = _same_plan(repo)
+
+        # A/J and B/K are entered once each; under each, the other's
+        # junction names a folder already entered.
+        assert _rel_paths(plan) == [
+            "A/a.py",
+            "A/J/b.py",
+            "B/b.py",
+            "B/K/a.py",
+            "F/x.py",
+        ]
+        assert _keys(plan) == [cs.ROOT_DIR_KEY, "A", "A/J", "B", "B/K", "F"]
+        assert sorted(plan.symlinks) == ["A/J/K", "B/K/J", "F/J1", "F/J2", "top"]
+
+    def test_nothing_outside_is_indexed_and_no_module_is_left_without_a_parent(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _junctions_repo(tmp_path)
+        ingestor = _MockIngestor()
+
+        # The run audits its graph: no node without a relationship.
+        create_and_run_updater(repo, ingestor)
+
+        assert get_node_names(ingestor, cs.NodeLabel.MODULE) == {
+            "repo.b",
+            "repo.alias.a",
+            "repo.real.a",
+        }
+
+    def test_a_directory_symlink_beside_a_junction_is_still_a_link(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _tree(tmp_path / "repo", ["real/a.py"])
+        _junction(repo / "alias", repo / "real")
+        _link(repo / "dir_link", "real", directory=True)
+
+        plan = _same_plan(repo)
+
+        assert _rel_paths(plan) == ["alias/a.py", "real/a.py"]
+        assert plan.symlinks == ("dir_link",)
+
+
 @needs_fifo
 class TestSpecialFiles:
     def test_a_pipe_is_reported_unless_the_rules_skip_it(self, tmp_path: Path) -> None:
@@ -652,101 +723,37 @@ class TestComparison:
             engine_frame.plan_difference(unhashed, unhashed)
 
 
-class _Recorded:
-    """A `PlanCheck` that keeps what it is told."""
-
-    def __init__(self, compares: bool = True) -> None:
-        self._compares = compares
-        self.differences: list[tuple[Path, list[str]]] = []
-
-    def compares(self) -> bool:
-        return self._compares
-
-    def differs(self, repo_path: Path, difference: Sequence[str]) -> None:
-        self.differences.append((repo_path, list(difference)))
-
-
-@pytest.fixture
-def production(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The frame on, as it will be in production, with no check in place:
-    the `rust` and `both` cells put one in for their whole session."""
-    monkeypatch.setattr(engine_frame, "ENABLED", True)
-    monkeypatch.setattr(engine_frame, "CHECK", None)
-
-
-def _dropping(monkeypatch: pytest.MonkeyPatch, rel_path: str) -> None:
-    """The frame's walk, planted with a difference: `rel_path` left out."""
-    original = engine_frame.frame_file_plan
-
-    def planted(
-        repo_path: Path,
-        exclude: frozenset[str] | None = None,
-        unignore: frozenset[str] | None = None,
-    ) -> engine_frame.FilePlan | None:
-        plan = original(repo_path, exclude, unignore)
-        assert plan is not None
-        kept = [i for i, file in enumerate(plan.files) if file.rel_path != rel_path]
-        return plan._replace(
-            files=tuple(plan.files[i] for i in kept),
-            hashes=tuple(plan.hashes[i] for i in kept),
-        )
-
-    monkeypatch.setattr(engine_frame, "frame_file_plan", planted)
-
-
-def _refusing(*_args: object) -> engine_frame.FilePlan | None:
-    raise AssertionError("the frame was asked")
-
-
 class TestPlanForRun:
-    def test_off_and_unchecked_the_frame_is_never_asked(
+    def test_a_run_uses_the_frame_s_plan(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        repo = _tree(tmp_path / "repo", ["a.py"])
-        monkeypatch.setattr(engine_frame, "ENABLED", False)
-        monkeypatch.setattr(engine_frame, "CHECK", None)
-        monkeypatch.setattr(engine_frame, "frame_file_plan", _refusing)
-        python = engine_frame.python_file_plan(repo)
+        repo = _tree(tmp_path / "repo", ["a.py", "pkg/b.py"])
+        used: list[engine_frame.FilePlan] = []
+        original = engine_frame.require_file_plan
 
-        assert engine_frame.plan_for_run(repo, None, None, python) is python
+        def recording(
+            repo_path: Path,
+            exclude: frozenset[str] | None = None,
+            unignore: frozenset[str] | None = None,
+        ) -> engine_frame.FilePlan:
+            plan = original(repo_path, exclude, unignore)
+            used.append(plan)
+            return plan
 
-    def test_on_and_equal_the_run_uses_the_frame_s_plan(
-        self, tmp_path: Path, production: None
-    ) -> None:
-        repo = _tree(tmp_path / "repo", ["a.py"])
-        python = engine_frame.python_file_plan(repo)
+        monkeypatch.setattr(engine_frame, "require_file_plan", recording)
 
-        used = engine_frame.plan_for_run(repo, None, None, python)
+        create_and_run_updater(repo, _MockIngestor())
 
-        assert used is not python
-        assert used == engine_frame.hashed(python)
+        assert len(used) == 1
+        assert _rel_paths(used[0]) == ["a.py", "pkg/b.py"]
+        assert all(md5 is not None for md5 in used[0].hashes)
+        recorded = json.loads(
+            state_file(repo, cs.HASH_CACHE_FILENAME).read_text(encoding="utf-8")
+        )
+        assert sorted(recorded) == ["a.py", "pkg/b.py"]
 
-    def test_on_a_difference_one_warning_names_it_and_python_s_plan_is_used(
-        self,
-        tmp_path: Path,
-        production: None,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        repo = _tree(tmp_path / "repo", ["a.py", "b.py"])
-        _dropping(monkeypatch, "b.py")
-        python = engine_frame.python_file_plan(repo)
-        warned: list[str] = []
-        sink = logger.add(warned.append, level="WARNING")
-        try:
-            used = engine_frame.plan_for_run(repo, None, None, python)
-        finally:
-            logger.remove(sink)
-
-        assert used is python
-        assert len(warned) == 1
-        assert str(repo) in warned[0]
-        assert "- file\tb.py\t" in warned[0]
-
-    def test_a_frame_that_raises_falls_back_too(
-        self,
-        tmp_path: Path,
-        production: None,
-        monkeypatch: pytest.MonkeyPatch,
+    def test_a_frame_failure_is_the_run_s_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _tree(tmp_path / "repo", ["a.py"])
 
@@ -754,139 +761,11 @@ class TestPlanForRun:
             raise ValueError("refused")
 
         monkeypatch.setattr(engine_frame, "frame_file_plan", raising)
-        python = engine_frame.python_file_plan(repo)
-        warned: list[str] = []
-        sink = logger.add(warned.append, level="WARNING")
-        try:
-            used = engine_frame.plan_for_run(repo, None, None, python)
-        finally:
-            logger.remove(sink)
 
-        assert used is python
-        assert len(warned) == 1
-        assert "raised\trefused" in warned[0]
+        with pytest.raises(ValueError, match="refused"):
+            create_and_run_updater(repo, _MockIngestor())
 
-    @pytest.mark.parametrize("enabled", [False, True])
-    def test_a_check_is_told_of_the_difference_instead(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        enabled: bool,
-    ) -> None:
-        repo = _tree(tmp_path / "repo", ["a.py", "b.py"])
-        check = _Recorded()
-        monkeypatch.setattr(engine_frame, "ENABLED", enabled)
-        monkeypatch.setattr(engine_frame, "CHECK", check)
-        _dropping(monkeypatch, "b.py")
-        python = engine_frame.python_file_plan(repo)
+        monkeypatch.setattr(engine_frame, "frame_file_plan", lambda *_args: None)
 
-        used = engine_frame.plan_for_run(repo, None, None, python)
-
-        assert [(path, len(lines)) for path, lines in check.differences] == [(repo, 1)]
-        assert check.differences[0][1][0].startswith("- file\tb.py\t")
-        # Strict: with the frame on, the run goes on with the frame's plan.
-        assert _rel_paths(used) == (["a.py"] if enabled else ["a.py", "b.py"])
-
-    def test_a_check_that_cannot_compare_leaves_python_s_plan(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        repo = _tree(tmp_path / "repo", ["a.py"])
-        monkeypatch.setattr(engine_frame, "ENABLED", True)
-        monkeypatch.setattr(engine_frame, "CHECK", _Recorded(compares=False))
-        monkeypatch.setattr(engine_frame, "frame_file_plan", _refusing)
-        python = engine_frame.python_file_plan(repo)
-
-        assert engine_frame.plan_for_run(repo, None, None, python) is python
-
-    def test_a_run_falls_back_to_python_s_plan_and_indexes_every_file(
-        self,
-        tmp_path: Path,
-        production: None,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        repo = _tree(tmp_path / "repo", ["a.py", "b.py"])
-        _dropping(monkeypatch, "b.py")
-        ingestor = _MockIngestor()
-        warned: list[str] = []
-        sink = logger.add(warned.append, level="WARNING")
-        try:
-            create_and_run_updater(repo, ingestor)
-        finally:
-            logger.remove(sink)
-
-        recorded = json.loads(
-            state_file(repo, cs.HASH_CACHE_FILENAME).read_text(encoding="utf-8")
-        )
-        assert sorted(recorded) == ["a.py", "b.py"]
-        differs = [line for line in warned if "file plan" in line]
-        assert len(differs) == 1
-        assert "b.py" in differs[0]
-
-    def test_a_run_uses_the_frame_s_plan_when_the_two_agree(
-        self,
-        tmp_path: Path,
-        production: None,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        repo = _tree(tmp_path / "repo", ["a.py", "pkg/b.py"])
-        used: list[engine_frame.FilePlan] = []
-        original = engine_frame.plan_for_run
-
-        def recording(
-            repo_path: Path,
-            exclude: frozenset[str] | None,
-            unignore: frozenset[str] | None,
-            python: engine_frame.FilePlan,
-        ) -> engine_frame.FilePlan:
-            plan = original(repo_path, exclude, unignore, python)
-            used.append(plan)
-            return plan
-
-        monkeypatch.setattr(engine_frame, "plan_for_run", recording)
-
-        create_and_run_updater(repo, _MockIngestor())
-
-        assert len(used) == 1
-        assert _rel_paths(used[0]) == ["a.py", "pkg/b.py"]
-        assert all(md5 is not None for md5 in used[0].hashes)
-
-
-def test_every_existing_walk_and_ignore_test_agrees_with_the_frame() -> None:
-    # The existing walk and ignore tests, with every walk they make and
-    # every reading of the ignore files compared with the frame's; any
-    # difference fails the test that made it.
-    env = child_env()
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            "-p",
-            SHADOW_PLUGIN,
-            *(str(TESTS / name) for name in SHADOWED_TEST_FILES),
-        ],
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding=cs.ENCODING_UTF8,
-        check=False,
-        timeout=1800,
-    )
-    output = result.stdout + result.stderr
-    assert result.returncode == 0, output[-8000:]
-    summary = re.search(
-        r"discovery shadow: (\d+) walks and (\d+) ignore readings compared, "
-        r"(\d+) differed",
-        output,
-    )
-    assert summary is not None, output[-4000:]
-    walks, readings, differed = (int(group) for group in summary.groups())
-    assert differed == 0, output[-8000:]
-    # Well over a hundred walks even on a base install, which skips the
-    # tests of every grammar it lacks (182 there, over 300 with them all).
-    assert walks > 100, output[-4000:]
-    assert readings > 20, output[-4000:]
+        with pytest.raises(RuntimeError, match="Rust engine's frame"):
+            engine_frame.require_file_plan(repo)

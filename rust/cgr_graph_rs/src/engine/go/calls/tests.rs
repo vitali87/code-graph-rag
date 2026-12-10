@@ -503,6 +503,41 @@ fn a_function_of_a_sibling_file_passed_by_name_is_exact() {
 }
 
 #[test]
+fn a_table_entry_shadowed_by_a_parameter_is_a_guess() {
+    let found = calls(
+        "table_shadowed",
+        &[
+            (
+                "a.go",
+                "package p\n\nfunc handler(i, j int) bool { return i < j }\n",
+            ),
+            (
+                "b.go",
+                "package p\n\n\
+                 func TableParam(handler func(int, int) bool) {\n\
+                 \txs := []func(int, int) bool{handler}\n\t_ = xs\n}\n\n\
+                 func TablePkg() {\n\txs := []func(int, int) bool{handler}\n\t_ = xs\n}\n",
+            ),
+        ],
+    );
+    // A function value stored in a composite literal is resolved in its
+    // caller, so the parameter it names makes the sibling file's function
+    // only the name trie's guess; with no such local it stays exact.
+    assert_eq!(
+        resolutions(&found, "proj.b.TableParam", "CALLS", "proj.a.handler"),
+        BTreeSet::from(["heuristic".to_owned()]),
+        "{:?}",
+        edges(&found)
+    );
+    assert_eq!(
+        resolutions(&found, "proj.b.TablePkg", "CALLS", "proj.a.handler"),
+        exact(),
+        "{:?}",
+        edges(&found)
+    );
+}
+
+#[test]
 fn a_bare_name_passed_in_a_method_names_no_method() {
     let found = calls(
         "passed_bare",
@@ -621,6 +656,55 @@ fn a_factory_bound_after_the_block_of_its_local_keeps_its_call() {
         recorded.contains(&("proj.shadow.Alias", "proj.shadow.factory")),
         "{recorded:?}"
     );
+}
+
+/// Factories handing back a function: by name, through its package, as one
+/// of two values, and by a parameter's name (#3834).
+const RETURNED: &str = "package main\n\nimport \"example.com/m/util\"\n\n\
+     func helper() {}\n\nfunc other() {}\n\n\
+     func named() func() { return helper }\n\n\
+     func selected() func() { return util.Helper }\n\n\
+     func pair() (func(), error) { return helper, nil }\n\n\
+     func shadowed(helper func()) func() { return helper }\n\n\
+     func Named() {\n\tf := named()\n\tf()\n}\n\n\
+     func Selected() {\n\tn, f := 1, selected()\n\t_ = n\n\tf()\n}\n\n\
+     func Pair() {\n\tf, _ := pair()\n\tf()\n}\n\n\
+     func Shadowed() {\n\tf := shadowed(other)\n\tf()\n}\n";
+
+#[test]
+fn a_function_a_factory_returns_is_called_through_its_local() {
+    let found = calls(
+        "returned_callables",
+        &[
+            ("util/u.go", "package util\n\nfunc Helper() {}\n"),
+            ("main.go", RETURNED),
+        ],
+    );
+    // A single returned value, a name or a package's member, is read out of
+    // the return's expression list, and `n, f := 1, selected()` binds `f`,
+    // the name in the call's own position.
+    assert!(
+        has(&found, "proj.main.Named -CALLS-> proj.main.helper [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(
+        has(
+            &found,
+            "proj.main.Selected -CALLS-> proj.util.u.Helper [exact]"
+        ),
+        "{:?}",
+        edges(&found)
+    );
+    // `return helper, nil` hands back no one callable, and a parameter
+    // named `helper` makes the package function only the name trie's guess.
+    for caller in ["proj.main.Pair", "proj.main.Shadowed"] {
+        assert!(
+            resolutions(&found, caller, "CALLS", "proj.main.helper").is_empty(),
+            "{caller}: {:?}",
+            edges(&found)
+        );
+    }
 }
 
 #[test]

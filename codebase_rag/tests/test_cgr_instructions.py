@@ -82,14 +82,20 @@ def test_returns_none_on_read_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (temp_repo / CGR_INSTRUCTIONS_FILENAME).write_text("hello", encoding="utf-8")
-    original_open = Path.open
+    original_open = os.open
 
-    def mock_open(self: Path, *args, **kwargs):  # noqa: ANN002, ANN003
-        if self.name == CGR_INSTRUCTIONS_FILENAME:
+    def mock_open(
+        path: str | bytes | os.PathLike[str],
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        if Path(os.fsdecode(path)).name == CGR_INSTRUCTIONS_FILENAME:
             raise PermissionError("nope")
-        return original_open(self, *args, **kwargs)
+        return original_open(path, flags, mode, dir_fd=dir_fd)
 
-    monkeypatch.setattr(Path, "open", mock_open)
+    monkeypatch.setattr(os, "open", mock_open)
 
     assert load_cgr_instructions(temp_repo) is None
 
@@ -504,3 +510,70 @@ def test_a_cgr_home_from_dotenv_does_not_choose_the_approval_store(
     _approve(temp_repo)
     assert (default_home / cgr_config.cs.TRUSTED_INSTRUCTIONS_FILENAME).is_file()
     assert load_cgr_instructions(temp_repo) == "Be brief."
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks require POSIX")
+def test_symlinked_repo_cgr_md_is_rejected_even_when_trusted(
+    temp_repo: Path,
+    isolated_global: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = tmp_path / "outside_secret.txt"
+    secret.write_text("TOP_SECRET_CREDENTIAL", encoding="utf-8")
+    (temp_repo / CGR_INSTRUCTIONS_FILENAME).symlink_to(secret)
+    monkeypatch.setattr(cgr_config.settings, "TRUST_PROJECT_INSTRUCTIONS", True)
+
+    assert repo_instructions(temp_repo) is None
+    assert load_cgr_instructions(temp_repo) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks require POSIX")
+def test_symlinked_global_cgr_md_still_loads_for_user_dotfiles(
+    isolated_global: Path, tmp_path: Path
+) -> None:
+    dotfiles = tmp_path / "dotfiles_cgr.md"
+    dotfiles.write_text("Personal rule.", encoding="utf-8")
+    isolated_global.symlink_to(dotfiles)
+
+    assert load_cgr_instructions(None) == "Personal rule."
+
+
+def test_oversized_repo_cgr_md_is_rejected(
+    temp_repo: Path,
+    isolated_global: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cgr_config.cs, "CGR_INSTRUCTIONS_MAX_BYTES", 32)
+    (temp_repo / CGR_INSTRUCTIONS_FILENAME).write_text("x" * 64, encoding="utf-8")
+    monkeypatch.setattr(cgr_config.settings, "TRUST_PROJECT_INSTRUCTIONS", True)
+
+    assert repo_instructions(temp_repo) is None
+    assert load_cgr_instructions(temp_repo) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="mkfifo requires POSIX")
+def test_fifo_repo_cgr_md_is_rejected_without_blocking(
+    temp_repo: Path, isolated_global: Path
+) -> None:
+    os.mkfifo(temp_repo / CGR_INSTRUCTIONS_FILENAME)
+
+    assert repo_instructions(temp_repo) is None
+    assert load_cgr_instructions(temp_repo) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks require POSIX")
+def test_instructions_trust_refuses_symlink_approval(
+    temp_repo: Path, tmp_path: Path
+) -> None:
+    from codebase_rag import instructions_trust
+
+    secret = tmp_path / "secret.md"
+    secret.write_text("secret", encoding="utf-8")
+    link = temp_repo / CGR_INSTRUCTIONS_FILENAME
+    link.symlink_to(secret)
+    store = tmp_path / "store.json"
+
+    assert instructions_trust.approved_digest(store, link) is None
+    with pytest.raises(ValueError, match="symlink"):
+        instructions_trust.approve(store, link, "deadbeef")

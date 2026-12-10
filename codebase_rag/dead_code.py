@@ -1597,8 +1597,19 @@ def collect_dead_code(
     return collect_dead_code_with_coverage(ingestor, project_name, config)[0]
 
 
+def _in_nested_project(qn: str, nested_projects: tuple[str, ...]) -> bool:
+    return any(
+        qn == nested or qn.startswith(nested + cs.SEPARATOR_DOT)
+        for nested in nested_projects
+    )
+
+
 def collect_dead_code_with_coverage(
-    ingestor: GraphQueryClient, project_name: str, config: DeadCodeConfig
+    ingestor: GraphQueryClient,
+    project_name: str,
+    config: DeadCodeConfig,
+    *,
+    nested_projects: tuple[str, ...] = (),
 ) -> tuple[list[ResultRow], int]:
     """Dead-code rows plus the count of symbols no analysis could cover.
 
@@ -1608,7 +1619,11 @@ def collect_dead_code_with_coverage(
     prefix = project_name + cs.SEPARATOR_DOT
     params: dict[str, PropertyValue] = {cs.KEY_PROJECT_PREFIX: prefix}
 
-    node_rows = ingestor.fetch_all(cq.CYPHER_DEAD_CODE_NODES, params)
+    node_rows = [
+        row
+        for row in ingestor.fetch_all(cq.CYPHER_DEAD_CODE_NODES, params)
+        if not _in_nested_project(_row_qn(row), nested_projects)
+    ]
     nodes: dict[_NodeId, PropertyDict] = {
         (str(row.get(cs.KEY_LABEL) or ""), _row_qn(row)): _node_props(row)
         for row in node_rows
@@ -1617,17 +1632,29 @@ def collect_dead_code_with_coverage(
     rels: list[_RelTuple] = [
         (
             str(row.get(cs.KEY_FROM_LABEL) or ""),
-            str(row.get(cs.KEY_FROM_QN) or ""),
+            from_qn,
             str(row.get(cs.KEY_REL_TYPE) or ""),
             str(row.get(cs.KEY_TO_LABEL) or ""),
-            str(row.get(cs.KEY_TO_QN) or ""),
+            to_qn,
         )
         for row in ingestor.fetch_all(cq.CYPHER_DEAD_CODE_RELS, params)
         if _passes_floor(row, config.min_resolution)
+        and not _in_nested_project(
+            from_qn := str(row.get(cs.KEY_FROM_QN) or ""), nested_projects
+        )
+        and not _in_nested_project(
+            to_qn := str(row.get(cs.KEY_TO_QN) or ""), nested_projects
+        )
     ]
 
     endpoint_links = (
-        None if config.endpoint_roots else _endpoint_links(ingestor, params)
+        None
+        if config.endpoint_roots
+        else {
+            handler: count
+            for handler, count in _endpoint_links(ingestor, params).items()
+            if not _in_nested_project(handler, nested_projects)
+        }
     )
     # No endpoint at all is what a project indexed without the io group
     # holds; the route decorator would then root every handler as if the

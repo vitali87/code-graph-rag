@@ -427,7 +427,7 @@ def base_content(repo_root: Path, base: str, path: str) -> bytes | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
-def run_check(
+def run_check(  # NOSONAR
     repo_root: Path,
     base: str,
     project_name: str,
@@ -439,6 +439,7 @@ def run_check(
     project_named: bool | None = None,
     isolated: bool = False,
     capture: CaptureSelection | None = None,
+    before_write: Callable[[], None] | None = None,
 ) -> StructuralDelta:
     """Re-ingest what changed since `base` and return the structural delta.
 
@@ -495,7 +496,11 @@ def run_check(
         )
 
     if not isolated:
-        return measure(lambda: updater.reingest(changed, deleted=deleted))
+        return measure(
+            lambda: updater.reingest(
+                changed, deleted=deleted, before_write=before_write
+            )
+        )
     _refuse_unrestorable_capture(capture or default_capture())
     _refuse_project_holding_io_links(ingestor, project_name)
     return _measure_then_restore(

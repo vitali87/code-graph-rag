@@ -464,6 +464,10 @@ CPP_ARGUMENT_TOKEN_PATTERN = CPP_LITERAL_PATTERN + rb"|[()]"
 # Two words in a row (`int a`, `const T& x`) declare a parameter; a macro's
 # arguments are expressions.
 CPP_DECLARED_NAME_PATTERN = rb"\b[A-Za-z_]\w*\s+[A-Za-z_]\w*\b"
+# What a quoted `#include` path splits into segments at: its quotes and the
+# separators `os.path.normpath` reads, so the name of the file it resolves
+# to stands alone between two of them (Windows reads a backslash too).
+CPP_INCLUDE_PATH_SEPARATORS_PATTERN = r'["/\\]'
 CPP_OPEN_PAREN = b"("
 CPP_CLOSE_PAREN = b")"
 CPP_BLANK_BYTE = ord(" ")

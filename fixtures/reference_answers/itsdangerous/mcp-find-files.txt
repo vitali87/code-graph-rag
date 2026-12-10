@@ -1,0 +1,17 @@
+> tools/call find_files {"directory": "src/itsdangerous", "pattern": "*.py"}
+isError: false
+--- text
+{
+  "files": [
+    "src/itsdangerous/__init__.py",
+    "src/itsdangerous/_json.py",
+    "src/itsdangerous/encoding.py",
+    "src/itsdangerous/exc.py",
+    "src/itsdangerous/serializer.py",
+    "src/itsdangerous/signer.py",
+    "src/itsdangerous/timed.py",
+    "src/itsdangerous/url_safe.py"
+  ],
+  "total": 8,
+  "truncated": false
+}

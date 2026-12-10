@@ -51,14 +51,19 @@ _PARAMETER_NAMES: dict[cs.SupportedLanguage, Callable[[Node], list[str]]] = {
     cs.SupportedLanguage.PYTHON: python_parameter_names,
     cs.SupportedLanguage.GO: go_parameter_names,
     cs.SupportedLanguage.CPP: cpp_parameter_names,
-    **{language: js_ts_parameter_names for language in cs.JS_TS_LANGUAGES},
+    **dict.fromkeys(cs.JS_TS_LANGUAGES, js_ts_parameter_names),
 }
 # Where the call pass reads what a closure call goes through: Python's
 # `factory()(cb)`, and a `f = factory(); f(cb)` alias in each language
-# whose returns it reads (a Go return is an expression list it does not).
+# whose returns it reads.
 _CHAINED_LANGUAGES = frozenset({cs.SupportedLanguage.PYTHON})
 _ALIAS_LANGUAGES = frozenset(
-    {cs.SupportedLanguage.PYTHON, cs.SupportedLanguage.CPP, *cs.JS_TS_LANGUAGES}
+    {
+        cs.SupportedLanguage.PYTHON,
+        cs.SupportedLanguage.GO,
+        cs.SupportedLanguage.CPP,
+        *cs.JS_TS_LANGUAGES,
+    }
 )
 # The languages whose returns the call pass reads, and those whose imports
 # can alias a name.
@@ -78,7 +83,14 @@ _MEMBERS = {
 # What the call pass reads a return as (`_returned_names`,
 # `_returned_call_names`): a name or member handed back, or, in Python, the
 # function a returned call calls.
-_RETURNED = frozenset({cs.TS_PY_IDENTIFIER, cs.TS_PY_ATTRIBUTE})
+_RETURNED = frozenset(
+    {
+        cs.TS_PY_IDENTIFIER,
+        cs.TS_PY_ATTRIBUTE,
+        cs.TS_SELECTOR_EXPRESSION,
+        cs.TS_DOT_INDEX_EXPRESSION,
+    }
+)
 # A function written in place as an argument.
 _FUNCTION_LITERALS = frozenset(
     {
@@ -95,6 +107,7 @@ _BINDINGS = {
     cs.TS_PY_ASSIGNMENT: (cs.TS_FIELD_LEFT, cs.TS_FIELD_RIGHT),
     cs.TS_VARIABLE_DECLARATOR: (cs.FIELD_NAME, cs.FIELD_VALUE),
     cs.TS_CPP_INIT_DECLARATOR: (cs.TS_FIELD_DECLARATOR, cs.FIELD_VALUE),
+    cs.TS_GO_SHORT_VAR_DECLARATION: (cs.TS_FIELD_LEFT, cs.TS_FIELD_RIGHT),
 }
 # A parameter slot of a callee: its position, its name for a keyword
 # argument, or any slot at all.
@@ -173,13 +186,14 @@ class FileFlowFunctions:
     Also what the file's calls hand on, and the factories whose result it
     calls."""
 
-    __slots__ = ("functions", "_root", "_language", "_aliases", "_calls")
+    __slots__ = ("functions", "classes", "_root", "_language", "_aliases", "_calls")
 
     def __init__(
         self,
         function_nodes: Iterable[Node],
         language: cs.SupportedLanguage,
         root: Node,
+        class_nodes: Iterable[Node] = (),
     ) -> None:
         functions: list[_Function] = []
         aliases = _import_aliases(root) if language in _ALIASING_LANGUAGES else {}
@@ -219,6 +233,12 @@ class FileFlowFunctions:
                 )
             )
         self.functions = tuple(functions)
+        self.classes = frozenset(
+            name
+            for class_node in class_nodes
+            if (name_node := class_node.child_by_field_name(cs.FIELD_NAME)) is not None
+            and (name := safe_decode_text(name_node))
+        )
         self._root = root
         self._language = language
         self._aliases = aliases
@@ -309,6 +329,47 @@ def _reached(fn: _Function, flow: FlowNames) -> set[int]:
     }
 
 
+def _record_flow_slots(
+    positions: dict[str, set[int]],
+    keywords: dict[str, set[str]],
+    fn: _Function,
+    slots: Iterable[int],
+) -> bool:
+    slot_set = set(slots)
+    held = positions.setdefault(fn.name, set())
+    fresh = slot_set - held
+    held |= fresh
+    held_kw = keywords.setdefault(fn.name, set())
+    fresh_kw = {fn.parameters[i] for i in slot_set if i < len(fn.parameters)} - held_kw
+    held_kw |= fresh_kw
+    return bool(fresh or fresh_kw)
+
+
+def _produces_flow_name(fn: _Function, names: set[str]) -> bool:
+    return not fn.returned.isdisjoint(names) or not fn.called.isdisjoint(names)
+
+
+def _settle_flow_step(
+    functions: Iterable[_Function],
+    positions: dict[str, set[int]],
+    keywords: dict[str, set[str]],
+    producers: set[str],
+    flow: FlowNames,
+) -> bool:
+    grown = False
+    for fn in functions:
+        if (reached := _reached(fn, flow)) and _record_flow_slots(
+            positions, keywords, fn, reached
+        ):
+            grown = True
+        if fn.name not in producers and _produces_flow_name(
+            fn, {*positions, *producers}
+        ):
+            producers.add(fn.name)
+            grown = True
+    return grown
+
+
 def settled_flow_names(files: Iterable[FileFlowFunctions]) -> FlowNames:
     """The flow functions of `files`, grown until none adds a slot: a
     wrapper read before the function it forwards into is read again once
@@ -318,31 +379,11 @@ def settled_flow_names(files: Iterable[FileFlowFunctions]) -> FlowNames:
     keywords: dict[str, set[str]] = {}
     producers: set[str] = set()
 
-    def add(fn: _Function, slots: Iterable[int]) -> bool:
-        held = positions.setdefault(fn.name, set())
-        fresh = set(slots) - held
-        held |= fresh
-        keywords.setdefault(fn.name, set()).update(
-            fn.parameters[i] for i in fresh if i < len(fn.parameters)
-        )
-        return bool(fresh)
-
     for fn in functions:
         if fn.invoked:
-            add(fn, fn.invoked)
+            _record_flow_slots(positions, keywords, fn, fn.invoked)
     flow = FlowNames(positions, keywords, frozenset())
-    grown = True
-    while grown:
-        grown = False
-        for fn in functions:
-            if (reached := _reached(fn, flow)) and add(fn, reached):
-                grown = True
-            names = {*positions, *producers}
-            if fn.name not in producers and not (
-                fn.returned.isdisjoint(names) and fn.called.isdisjoint(names)
-            ):
-                producers.add(fn.name)
-                grown = True
+    while _settle_flow_step(functions, positions, keywords, producers, flow):
         flow = FlowNames(positions, keywords, frozenset(producers))
     return FlowNames(
         {name: frozenset(slots) for name, slots in positions.items()},
@@ -438,7 +479,7 @@ class FlowCallees:
             return
         self._seen.add(key)
         if flow.has_closure_calls:
-            need = _Need.NEW_FACTORY if changed else _Need.FACTORY
+            need = _Need.NEW_FACTORY if changed or edited else _Need.FACTORY
             self._want((name, need, None) for name in flow.calls.factories)
         if not edited:
             return
@@ -532,14 +573,14 @@ def _handed_on(fn: _Function, need: _Need, slot: Slot) -> list[tuple[str, _Need,
                 and fn.parameters[forward.parameter] == slot
             )
         ]
-    wants = [(name, need, None) for name in fn.called]
+    wants = [(name, need, None) for name in fn.called | fn.returned]
     if need == _Need.NEW_FACTORY:
         wants += [(name, _Need.RECEIVER, None) for name in fn.returned]
     return wants
 
 
 def handed_names(files: Iterable[FileFlowFunctions]) -> set[str]:
-    """The names `files`' calls hand on, to tell the functions among them."""
+    """The names `files`' calls hand on, to tell the callables among them."""
     return {
         handed.name
         for file in files
@@ -549,7 +590,11 @@ def handed_names(files: Iterable[FileFlowFunctions]) -> set[str]:
 
 
 def defined_names(files: Iterable[FileFlowFunctions]) -> set[str]:
-    return {fn.name for file in files for fn in file.functions}
+    names: set[str] = set()
+    for file in files:
+        names.update(fn.name for fn in file.functions)
+        names.update(file.classes)
+    return names
 
 
 def _simple_name(name: str) -> str:
@@ -657,19 +702,98 @@ def _returned_names(
         stack.extend(node.children)
         if node.type != cs.TS_PY_RETURN_STATEMENT:
             continue
-        for value in node.named_children:
-            value = _uncast(value)
-            into = returned
-            if value.type == cs.TS_PY_CALL:
-                value = value.child_by_field_name(cs.FIELD_FUNCTION)
-                into = called
-            if (
-                value is not None
-                and value.type in _RETURNED
-                and (name := _written_name(value, aliases))
-            ):
-                into.add(name)
+        for raw_value in node.named_children:
+            _record_return_value(raw_value, aliases, returned, called)
     return frozenset(returned), frozenset(called)
+
+
+def _record_return_value(
+    raw_value: Node,
+    aliases: Mapping[str, str],
+    returned: set[str],
+    called: set[str],
+) -> None:
+    unwrapped = _unwrap_single_expression_list(raw_value)
+    if unwrapped is None:
+        return
+    value: Node | None = _uncast(unwrapped)
+    into = returned
+    if value.type == cs.TS_PY_CALL:
+        value = value.child_by_field_name(cs.FIELD_FUNCTION)
+        into = called
+    if (
+        value is not None
+        and value.type in _RETURNED
+        and (name := _written_name(value, aliases))
+    ):
+        into.add(name)
+
+
+def _unwrap_single_expression_list(node: Node) -> Node | None:
+    if node.type != cs.TS_GO_EXPRESSION_LIST:
+        return node
+    if any(c.type == cs.CHAR_COMMA for c in node.children):
+        return None
+    exprs = [c for c in node.named_children if c.type != cs.TS_COMMENT]
+    return exprs[0] if len(exprs) == 1 else None
+
+
+def _record_binding_node(
+    node: Node,
+    aliases: Mapping[str, str],
+    bound: dict[str, set[str]],
+    assigned: set[str],
+) -> None:
+    for variable, factory in _binding(node, aliases):
+        bound.setdefault(variable, set()).add(factory)
+        assigned.add(variable)
+    if (
+        node.type == cs.TS_PY_ASSIGNMENT
+        and (target := node.child_by_field_name(cs.TS_FIELD_LEFT)) is not None
+        and target.type == cs.TS_PY_IDENTIFIER
+        and (text := safe_decode_text(target))
+    ):
+        assigned.add(text)
+
+
+def _record_handed_args(
+    node: Node,
+    callee_name: str,
+    aliases: Mapping[str, str],
+    handed: list[_Handed],
+) -> None:
+    for position, keyword, value in _arguments(node):
+        if value.type in _FUNCTION_LITERALS:
+            handed.append(_Handed(callee_name, position, keyword, None))
+        elif (value.type == cs.TS_PY_IDENTIFIER or value.type in _MEMBERS) and (
+            argument := _written_name(value, aliases)
+        ):
+            handed.append(_Handed(callee_name, position, keyword, argument))
+
+
+def _record_call_node(
+    node: Node,
+    aliases: Mapping[str, str],
+    called: set[str],
+    chained: set[str],
+    handed: list[_Handed],
+) -> None:
+    callee = node.child_by_field_name(cs.FIELD_FUNCTION)
+    if callee is None:
+        return
+    if callee.type == cs.TS_PY_IDENTIFIER and (text := safe_decode_text(callee)):
+        called.add(text)
+    inner = callee
+    while inner is not None and inner.type in _CALLS:
+        inner = inner.child_by_field_name(cs.FIELD_FUNCTION)
+    if (
+        inner is not callee
+        and inner is not None
+        and (inner_name := _written_name(inner, aliases))
+    ):
+        chained.add(inner_name)
+    if name := _written_name(callee, aliases):
+        _record_handed_args(node, name, aliases, handed)
 
 
 def _file_calls(
@@ -687,38 +811,9 @@ def _file_calls(
         node = stack.pop()
         stack.extend(node.children)
         if node.type in _BINDINGS:
-            for variable, factory in _binding(node, aliases):
-                bound.setdefault(variable, set()).add(factory)
-                assigned.add(variable)
-            if node.type == cs.TS_PY_ASSIGNMENT and (
-                target := node.child_by_field_name(cs.TS_FIELD_LEFT)
-            ):
-                if target.type == cs.TS_PY_IDENTIFIER and (
-                    text := safe_decode_text(target)
-                ):
-                    assigned.add(text)
-        if node.type not in _CALLS:
-            continue
-        callee = node.child_by_field_name(cs.FIELD_FUNCTION)
-        if callee is None:
-            continue
-        if callee.type == cs.TS_PY_IDENTIFIER and (text := safe_decode_text(callee)):
-            called.add(text)
-        inner = callee
-        while inner is not None and inner.type in _CALLS:
-            inner = inner.child_by_field_name(cs.FIELD_FUNCTION)
-        if inner is not callee and inner is not None:
-            if name := _written_name(inner, aliases):
-                chained.add(name)
-        if not (name := _written_name(callee, aliases)):
-            continue
-        for position, keyword, value in _arguments(node):
-            if value.type in _FUNCTION_LITERALS:
-                handed.append(_Handed(name, position, keyword, None))
-            elif (value.type == cs.TS_PY_IDENTIFIER or value.type in _MEMBERS) and (
-                argument := _written_name(value, aliases)
-            ):
-                handed.append(_Handed(name, position, keyword, argument))
+            _record_binding_node(node, aliases, bound, assigned)
+        if node.type in _CALLS:
+            _record_call_node(node, aliases, called, chained, handed)
     factories: set[str] = set()
     if language in _CHAINED_LANGUAGES:
         factories |= chained
@@ -736,6 +831,8 @@ def _binding(node: Node, aliases: Mapping[str, str]) -> list[tuple[str, str]]:
     right = node.child_by_field_name(value_field)
     if left is None or right is None:
         return []
+    if node.type == cs.TS_GO_SHORT_VAR_DECLARATION:
+        return _go_binding(left, right, aliases)
     right = _uncast(right)
     if (
         left.type == cs.TS_PY_IDENTIFIER
@@ -746,6 +843,24 @@ def _binding(node: Node, aliases: Mapping[str, str]) -> list[tuple[str, str]]:
     ):
         return [(variable, factory)]
     return []
+
+
+def _go_binding(
+    left: Node, right: Node, aliases: Mapping[str, str]
+) -> list[tuple[str, str]]:
+    left_items = [c for c in left.named_children if c.type != cs.TS_COMMENT]
+    right_items = [c for c in right.named_children if c.type != cs.TS_COMMENT]
+    bindings: list[tuple[str, str]] = []
+    for name_node, call in zip(left_items, right_items):
+        if (
+            name_node.type == cs.TS_PY_IDENTIFIER
+            and call.type == cs.TS_CALL_EXPRESSION
+            and (variable := safe_decode_text(name_node))
+            and (function := call.child_by_field_name(cs.FIELD_FUNCTION)) is not None
+            and (factory := _written_name(function, aliases))
+        ):
+            bindings.append((variable, factory))
+    return bindings
 
 
 def _peel(node: Node) -> Node:

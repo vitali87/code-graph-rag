@@ -178,6 +178,17 @@ LANGUAGE_FIXTURES: dict[cs.SupportedLanguage, dict[str, str]] = {
         "src/Util.jl": "module Util\nexport helper\nhelper(x) = x + 1\nend\n",
         "src/Main.jl": 'include("Util.jl")\nusing .Util\nrun() = helper(2)\n',
     },
+    L.LEAN: {
+        "Lib/Util.lean": (
+            "namespace Util\n\nstructure Greeter where\n  times : Nat\n\n"
+            "def helper (x : Nat) : Nat := x + 1\n\n"
+            "def Greeter.greet (g : Greeter) : Nat := helper g.times\n\nend Util\n"
+        ),
+        "Main.lean": (
+            "import Lib.Util\nopen Util\n\n"
+            "def run (g : Greeter) : Nat := g.greet + helper 2\n"
+        ),
+    },
 }
 
 # Nodes every file gets whether or not its language was parsed.

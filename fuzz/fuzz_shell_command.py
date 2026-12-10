@@ -27,8 +27,8 @@ Properties, each checked on every input:
 4. Approval. A command the default mode runs without asking spawns only the
    approval-free programs, with no redirect token.
 5. xargs monotonicity. When a command is refused, `xargs <command>` is too,
-   in both modes. (`find -exec` and launcher wrapping are NOT monotonic in
-   the default mode by design: those still need approval.)
+   in both modes. (`uv run` and `find -exec` also enforce launcher confinement
+   in both modes.)
 6. Respelling. Re-quoting the tokens of a single-segment command (same
    `shlex.split`, same segmentation) never changes a structural verdict.
 7. Confinement. When the non-interactive gate allows a command and the

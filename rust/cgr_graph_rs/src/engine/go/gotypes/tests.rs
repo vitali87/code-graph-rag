@@ -14,6 +14,7 @@ use super::payload::{self, InRepoModules, Pair, Position, SiteKey};
 use super::process::Env;
 #[cfg(unix)]
 use super::pypath::{dirname, is_within, join, normpath, parts_below};
+use super::pypath::posix_relative;
 use super::pytext::{int_of_str, list_repr, repr, seconds_text, shlex_join, shlex_quote};
 use super::{build, overlay, Limits};
 
@@ -322,9 +323,22 @@ fn mkfifo(path: &Path) {
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o644) }, 0);
 }
 
+/// The special entries the repository's listing finds under `root`,
+/// sorted, and the events it gives.
+#[cfg(unix)]
+fn listed(root: &Path, limits: &Limits) -> (Vec<PathBuf>, Events) {
+    let mut events = Events::default();
+    let mut found = overlay::special_files(root, limits, &mut events);
+    found.sort();
+    (found, events)
+}
+
 #[cfg(unix)]
 #[test]
-fn a_listing_finds_each_pipe_and_link_to_one_and_stops_at_its_bound() {
+fn a_listing_finds_each_pipe_and_link_to_one_and_follows_a_linked_folder() {
+    // A link to a folder is followed, as Go opens a package behind one by
+    // the link's spelling (#3814); a link to a file, and a dangling one,
+    // are passed.
     use std::os::unix::fs::symlink;
     let scratch = Scratch::new("listing");
     let root = &scratch.0;
@@ -336,29 +350,104 @@ fn a_listing_finds_each_pipe_and_link_to_one_and_stops_at_its_bound() {
     symlink("a.go", root.join("alias.go")).unwrap();
     symlink("sub", root.join("linkdir")).unwrap();
     symlink("missing.go", root.join("dangling.go")).unwrap();
-    let (mut found, complete) = overlay::special_entries(root, None);
-    found.sort();
-    assert!(complete);
+    let (found, events) = listed(root, &quick());
     assert_eq!(
         found,
         vec![
+            root.join("linkdir/deeper/zz.go"),
             root.join("sub/deeper/zz.go"),
             root.join("yy.go"),
             root.join("zz.go")
         ]
     );
-    let (found, complete) = overlay::special_entries(root, Some(1));
-    assert!(!complete);
-    assert!(found.len() <= 1);
+    assert!(events.0.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_is_listed_under_each_spelling_and_a_loop_ends() {
+    // A folder two links reach is listed through each; a link back to a
+    // folder on its way down, its own or by a cycle of two, stops (#3814):
+    // `a/to_b` is `b`, whose `to_a` leads back to `a`, so only `b/to_a`
+    // lists `a`.
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("linked");
+    let (shared, root) = (scratch.0.join("shared"), scratch.0.join("repo"));
+    fs::create_dir_all(&shared).unwrap();
+    mkfifo(&shared.join("zz.go"));
+    fs::create_dir_all(root.join("a")).unwrap();
+    fs::create_dir_all(root.join("b")).unwrap();
+    mkfifo(&root.join("a/p.go"));
+    symlink(&shared, root.join("link_one")).unwrap();
+    symlink(&shared, root.join("link_two")).unwrap();
+    symlink(root.join("a"), root.join("a/self_loop")).unwrap();
+    symlink(root.join("b"), root.join("a/to_b")).unwrap();
+    symlink(root.join("a"), root.join("b/to_a")).unwrap();
+    let (found, events) = listed(&root, &quick());
+    assert_eq!(
+        found,
+        vec![
+            root.join("a/p.go"),
+            root.join("b/to_a/p.go"),
+            root.join("link_one/zz.go"),
+            root.join("link_two/zz.go"),
+        ]
+    );
+    assert!(events.0.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn each_linked_folder_is_cut_on_its_own_after_every_unlinked_one() {
+    // A link to `/` is cut at the bound with one warning, and neither the
+    // folders no link leads to nor a linked sibling lose a pipe (#3814).
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("capped");
+    let (other, root) = (scratch.0.join("other"), scratch.0.join("repo"));
+    fs::create_dir_all(root.join("real")).unwrap();
+    mkfifo(&root.join("real/unlinked.go"));
+    fs::create_dir_all(&other).unwrap();
+    mkfifo(&other.join("linked.go"));
+    symlink("/", root.join("a_to_root")).unwrap();
+    symlink(&other, root.join("z_other")).unwrap();
+    let limits = Limits {
+        listing: 5,
+        ..quick()
+    };
+    let (found, events) = listed(&root, &limits);
+    assert!(found.contains(&root.join("real/unlinked.go")));
+    assert!(found.contains(&root.join("z_other/linked.go")));
+    assert_eq!(events.keys(), vec![events::REPLACE_LISTING_CUT]);
+    assert_eq!(
+        events.0[0].fields,
+        vec![
+            ("target", Field::Path(root.join("a_to_root"))),
+            ("limit", Field::Int(5)),
+        ]
+    );
+    // A `replace` folder's own listing, cut in `real`, lists no linked
+    // folder: one warning, naming the folder.
+    let short = Limits {
+        listing: 3,
+        ..quick()
+    };
+    let mut cut = Events::default();
+    let bounded = overlay::bounded_special_entries(&root, &short, &mut cut);
+    assert!(bounded.is_empty());
+    assert_eq!(cut.keys(), vec![events::REPLACE_LISTING_CUT]);
+    assert_eq!(cut.0[0].fields[0], ("target", Field::Path(root.clone())));
 }
 
 #[test]
 fn the_overlay_is_written_as_json_dumps_writes_it() {
     let text = overlay::overlay_text(&[PathBuf::from("/r/zz.go"), PathBuf::from("/r/é.go")]);
     assert_eq!(text, r#"{"Replace": {"/r/zz.go": "", "/r/\u00e9.go": ""}}"#);
-    assert!(overlay::overlay_without(&[]).is_none());
-    let written = overlay::overlay_without(&[PathBuf::from("/r/zz.go")]).unwrap();
+    assert!(overlay::overlay_without(&[]).unwrap().is_none());
+    let written = overlay::overlay_without(&[PathBuf::from("/r/zz.go")])
+        .unwrap()
+        .unwrap();
     let file = written.file.clone();
+    assert!(file.is_absolute());
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
         r#"{"Replace": {"/r/zz.go": ""}}"#
@@ -456,7 +545,8 @@ fn a_failed_build_is_remembered_and_not_retried() {
         .join("go_gotypes-1.27.2")
         .join(build::BUILD_FAILED_MARKER);
     let written = fs::read_to_string(&marker).unwrap();
-    let settings = build::go_settings(&build::host_build_env());
+    let cache = home.join("go_gotypes-1.27.2");
+    let settings = build::go_settings(&build::host_build_env(&cache), &cache.join("src"));
     assert!(written.starts_with(&format!(
         r#"{{"go_version": "go1.27.2", "go_settings": "{settings}", "failed_at": "#
     )));
@@ -867,7 +957,7 @@ fn run_goflags(goflags: Option<&str>) -> Option<String> {
     if let Some(goflags) = goflags {
         env.set(GOFLAGS, goflags);
     }
-    goflags::without_modfile(&mut env);
+    goflags::without_modfile(&mut env, Path::new("."));
     env.get(GOFLAGS)
         .map(|value| value.to_str().unwrap().to_owned())
 }
@@ -985,14 +1075,15 @@ fn every_byte_outside_a_cut_field_is_kept() {
 #[test]
 fn the_go_settings_digest_is_pythons() {
     // hashlib.sha256("GOA=x\0GOTOOLCHAIN=local\0".encode()).hexdigest():
-    // only the GO variables, sorted by name.
+    // only the GO variables, sorted by name, an empty one left out (#3815).
     let mut env = Env::default();
     env.set("GOTOOLCHAIN", "local");
     env.set("CGO_ENABLED", "0");
     env.set("NOT_GO", "1");
     env.set("GOA", "x");
+    env.set("GOEMPTY", "");
     assert_eq!(
-        build::go_settings(&env),
+        build::go_settings(&env, Path::new("/nowhere")),
         "f1edfcce394c70237c8294817c021265456df6bb472947c397408b119b3710bf"
     );
 }
@@ -1007,7 +1098,439 @@ fn a_go_setting_that_is_not_utf8_is_digested_as_python_encodes_it() {
     env.set("GOA", "x");
     env.set("GOB", OsStr::from_bytes(b"caf\xe9.example.com"));
     assert_eq!(
-        build::go_settings(&env),
+        build::go_settings(&env, Path::new("/nowhere")),
         "63a451b410a558331ef55fb1edf5abf77db49a9a7025a6bfa6f9030ba913a4cf"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_go_setting_kept_in_the_settings_file_is_digested_under_the_environments() {
+    // `go_settings(folder, env, prefix="GO")`: the file's non-empty GO
+    // settings, read as lossy UTF-8, the environment's winning where it
+    // gives one (#3815, #3817). The file's GOA is the environment's, and
+    // its GOB=caf\xe9 reads "caf\ufffd"; with GOENV in the digest too:
+    // hashlib.sha256("GOA=x\0GOB=caf\ufffd\0GOENV=<file>\0GOTOOLCHAIN=local\0"
+    // .encode()).hexdigest().
+    let scratch = Scratch::new("digest-kept");
+    let file = scratch.0.join("env");
+    fs::write(&file, b"GOA=y\nGOB=caf\xe9\nGOC=\nNOT_GO=1\ngoflags=z\n").unwrap();
+    let mut env = Env::default();
+    env.set("GOTOOLCHAIN", "local");
+    env.set("GOA", "x");
+    env.set("GOENV", file.as_os_str());
+    let mut text = String::new();
+    for (name, value) in [
+        ("GOA", "x"),
+        ("GOB", "caf\u{fffd}"),
+        ("GOENV", file.to_str().unwrap()),
+        ("GOTOOLCHAIN", "local"),
+    ] {
+        text.push_str(&format!("{name}={value}\0"));
+    }
+    use sha2::Digest;
+    let expected = crate::trees::hex(&sha2::Sha256::digest(text.as_bytes()));
+    assert_eq!(build::go_settings(&env, &scratch.0), expected);
+    // An empty variable takes the file's value, as Go takes it.
+    env.set("GOA", "");
+    assert_ne!(build::go_settings(&env, &scratch.0), expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_that_leaves_no_fresh_helper_is_warned_of_once() {
+    // It exits 0 having written nothing, or a helper older than its
+    // sources; neither the build nor the lock has said why (#3800).
+    for build in [
+        "exit 0",
+        "echo built > \"$out\"; touch -t 197001020000 \"$out\"; exit 0",
+    ] {
+        let scratch = Scratch::new("stale");
+        let helper = helper(&scratch, "1.27.2");
+        let home = scratch.0.join("home");
+        let go = fake_go(&scratch, "go1.27.2", build);
+        let mut events = Events::default();
+        assert!(build::build_tool(&go, &helper, &home, &quick(), &mut events).is_none());
+        let binary = home.join("go_gotypes-1.27.2/out").join(build::BINARY_NAME);
+        assert_eq!(events.keys(), vec![events::BUILD_ARTIFACT_STALE], "{build}");
+        assert_eq!(events.0[0].fields, vec![("artifact", Field::Path(binary))]);
+        assert!(!home
+            .join("go_gotypes-1.27.2")
+            .join(build::BUILD_FAILED_MARKER)
+            .exists());
+    }
+}
+
+// --- Go's settings file (#3804, #3807) ------------------------------------
+
+/// The `go` on `PATH`, where there is one.
+#[cfg(unix)]
+fn go_on_path() -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|folder| folder.join("go"))
+        .find(|go| go.is_file())
+}
+
+/// `vars`, each `{root}` in a value spelled as `root`, and nothing else:
+/// never this process's own settings or the user's settings file.
+fn settings_env(root: &Path, vars: &[(&str, &str)]) -> Env {
+    let mut env = Env::default();
+    for (name, value) in vars {
+        env.set(name, value.replace("{root}", root.to_str().unwrap()));
+    }
+    env
+}
+
+#[cfg(unix)]
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// What the reader gives for `name` in `folder` under `env`, on the Unix
+/// rules, and, where Go is installed, what `go env <name>` itself prints
+/// there, which must be the same.
+#[cfg(unix)]
+fn read_alike(name: &str, folder: &Path, env: &Env) -> String {
+    use super::go_env::{setting_on, Platform};
+    let read = setting_on(Platform::Unix, name, folder, env)
+        .into_string()
+        .unwrap();
+    if let (Some(go), Platform::Unix) = (go_on_path(), super::go_env::HOST) {
+        let mut go_env = env.clone();
+        go_env.set("GOTOOLCHAIN", "local");
+        let args = ["env", name].map(std::ffi::OsString::from);
+        let printed =
+            match super::process::run(&go, &args, Some(folder), &go_env, Duration::from_secs(60)) {
+                super::process::Finished::Exited {
+                    code: 0, stdout, ..
+                } => String::from_utf8(stdout).unwrap(),
+                other => panic!("go env {name} failed: {other:?}"),
+            };
+        assert_eq!(printed.strip_suffix('\n'), Some(read.as_str()), "{env:?}");
+    }
+    read
+}
+
+/// A settings file at every place a case can name, each holding GOFLAGS
+/// set to its own path from `root` (`_place_every_candidate`), and a
+/// folder where `dir`'s would be. `home/link` leads to `other/inner`, so
+/// `home/link/..` is `home` as Go cleans a path and `other` as the system
+/// resolves it.
+#[cfg(unix)]
+fn place_every_candidate(root: &Path) {
+    for rel in [
+        "named",
+        "run/named",
+        "home/.config/go/env",
+        "xdg/go/env",
+        "other/.config/go/env",
+    ] {
+        write(&root.join(rel), &format!("GOFLAGS={rel}\n"));
+    }
+    fs::create_dir_all(root.join("other/inner")).unwrap();
+    fs::create_dir_all(root.join("dir/go/env")).unwrap();
+    std::os::unix::fs::symlink(root.join("other/inner"), root.join("home/link")).unwrap();
+}
+
+/// Where the file is on Linux and the other Unix systems: the variables
+/// and the file's path from the scratch folder, or empty where Go reads
+/// none, for a `go` run in `run`.
+#[cfg(unix)]
+const UNIX_LOCATIONS: &[(&[(&str, &str)], &str)] = &[
+    (&[("GOENV", "{root}/named")], "named"),
+    // A relative GOENV, opened from the folder Go runs in.
+    (&[("GOENV", "named"), ("HOME", "{root}/home")], "run/named"),
+    (&[("GOENV", "off"), ("HOME", "{root}/home")], ""),
+    (
+        &[("GOENV", ""), ("HOME", "{root}/home")],
+        "home/.config/go/env",
+    ),
+    // $XDG_CONFIG_HOME when it is absolute, none when it is relative, and
+    // $HOME/.config when it is empty.
+    (
+        &[("XDG_CONFIG_HOME", "{root}/xdg"), ("HOME", "{root}/home")],
+        "xdg/go/env",
+    ),
+    (&[("XDG_CONFIG_HOME", "xdg"), ("HOME", "{root}/home")], ""),
+    (
+        &[("XDG_CONFIG_HOME", ""), ("HOME", "{root}/home")],
+        "home/.config/go/env",
+    ),
+    (&[("HOME", "{root}/home/link/..")], "home/.config/go/env"),
+    // A folder at the path holds no setting.
+    (
+        &[("XDG_CONFIG_HOME", "{root}/dir"), ("HOME", "{root}/home")],
+        "",
+    ),
+    (&[("GOENV", "{root}/dir/go/env")], ""),
+    (&[("HOME", "")], ""),
+    (&[], ""),
+];
+
+#[cfg(unix)]
+#[test]
+fn the_settings_file_is_where_go_looks_for_it() {
+    let scratch = Scratch::new("goenv-where");
+    place_every_candidate(&scratch.0);
+    let run = scratch.0.join("run");
+    for (vars, found) in UNIX_LOCATIONS {
+        let env = settings_env(&scratch.0, vars);
+        assert_eq!(read_alike(GOFLAGS, &run, &env), *found, "{vars:?}");
+    }
+}
+
+#[test]
+fn the_settings_file_is_where_go_looks_for_it_elsewhere() {
+    // macOS and iOS look in $HOME/Library/Application Support and never in
+    // $XDG_CONFIG_HOME, and Windows in %AppData%.
+    use super::go_env::{settings_file, Platform};
+    let root = Path::new("/r");
+    type Case<'a> = (Platform, &'a [(&'a str, &'a str)], Option<&'a str>);
+    let cases: &[Case<'_>] = &[
+        (
+            Platform::Apple,
+            &[("HOME", "/r/home")],
+            Some("/r/home/Library/Application Support/go/env"),
+        ),
+        (
+            Platform::Apple,
+            &[("HOME", "/r/home"), ("XDG_CONFIG_HOME", "/r/xdg")],
+            Some("/r/home/Library/Application Support/go/env"),
+        ),
+        (Platform::Apple, &[("XDG_CONFIG_HOME", "/r/xdg")], None),
+        (
+            Platform::Windows,
+            &[("APPDATA", "/r/appdata"), ("HOME", "/r/home")],
+            Some("/r/appdata/go/env"),
+        ),
+        (
+            Platform::Windows,
+            &[("HOME", "/r/home"), ("XDG_CONFIG_HOME", "/r/xdg")],
+            None,
+        ),
+        (
+            Platform::Windows,
+            &[("APPDATA", ""), ("GOENV", "/r/named")],
+            Some("/r/named"),
+        ),
+    ];
+    for (platform, vars, found) in cases {
+        let env = settings_env(root, vars);
+        assert_eq!(
+            settings_file(*platform, root, &env),
+            found.map(|found| Path::new(found).components().collect::<PathBuf>()),
+            "{platform:?} {vars:?}"
+        );
+    }
+}
+
+/// What a settings file holds, and the GOFLAGS Go reads from it.
+#[cfg(unix)]
+const FILE_LINES: &[(&str, &str)] = &[
+    ("GOFLAGS=-mod=mod\n", "-mod=mod"),
+    (
+        "GOFLAGS=-tags=a  '-modfile=alt b.mod' ",
+        "-tags=a  '-modfile=alt b.mod' ",
+    ),
+    // A later line wins, an empty one too.
+    (
+        "GOFLAGS=-mod=mod\nGOFLAGS=-modfile=alt.mod\n",
+        "-modfile=alt.mod",
+    ),
+    ("GOFLAGS=-mod=mod\nGOFLAGS=\n", ""),
+    // A line that does not start with a capital, or has no `=`, is skipped.
+    (
+        "# GOFLAGS=-mod=mod\ngoflags=-mod=mod\n GOFLAGS=y\nGOFLAGS\n\n",
+        "",
+    ),
+    ("goflags=-mod=mod\nGOFLAGS=-tags=x\n", "-tags=x"),
+    // A CRLF line keeps its `\r`.
+    (
+        "GOPROXY=off\nGOFLAGS=-mod=vendor\r\nGOSUMDB=off",
+        "-mod=vendor\r",
+    ),
+    ("GOFLAGS==x=y", "=x=y"),
+];
+
+#[cfg(unix)]
+#[test]
+fn a_line_of_the_settings_file_reads_as_go_reads_it() {
+    let scratch = Scratch::new("goenv-lines");
+    let file = scratch.0.join("env");
+    let env = settings_env(&scratch.0, &[("GOENV", "{root}/env")]);
+    for (text, found) in FILE_LINES {
+        write(&file, text);
+        assert_eq!(read_alike(GOFLAGS, &scratch.0, &env), *found, "{text:?}");
+    }
+    assert_eq!(super::go_env::file_value(b"", GOFLAGS), None);
+    assert_eq!(
+        super::go_env::file_value(b"GOWORK=a\nGOFLAGS=b", "GOWORK"),
+        Some(&b"a"[..])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_environment_wins_unless_it_leaves_the_setting_empty() {
+    let scratch = Scratch::new("goenv-env");
+    write(&scratch.0.join("env"), "GOFLAGS=-mod=mod\n");
+    for (given, found) in [
+        (None, "-mod=mod"),
+        (Some(""), "-mod=mod"),
+        (Some("-tags=x"), "-tags=x"),
+    ] {
+        let mut env = settings_env(&scratch.0, &[("GOENV", "{root}/env")]);
+        if let Some(given) = given {
+            env.set(GOFLAGS, given);
+        }
+        assert_eq!(read_alike(GOFLAGS, &scratch.0, &env), found, "{given:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kept_gowork_reads_as_go_env_gowork_names_it() {
+    let scratch = Scratch::new("goenv-gowork");
+    let workfile = scratch.0.join("kept.work");
+    write(&workfile, "go 1.21\n");
+    write(
+        &scratch.0.join("env"),
+        &format!("GOWORK={}\n", workfile.display()),
+    );
+    let mut env = settings_env(&scratch.0, &[("GOENV", "{root}/env")]);
+    assert_eq!(
+        read_alike("GOWORK", &scratch.0, &env),
+        workfile.to_str().unwrap()
+    );
+    env.set("GOWORK", "");
+    assert_eq!(
+        read_alike("GOWORK", &scratch.0, &env),
+        workfile.to_str().unwrap()
+    );
+    env.set("GOWORK", "off");
+    assert_eq!(read_alike("GOWORK", &scratch.0, &env), "off");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_for_a_settings_file_is_never_opened() {
+    // Opening a pipe blocks until something writes to it.
+    let scratch = Scratch::new("goenv-pipe");
+    mkfifo(&scratch.0.join("env"));
+    let env = settings_env(&scratch.0, &[("GOENV", "{root}/env")]);
+    assert_eq!(super::go_env::go_setting(GOFLAGS, &scratch.0, &env), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kept_value_that_is_not_utf8_reads_as_lossy_utf8() {
+    // `bytes.decode("utf-8", "replace")`, as Python reads the file on
+    // every system (#3817), so a -modfile kept so is the same path.
+    let scratch = Scratch::new("goenv-bytes");
+    fs::write(
+        scratch.0.join("env"),
+        b"GOFLAGS=-tags=caf\xe9 -modfile=b\xf0\x80d.mod\n",
+    )
+    .unwrap();
+    let env = settings_env(&scratch.0, &[("GOENV", "{root}/env")]);
+    assert_eq!(
+        super::go_env::go_setting(GOFLAGS, &scratch.0, &env),
+        "-tags=caf\u{fffd} -modfile=b\u{fffd}\u{fffd}d.mod"
+    );
+    assert_eq!(
+        super::go_env::file_settings(b"GOA=1\nGO\xffB=2\nGO\xef\xbf\xbdB=3\n")
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec![
+            ("GOA".to_owned(), "1".to_owned()),
+            ("GO\u{fffd}B".to_owned(), "3".to_owned()),
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_cuts_a_kept_modfile_read_in_its_modules_folder() {
+    // A kept -modfile is cut out and the rest set over the file's, a lone
+    // one as a blank; a kept GOFLAGS without one is left for Go to read.
+    // A relative GOENV opens from the module's folder, so another folder
+    // reads no file.
+    let scratch = Scratch::new("goenv-users");
+    let module = scratch.0.join("m");
+    write(
+        &module.join("kept.env"),
+        "GOFLAGS=-tags=x -modfile=alt.mod\n",
+    );
+    let mut env = settings_env(&scratch.0, &[("GOENV", "kept.env")]);
+    goflags::without_modfile(&mut env, &module);
+    assert_eq!(env.get(GOFLAGS), Some(OsStr::new("-tags=x")));
+    let mut elsewhere = settings_env(&scratch.0, &[("GOENV", "kept.env")]);
+    goflags::without_modfile(&mut elsewhere, &scratch.0);
+    assert_eq!(elsewhere.get(GOFLAGS), None);
+    write(&module.join("kept.env"), "GOFLAGS=-modfile=alt.mod\n");
+    let mut lone = settings_env(&scratch.0, &[("GOENV", "kept.env")]);
+    goflags::without_modfile(&mut lone, &module);
+    assert_eq!(lone.get(GOFLAGS), Some(OsStr::new(goflags::NO_GOFLAGS)));
+    write(&module.join("kept.env"), "GOFLAGS=-mod=mod\n");
+    let mut kept = settings_env(&scratch.0, &[("GOENV", "kept.env")]);
+    goflags::without_modfile(&mut kept, &module);
+    assert_eq!(kept.get(GOFLAGS), None);
+}
+
+#[test]
+fn the_cache_and_the_overlay_folder_are_absolute_whatever_home_and_tmpdir_say() {
+    // `go build` runs in the cache's `src` folder and the helper hands the
+    // overlay to `go` in each anchor's folder: a relative path would name a
+    // file there instead (#3943 review).
+    let cache = build::cache_dir(Path::new("relative-home"), Path::new("no-helper-here"));
+    assert!(cache.is_absolute());
+    assert!(cache.ends_with(
+        Path::new("relative-home").join(cache.file_name().unwrap())
+    ));
+    let base = overlay::absolute_or_as_is(PathBuf::from("relative-tmp"));
+    assert!(base.is_absolute());
+    assert!(base.ends_with("relative-tmp"));
+    let already = std::env::temp_dir();
+    assert_eq!(overlay::absolute_or_as_is(already.clone()), std::path::absolute(&already).unwrap());
+}
+
+#[test]
+fn a_folder_that_takes_no_overlay_says_why() {
+    // The caller then tries the next folder, and runs no load when none
+    // takes it (#3943 review).
+    let scratch = Scratch::new("gotypes-overlay-base");
+    let not_a_folder = scratch.0.join("file");
+    fs::write(&not_a_folder, "").unwrap();
+    let paths = [PathBuf::from("/r/zz.go")];
+
+    assert!(!overlay::overlay_in(&not_a_folder, &paths)
+        .err()
+        .unwrap()
+        .is_empty());
+    let written = overlay::overlay_in(&scratch.0, &paths).unwrap();
+    assert!(written.file.starts_with(&scratch.0));
+}
+
+#[test]
+fn an_anchor_under_a_dot_root_keeps_its_path() {
+    // pathlib drops `.` parts: `sub` relative to `.` is `sub`, not the root.
+    assert_eq!(
+        posix_relative(Path::new("."), Path::new("sub")).as_deref(),
+        Some("sub")
+    );
+    assert_eq!(
+        posix_relative(Path::new("."), Path::new("./sub/deep")).as_deref(),
+        Some("sub/deep")
+    );
+    assert_eq!(
+        posix_relative(Path::new("."), Path::new(".")).as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        posix_relative(Path::new("/r"), Path::new("/r/sub")).as_deref(),
+        Some("sub")
+    );
+    assert_eq!(posix_relative(Path::new("/r"), Path::new("/s")), None);
 }

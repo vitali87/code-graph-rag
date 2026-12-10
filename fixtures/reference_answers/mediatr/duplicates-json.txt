@@ -11,7 +11,7 @@ status: 0
       "members": [
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipeLineMultiCallToConstructorTest.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineMultiCallToConstructorTests.ConstructorTestBehavior.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipeLineMultiCallToConstructorTest.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineMultiCallToConstructorTests.ConstructorTestBehavior.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipeLineMultiCallToConstructorTest.cs",
           "start_line": 20,
@@ -19,7 +19,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.OuterBehavior.Handle(Ping, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.OuterBehavior.Handle(Ping, RequestHandlerDelegate<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
           "start_line": 29,
@@ -27,7 +27,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.InnerBehavior.Handle(Ping, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.InnerBehavior.Handle(Ping, RequestHandlerDelegate<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
           "start_line": 48,
@@ -35,7 +35,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.InnerBehavior`2.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.InnerBehavior`2.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
           "start_line": 108,
@@ -43,7 +43,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.OuterBehavior`2.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.OuterBehavior`2.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
           "start_line": 128,
@@ -51,7 +51,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.ConstrainedBehavior.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.ConstrainedBehavior.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
           "start_line": 149,
@@ -59,7 +59,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.OuterBehavior.Handle(Ping, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.OuterBehavior.Handle(Ping, RequestHandlerDelegate<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/PipelineTests.cs",
           "start_line": 92,
@@ -67,7 +67,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.OuterVoidBehavior.Handle(VoidPing, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.OuterVoidBehavior.Handle(VoidPing, RequestHandlerDelegate<Unit>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/PipelineTests.cs",
           "start_line": 111,
@@ -75,7 +75,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.InnerBehavior.Handle(Ping, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.InnerBehavior.Handle(Ping, RequestHandlerDelegate<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/PipelineTests.cs",
           "start_line": 130,
@@ -83,7 +83,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.InnerVoidBehavior.Handle(VoidPing, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.InnerVoidBehavior.Handle(VoidPing, RequestHandlerDelegate<Unit>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/PipelineTests.cs",
           "start_line": 149,
@@ -91,7 +91,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.InnerBehavior`2.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.InnerBehavior`2.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/PipelineTests.cs",
           "start_line": 169,
@@ -99,7 +99,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.OuterBehavior`2.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.OuterBehavior`2.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/PipelineTests.cs",
           "start_line": 188,
@@ -107,7 +107,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.ConstrainedBehavior.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.ConstrainedBehavior.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/PipelineTests.cs",
           "start_line": 209,
@@ -115,7 +115,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.ConcreteBehavior.Handle(Ping, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.PipelineTests.PipelineTests.ConcreteBehavior.Handle(Ping, RequestHandlerDelegate<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/PipelineTests.cs",
           "start_line": 228,
@@ -207,7 +207,7 @@ status: 0
       "members": [
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.StreamPipelineTests.StreamPipelineTests.OuterBehavior.Handle(Ping, StreamHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.StreamPipelineTests.StreamPipelineTests.OuterBehavior.Handle(Ping, StreamHandlerDelegate<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/StreamPipelineTests.cs",
           "start_line": 75,
@@ -215,7 +215,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.StreamPipelineTests.StreamPipelineTests.InnerBehavior.Handle(Ping, StreamHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.StreamPipelineTests.StreamPipelineTests.InnerBehavior.Handle(Ping, StreamHandlerDelegate<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/StreamPipelineTests.cs",
           "start_line": 95,
@@ -223,7 +223,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.StreamPipelineTests.StreamPipelineTests.InnerBehavior`2.Handle(TRequest, StreamHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.StreamPipelineTests.StreamPipelineTests.InnerBehavior`2.Handle(TRequest, StreamHandlerDelegate<TResponse>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/StreamPipelineTests.cs",
           "start_line": 116,
@@ -231,7 +231,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.StreamPipelineTests.StreamPipelineTests.OuterBehavior`2.Handle(TRequest, StreamHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.StreamPipelineTests.StreamPipelineTests.OuterBehavior`2.Handle(TRequest, StreamHandlerDelegate<TResponse>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/StreamPipelineTests.cs",
           "start_line": 137,
@@ -239,7 +239,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.StreamPipelineTests.StreamPipelineTests.ConstrainedBehavior.Handle(TRequest, StreamHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.StreamPipelineTests.StreamPipelineTests.ConstrainedBehavior.Handle(TRequest, StreamHandlerDelegate<TResponse>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/StreamPipelineTests.cs",
           "start_line": 158,
@@ -247,7 +247,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.StreamPipelineTests.StreamPipelineTests.ConcreteBehavior.Handle(Ping, StreamHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.StreamPipelineTests.StreamPipelineTests.ConcreteBehavior.Handle(Ping, StreamHandlerDelegate<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/StreamPipelineTests.cs",
           "start_line": 178,
@@ -265,7 +265,7 @@ status: 0
       "members": [
         {
           "label": "Method",
-          "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.CommonExceptionHandler.Handle(PingResource, Exception, RequestExceptionHandlerState, CancellationToken)",
+          "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.CommonExceptionHandler.Handle(PingResource, Exception, RequestExceptionHandlerState<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "samples/MediatR.Examples/ExceptionHandler/ExceptionsHandlers.cs",
           "start_line": 15,
@@ -273,7 +273,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.ConnectionExceptionHandler.Handle(PingResource, ConnectionException, RequestExceptionHandlerState, CancellationToken)",
+          "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.ConnectionExceptionHandler.Handle(PingResource, ConnectionException, RequestExceptionHandlerState<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "samples/MediatR.Examples/ExceptionHandler/ExceptionsHandlers.cs",
           "start_line": 34,
@@ -281,7 +281,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.AccessDeniedExceptionHandler.Handle(PingResource, ForbiddenException, RequestExceptionHandlerState, CancellationToken)",
+          "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.AccessDeniedExceptionHandler.Handle(PingResource, ForbiddenException, RequestExceptionHandlerState<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "samples/MediatR.Examples/ExceptionHandler/ExceptionsHandlers.cs",
           "start_line": 53,
@@ -289,7 +289,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.ServerExceptionHandler.Handle(PingNewResource, ServerException, RequestExceptionHandlerState, CancellationToken)",
+          "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlers.ServerExceptionHandler.Handle(PingNewResource, ServerException, RequestExceptionHandlerState<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "samples/MediatR.Examples/ExceptionHandler/ExceptionsHandlers.cs",
           "start_line": 72,
@@ -297,7 +297,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlersOverrides.MediatR.Examples.ExceptionHandler.Overrides.CommonExceptionHandler.Handle(PingResourceTimeout, Exception, RequestExceptionHandlerState, CancellationToken)",
+          "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlersOverrides.MediatR.Examples.ExceptionHandler.Overrides.CommonExceptionHandler.Handle(PingResourceTimeout, Exception, RequestExceptionHandlerState<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "samples/MediatR.Examples/ExceptionHandler/ExceptionsHandlersOverrides.cs",
           "start_line": 15,
@@ -305,7 +305,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlersOverrides.MediatR.Examples.ExceptionHandler.Overrides.ServerExceptionHandler.Handle(PingNewResource, ServerException, RequestExceptionHandlerState, CancellationToken)",
+          "qualified_name": "mediatr.samples.MediatR.Examples.ExceptionHandler.ExceptionsHandlersOverrides.MediatR.Examples.ExceptionHandler.Overrides.ServerExceptionHandler.Handle(PingNewResource, ServerException, RequestExceptionHandlerState<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "samples/MediatR.Examples/ExceptionHandler/ExceptionsHandlersOverrides.cs",
           "start_line": 34,
@@ -515,7 +515,7 @@ status: 0
       "members": [
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.OuterStreamBehavior.Handle(Ping, StreamHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.OuterStreamBehavior.Handle(Ping, StreamHandlerDelegate<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
           "start_line": 67,
@@ -523,7 +523,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.InnerStreamBehavior.Handle(Ping, StreamHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.InnerStreamBehavior.Handle(Ping, StreamHandlerDelegate<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
           "start_line": 87,
@@ -531,7 +531,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.StreamPipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.StreamPipelineTests.OuterBehavior.Handle(StreamPing, StreamHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.StreamPipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.StreamPipelineTests.OuterBehavior.Handle(StreamPing, StreamHandlerDelegate<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/MicrosoftExtensionsDI/StreamPipelineTests.cs",
           "start_line": 27,
@@ -539,7 +539,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.StreamPipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.StreamPipelineTests.InnerBehavior.Handle(StreamPing, StreamHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.StreamPipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.StreamPipelineTests.InnerBehavior.Handle(StreamPing, StreamHandlerDelegate<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/MicrosoftExtensionsDI/StreamPipelineTests.cs",
           "start_line": 47,
@@ -903,7 +903,7 @@ status: 0
       "members": [
         {
           "label": "Method",
-          "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.SyncStopOnException(IEnumerable, INotification, CancellationToken)",
+          "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.SyncStopOnException(IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken)",
           "name": "SyncStopOnException",
           "path": "samples/MediatR.Examples.PublishStrategies/Publisher.cs",
           "start_line": 123,
@@ -911,7 +911,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.src.MediatR.NotificationPublishers.ForeachAwaitPublisher.ForeachAwaitPublisher.Publish(IEnumerable, INotification, CancellationToken)",
+          "qualified_name": "mediatr.src.MediatR.NotificationPublishers.ForeachAwaitPublisher.ForeachAwaitPublisher.Publish(IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken)",
           "name": "Publish",
           "path": "src/MediatR/NotificationPublishers/ForeachAwaitPublisher.cs",
           "start_line": 17,
@@ -919,7 +919,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.PublishTests.PublishTests.SequentialMediator.PublishCore(IEnumerable, INotification, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.PublishTests.PublishTests.SequentialMediator.PublishCore(IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken)",
           "name": "PublishCore",
           "path": "test/MediatR.Tests/PublishTests.cs",
           "start_line": 115,
@@ -1041,7 +1041,7 @@ status: 0
       "members": [
         {
           "label": "Method",
-          "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.ParallelWhenAll(IEnumerable, INotification, CancellationToken)",
+          "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.ParallelWhenAll(IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken)",
           "name": "ParallelWhenAll",
           "path": "samples/MediatR.Examples.PublishStrategies/Publisher.cs",
           "start_line": 53,
@@ -1049,7 +1049,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.ParallelWhenAny(IEnumerable, INotification, CancellationToken)",
+          "qualified_name": "mediatr.samples.MediatR.Examples.PublishStrategies.Publisher.Publisher.ParallelWhenAny(IEnumerable<NotificationHandlerExecutor>, INotification, CancellationToken)",
           "name": "ParallelWhenAny",
           "path": "samples/MediatR.Examples.PublishStrategies/Publisher.cs",
           "start_line": 65,
@@ -1145,7 +1145,7 @@ status: 0
       "members": [
         {
           "label": "Method",
-          "qualified_name": "mediatr.samples.MediatR.Examples.GenericPipelineBehavior.GenericPipelineBehavior.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.samples.MediatR.Examples.GenericPipelineBehavior.GenericPipelineBehavior.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
           "name": "Handle",
           "path": "samples/MediatR.Examples/GenericPipelineBehavior.cs",
           "start_line": 16,
@@ -1153,7 +1153,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Benchmarks.GenericPipelineBehavior.GenericPipelineBehavior.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Benchmarks.GenericPipelineBehavior.GenericPipelineBehavior.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Benchmarks/GenericPipelineBehavior.cs",
           "start_line": 17,
@@ -1327,7 +1327,7 @@ status: 0
       "members": [
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.Pipeline.RequestExceptionHandlerTests.RequestExceptionHandlerTests.PingPongExceptionHandlerForType.Handle(Ping, PingException, RequestExceptionHandlerState, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.Pipeline.RequestExceptionHandlerTests.RequestExceptionHandlerTests.PingPongExceptionHandlerForType.Handle(Ping, PingException, RequestExceptionHandlerState<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/Pipeline/RequestExceptionHandlerTests.cs",
           "start_line": 51,
@@ -1335,7 +1335,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.Pipeline.RequestExceptionHandlerTests.RequestExceptionHandlerTests.PingPongExceptionHandler.Handle(Ping, Exception, RequestExceptionHandlerState, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.Pipeline.RequestExceptionHandlerTests.RequestExceptionHandlerTests.PingPongExceptionHandler.Handle(Ping, Exception, RequestExceptionHandlerState<Pong>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/Pipeline/RequestExceptionHandlerTests.cs",
           "start_line": 61,
@@ -1405,7 +1405,7 @@ status: 0
       "members": [
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.ClosedBehavior.Handle(FooRequest, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.ClosedBehavior.Handle(FooRequest, RequestHandlerDelegate<Unit>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
           "start_line": 920,
@@ -1413,7 +1413,7 @@ status: 0
         },
         {
           "label": "Method",
-          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Open2Behavior.Handle(TRequest, RequestHandlerDelegate, CancellationToken)",
+          "qualified_name": "mediatr.test.MediatR.Tests.MicrosoftExtensionsDI.PipelineTests.MediatR.Extensions.Microsoft.DependencyInjection.Tests.PipelineTests.Open2Behavior.Handle(TRequest, RequestHandlerDelegate<TResponse>, CancellationToken)",
           "name": "Handle",
           "path": "test/MediatR.Tests/MicrosoftExtensionsDI/PipelineTests.cs",
           "start_line": 934,
