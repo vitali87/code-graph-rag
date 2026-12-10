@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use super::super::imports::ModulePath;
 use super::super::GO_LANGUAGE;
-use super::{link, Facts, Link, Property};
+use super::{link, Facts, Link, Others, Property};
 use crate::engine::ignore::IgnoreRules;
-use crate::engine::merge::{NamingInputs, NamingRules, Position, ProjectIndex};
+use crate::engine::merge::{Held, NamingInputs, NamingRules, Position, ProjectIndex};
 use crate::engine::tests::Scratch;
 use crate::engine::Engine;
 
@@ -35,14 +35,27 @@ fn naming() -> NamingRules {
 }
 
 /// A repository of `files` under a fresh folder, with a `go.mod` of
-/// `module_path` at its root, and its index read on `threads` threads.
+/// `module_path` at its root, and its index read on `threads` threads;
+/// with what other languages hold under its modules' names, each
+/// `(qualified name, label)`.
 struct Repo {
     scratch: Scratch,
     index: ProjectIndex,
+    others: Vec<(String, String)>,
 }
 
 impl Repo {
     fn on(threads: usize, name: &str, module_path: &str, files: &[(&str, String)]) -> Repo {
+        Repo::holding(threads, name, module_path, files, &[])
+    }
+
+    fn holding(
+        threads: usize,
+        name: &str,
+        module_path: &str,
+        files: &[(&str, String)],
+        others: &[(&str, &str)],
+    ) -> Repo {
         let scratch = Scratch::new(name);
         for (rel, text) in files {
             let path = scratch.0.join(rel);
@@ -70,11 +83,31 @@ impl Repo {
             dotted: String::new(),
             anchor: root.clone(),
         }];
+        // Each other's name is held, as the run holds it, so Go's are named
+        // around it.
+        let held = others
+            .iter()
+            .map(|(qualified_name, _)| Held {
+                qualified_name: (*qualified_name).to_owned(),
+                natural: (*qualified_name).to_owned(),
+                line: 0,
+                column: 0,
+                origin: None,
+            })
+            .collect();
         let index = Engine::new(threads)
             .unwrap()
-            .go_index(claims, &inputs, &module_paths)
+            .go_index(claims, &inputs, &module_paths, held)
             .unwrap();
-        Repo { scratch, index }
+        let others = others
+            .iter()
+            .map(|(qn, label)| ((*qn).to_owned(), (*label).to_owned()))
+            .collect();
+        Repo {
+            scratch,
+            index,
+            others,
+        }
     }
 
     fn new(name: &str, files: &[(&str, String)]) -> Repo {
@@ -88,7 +121,15 @@ impl Repo {
             .iter()
             .map(|(qn, mapping)| (qn.clone(), mapping.iter().cloned().collect()))
             .collect();
-        link(&self.index, &self.scratch.0, PROJECT, &imports, facts)
+        let others = Others::new(&self.index, self.others.clone());
+        link(
+            &self.index,
+            &self.scratch.0,
+            PROJECT,
+            &imports,
+            &others,
+            facts,
+        )
     }
 
     /// The link with no type checker run.
@@ -812,4 +853,102 @@ fn the_link_is_the_same_on_one_thread_two_and_more() {
         );
     }
     assert!(one.relationships.len() > 10);
+}
+
+// A C# `namespace Util` in `Core.cs` holds its classes and interfaces
+// directly under Go's module `proj.Core.Util` (`Core/Util.go`). Python's
+// link reads its one registry, so each is a declaration of Go's package
+// there (#3944 review); these hold the engine's link to that.
+
+#[test]
+fn an_embed_another_language_declares_too_resolves_to_neither() {
+    let files = owned(&[
+        (
+            "Core/io.go",
+            "package util\n\ntype Reader interface {\n\tRead()\n}\n",
+        ),
+        (
+            "Core/Util.go",
+            "package util\n\ntype ReadCloser interface {\n\tReader\n\tClose()\n}\n\n\
+type File struct{}\n\nfunc (File) Read() {}\n\nfunc (File) Close() {}\n",
+        ),
+    ]);
+    let held = [("proj.Core.Util.Reader", "Class")];
+    let repo = Repo::holding(1, "link-held-embed", PROJECT, &files, &held);
+    let alone = Repo::on(1, "link-held-embed-alone", PROJECT, &files);
+
+    let found = repo.names();
+
+    let read_closer = "proj.Core.Util.ReadCloser";
+    assert_eq!(implementers(&found, read_closer), BTreeSet::new());
+    assert_eq!(marks(&found)[read_closer], super::UNKNOWN_EMBEDS);
+    assert!(edges(&found, super::INHERITS).is_empty());
+    // Go's own `Reader` alone is the embed's.
+    assert_eq!(
+        implementers(&alone.names(), read_closer),
+        BTreeSet::from(["proj.Core.Util.File".to_owned()])
+    );
+}
+
+#[test]
+fn a_class_another_language_names_error_is_the_package_s_own_error() {
+    let files = owned(&[(
+        "Core/Util.go",
+        "package util\n\ntype Fault interface {\n\terror\n\tCode() int\n}\n\n\
+type Failure struct{}\n\nfunc (Failure) Error() string { return \"\" }\n\
+func (Failure) Code() int { return 1 }\n",
+    )]);
+    let held = [("proj.Core.Util.error", "Class")];
+    let repo = Repo::holding(1, "link-held-shadow", PROJECT, &files, &held);
+
+    let found = repo.names();
+
+    assert_eq!(
+        found.shadows,
+        [("Core:util".to_owned(), vec!["error".to_owned()])]
+    );
+    let fault = "proj.Core.Util.Fault";
+    assert_eq!(implementers(&found, fault), BTreeSet::new());
+    assert_eq!(marks(&found)[fault], super::UNKNOWN_EMBEDS);
+}
+
+#[test]
+fn an_interface_another_language_declares_for_another_build_is_a_variant() {
+    let files = owned(&[
+        (
+            "Core/Util.go",
+            "//go:build linux\n\npackage util\n\nfunc Use() {}\n",
+        ),
+        (
+            "Core/shape_windows.go",
+            "package util\n\ntype Shape interface {\n\tArea() float64\n}\n",
+        ),
+    ]);
+    // A C# enum is no type declaration to Go's link, whatever its name.
+    let held = [
+        ("proj.Core.Util.Shape", "Interface"),
+        ("proj.Core.Util.Kind", "Enum"),
+    ];
+    let repo = Repo::holding(1, "link-held-variant", PROJECT, &files, &held);
+
+    let found = repo.names();
+
+    let shape = "proj.Core.shape_windows.Shape";
+    assert_eq!(
+        found.declaration_variants,
+        [(
+            shape.to_owned(),
+            vec!["proj.Core.Util.Shape".to_owned(), shape.to_owned()]
+        )]
+    );
+}
+
+#[test]
+fn go_s_own_definitions_are_never_others() {
+    let files = owned(&[("p/p.go", "package p\n\ntype T struct{}\n")]);
+    let repo = Repo::on(1, "link-own-others", PROJECT, &files);
+
+    let others = Others::new(&repo.index, vec![pair("proj.p.p.T", "Interface")]);
+
+    assert_eq!(others, Others::default());
 }

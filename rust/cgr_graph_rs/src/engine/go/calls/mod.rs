@@ -22,7 +22,7 @@ pub mod walk;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use super::link::Link;
+use super::link::{Link, Others};
 use super::{joined, read_head, wide_source, Engine};
 use crate::engine::merge::ProjectIndex;
 use view::{SiteFacts, View};
@@ -107,6 +107,9 @@ pub struct CallInputs<'a> {
     pub root: &'a Path,
     pub project: &'a str,
     pub imports: &'a HashMap<String, HashMap<String, String>>,
+    /// What other languages hold under the Go modules' names, as the link
+    /// read it.
+    pub others: &'a Others,
     pub facts: &'a SiteFacts,
     pub checked_files: &'a BTreeSet<String>,
     /// Whether the I/O group's walks run on the files, so each file's
@@ -126,6 +129,7 @@ impl Engine {
             inputs.root,
             inputs.project,
             inputs.imports,
+            inputs.others,
             inputs.facts,
             inputs.checked_files,
         );

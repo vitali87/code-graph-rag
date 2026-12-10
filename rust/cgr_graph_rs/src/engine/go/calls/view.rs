@@ -2,6 +2,11 @@
 //! them once stage 6 has run (`CallResolver`, `TypeInferenceEngine`): the
 //! engine's index and its link's tables, read-only, with the lookups the
 //! resolver asks of the function registry trie and the build constraints.
+//! Python's trie is of every language, so its lookups find what another
+//! language holds under a Go module's name too (a C# class
+//! `proj.Core.Util.Helper` of `namespace Util` in `Core.cs`, under Go's
+//! module of `Core/Util.go`): the trie here holds those of them whose label
+//! a Go declaration takes (`link::Others`) beside Go's own.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -10,7 +15,7 @@ use std::sync::Mutex;
 use crate::engine::go::builds::{all_of, any_of, decide, file_constraint, holds_wherever, Expr};
 use crate::engine::go::index::{is_test_file, stem, Location, MethodSpec};
 use crate::engine::go::interfaces::Signature as LinkSignature;
-use crate::engine::go::link::Link;
+use crate::engine::go::link::{strip_dup_marker, Link, Others};
 use crate::engine::merge::registry::{container_of, last_part};
 use crate::engine::merge::{Label, ProjectIndex};
 
@@ -52,8 +57,13 @@ pub struct View<'a> {
     folder_modules: HashMap<String, Vec<String>>,
     /// Each natural name's duplicates, the natural first (`variants`).
     variants: HashMap<String, Vec<String>>,
-    /// Every registered name, for the prefix lookups of the trie.
+    /// Every registered name and every other language's, for the prefix
+    /// lookups of the trie.
     sorted_names: Vec<String>,
+    /// Other languages' definitions under the Go modules' names, by
+    /// qualified name and by the names Python finds each by.
+    other_labels: HashMap<String, Label>,
+    other_named: HashMap<String, Vec<String>>,
     /// Each class's parents (`class_inheritance`): the index's, then the
     /// link's interface embeds over them, in that order, with each entry's
     /// place.
@@ -77,6 +87,7 @@ impl<'a> View<'a> {
         root: &'a Path,
         project: &'a str,
         imports: &'a HashMap<String, HashMap<String, String>>,
+        others: &Others,
         facts: &'a SiteFacts,
         checked_files: &'a BTreeSet<String>,
     ) -> View<'a> {
@@ -101,6 +112,19 @@ impl<'a> View<'a> {
             }
         }
         let mut sorted_names: Vec<String> = index.registry.labels().keys().cloned().collect();
+        let mut other_labels: HashMap<String, Label> = HashMap::new();
+        let mut other_named: HashMap<String, Vec<String>> = HashMap::new();
+        for (qualified_name, label) in others.labelled() {
+            sorted_names.push(qualified_name.clone());
+            other_labels.insert(qualified_name.clone(), label);
+            let last = last_part(qualified_name);
+            for name in BTreeSet::from([last, strip_dup_marker(last)]) {
+                other_named
+                    .entry(name.to_owned())
+                    .or_default()
+                    .push(qualified_name.clone());
+            }
+        }
         sorted_names.sort();
         let mut implementers: HashMap<String, Vec<String>> = HashMap::new();
         for (interface, implementer) in link.proven.iter().chain(&link.guessed) {
@@ -135,6 +159,8 @@ impl<'a> View<'a> {
             folder_modules,
             variants,
             sorted_names,
+            other_labels,
+            other_named,
             all_parents,
             parent_at,
             implementers,
@@ -158,7 +184,10 @@ impl<'a> View<'a> {
     // The function registry.
 
     pub fn label(&self, qn: &str) -> Option<Label> {
-        self.index.registry.label(qn)
+        self.index
+            .registry
+            .label(qn)
+            .or_else(|| self.other_labels.get(qn).copied())
     }
 
     pub fn contains(&self, qn: &str) -> bool {
@@ -185,7 +214,15 @@ impl<'a> View<'a> {
                 .cloned()
                 .collect();
         }
-        self.index.registry.named(suffix).cloned().collect()
+        let mut found: Vec<String> = self
+            .index
+            .registry
+            .named(suffix)
+            .chain(self.other_named.get(suffix).into_iter().flatten())
+            .cloned()
+            .collect();
+        found.sort();
+        found
     }
 
     /// `find_with_prefix`: the names at or under `prefix`, part by part.

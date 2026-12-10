@@ -11,8 +11,13 @@
 //! definition, which takes the first column slot past every real one,
 //! `_10000·k`. The label is last-wins, and each name is found by its last
 //! dotted part and by the definition's own name (`simple_name_lookup`).
+//!
+//! A name another language's definition holds (`Held`) takes part in the
+//! naming and in nothing else: Python registers every language in one
+//! registry, so a C# class `proj.Core.Util.Helper` of `namespace Util` in
+//! `Core.cs` leaves Go's `func Helper` of `Core/Util.go` its `@line`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Between a natural name and the line of a duplicate (`cs.DUP_QN_MARKER`).
 const LINE_MARKER: char = '@';
@@ -63,9 +68,24 @@ pub struct Registered {
     pub origin: Option<String>,
 }
 
+/// A name another language's definition holds, as Python's registry holds
+/// it once pass 2 is done: the name, the natural name it is a variant of
+/// (itself when plain), and for a variant the column its `natural@line`
+/// is claimed at, that line, and the file it carried, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub qualified_name: String,
+    pub natural: String,
+    pub line: usize,
+    pub column: usize,
+    pub origin: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Registry {
     labels: HashMap<String, Label>,
+    /// The names other languages' definitions hold (`hold`).
+    held: HashSet<String>,
     registered: Vec<Registered>,
     simple_names: BTreeMap<String, BTreeSet<String>>,
     /// `natural@line` -> the column that first claimed that line.
@@ -107,6 +127,27 @@ impl Registry {
         qualified_name
     }
 
+    /// Take `held` as another language's definition: its name is taken and
+    /// a variant's claims are made, as Python's registry holds them, but it
+    /// is neither registered nor found by name here. A plain holder was the
+    /// first of its natural name, and a variant's claims are their final
+    /// columns and files, so holding before any registration names every
+    /// later one as Python does whatever the order.
+    pub fn hold(&mut self, held: Held) {
+        if held.qualified_name != held.natural {
+            let line_variant = format!("{}{LINE_MARKER}{}", held.natural, held.line);
+            self.variant_columns
+                .entry(line_variant)
+                .or_insert(held.column);
+            if let Some(origin) = held.origin {
+                self.variant_origins
+                    .entry(held.qualified_name.clone())
+                    .or_insert(origin);
+            }
+        }
+        self.held.insert(held.qualified_name);
+    }
+
     /// `register_unique_qn(natural, line, column, origin=origin)`.
     fn unique(
         &mut self,
@@ -115,7 +156,7 @@ impl Registry {
         column: usize,
         origin: Option<&str>,
     ) -> String {
-        if !self.labels.contains_key(natural) {
+        if !self.labels.contains_key(natural) && !self.held.contains(natural) {
             return natural.to_owned();
         }
         let line_variant = format!("{natural}{LINE_MARKER}{line}");

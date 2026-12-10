@@ -69,7 +69,7 @@ pub mod registry;
 #[cfg(test)]
 mod tests;
 
-pub use registry::{Label, Registered, Registry};
+pub use registry::{Held, Label, Registered, Registry};
 
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`), and before an
 /// extension.
@@ -443,6 +443,17 @@ impl Engine {
     /// pathspec refuses.
     pub fn merge(
         &self,
+        summaries: Vec<FileSummary>,
+        inputs: &NamingInputs<'_>,
+    ) -> Result<ProjectIndex, PatternError> {
+        self.merge_into(ProjectIndex::default(), summaries, inputs)
+    }
+
+    /// `merge`, folding into `index` (one whose registry holds other
+    /// languages' names, `Registry::hold`).
+    pub fn merge_into(
+        &self,
+        mut index: ProjectIndex,
         mut summaries: Vec<FileSummary>,
         inputs: &NamingInputs<'_>,
     ) -> Result<ProjectIndex, PatternError> {
@@ -473,7 +484,6 @@ impl Engine {
         let candidates = self.map_ordered(&indices, |&i| {
             namer.candidate(&paths[i], &listings[folder_of[i]])
         });
-        let mut index = ProjectIndex::default();
         for (summary, candidate) in summaries.into_iter().zip(candidates) {
             let candidate = candidate?;
             let qn = match index.modules.get(&candidate) {

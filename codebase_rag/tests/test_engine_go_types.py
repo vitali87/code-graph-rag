@@ -1376,7 +1376,8 @@ def test_the_facts_and_graph_are_pythons_under_the_modules_own_settings(
     assert facts.degraded_modules == ()
     assert facts.analysed_modules == (".",)
     # Only the type checker finds both, through `example.com/lib`.
-    assert facts.implements and facts.external_sites
+    assert facts.implements
+    assert facts.external_sites
 
 
 @pytest.mark.parametrize("goflags", ["-mod=vendor", "-mod=vendor -modcacherw"])
@@ -1829,4 +1830,5 @@ def test_the_pinned_repositories_get_the_same_facts(
 
     assert actual == expected
     assert expected[0].degraded_modules == ()
-    assert expected[0].call_sites and expected[0].external_sites
+    assert expected[0].call_sites
+    assert expected[0].external_sites

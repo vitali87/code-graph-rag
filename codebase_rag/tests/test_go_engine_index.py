@@ -42,6 +42,7 @@ from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.test_engine_go import _go_snippets
 from codebase_rag.tests.test_handoff_go_sections import GO_SECTION_FIXTURES
 from codebase_rag.types_defs import EngineDefinition, NodeType
+from codebase_rag.utils import qn_markers
 
 L = cs.SupportedLanguage
 _PROJECT = "demo"
@@ -156,6 +157,28 @@ CORNERS: dict[str, dict[str, str]] = {
         ),
         "Core/Util.go": "package util\n\nfunc F() {}\n",
     },
+    # The same name declared in a C# namespace and a Go package that share a
+    # qualified prefix: the C# class keeps it, and Go's function takes the
+    # variant (#3944 review).
+    "same_name_in_a_namespace_and_a_go_module": {
+        "Core.cs": "namespace Util {\n    public class Helper {}\n}\n",
+        "Core/Util.go": "package util\n\nfunc Helper() {}\n",
+    },
+    # A Go method placed in stage 6 under the name a Python function of a
+    # later file took in pass 2 (#3944 review).
+    "go_method_beside_a_python_function": {
+        "util.go": "package util\n\ntype x struct{}\n\nfunc (x) f() {}\n",
+        "util/x.py": "def f():\n    pass\n",
+    },
+    # Another language's variant claims the line a Go function's own
+    # variant asks for, so Go's takes its column too (#3944 review).
+    "a_variant_claims_the_line_go_asks_for": {
+        "Core.py": (
+            "class Util:\n    def Helper(self):\n        pass\n"
+            "    def Helper(self):\n        pass\n"
+        ),
+        "Core/Util.go": "package util\n\n// x\nfunc Helper() {}\n",
+    },
     # A Go method's receiver named like a Python class beside the package:
     # only the Go type takes it (#3944 review).
     "receiver_beside_a_python_class": {
@@ -265,6 +288,17 @@ def _assert_same(python: bytes, rust: bytes) -> None:
     )
 
 
+# The corners where another language holds a name a Go definition asks for.
+_HELD_CORNERS = (
+    "a_variant_claims_the_line_go_asks_for",
+    "go_method_beside_a_python_function",
+    "same_name_in_a_namespace_and_a_go_module",
+)
+# A column and a file no corner's definitions hold.
+_UNHELD_COLUMN = 77
+_LATER_FILE = "later.go"
+
+
 class HandBacks:
     """Each hand-back of a test, with the registry it wrote into, as how
     many definitions it carried: a run that never asked the engine would
@@ -308,6 +342,32 @@ class TestTheEnginesIndexIsPythons:
 
         assert len(handed_back.of(updater)) == 1
         _assert_same(python, rust)
+
+    @pytest.mark.parametrize("corner", _HELD_CORNERS)
+    def test_a_name_another_language_holds_keeps_its_duplicates(
+        self, corner: str, tmp_path: Path, handed_back: HandBacks
+    ) -> None:
+        repo = _write(tmp_path / "repo", CORNERS[corner])
+
+        python, _ = _index_by(repo, tmp_path / "python", L.PYTHON)
+        rust, _ = _index_by(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        assert len(handed_back.of(rust)) == 1
+        naturals = sorted(
+            {qn_markers.natural_qn(qn) for qn in python.function_registry.keys()}
+        )
+        for natural in naturals:
+            held = python.function_registry.variants(natural)
+            assert rust.function_registry.variants(natural) == held
+            # The lines and files claimed are the same: a later definition
+            # of each line, at a column no one holds, is named alike.
+            for qn in held:
+                line = qn_markers.marker_line(qn) or 1
+                assert rust.function_registry.register_unique_qn(
+                    natural, line, _UNHELD_COLUMN, origin=_LATER_FILE
+                ) == python.function_registry.register_unique_qn(
+                    natural, line, _UNHELD_COLUMN, origin=_LATER_FILE
+                )
 
     def test_on_every_go_snippet_the_tests_write(
         self, tmp_path: Path, handed_back: HandBacks

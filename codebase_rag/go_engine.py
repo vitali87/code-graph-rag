@@ -101,6 +101,7 @@ from .types_defs import (
     GoFileCalls,
     GoIndexParts,
     GoLinkParts,
+    HeldName,
     NodeType,
     PropertyDict,
 )
@@ -110,9 +111,10 @@ class GoRegistries(NamedTuple):
     """The registries a run fills for Go, which the hand-back writes into:
     the module map, the definition registry (with its simple names), the
     import processor's maps, each class's parents, and Go's own tables; and
-    the records of which module declared each type (`class_owners`) and
-    where each function and method registered (`locations`), which say what
-    Go's files registered."""
+    the records of which module declared each type (`class_owners`), where
+    each function and method registered (`locations`) and which file each
+    definition an incremental run read back from the graph was declared in
+    (`read_back`), which say what Go's files registered."""
 
     modules: MutableMapping[str, Path]
     registry: FunctionRegistryTrie
@@ -125,6 +127,7 @@ class GoRegistries(NamedTuple):
     interfaces: MutableMapping[str, GoInterfaceDecl]
     class_owners: Mapping[str, str]
     locations: FunctionLocations
+    read_back: Mapping[str, str]
 
 
 class GoEngineIndex(NamedTuple):
@@ -188,11 +191,14 @@ def go_index(
     module_paths: list[GoModulePath],
     exclude: frozenset[str] | None,
     unignore: frozenset[str] | None,
+    held: Sequence[HeldName] = (),
 ) -> GoEngineIndex:
     """The engine's index of a run's files for Go: `claims` are every file
     the run parses, in walk order, and `files` the walk's path of each, by
-    its path from the root. Raises `RuntimeError` when the extension holds
-    no Go engine, and `ValueError` where Python raises on a pattern."""
+    its path from the root; `held` the names other languages' definitions
+    hold, which Go's are named around (`held_names`). Raises `RuntimeError`
+    when the extension holds no Go engine, and `ValueError` where Python
+    raises on a pattern."""
     made = engine_frame.engine()
     naming = engine_frame.naming_rules()
     if (
@@ -212,7 +218,7 @@ def go_index(
         results,
         builds,
         interfaces,
-        held,
+        handle,
     ) = made.go_index(
         repo_path,
         project_name,
@@ -222,6 +228,10 @@ def go_index(
         module_paths,
         exclude,
         unignore,
+        [
+            (name.qualified_name, name.natural, name.line, name.column, name.origin)
+            for name in held
+        ],
     )
     taken = [
         EngineDefinition(
@@ -254,8 +264,9 @@ def go_index(
             qn: GoInterfaceDecl(tuple(embeds), package, file)
             for qn, embeds, package, file in interfaces
         },
+        held=tuple(held),
     )
-    return GoEngineIndex(parts, held)
+    return GoEngineIndex(parts, handle)
 
 
 def go_package_siblings(
@@ -284,12 +295,15 @@ def go_package_siblings(
 def go_link(
     held: GoIndexHandle,
     imports: Mapping[str, Mapping[str, str]],
+    others: Sequence[tuple[str, str]],
     facts: GoFacts,
 ) -> GoLinkParts:
     """The engine's join and interface link over the index it read for a
     run (`held`), at stage 6: `imports` are the Go modules' import maps as
-    the run holds them then, and `facts` the type checker's. Raises
-    `RuntimeError` when the extension holds no Go engine."""
+    the run holds them then, `others` what other languages hold under the
+    Go modules' names (`other_definitions`), and `facts` the type
+    checker's. Raises `RuntimeError` when the extension holds no Go
+    engine."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_GO_LINK):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
@@ -306,6 +320,7 @@ def go_link(
     ) = made.go_link(
         held,
         [(module_qn, list(mapping.items())) for module_qn, mapping in imports.items()],
+        others,
         [
             (
                 (pair.impl_file, pair.impl_line, pair.impl_col),
@@ -490,8 +505,11 @@ def _declared_in(into: GoRegistries, go_modules: Collection[str]) -> set[str]:
     """What Go's files registered, by the module each definition was declared
     in as the passes record it: a type's owner, and the module each function
     and method registered its location under (a receiver or interface method
-    its name's). Not by the qualified name: a C# class `proj.Core.Util.Helper`
-    of `namespace Util` in `Core.cs` extends Go's module `proj.Core.Util`
+    its name's), and on an incremental run every definition read back for a
+    Go file: a sync re-parses some of Go's files, and the rest of Go's
+    definitions are in the registry as the graph held them, Go's all the
+    same. Not by the qualified name: a C# class `proj.Core.Util.Helper` of
+    `namespace Util` in `Core.cs` extends Go's module `proj.Core.Util`
     (`Core/Util.go`), and is C#'s all the same."""
     declared = {qn for qn, module in into.class_owners.items() if module in go_modules}
     declared.update(
@@ -499,7 +517,55 @@ def _declared_in(into: GoRegistries, go_modules: Collection[str]) -> set[str]:
         for (module, _line, _column), location in into.locations.items()
         if module in go_modules
     )
+    declared.update(
+        qn for qn, path in into.read_back.items() if path.endswith(cs.EXT_GO)
+    )
     return declared
+
+
+def _go_modules(into: GoRegistries) -> set[str]:
+    return {
+        qn
+        for qn, path in into.modules.items()
+        if get_language_for_extension(path.suffix) == cs.SupportedLanguage.GO
+    }
+
+
+def held_names(into: GoRegistries) -> list[HeldName]:
+    """The names other languages' definitions hold under a Go module's
+    name, which the engine must name Go's around as pass 2 does: Python
+    registers every language in one registry, so a C# class
+    `proj.Core.Util.Helper` of `namespace Util` in `Core.cs` leaves Go's
+    `func Helper` of `Core/Util.go` its `@line` (#3944 review). Only a name
+    under a Go module's can be one a Go definition asks for."""
+    go_modules = _go_modules(into)
+    declared = _declared_in(into, go_modules)
+    under = {
+        qn
+        for module_qn in go_modules
+        for qn, _label in into.registry.find_with_prefix(module_qn)
+        if qn not in declared
+    }
+    return [into.registry.held_name(qn) for qn in sorted(under)]
+
+
+def other_definitions(into: GoRegistries) -> list[tuple[str, str]]:
+    """What other languages hold under a Go module's name, each `(qualified
+    name, label)`, as the run's registry holds it at stage 6. Python's link
+    and call pass find a definition by name and read its label in that one
+    registry, so a C# class `proj.Core.Util.Reader` of `namespace Util` in
+    `Core.cs` is a declaration of Go's package of `Core/Util.go` to them: an
+    embed `Reader` there means it as well as Go's own, and a call `Reader()`
+    in `Core/Util.go` names it. The engine takes them in (`link::Others`)
+    and drops any it registered itself."""
+    go_modules = _go_modules(into)
+    declared = _declared_in(into, go_modules)
+    return [
+        (qn, label)
+        for module_qn in sorted(go_modules)
+        for qn, label in into.registry.find_with_prefix(module_qn)
+        if qn not in declared
+    ]
 
 
 def _replace_in_place[V](
@@ -515,16 +581,12 @@ def _replace_in_place[V](
 def hand_back(parts: GoIndexParts, into: GoRegistries) -> None:
     """Write the engine's index for Go into a run's registries, in place of
     what Python's passes registered for Go's files."""
-    go_modules = {
-        qn
-        for qn, path in into.modules.items()
-        if get_language_for_extension(path.suffix) == cs.SupportedLanguage.GO
-    }
+    go_modules = _go_modules(into)
     declared = _declared_in(into, go_modules)
     owned = {qn for qn, _label in into.registry.items() if qn in declared}
     owned_parents = [qn for qn in into.parents if qn in declared]
     _replace_in_place(into.modules, go_modules, parts.modules)
-    into.registry.replace_definitions(owned, parts.definitions)
+    into.registry.replace_definitions(owned, parts.definitions, parts.held)
     imports = into.import_processor
     for module_qn in go_modules - parts.modules.keys():
         imports.import_mapping.pop(module_qn, None)

@@ -13,10 +13,10 @@ use std::path::PathBuf;
 use super::view::SiteFacts;
 use super::{CallInputs, Calls, Property, Row};
 use crate::engine::go::imports::ModulePath;
-use crate::engine::go::link::{link, Facts};
+use crate::engine::go::link::{link, Facts, Others};
 use crate::engine::go::GO_LANGUAGE;
 use crate::engine::ignore::IgnoreRules;
-use crate::engine::merge::{NamingInputs, NamingRules};
+use crate::engine::merge::{Held, NamingInputs, NamingRules};
 use crate::engine::tests::Scratch;
 use crate::engine::Engine;
 
@@ -38,7 +38,7 @@ fn naming() -> NamingRules {
 /// and their calls walked on `threads` threads, with the type checker's
 /// `facts`.
 fn calls_on(threads: usize, name: &str, files: &[(&str, &str)], facts: &SiteFacts) -> Calls {
-    calls_listing(threads, name, files, facts, false)
+    calls_with(threads, name, files, facts, &[], false)
 }
 
 /// `calls_on`, listing each file's callers for the I/O group's walks when
@@ -48,6 +48,30 @@ pub(super) fn calls_listing(
     name: &str,
     files: &[(&str, &str)],
     facts: &SiteFacts,
+    io: bool,
+) -> Calls {
+    calls_with(threads, name, files, facts, &[], io)
+}
+
+/// `calls_on`, with what other languages hold under the Go modules' names,
+/// each `(qualified name, label)`, held as the run holds them.
+fn calls_holding(
+    threads: usize,
+    name: &str,
+    files: &[(&str, &str)],
+    facts: &SiteFacts,
+    held: &[(&str, &str)],
+) -> Calls {
+    calls_with(threads, name, files, facts, held, false)
+}
+
+/// `calls_holding`, listing each file's callers when `io`.
+pub(super) fn calls_with(
+    threads: usize,
+    name: &str,
+    files: &[(&str, &str)],
+    facts: &SiteFacts,
+    held: &[(&str, &str)],
     io: bool,
 ) -> Calls {
     let scratch = Scratch::new(name);
@@ -78,13 +102,31 @@ pub(super) fn calls_listing(
         anchor: root.clone(),
     }];
     let engine = Engine::new(threads).unwrap();
-    let index = engine.go_index(claims, &inputs, &module_paths).unwrap();
+    let holding = held
+        .iter()
+        .map(|(qualified_name, _)| Held {
+            qualified_name: (*qualified_name).to_owned(),
+            natural: (*qualified_name).to_owned(),
+            line: 0,
+            column: 0,
+            origin: None,
+        })
+        .collect();
+    let index = engine
+        .go_index(claims, &inputs, &module_paths, holding)
+        .unwrap();
+    let others = Others::new(
+        &index,
+        held.iter()
+            .map(|(qn, label)| ((*qn).to_owned(), (*label).to_owned()))
+            .collect(),
+    );
     let imports: HashMap<String, HashMap<String, String>> = index
         .imports
         .iter()
         .map(|(module_qn, pairs)| (module_qn.clone(), pairs.iter().cloned().collect()))
         .collect();
-    let linked = link(&index, &root, PROJECT, &imports, &Facts::default());
+    let linked = link(&index, &root, PROJECT, &imports, &others, &Facts::default());
     let checked = BTreeSet::new();
     let call_inputs = CallInputs {
         index: &index,
@@ -92,6 +134,7 @@ pub(super) fn calls_listing(
         root: &root,
         project: PROJECT,
         imports: &imports,
+        others: &others,
         facts,
         checked_files: &checked,
         io,
@@ -744,4 +787,43 @@ fn the_same_rows_on_one_thread_two_and_four() {
         );
         assert_eq!(one, other, "{threads} threads");
     }
+}
+
+// A C# `namespace Util` in `Core.cs` holds `proj.Core.Util.<name>` under
+// Go's module of `Core/Util.go` (#3944 review): Go's `Helper` is
+// `Helper@3`, and Python's resolver, reading its one registry, finds the
+// C# class by the module's name first.
+
+#[test]
+fn a_bare_call_finds_what_another_language_holds_under_its_module_s_name() {
+    let files = [
+        (
+            "Core/Util.go",
+            "package util\n\nfunc Helper() {}\n\nfunc Use() {\n\tHelper()\n}\n",
+        ),
+        (
+            "Core/x.go",
+            "package util\n\nfunc Other() {\n\tHelper()\n}\n",
+        ),
+    ];
+    let held = [("proj.Core.Util.Helper", "Class")];
+
+    let found = calls_holding(1, "held_bare", &files, &SiteFacts::default(), &held);
+    let alone = calls("held_bare_alone", &files);
+
+    let held_edges = edges(&found);
+    assert!(
+        held_edges.contains(
+            &"proj.Core.Util.Use -INSTANTIATES-> proj.Core.Util.Helper [overload]".to_owned()
+        ),
+        "{held_edges:?}"
+    );
+    // Another file of the package finds Go's function by the package's name.
+    assert!(
+        held_edges
+            .contains(&"proj.Core.x.Other -CALLS-> proj.Core.Util.Helper@3 [exact]".to_owned()),
+        "{held_edges:?}"
+    );
+    assert!(edges(&alone)
+        .contains(&"proj.Core.Util.Use -CALLS-> proj.Core.Util.Helper [exact]".to_owned()));
 }

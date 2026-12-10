@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use cgr_graph_rs::engine::go::calls::view::SiteFacts;
 use cgr_graph_rs::engine::go::calls::{CallInputs, Calls};
 use cgr_graph_rs::engine::go::imports::ModulePath;
-use cgr_graph_rs::engine::go::link::{link, Facts, Link};
+use cgr_graph_rs::engine::go::link::{link, Facts, Link, Others};
 use cgr_graph_rs::engine::go::GO_LANGUAGE;
 use cgr_graph_rs::engine::ignore::IgnoreRules;
 use cgr_graph_rs::engine::merge::{NamingInputs, NamingRules, ProjectIndex};
@@ -147,14 +147,21 @@ fn run(root: &PathBuf, threads: usize) -> (ProjectIndex, Link, Calls) {
     ];
     let engine = Engine::new(threads).expect("a pool");
     let index = engine
-        .go_index(claims, &inputs, &module_paths)
+        .go_index(claims, &inputs, &module_paths, Vec::new())
         .expect("no pattern to refuse");
     let imports: HashMap<String, HashMap<String, String>> = index
         .imports
         .iter()
         .map(|(module_qn, pairs)| (module_qn.clone(), pairs.iter().cloned().collect()))
         .collect();
-    let linked = link(&index, root, PROJECT, &imports, &Facts::default());
+    let linked = link(
+        &index,
+        root,
+        PROJECT,
+        &imports,
+        &Others::default(),
+        &Facts::default(),
+    );
     let facts = SiteFacts::default();
     let checked = BTreeSet::new();
     let call_inputs = CallInputs {
@@ -163,6 +170,7 @@ fn run(root: &PathBuf, threads: usize) -> (ProjectIndex, Link, Calls) {
         root,
         project: PROJECT,
         imports: &imports,
+        others: &Others::default(),
         facts: &facts,
         checked_files: &checked,
         // The callers the I/O group's walks read are listed too.
