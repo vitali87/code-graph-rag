@@ -1,0 +1,181 @@
+"""A sync names a Go definition as a fresh index does beside another file's
+definition holding its name.
+
+`Core.cs` declares `namespace Util { class Helper }`, which is
+`proj.Core.Util.Helper`: the qualified name `Core/Util.go`'s `func Helper`
+derives too. A fresh index registers the C# class first (its file is walked
+first), so the Go function takes its `@line` variant. A sync registered the
+definitions of the files it re-parses before it read the other files' back
+from the graph, so the re-parsed Go function found the name free and came
+out plain. A holder added, deleted or edited re-parsed no Go file at all,
+so the Go function kept the name it had. Either way the graph depended on
+which files the sync happened to re-parse.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.checkout_state import state_file
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.tests.test_incremental_interface_skip import (
+    _diff,
+    _materialise,
+    _snapshot,
+    _updater,
+)
+from evals.cgr_graph import _StatefulIngestor
+
+CS_HOLDER = "namespace Util {\n    public class Helper {}\n}\n"
+CS_ELSEWHERE = "namespace Other {\n    public class Helper {}\n}\n"
+PY_HOLDER = "class Util:\n    def Helper(self):\n        return 1\n"
+GO_UTIL = "package util\n\nfunc Helper() {}\n\nfunc Use() {\n\tHelper()\n}\n"
+GO_UTIL_MOVED = (
+    "package util\n\n// moved\nfunc Helper() {}\n\nfunc Use() {\n\tHelper()\n}\n"
+)
+GO_UTIL_WITHOUT_HELPER = "package util\n\nfunc Use() {}\n"
+GO_OTHER = "package util\n\nfunc Other() {\n\tHelper()\n}\n"
+GO_PACKAGE = {"Core/Util.go": GO_UTIL, "Core/x.go": GO_OTHER}
+
+# `Core/Util.go` attaches `M` to its type `T`: `proj.Core.Util.T.M`, which
+# names `func M` of `Core/Util/T.go` too. Receiver methods register after
+# every function, so the method holds the `@line` variant while `M` exists.
+GO_RECEIVER = "package util\n\ntype T struct{}\n\nfunc (T) M() {}\n"
+GO_SUBPACKAGE = "package t\n\nfunc M() {}\n"
+GO_SUBPACKAGE_WITHOUT_M = "package t\n\nfunc N() {}\n"
+
+_Edits = dict[str, str | None]
+
+SCENARIOS: list[tuple[str, dict[str, str], _Edits, cs.NodeLabel, str]] = [
+    (
+        "go-edited-beside-cs",
+        {"Core.cs": CS_HOLDER, **GO_PACKAGE},
+        {"Core/Util.go": GO_UTIL_MOVED},
+        cs.NodeLabel.FUNCTION,
+        "proj.Core.Util.Helper@4",
+    ),
+    (
+        "cs-deleted",
+        {"Core.cs": CS_HOLDER, **GO_PACKAGE},
+        {"Core.cs": None},
+        cs.NodeLabel.FUNCTION,
+        "proj.Core.Util.Helper",
+    ),
+    (
+        "cs-added",
+        GO_PACKAGE,
+        {"Core.cs": CS_HOLDER},
+        cs.NodeLabel.FUNCTION,
+        "proj.Core.Util.Helper@3",
+    ),
+    (
+        "cs-namespace-renamed",
+        {"Core.cs": CS_HOLDER, **GO_PACKAGE},
+        {"Core.cs": CS_ELSEWHERE},
+        cs.NodeLabel.FUNCTION,
+        "proj.Core.Util.Helper",
+    ),
+    (
+        "go-edited-beside-python",
+        {"Core.py": PY_HOLDER, **GO_PACKAGE},
+        {"Core/Util.go": GO_UTIL_MOVED},
+        cs.NodeLabel.FUNCTION,
+        "proj.Core.Util.Helper@4",
+    ),
+    (
+        # `Core/__init__.py` is walked after `Core/Util.go`, so the Go
+        # function keeps the name and the Python method takes `@line`, until
+        # the function goes.
+        "go-loses-name-to-later-python",
+        {"Core/__init__.py": PY_HOLDER, **GO_PACKAGE},
+        {"Core/Util.go": GO_UTIL_WITHOUT_HELPER},
+        cs.NodeLabel.METHOD,
+        "proj.Core.Util.Helper",
+    ),
+    (
+        "go-takes-name-from-later-python",
+        {
+            "Core/__init__.py": PY_HOLDER,
+            "Core/Util.go": GO_UTIL_WITHOUT_HELPER,
+            "Core/x.go": GO_OTHER,
+        },
+        {"Core/Util.go": GO_UTIL},
+        cs.NodeLabel.FUNCTION,
+        "proj.Core.Util.Helper",
+    ),
+    (
+        "go-subpackage-frees-receiver-method",
+        {"Core/Util.go": GO_RECEIVER, "Core/Util/T.go": GO_SUBPACKAGE},
+        {"Core/Util/T.go": GO_SUBPACKAGE_WITHOUT_M},
+        cs.NodeLabel.METHOD,
+        "proj.Core.Util.T.M",
+    ),
+]
+
+
+@pytest.fixture
+def _needs_go_csharp_python() -> None:
+    parsers, _ = load_parsers()
+    for language in (
+        cs.SupportedLanguage.GO,
+        cs.SupportedLanguage.CSHARP,
+        cs.SupportedLanguage.PYTHON,
+    ):
+        if language not in parsers:
+            pytest.skip(f"{language.value} parser not available")
+
+
+def _apply_after_cache(root: Path, edits: _Edits) -> None:
+    # Dated past the hash cache, as a later save is, so a coarse-timestamp
+    # filesystem cannot hide the change.
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    for rel, text in edits.items():
+        path = root / rel
+        if text is None:
+            path.unlink()
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+        os.utime(path.parent, (cache_mtime + 1, cache_mtime + 1))
+
+
+def _clean(root: Path) -> tuple[frozenset, frozenset]:
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+    return _snapshot(store)
+
+
+@pytest.mark.usefixtures("_needs_go_csharp_python")
+@pytest.mark.parametrize("reuse", [False, True], ids=["new-updater", "reused"])
+@pytest.mark.parametrize(
+    ("files", "edits", "label", "expected_qn"),
+    [scenario[1:] for scenario in SCENARIOS],
+    ids=[scenario[0] for scenario in SCENARIOS],
+)
+def test_a_sync_names_go_definitions_as_a_fresh_index_does(
+    temp_repo: Path,
+    files: dict[str, str],
+    edits: _Edits,
+    label: cs.NodeLabel,
+    expected_qn: str,
+    reuse: bool,
+) -> None:
+    root = temp_repo / "proj"
+    _materialise(root, files)
+    store = _StatefulIngestor()
+    updater = _updater(store, root)
+    updater.run(force=True)
+
+    _apply_after_cache(root, edits)
+    (updater if reuse else _updater(store, root)).run(force=False)
+
+    synced = _snapshot(store)
+    names = {uid for (node_label, uid) in store.nodes if node_label == label.value}
+    assert expected_qn in names, sorted(names)
+    clean = _clean(root)
+    assert synced == clean, _diff(synced, clean)
