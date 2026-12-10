@@ -11,6 +11,7 @@ from tree_sitter import Node
 from .. import constants as cs
 from .cpp import utils as cpp_utils
 from .cpp.overloads import cpp_overload_signature
+from .lean import utils as lean_utils
 from .lua import utils as lua_utils
 from .utils import safe_decode_text
 
@@ -116,6 +117,10 @@ def is_exported(node: Node, name: str, language: cs.SupportedLanguage) -> bool:
             # calls by name, from a client, C code or the database itself
             # (issue #3181).
             return True
+        case cs.SupportedLanguage.LEAN:
+            # Every declaration is visible to a module that imports its
+            # file, unless it is `private`.
+            return not lean_utils.lean_is_private(node)
         case _:
             return False
 

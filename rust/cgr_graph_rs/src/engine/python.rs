@@ -11,16 +11,16 @@
 //! The Go engine's methods (`go_*`, `engine::go`), which nothing a user
 //! runs calls yet: only a run under the preview asks for Go's index. A Go
 //! build constraint crosses as `builds.Expr`'s fields in order, `(op, name,
-//! parts, size, depth)`, each of `parts` the same. `go_index` hands the
-//! index back with a `GoIndex`, which holds it until stage 6 hands it to
-//! `go_link`, the type checker's join and the interface link. The type
-//! checker's facts (`go_type_facts`) cross as `GoSemanticFacts`' fields in
-//! order, each a list: call sites as `(file, line, col, name, target_file,
-//! target_line, target_col)`, external sites as `(file, line, col, name)`,
-//! pairs as `(file, line, col, interface_file, interface_line,
-//! interface_col)`, the degraded and analysed anchors, the checked files and
-//! the compared types as `(file, line, col)`; each event as `(template,
-//! level, {field: value})`.
+//! parts, size, depth)`, each of `parts` the same. The type checker's facts
+//! (`go_type_facts`) cross as `GoSemanticFacts`' fields in order, each a
+//! list: call sites as `(file, line, col, name, target_file, target_line,
+//! target_col)`, external sites as `(file, line, col, name)`, pairs as
+//! `(file, line, col, interface_file, interface_line, interface_col)`, the
+//! degraded and analysed anchors, the checked files and the compared types
+//! as `(file, line, col)`; each event as `(template, level, {field: value})`.
+//! `go_index` hands the index back with a `GoIndex`, which holds it until
+//! stage 6 hands it to `go_link`, the type checker's join and the interface
+//! link.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};

@@ -31,8 +31,8 @@ Scoped to: anyhow
 │ IMPORTS             │   204 │
 │ REFERENCES          │   122 │
 │ DEFINES_METHOD      │    91 │
-│ RETURNS             │    88 │
-│ ACCEPTS             │    63 │
+│ RETURNS             │    85 │
+│ ACCEPTS             │    57 │
 │ CONTAINS_FILE       │    52 │
 │ IMPLEMENTS          │    47 │
 │ CONTAINS_MODULE     │    37 │
@@ -44,7 +44,7 @@ Scoped to: anyhow
 │ CONTAINS_SECTION    │     6 │
 │ CONTAINS_PACKAGE    │     2 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 1,892 │
+│ Total Relationships │ 1,883 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

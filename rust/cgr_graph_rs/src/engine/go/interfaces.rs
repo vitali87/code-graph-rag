@@ -571,6 +571,9 @@ fn distinct(sets: Vec<BuildSet>) -> Option<Vec<BuildSet>> {
 /// A type's methods by identity, for the coverage test.
 pub type TypeMethods<'a> = HashMap<&'a MethodKey, &'a Vec<Sig>>;
 
+/// A type, an interface and the method set of the interface's it covers.
+pub type Covered<'s> = (&'s str, &'s str, &'s BuildSet);
+
 /// `covering(interfaces, types)`: (type, interface, method set) for each of
 /// an interface's known method sets that a type's methods cover by name and
 /// signature, whatever the builds; by interface, then type. `types` is in
@@ -578,13 +581,8 @@ pub type TypeMethods<'a> = HashMap<&'a MethodKey, &'a Vec<Sig>>;
 pub fn covering<'s>(
     interfaces: &'s HashMap<String, Option<Rc<Vec<BuildSet>>>>,
     types: &[(&'s str, TypeMethods<'s>)],
-) -> Vec<(&'s str, &'s str, &'s BuildSet)> {
-    let mut by_method: HashMap<&MethodKey, Vec<usize>> = HashMap::new();
-    for (at, (_, methods)) in types.iter().enumerate() {
-        for key in methods.keys() {
-            by_method.entry(key).or_default().push(at);
-        }
-    }
+) -> Vec<Covered<'s>> {
+    let by_method = definers(types);
     let by_name: HashMap<&str, usize> = types
         .iter()
         .enumerate()
@@ -599,14 +597,7 @@ pub fn covering<'s>(
             .flat_map(|sets| sets.iter())
             .filter(|set| !set.methods.is_empty())
             .collect();
-        // Only a type defining one of a build's methods can define them all.
-        let candidates: BTreeSet<&str> = required
-            .iter()
-            .filter_map(|set| set.methods.iter().map(|(key, _)| key).min())
-            .flat_map(|key| by_method.get(key).into_iter().flatten())
-            .map(|&at| types[at].0)
-            .collect();
-        for type_qn in candidates {
+        for type_qn in candidates(&required, &by_method, types) {
             if type_qn == interface {
                 continue;
             }
@@ -619,6 +610,40 @@ pub fn covering<'s>(
         }
     }
     found
+}
+
+/// Per method, the types defining it, by their place in `types`.
+fn definers<'s>(types: &[(&'s str, TypeMethods<'s>)]) -> HashMap<&'s MethodKey, Vec<usize>> {
+    let mut by_method: HashMap<&MethodKey, Vec<usize>> = HashMap::new();
+    for (at, (_, methods)) in types.iter().enumerate() {
+        for key in methods.keys() {
+            by_method.entry(key).or_default().push(at);
+        }
+    }
+    by_method
+}
+
+/// `_candidates`: the types worth asking whether they cover one of
+/// `required`'s method sets.
+fn candidates<'s>(
+    required: &[&BuildSet],
+    by_method: &HashMap<&MethodKey, Vec<usize>>,
+    types: &[(&'s str, TypeMethods<'s>)],
+) -> BTreeSet<&'s str> {
+    // Only a type defining every method of a build can cover it; start from
+    // the rarest method so a common one like `String` does not bring in
+    // every unrelated type (#3823).
+    required
+        .iter()
+        .filter_map(|set| {
+            set.methods
+                .iter()
+                .map(|(key, _)| key)
+                .min_by_key(|key| (by_method.get(key).map_or(0, Vec::len), *key))
+        })
+        .flat_map(|key| by_method.get(key).into_iter().flatten())
+        .map(|&at| types[at].0)
+        .collect()
 }
 
 fn covers(methods: &TypeMethods<'_>, required: &MethodSet) -> bool {

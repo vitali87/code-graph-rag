@@ -31,3 +31,287 @@ replaced_by = [
 ]
 reason = "Checked that a re-ingest whose cache backdate failed removed the cache and logged why. The cache is now published atomically, so a failed publish leaves the previous cache whole and correctly stamped: the first replacement checks the same removal and messages where that cache owes a skipped EXPOSES cleanup, the second that it is kept otherwise."
 pull_request = 3733
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_change_detection.py::TestRuns::test_each_run_is_compared_and_agrees"
+replaced_by = [
+    "codebase_rag/tests/test_engine_change_detection.py::TestRuns::test_each_run_tracks_changed_deleted_and_cached_files",
+]
+reason = "Checked full and incremental change detection against Python's shadow copy. Issue #3766 removed the Python change-detection shadow; the replacement checks the same changed, deleted, hash-cache and folder-time outputs directly from the Rust frame."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_change_detection.py::TestRuns::test_corrupt_empty_and_missing_caches_are_full_builds_on_both"
+replaced_by = [
+    "codebase_rag/tests/test_engine_change_detection.py::TestRuns::test_corrupt_empty_and_missing_caches_are_full_builds",
+]
+reason = "Checked that corrupt, empty and missing hash caches trigger full builds on both engines. Issue #3766 removed the Python shadow; the replacement checks the same cases directly on the Rust frame."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_off_and_unchecked_the_frame_is_never_asked"
+replaced_by = [
+    "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_a_run_uses_the_frame_s_change_detection",
+]
+reason = "Checked the pre-cutover ENABLED=False shadow switch for change detection. Issue #3766 removed the Python change-detection shadow so every run uses the Rust frame directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_on_and_equal_the_run_goes_on_with_the_frame_s_answer"
+replaced_by = [
+    "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_a_run_uses_the_frame_s_change_detection",
+]
+reason = "Checked that an agreeing shadow comparison used the frame's change detection. Issue #3766 removed the Python shadow so every run uses the frame directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_on_a_difference_one_warning_names_it_and_python_s_is_used"
+replaced_by = [
+    "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_a_run_uses_the_frame_s_change_detection",
+]
+reason = "Checked shadow fallback to Python change detection on a planted difference. Issue #3766 removed the Python shadow; the replacement verifies runs use the frame's change detection directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_an_in_sync_verdict_that_differs_falls_back_too"
+replaced_by = [
+    "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_a_frame_failure_is_the_run_s_error",
+]
+reason = "Checked shadow fallback when frame_in_sync disagreed with Python. Issue #3766 removed Python's _files_in_sync shadow; the replacement checks that frame_in_sync errors propagate directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_a_frame_that_raises_falls_back"
+replaced_by = [
+    "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_a_frame_failure_is_the_run_s_error",
+]
+reason = "Checked shadow fallback when frame_changes raised. Issue #3766 removed the Python fallback; the replacement checks that a frame error is now the run's error."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_a_check_is_told_of_the_difference_instead"
+replaced_by = [
+    "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_a_run_uses_the_frame_s_change_detection",
+]
+reason = "Checked the strict shadow check for change detection. Issue #3766 removed the Python change-detection shadow; the replacement verifies runs consume the frame's answer directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_a_check_that_cannot_compare_leaves_the_frame_out"
+replaced_by = [
+    "codebase_rag/tests/test_engine_change_detection.py::TestChoosing::test_a_run_uses_the_frame_s_change_detection",
+]
+reason = "Checked skipping change-detection shadow comparison when CHECK declined to compare. Issue #3766 removed the change-detection shadow and its PlanCheck hook."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_change_detection.py::test_every_existing_incremental_sync_test_agrees_with_the_frame"
+obsolete = "codebase_rag/tests/change_shadow.py"
+reason = "Drove the change_shadow.py plugin comparing Python's change detection against Rust's. Issue #3766 cut change detection over to Rust directly and deleted change_shadow.py."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_off_and_unchecked_the_frame_is_never_asked"
+replaced_by = [
+    "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_run_uses_the_frame_s_plan",
+]
+reason = "Checked the pre-cutover ENABLED=False shadow switch for file_plan. Issue #3766 removed the indexing walk shadow so every run asks the Rust frame directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_on_and_equal_the_run_uses_the_frame_s_plan"
+replaced_by = [
+    "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_run_uses_the_frame_s_plan",
+]
+reason = "Checked plan_for_run returning the frame's plan when it matched Python. Issue #3766 removed plan_for_run; the replacement verifies runs use require_file_plan directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_on_a_difference_one_warning_names_it_and_python_s_plan_is_used"
+replaced_by = [
+    "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_run_uses_the_frame_s_plan",
+]
+reason = "Checked shadow fallback to Python's file plan on a difference. Issue #3766 removed the file-plan shadow fallback; the replacement verifies runs use the frame's plan directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_frame_that_raises_falls_back_too"
+replaced_by = [
+    "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_frame_failure_is_the_run_s_error",
+]
+reason = "Checked shadow fallback when frame_file_plan raised. Issue #3766 removed the fallback; the replacement checks that a frame error propagates out of the run."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_check_is_told_of_the_difference_instead"
+replaced_by = [
+    "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_run_uses_the_frame_s_plan",
+]
+reason = "Checked the strict shadow PlanCheck hook for file_plan. Issue #3766 removed the file-plan shadow and its PlanCheck hook."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_check_that_cannot_compare_leaves_python_s_plan"
+replaced_by = [
+    "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_run_uses_the_frame_s_plan",
+]
+reason = "Checked skipping file-plan shadow comparison when CHECK declined to compare. Issue #3766 removed plan_for_run and the file-plan PlanCheck hook."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_run_falls_back_to_python_s_plan_and_indexes_every_file"
+replaced_by = [
+    "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_run_uses_the_frame_s_plan",
+]
+reason = "Checked end-to-end run fallback when frame_file_plan differed from Python. Issue #3766 removed the shadow fallback; the replacement checks end-to-end runs use the frame's plan."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_run_uses_the_frame_s_plan_when_the_two_agree"
+replaced_by = [
+    "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_run_uses_the_frame_s_plan",
+]
+reason = "Renamed after issue #3766 removed the Python file-plan shadow; the replacement checks the same end-to-end run through require_file_plan."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_discovery.py::test_every_existing_walk_and_ignore_test_agrees_with_the_frame"
+obsolete = "codebase_rag/tests/discovery_shadow.py"
+reason = "Drove the discovery_shadow.py plugin comparing Python's walk against Rust's. Issue #3766 cut indexing discovery over to Rust directly and deleted discovery_shadow.py."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_modes.py::test_every_index_checks_the_frame_s_file_plan_failing_on_a_difference"
+replaced_by = [
+    "codebase_rag/tests/test_engine_modes.py::test_every_fresh_index_checks_the_frame_s_module_names_failing_on_a_difference",
+    "codebase_rag/tests/test_engine_discovery.py::TestPlanForRun::test_a_run_uses_the_frame_s_plan",
+]
+reason = "Checked FramePlanCheck failing teardown on a file-plan shadow diff. Issue #3766 removed the file-plan shadow; FramePlanCheck now checks the remaining shadow-compared module-name plan, and runs use require_file_plan directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_modes.py::test_every_index_checks_the_frame_s_structure_failing_on_a_difference"
+replaced_by = [
+    "codebase_rag/tests/test_engine_modes.py::test_every_fresh_index_checks_the_frame_s_module_names_failing_on_a_difference",
+    "codebase_rag/tests/test_engine_structure.py::TestChoosing::test_a_run_uses_the_frame_s_structure_and_file_rows",
+]
+reason = "Checked FramePlanCheck failing teardown on a structure shadow diff. Issue #3766 removed the structure shadow; FramePlanCheck checks the remaining module-name shadow, and runs write the frame's structure rows directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_structure.py::test_the_structure_and_rows_are_python_s_on_cgr_s_own_checkout"
+replaced_by = [
+    "codebase_rag/tests/test_engine_structure.py::test_the_frame_builds_structure_and_rows_on_cgr_s_own_checkout",
+]
+reason = "Checked structure and File rows on cgr's own checkout against Python's shadow copy. Issue #3766 removed the Python structure shadow; the replacement checks the frame's structure and File rows on cgr's checkout directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_structure.py::TestRuns::test_a_run_compares_its_structure_and_its_file_rows"
+replaced_by = [
+    "codebase_rag/tests/test_engine_structure.py::TestRuns::test_a_run_settles_its_structure_and_its_file_rows",
+]
+reason = "Checked that a run compared structure and File rows against Python's shadow. Issue #3766 removed the shadow; the replacement verifies a run settles structure and File rows directly through the frame."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_structure.py::TestRuns::test_a_single_file_run_compares_its_structure_and_its_one_row"
+replaced_by = [
+    "codebase_rag/tests/test_engine_structure.py::TestRuns::test_a_single_file_run_settles_its_structure_and_its_one_row",
+]
+reason = "Checked single-file structure and File row shadow comparison. Issue #3766 removed the shadow; the replacement checks the same structure elements and single File row settled directly from the frame."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_structure.py::TestChoosing::test_off_and_unchecked_the_frame_is_never_asked"
+replaced_by = [
+    "codebase_rag/tests/test_engine_structure.py::TestChoosing::test_a_run_uses_the_frame_s_structure_and_file_rows",
+]
+reason = "Checked the pre-cutover ENABLED=False shadow switch for structure and File rows. Issue #3766 removed the Python structure shadow so every run uses the frame directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_structure.py::TestChoosing::test_on_a_difference_one_warning_names_it_and_python_s_rows_are_written"
+replaced_by = [
+    "codebase_rag/tests/test_engine_structure.py::TestChoosing::test_a_run_uses_the_frame_s_structure_and_file_rows",
+]
+reason = "Checked shadow fallback to Python structure rows on a difference. Issue #3766 removed the Python shadow; the replacement verifies runs write the frame's structure rows directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_structure.py::TestChoosing::test_file_rows_that_differ_fall_back_too"
+replaced_by = [
+    "codebase_rag/tests/test_engine_structure.py::TestChoosing::test_a_run_uses_the_frame_s_structure_and_file_rows",
+]
+reason = "Checked shadow fallback to Python File rows on a difference. Issue #3766 removed the Python shadow; the replacement verifies runs write the frame's File rows directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_structure.py::TestChoosing::test_a_frame_that_raises_falls_back"
+replaced_by = [
+    "codebase_rag/tests/test_engine_structure.py::TestChoosing::test_a_frame_structure_failure_is_the_run_s_error",
+]
+reason = "Checked shadow fallback when frame_structure raised. Issue #3766 removed the fallback; the replacement checks that structure and File-row errors propagate directly."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_structure.py::TestChoosing::test_a_check_is_told_of_the_difference_instead"
+replaced_by = [
+    "codebase_rag/tests/test_engine_structure.py::TestChoosing::test_a_run_uses_the_frame_s_structure_and_file_rows",
+]
+reason = "Checked the strict PlanCheck shadow hook for structure and File rows. Issue #3766 removed the structure shadow and its PlanCheck hook."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_structure.py::TestChoosing::test_a_check_that_cannot_compare_leaves_the_frame_out"
+replaced_by = [
+    "codebase_rag/tests/test_engine_structure.py::TestChoosing::test_a_run_uses_the_frame_s_structure_and_file_rows",
+]
+reason = "Checked skipping structure shadow comparison when CHECK declined to compare. Issue #3766 removed the structure shadow and its PlanCheck hook."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_structure.py::test_a_run_with_the_frame_off_is_unasked_after_the_change_detection_tests"
+obsolete = "codebase_rag/tests/structure_shadow.py"
+reason = "Checked that ENABLED=False kept the frame unasked under discovery_shadow, change_shadow and structure_shadow. Issue #3766 removed the ENABLED=False fallback for those passes and deleted all three shadow plugins."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_structure.py::test_every_existing_structure_test_agrees_with_the_frame"
+obsolete = "codebase_rag/tests/structure_shadow.py"
+reason = "Drove the structure_shadow.py plugin comparing Python's structure pass and File rows against Rust's. Issue #3766 cut structure and File rows over to Rust directly and deleted structure_shadow.py."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_handoff_script.py::test_each_run_checks_the_frame_s_structure_too"
+replaced_by = [
+    "codebase_rag/tests/test_handoff_script.py::test_each_run_checks_the_frame_s_module_names_too",
+]
+reason = "Checked handoff._FrameCheck.compares_structure/structure_differs. Issue #3766 removed the structure shadow hook from PlanCheck and _FrameCheck; _FrameCheck still checks the remaining shadow-compared module-name plan."
+pull_request = 3866
+
+[[removed]]
+test = "codebase_rag/tests/test_rename_unplanned_occurrences.py::test_a_companion_stub_refuses_the_rename_by_default"
+replaced_by = [
+    "codebase_rag/tests/test_rename_unplanned_occurrences.py::test_a_companion_stub_is_renamed_with_its_module_by_default",
+]
+reason = "Checked that renaming a Python symbol with a companion .pyi stub did not silently leave the stub stale by refusing by default until allow_heuristic was passed. Issue #3333 now plans skipped sibling .pyi declarations, in-stub references, and __all__ entries as exact sites by default; the replacement verifies the stub is planned and updated alongside the .py module without allow_heuristic."
+pull_request = 3880
+
+[[removed]]
+test = "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_named_by_a_parameter_refuses_and_writes_nothing"
+replaced_by = [
+    "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_named_by_a_parameter_renames_every_part_and_parameter",
+    "codebase_rag/tests/test_csharp_partial_type_references.py::test_a_partial_class_with_siteless_parameter_edge_still_refuses",
+]
+reason = "Checked that renaming a C# partial class named by a parameter refused because ACCEPTS edges carried no source site. With ACCEPTS site properties (#2651), the first replacement verifies renaming either part updates every part and parameter annotation cleanly, and the second preserves the refusal check when an ACCEPTS edge lacks site properties."
+pull_request = 3885
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_parity.py::TestGetFunctionSourceIsExposed::test_node_id_is_required"
+replaced_by = [
+    "codebase_rag/tests/test_mcp_parity.py::TestGetFunctionSourceIsExposed::test_accepts_node_id_or_qualified_name",
+    "codebase_rag/tests/test_mcp_function_source_and_workspace_crash.py::TestGetFunctionSourceAndSemanticNodeId::test_get_function_source_works_by_qualified_name_without_semantic_extra",
+]
+reason = "Checked that get_function_source required node_id when it was the only supported identifier. Issue #2758 allows identifying a definition by either node_id or qualified_name so get_function_source works without semantic extras; the replacements verify both properties are advertised with empty required list and that omitting both returns ToolFailure."
+pull_request = 3929

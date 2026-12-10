@@ -120,9 +120,9 @@ def test_a_read_under_a_real_watch_does_not_start_a_reload_loop(
     loads: list[Path] = []
     real_load = config._load_ignore_file
 
-    def counting_load(path: Path) -> CgrignorePatterns:
+    def counting_load(path: Path, repo_root: Path | None = None) -> CgrignorePatterns:
         loads.append(path)
-        return real_load(path)
+        return real_load(path, repo_root)
 
     monkeypatch.setattr(config, "_load_ignore_file", counting_load)
     rules = watch.IgnoreRules(git_repo, lambda _patterns: _updater_double(git_repo))

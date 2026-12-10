@@ -1,0 +1,9 @@
+> tools/call list_projects {}
+isError: false
+--- text
+{
+  "projects": [
+    "lean4-cli"
+  ],
+  "count": 1
+}

@@ -560,21 +560,61 @@ def _anchored(frame: FramePoint, repo_root: Path) -> FramePoint:
     )
 
 
+def _excluded_projects(
+    fetch_all: QueryFn,
+    project_name: str,
+    excluded_projects: tuple[str, ...] | None,
+) -> tuple[str, ...]:
+    if excluded_projects is not None:
+        return excluded_projects
+    from .graph_query import _longer_project_prefixes
+
+    try:
+        return _longer_project_prefixes(fetch_all, project_name)
+    except Exception:  # noqa: BLE001
+        return ()
+
+
+def _in_excluded_project(
+    qn: str,
+    excluded_set: frozenset[str],
+    excluded_prefixes: tuple[str, ...],
+) -> bool:
+    return qn in excluded_set or (
+        bool(excluded_prefixes) and qn.startswith(excluded_prefixes)
+    )
+
+
 class _CrashGraph:
     """The project slice a correlation needs, fetched once."""
 
-    def __init__(self, fetch_all: QueryFn, project_name: str) -> None:
+    def __init__(
+        self,
+        fetch_all: QueryFn,
+        project_name: str,
+        *,
+        excluded_projects: tuple[str, ...] | None = None,
+    ) -> None:
         prefix = f"{project_name}{cs.SEPARATOR_DOT}"
         params = {
             cs.KEY_PROJECT_PREFIX: prefix,
             cs.KEY_PROJECT_NAME: project_name,
         }
+        excluded = _excluded_projects(fetch_all, project_name, excluded_projects)
+        excluded_set = frozenset(excluded)
+        excluded_prefixes = tuple(f"{other}{cs.SEPARATOR_DOT}" for other in excluded)
+
+        def is_excluded(qn: str) -> bool:
+            return _in_excluded_project(qn, excluded_set, excluded_prefixes)
+
         # Deferred: trace.ingest imports the parser stack, which the CLI would
         # otherwise load at start-up through editing -> structural_delta
         # (issue #2253).
         from .trace.ingest import load_callables
 
-        self.nodes: list[CallableNode] = load_callables(fetch_all, prefix)
+        self.nodes: list[CallableNode] = load_callables(
+            fetch_all, prefix, excluded_projects=excluded
+        )
         self.by_qn: dict[str, CallableNode] = {
             node.qualified_name: node for node in self.nodes
         }
@@ -582,7 +622,12 @@ class _CrashGraph:
         self.callees: dict[str, list[str]] = {}
         for row in fetch_all(CYPHER_CRASH_CALLS, {cs.KEY_PREFIX: prefix}):
             from_qn, to_qn = row.get("from_qn"), row.get("to_qn")
-            if isinstance(from_qn, str) and isinstance(to_qn, str):
+            if (
+                isinstance(from_qn, str)
+                and isinstance(to_qn, str)
+                and not is_excluded(from_qn)
+                and not is_excluded(to_qn)
+            ):
                 self.callers.setdefault(to_qn, []).append(from_qn)
                 self.callees.setdefault(from_qn, []).append(to_qn)
         self.positional_params: dict[str, tuple[str, ...]] = {}
@@ -591,6 +636,7 @@ class _CrashGraph:
             path = row.get(cs.KEY_PATH)
             if (
                 isinstance(qn, str)
+                and not is_excluded(qn)
                 and isinstance(declared, list)
                 and not (isinstance(path, str) and _declares_its_arity(path))
             ):
@@ -600,7 +646,12 @@ class _CrashGraph:
         self.flow_sources: dict[str, list[str]] = {}
         for row in fetch_all(CYPHER_FLOW_EDGES, params):
             source, target = row.get("source"), row.get("target")
-            if isinstance(source, str) and isinstance(target, str):
+            if (
+                isinstance(source, str)
+                and isinstance(target, str)
+                and not is_excluded(source)
+                and not is_excluded(target)
+            ):
                 self.flow_sources.setdefault(target, []).append(source)
         # Gaps are fetched unconditionally: a flow edge elsewhere in the
         # project must not hide that the failing file sits outside coverage.
@@ -610,6 +661,7 @@ class _CrashGraph:
                 path
                 for row in gap_rows
                 if isinstance(path := row.get(cs.KEY_PATH), str)
+                and not (isinstance(qn := row.get("qn"), str) and is_excluded(qn))
             )
         )
 
@@ -806,6 +858,8 @@ def explain_traceback(
     repo_root: Path,
     traceback_text: str,
     path_prefix_map: Mapping[str, str] | None = None,
+    *,
+    excluded_projects: tuple[str, ...] | None = None,
 ) -> TracebackReport:
     """Resolve each traceback frame and attach its graph neighbourhood.
 
@@ -814,7 +868,7 @@ def explain_traceback(
     root shared by the frames is inferred when they are not under this one.
     """
     parsed = parse_python_traceback(traceback_text)
-    graph = _CrashGraph(fetch_all, project_name)
+    graph = _CrashGraph(fetch_all, project_name, excluded_projects=excluded_projects)
     stack = _resolve_stack(parsed, graph, repo_root, path_prefix_map)
     return _explain_section(parsed, stack, graph, repo_root)
 
@@ -910,6 +964,8 @@ def rank_root_causes(
     repo_root: Path,
     traceback_text: str,
     path_prefix_map: Mapping[str, str] | None = None,
+    *,
+    excluded_projects: tuple[str, ...] | None = None,
 ) -> RootCauseReport:
     """Rank the sites that can explain the failure, best first.
 
@@ -920,7 +976,7 @@ def rank_root_causes(
     frame itself is reported separately, not ranked.
     """
     parsed = parse_python_traceback(traceback_text)
-    graph = _CrashGraph(fetch_all, project_name)
+    graph = _CrashGraph(fetch_all, project_name, excluded_projects=excluded_projects)
     resolved_stack = _resolve_stack(parsed, graph, repo_root, path_prefix_map)
     return _rank_section(parsed, resolved_stack, graph, repo_root)
 

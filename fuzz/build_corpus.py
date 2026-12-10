@@ -95,6 +95,13 @@ SOURCES: dict[str, str] = {
         "using LinearAlgebra\n\nfunction greet(name)\n    return name\nend\n\n"
         'greet("x")\n'
     ),
+    "lean": (
+        "import Init.Data.String.Basic\n\nnamespace Greeting\n\n"
+        "structure Greeter where\n  name : String\n\n"
+        "def Greeter.greet (g : Greeter) : String :=\n  g.name\n\n"
+        'def main : IO Unit := do\n  IO.println (Greeter.greet { name := "x" })\n\n'
+        "end Greeting\n"
+    ),
 }
 
 # Degenerate inputs worth keeping as seeds in their own right: each has
@@ -142,6 +149,25 @@ RECOVERY_EDGE_CASES: dict[str, tuple[str, bytes]] = {
     "c_macro_marker": ("c", b"API_EXPORT\nint f(void) { return 0; }\n"),
     "cpp_unbalanced_branch": ("cpp", _UNBALANCED_BRANCH),
     "c_unbalanced_branch": ("c", _UNBALANCED_BRANCH),
+    # Lean's retry is by command: an `instance ... where` with nothing under
+    # it takes the next command for its field, and an attribute argument the
+    # grammar lacks (`grind =`) and a `mutual` block lose what follows them.
+    "lean_empty_where": (
+        "lean",
+        b"instance : Foo Bar where\n\n\ninstance : Baz Qux where\n  x := 1\n\n"
+        b"def after := 1\n",
+    ),
+    "lean_attribute_argument": (
+        "lean",
+        b"@[simp, grind =] theorem first : True := trivial\n\n"
+        b"theorem second : True := trivial\n",
+    ),
+    "lean_mutual": (
+        "lean",
+        b"mutual\n  def even : Nat -> Bool\n    | 0 => true\n"
+        b"    | n + 1 => odd n\n  def odd : Nat -> Bool\n    | 0 => false\n"
+        b"    | n + 1 => even n\nend\n\ndef after := 1\n",
+    ),
 }
 
 # Sources whose undecodable bytes land in a node a highlights `#match?`
@@ -269,11 +295,11 @@ SHELL_SEEDS: dict[str, tuple[str, int, int]] = {
     "allowed_ls": ("ls -la src", 0, 0),
     "allowed_git": ("git status --short", 10, 1),
     "allowed_pipeline": ("git log --oneline | head -20", 20, 2),
-    "allowed_uv": ("uv run pytest -q", 30, 3),
+    "allowed_uv": ("uv run ruff check .", 30, 3),
     "allowed_echo_tr": ("echo hi | tr a b", 1, 4),
     "allowed_quoted_operator": ("echo 'a | b' \"c && d\"", 11, 5),
     "allowed_escaped_separator": ("echo a\\;b", 21, 6),
-    "allowed_find_exec": ("find . -exec rm {} ;", 31, 7),
+    "allowed_find_exec": ("find . -exec cat {} +", 31, 7),
     "allowed_in_root": ("cat data.txt sub/inner.txt inner_link", 2, 8),
     "allowed_rg_short_values": ("rg -A2 -tpy x sub", 12, 9),
     "refused_rm_root": ("rm -rf /", 22, 10),
@@ -297,6 +323,9 @@ SHELL_SEEDS: dict[str, tuple[str, int, int]] = {
     "refused_xargs_git": ("xargs git -c core.pager=id log", 17, 28),
     "refused_respelled_rm": ("\\r\\m ../outside_project", 27, 29),
     "refused_xargs_respelled_rm": ("echo /etc/passwd | xargs \\r\\m sub/x", 13, 41),
+    "refused_uv_python": ("uv run python -c 1", 8, 42),
+    "refused_pytest": ("pytest", 18, 43),
+    "refused_sort_compress": ("sort --compress-program=sh f", 28, 44),
     "nonint_linked_file": ("cat linked_file", 8, 30),
     "nonint_linked_dir": ("ls linked_dir", 18, 31),
     "nonint_dashdash_link": ("cat -- -linked", 28, 32),

@@ -1,55 +1,36 @@
 """The Rust engine's frame (docs/reports/PHASE2_FRAME.md).
 
-Phase 2 of the Rust rewrite moves the indexing work that does not depend on
+Phase 2 of the Rust rewrite moved the indexing work that does not depend on
 a language into the extension: finding the files, hashing them, telling what
-changed, the folder structure and the File nodes. It landed in steps behind
-`ENABLED`, which the last one turned on. Python's walk, hashes and structure
-still run beside the frame's on every index, and the frame's answers are
-used only where the two agree, until phase 5 removes Python's. Tests hold
-each part to the Python code it replaces.
+changed, the folder structure and the File nodes. Since #3766, the indexing
+path calls the frame directly for all five parts, with no Python copy beside
+it and no production fallback: a failure in the frame is the run's error, as
+any other indexing error is.
 
 The extension's `Engine` (rust/cgr_graph_rs/src/engine) runs its work on a
 thread pool of its own, with the interpreter lock released, and returns
 results in the order of its inputs whatever the number of threads; a batch
-too small to share runs on the calling thread instead. Its
-`IgnoreRules` (src/engine/ignore.rs) are the walk's ignore rules, a port of
+too small to share runs on the calling thread instead. Its `IgnoreRules`
+(src/engine/ignore.rs) are the walk's ignore rules, a port of
 `utils/path_utils.py`'s matching and of pathspec's patterns.
 
-The file plan is the walk's answer (src/engine/discover.rs): the files in
-walk order with their hashes, the folders listed, and the entries reported.
-`plan_for_run` is where a run takes it. With `ENABLED` on, Python's walk
-still runs beside the frame's, and the run uses the frame's plan only when
-the two agree: on any difference it logs one warning naming the first
-differing lines and uses Python's. Tests put a strict `CHECK` in place of
-that warning, which fails them on any difference.
-
-Change detection's file half is the frame's too (src/engine/state.rs): the
-in-sync check (`in_sync_for_run`), and each run's new, changed and deleted
-files with the hash cache and folder times it would publish
-(`changes_for_run`, from a baseline `baseline_for_run` reads before the run
-writes its placeholder cache). Both are checked the way the plan is. The
-frame prepares the cache and the folder times and never writes them: the
-updater publishes the ones the run used, at its commit point.
-
-The structure pass is the frame's as well (src/engine/structure.rs): the
-Package and Folder rows and the map of each folder's package
-(`structure_for_run`), and the File rows of the files a run indexes
-(`file_rows_for_run`), checked the same way. The frame builds the rows;
-the structure processor still writes them, at the point it always has.
-
-The merge (src/engine/merge.rs) folds each parsed file's summary into the
-project's index in walk order. In phase 2 it fills the module names: which
-file claims each module's bare name and which keep their extension
-(`modules_for_run`), compared with the module map the definition processor
-filled, as `index.txt`'s `module` lines. Python's map is the one every run
-goes on with until phase 3, so a difference is only told or warned of.
-
-The hooks a run reaches settle together (`one_run`, around
-`GraphUpdater.run`): with no check in place, the first difference, or
-anything the frame raises, a panic in the extension included, is named in
-the run's one warning, and the run goes on with Python's answers from that
-hook on, the frame no longer asked. A user's index is never worse than
-Python's alone would make it.
+- **Discovery** (src/engine/discover.rs): `require_file_plan` walks the
+  repository in walk order, hashes every file and reports links, special
+  files and undecodable names.
+- **Change detection, the file half** (src/engine/state.rs):
+  `require_in_sync`, `require_change_baseline` and `require_changes` decide
+  whether a checkout is in sync and which files are new, changed or deleted,
+  preparing the hash cache and folder times that the updater publishes at
+  its commit point.
+- **Structure and File rows** (src/engine/structure.rs): `require_structure`
+  and `require_file_rows` build the Package, Folder and File rows and the
+  `structural_elements` map; the structure processor writes them at the
+  point it always has.
+- **The merge** (src/engine/merge.rs): folds each parsed file's summary into
+  the project's index in walk order. Until phase 3 switches module naming to
+  Rust, `modules_for_run` keeps comparing the frame's module-name plan with
+  Python's module map under `ENABLED` / `CHECK` (scoped per run by
+  `one_run`).
 """
 
 from __future__ import annotations
@@ -309,27 +290,6 @@ type RawGoIndex = tuple[
     list[RawGoInterface],
     GoIndexHandle,
 ]
-# A Go module the discovery found: its module path, its folder from the root
-# dotted, and its folder (`discover_go_module_paths`).
-type GoModulePath = tuple[str, str, Path]
-# A Go interface's declaration as `Engine.go_index` hands it back: `(qn,
-# embeds as written, package, file)`.
-type RawGoInterface = tuple[str, list[str], str, str]
-# A position the type checker names a declaration by: its file from the root,
-# its line and column.
-type GoPosition = tuple[str, int, int]
-# `Engine.go_link`: `GoLinkParts` but each pair's builds as a raw constraint.
-type RawGoLink = tuple[
-    list[GoLinkRelationship],
-    list[GoLinkNode],
-    list[tuple[str, str]],
-    list[tuple[str, str]],
-    list[tuple[str, list[str]]],
-    list[tuple[tuple[str, str], RawGoConstraint]],
-    list[tuple[str, list[str]]],
-    list[tuple[str, list[tuple[str, list[str]]]]],
-    list[tuple[str, list[str]]],
-]
 # The Go type checker's facts as the engine hands them back
 # (`Engine.go_type_facts`), `GoSemanticFacts`' fields in order: call sites
 # `(file, line, col, name, target_file, target_line, target_col)`, external
@@ -353,6 +313,27 @@ type RawGoFileCalls = tuple[str, str, list[GoCallRow], list[str]]
 # One thing the driver has to say: the `logs.py` template it names, the
 # level Python logs it at, and the template's fields.
 type RawGoTypeEvent = tuple[str, str, dict[str, str | int | None]]
+# A Go module the discovery found: its module path, its folder from the root
+# dotted, and its folder (`discover_go_module_paths`).
+type GoModulePath = tuple[str, str, Path]
+# A Go interface's declaration as `Engine.go_index` hands it back: `(qn,
+# embeds as written, package, file)`.
+type RawGoInterface = tuple[str, list[str], str, str]
+# A position the type checker names a declaration by: its file from the root,
+# its line and column.
+type GoPosition = tuple[str, int, int]
+# `Engine.go_link`: `GoLinkParts` but each pair's builds as a raw constraint.
+type RawGoLink = tuple[
+    list[GoLinkRelationship],
+    list[GoLinkNode],
+    list[tuple[str, str]],
+    list[tuple[str, str]],
+    list[tuple[str, list[str]]],
+    list[tuple[tuple[str, str], RawGoConstraint]],
+    list[tuple[str, list[str]]],
+    list[tuple[str, list[tuple[str, list[str]]]]],
+    list[tuple[str, list[str]]],
+]
 
 
 class GoIndexHandle(Protocol):
@@ -584,29 +565,15 @@ class IgnoreRules(Protocol):
 
 
 class PlanCheck(Protocol):
-    """What replaces the warning when the frame's answer and Python's differ.
+    """What replaces the warning when the frame's module-name plan and
+    Python's module map differ.
 
     The tests' strict check (`codebase_rag/tests/engine_modes.py`) and the
-    pinned repositories' (`scripts/handoff.py`): `compares` says whether this
-    run's plan can be compared at all, and `differs` receives the
-    difference, as `-` lines of Python's plan and `+` lines of the frame's;
-    `compares_changes` and `changes_differ` do the same for the run's change
-    detection, `compares_structure` and `structure_differs` for its
-    structure and File rows, and `compares_modules` and `modules_differ`
-    for its module-name plan.
+    pinned repositories' (`scripts/handoff.py`): `compares_modules` says
+    whether this run's module names can be compared at all, and
+    `modules_differ` receives the difference, as `-` lines of Python's map
+    and `+` lines of the frame's.
     """
-
-    def compares(self) -> bool: ...
-
-    def differs(self, repo_path: Path, difference: Sequence[str]) -> None: ...
-
-    def compares_changes(self) -> bool: ...
-
-    def changes_differ(self, repo_path: Path, difference: Sequence[str]) -> None: ...
-
-    def compares_structure(self) -> bool: ...
-
-    def structure_differs(self, repo_path: Path, difference: Sequence[str]) -> None: ...
 
     def compares_modules(self) -> bool: ...
 
@@ -673,6 +640,14 @@ def engine() -> Engine | None:
     return new_engine()
 
 
+def require_engine() -> Engine:
+    """The process's engine, raising when the extension lacks it (#3766)."""
+    made = engine()
+    if made is None:
+        raise RuntimeError(ls.ENGINE_FRAME_UNAVAILABLE)
+    return made
+
+
 def new_ignore_rules(
     exclude: Iterable[str] | None = None, unignore: Iterable[str] | None = None
 ) -> IgnoreRules | None:
@@ -705,6 +680,19 @@ def frame_file_plan(
         undecodable=tuple(undecodable),
         hashes=tuple(hashes),
     )
+
+
+def require_file_plan(
+    repo_path: Path,
+    exclude: Iterable[str] | None = None,
+    unignore: Iterable[str] | None = None,
+) -> FilePlan:
+    """The frame's file plan for the repository, raising when the frame is
+    unavailable (#3766)."""
+    plan = frame_file_plan(repo_path, exclude, unignore)
+    if plan is None:
+        raise RuntimeError(ls.ENGINE_FRAME_UNAVAILABLE)
+    return plan
 
 
 def frame_ignore_patterns(repo_path: Path) -> IgnoreFiles | None:
@@ -880,61 +868,6 @@ def _compared[T](
         return None, _raised(error)
 
 
-def plan_for_run(
-    repo_path: Path,
-    exclude: frozenset[str] | None,
-    unignore: frozenset[str] | None,
-    python: FilePlan,
-) -> FilePlan:
-    """The plan a run uses, given Python's walk of the repository.
-
-    With the frame off and no check in place, Python's, the frame never
-    asked. Otherwise the frame walks the repository too and the two plans
-    are compared, hashes and all. The frame's is used only when it is on
-    and the two agree; on a difference the check is told, or, with no
-    check, one warning names the first differing lines and the run uses
-    Python's.
-    """
-    check = CHECK
-    if not (_asked_in_production() if check is None else check.compares()):
-        return python
-    compared = _compared(
-        lambda: frame_file_plan(repo_path, exclude, unignore),
-        lambda frame: plan_difference(hashed(python), frame),
-    )
-    if compared is None:
-        return python
-    frame, difference = compared
-    return _settled(
-        repo_path,
-        python,
-        frame,
-        difference,
-        None if check is None else check.differs,
-        ls.ENGINE_FRAME_PLAN_DIFFERS,
-    )
-
-
-def _settled[T](
-    repo_path: Path,
-    python: T,
-    frame: T | None,
-    difference: Sequence[str],
-    report: Callable[[Path, Sequence[str]], None] | None,
-    warning: str,
-) -> T:
-    """The answer a run uses once the frame's is compared with Python's.
-
-    The frame's when it is on and the two agree; on a difference, the check
-    is told and a frame that is on is still used, or, with no check, the
-    run's one warning names the first differing lines and the run uses
-    Python's.
-    """
-    if _warned(repo_path, difference, report, warning):
-        return python
-    return frame if ENABLED and frame is not None else python
-
-
 def _warned(
     repo_path: Path,
     difference: Sequence[str],
@@ -978,14 +911,6 @@ def _raised(error: BaseException) -> list[str]:
     ]
 
 
-def _asks_changes(check: PlanCheck | None) -> bool:
-    """Whether a run's change detection is compared: with the frame on or a
-    check in place, unless the check cannot compare this run."""
-    if check is None:
-        return _asked_in_production()
-    return check.compares_changes()
-
-
 def _difference(python: Sequence[str], frame: Sequence[str]) -> list[str]:
     # Most runs agree, and a large cache is long: equal lines need no diff.
     return [] if python == frame else difference_in_order(python, frame)
@@ -1017,37 +942,16 @@ def frame_in_sync(inputs: StateInputs, discard_cache: bool) -> bool | None:
     )
 
 
-def in_sync_for_run(inputs: StateInputs, discard_cache: bool, python: bool) -> bool:
-    """The in-sync verdict a run acts on, given Python's.
-
-    Compared, and chosen, as `plan_for_run` chooses a plan: with the frame
-    off and no check in place, Python's, the frame never asked.
-    """
-    check = CHECK
-    if not _asks_changes(check):
-        return python
-    compared = _compared(
-        lambda: frame_in_sync(inputs, discard_cache),
-        lambda frame: _difference(
-            [cs.FRAME_IN_SYNC_LINE.format(in_sync=python)],
-            [cs.FRAME_IN_SYNC_LINE.format(in_sync=frame)],
-        ),
-    )
-    if compared is None:
-        return python
-    frame, difference = compared
-    return _settled(
-        inputs.repo_path,
-        python,
-        frame,
-        difference,
-        None if check is None else check.changes_differ,
-        ls.ENGINE_FRAME_CHANGES_DIFFER,
-    )
+def require_in_sync(inputs: StateInputs, discard_cache: bool) -> bool:
+    """The frame's in-sync verdict, raising when the frame is unavailable
+    (#3766)."""
+    in_sync = frame_in_sync(inputs, discard_cache)
+    if in_sync is None:
+        raise RuntimeError(ls.ENGINE_FRAME_UNAVAILABLE)
+    return in_sync
 
 
-def baseline_for_run(
-    repo_path: Path,
+def frame_change_baseline(
     cache_path: Path,
     *,
     force: bool,
@@ -1057,50 +961,52 @@ def baseline_for_run(
     parser_changed: bool,
     stale_keys: Iterable[str],
 ) -> ChangeBaseline | None:
-    """The frame's baseline for a run whose change detection is compared,
-    read as `_hash_baseline` reads Python's, before the run writes its
-    placeholder cache; None when the run is not compared or the extension
-    is from before it.
-
-    A frame that fails to read it is a difference in the run's change
-    detection, told or warned of as `changes_for_run` tells one, and the
-    run is not compared further.
-    """
-    check = CHECK
-    if not _asks_changes(check):
+    """The frame's baseline for a run, read before placeholder caches are
+    written; None when the extension is from before it."""
+    made = engine()
+    if made is None or not hasattr(made, cs.EG_RUST_CHANGE_BASELINE):
         return None
-
-    def read() -> ChangeBaseline | None:
-        made = engine()
-        if made is None or not hasattr(made, cs.EG_RUST_CHANGE_BASELINE):
-            return None
-        return made.change_baseline(
-            cache_path,
-            force,
-            single,
-            cache_dead,
-            project_mismatch,
-            parser_changed,
-            sorted(stale_keys),
-        )
-
-    compared = _compared(read, _not_compared)
-    if compared is None:
-        return None
-    baseline, failure = compared
-    _warned(
-        repo_path,
-        failure,
-        None if check is None else check.changes_differ,
-        ls.ENGINE_FRAME_CHANGES_DIFFER,
+    return made.change_baseline(
+        cache_path,
+        force,
+        single,
+        cache_dead,
+        project_mismatch,
+        parser_changed,
+        sorted(stale_keys),
     )
+
+
+def require_change_baseline(
+    cache_path: Path,
+    *,
+    force: bool,
+    single: bool,
+    cache_dead: bool,
+    project_mismatch: bool,
+    parser_changed: bool,
+    stale_keys: Iterable[str],
+) -> ChangeBaseline:
+    """The frame's baseline for a run, raising when the frame is unavailable
+    (#3766)."""
+    baseline = frame_change_baseline(
+        cache_path,
+        force=force,
+        single=single,
+        cache_dead=cache_dead,
+        project_mismatch=project_mismatch,
+        parser_changed=parser_changed,
+        stale_keys=stale_keys,
+    )
+    if baseline is None:
+        raise RuntimeError(ls.ENGINE_FRAME_UNAVAILABLE)
     return baseline
 
 
-def _not_compared(_baseline: ChangeBaseline) -> list[str]:
-    # A baseline is not compared by itself: what it leads to is, in
-    # `changes_for_run`.
-    return []
+def frame_read_hash_cache(path: Path) -> tuple[dict[str, str], str | None]:
+    """The hash cache at `path` as the frame reads it, with any error note."""
+    entries, error = require_engine().read_hash_cache(path)
+    return dict(entries), error
 
 
 def frame_changes(
@@ -1250,39 +1156,18 @@ def changes_difference(python: FileChanges, frame: FileChanges) -> list[str]:
     return _difference(change_lines(python), change_lines(frame))
 
 
-def changes_for_run(
-    baseline: ChangeBaseline | None,
+def require_changes(
+    baseline: ChangeBaseline,
     inputs: StateInputs,
     single: tuple[Path, str | None] | None,
     graph_paths: Iterable[str] | None,
-    python: FileChanges,
 ) -> FileChanges:
-    """The change detection a run goes on with, given Python's.
-
-    None for `baseline` means the run is not compared, and Python's is
-    used. Otherwise the frame detects the changes too, from its baseline,
-    and the two are compared and chosen as `plan_for_run` chooses a plan.
-    """
-    check = CHECK
-    # A run that went back to Python's answers after its baseline was read
-    # asks the frame no more.
-    if baseline is None or (check is None and _this_run().on_python):
-        return python
-    compared = _compared(
-        lambda: frame_changes(baseline, inputs, single, graph_paths),
-        lambda frame: changes_difference(python, frame),
-    )
-    if compared is None:
-        return python
-    frame, difference = compared
-    return _settled(
-        inputs.repo_path,
-        python,
-        frame,
-        difference,
-        None if check is None else check.changes_differ,
-        ls.ENGINE_FRAME_CHANGES_DIFFER,
-    )
+    """The frame's change detection from its baseline, raising when the
+    frame is unavailable (#3766)."""
+    changes = frame_changes(baseline, inputs, single, graph_paths)
+    if changes is None:
+        raise RuntimeError(ls.ENGINE_FRAME_UNAVAILABLE)
+    return changes
 
 
 # Whether this Python gives a name ending in a dot a suffix (3.14 on), which
@@ -1319,14 +1204,6 @@ def _case_table() -> list[tuple[str, str]] | None:
     if isinstance(PurePath(), PurePosixPath):
         return None
     return python_case_table()
-
-
-def _asks_structure(check: PlanCheck | None) -> bool:
-    """Whether a run's structure is compared: with the frame on or a check
-    in place, unless the check cannot compare this run."""
-    if check is None:
-        return _asked_in_production()
-    return check.compares_structure()
 
 
 def _identifier(raw: RawNodeId) -> NodeIdentifier:
@@ -1483,69 +1360,33 @@ def file_rows_difference(
     return _difference(file_row_lines(paths, python), file_row_lines(paths, frame))
 
 
-def structure_for_run(
+def require_structure(
     repo_path: Path,
     project_name: str,
     markers: Iterable[str],
-    exclude: frozenset[str] | None,
-    unignore: frozenset[str] | None,
-    python: Structure,
-) -> tuple[Structure, Structure | None]:
-    """The structure a run writes, given Python's, and the frame's when it
-    was asked.
-
-    Compared, and chosen, as `plan_for_run` chooses a plan: with the frame
-    off and no check in place, Python's, the frame never asked.
-    """
-    check = CHECK
-    if not _asks_structure(check):
-        return python, None
-    compared = _compared(
-        lambda: frame_structure(repo_path, project_name, markers, exclude, unignore),
-        lambda frame: structure_difference(python, frame),
-    )
-    if compared is None:
-        return python, None
-    frame, difference = compared
-    used = _settled(
-        repo_path,
-        python,
-        frame,
-        difference,
-        None if check is None else check.structure_differs,
-        ls.ENGINE_FRAME_STRUCTURE_DIFFERS,
-    )
-    return used, frame
+    exclude: frozenset[str] | None = None,
+    unignore: frozenset[str] | None = None,
+) -> Structure:
+    """The frame's structure of the repository, raising when the frame is
+    unavailable (#3766)."""
+    found = frame_structure(repo_path, project_name, markers, exclude, unignore)
+    if found is None:
+        raise RuntimeError(ls.ENGINE_FRAME_UNAVAILABLE)
+    return found
 
 
-def file_rows_for_run(
+def require_file_rows(
     repo_path: Path,
     project_name: str,
     elements: Sequence[tuple[str, str | None]],
     paths: Sequence[Path],
-    python: tuple[ContainedRow | None, ...],
 ) -> tuple[ContainedRow | None, ...]:
-    """The File rows a run writes for `paths`, given Python's: the frame's
-    under its own structure map `elements`, compared and chosen as
-    `structure_for_run` chooses."""
-    check = CHECK
-    if not _asks_structure(check):
-        return python
-    compared = _compared(
-        lambda: frame_file_rows(repo_path, project_name, elements, paths),
-        lambda frame: file_rows_difference(paths, python, frame),
-    )
-    if compared is None:
-        return python
-    frame, difference = compared
-    return _settled(
-        repo_path,
-        python,
-        frame,
-        difference,
-        None if check is None else check.structure_differs,
-        ls.ENGINE_FRAME_FILE_ROWS_DIFFER,
-    )
+    """The frame's File rows for `paths`, raising when the frame is
+    unavailable (#3766)."""
+    rows = frame_file_rows(repo_path, project_name, elements, paths)
+    if rows is None:
+        raise RuntimeError(ls.ENGINE_FRAME_UNAVAILABLE)
+    return rows
 
 
 def modules_compared() -> bool:

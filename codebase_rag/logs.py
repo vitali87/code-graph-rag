@@ -77,6 +77,10 @@ FRONTEND_BUILD_LOCK_TIMED_OUT = (
     "Frontend tool's build lock {lock} is still held by another process after "
     "{seconds:g}s; using tree-sitter"
 )
+FRONTEND_BUILD_ARTIFACT_STALE = (
+    "Frontend tool's build finished but left {artifact} missing or older than "
+    "its sources; using tree-sitter"
+)
 CSHARP_FRONTEND_RUNNING = "--- C# Roslyn frontend: {path} ---"
 CSHARP_FRONTEND_UNAVAILABLE = (
     "C# Roslyn frontend enabled but dotnet is unavailable; using tree-sitter"
@@ -200,6 +204,10 @@ REGISTRY_REHYDRATED = "Rehydrated {count} definitions from the graph for resolut
 IMPORT_STATE_RESTORED = (
     "Restored the imports of {count} unchanged modules the re-parsed files reach"
 )
+C_INCLUDERS_UNREAD = (
+    "Could not read which files include the re-parsed C/C++ headers; a call "
+    "in one may miss a static function of a file that includes it."
+)
 INCREMENTAL_REBUILD_INBOUND = "Restored {count} inbound edges from unchanged files"
 MARKDOWN_BROKEN_LINKS = (
     "{count} relative Markdown link(s) in {documents} document(s) point at files "
@@ -225,6 +233,10 @@ SQL_FUNCTIONS_UNPARSED = (
     "{path}: {count} CREATE FUNCTION statement(s) could not be parsed and are "
     "not in the graph (tree-sitter-sql cannot read their header, e.g. OUT/INOUT "
     "parameters)"
+)
+LEAN_DECLARATIONS_UNPARSED = (
+    "{path}: {count} Lean declaration(s) could not be parsed and are not in "
+    "the graph (tree-sitter-lean4 reads a subset of Lean's syntax)"
 )
 DEF_PARSE_FAILED = "Failed to parse or ingest {path}: {error}"
 DEF_PARSING_DEPENDENCY = "  Parsing dependency file: {path}"
@@ -457,6 +469,10 @@ CGR_INSTRUCTIONS_UNAPPROVED = (
 CGR_INSTRUCTIONS_STORE_UNREADABLE = (
     "Ignoring unreadable instruction approvals {path}: {error}"
 )
+CGR_FILE_SKIPPED_SYMLINK = "Skipping symlink {path}: symlinks are not allowed here"
+CGR_FILE_SKIPPED_NON_REGULAR = "Skipping non-regular file {path}"
+CGR_FILE_SKIPPED_OUTSIDE_REPO = "Skipping {path}: resolves outside repository root"
+CGR_FILE_SKIPPED_TOO_LARGE = "Skipping {path}: exceeds the {limit}-byte safety limit"
 
 # File watcher logs
 WATCHER_ACTIVE = "File watcher is now active."
@@ -513,6 +529,8 @@ PY_ENCODING_BOM_CONFLICT = (
     "{path}: a UTF-8 byte-order mark overrides the declared encoding "
     "{codec!r}; reading it as UTF-8"
 )
+CODE_RETRIEVER_DECODE_WARNING = "[CodeRetriever] Could not decode {path}: {error}"
+AST_GREP_SKIPPED_UNDECODABLE = "ast-grep skipped undecodable file {path}: {error}"
 REINGEST_UNREADABLE = (
     "Re-ingest could not read {path} after classifying it from disk "
     "({error}); it is not reported as re-parsed"
@@ -1344,6 +1362,11 @@ MCP_HTTP_EXPOSURE_REFUSED = (
 MCP_HTTP_SERVER_READY = (
     "[GraphCode MCP] HTTP server ready. MCP endpoint: http://{host}:{port}/mcp"
 )
+MCP_HTTP_UNAUTHENTICATED_LOOPBACK = (
+    "[GraphCode MCP] Running without MCP_HTTP_AUTH_TOKEN on {host}:{port}; "
+    "relying on loopback binding and Host/Origin DNS-rebinding checks. "
+    "Set MCP_HTTP_AUTH_TOKEN to require bearer authentication."
+)
 
 # Incremental update logs
 HASH_CACHE_LOADED = "Loaded hash cache with {count} entries from {path}"
@@ -1607,23 +1630,11 @@ UNDECODABLE_NAMES_SKIPPED = (
     "Skipped {count} path(s) whose names are not valid UTF-8, which the graph "
     "cannot store: {paths}"
 )
-# The Rust engine's frame checked against Python's walk (engine_frame.py):
-# on any difference the run uses Python's plan.
-ENGINE_FRAME_PLAN_DIFFERS = (
-    "The Rust engine's file plan for {repo} differs from Python's, first at "
-    "{first}; this run uses Python's"
-)
-ENGINE_FRAME_CHANGES_DIFFER = (
-    "The Rust engine's change detection for {repo} differs from Python's, "
-    "first at {first}; this run uses Python's"
-)
-ENGINE_FRAME_STRUCTURE_DIFFERS = (
-    "The Rust engine's folder structure for {repo} differs from Python's, "
-    "first at {first}; this run uses Python's"
-)
-ENGINE_FRAME_FILE_ROWS_DIFFER = (
-    "The Rust engine's File rows for {repo} differ from Python's, first at "
-    "{first}; this run uses Python's"
+# The Rust engine's frame (engine_frame.py): only module names stay compared
+# beside Python until phase 3; the other frame parts run in Rust directly
+# (#3766).
+ENGINE_FRAME_UNAVAILABLE = (
+    "The Rust engine's frame is unavailable; rebuild or reinstall cgr-graph-rs"
 )
 ENGINE_FRAME_MODULES_DIFFER = (
     "The Rust engine's module names for {repo} differ from Python's, first at "

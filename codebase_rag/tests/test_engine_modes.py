@@ -88,8 +88,8 @@ def test_own(own_selection, tmp_path):
 # runs on Python, and for Go asked by name.
 CHILD_RUST_DEFAULT = (
     "Index engine: this build cannot index python, javascript, typescript, "
-    "tsx, rust, go, scala, java, c, cpp, php, lua, c_sharp, dart, sql, julia "
-    "on Rust, so they index on Python"
+    "tsx, rust, go, scala, java, c, cpp, php, lua, c_sharp, dart, sql, julia, "
+    "lean on Rust, so they index on Python"
 )
 CHILD_GO_ON_RUST = (
     "CGR_INDEX_ENGINE asks for go on Rust, which this build cannot index it "
@@ -876,164 +876,6 @@ def test_both_compares_a_broader_scoped_fixtures_run_and_reports_on_its_tests(
     assert diff[1:] == [f"    {line}" for line in PLANTED_NODE]
 
 
-# The frame's file plan checked on every index (docs/reports/PHASE2_FRAME.md,
-# section 4), whatever language is on Rust: a Python repository indexed
-# cleanly, with the frame's walk planted with a difference (its first file
-# left out), and so planted while the test patches Python's walk.
-FRAME = """
-from codebase_rag import engine_frame
-from codebase_rag.utils import path_utils
-
-
-@pytest.fixture
-def planted_frame(monkeypatch):
-    original = engine_frame.frame_file_plan
-
-    def plant(repo_path, exclude=None, unignore=None):
-        plan = original(repo_path, exclude, unignore)
-        return plan._replace(files=plan.files[1:], hashes=plan.hashes[1:])
-
-    monkeypatch.setattr(engine_frame, "frame_file_plan", plant)
-
-
-def py_repo(tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    (repo / "a.py").write_text("def a():\\n    return 1\\n", encoding="utf-8")
-    (repo / "b.py").write_text("def b():\\n    return 2\\n", encoding="utf-8")
-    return repo
-
-
-def test_probe():
-    check = type(engine_frame.CHECK).__name__
-    print(f"\\nPROBE test_probe ENABLED={engine_frame.ENABLED} CHECK={check}")
-
-
-def test_clean(tmp_path):
-    index(py_repo(tmp_path), tmp_path)
-
-
-def test_planted(planted_frame, tmp_path):
-    index(py_repo(tmp_path), tmp_path)
-
-
-def test_patched_walk(planted_frame, monkeypatch, tmp_path):
-    monkeypatch.setattr(path_utils, "is_symlink_entry", lambda _path: False)
-    index(py_repo(tmp_path), tmp_path)
-"""
-
-
-def _frame_report(result: pytest.RunResult) -> list[str]:
-    """The lines of the first frame report in the session's output."""
-    lines = result.outlines
-    start = next(
-        i
-        for i, line in enumerate(lines)
-        if line.startswith("The frame's file plan differs from Python's on ")
-    )
-    end = start + 1
-    while end < len(lines) and lines[end].startswith("    "):
-        end += 1
-    return lines[start:end]
-
-
-@pytest.mark.parametrize("mode", ["both", "rust"])
-def test_every_index_checks_the_frame_s_file_plan_failing_on_a_difference(
-    pytester: pytest.Pytester, clean_env: None, mode: str
-) -> None:
-    pytester.makepyfile(INDEXING + FRAME)
-
-    result = _run(pytester, "-s", "--engine-mode", mode)
-
-    # Only the planted run differs; a test patching Python's walk is not
-    # compared. The planted test's own run passed, and fails at teardown.
-    result.assert_outcomes(passed=4, errors=1)
-    assert _printed(result, "test_probe") == [
-        f"ENABLED={mode == 'rust'} CHECK=FramePlanCheck"
-    ]
-    assert any("ERROR at teardown of test_planted" in line for line in result.outlines)
-    heading, *lines = _frame_report(result)
-    assert fnmatch.fnmatch(
-        heading,
-        "The frame's file plan differs from Python's on *repo:"
-        " 1 lines only in Python's, 0 only in the frame's",
-    )
-    assert len(lines) == 1
-    assert fnmatch.fnmatch(lines[0], "    - file\ta.py\t*\t*repo\ta.py")
-
-
-STRUCTURE = """
-from codebase_rag import engine_frame
-
-
-@pytest.fixture
-def planted_structure(monkeypatch):
-    original = engine_frame.frame_structure
-
-    def plant(*args):
-        found = original(*args)
-        *kept, last = found.rows
-        properties = tuple(
-            (key, "renamed" if key == "name" else value)
-            for key, value in last.node.properties
-        )
-        node = last.node._replace(properties=properties)
-        return found._replace(rows=(*kept, last._replace(node=node)))
-
-    monkeypatch.setattr(engine_frame, "frame_structure", plant)
-
-
-def folder_repo(tmp_path):
-    repo = tmp_path / "repo"
-    (repo / "pkg").mkdir(parents=True)
-    (repo / "pkg" / "a.py").write_text("X = 1\\n", encoding="utf-8")
-    return repo
-
-
-def test_structure_clean(tmp_path):
-    index(folder_repo(tmp_path), tmp_path)
-
-
-def test_structure_planted(planted_structure, tmp_path):
-    updater = index(folder_repo(tmp_path), tmp_path)
-    folders = [
-        call.args[1]["name"]
-        for call in updater.ingestor.ensure_node_batch.call_args_list
-        if call.args[0] == "Folder"
-    ]
-    print(f"\\nPROBE test_structure_planted {folders}")
-"""
-
-
-@pytest.mark.parametrize("mode", ["both", "rust"])
-def test_every_index_checks_the_frame_s_structure_failing_on_a_difference(
-    pytester: pytest.Pytester, clean_env: None, mode: str
-) -> None:
-    pytester.makepyfile(INDEXING + STRUCTURE)
-
-    result = _run(pytester, "-s", "--engine-mode", mode)
-
-    # The planted run's own test passed, and fails at teardown; `rust` wrote
-    # the frame's rows, which the strict check still reports.
-    result.assert_outcomes(passed=2, errors=1)
-    assert any(
-        "ERROR at teardown of test_structure_planted" in line
-        for line in result.outlines
-    )
-    assert _printed(result, "test_structure_planted") == [
-        "['renamed']" if mode == "rust" else "['pkg']"
-    ]
-    start = next(
-        i
-        for i, line in enumerate(result.outlines)
-        if line.startswith("The frame's structure differs from Python's on ")
-    )
-    heading, removed, added = result.outlines[start : start + 3]
-    assert heading.endswith(": 1 lines only in Python's, 1 only in the frame's")
-    assert fnmatch.fnmatch(removed, "    - node\tFolder\tpath=pkg\tname=pkg\t*")
-    assert fnmatch.fnmatch(added, "    + node\tFolder\tpath=pkg\tname=renamed\t*")
-
-
 MODULES = """
 from codebase_rag import engine_frame
 
@@ -1057,6 +899,11 @@ def module_repo(tmp_path):
     return repo
 
 
+def test_probe():
+    check = type(engine_frame.CHECK).__name__
+    print(f"\\nPROBE test_probe ENABLED={engine_frame.ENABLED} CHECK={check}")
+
+
 def test_modules_clean(tmp_path):
     index(module_repo(tmp_path), tmp_path)
 
@@ -1078,7 +925,10 @@ def test_every_fresh_index_checks_the_frame_s_module_names_failing_on_a_differen
 
     # The planted run's own test passed, and fails at teardown; the run kept
     # Python's module names in either mode.
-    result.assert_outcomes(passed=2, errors=1)
+    result.assert_outcomes(passed=3, errors=1)
+    assert _printed(result, "test_probe") == [
+        f"ENABLED={mode == 'rust'} CHECK=FramePlanCheck"
+    ]
     assert any(
         "ERROR at teardown of test_modules_planted" in line for line in result.outlines
     )
@@ -1101,23 +951,22 @@ def test_every_fresh_index_checks_the_frame_s_module_names_failing_on_a_differen
 def test_python_mode_leaves_the_frame_alone(
     pytester: pytest.Pytester, clean_env: None
 ) -> None:
-    pytester.makepyfile(INDEXING + FRAME)
+    pytester.makepyfile(INDEXING + MODULES)
 
     result = _run(pytester, "-s", "--engine-mode", "python")
 
-    # As users run it: on, with no check, so each run of the planted frame,
-    # the patched walk's too, warns once and goes on with Python's plan
-    # instead of failing.
-    result.assert_outcomes(passed=4)
+    # As users run it: on, with no check, so a planted difference in the
+    # remaining shadow-compared hook (module names) warns once and keeps
+    # Python's module map instead of failing.
+    result.assert_outcomes(passed=3)
     assert _printed(result, "test_probe") == ["ENABLED=True CHECK=NoneType"]
     warned = [
         line
         for line in [*result.outlines, *result.errlines]
-        if "The Rust engine's file plan" in line
+        if "The Rust engine's module names" in line
     ]
-    assert len(warned) == 2
-    assert any("test_planted0" in line for line in warned)
-    assert any("test_patched_walk0" in line for line in warned)
+    assert len(warned) == 1
+    assert any("test_modules_planted0" in line for line in warned)
 
 
 def test_the_pass_failure_gate_leaves_scratch_runs_to_the_comparison(

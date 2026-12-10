@@ -1,0 +1,39 @@
+> tools/call graph_stats {}
+isError: false
+--- text
+{
+  "scope": [
+    "itsdangerous"
+  ],
+  "nodes": {
+    "Method": 91,
+    "File": 60,
+    "Class": 29,
+    "Module": 20,
+    "Function": 16,
+    "Folder": 8,
+    "Section": 3,
+    "Package": 3,
+    "Project": 1
+  },
+  "total_nodes": 231,
+  "relationships": {
+    "CALLS": 168,
+    "IMPORTS": 125,
+    "DEFINES_METHOD": 91,
+    "CONTAINS_FILE": 60,
+    "DEFINES": 45,
+    "INHERITS": 28,
+    "INSTANTIATES": 21,
+    "OVERRIDES": 20,
+    "CONTAINS_MODULE": 20,
+    "ACCEPTS": 16,
+    "CONTAINS_FOLDER": 8,
+    "RETURNS": 4,
+    "REFERENCES": 3,
+    "CONTAINS_SECTION": 3,
+    "CONTAINS_PACKAGE": 3
+  },
+  "total_relationships": 615,
+  "per_project": []
+}

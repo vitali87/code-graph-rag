@@ -32,14 +32,14 @@ Scoped to: itsdangerous
 │ INSTANTIATES        │    21 │
 │ OVERRIDES           │    20 │
 │ CONTAINS_MODULE     │    20 │
-│ ACCEPTS             │    14 │
+│ ACCEPTS             │    16 │
 │ CONTAINS_FOLDER     │     8 │
 │ RETURNS             │     4 │
 │ REFERENCES          │     3 │
 │ CONTAINS_SECTION    │     3 │
 │ CONTAINS_PACKAGE    │     3 │
 ├─────────────────────┼───────┤
-│ Total Relationships │   613 │
+│ Total Relationships │   615 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

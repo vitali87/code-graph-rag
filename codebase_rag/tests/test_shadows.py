@@ -47,8 +47,6 @@ def test_without_one():
     "plugin",
     [
         "codebase_rag.tests.ignore_rules_shadow",
-        "codebase_rag.tests.discovery_shadow",
-        "codebase_rag.tests.change_shadow",
     ],
 )
 def test_a_difference_made_in_a_fixture_fails_its_test_and_the_run(

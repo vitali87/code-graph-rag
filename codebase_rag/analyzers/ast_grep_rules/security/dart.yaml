@@ -32,8 +32,9 @@ rules:
     # contain one, and name no credential (issue #2870).
     # Security rule: favour recall. A field or local variable whose name matches
     # a credential shape bound to a non-trivial (>=8 char incl. quotes) string
-    # literal. Both the class-field form (initialized_identifier) and the local
-    # form (initialized_variable_definition) are covered. Without entropy
+    # literal. The class-field form (initialized_identifier), the top-level /
+    # static const-final form (static_final_declaration) and the local form
+    # (initialized_variable_declaration) are covered. Without entropy
     # scoring, config-name-shaped literals still surface as review prompts; that
     # residual is the known limit of regex-only secret detection, not a defect.
     message: "Hardcoded secret assigned to a credential-named variable"
@@ -43,7 +44,11 @@ rules:
           all:
             - has: { kind: identifier, regex: '(?i)(password|passwd|secret|api_?key|access_?key|token)(_?(access|key|base|value))*[_0-9]*([^A-Za-z0-9_]|$)' }
             - has: { kind: string_literal, regex: '^.{10,}$' }
-        - kind: initialized_variable_definition
+        - kind: static_final_declaration
+          all:
+            - has: { kind: identifier, regex: '(?i)(password|passwd|secret|api_?key|access_?key|token)(_?(access|key|base|value))*[_0-9]*([^A-Za-z0-9_]|$)' }
+            - has: { kind: string_literal, regex: '^.{10,}$' }
+        - kind: initialized_variable_declaration
           all:
             - has: { kind: identifier, regex: '(?i)(password|passwd|secret|api_?key|access_?key|token)(_?(access|key|base|value))*[_0-9]*([^A-Za-z0-9_]|$)' }
             - has: { kind: string_literal, regex: '^.{10,}$' }

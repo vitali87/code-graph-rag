@@ -1,10 +1,14 @@
 //! GOFLAGS as `frontend.py` reads it, split into fields once, the one way,
-//! for every use (#3797, #3805, #3806):
+//! for every use (#3797, #3805, #3806), each GOFLAGS the one a `go` command
+//! takes in its folder, from the environment or else from Go's settings
+//! file (`go_env`, PR #3804 and #3807 review):
 //!
 //! - **The scan** reads `replace` from the module file the last `-modfile`
 //!   names (`modfile_flag`).
 //! - **Each run** is handed GOFLAGS with every `-modfile` field cut out,
 //!   and the module file in `CGR_GO_MODFILE` instead (`without_modfile`).
+//!   GOFLAGS is then set, so a `-modfile` kept in the settings file is
+//!   overridden too.
 //! - **The build** keeps only the `-modcacherw` fields (`build_goflags`).
 //!
 //! A field is what `_GOFLAGS_FIELD` matches: blanks, then a field that
@@ -16,7 +20,9 @@
 
 use std::ffi::{OsStr, OsString};
 use std::ops::Range;
+use std::path::Path;
 
+use super::go_env::go_setting;
 use super::process::Env;
 
 /// `cs.GO_ENV_GOFLAGS`.
@@ -235,18 +241,19 @@ pub fn build_goflags(goflags: &OsStr) -> OsString {
     units::joined(&kept)
 }
 
-/// `_modfile_flag()`: the module file the -modfile in this process's
-/// GOFLAGS names, or empty for go.mod. GOFLAGS kept in Go's own settings
-/// file is not looked for, as Python does not.
-pub fn modfile_flag() -> OsString {
-    split_modfile(&std::env::var_os(GOFLAGS).unwrap_or_default()).modfile
+/// `_modfile_flag(module)`: the module file the -modfile in the GOFLAGS of
+/// the helper's loads in `module` names, or empty for go.mod; that GOFLAGS
+/// is this process's, or else the one kept in Go's settings file.
+pub fn modfile_flag(module: &Path) -> OsString {
+    split_modfile(&go_setting(GOFLAGS, module, &Env::inherited())).modfile
 }
 
-/// `_without_modfile(env)`: `env` with every -modfile taken out of its
-/// GOFLAGS, which is then a blank if nothing else is left; left as it is
-/// when there is none.
-pub fn without_modfile(env: &mut Env) {
-    let goflags = env.get(GOFLAGS).map(OsStr::to_owned).unwrap_or_default();
+/// `_without_modfile(env, module)`: `env` with every -modfile taken out of
+/// the GOFLAGS the helper's loads in `module` take, set then, and a blank if
+/// nothing else is left; left as it is when there is none, for Go to read
+/// GOFLAGS itself.
+pub fn without_modfile(env: &mut Env, module: &Path) {
+    let goflags = go_setting(GOFLAGS, module, env);
     let rest = split_modfile(&goflags).rest;
     if rest == goflags {
         return;

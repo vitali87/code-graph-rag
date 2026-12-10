@@ -29,7 +29,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Generator
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from subprocess import CompletedProcess
 from typing import NamedTuple
 from unittest.mock import MagicMock, call
@@ -47,12 +47,14 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.language_spec import has_other_language_sibling
 from codebase_rag.main import detect_excludable_directories
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers import structure_processor
+from codebase_rag.parsers import java_generated
 from codebase_rag.parsers.contracts import discover_contract_operations
 from codebase_rag.parsers.csharp_frontend.frontend import (
     find_csharp_project,
     uncovered_csharp_projects,
 )
+from codebase_rag.parsers.dart.package_paths import discover_dart_packages
+from codebase_rag.parsers.go.module_paths import discover_go_module_paths
 from codebase_rag.parsers.go_frontend import (
     GoCallSite,
     GoSemanticFacts,
@@ -63,6 +65,10 @@ from codebase_rag.parsers.java_lombok import _overlay_from_root, overlay_identit
 from codebase_rag.parsers.js_ts.module_paths import (
     _read_manifest as _read_package_manifest,
 )
+from codebase_rag.parsers.js_ts.module_paths import (
+    discover_js_workspace_packages,
+)
+from codebase_rag.parsers.python_source_roots import discover_python_source_roots
 from codebase_rag.tests.conftest import (
     _MockIngestor,
     create_and_run_updater,
@@ -95,6 +101,41 @@ def _link(link: Path, target: str, *, directory: bool = False) -> None:
         link.symlink_to(Path(target), target_is_directory=directory)
     except OSError:  # Windows without symlink privileges.
         pytest.skip("symlinks need privileges on this host")
+
+
+needs_junctions = pytest.mark.skipif(
+    sys.platform != "win32", reason="directory junctions are Windows'"
+)
+
+
+def _junction(junction: Path, target: Path, *, loop: bool = False) -> None:
+    """A directory junction at `junction` naming the folder `target`, which
+    must exist.
+
+    Windows only, and unlike a symlink it needs no privilege. Python's walk
+    does not count one as a link, so it enters one naming a folder inside
+    the repository (issue #3740). One naming an ancestor is a loop, which
+    the walks leave out; were they to enter it, they would at every level
+    until Windows refuses the path, so a test says when it makes one.
+    """
+    import _winapi
+
+    assert loop or not junction.is_relative_to(target), "a junction that loops"
+    _winapi.CreateJunction(str(target), str(junction))
+
+
+def _loops_repo(repo: Path) -> Path:
+    """A repository at `repo` whose junctions loop: two naming their own
+    folder, one naming the root, and a cycle of two through each other, A/J
+    naming B and B/K naming A. Windows only."""
+    for rel in ("A/a.py", "B/b.py", "F/x.py"):
+        _write(repo / rel, f"# {rel}\n")
+    _junction(repo / "F" / "J1", repo / "F", loop=True)
+    _junction(repo / "F" / "J2", repo / "F", loop=True)
+    _junction(repo / "top", repo, loop=True)
+    _junction(repo / "A" / "J", repo / "B")
+    _junction(repo / "B" / "K", repo / "A")
+    return repo
 
 
 def _write(path: Path, text: str) -> Path:
@@ -191,6 +232,269 @@ class TestWalk:
         _link(entry, "repo", directory=True)
         assert _walked(entry) == _walked(layout)
         assert {"pkg/__init__.py", "pkg/core.py"} <= set(_walked(entry))
+
+
+def _as_junctions(monkeypatch: pytest.MonkeyPatch, targets: dict[Path, Path]) -> None:
+    """Folders stand in for Windows junctions: `os.path.isjunction` and
+    `os.readlink` answer for each as Windows does, `\\\\?\\` and all where a
+    drive is spelled, so the rule is checked on every system."""
+    isjunction, readlink = os.path.isjunction, os.readlink
+    spelled = {os.fspath(junction): target for junction, target in targets.items()}
+
+    def is_junction(path: str | os.PathLike[str]) -> bool:
+        return os.fspath(path) in spelled or isjunction(path)
+
+    def read_link(path: str | os.PathLike[str]) -> str:
+        if (target := spelled.get(os.fspath(path))) is None:
+            return readlink(path)
+        if target.drive:
+            return f"{cs.WINDOWS_VERBATIM_PREFIX}{target}"
+        return os.fspath(target)
+
+    monkeypatch.setattr(os.path, "isjunction", is_junction)
+    monkeypatch.setattr(os, "readlink", read_link)
+
+
+class TestJunctions:
+    """Issue #3740: Python's walk entered a Windows junction wherever it
+    pointed, and the structure pass left out a folder outside the root, so
+    what one named outside became modules with no parent; one naming a
+    folder on its own way down was entered at every level, each doubling
+    the walk with two of them. A junction naming a folder outside the root,
+    or one the walk has already entered to reach it, is now left out as a
+    link, judged by where `os.readlink` says it points; any other is
+    entered."""
+
+    @pytest.mark.parametrize(
+        ("target", "outside"),
+        [
+            pytest.param("repo/real", False, id="inside"),
+            pytest.param("outside", True, id="outside"),
+            pytest.param("repo/gone", False, id="dangling-inside"),
+            pytest.param("gone", True, id="dangling-outside"),
+            pytest.param("repo/real/../../outside", True, id="out-through-dots"),
+        ],
+    )
+    def test_a_junction_is_judged_by_where_it_points(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        target: str,
+        outside: bool,
+    ) -> None:
+        repo = tmp_path / "repo"
+        (repo / "real").mkdir(parents=True)
+        (tmp_path / "outside").mkdir()
+        junction = repo / "junction"
+        junction.mkdir()
+        _as_junctions(monkeypatch, {junction: tmp_path / target})
+
+        assert path_utils.is_junction_left_out(junction, repo) is outside
+
+    def test_one_whose_target_cannot_be_read_is_left_out(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        junction = tmp_path / "junction"
+        junction.mkdir()
+        monkeypatch.setattr(os.path, "isjunction", lambda _path: True)
+
+        def unreadable(_path: str | os.PathLike[str]) -> str:
+            raise PermissionError(junction)
+
+        monkeypatch.setattr(os, "readlink", unreadable)
+
+        assert path_utils.is_junction_left_out(junction, tmp_path) is True
+
+    def test_a_folder_that_is_no_junction_is_never_left_out(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "plain").mkdir()
+
+        assert path_utils.is_junction_left_out(tmp_path / "plain", tmp_path) is False
+
+    @pytest.mark.parametrize(
+        ("target", "spelled"),
+        [
+            pytest.param("\\\\?\\C:\\repo\\x", "C:\\repo\\x", id="drive"),
+            pytest.param(
+                "\\\\?\\UNC\\host\\share\\x", "\\\\host\\share\\x", id="share"
+            ),
+            pytest.param("\\\\?\\Volume{0}\\x", "\\\\?\\Volume{0}\\x", id="volume"),
+            pytest.param("C:\\repo\\x", "C:\\repo\\x", id="plain"),
+            pytest.param("/repo/x", "/repo/x", id="posix"),
+        ],
+    )
+    def test_a_target_s_verbatim_prefix_goes_where_a_drive_or_share_follows(
+        self, target: str, spelled: str
+    ) -> None:
+        assert path_utils.without_verbatim_prefix(target) == spelled
+
+    @pytest.mark.parametrize(
+        ("target", "root", "left_out"),
+        [
+            pytest.param("C:\\repo\\real", "C:\\repo", False, id="plain"),
+            pytest.param(
+                "\\\\?\\C:\\repo\\real", "C:\\repo", False, id="target-prefixed"
+            ),
+            pytest.param(
+                "C:\\repo\\real", "\\\\?\\C:\\repo", False, id="root-prefixed"
+            ),
+            pytest.param(
+                "\\\\?\\C:\\repo\\real", "\\\\?\\C:\\repo", False, id="both-prefixed"
+            ),
+            pytest.param("c:\\REPO\\Real", "\\\\?\\C:\\repo", False, id="other-case"),
+            pytest.param(
+                "\\\\?\\UNC\\host\\share\\repo\\x",
+                "\\\\host\\share\\repo",
+                False,
+                id="share",
+            ),
+            pytest.param("C:\\outside", "C:\\repo", True, id="outside"),
+            pytest.param(
+                "\\\\?\\C:\\outside", "C:\\repo", True, id="outside-target-prefixed"
+            ),
+            pytest.param(
+                "C:\\outside", "\\\\?\\C:\\repo", True, id="outside-root-prefixed"
+            ),
+            pytest.param("C:\\repository", "C:\\repo", True, id="a-longer-name"),
+        ],
+    )
+    def test_a_target_is_compared_with_the_root_without_prefix_or_case(
+        self, target: str, root: str, left_out: bool
+    ) -> None:
+        windows_root = PureWindowsPath(root)
+
+        assert (
+            path_utils.junction_left_out(
+                PureWindowsPath(target), [windows_root], windows_root
+            )
+            is left_out
+        )
+
+    @pytest.mark.parametrize(
+        ("target", "way", "left_out"),
+        [
+            pytest.param("C:\\repo\\F", ["F"], True, id="its-own-folder"),
+            pytest.param("C:\\repo", ["F", "F\\G"], True, id="the-root"),
+            pytest.param("C:\\repo\\F", ["F", "F\\G"], True, id="an-ancestor"),
+            pytest.param("\\\\?\\c:\\REPO\\f", ["F"], True, id="spelled-otherwise"),
+            # A/J names B, so a junction under it naming A closes the cycle.
+            pytest.param("C:\\repo\\A", ["A", "B"], True, id="a-cycle"),
+            pytest.param("C:\\repo\\F\\H", ["F", "F\\G"], False, id="a-sibling"),
+            pytest.param("C:\\repo\\F\\G\\H", ["F", "F\\G"], False, id="a-child"),
+        ],
+    )
+    def test_a_target_already_on_the_walk_s_way_down_is_a_loop(
+        self, target: str, way: list[str], left_out: bool
+    ) -> None:
+        # `way`: the real path of each folder entered below the root, from
+        # it, the junction's own folder last.
+        root = PureWindowsPath("C:\\repo")
+        chain = [root, *(root / part for part in way)]
+
+        assert (
+            path_utils.junction_left_out(PureWindowsPath(target), chain, root)
+            is left_out
+        )
+
+    def test_the_walk_and_the_structure_pass_leave_out_a_loop(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "repo"
+        _write(repo / "F" / "x.py", "X = 1\n")
+        for name in ("J1", "J2"):
+            (repo / "F" / name).mkdir()
+        (repo / "top").mkdir()
+        _as_junctions(
+            monkeypatch,
+            {
+                repo / "F" / "J1": repo / "F",
+                repo / "F" / "J2": repo / "F",
+                repo / "top": repo,
+            },
+        )
+        reported: list[str] = []
+
+        walked = [
+            rel for _d, _n, rel in walk_eligible_files(repo, on_symlink=reported.append)
+        ]
+        # Structure derivation moved to Rust (#3766), whose junction loop
+        # policy is checked directly in test_engine_structure.py; keep checking
+        # Python's remaining walkers here.
+        tree_dirs = {
+            Path(dirpath) for dirpath, _dirs, _files in path_utils.walk_tree(repo)
+        }
+
+        assert walked == ["F/x.py"]
+        assert sorted(reported) == ["F/J1", "F/J2", "top"]
+        assert tree_dirs == {repo, repo / "F"}
+
+    def test_the_walk_and_the_structure_pass_leave_out_one_naming_a_folder_outside(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "repo"
+        _write(repo / "real" / "a.py", "A = 1\n")
+        _write(repo / "alias" / "a.py", "A = 1\n")
+        _write(repo / "elsewhere" / "secret.py", "S = 1\n")
+        _write(tmp_path / "outside" / "secret.py", "S = 1\n")
+        _as_junctions(
+            monkeypatch,
+            {repo / "alias": repo / "real", repo / "elsewhere": tmp_path / "outside"},
+        )
+        reported: list[str] = []
+
+        walked = [
+            rel for _d, _n, rel in walk_eligible_files(repo, on_symlink=reported.append)
+        ]
+        tree_dirs = {
+            Path(dirpath) for dirpath, _dirs, _files in path_utils.walk_tree(repo)
+        }
+
+        assert walked == ["alias/a.py", "real/a.py"]
+        assert reported == ["elsewhere"]
+        assert tree_dirs == {repo, repo / "alias", repo / "real"}
+
+    def test_a_walk_of_its_own_enters_only_the_junctions_the_walk_enters(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "repo"
+        for rel in ("F/x.py", "F/J1/x.py", "top/t.py", "real/a.py", "alias/a.py"):
+            _write(repo / rel, "X = 1\n")
+        _write(repo / "elsewhere" / "secret.py", "S = 1\n")
+        _write(repo / "pruned" / "p.py", "P = 1\n")
+        (repo / "real" / "folder.py").mkdir()
+        _write(tmp_path / "outside" / "secret.py", "S = 1\n")
+        # Before any is a junction, they agree with `os.walk` and `rglob`.
+        assert [entry[0] for entry in path_utils.walk_tree(repo)] == [
+            entry[0] for entry in os.walk(repo)
+        ]
+        assert sorted(path_utils.rglob_files(repo, "*.py")) == sorted(
+            path for path in repo.rglob("*.py") if not path.is_dir()
+        )
+        _as_junctions(
+            monkeypatch,
+            {
+                repo / "F" / "J1": repo / "F",
+                repo / "top": repo,
+                repo / "alias": repo / "real",
+                repo / "elsewhere": tmp_path / "outside",
+            },
+        )
+
+        walked: list[str] = []
+        for dirpath, dirnames, _filenames in path_utils.walk_tree(repo):
+            # Pruned by its caller as `os.walk`'s folders are.
+            dirnames[:] = [name for name in dirnames if name != "pruned"]
+            walked.append(Path(dirpath).relative_to(repo).as_posix())
+        found = path_utils.rglob_files(repo, "*.py")
+
+        assert sorted(walked) == [".", "F", "alias", "real", "real/folder.py"]
+        assert sorted(path.relative_to(repo).as_posix() for path in found) == [
+            "F/x.py",
+            "alias/a.py",
+            "pruned/p.py",
+            "real/a.py",
+        ]
 
 
 class TestIndex:
@@ -321,7 +625,7 @@ def _remove_indexed_file(
 
 class TestIncrementalSync:
     def test_a_link_in_an_unchanged_directory_is_dropped_by_the_next_sync(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path
     ) -> None:
         # No link at the root, whose mtime the cache write itself moves: only
         # the cached files' own check can see that `sub/linked.py` is a link.
@@ -329,15 +633,14 @@ class TestIncrementalSync:
         repo = tmp_path / "repo"
         _write(repo / "main.py", "def main():\n    return 0\n")
         _write(repo / "sub" / "own.py", "def own():\n    return 1\n")
-        _link(repo / "sub" / "linked.py", "../../outside/x.py")
+        linked = _write(repo / "sub" / "linked.py", "def outside_fn():\n    return 1\n")
         store = _StatefulIngestor()
-        with monkeypatch.context() as patched:
-            for module in (path_utils, structure_processor):
-                patched.setattr(
-                    module, "is_symlink_entry", lambda _path: False, raising=False
-                )
-            _stateful_updater(repo, store).run(force=True)
+        _stateful_updater(repo, store).run(force=True)
         assert "repo.sub.linked.outside_fn" in _function_qns(store)
+        sub_stat = (repo / "sub").stat()
+        linked.unlink()
+        _link(linked, "../../outside/x.py")
+        os.utime(repo / "sub", ns=(sub_stat.st_atime_ns, sub_stat.st_mtime_ns))
 
         _stateful_updater(repo, store).run()
 
@@ -373,17 +676,31 @@ class TestIncrementalSync:
         assert _stateful_updater(layout, store)._is_already_in_sync() is True
 
     def test_an_older_index_loses_its_link_nodes_on_the_next_sync(
-        self, layout: Path, monkeypatch: pytest.MonkeyPatch
+        self, layout: Path
     ) -> None:
         # A graph built before the fix holds the links' modules; the next
-        # ordinary sync removes them, leaving the target's.
+        # ordinary sync removes them, leaving the target's. Seed the older
+        # graph by indexing real copies at the link paths first, sharing the
+        # target's absolute path on the linked Package as #2451 did, then
+        # restoring the symlinks.
+        alias = layout / "pkg" / "alias.py"
+        vendored = layout / "app" / "vendored"
+        alias.unlink()
+        vendored.unlink()
+        shutil.copy2(layout / "pkg" / "core.py", alias)
+        shutil.copytree(layout / "pkg", vendored, symlinks=True)
+        for extra in ("alias.py", "linked.py", "linkdir", "broken.py"):
+            if (candidate := vendored / extra).is_symlink() or candidate.exists():
+                candidate.unlink()
         store = _StatefulIngestor()
-        with monkeypatch.context() as patched:
-            for module in (path_utils, structure_processor):
-                patched.setattr(
-                    module, "is_symlink_entry", lambda _path: False, raising=False
-                )
-            _stateful_updater(layout, store).run(force=True)
+        _stateful_updater(layout, store).run(force=True)
+        store.nodes[(cs.NodeLabel.PACKAGE.value, "repo.app.vendored")][
+            cs.KEY_ABSOLUTE_PATH
+        ] = (layout / "pkg").resolve().as_posix()
+        alias.unlink()
+        shutil.rmtree(vendored)
+        _link(alias, "core.py")
+        _link(vendored, "../pkg", directory=True)
         assert "repo.pkg.alias.helper" in _function_qns(store)
         assert (cs.NodeLabel.PACKAGE.value, "repo.app.vendored") in store.nodes
 
@@ -649,6 +966,29 @@ def _go_list_helper(folder: Path) -> Path:
     helper = _write(folder / _FAKE_GO_HELPER, _GO_LIST_HELPER)
     helper.chmod(0o755)
     return helper
+
+
+def _go_settings_file(root: Path, monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+    """Go's settings file, named by GOENV, holding `line`, as `go env -w`
+    writes one. `go env -w` refuses GOWORK, but Go reads it there too."""
+    monkeypatch.setenv("GOENV", str(_write(root / "go-settings" / "env", f"{line}\n")))
+
+
+def _kept_by_go_env(
+    root: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> tuple[Path, Path]:
+    """The repository and the pipe Go reaches through `setting`, GOFLAGS
+    naming a module file or GOWORK a go.work no folder above the module
+    holds, kept in Go's settings file and not in the environment."""
+    monkeypatch.delenv("GOFLAGS", raising=False)
+    monkeypatch.delenv("GOWORK", raising=False)
+    if setting == "GOFLAGS":
+        _go_settings_file(root, monkeypatch, "GOFLAGS=-modfile=alt.mod")
+        return _modfile_layout(root)
+    repo, pipe = _workspace_layout(root, "replace")
+    workfile = (root / "go.work").rename(root / "kept.work")
+    _go_settings_file(root, monkeypatch, f"GOWORK={workfile}")
+    return repo, pipe
 
 
 def _graph_lines(store: _StatefulIngestor) -> list[str]:
@@ -1156,6 +1496,186 @@ class TestSpecialFiles:
 
         assert facts.degraded_modules == (".",)
         assert _overlays_handed(repo, monkeypatch).overlays == [{}]
+
+    @pytest.mark.parametrize("setting", ["GOFLAGS", "GOWORK"])
+    def test_a_go_load_never_opens_a_pipe_a_kept_go_setting_reaches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+    ) -> None:
+        # A `go` command takes a setting its environment leaves unset from
+        # Go's settings file, where `go env -w` keeps it (PR #3804 review).
+        _needs_go()
+        helper = _go_list_helper(tmp_path / "helper")
+        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        repo, pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
+
+        facts = _go_facts_within_deadline(repo, pipe)
+
+        assert (facts.degraded_modules, facts.analysed_modules) == ((), (".",))
+
+    @pytest.mark.parametrize("environment", [None, ""])
+    @pytest.mark.parametrize("setting", ["GOFLAGS", "GOWORK"])
+    def test_the_go_type_checker_is_told_to_leave_out_a_pipe_a_kept_setting_reaches(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        setting: str,
+        environment: str | None,
+    ) -> None:
+        # Unset or empty in the environment alike, Go reads the file.
+        _needs_go()
+        repo, pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
+        if environment is not None:
+            monkeypatch.setenv(setting, environment)
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{str(pipe): ""}]
+
+    @pytest.mark.parametrize("setting", ["GOFLAGS", "GOWORK"])
+    def test_a_go_setting_the_environment_gives_wins_over_the_kept_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+    ) -> None:
+        # Negative: set in the environment, the file is not read for it.
+        _needs_go()
+        repo, _pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
+        monkeypatch.setenv(setting, "-mod=mod" if setting == "GOFLAGS" else "off")
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays == [{}]
+
+    @pytest.mark.parametrize(
+        "kind", ["outside-replace", "in-repo-replace", "use", "main"]
+    )
+    def test_a_pipe_behind_a_directory_link_enters_the_go_overlay(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+    ) -> None:
+        # Issue #3814: Go opens an imported subpackage behind a directory
+        # symlink by its link-spelled path, so the overlay must list pipes
+        # reached through directory links in outside targets, in-repo targets,
+        # workspace `use` modules, and the main module itself.
+        _needs_go()
+        monkeypatch.delenv("GOWORK", raising=False)
+        monkeypatch.delenv("GOFLAGS", raising=False)
+        target_pkg = tmp_path / "ext_sub"
+        _write(target_pkg / "sub.go", "package sub\n\nfunc G() {}\n")
+        os.mkfifo(target_pkg / "zz.go")
+        repo = tmp_path / "repo"
+        if kind == "outside-replace":
+            lib = tmp_path / "lib"
+            _write(lib / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+            _link(lib / "sub", str(target_pkg), directory=True)
+            _write(
+                repo / "go.mod",
+                "module example.com/app\n\ngo 1.21\n\n"
+                "require example.com/lib v0.0.0\n\n"
+                "replace example.com/lib => ../lib\n",
+            )
+            _write(
+                repo / "main.go",
+                'package main\n\nimport "example.com/lib/sub"\n\nfunc main() {\n\tsub.G()\n}\n',
+            )
+            opened = lib / "sub" / "zz.go"
+        elif kind == "in-repo-replace":
+            lib = repo / "vendor_lib"
+            _write(lib / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+            _link(lib / "sub", str(target_pkg), directory=True)
+            _write(
+                repo / "go.mod",
+                "module example.com/app\n\ngo 1.21\n\n"
+                "require example.com/lib v0.0.0\n\n"
+                "replace example.com/lib => ./vendor_lib\n",
+            )
+            _write(
+                repo / "main.go",
+                'package main\n\nimport "example.com/lib/sub"\n\nfunc main() {\n\tsub.G()\n}\n',
+            )
+            opened = lib / "sub" / "zz.go"
+        elif kind == "use":
+            lib = tmp_path / "lib"
+            _write(lib / "go.mod", "module example.com/lib\n\ngo 1.21\n")
+            _link(lib / "sub", str(target_pkg), directory=True)
+            _write(tmp_path / "go.work", "go 1.21\n\nuse (\n\t./repo\n\t./lib\n)\n")
+            _write(repo / "go.mod", "module example.com/app\n\ngo 1.21\n")
+            _write(
+                repo / "main.go",
+                'package main\n\nimport "example.com/lib/sub"\n\nfunc main() {\n\tsub.G()\n}\n',
+            )
+            opened = lib / "sub" / "zz.go"
+        else:
+            _write(repo / "go.mod", "module example.com/app\n\ngo 1.21\n")
+            _link(repo / "sub", str(target_pkg), directory=True)
+            _write(
+                repo / "main.go",
+                'package main\n\nimport "example.com/app/sub"\n\nfunc main() {\n\tsub.G()\n}\n',
+            )
+            opened = repo / "sub" / "zz.go"
+
+        run = _overlays_handed(repo, monkeypatch)
+
+        assert run.overlays
+        assert all(str(opened) in overlay for overlay in run.overlays)
+        assert all(overlay[str(opened)] == "" for overlay in run.overlays)
+
+        # Also confirm a real `go list -overlay=...` finishes without opening
+        # the pipe.
+        helper = _go_list_helper(tmp_path / "helper")
+        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        facts = _go_facts_within_deadline(repo, target_pkg / "zz.go")
+        assert facts.degraded_modules == ()
+
+    def test_a_go_overlay_lists_a_linked_folder_under_both_spellings_and_stops_at_loops(
+        self, tmp_path: Path
+    ) -> None:
+        # Issue #3814: a folder reached through two links appears under both
+        # spellings, while a link looping onto its own ancestor chain ends.
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        os.mkfifo(shared / "zz.go")
+        repo = tmp_path / "repo"
+        (repo / "a").mkdir(parents=True)
+        (repo / "b").mkdir(parents=True)
+        os.mkfifo(repo / "a" / "p.go")
+        _link(repo / "link_one", str(shared), directory=True)
+        _link(repo / "link_two", str(shared), directory=True)
+        # Self-loop and mutual 2-cycle.
+        _link(repo / "a" / "self_loop", str(repo / "a"), directory=True)
+        _link(repo / "a" / "to_b", str(repo / "b"), directory=True)
+        _link(repo / "b" / "to_a", str(repo / "a"), directory=True)
+
+        found = set(go_frontend._special_files(repo))
+
+        assert str(repo / "link_one" / "zz.go") in found
+        assert str(repo / "link_two" / "zz.go") in found
+        assert str(repo / "a" / "p.go") in found
+        assert str(repo / "b" / "to_a" / "p.go") in found
+
+    def test_a_link_to_root_is_capped_without_hiding_unlinked_or_sibling_pipes(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        records: list[tuple[str, str]],
+    ) -> None:
+        # Issue #3814: unlinked folders are listed first, and each linked
+        # subtree is capped independently at GO_REPLACE_TARGET_MAX_ENTRIES with
+        # the existing warning, so a link to `/` cannot starve unlinked folders
+        # or sibling linked subtrees.
+        repo = tmp_path / "repo"
+        (repo / "real").mkdir(parents=True)
+        os.mkfifo(repo / "real" / "unlinked.go")
+        other = tmp_path / "other"
+        other.mkdir()
+        os.mkfifo(other / "linked.go")
+        _link(repo / "a_to_root", "/", directory=True)
+        _link(repo / "z_other", str(other), directory=True)
+        monkeypatch.setattr(cs, "GO_REPLACE_TARGET_MAX_ENTRIES", 5)
+
+        found = set(go_frontend._special_files(repo))
+
+        assert str(repo / "real" / "unlinked.go") in found
+        assert str(repo / "z_other" / "linked.go") in found
+        warnings = [text for level, text in records if level == "WARNING"]
+        assert any(str(repo / "a_to_root") in text for text in warnings)
 
     def test_a_pipe_among_the_rust_sources_is_never_read(
         self, tmp_path: Path, mock_ingestor: MagicMock
@@ -1702,6 +2222,80 @@ class TestOtherWalks:
         _link(repo / "linked", "../shared", directory=True)
         # Negative half: a real directory is still offered.
         assert detect_excludable_directories(repo) == {"node_modules"}
+
+    @pytest.mark.parametrize(
+        ("files", "find"),
+        [
+            pytest.param(
+                {"pkg/__init__.py": ""},
+                discover_python_source_roots,
+                id="python-source-roots",
+            ),
+            pytest.param(
+                {"package.json": '{"name": "looped"}'},
+                discover_js_workspace_packages,
+                id="js-workspace-packages",
+            ),
+            pytest.param(
+                {"go.mod": "module example.com/looped\n"},
+                discover_go_module_paths,
+                id="go-module-paths",
+            ),
+            pytest.param(
+                {"pubspec.yaml": "name: looped\n", "lib/looped.dart": ""},
+                discover_dart_packages,
+                id="dart-packages",
+            ),
+            pytest.param(
+                {"pom.xml": "<project />\n"},
+                java_generated._build_dirs,
+                id="java-build-files",
+            ),
+            pytest.param(
+                {"api.json": json.dumps(_OPENAPI)},
+                discover_contract_operations,
+                id="contracts",
+            ),
+            pytest.param(
+                {"App.csproj": "<Project />\n"}, find_csharp_project, id="csharp"
+            ),
+        ],
+    )
+    def test_none_goes_round_a_junction_looping_onto_its_way_down(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        files: dict[str, str],
+        find: Callable[[Path], object],
+    ) -> None:
+        # Each walk of its own entered every Windows junction, so one naming
+        # its own folder held the run there for good (issue #3740). A folder
+        # stands in for the junction: each finds what it holds until it is
+        # one, which `walk_tree` and `rglob_files` then leave out.
+        repo = tmp_path / "repo"
+        _write(repo / "F" / "x.py", "X = 1\n")
+        loop = repo / "F" / "J1"
+        for rel, text in files.items():
+            _write(loop / rel, text)
+        assert find(repo)
+
+        _as_junctions(monkeypatch, {loop: repo / "F"})
+
+        assert not find(repo)
+
+    @needs_fifo
+    def test_the_go_helper_s_pipe_listing_goes_round_no_junction_loop(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "repo"
+        loop = repo / "F" / "J1"
+        loop.mkdir(parents=True)
+        os.mkfifo(loop / "p.go")
+        assert go_frontend._special_files(repo) == [str(loop / "p.go")]
+
+        _as_junctions(monkeypatch, {loop: repo / "F"})
+
+        assert go_frontend._special_files(repo) == []
 
 
 def _package_repo(root: Path, name: str) -> Path:

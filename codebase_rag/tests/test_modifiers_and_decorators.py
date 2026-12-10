@@ -202,20 +202,46 @@ def test_php_multiple_distinct_attributes() -> None:
     assert decorators == ["#[Route('/x')]", "#[Deprecated]"]
 
 
+# Languages whose modifiers and decorators are read from the tree, so that
+# no highlights query is theirs to lose: Lean's grammar crate packages none.
+_MODIFIERS_FROM_THE_TREE = frozenset({cs.SupportedLanguage.LEAN})
+
+
 def test_every_language_loads_a_highlights_query() -> None:
     # A highlights query that fails to compile degrades SILENTLY to None
     # (a debug log at startup), zeroing modifiers and decorators for the
     # whole language -- javascript.scm shipped TS-only tokens for months
-    # unnoticed (issue #525). Every parsed language must load one.
+    # unnoticed (issue #525). Every parsed language must load one, but for
+    # those that read them from the tree (checked below).
     parsers, queries = load_parsers()
     # Iterate parsers, not queries: a language absent from the queries
     # dict entirely must fail here too, not be skipped.
     missing = sorted(
         str(lang)
         for lang in parsers
-        if (lq := queries.get(lang)) is None or lq.get(cs.QUERY_HIGHLIGHTS) is None
+        if lang not in _MODIFIERS_FROM_THE_TREE
+        and ((lq := queries.get(lang)) is None or lq.get(cs.QUERY_HIGHLIGHTS) is None)
     )
     assert missing == [], missing
+
+
+def test_a_language_with_no_highlights_query_still_reads_its_modifiers() -> None:
+    # What lets such a language off the rule above: without the query, its
+    # modifiers and decorators still come out.
+    parsers, queries = load_parsers()
+    for lang in _MODIFIERS_FROM_THE_TREE:
+        assert lang in parsers, lang
+        assert queries[lang][cs.QUERY_HIGHLIGHTS] is None
+    root = parse_code(
+        "@[simp, inline] private noncomputable def f := 1\n",
+        cs.SupportedLanguage.LEAN,
+        parsers,
+    )
+    node = find_first_node_of_type(root, cs.TS_LEAN_DEFINITION)
+    assert node is not None
+    assert extract_modifiers_and_decorators(
+        node, queries[cs.SupportedLanguage.LEAN]
+    ) == (["private", "noncomputable"], ["simp", "inline"])
 
 
 def test_js_method_modifiers_and_decorators_captured() -> None:
