@@ -13,7 +13,8 @@ use super::goflags::{self, GOFLAGS};
 use super::payload::{self, InRepoModules, Pair, Position, SiteKey};
 use super::process::Env;
 #[cfg(unix)]
-use super::pypath::{dirname, is_within, join, normpath, parts_below, posix_relative};
+use super::pypath::{dirname, is_within, join, normpath, parts_below};
+use super::pypath::posix_relative;
 use super::pytext::{int_of_str, list_repr, repr, seconds_text, shlex_join, shlex_quote};
 use super::{build, overlay, Limits};
 
