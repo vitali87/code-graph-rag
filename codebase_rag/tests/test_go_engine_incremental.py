@@ -761,24 +761,9 @@ class TestGosSyncFixesOnTheEngine:
         _assert_fresh(rust, tmp_path / "fresh")
         _assert_engines_agree(python, rust)
 
-    @pytest.mark.parametrize(
-        "corner",
-        [
-            "interface_method_chain",
-            pytest.param(
-                "imported_result",
-                marks=pytest.mark.xfail(
-                    strict=True,
-                    reason="a sync with the I/O group on makes the call "
-                    "processor before pass 2 records a Go package clause, and "
-                    "`go_package_names or {}` in CallProcessor.__init__ keeps "
-                    "a private empty dict, so `first()`, a same-package call, "
-                    "binds by name (heuristic), on Python as on the engine's "
-                    "path, which shares Python's call pass then",
-                ),
-            ),
-        ],
-    )
+    # `imported_result` holds a same-package call, which a call processor made
+    # before pass 2 records Go's package clauses bound by name until #3818.
+    @pytest.mark.parametrize("corner", ["interface_method_chain", "imported_result"])
     def test_with_the_io_group_on(
         self, corner: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
