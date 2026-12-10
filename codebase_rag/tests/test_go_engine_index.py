@@ -501,7 +501,9 @@ def _engine_index(repo: Path, threads: int) -> go_engine.GoIndexParts:
     assert made is not None, "the extension lacks the engine; rebuild the crate"
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(engine_frame, "engine", lambda: made)
-        return go_engine.go_index(repo, _PROJECT, dict(files), claims, [], None, None)
+        return go_engine.go_index(
+            repo, _PROJECT, dict(files), claims, [], None, None
+        ).parts
 
 
 @pytest.fixture(scope="module")
@@ -558,7 +560,7 @@ repo, out = Path(sys.argv[1]), Path(sys.argv[2])
 files = sorted((p.relative_to(repo).as_posix(), p) for p in repo.rglob("*") if p.is_file())
 claims = [engine_frame.ModuleClaim(i, rel, cs.SupportedLanguage.GO)
           for i, (rel, _p) in enumerate(files) if rel.endswith(cs.EXT_GO)]
-parts = go_engine.go_index(repo, "demo", dict(files), claims, [], None, None)
+parts = go_engine.go_index(repo, "demo", dict(files), claims, [], None, None).parts
 lines = [repr(d._replace(origin=None)) for d in parts.definitions]
 lines += [repr((qn, p.relative_to(repo).as_posix())) for qn, p in parts.modules.items()]
 lines += [repr(item) for item in sorted(parts.parents.items())]

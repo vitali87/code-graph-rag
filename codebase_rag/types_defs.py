@@ -961,7 +961,8 @@ class GoIndexParts(NamedTuple):
     modules and their files, the definitions in registration order, each
     class's parents, each Go module's imports, and Go's own tables (package
     clauses, method signatures, free functions' first results, each Go
-    file's build constraint, by its path from the root)."""
+    file's build constraint, by its path from the root, and each
+    interface's embeds as written, in registration order)."""
 
     modules: Mapping[str, Path]
     definitions: Sequence[EngineDefinition]
@@ -971,8 +972,39 @@ class GoIndexParts(NamedTuple):
     methods: Mapping[str, GoMethodSpec]
     return_types: Mapping[str, str]
     builds: Mapping[str, Expr]
+    interfaces: Mapping[str, GoInterfaceDecl]
     # The names other languages held, which the engine named around.
     held: Sequence[HeldName] = ()
+
+
+# A row the Go engine's interface link writes, as the ingestor takes it: a
+# relationship `(start label, start qn, rel_type, end label, end qn,
+# properties or None)`, each end found by its qualified name, or a node
+# `(label, properties)`.
+type GoLinkRelationship = tuple[
+    str, str, str, str, str, list[tuple[str, PropertyValue]] | None
+]
+type GoLinkNode = tuple[str, list[tuple[str, PropertyValue]]]
+
+
+class GoLinkParts(NamedTuple):
+    """What the Rust engine's join and interface link answer (docs/
+    reports/PHASE3_GO.md, section 3, stages 5 and 6): their rows, in the
+    order Python writes them, the (interface, implementer) pairs go/types
+    proved and those matched by name, each interface's embedded
+    first-party interfaces, the builds each pair holds in, the predeclared
+    names each package declares, the methods each type's build variants
+    hold for it, and the interfaces each build declares again."""
+
+    relationships: Sequence[GoLinkRelationship]
+    nodes: Sequence[GoLinkNode]
+    proven: Sequence[tuple[str, str]]
+    guessed: Sequence[tuple[str, str]]
+    parents: Mapping[str, list[str]]
+    pair_builds: Mapping[tuple[str, str], Expr]
+    shadows: Mapping[str, frozenset[str]]
+    variant_methods: Mapping[str, dict[str, list[str]]]
+    declaration_variants: Mapping[str, tuple[str, ...]]
 
 
 class GoProjectIndex(NamedTuple):

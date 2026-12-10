@@ -1674,6 +1674,10 @@ GO_ENGINE_HANDED_BACK = (
     "The Rust engine's Go index replaced Python's: {modules} modules, "
     "{definitions} definitions"
 )
+GO_ENGINE_LINKED = (
+    "The Rust engine's Go interface link replaced Python's: {relationships} "
+    "relationships, {interfaces} interfaces"
+)
 INDEX_ENGINE_NOT_ON_RUST = (
     "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
     "index it on; {language} indexes on Python"

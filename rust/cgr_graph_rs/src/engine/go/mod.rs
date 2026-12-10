@@ -18,12 +18,20 @@
 //! takes in place of its own (`codebase_rag/go_engine.py`). Step 5 adds the
 //! type checker's driver (`gotypes`), which builds, runs and reads the Go
 //! helper as `frontend.py` does.
+//!
+//! Step 6 adds the interfaces (stages 5 and 6): the type checker's proven
+//! pairs joined by the positions the extraction records, and the interface
+//! link over the index (`link`, on the method sets of `interfaces`), whose
+//! rows and tables a run under the preview takes in place of Python's join
+//! and link.
 
 pub mod builds;
 pub mod extract;
 pub mod gotypes;
 pub mod imports;
 pub mod index;
+pub mod interfaces;
+pub mod link;
 pub mod package;
 pub mod syntax;
 #[cfg(test)]
@@ -291,6 +299,7 @@ impl Engine {
                 let file = extracted.remove(&walk_index)?;
                 summary.definitions = file.definitions;
                 summary.parents = file.parents;
+                summary.type_locations = file.type_locations;
                 summary.imports = file
                     .imports
                     .into_iter()

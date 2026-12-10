@@ -321,7 +321,13 @@ again before the engine's.
   OVERRIDES of each implementer's methods; the links between declarations
   one interface's method set joins (a union-find, so each set is joined as
   a tree); the builds each pair holds in; and `implementers_unknown` on
-  every interface, so a sync clears a mark that no longer holds.
+  every interface, so a sync clears a mark that no longer holds. Python's
+  link finds declarations by name and reads their labels in its one
+  registry, so what another language holds directly under a Go module's
+  name (the C# class above) is a declaration of that Go package to it: an
+  embed, a predeclared name or a build variant may name it. The run hands
+  those to the engine's link at stage 6 (`go_engine.other_definitions`,
+  `link::Others`).
 - **Build constraints** (`builds.py`): the expression parser with its
   limits (depth 100, 1,000 tokens), `all_of`, `any_of` and `negate` with
   their simplifications, and `decide`, which enumerates every known GOOS and

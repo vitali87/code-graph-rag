@@ -46,7 +46,8 @@
 //! docs/reports/PHASE3_GO.md, section 3): each file's definitions are
 //! registered in walk order under the module the claims named, in
 //! `registry` (`register_unique_qn`'s rules), with each class's parents and
-//! each module's imports, and a Go file's own tables (`go::index`). A
+//! each module's imports, where each type is defined (what a type checker's
+//! facts are joined against), and a Go file's own tables (`go::index`). A
 //! file's definitions are registered before the next file's, as pass 2
 //! registers them, and the registration order decides which of two
 //! duplicates takes the plain name.
@@ -76,12 +77,6 @@ const DOT: char = '.';
 /// Between the parts of a path from the root.
 const SLASH: &str = "/";
 
-/// A section no language fills yet: nothing can be put in it. Each
-/// summary's and the index's other sections hold this until a language's
-/// analysis moves to Rust and gives the section its own entries.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unfilled {}
-
 /// A definition a file declares, before the fold names its module: its
 /// name, what it is declared in (an earlier definition of the file, by its
 /// place in the list, or else the module) and the scope names between that
@@ -106,6 +101,20 @@ pub struct Parents {
     pub definition: usize,
     pub parents: Vec<String>,
 }
+
+/// A type a file defines, by its place in the file's definitions, and the
+/// line (from 1) and byte column (from 0) a type checker's facts name it
+/// at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeLocation {
+    pub definition: usize,
+    pub line: usize,
+    pub column: usize,
+}
+
+/// Where a type is defined: its file's path from the root, the line and
+/// the column.
+pub type Position = (String, usize, usize);
 
 /// One import binding: the local name and the name it binds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,9 +146,9 @@ pub struct FileSummary {
     /// The file's imports, by local name: last-wins per module and local
     /// name. The Scala and Rust cross-file passes are their languages' own.
     pub imports: Vec<Import>,
-    /// Where each type is defined. Fills with the type checker's join
-    /// (phase 3, step 6): the first claim per module, line and column holds.
-    pub type_locations: Vec<Unfilled>,
+    /// Where each type is defined, which the type checker's facts are
+    /// joined against: the first claim per file, line and column holds.
+    pub type_locations: Vec<TypeLocation>,
     /// A Go file's own facts, folded into Go's tables.
     pub go: Option<GoFile>,
 }
@@ -172,16 +181,17 @@ pub struct Module {
 /// The project's index, folded from its files' summaries: the modules by
 /// qualified name (`module_qn_to_file_path`), the definitions registered
 /// (`function_registry` and `simple_name_lookup`), each class's parents
-/// (`class_inheritance`), each module's imports (`import_mapping`), and
-/// Go's own tables; each its summaries' section folded by the rule its
-/// field there names.
+/// (`class_inheritance`), each module's imports (`import_mapping`), each
+/// type's qualified name and label by where it is defined
+/// (`go_type_locations`), and Go's own tables; each its summaries' section
+/// folded by the rule its field there names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectIndex {
     pub modules: BTreeMap<String, Module>,
     pub registry: Registry,
     pub parents: BTreeMap<String, Vec<String>>,
     pub imports: BTreeMap<String, Vec<(String, String)>>,
-    pub type_locations: Vec<Unfilled>,
+    pub type_locations: BTreeMap<Position, (String, Label)>,
     pub go: GoIndex,
 }
 
@@ -191,7 +201,9 @@ impl ProjectIndex {
     fn fold(&mut self, module_qn: &str, summary: FileSummary) {
         let mut names: Vec<String> = Vec::with_capacity(summary.definitions.len());
         let mut naturals: Vec<String> = Vec::with_capacity(summary.definitions.len());
+        let mut labels: Vec<Label> = Vec::with_capacity(summary.definitions.len());
         for definition in summary.definitions {
+            labels.push(definition.label);
             let container = definition
                 .container
                 .and_then(|at| names.get(at))
@@ -215,6 +227,13 @@ impl ProjectIndex {
         for parents in summary.parents {
             if let Some(class_qn) = names.get(parents.definition) {
                 self.parents.insert(class_qn.clone(), parents.parents);
+            }
+        }
+        for location in summary.type_locations {
+            if let Some(type_qn) = names.get(location.definition) {
+                self.type_locations
+                    .entry((summary.path.clone(), location.line, location.column))
+                    .or_insert_with(|| (type_qn.clone(), labels[location.definition]));
             }
         }
         // Every module read gets its map, empty or not: a parse resets it.
