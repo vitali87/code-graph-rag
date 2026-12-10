@@ -70,7 +70,7 @@ from . import logs as ls
 from .canonical_graph import difference_in_order
 from .embedded_graph.extension import rust_extension
 from .language_spec import LANGUAGE_SPECS, get_language_for_extension
-from .types_defs import DescribedNode, NodeIdentifier
+from .types_defs import DescribedNode, NodeIdentifier, NodeType
 from .utils.path_utils import (
     cached_relative_path,
     readable_name,
@@ -232,6 +232,39 @@ class GoFileFacts(NamedTuple):
     clause: str | None
     imports: Mapping[str, str] | None
     constraint: str
+
+
+class GoIndexMethod(NamedTuple):
+    """A Go method's file, package (`package_key`), and parameter and result
+    types as declared, one per parameter or result."""
+
+    file: str
+    package: str
+    params: tuple[str, ...]
+    results: tuple[str, ...]
+
+
+class GoIndexInterface(NamedTuple):
+    """A Go interface's embeds as written, its package and its file."""
+
+    embeds: tuple[str, ...]
+    package: str
+    file: str
+
+
+class GoIndex(NamedTuple):
+    """Go's part of the project index, as the Rust engine folds it from every
+    Go file's declarations (docs/reports/PHASE3_GO.md, section 10, step 4):
+    each definition's label, by the name the registry gives it; each simple
+    name's definitions; each method's signature, package and file; each
+    interface's embeds as written, package and file; and each free
+    function's first result."""
+
+    definitions: Mapping[str, NodeType]
+    simple_names: Mapping[str, frozenset[str]]
+    methods: Mapping[str, GoIndexMethod]
+    interfaces: Mapping[str, GoIndexInterface]
+    return_types: Mapping[str, str]
 
 
 class ModuleClaim(NamedTuple):
@@ -429,6 +462,18 @@ class Engine(Protocol):
 
     def go_package_clauses(self, paths: Sequence[Path]) -> list[str | None]: ...
 
+    # Step 4's second part: Go's part of the project index, folded from
+    # each file's declarations in pass 2's order (`GoIndex`).
+    def go_index(
+        self, root: Path, files: Sequence[tuple[str, str]]
+    ) -> tuple[
+        list[tuple[str, str]],
+        list[tuple[str, list[str]]],
+        list[tuple[str, str, str, list[str], list[str]]],
+        list[tuple[str, list[str], str, str]],
+        list[tuple[str, str]],
+    ]: ...
+
     # Step 4's first part: what each Go file states for the project index
     # on its own, `(clause, imports, constraint)` (`GoFileFacts`).
     def go_file_facts(
@@ -564,6 +609,32 @@ def new_ignore_rules(
     extension is from before them."""
     rules_type = getattr(rust_extension(), cs.EG_RUST_IGNORE_RULES, None)
     return None if rules_type is None else rules_type(exclude, unignore)
+
+
+def go_index(repo_path: Path, files: Sequence[tuple[str, str]]) -> GoIndex:
+    """Go's part of the project index for `files`, `(module_qn, rel_path)` in
+    the order pass 2 registers them, as the Rust engine folds it. Raises
+    RuntimeError when the extension is from before step 4, as
+    `go_file_facts` does."""
+    made = engine()
+    if made is None or not hasattr(made, cs.EG_RUST_GO_INDEX):
+        raise RuntimeError(ls.ENGINE_GO_FACTS_UNAVAILABLE)
+    definitions, simple_names, methods, interfaces, return_types = made.go_index(
+        repo_path, files
+    )
+    return GoIndex(
+        definitions={qn: NodeType(label) for qn, label in definitions},
+        simple_names={name: frozenset(qns) for name, qns in simple_names},
+        methods={
+            qn: GoIndexMethod(file, package, tuple(params), tuple(results))
+            for qn, file, package, params, results in methods
+        },
+        interfaces={
+            qn: GoIndexInterface(tuple(embeds), package, file)
+            for qn, embeds, package, file in interfaces
+        },
+        return_types=dict(return_types),
+    )
 
 
 def go_file_facts(

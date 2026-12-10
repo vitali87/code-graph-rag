@@ -5,7 +5,8 @@ docs/reports/PHASE3_GO.md, section 10 (step 2). The plugin's option sets
 every repository holding a previewed language without a test patching the
 build's list. While the engine holds part of Go's analysis, that compares
 the parts it holds (from step 4, each Go file's package clause, imports and
-build constraint in the project index), and finds no difference on a
+build constraint, and the definitions the files declare, in the project
+index), and finds no difference on a
 repository both engines read alike. These tests run a session of
 their own in a child process, as test_engine_modes.py's do.
 """

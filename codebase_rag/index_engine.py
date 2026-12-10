@@ -16,7 +16,9 @@ engine holds part of a previewed language's analysis, Python's passes still
 index its files, and the parts the engine holds are compared with Python's
 where the run hands them on: for Go, from step 4, what each file states for
 the project index on its own (its package clause, imports and build
-constraint).
+constraint), and what the files declare (the definitions and their simple
+names, the methods' signatures, the interfaces' declarations and the free
+functions' first results).
 """
 
 from __future__ import annotations

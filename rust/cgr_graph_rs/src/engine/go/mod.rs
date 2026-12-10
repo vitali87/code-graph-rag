@@ -13,10 +13,15 @@
 //! Step 4 begins with what each file states for the project index on its
 //! own (`facts`): its package clause, its imports, each first-party path
 //! resolved through the repository's `go.mod` files (`module_paths`), and
-//! its build constraint, written as the index writes it.
+//! its build constraint, written as the index writes it. Then what each
+//! file declares (`definitions`), folded into Go's part of the index in the
+//! order pass 2 registers it, receiver methods placed once every type is
+//! known (`index`).
 
 pub mod builds;
+pub mod definitions;
 pub mod facts;
+pub mod index;
 pub mod module_paths;
 pub mod package;
 pub mod source;
@@ -252,6 +257,41 @@ impl Engine {
                 }
             })
             .collect()
+    }
+}
+
+impl Engine {
+    /// Go's part of the project index for `files`, each a module and its
+    /// file's path from `root`, in the order pass 2 registers them: every
+    /// file read and parsed on the pool, then folded in that order
+    /// (`index::fold`). A file that cannot be read declares nothing.
+    pub fn go_index<S: AsRef<str> + Sync>(&self, root: &Path, files: &[(S, S)]) -> index::GoIndex {
+        let paths: Vec<PathBuf> = files
+            .iter()
+            .map(|(_, rel_path)| joined(root, rel_path.as_ref()))
+            .collect();
+        let read = self.go_parse_map(&paths, |file| {
+            file.map(|file| {
+                let tree_root = file.tree.root_node();
+                (
+                    facts::package_clause(tree_root, &file.source).filter(|clause| !clause.is_empty()),
+                    definitions::declarations(tree_root, &file.source),
+                )
+            })
+        });
+        let read: Vec<(Option<String>, definitions::Declarations)> =
+            read.into_iter().map(Option::unwrap_or_default).collect();
+        let go_files: Vec<index::GoFile<'_>> = files
+            .iter()
+            .zip(&read)
+            .map(|((module, rel_path), (clause, declarations))| index::GoFile {
+                module: module.as_ref(),
+                rel_path: rel_path.as_ref(),
+                clause: clause.as_deref(),
+                declarations: declarations.clone(),
+            })
+            .collect();
+        index::fold(root, &go_files)
     }
 }
 

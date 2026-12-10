@@ -666,6 +666,60 @@ impl PyEngine {
         py.detach(|| self.engine.go_package_clauses(&paths))
     }
 
+    /// Go's part of the project index for `files`, `(module_qn, rel_path)`
+    /// pairs in the order pass 2 registers them (`engine::go::index`):
+    /// `(definitions, simple_names, methods, interfaces, return_types)`,
+    /// with definitions as `(qn, label)`, simple names as `(name, qns)`,
+    /// methods as `(qn, file, package, params, results)`, interfaces as
+    /// `(qn, embeds, package, file)` and return types as `(qn, type)`, each
+    /// sorted. The interpreter lock is released meanwhile.
+    #[allow(clippy::type_complexity)]
+    fn go_index(
+        &self,
+        py: Python<'_>,
+        root: PathBuf,
+        files: Vec<(String, String)>,
+    ) -> (
+        Vec<(String, &'static str)>,
+        Vec<(String, Vec<String>)>,
+        Vec<(String, String, String, Vec<String>, Vec<String>)>,
+        Vec<(String, Vec<String>, String, String)>,
+        Vec<(String, String)>,
+    ) {
+        let index = py.detach(|| self.engine.go_index(&root, &files));
+        (
+            index
+                .definitions
+                .into_iter()
+                .map(|(qn, label)| (qn, label.name()))
+                .collect(),
+            index
+                .simple_names
+                .into_iter()
+                .map(|(name, qns)| (name, qns.into_iter().collect()))
+                .collect(),
+            index
+                .methods
+                .into_iter()
+                .map(|(qn, spec)| {
+                    (
+                        qn,
+                        spec.file,
+                        spec.package,
+                        spec.signature.params,
+                        spec.signature.results,
+                    )
+                })
+                .collect(),
+            index
+                .interfaces
+                .into_iter()
+                .map(|(qn, spec)| (qn, spec.embeds, spec.package, spec.file))
+                .collect(),
+            index.return_types.into_iter().collect(),
+        )
+    }
+
     /// What each Go file of `rel_paths` under `root` states for the project
     /// index, in order: `(clause, imports, constraint)`, its package clause
     /// (or None), its import map as `(key, target)` pairs, each first-party

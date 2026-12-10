@@ -28,7 +28,7 @@ enum Wide {
 fn decode(text: &[u8], wide: Wide) -> Option<String> {
     match wide {
         Wide::Utf32 { little } => {
-            if text.len() % 4 != 0 {
+            if !text.len().is_multiple_of(4) {
                 return None;
             }
             text.chunks_exact(4)
@@ -44,7 +44,7 @@ fn decode(text: &[u8], wide: Wide) -> Option<String> {
                 .collect()
         }
         Wide::Utf16 { little } => {
-            if text.len() % 2 != 0 {
+            if !text.len().is_multiple_of(2) {
                 return None;
             }
             let units = text.chunks_exact(2).map(|unit| {

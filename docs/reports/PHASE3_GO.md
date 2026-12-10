@@ -773,8 +773,16 @@ one patch release each, from 0.1.18.
      `go_package`, `imports` and `go_build` lines from them, each map
      re-pointed at its stem's own-language sibling as the run re-points
      every map (#2586).
-   - 4b, the rest of the index: the definitions and their simple names,
-     the receiver methods, the method specs and return types, the parents.
+   - 4b, what the files declare: each file's free functions, types (an
+     interface with its embeds as written and its method specs) and
+     receiver methods, read by the engine from its own parse and folded in
+     pass 2's order with the registry's naming of twins (`@line`, then
+     `_col`, then a slot past the real columns for a method another file
+     declares again), the receiver methods placed on their types once every
+     file's are in; with Go on Rust, `index.txt` takes Go's `definition`,
+     `simple_name`, `go_method`, `go_interface` and `go_return_type` lines
+     from the fold. A Go interface's parents are the interface link's,
+     which step 6 moves, so `inherits` stays Python's until then.
    - Adds: extraction (section 3, stage 4), the fold's sections, the
      receiver methods placed at stage 6, Rust's `index.txt`.
    - Tests: a preview run over every test file that holds Go shows no
@@ -879,6 +887,7 @@ Phase 2 is the baseline: its eight implementation pull requests (#3735 to
 
 | Step | Python ported (lines) | Rust added: code, tests | Differences found |
 |---|---:|---:|---|
+| 4b | `_ingest_all_functions` and `_ingest_classes_and_methods` for Go, with `register_unique_qn`, `ingest_method`, `resolve_deferred_go_methods` and their Go helpers (about 420) | 853, 363 | None over the Go section fixtures, and the standard library's `go/ast`, `go/build`, `go/types`, `net/http`, `cmd/go/internal/load` and `modload` (296 files), nor over the 202 test files that hold Go, `--engine-mode both --engine-preview go`. Superseded by #3944, which hands the same index back into Python's registries |
 | 4a | `discover_go_module_paths`, `resolve_go_import_path` and their two helpers (101), `extract_package_name` (11), `_parse_go_imports` and its two helpers (50), `grammar_bytes` for a wide source (25) | 583, 351 | None over the Go 1.24 standard library's 7,118 files, nor over the 202 test files that hold Go, `--engine-mode both --engine-preview go`; the 13 tests that fail there fail alike without the step, each counting work the extra indexes repeat or needing the type checker's helper built |
 
 Phase 4 is sized from Go's rate. By one count for every language (its

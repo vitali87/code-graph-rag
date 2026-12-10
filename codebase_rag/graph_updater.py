@@ -1776,6 +1776,19 @@ class _HashBaseline(NamedTuple):
     cache_mtime: float
 
 
+class _GoDeclared(NamedTuple):
+    """What the Go files declare, as the project index hand-off writes it:
+    the definitions (every language's) and their simple names, Go's
+    methods' signatures, its interfaces' declarations and its free
+    functions' first results."""
+
+    definitions: Iterable[tuple[str, NodeType]]
+    simple_names: Mapping[str, Iterable[str]]
+    methods: Mapping[str, GoMethodSpec]
+    interfaces: Mapping[str, GoInterfaceDecl]
+    return_types: Mapping[str, str]
+
+
 class _FlowMoves(NamedTuple):
     # The call sites whose callbacks a sync may move (issue #3781): the
     # edited files, those among them whose calls changed, the deleted ones,
@@ -10816,10 +10829,15 @@ class GraphUpdater:
         set: the registries pass 3 resolves calls against.
 
         With Go on the Rust engine (a preview, until Go joins the engine's
-        languages), what each Go file states on its own (its package clause,
-        its imports and its build constraint) is the engine's
+        languages), Go's part of it is the engine's
         (docs/reports/PHASE3_GO.md, section 10, step 4), so `both` compares
-        it with Python's."""
+        it with Python's: what each Go file states on its own (its package
+        clause, its imports and its build constraint), and what the files
+        declare, folded as pass 2 registers it (the definitions and their
+        simple names, the methods' signatures, the interfaces' declarations
+        and the free functions' first results). The parents, the pairs and
+        the builds each pair holds in are Python's until the interface link
+        moves (step 6)."""
         if self.handoff_dir is None:
             return
         dp = self.factory.definition_processor
@@ -10830,28 +10848,95 @@ class GraphUpdater:
             rel_path: canonical_text(dp.go_builds.constraint(rel_path))
             for rel_path in go_module_files(self.repo_path, modules)
         }
+        declared = _GoDeclared(
+            definitions=self.function_registry.items(),
+            simple_names=self.simple_name_lookup,
+            methods=dp.go_methods,
+            interfaces=dp.go_interfaces,
+            return_types=dp.go_function_return_types,
+        )
         if cs.SupportedLanguage.GO in self.rust_languages:
             packages, imports, constraints = self._rust_go_file_facts(modules, imports)
+            declared = self._rust_go_declared(modules)
         write_project_index(
             self.handoff_dir,
             self.repo_path,
             ProjectIndex(
                 modules=modules,
-                definitions=self.function_registry.items(),
-                simple_names=self.simple_name_lookup,
+                definitions=declared.definitions,
+                simple_names=declared.simple_names,
                 imports=imports,
                 parents=dp.class_inheritance,
                 go=GoProjectIndex(
                     packages=packages,
-                    methods=dp.go_methods,
-                    interfaces=dp.go_interfaces,
+                    methods=declared.methods,
+                    interfaces=declared.interfaces,
                     proven=dp.go_proven_pairs,
                     guessed=dp.go_guessed_pairs,
                     pair_builds=dp.go_pair_builds,
-                    return_types=dp.go_function_return_types,
+                    return_types=declared.return_types,
                     constraints=constraints,
                 ),
             ),
+        )
+
+    def _go_modules(self, modules: Mapping[str, Path]) -> list[tuple[str, str]]:
+        """Each Go module of the index and its file's path from the root, in
+        the order pass 2 registered them."""
+        return [
+            (module_qn, cached_relative_path(path, self.repo_path).as_posix())
+            for module_qn, path in modules.items()
+            if module_language(path) == cs.SupportedLanguage.GO
+        ]
+
+    def _rust_go_declared(self, modules: Mapping[str, Path]) -> _GoDeclared:
+        """What the Go files declare as the Rust engine folds it, beside what
+        every other language's files registered.
+
+        A definition is Go's when the longest module its qualified name
+        starts with is a Go module: a receiver method sits under its type,
+        in the type's module.
+        """
+        go_modules = self._go_modules(modules)
+        found = engine_frame.go_index(self.repo_path, go_modules)
+        go_qns = {module_qn for module_qn, _ in go_modules}
+
+        def held_by_python(qn: str) -> bool:
+            prefix = qn
+            while (cut := prefix.rfind(cs.SEPARATOR_DOT)) > 0:
+                prefix = prefix[:cut]
+                if prefix in modules:
+                    return prefix not in go_qns
+            return True
+
+        definitions = [
+            (qn, label)
+            for qn, label in self.function_registry.items()
+            if held_by_python(qn)
+        ]
+        definitions.extend(found.definitions.items())
+        simple_names: dict[str, set[str]] = {
+            name: {qn for qn in qns if held_by_python(qn)}
+            for name, qns in self.simple_name_lookup.items()
+        }
+        for name, qns in found.simple_names.items():
+            simple_names.setdefault(name, set()).update(qns)
+        return _GoDeclared(
+            definitions=definitions,
+            simple_names=simple_names,
+            methods={
+                qn: GoMethodSpec(
+                    GoSignature(method.params, method.results),
+                    method.package,
+                    method.file,
+                )
+                for qn, method in found.methods.items()
+            },
+            interfaces={
+                qn: GoInterfaceDecl(interface.embeds, interface.package, interface.file)
+                for qn, interface in found.interfaces.items()
+            },
+            return_types=found.return_types,
         )
 
     def _rust_go_file_facts(
@@ -10867,11 +10952,7 @@ class GraphUpdater:
         run re-points every map once pass 2 is done (#2586), on a copy of the
         import state, so the run's own maps stay as they are.
         """
-        go_modules = [
-            (module_qn, cached_relative_path(path, self.repo_path).as_posix())
-            for module_qn, path in modules.items()
-            if module_language(path) == cs.SupportedLanguage.GO
-        ]
+        go_modules = self._go_modules(modules)
         facts = engine_frame.go_file_facts(
             self.repo_path, self.project_name, [rel for _, rel in go_modules]
         )

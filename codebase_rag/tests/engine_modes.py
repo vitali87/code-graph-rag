@@ -50,8 +50,8 @@ compares every repository holding one. A module flag of this process: a
 `cgr` a test starts runs without it. While the engine holds part of a
 previewed language's analysis, its Rust side is Python's passes for the
 rest, so the preview compares the parts the engine holds: for Go, from
-step 4, each file's package clause, imports and build constraint in the
-project index.
+step 4, each file's package clause, imports and build constraint, and the
+definitions the files declare, in the project index.
 
 `@pytest.mark.index_engine("go=python")` sets one test's selection over the
 mode's, for an internals test that must stay on Python until it is
