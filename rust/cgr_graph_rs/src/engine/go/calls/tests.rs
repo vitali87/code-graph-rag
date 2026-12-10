@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::view::SiteFacts;
 use super::{CallInputs, Calls, Property, Row};
@@ -49,6 +49,19 @@ fn calls_holding(
     files: &[(&str, &str)],
     facts: &SiteFacts,
     held: &[(&str, &str)],
+) -> Calls {
+    calls_after(threads, name, files, facts, held, |_| {})
+}
+
+/// `calls_holding`, with `between` run on the root once the files are
+/// indexed and linked, before their calls are walked.
+fn calls_after(
+    threads: usize,
+    name: &str,
+    files: &[(&str, &str)],
+    facts: &SiteFacts,
+    held: &[(&str, &str)],
+    between: impl FnOnce(&Path),
 ) -> Calls {
     let scratch = Scratch::new(name);
     for (rel, text) in files {
@@ -115,6 +128,7 @@ fn calls_holding(
         checked_files: &checked,
     };
     let paths: Vec<String> = files.iter().map(|(rel, _)| (*rel).to_owned()).collect();
+    between(&root);
     engine.go_calls(&call_inputs, &paths)
 }
 
@@ -801,4 +815,40 @@ fn a_bare_call_finds_what_another_language_holds_under_its_module_s_name() {
     );
     assert!(edges(&alone)
         .contains(&"proj.Core.Util.Use -CALLS-> proj.Core.Util.Helper [exact]".to_owned()));
+}
+
+// A file read when the run hashed it and out of reach by stage 7 has no
+// calls, and is named so the run marks it to be read again (#3950 review).
+
+#[test]
+fn a_file_it_cannot_read_again_is_named_unreadable() {
+    let files = [
+        ("p/a.go", "package p\n\nfunc helper() {}\n"),
+        ("p/b.go", "package p\n\nfunc Use() {\n\thelper()\n}\n"),
+        ("p/c.go", "package p\n\nfunc Other() {\n\thelper()\n}\n"),
+    ];
+    let found = calls_after(
+        2,
+        "unreadable",
+        &files,
+        &SiteFacts::default(),
+        &[],
+        |root| {
+            let blocked = root.join("p/b.go");
+            fs::remove_file(&blocked).unwrap();
+            fs::create_dir(&blocked).unwrap();
+        },
+    );
+
+    assert_eq!(found.unreadable, vec!["p/b.go".to_owned()]);
+    let walked: Vec<&str> = found.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(walked, ["p/a.go", "p/c.go"]);
+    assert!(has(
+        &found,
+        "proj.p.c.Other -CALLS-> proj.p.a.helper [exact]"
+    ));
+    assert!(!edges(&found)
+        .iter()
+        .any(|edge| edge.starts_with("proj.p.b.")));
+    assert!(calls("readable", &files).unreadable.is_empty());
 }

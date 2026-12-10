@@ -1027,10 +1027,12 @@ class GoFileCalls(NamedTuple):
 
 class GoCallParts(NamedTuple):
     """The Rust engine's call pass for a run: each Go file's walk, in walk
-    order, and the rows the callable flow's finalize writes after them."""
+    order, the rows the callable flow's finalize writes after them, and the
+    files it could not read again, whose calls are missing."""
 
     files: Sequence[GoFileCalls]
     flow_rows: Sequence[GoCallRow]
+    unreadable: Sequence[str]
 
 
 class GoProjectIndex(NamedTuple):

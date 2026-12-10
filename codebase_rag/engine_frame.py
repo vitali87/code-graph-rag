@@ -506,7 +506,8 @@ class Engine(Protocol):
 
     # Go's calls (phase 3, step 7; go_engine.py): stage 7 on the index the
     # link ran on, for the run's Go files in walk order, given the type
-    # checker's exact and external call sites and the files it checked.
+    # checker's exact and external call sites and the files it checked;
+    # last, the paths it could not read again.
     def go_calls(
         self,
         index: GoIndexHandle,
@@ -514,7 +515,7 @@ class Engine(Protocol):
         calls: Sequence[tuple[str, int, int, str, str, int, int]],
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
-    ) -> tuple[list[RawGoFileCalls], list[GoCallRow]]: ...
+    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str]]: ...
 
     # The Go type checker's driver (phase 3, step 5; go_type_checker.py),
     # which nothing a user runs calls yet: `run_go_frontend` once `go` is

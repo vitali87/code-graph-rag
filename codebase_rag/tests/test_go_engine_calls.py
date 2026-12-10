@@ -22,6 +22,7 @@ the I/O group on, no run asks for them.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -34,6 +35,7 @@ from codebase_rag import constants as cs
 from codebase_rag import engine_frame, go_engine, index_engine
 from codebase_rag.capture import ALL_ENABLED
 from codebase_rag.config import settings
+from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.go_frontend import go_frontend_available
 from codebase_rag.tests.test_engine_go import _go_snippets
@@ -508,6 +510,47 @@ class TestTheRunTakesTheEnginesCalls:
         Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
 
         assert called.made == []
+
+    def test_a_file_it_cannot_read_again_is_marked_for_the_next_sync(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls
+    ) -> None:
+        # Read by the hash pass, out of reach by stage 7: its calls are
+        # missing, so its unchanged hash must not let the next sync skip it
+        # (PR #3950 review). Only this test's own run: `--engine-mode both`
+        # indexes the repository again.
+        repo = _write(tmp_path / "repo", CALL_CORNERS["passed_sibling"])
+        caller = repo / "p" / "b.go"
+        text = caller.read_bytes()
+        real = GraphUpdater._run_go_calls_on_the_engine
+        blocked: list[Path] = []
+
+        def out_of_reach(updater: GraphUpdater, paths: list[Path]) -> None:
+            if blocked:
+                real(updater, paths)
+                return
+            blocked.append(caller)
+            caller.unlink()
+            caller.mkdir()
+            try:
+                real(updater, paths)
+            finally:
+                caller.rmdir()
+                caller.write_bytes(text)
+
+        monkeypatch.setattr(GraphUpdater, "_run_go_calls_on_the_engine", out_of_reach)
+
+        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        hashes = json.loads(
+            (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                encoding=cs.ENCODING_UTF8
+            )
+        )
+        assert hashes["p/b.go"] == cs.HASH_CACHE_UNREADABLE
+        assert hashes["p/a.go"] != cs.HASH_CACHE_UNREADABLE
+        (found,) = called.of(rust)
+        assert found.unreadable == ["p/b.go"]
+        assert [file.path for file in found.files] == ["p/a.go"]
 
 
 def _engine_calls(repo: Path, threads: int) -> GoCallParts:

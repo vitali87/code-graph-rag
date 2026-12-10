@@ -865,7 +865,8 @@ impl PyEngine {
     /// type-checked. Crosses as one `(path, module_qn, rows, unresolved)`
     /// per file read, then the rows the callable flow's finalize writes,
     /// each row `(start label, start qn, rel_type, end label, end qn,
-    /// [(key, value), ...])` in the order Python emits them.
+    /// [(key, value), ...])` in the order Python emits them, then the paths
+    /// that could not be read again.
     /// The interpreter lock is released meanwhile. Raises `RuntimeError`
     /// before `go_link` has run on the index.
     #[allow(clippy::type_complexity)]
@@ -941,7 +942,7 @@ impl PyEngine {
                 unresolved,
             ))?;
         }
-        (files, rows_tuple(&found.flow_rows)?).into_pyobject(py)
+        (files, rows_tuple(&found.flow_rows)?, found.unreadable).into_pyobject(py)
     }
 
     /// `read_package_clause(path)` for each Go file of `paths`, in order.

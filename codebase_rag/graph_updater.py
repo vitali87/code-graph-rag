@@ -10950,6 +10950,22 @@ class GraphUpdater:
         go_engine.hand_back_calls(
             found, self.factory.import_processor.unresolved_references, self._sink
         )
+        self._mark_unreadable_for_retry(found.unreadable)
+
+    def _mark_unreadable_for_retry(self, keys: Sequence[str]) -> None:
+        """Mark files a stage after the hash pass could not read in the hash
+        cache the run publishes, as the hash pass marks its own: their rows
+        are missing, and their unchanged hash would let the next sync skip
+        them for good (CodeRabbit, PR #3950). A file gone since keeps its
+        hash, so the next sync finds it deleted."""
+        if not keys or self._pending_hash_cache is None:
+            return
+        _cache_path, new_hashes = self._pending_hash_cache
+        marked = [key for key in keys if not _vanished(self.repo_path / key)]
+        for key in marked:
+            new_hashes[key] = cs.HASH_CACHE_UNREADABLE
+        if marked:
+            logger.warning(ls.INCREMENTAL_UNREADABLE_RETRY, count=len(marked))
 
     def _reingest_target(self, raw: Path | str) -> tuple[str, Path]:
         """(relative posix key, absolute path) for a file inside the repo.
