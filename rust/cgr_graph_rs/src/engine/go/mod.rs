@@ -8,9 +8,11 @@
 //! constraints (`builds`, a port of `parsers/go/builds.py`); and the package
 //! clause (`package`), the two things `editing/rename.py` asks of a Go file
 //! without parsing it. Each answers exactly as the Python it ports, on any
-//! number of threads.
+//! number of threads. Step 5 adds the type checker's driver (`gotypes`),
+//! which builds, runs and reads the Go helper as `frontend.py` does.
 
 pub mod builds;
+pub mod gotypes;
 pub mod package;
 pub mod syntax;
 #[cfg(test)]

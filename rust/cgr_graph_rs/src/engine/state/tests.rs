@@ -103,6 +103,54 @@ fn json_nesting_stops_where_python_s_does_and_never_exhausts_the_stack() {
 }
 
 #[test]
+fn a_whole_document_decodes_as_json_loads_decodes_it() {
+    use json::{document, Node};
+    let found = document(r#" {"a": [1, -0, 2.5, true, null, "x", {}], "a": {"b": []}} "#);
+    let Ok(Node::Object(members)) = found else {
+        panic!("{found:?}");
+    };
+    assert_eq!(members.len(), 2);
+    assert_eq!(
+        members[0].1,
+        Node::Array(vec![
+            Node::Int("1".into()),
+            Node::Int("-0".into()),
+            Node::Float(2.5),
+            Node::Bool(true),
+            Node::Null,
+            Node::Str(Some("x".into())),
+            Node::Object(Vec::new()),
+        ])
+    );
+    assert_eq!(
+        members[1].1,
+        Node::Object(vec![(Some("b".into()), Node::Array(Vec::new()))])
+    );
+    // An int is kept as its digits, past what a float holds exactly.
+    assert_eq!(
+        document("9007199254740993").unwrap(),
+        Node::Int("9007199254740993".into())
+    );
+    for refused in [
+        "",
+        "[1,]",
+        "{\"a\" 1}",
+        "[1] [2]",
+        "\u{feff}[]",
+        "[\"\t\"]",
+        "{\"a\": }",
+    ] {
+        assert!(document(refused).is_err(), "{refused:?}");
+    }
+    let digits = "1".repeat(json::INT_MAX_STR_DIGITS + 1);
+    assert!(document(&digits).is_err());
+    let top = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    assert!(document(&top(json::MAX_NESTING)).is_ok());
+    assert!(document(&top(json::MAX_NESTING + 1)).is_err());
+    assert!(document(&top(1_000_000)).is_err());
+}
+
+#[test]
 fn floats_are_written_as_repr_writes_them() {
     for (value, repr) in [
         (0.0, "0.0"),
@@ -688,4 +736,63 @@ fn single_file_under_unreadable_parent_is_unreadable_not_gone() {
     assert!(changes.deleted.is_empty());
     assert!(changes.unreadable.contains("pkg/a.py"));
     assert_eq!(changes.hashes.get("pkg/a.py").map(String::as_str), Some(UNREADABLE));
+}
+
+#[cfg(unix)]
+#[test]
+fn single_file_that_can_never_be_read_again_is_gone() {
+    use std::os::unix::fs::symlink;
+
+    // A dangling link where the file was, and a file where its folder was:
+    // gone for good, as `vanished` judges any path (#3943 review).
+    for (name, replace) in [
+        ("single-dangling", true),
+        ("single-parent-a-file", false),
+    ] {
+        let scratch = Scratch::new(name);
+        let pkg = scratch.0.join("pkg");
+        fs::create_dir(&pkg).unwrap();
+        let target = pkg.join("a.py");
+        fs::write(&target, "def a():\n    return 1\n").unwrap();
+        let hash = md5_file(&target).unwrap();
+        let cache_path = scratch.0.join("hashes.json");
+        let mut old = Entries::new();
+        old.insert("pkg/a.py".to_owned(), hash);
+        publish_hash_cache(&cache_path, &old, now()).unwrap();
+        if replace {
+            fs::remove_file(&target).unwrap();
+            symlink(scratch.0.join("nowhere.py"), &target).unwrap();
+        } else {
+            fs::remove_dir_all(&pkg).unwrap();
+            fs::write(&pkg, "not a folder\n").unwrap();
+        }
+
+        let base = baseline(BaselineInputs {
+            cache_path: &cache_path,
+            force: false,
+            single: true,
+            cache_dead: false,
+            project_mismatch: false,
+            parser_changed: false,
+            stale: BTreeSet::new(),
+        });
+        let changes = Engine::new(1)
+            .unwrap()
+            .changes(
+                &base,
+                ChangeInputs {
+                    repo: scratch.0.as_os_str(),
+                    single: Some(SingleTarget {
+                        path: target.clone(),
+                        key: Some("pkg/a.py".to_owned()),
+                    }),
+                    graph_paths: None,
+                },
+                &no_rules(),
+            )
+            .unwrap();
+
+        assert_eq!(changes.gone.as_deref(), Some("pkg/a.py"), "{name}");
+        assert!(!changes.unreadable.contains("pkg/a.py"), "{name}");
+    }
 }

@@ -96,6 +96,23 @@ pub(super) fn walk_kind(entry: &DirEntry, root: &WalkRoot) -> Option<Kind> {
     Some(Kind::judged(kind, || entry.path(), Some(root)))
 }
 
+/// `is_junction_left_out(path, root)`: whether a walk of the repository at
+/// `root` leaves the entry at `path` out as a junction (one outside the
+/// root, or naming a folder entered on the way down), where CPython types
+/// it a folder. Always false off Windows, where no entry is a junction.
+#[cfg(not(windows))]
+pub(super) fn is_junction_left_out(_path: &Path, _root: &WalkRoot) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub(super) fn is_junction_left_out(path: &Path, root: &WalkRoot) -> bool {
+    let junction = windows::attributes_and_tag(path).is_some_and(|(attributes, tag)| {
+        attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && tag == IO_REPARSE_TAG_MOUNT_POINT
+    });
+    junction && junction_entered(path, root) != Some(true)
+}
+
 /// The kind of the entry at `path`, `None` when it cannot be read.
 pub(super) fn lstat_kind(path: &Path) -> Option<Kind> {
     let kind = fs::symlink_metadata(path).ok()?.file_type();
