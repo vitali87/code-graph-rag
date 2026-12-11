@@ -5996,4 +5996,18 @@ class FlowProcessor:
         )
         if info is None or info[1].startswith(_BUILTIN_QN_PREFIX):
             return None
-        return info
+        return self._own_family_definition(info)
+
+    def _own_family_definition(self, callee: tuple[str, str]) -> tuple[str, str]:
+        # A name resolves to whatever holds it, and another language's
+        # definition can hold the natural name of the caller's own: Go's
+        # `Helper()` beside a C# class `Helper` of `namespace Util` binds the
+        # class, whose `@line` variant Go's function is (issue #3954). The
+        # call means its own family's definitions, and the flow is read under
+        # one definition, so it binds the first of them with its label, as
+        # the call pass reads one (`CallProcessor._defined_qn`).
+        registry = self._resolver.function_registry
+        own = registry.variants(callee[1])
+        if callee[1] in own or (kind := registry.get(own[0])) is None:
+            return callee
+        return cs.NodeLabel(kind.value), own[0]

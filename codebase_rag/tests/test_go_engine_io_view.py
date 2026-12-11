@@ -75,6 +75,25 @@ _CONNECT_GEN = (
     "}\n"
 )
 
+_HELPER_WRITES = (
+    'package util\n\nimport "os"\n\n'
+    "func Helper(s string) {\n"
+    '\tos.WriteFile("held.txt", []byte(s), 0o600)\n}\n\n'
+    'func Use() {\n\tHelper(os.Getenv("A"))\n}\n'
+)
+_OTHER_CALLS_HELPER = (
+    'package util\n\nimport "os"\n\nfunc Other() {\n\tHelper(os.Getenv("B"))\n}\n'
+)
+
+
+def _go_build_writing(tag: str) -> str:
+    return (
+        f'//go:build {tag}\n\npackage util\n\nimport "os"\n\n'
+        "func (T) M(s string) {\n"
+        f'\tos.WriteFile("{tag}.txt", []byte(s), 0o600)\n}}\n'
+    )
+
+
 IO_CORNERS: dict[str, dict[str, str]] = {
     "reads_and_writes": {
         "s/s.go": (
@@ -207,24 +226,47 @@ IO_CORNERS: dict[str, dict[str, str]] = {
     # `Core.cs`'s `namespace Util` holds `demo.Core.Util.Helper` under Go's
     # module of `Core/Util.go`, so Go's `Helper` is its `@line` variant, a
     # caller that writes and a callee another file of the package hands a
-    # value; `Use`'s `Helper(...)`, in its own file, names the C# class, as
-    # Python's one registry does (step 4's naming, step 7's calls).
+    # value; `Use`'s `Helper(...)`, in its own file, resolves to the C#
+    # class, as Python's one registry does (step 4's naming, step 7's
+    # calls), and its flow binds Go's own first variant (#3954).
     "held_names": {
         "Core.cs": "namespace Util {\n    public class Helper {}\n}\n",
+        "Core/Util.go": _HELPER_WRITES,
+        "Core/x.go": _OTHER_CALLS_HELPER,
+    },
+    # `Core.py`, walked before `Core/Util.go`, holds the plain name with a
+    # Python method: Go's `Helper` takes `@5` beside it.
+    "held_by_a_python_method": {
+        "Core.py": "class Util:\n    def Helper(self, s):\n        return s\n",
+        "Core/Util.go": _HELPER_WRITES,
+        "Core/x.go": _OTHER_CALLS_HELPER,
+    },
+    # Python's `def M` of `Core/Util/T.py` holds `demo.Core.Util.T.M`, so
+    # each build's method `M` takes a variant of it, the Linux one first.
+    "builds_beside_python": {
+        "Core/Util/T.py": "def M(s):\n    return s\n",
         "Core/Util.go": (
-            'package util\n\nimport "os"\n\n'
-            "func Helper(s string) {\n"
-            '\tos.WriteFile("held.txt", []byte(s), 0o600)\n}\n\n'
-            'func Use() {\n\tHelper(os.Getenv("A"))\n}\n'
+            'package util\n\nimport "os"\n\ntype T struct{}\n\n'
+            'func Use(t T) {\n\tt.M(os.Getenv("A"))\n}\n'
         ),
-        "Core/x.go": (
-            'package util\n\nimport "os"\n\n'
-            'func Other() {\n\tHelper(os.Getenv("B"))\n}\n'
-        ),
+        "Core/t_linux.go": _go_build_writing("linux"),
+        "Core/t_windows.go": _go_build_writing("windows"),
     },
 }
 _HELD_CLASS = "demo.Core.Util.Helper"
 _HELD_FUNCTION = f"{_HELD_CLASS}@5"
+# Each corner whose Go call names what another language holds: the holder,
+# Go's own first definition under its name, and the file that one writes.
+_HELD_CORNERS: dict[str, tuple[str, str, str]] = {
+    "held_names": (_HELD_CLASS, _HELD_FUNCTION, "held.txt"),
+    "held_by_a_python_method": (_HELD_CLASS, _HELD_FUNCTION, "held.txt"),
+    "builds_beside_python": ("demo.Core.Util.T.M", "demo.Core.Util.T.M@7", "linux.txt"),
+}
+_EDITED_BESIDE_A_HOLDER = [
+    (corner, edited)
+    for corner in sorted(_HELD_CORNERS)
+    for edited in sorted(IO_CORNERS[corner])
+]
 
 
 @pytest.fixture(autouse=True)
@@ -281,6 +323,16 @@ def _io_lines(graph: list[str]) -> list[str]:
     return [line for line in graph if any(rel in line for rel in _IO_RELATIONSHIPS)]
 
 
+def _flows_through(lines: list[str], written: str, through: str) -> bool:
+    # `Use`'s environment variable reaches the file through `through`.
+    return any(
+        '"resource::ENV::A"' in line
+        and f'"resource::FILE::{written}"' in line
+        and f'"through":["{through}"]' in line
+        for line in lines
+    )
+
+
 @pytest.mark.usefixtures("go_previewed")
 class TestTheIoGroupsViewIsPythons:
     @pytest.mark.parametrize("corner", sorted(IO_CORNERS))
@@ -320,6 +372,49 @@ class TestTheIoGroupsViewIsPythons:
             cs.RelationshipType.FLOWS_TO,
         }, _io_lines(python.graph)
         _assert_same(python, rust)
+
+    @pytest.mark.parametrize("corner", sorted(_HELD_CORNERS))
+    def test_a_go_call_of_a_held_name_flows_into_gos_own_first_definition(
+        self, corner: str, tmp_path: Path
+    ) -> None:
+        # The call means Go's own definitions, never another language's
+        # namesake holding their natural name (#3954): its flow binds Go's
+        # first, as the call pass reads what is under one definition, and
+        # the value `Use` hands it reaches what that one writes.
+        holder, own, written = _HELD_CORNERS[corner]
+        repo = _write(tmp_path / "repo", IO_CORNERS[corner])
+
+        python, rust = _both(repo, tmp_path)
+
+        for indexed in (python, rust):
+            lines = _io_lines(indexed.graph)
+            assert not [line for line in lines if f'"{holder}"' in line], lines
+            assert _flows_through(lines, written, own), lines
+        _assert_same(python, rust)
+
+    @pytest.mark.parametrize("how", ["sync", "reingest"])
+    @pytest.mark.parametrize(("corner", "edited"), _EDITED_BESIDE_A_HOLDER)
+    def test_after_an_edit_beside_a_holder(
+        self, corner: str, edited: str, how: str, tmp_path: Path
+    ) -> None:
+        # Each file edited alone, so the holder or Go's definitions are read
+        # back from the graph, or re-parsed, before Go's calls are walked.
+        _holder, own, written = _HELD_CORNERS[corner]
+        files = IO_CORNERS[corner]
+        repo = incremental._repo(tmp_path / "repo", files)
+        python, rust = incremental._synced(repo, tmp_path)
+        comment = "# edited\n" if edited.endswith(cs.EXT_PY) else "// edited\n"
+
+        incremental._write(repo, {edited: files[edited] + comment})
+        for synced in (python, rust):
+            if how == "sync":
+                synced.run()
+            else:
+                synced.reingest([edited], [])
+
+        assert _flows_through(_io_lines(rust.graph), written, own)
+        incremental._assert_engines_agree(python, rust)
+        incremental._assert_fresh(rust, tmp_path / "fresh")
 
     def test_on_every_go_snippet_the_tests_write(
         self, tmp_path: Path, called: Calls

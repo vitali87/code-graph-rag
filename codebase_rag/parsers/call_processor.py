@@ -4022,19 +4022,22 @@ class CallProcessor:
         tree by its span, walked as `_ingest_function_calls` walks one, with
         the engine's local types and parameter slots, and the callee of each
         call answered from the engine's table for it. A caller whose walk
-        fails costs its own edges, as in the call pass (#3173)."""
+        fails costs its own edges, as in the call pass (#3173). Its calls
+        resolve among Go's own definitions, as Go's call pass resolves them
+        (issue #3954)."""
         self._call_file = file_path
         try:
-            for caller in callers:
-                node = find_caller(root_node, caller)
-                if node is None:
-                    continue
-                try:
-                    self._walk_engine_caller(node, caller, module_qn)
-                except Exception as e:
-                    self._record_caller_failure(
-                        ls.CALLER_CALLS_FAILED, caller.qualified_name, e
-                    )
+            with self._resolver.function_registry.in_language(cs.SupportedLanguage.GO):
+                for caller in callers:
+                    node = find_caller(root_node, caller)
+                    if node is None:
+                        continue
+                    try:
+                        self._walk_engine_caller(node, caller, module_qn)
+                    except Exception as e:
+                        self._record_caller_failure(
+                            ls.CALLER_CALLS_FAILED, caller.qualified_name, e
+                        )
         finally:
             self._call_file = None
 
