@@ -11159,9 +11159,9 @@ class GraphUpdater:
         types, method sets, package clauses and type locations), and prunes
         a re-parsed file's return types. Not when the Rust engine walks Go's
         calls: it re-reads every walked Go file on every run, so its index is
-        a fresh one's (docs/reports/PHASE3_GO.md, section 4). With the I/O
-        group on, Python's call pass walks Go until step 9 and reads them."""
-        return not self._go_on_the_engine() or self._io_group_on()
+        a fresh one's (docs/reports/PHASE3_GO.md, section 4). Where Python's
+        call pass walks Go (`_python_walks_go_calls`), it reads them."""
+        return not self._go_on_the_engine() or self._python_walks_go_calls()
 
     def _go_siblings(
         self, keys: Iterable[str], eligible_by_key: Mapping[str, Path]

@@ -47,9 +47,9 @@ one's method owners, from the pairs Python reads in the graph (#3781).
 
 Python's pass 2 still writes Go's definition rows and its IMPORTS rows from
 the engine's index, and the shared type-edge pass and the I/O group's walks
-still read Go's trees in Python; with the I/O group on, Python's call pass
-walks Go too, and reads Go's tables back on a sync, until step 9. With no
-preview nothing here runs.
+still read Go's trees in Python. With the I/O group on, until step 9, or a
+`[[string_calls]]` dispatcher declared, Python's call pass walks Go too, and
+reads Go's tables back on a sync. With no preview nothing here runs.
 """
 
 from __future__ import annotations

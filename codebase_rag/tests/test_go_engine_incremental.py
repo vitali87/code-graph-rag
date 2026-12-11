@@ -39,6 +39,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.go_frontend import go_frontend_available
+from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
 from codebase_rag.services import IngestorProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.test_go_engine_index import _embedded_graph
@@ -147,6 +148,10 @@ _IMPORTED_RESULT = {
         "\treturn pgf.Cursor().Preorder(1) + first().Preorder(2)\n}\n"
     ),
 }
+
+# A dispatcher `.cgr.toml` declares; no corner calls it, so it changes no
+# edge, only which pass walks Go's calls.
+_STRING_CALLS = '[[string_calls]]\ncallee = "callProc"\narg_index = 0\n'
 
 SYNC_CORNERS: dict[str, Corner] = {
     "method_beside_its_type": (
@@ -803,6 +808,26 @@ class TestGosSyncFixesOnTheEngine:
 
         assert rust.held in read_back
         assert rust.held not in restored
+        _assert_engines_agree(python, rust)
+        _assert_fresh(rust, tmp_path / "fresh")
+
+    @pytest.mark.parametrize("corner", sorted(SYNC_CORNERS))
+    def test_with_a_string_dispatcher_declared(
+        self, corner: str, tmp_path: Path, called: Calls
+    ) -> None:
+        # Python's call pass walks Go then, for the edges to what a string
+        # names (PR #3950 review), as it does with the I/O group on, so it
+        # reads Go's tables back as it does there.
+        files, edit = SYNC_CORNERS[corner]
+        repo = _repo(tmp_path / "repo", {**files, STRING_CALL_CONFIG: _STRING_CALLS})
+        python, rust = _synced(repo, tmp_path)
+
+        _write(repo, edit)
+        python.run()
+        rust.run()
+
+        assert rust.held is not None
+        assert called.of(rust.held) == []
         _assert_engines_agree(python, rust)
         _assert_fresh(rust, tmp_path / "fresh")
 
