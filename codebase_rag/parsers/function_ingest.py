@@ -1631,14 +1631,21 @@ class FunctionIngestMixin:
                 parameter_type_sink=self.pending_parameter_types,
             )
             if method_qn is not None:
+                location = FunctionLocation(
+                    label=cs.NodeLabel.METHOD.value,
+                    qualified_name=method_qn,
+                    container_qn=container_qn,
+                )
+                # Keyed at the declaration as well, as a plain function is:
+                # the call pass and a type declared in the body find their
+                # method there. Rebuilt from the receiver instead, a second
+                # build's copy (`T.M@3`) was taken for the first's `T.M`
+                # (issue #3951).
+                self.function_locations[
+                    function_span_key(entry.module_qn, entry.method_node)
+                ] = location
                 self._register_go_name_alias(
-                    entry.module_qn,
-                    entry.method_node,
-                    FunctionLocation(
-                        label=cs.NodeLabel.METHOD.value,
-                        qualified_name=method_qn,
-                        container_qn=container_qn,
-                    ),
+                    entry.module_qn, entry.method_node, location
                 )
                 rel_file = go_utils.rel_file(entry.file_path, self.repo_path)
                 self.go_methods[method_qn] = go_interfaces.GoMethodSpec(
@@ -2726,7 +2733,11 @@ class FunctionIngestMixin:
         # (module.Type.Method); identity resolution alone gives the
         # receiver-dropping module.Method, a phantom, so a local type
         # declared in the method body would fall back to the module instead
-        # of its true lexical parent.
+        # of its true lexical parent. The method registers only after every
+        # file, so the span carries the parent to the deferred link, which
+        # reads the method's own record: a second build's copy (`T.M@3`),
+        # and a receiver type in a file parsed later than this one, are
+        # beyond the name rebuilt here (issue #3951).
         if (
             language == cs.SupportedLanguage.GO
             and go_utils.is_receiver_method(current)
@@ -2738,7 +2749,7 @@ class FunctionIngestMixin:
             return (
                 cs.NodeLabel.METHOD,
                 f"{container_qn}{cs.SEPARATOR_DOT}{method_name}",
-                None,
+                function_span_key(module_qn, current),
             )
         # Reuse the enclosing function's REGISTERED identity when its span is
         # claimed: structural re-derivation produces the pre-claim qn (an

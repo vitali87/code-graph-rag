@@ -61,6 +61,7 @@ from .language_spec import (
     get_language_spec,
     sql_object_reference_name,
 )
+from .name_partners import DiscardingIngestor, NamePartners
 from .parser_fingerprint import compute_parser_fingerprint
 from .parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
 from .parsers import utils as parser_utils
@@ -5145,6 +5146,9 @@ class GraphUpdater:
         # into files that were not re-parsed still resolve and their edges are
         # re-emitted. Without this, editing one file drops cross-file CALLS /
         # INSTANTIATES into any unchanged file (issue #532, outbound half).
+        # Read back below, as entries: the hold kept them through the
+        # definition pass and the deferred Go methods only.
+        self.function_registry.hold_unparsed(frozenset())
         if not isinstance(self.ingestor, QueryProtocol):
             return
         self._go_clauses_read.clear()
@@ -7413,6 +7417,133 @@ class GraphUpdater:
             }
         )
 
+    def _read_definition_rows(self) -> list[ResultRow]:
+        """Every definition the graph stores for this project, by qualified
+        name and file; none on a full build, which re-parses every file.
+
+        Read before any stale subtree is deleted: a failed read must leave
+        the old subtrees and the edges into them. It raises, since unread,
+        a re-parsed definition takes a name an unchanged one holds under a
+        completed hash commit, and the rehydration it stands in for aborts
+        an incremental run too.
+        """
+        if self._is_full_build or not isinstance(self.ingestor, QueryProtocol):
+            return []
+        return self._registered_rows(
+            self._owned_rows(
+                self.ingestor.fetch_all(
+                    cs.CYPHER_PROJECT_DEFINITION_QNS,
+                    {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT},
+                ),
+                cs.KEY_QUALIFIED_NAME,
+            )
+        )
+
+    def _name_partner_keys(
+        self,
+        partners: NamePartners,
+        entries: Sequence[tuple[Path, str, bool, bytes]],
+        eligible_by_key: Mapping[str, Path],
+    ) -> set[str]:
+        """The unchanged files whose names the files the run edits, adds,
+        deletes or renames the module of can move (name_partners.py).
+
+        Found to a fixpoint: a file brought in re-parses with names that can
+        move too, a nested class's method once the class takes the plain
+        name, so each round looks again from the files it brought in, and
+        probes every file of the run so far as one walk-ordered pass. It
+        ends once a round brings in nothing, within the number of files.
+        """
+        if self._is_full_build:
+            return set()
+        walk_order = {key: index for index, key in enumerate(eligible_by_key)}
+        changed = {key: (path, data) for path, key, _new, data in entries}
+        reparsed = set(partners.touched)
+        sources: set[str] = set(partners.touched)
+        while sources:
+            joined = partners.partners(sources, reparsed)
+            reparsed |= joined
+            probed = partners.to_probe(
+                sorted(reparsed & walk_order.keys(), key=walk_order.__getitem__),
+                reparsed,
+            )
+            taken = (
+                self._probe_held_names(
+                    self._probe_sources(probed, changed, eligible_by_key),
+                    partners.held(reparsed),
+                )
+                if probed
+                else frozenset()
+            )
+            held_by = partners.holders(taken, probed, reparsed)
+            reparsed |= held_by
+            sources = joined | held_by
+        return reparsed - partners.touched
+
+    def _probe_sources(
+        self,
+        keys: Sequence[str],
+        changed: Mapping[str, tuple[Path, bytes]],
+        eligible_by_key: Mapping[str, Path],
+    ) -> list[tuple[Path, bytes]]:
+        """What each file at `keys` is probed with, in order: a changed file's
+        bytes as this run read them, another's as they are on disk."""
+        sources: list[tuple[Path, bytes]] = []
+        for key in keys:
+            if key in changed:
+                sources.append(changed[key])
+                continue
+            path = eligible_by_key[key]
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            sources.append((path, self._delombok_overlay.get(key, raw)))
+        return sources
+
+    def _probe_held_names(
+        self,
+        sources: Sequence[tuple[Path, bytes]],
+        held: frozenset[str],
+    ) -> frozenset[str]:
+        """The `held` names the definitions of `sources` take, registered as
+        the run's definition pass will register them but into a registry and
+        processors of their own, which nothing reads afterwards.
+
+        A file's new names are known only once its definitions register,
+        and one an unchanged file walked after it holds is the file's own in
+        a fresh index, the holder's `@line` variant: the holder must re-parse
+        in the same run, so it has to be known before the deletes. A second
+        pass over the run's own processors would carry the first one's
+        registrations and pending writes into the second.
+        """
+        lookup: SimpleNameLookup = defaultdict(set)
+        registry = FunctionRegistryTrie(simple_name_lookup=lookup)
+        registry.hold_unparsed(held)
+        factory = ProcessorFactory(
+            ingestor=DiscardingIngestor(),
+            repo_path=self.repo_path,
+            project_name=self.project_name,
+            queries=self.queries,
+            function_registry=registry,
+            simple_name_lookup=lookup,
+            ast_cache=BoundedASTCache(),
+            unignore_paths=self.unignore_paths,
+            exclude_paths=self.exclude_paths,
+            capture=self.capture,
+        )
+        # The names every other file's module holds, as the definition pass
+        # sees them, so each probed module is named as it will be.
+        factory.module_qn_to_file_path.update(self.factory.module_qn_to_file_path)
+        structure = self.factory.structure_processor.structural_elements
+        for filepath, data in sources:
+            route = self._route(filepath)
+            if route.tier == cs.FileTier.TREE_SITTER and route.language is not None:
+                factory.definition_processor.process_file(
+                    filepath, route.language, self.queries, structure, source_bytes=data
+                )
+        return registry.held_taken()
+
     def _member_files(
         self, keys: list[str], eligible_by_key: dict[str, Path]
     ) -> dict[str, Path]:
@@ -9140,6 +9271,18 @@ class GraphUpdater:
         foreign_definers = self._foreign_definer_keys(
             {*reindexed_keys, *deleted_before_parse}
         )
+        # Before the dependents, which they join as targets: files whose
+        # definitions share a name are named against each other, so a name
+        # either side holds can move with this run's edits, and callers bound
+        # to the old one must re-parse too. The rows are read here, before
+        # any delete, and hold the unchanged files' names below as well.
+        partners = NamePartners(
+            self.project_name,
+            tuple(eligible_by_key),
+            self._read_definition_rows(),
+            frozenset({*present, *deleted_before_parse, *siblings}),
+        )
+        named = self._name_partner_keys(partners, scan.changed_entries, eligible_by_key)
         added_entries, modified_entries = _added_and_modified_entries(
             scan.changed_entries, is_full_build
         )
@@ -9179,6 +9322,7 @@ class GraphUpdater:
                                 *deleted_before_parse,
                                 *siblings,
                                 *foreign_definers,
+                                *named,
                             }
                         ),
                         stable,
@@ -9186,6 +9330,7 @@ class GraphUpdater:
                     ),
                     *siblings,
                     *foreign_definers,
+                    *named,
                     *waiters,
                 }
             ),
@@ -9302,6 +9447,12 @@ class GraphUpdater:
         # earlier run's, also holds names no file of this run claimed
         # (docs/reports/PHASE2_FRAME.md, section 10).
         modules_fresh = not self.factory.definition_processor.module_qn_to_file_path
+        # What the files the run leaves alone keep: a fresh index registers
+        # in walk order and receiver methods after every file, so a
+        # re-parsed definition meets each of them as held. A file whose name
+        # moves with the run re-parses with it (name_partners.py), and then
+        # holds nothing here.
+        self.function_registry.hold_unparsed(partners.held(self._reparsed_file_keys))
         with Progress(
             SpinnerColumn(),
             TextColumn(ls.PROGRESS_INDEXING_LABEL),
@@ -9312,8 +9463,10 @@ class GraphUpdater:
             task = progress.add_task("", total=len(eligible_files))
             _advance_past_settled(progress, task, scan)
 
+            pre_cleared = self._clear_entangled_state(scan.changed_entries, partners)
             for filepath, _file_key, is_new, file_bytes in scan.changed_entries:
-                self._clear_state_before_reparse(filepath, is_new)
+                if filepath not in pre_cleared:
+                    self._clear_state_before_reparse(filepath, is_new)
 
                 changed_count += 1
                 # Every stale subtree went in the loop above, so a failure
@@ -10271,6 +10424,30 @@ class GraphUpdater:
                 and cached_relative_path(filepath, self.repo_path).as_posix()
                 in self._cpp_frontend_covered,
             )
+
+    def _clear_entangled_state(
+        self,
+        entries: Sequence[tuple[Path, str, bool, bytes]],
+        partners: NamePartners,
+    ) -> set[Path]:
+        """Drop the state of every re-parsed file the Go name rules paired,
+        before any of them parses; the paths dropped.
+
+        The loop drops a file's state only on reaching it, so a reused
+        updater still held what a file later in walk order registered last
+        run while an earlier one registered: `Core.cs` added beside an
+        indexed `Core/Util.go` found the Go function's old `Helper` in place
+        and took its `@line` variant, where a fresh index names the class
+        first.
+        """
+        if not partners.entangled:
+            return set()
+        cleared: set[Path] = set()
+        for filepath, file_key, is_new, _bytes in entries:
+            if file_key in partners.entangled:
+                self._clear_state_before_reparse(filepath, is_new)
+                cleared.add(filepath)
+        return cleared
 
     def _flush_if_due(self, processed_since_flush: int) -> int:
         """Flush every `FILE_FLUSH_INTERVAL` files; the count since the last."""
