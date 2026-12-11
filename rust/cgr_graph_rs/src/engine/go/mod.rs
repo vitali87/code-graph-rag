@@ -261,9 +261,9 @@ impl Engine {
     /// mapped through `module_paths`, the summaries folded in walk order
     /// with every other file's claim, and the receiver methods placed. A Go
     /// file that cannot be read claims nothing, as Python parses nothing of
-    /// it. The names other languages' definitions hold (`held`) are taken
-    /// first (`Registry::hold`). An error where Python raises on a pattern
-    /// pathspec refuses.
+    /// it, and is named in `GoIndex::unreadable`. The names other languages'
+    /// definitions hold (`held`) are taken first (`Registry::hold`). An
+    /// error where Python raises on a pattern pathspec refuses.
     pub fn go_index(
         &self,
         claims: Vec<Claim>,
@@ -276,15 +276,26 @@ impl Engine {
             .iter()
             .filter(|(_, _, language)| language == GO_LANGUAGE)
             .collect();
-        let read: Vec<Option<Extracted>> =
+        // The outer `None` is a file that cannot be read, the inner one a
+        // parse that did not finish.
+        let read: Vec<Option<Option<Extracted>>> =
             self.map_init_ordered(&go, go_parser, |parser, claim| {
                 let rel_path = &claim.1;
                 let read = read_whole(&joined(root, rel_path))?;
                 let source = wide_source(&read).unwrap_or(read);
-                let tree = parser.as_mut()?.parse(&source, None)?;
-                let constraint = builds::file_constraint(root, rel_path);
-                Some(extract::extract(tree.root_node(), &source, constraint))
+                Some(parser.as_mut().and_then(|parser| {
+                    let tree = parser.parse(&source, None)?;
+                    let constraint = builds::file_constraint(root, rel_path);
+                    Some(extract::extract(tree.root_node(), &source, constraint))
+                }))
             });
+        let unreadable: Vec<String> = go
+            .iter()
+            .zip(&read)
+            .filter(|(_, file)| file.is_none())
+            .map(|(claim, _)| claim.1.clone())
+            .collect();
+        let read: Vec<Option<Extracted>> = read.into_iter().map(Option::flatten).collect();
         let written: BTreeSet<String> = read
             .iter()
             .flatten()
@@ -328,6 +339,7 @@ impl Engine {
         }
         let mut index = self.merge_into(holding, summaries, inputs)?;
         index::place_receivers(&mut index);
+        index.go.unreadable = unreadable;
         Ok(index)
     }
 

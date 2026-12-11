@@ -3216,6 +3216,14 @@ class GraphUpdater:
             go_engine.held_names(into),
         )
         go_engine.hand_back(parts, into)
+        # Parsed by pass 2, out of reach when the engine read the index: its
+        # definitions are not in the index, so its calls and every call into
+        # it from a file the run re-parsed are missing. All of them are read
+        # again by the next run (PR #3959 review).
+        if parts.unreadable:
+            self._mark_unreadable_for_retry(
+                sorted({*parts.unreadable, *self._reparsed_file_keys})
+            )
 
     def _go_registries(self) -> go_engine.GoRegistries:
         """The run's registries the Go engine's hand-back writes into, and

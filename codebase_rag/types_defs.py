@@ -975,6 +975,9 @@ class GoIndexParts(NamedTuple):
     interfaces: Mapping[str, GoInterfaceDecl]
     # The names other languages held, which the engine named around.
     held: Sequence[HeldName] = ()
+    # The Go files, by their path from the root, the engine could not read:
+    # they claim nothing, so their rows are missing (PR #3959 review).
+    unreadable: Sequence[str] = ()
 
 
 # A row the Go engine's interface link writes, as the ingestor takes it: a

@@ -291,6 +291,7 @@ type RawGoIndex = tuple[
     list[tuple[str, str]],
     list[tuple[str, RawGoConstraint]],
     list[RawGoInterface],
+    list[str],
     GoIndexHandle,
 ]
 # The Go type checker's facts as the engine hands them back
@@ -473,8 +474,9 @@ class Engine(Protocol):
 
     # Go's definitions (phase 3, step 4; go_engine.py), which only a run
     # under the preview asks for: the project index of a run's files with
-    # Go's part filled, read on the pool and folded in walk order, and the
-    # handle that holds it for the interface link.
+    # Go's part filled, read on the pool and folded in walk order, the Go
+    # files it could not read, and the handle that holds it for the
+    # interface link.
     def go_index(
         self,
         root: Path,

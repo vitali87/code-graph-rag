@@ -182,7 +182,8 @@ def go_index(
     """The engine's index of a run's files for Go: `claims` are every file
     the run parses, in walk order, and `files` the walk's path of each, by
     its path from the root; `held` the names other languages' definitions
-    hold, which Go's are named around (`held_names`). Raises `RuntimeError`
+    hold, which Go's are named around (`held_names`). The Go files it could
+    not read are named in `GoIndexParts.unreadable`. Raises `RuntimeError`
     when the extension holds no Go engine, and `ValueError` where Python
     raises on a pattern."""
     made = engine_frame.engine()
@@ -204,6 +205,7 @@ def go_index(
         results,
         builds,
         interfaces,
+        unreadable,
         handle,
     ) = made.go_index(
         repo_path,
@@ -251,6 +253,7 @@ def go_index(
             for qn, embeds, package, file in interfaces
         },
         held=tuple(held),
+        unreadable=tuple(unreadable),
     )
     return GoEngineIndex(parts, handle)
 

@@ -654,36 +654,6 @@ class TestAReingestIsPythons:
             assert walked == []
         _assert_same(python.graph, rust.graph, "graph")
 
-    @pytest.mark.parametrize("held", [False, True], ids=["fresh_updater", "watcher"])
-    def test_a_file_it_cannot_read_again_is_marked_for_the_next_sync(
-        self, held: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Read by the re-parse, out of reach when the engine reads it again
-        # at stage 7: its calls are missing, so the hash cache the re-ingest
-        # publishes marks it for the next sync, as a sync's own does (PR
-        # #3959 review).
-        files, edit = SYNC_CORNERS["method_beside_its_type"]
-        repo = _repo(tmp_path / "repo", files)
-        with ExitStack() as held_open:
-            rust = Synced(
-                repo, tmp_path / "rust", f"{L.GO}=rust", held_open if held else None
-            )
-            _write(repo, edit)
-            _out_of_reach_at_stage_7(
-                monkeypatch, repo / "p" / "m.go", as_folder=False, back=True
-            )
-            rust.reingest(["p/m.go"], [])
-            hashes = json.loads(
-                (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
-                    encoding=cs.ENCODING_UTF8
-                )
-            )
-            assert hashes["p/m.go"] == cs.HASH_CACHE_UNREADABLE
-
-            rust.run()
-
-        _assert_fresh(rust, tmp_path / "fresh")
-
     def test_a_go_file_reruns_the_type_checker(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -705,6 +675,78 @@ class TestAReingestIsPythons:
         rust.reingest(["p/m.go"], [])
 
         assert rust.held in ran
+
+
+def _out_of_reach_at_stage_6(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """The next run's stage 6 finds `path` gone while the engine reads the
+    index, and it is back with its bytes once the index is read. Only that
+    run's: `--engine-mode both` applies the run again to its scratch graphs,
+    which read what is there."""
+    text = path.read_bytes()
+    real = GraphUpdater._hand_back_go_index
+    taken: list[Path] = []
+
+    def out_of_reach(updater: GraphUpdater) -> None:
+        if taken or updater._go_engine_files is None:
+            real(updater)
+            return
+        taken.append(path)
+        path.unlink()
+        try:
+            real(updater)
+        finally:
+            path.write_bytes(text)
+
+    monkeypatch.setattr(GraphUpdater, "_hand_back_go_index", out_of_reach)
+
+
+@pytest.mark.usefixtures("go_previewed")
+class TestAFileOutOfReachAfterItsParse:
+    """A Go file a sync or a re-ingest parsed, out of reach when the engine
+    reads it again, for the index at stage 6 or for its calls at stage 7:
+    its calls are missing, and at stage 6 so are the calls into it from the
+    files the run re-parsed beside it (`q/q.go` calls its `N`). The hash
+    cache the run publishes marks them, and the next sync reads them again
+    and leaves what a fresh index does (PR #3959 review). A re-ingest
+    publishes its cache apart from a run's."""
+
+    @pytest.mark.parametrize("stage", [6, 7])
+    @pytest.mark.parametrize("how", ["sync", "reingest", "watcher"])
+    def test_is_marked_for_the_next_sync(
+        self, how: str, stage: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        files, edit = SYNC_CORNERS["method_beside_its_type"]
+        repo = _repo(tmp_path / "repo", files)
+        with ExitStack() as held_open:
+            rust = Synced(
+                repo,
+                tmp_path / "rust",
+                f"{L.GO}=rust",
+                held_open if how == "watcher" else None,
+            )
+            _write(repo, edit)
+            if stage == 6:
+                _out_of_reach_at_stage_6(monkeypatch, repo / "p" / "m.go")
+            else:
+                _out_of_reach_at_stage_7(
+                    monkeypatch, repo / "p" / "m.go", as_folder=False, back=True
+                )
+            if how == "sync":
+                rust.run()
+            else:
+                rust.reingest(["p/m.go"], [])
+            hashes = json.loads(
+                (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+            assert hashes["p/m.go"] == cs.HASH_CACHE_UNREADABLE
+            if stage == 6:
+                assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
+
+            rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
 
 
 @pytest.mark.usefixtures("go_previewed")

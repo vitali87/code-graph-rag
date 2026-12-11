@@ -729,8 +729,8 @@ impl PyEngine {
     /// order, each class's parents, each Go module's imports, the package
     /// clauses, the method signatures, the first results, each Go file's
     /// build constraint and each interface's declaration `(qn, embeds,
-    /// package, file)`; then the `GoIndex` that holds the index for
-    /// `go_link`. `held` are the names other languages' definitions hold,
+    /// package, file)`, and the Go files it could not read; then the
+    /// `GoIndex` that holds the index for `go_link`. `held` are the names other languages' definitions hold,
     /// each `(qualified name, natural name, line, column, file)` as
     /// `merge::Held` reads them. Raises `ValueError` where Python raises on
     /// a pattern pathspec refuses. The interpreter lock is released
@@ -1388,6 +1388,7 @@ fn go_index_tuple<'py>(
         index.go.return_types.iter().collect::<Vec<_>>(),
         builds,
         interfaces,
+        index.go.unreadable.clone(),
     )
         .into_pyobject(py)
 }
