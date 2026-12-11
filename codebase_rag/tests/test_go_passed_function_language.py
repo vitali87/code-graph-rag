@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, _Call
 
 import pytest
 
@@ -182,6 +182,7 @@ SHADOW_QN = "proj.shadow.shadow"
 HELPER = f"{SHADOW_QN}.helper"
 
 Edges = dict[tuple[str, str, str], set[str]]
+Indexed = tuple[gu.GraphUpdater, Edges, MagicMock]
 
 
 def _write(root: Path) -> None:
@@ -189,6 +190,10 @@ def _write(root: Path) -> None:
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+
+
+def _properties(c: _Call) -> dict:
+    return c.kwargs.get("properties") or (c.args[3] if len(c.args) > 3 else {})
 
 
 def _set_frontend(
@@ -213,9 +218,9 @@ def indexed(
     request: pytest.FixtureRequest,
     temp_repo: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> tuple[gu.GraphUpdater, Edges]:
-    """The run, and {(relationship, caller qn, callee qn): resolutions} for
-    every CALLS and REFERENCES edge it wrote."""
+) -> Indexed:
+    """The run, {(relationship, caller qn, callee qn): resolutions} for
+    every CALLS and REFERENCES edge it wrote, and the ingestor it wrote to."""
     root = temp_repo / "proj"
     _write(root)
     _set_frontend(root, monkeypatch, request.param)
@@ -224,14 +229,13 @@ def indexed(
     edges: Edges = {}
     for rel in (cs.RelationshipType.CALLS, cs.RelationshipType.REFERENCES):
         for c in get_relationships(ingestor, rel):
-            props = c.kwargs.get("properties") or (c.args[3] if len(c.args) > 3 else {})
             key = (str(rel), str(c.args[0][2]), str(c.args[2][2]))
-            edges.setdefault(key, set()).add(str(props.get(cs.KEY_RESOLUTION)))
-    return updater, edges
+            edges.setdefault(key, set()).add(str(_properties(c).get(cs.KEY_RESOLUTION)))
+    return updater, edges, ingestor
 
 
 @pytest.fixture
-def edges(indexed: tuple[gu.GraphUpdater, Edges]) -> Edges:
+def edges(indexed: Indexed) -> Edges:
     return indexed[1]
 
 
@@ -287,7 +291,7 @@ def test_a_passed_method_value_is_reached_through_its_selector(
 
 
 def test_the_cache_keeps_answers_with_and_without_a_language_apart(
-    indexed: tuple[gu.GraphUpdater, Edges],
+    indexed: Indexed,
 ) -> None:
     # A resolve that names no language skips Go's rules and guesses; the
     # same name resolved for a Go caller afterwards must not get that guess
@@ -339,18 +343,25 @@ def test_a_passed_name_inside_the_block_of_its_local_is_a_guess(
 
 
 def test_a_factory_bound_after_the_block_of_its_local_keeps_its_call(
-    indexed: tuple[gu.GraphUpdater, Edges],
+    indexed: Indexed,
 ) -> None:
     # `f := factory(); f(1, 2)` after an inner block's `factory := 1` binds
     # the package's `factory` exactly, so the call through `f` is kept for
     # the finalize and resolves to the returned `helper` (issue #3834).
-    updater, edges = indexed
+    # The kept call is read through the one edge it yields, as the graph
+    # shows it on whichever engine walks Go's calls: under the Go preview
+    # the Rust engine keeps the record and Python's stays empty. The
+    # finalize writes that edge with its verdict alone, at no call site; a
+    # dropped call leaves `Alias` no edge to `helper` at all.
+    _, edges, ingestor = indexed
     alias, factory = f"{SHADOW_QN}.Alias", f"{SHADOW_QN}.factory"
     assert edges[(CALLS, alias, factory)] == {cs.EdgeResolution.EXACT}, edges
-    assert (CALLS, alias, HELPER) in edges, edges
-    flows = updater.factory.call_processor._callable_flow.values()
-    recorded = {(c.scope_qn, c.factory_qn) for f in flows for c in f.factory_calls}
-    assert (alias, factory) in recorded, recorded
+    kept = [
+        _properties(c)
+        for c in get_relationships(ingestor, cs.RelationshipType.CALLS)
+        if (str(c.args[0][2]), str(c.args[2][2])) == (alias, HELPER)
+    ]
+    assert kept == [{cs.KEY_RESOLUTION: cs.EdgeResolution.EXACT}], kept
 
 
 def test_a_go_table_entry_shadowed_by_a_local_is_a_guess(edges: Edges) -> None:

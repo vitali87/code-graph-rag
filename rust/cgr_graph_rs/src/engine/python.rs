@@ -38,7 +38,7 @@ use super::go::gotypes::payload::{self as gotypes_payload, Facts, InRepoModules}
 use super::go::gotypes::{self, Limits, Request};
 use super::go::imports::ModulePath;
 use super::go::link::{self, Property};
-use super::go::{interfaces, syntax, GO_LANGUAGE};
+use super::go::{calls, interfaces, syntax, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
 use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
@@ -640,6 +640,22 @@ impl PyEngine {
         link::NAMES.to_vec()
     }
 
+    /// The graph's names and constants the call pass's rows carry, each as
+    /// `(name in codebase_rag/constants, value)` (`engine::go::calls::NAMES`).
+    #[classattr]
+    #[pyo3(name = "GO_CALL_NAMES")]
+    fn go_call_names() -> Vec<(&'static str, &'static str)> {
+        calls::NAMES.to_vec()
+    }
+
+    /// The limits the call pass shares with Python's, each as `(name in
+    /// codebase_rag/constants, value)` (`engine::go::calls::LIMITS`).
+    #[classattr]
+    #[pyo3(name = "GO_CALL_LIMITS")]
+    fn go_call_limits() -> Vec<(&'static str, usize)> {
+        calls::LIMITS.to_vec()
+    }
+
     /// Go's predeclared types, its predeclared aliases with the types they
     /// stand for, and its predeclared interfaces with their methods'
     /// `(name, params, results)`, as the link holds them
@@ -771,6 +787,7 @@ impl PyEngine {
                 index,
                 root,
                 project_name,
+                linked: std::sync::Mutex::new(None),
             },
         )?;
         let mut items: Vec<Bound<'py, PyAny>> = parts.iter().collect();
@@ -816,18 +833,116 @@ impl PyEngine {
             checked_files: checked.into_iter().collect(),
             compared,
         };
-        let found = py.detach(|| {
+        let (found, others) = py.detach(|| {
             let others = link::Others::new(&index.index, others);
-            link::link(
+            let found = link::link(
                 &index.index,
                 &index.root,
                 &index.project_name,
                 &imports,
                 &others,
                 &facts,
-            )
+            );
+            (found, others)
         });
-        go_link_tuple(py, found)
+        let tuple = go_link_tuple(py, &found)?;
+        if let Ok(mut held) = index.linked.lock() {
+            *held = Some(std::sync::Arc::new(Linked {
+                link: found,
+                imports,
+                others,
+            }));
+        }
+        Ok(tuple)
+    }
+
+    /// Stage 7 for Go over `index`, after `go_link` ran on it: each Go file
+    /// of `paths` (from the root, in walk order) parsed again and its calls
+    /// walked against the index and the link (`engine::go::calls`).
+    /// `calls` are the type checker's exact sites as `(file, line, col,
+    /// name, target_file, target_line, target_col)`, `externals` its
+    /// external sites as `(file, line, col, name)`, `checked` the files it
+    /// type-checked. Crosses as one `(path, module_qn, rows, unresolved)`
+    /// per file read, then the rows the callable flow's finalize writes,
+    /// each row `(start label, start qn, rel_type, end label, end qn,
+    /// [(key, value), ...])` in the order Python emits them, then the paths
+    /// that could not be read again.
+    /// The interpreter lock is released meanwhile. Raises `RuntimeError`
+    /// before `go_link` has run on the index.
+    #[allow(clippy::type_complexity)]
+    fn go_calls<'py>(
+        &self,
+        py: Python<'py>,
+        index: &PyGoIndex,
+        paths: Vec<String>,
+        calls: Vec<(String, usize, usize, String, String, usize, usize)>,
+        externals: Vec<(String, usize, usize, String)>,
+        checked: Vec<String>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let linked = index
+            .linked
+            .lock()
+            .ok()
+            .and_then(|held| held.clone())
+            .ok_or_else(|| PyRuntimeError::new_err(GO_CALLS_BEFORE_LINK))?;
+        let facts = calls::view::SiteFacts {
+            calls: calls
+                .into_iter()
+                .map(
+                    |(file, line, col, name, target_file, target_line, target_col)| {
+                        (
+                            (file, line, col, name),
+                            (target_file, target_line, target_col),
+                        )
+                    },
+                )
+                .collect(),
+            externals: externals.into_iter().collect(),
+        };
+        let checked: BTreeSet<String> = checked.into_iter().collect();
+        let found = py.detach(|| {
+            let inputs = calls::CallInputs {
+                index: &index.index,
+                link: &linked.link,
+                root: &index.root,
+                project: &index.project_name,
+                imports: &linked.imports,
+                others: &linked.others,
+                facts: &facts,
+                checked_files: &checked,
+            };
+            self.engine.go_calls(&inputs, &paths)
+        });
+        let rows_tuple = |rows: &[calls::Row]| -> PyResult<Vec<_>> {
+            rows.iter()
+                .map(|row| {
+                    let written = row
+                        .properties
+                        .iter()
+                        .map(|(key, value)| Ok((*key, call_property(py, value)?)))
+                        .collect::<PyResult<Vec<_>>>()?;
+                    Ok((
+                        row.start.0,
+                        row.start.1.clone(),
+                        row.rel_type,
+                        row.end.0,
+                        row.end.1.clone(),
+                        written,
+                    ))
+                })
+                .collect()
+        };
+        let files = PyList::empty(py);
+        for file in &found.files {
+            let unresolved: Vec<&String> = file.unresolved.iter().collect();
+            files.append((
+                file.path.as_str(),
+                file.module_qn.as_str(),
+                rows_tuple(&file.rows)?,
+                unresolved,
+            ))?;
+        }
+        (files, rows_tuple(&found.flow_rows)?, found.unreadable).into_pyobject(py)
     }
 
     /// `read_package_clause(path)` for each Go file of `paths`, in order.
@@ -1088,6 +1203,30 @@ pub struct PyGoIndex {
     index: merge::ProjectIndex,
     root: PathBuf,
     project_name: String,
+    /// The link `go_link` ran on the index, with the import maps it was
+    /// given, held for `go_calls` at stage 7.
+    linked: std::sync::Mutex<Option<std::sync::Arc<Linked>>>,
+}
+
+/// What stage 6 hands stage 7: the link, the run's Go import maps and what
+/// other languages hold under the Go modules' names.
+struct Linked {
+    link: link::Link,
+    imports: HashMap<String, HashMap<String, String>>,
+    others: link::Others,
+}
+
+/// What `go_calls` says when stage 6 has not run on the index.
+const GO_CALLS_BEFORE_LINK: &str = "go_calls needs the link go_link runs on the index first";
+
+/// A call row's property value as Python's dict holds it.
+fn call_property<'py>(py: Python<'py>, value: &calls::Property) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match value {
+        calls::Property::Number(number) => number.into_pyobject(py)?.into_any(),
+        calls::Property::Text(text) => PyString::new(py, text).into_any(),
+        calls::Property::Bool(flag) => flag.into_pyobject(py)?.to_owned().into_any(),
+        calls::Property::List(items) => PyList::new(py, items)?.into_any(),
+    })
 }
 
 /// A row's property value as Python's dict holds it.
@@ -1110,7 +1249,7 @@ fn properties<'py>(
 
 /// The join's and the link's answers as they cross to Python (see
 /// `go_link`).
-fn go_link_tuple(py: Python<'_>, found: link::Link) -> PyResult<Bound<'_, PyTuple>> {
+fn go_link_tuple<'py>(py: Python<'py>, found: &link::Link) -> PyResult<Bound<'py, PyTuple>> {
     let relationships = found
         .relationships
         .iter()
@@ -1142,13 +1281,13 @@ fn go_link_tuple(py: Python<'_>, found: link::Link) -> PyResult<Bound<'_, PyTupl
     (
         relationships,
         nodes,
-        found.proven,
-        found.guessed,
-        found.parents,
+        found.proven.clone(),
+        found.guessed.clone(),
+        found.parents.clone(),
         pair_builds,
-        found.shadows,
-        found.variant_methods,
-        found.declaration_variants,
+        found.shadows.clone(),
+        found.variant_methods.clone(),
+        found.declaration_variants.clone(),
     )
         .into_pyobject(py)
 }

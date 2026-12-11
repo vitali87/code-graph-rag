@@ -247,6 +247,9 @@ def test_failed_local_types_cost_only_that_functions_typing(
     logged.clear()
 
 
+# Python's call pass and how it isolates a failure: with Go previewed on
+# Rust, the engine walks Go's calls and the patched walk never runs.
+@pytest.mark.usefixtures("no_engine_preview")
 def test_a_failed_caller_costs_only_its_own_calls(
     temp_repo: Path,
     mock_ingestor: MagicMock,

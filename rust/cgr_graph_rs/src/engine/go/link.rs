@@ -209,6 +209,13 @@ impl Others {
         }
         others
     }
+
+    /// Each of them whose label a Go declaration takes, with that label.
+    pub fn labelled(&self) -> impl Iterator<Item = (&String, Label)> {
+        self.labels
+            .iter()
+            .filter_map(|(qualified_name, label)| Some((qualified_name, (*label)?)))
+    }
 }
 
 /// Every label a Go declaration takes.
@@ -1521,7 +1528,7 @@ fn declaration_scope(rel_path: &str, package: &str) -> String {
 }
 
 /// `strip_dup_marker(name)`: `M@12` and `M@12_5` are `M`.
-fn strip_dup_marker(name: &str) -> &str {
+pub(crate) fn strip_dup_marker(name: &str) -> &str {
     let Some(at) = name.rfind('@') else {
         return name;
     };

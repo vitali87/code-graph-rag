@@ -124,6 +124,7 @@ from .parsers.frontends import (
     FrontendPhase,
     SemanticFacts,
 )
+from .parsers.frontends.go import GoFrontend
 from .parsers.frontends.protocol import QueryCall
 from .parsers.go import interfaces as go_ifaces
 from .parsers.go import read_package_clause
@@ -2202,6 +2203,9 @@ class GraphUpdater:
         # The index the engine read for such a run, held from its hand-back
         # to the interface link, which runs on it in Python's place.
         self._go_engine_index: engine_frame.GoIndexHandle | None = None
+        # The same index once the link has run on it, held for the call
+        # pass, which the engine runs for Go's files in Python's place.
+        self._go_engine_calls: engine_frame.GoIndexHandle | None = None
         # The parser fingerprint a full build will stamp, also deferred to the
         # commit point (issue #1634): stamped inside `_process_files` it
         # outlived a build that died before its final flush, and the next run
@@ -2477,6 +2481,7 @@ class GraphUpdater:
         auto_fallback_log: str,
         unavailable_log: str,
         running_log: str,
+        on_engine: bool = False,
     ) -> SemanticFacts | None:
         # The facts of a registered LanguageFrontend pre-pass, or None when it
         # is off, has nothing to augment, or cannot run.
@@ -2498,6 +2503,8 @@ class GraphUpdater:
                 logger.warning(unavailable_log)
             return None
         logger.info(running_log.format(path=find_root(self.repo_path)))
+        if on_engine and isinstance(frontend, GoFrontend):
+            return frontend.run_on_engine(self.repo_path, self._rescued_files())
         return frontend.run(self.repo_path, (), rescued_files=self._rescued_files())
 
     def _rescued_files(self) -> frozenset[str]:
@@ -2552,6 +2559,8 @@ class GraphUpdater:
             auto_fallback_log=ls.GO_FRONTEND_AUTO_FALLBACK,
             unavailable_log=ls.GO_FRONTEND_UNAVAILABLE,
             running_log=ls.GO_FRONTEND_RUNNING,
+            # Go on Rust reads the facts from the engine's driver.
+            on_engine=cs.SupportedLanguage.GO in self.rust_languages,
         )
         if facts is None:
             return
@@ -2689,6 +2698,7 @@ class GraphUpdater:
         held, self._go_engine_index = self._go_engine_index, None
         if held is not None:
             self._link_go_interfaces_on_the_engine(held)
+            self._go_engine_calls = held
             return
         dp.link_go_interfaces(
             frozenset(dp.go_analysed_roots),
@@ -3782,6 +3792,7 @@ class GraphUpdater:
         self.committed = False
         self._go_engine_files = None
         self._go_engine_index = None
+        self._go_engine_calls = None
         if self.handoff_dir is not None:
             clear_handoffs(self.handoff_dir)
         self._clear_python_inference_caches()
@@ -11034,7 +11045,11 @@ class GraphUpdater:
         # defining kX.
         self.factory.call_processor.finalize_callable_field_bindings()
         self.factory.call_processor.finalize_js_symbol_bindings()
+        go_on_the_engine = self._go_calls_on_the_engine(only)
         for file_path, language in files:
+            if go_on_the_engine is not None and language == cs.SupportedLanguage.GO:
+                go_on_the_engine.append(file_path)
+                continue
             root_node = self._ast_for(file_path)
             if root_node is None:
                 continue
@@ -11070,11 +11085,67 @@ class GraphUpdater:
                 self.queries,
                 func_class_captures_cache=captures_cache,
             )
+        if go_on_the_engine is not None:
+            self._run_go_calls_on_the_engine(go_on_the_engine)
         self.factory.call_processor.finalize_callable_param_flow()
         self.factory.call_processor.finalize_flow()
         self.factory.call_processor.finalize_dispatch()
 
     # --- Scoped re-ingest (issue #1524) --------------------------------------
+
+    def _go_calls_on_the_engine(
+        self, only: Collection[Path] | None
+    ) -> list[Path] | None:
+        """An empty list to gather the run's Go files in when the Rust engine
+        walks their calls (go_engine.py): a full build whose Go index and link
+        were the engine's, with the I/O group, whose walks read Go's trees in
+        Python until step 9 of phase 3, off, and no `[[string_calls]]`
+        dispatcher declared, whose edges to the routine a string names only
+        Python's pass emits (CodeRabbit, PR #3950). None on any other run."""
+        if (
+            self._go_engine_calls is None
+            or only is not None
+            or self.capture.enabled_rels & cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.IO]
+            or self.factory.call_processor.declares_string_calls
+        ):
+            return None
+        return []
+
+    def _run_go_calls_on_the_engine(self, paths: list[Path]) -> None:
+        """Stage 7 for Go on the Rust engine, its rows written and its
+        unresolved names recorded in place of Python's call pass."""
+        held, self._go_engine_calls = self._go_engine_calls, None
+        if held is None:
+            return
+        dp = self.factory.definition_processor
+        found = go_engine.go_calls(
+            held,
+            [cached_relative_path(path, self.repo_path).as_posix() for path in paths],
+            go_engine.GoCallFacts(
+                call_sites=dp.go_call_sites,
+                external_sites=dp.go_external_sites,
+                checked_files=dp.go_checked_files,
+            ),
+        )
+        go_engine.hand_back_calls(
+            found, self.factory.import_processor.unresolved_references, self._sink
+        )
+        self._mark_unreadable_for_retry(found.unreadable)
+
+    def _mark_unreadable_for_retry(self, keys: Sequence[str]) -> None:
+        """Mark files a stage after the hash pass could not read in the hash
+        cache the run publishes: their rows are missing, and their unchanged
+        hash would let the next sync skip them for good (CodeRabbit, PR
+        #3950). A file gone at that stage is marked too: back with the same
+        bytes, its hash would say it is unchanged, while gone for good it is
+        still deleted, as the next sync reconciles the cache's names whatever
+        their hashes hold."""
+        if not keys or self._pending_hash_cache is None:
+            return
+        _cache_path, new_hashes = self._pending_hash_cache
+        for key in keys:
+            new_hashes[key] = cs.HASH_CACHE_UNREADABLE
+        logger.warning(ls.INCREMENTAL_UNREADABLE_RETRY, count=len(keys))
 
     def _reingest_target(self, raw: Path | str) -> tuple[str, Path]:
         """(relative posix key, absolute path) for a file inside the repo.

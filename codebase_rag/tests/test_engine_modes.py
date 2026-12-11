@@ -222,6 +222,7 @@ def test_planted(go_on_rust, planted, tmp_path):
 # A pass that raises on every file: each scratch run swallows it as the
 # test's own run does.
 SWALLOWED = """
+from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parsers.call_processor import CallProcessor
 
 
@@ -231,6 +232,9 @@ def broken_calls(monkeypatch):
         raise RuntimeError("pass exploded")
 
     monkeypatch.setattr(CallProcessor, "_ingest_function_calls", boom)
+    # Python's call pass on both sides: with Go on Rust the engine walks
+    # Go's calls, and the pass that swallows the failure never runs there.
+    monkeypatch.setattr(GraphUpdater, "_go_calls_on_the_engine", lambda self, only: None)
 
 
 def test_swallowed(go_on_rust, broken_calls, tmp_path):
