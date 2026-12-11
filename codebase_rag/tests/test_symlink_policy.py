@@ -69,7 +69,7 @@ from codebase_rag.utils.path_utils import (
 from codebase_rag.watch import CodeChangeEventHandler
 from evals.cgr_graph import _StatefulIngestor
 
-SECRET = "sk-live-123"
+OUTSIDE_MARKER = "outside-sentinel-123"
 LINKS = ["NOTES.md", "app/vendored", "pkg/alias.py", "pkg/linkdir", "pkg/linked.py"]
 
 needs_junctions = pytest.mark.skipif(
@@ -149,7 +149,7 @@ def _write(path: Path, text: str) -> Path:
 def layout(tmp_path: Path) -> Path:
     outside = tmp_path / "outside"
     _write(outside / "private.py", "def outside_fn():\n    return 1\n")
-    _write(outside / "notes.txt", f"# Private notes\n\nAPI key: {SECRET}\n")
+    _write(outside / "notes.txt", f"# Private notes\n\nMarker: {OUTSIDE_MARKER}\n")
     _write(outside / "lib" / "mod.py", "def lib_fn():\n    return 1\n")
     repo = tmp_path / "repo"
     _write(repo / "pkg" / "__init__.py", "")
@@ -727,7 +727,7 @@ def test_index_skips_links_logs_summary_and_resolves_explicit_single_file(
         absolute = props.get(cs.KEY_ABSOLUTE_PATH)
         if isinstance(absolute, str):
             assert Path(absolute).is_relative_to(root), props
-        assert SECRET not in json.dumps(props, default=str)
+        assert OUTSIDE_MARKER not in json.dumps(props, default=str)
 
     modules = get_node_names(mock_ingestor, cs.NodeLabel.MODULE)
     assert "repo.pkg.linked" not in modules

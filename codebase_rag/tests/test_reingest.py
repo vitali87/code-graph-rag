@@ -702,7 +702,9 @@ def test_reporting_refusals_ignore_rules_noop_and_inbound_abort(tmp_path: Path) 
                 else u_ign.reingest([rel])
             )
             assert r_skip.skipped == (rel,)
-            assert not (r_skip.reparsed or r_skip.affected or r_skip.removed)
+            assert not r_skip.reparsed
+            assert not r_skip.affected
+            assert not r_skip.removed
     assert _snapshot(st_ign) == snap_ign
 
 

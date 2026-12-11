@@ -158,7 +158,6 @@ def test_memgraph_probes_are_silent_log_at_debug_and_preserve_stderr(
             assert capfd.readouterr().err == "before\nafter\n"
 
 
-@pytest.mark.usefixtures("mgclient_in_this_process")
 def test_daemon_up_silent_wait_succeeds_and_reports_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -184,6 +183,7 @@ def test_daemon_up_silent_wait_succeeds_and_reports_timeout(
             return MagicMock()
 
         with (
+            patch.object(health, "_mgclient_own_c_runtime", return_value=None),
             patch.object(stack_cli, "StackManager", return_value=mgr),
             patch.object(mgr, "locate_published_qdrant"),
             patch.object(mgr, "up", side_effect=started.set),
