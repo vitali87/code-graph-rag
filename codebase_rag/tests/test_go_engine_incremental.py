@@ -33,7 +33,7 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, go_engine, graph_updater, index_engine
 from codebase_rag.canonical_graph import canonical, difference
-from codebase_rag.capture import ALL_ENABLED
+from codebase_rag.capture import ALL_ENABLED, CaptureSelection
 from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
@@ -148,6 +148,15 @@ _IMPORTED_RESULT = {
         "func links(pgf *parsego.File) int {\n\tutil.Log()\n"
         "\treturn pgf.Cursor().Preorder(1) + first().Preorder(2)\n}\n"
     ),
+}
+
+# A call chain across three packages, `q.Q -> box.F -> util.Log`.
+_CALLER_CHAIN = {
+    **_LOG,
+    "box/box.go": (
+        'package box\n\nimport "example.com/m/util"\n\nfunc F() {\n\tutil.Log()\n}\n'
+    ),
+    "q/q.go": 'package q\n\nimport "example.com/m/box"\n\nfunc Q() {\n\tbox.F()\n}\n',
 }
 
 
@@ -745,6 +754,48 @@ class TestAFileOutOfReachAfterItsParse:
                 assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
 
             rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
+
+    def test_an_unchanged_caller_of_a_file_it_drops_is_marked_too(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # `q.Q` calls `box.F`, which calls `util.Log`. Without IMPORTS and
+        # REFERENCES, editing util re-parses box beside it but not q, whose
+        # edge into `F` is captured and restored. Dropped at stage 6, `F` is
+        # not back to restore it into, and no later sync finds q as its
+        # caller once the edge is gone, so q is marked with box (PR #3959
+        # review).
+        default = graph_updater.default_capture()
+        without = default.enabled_rels - {
+            cs.RelationshipType.IMPORTS,
+            cs.RelationshipType.REFERENCES,
+        }
+        monkeypatch.setattr(
+            graph_updater,
+            "default_capture",
+            lambda: CaptureSelection(
+                enabled_rels=without,
+                enabled_node_labels=default.enabled_node_labels,
+            ),
+        )
+        repo = _repo(tmp_path / "repo", _CALLER_CHAIN)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        _write(repo, _LOG_EDITED)
+        _out_of_reach_at_stage_6(monkeypatch, repo / "box" / "box.go")
+
+        rust.run()
+
+        assert set(_reasons(rust)) == {"util/util.go", "box/box.go"}
+        hashes = json.loads(
+            (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                encoding=cs.ENCODING_UTF8
+            )
+        )
+        assert hashes["box/box.go"] == cs.HASH_CACHE_UNREADABLE
+        assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
+
+        rust.run()
 
         _assert_fresh(rust, tmp_path / "fresh")
 

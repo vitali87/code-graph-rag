@@ -2209,6 +2209,10 @@ class GraphUpdater:
         # or re-ingest (`_mark_unreadable_for_retry`), which a re-ingest
         # marks in the hash cache it publishes.
         self._unreadable_for_retry: set[str] = set()
+        # The Go files the engine could not read for this run's index
+        # (`_hand_back_go_index`), whose definitions are not back for a
+        # captured edge to be restored into.
+        self._go_index_unreadable: frozenset[str] = frozenset()
         # The parser fingerprint a full build will stamp, also deferred to the
         # commit point (issue #1634): stamped inside `_process_files` it
         # outlived a build that died before its final flush, and the next run
@@ -3219,7 +3223,10 @@ class GraphUpdater:
         # Parsed by pass 2, out of reach when the engine read the index: its
         # definitions are not in the index, so its calls and every call into
         # it from a file the run re-parsed are missing. All of them are read
-        # again by the next run (PR #3959 review).
+        # again by the next run (PR #3959 review), and so are the unchanged
+        # files whose edges into it cannot be restored
+        # (`_restore_inbound_edges`).
+        self._go_index_unreadable = frozenset(parts.unreadable)
         if parts.unreadable:
             self._mark_unreadable_for_retry(
                 sorted({*parts.unreadable, *self._reparsed_file_keys})
@@ -3822,6 +3829,7 @@ class GraphUpdater:
         self._go_engine_index = None
         self._go_engine_calls = None
         self._unreadable_for_retry.clear()
+        self._go_index_unreadable = frozenset()
         if self.handoff_dir is not None:
             clear_handoffs(self.handoff_dir)
         self._clear_python_inference_caches()
@@ -8032,6 +8040,26 @@ class GraphUpdater:
         restored = sum(1 for row in captured if self._restore_single_inbound_edge(row))
         if restored:
             logger.info(ls.INCREMENTAL_REBUILD_INBOUND, count=restored)
+        if self._go_index_unreadable:
+            self._mark_unreadable_for_retry(sorted(self._callers_left_out(captured)))
+
+    def _callers_left_out(self, captured: Sequence[ResultRow]) -> set[str]:
+        """The files of the captured edges whose target the run did not
+        bring back, on a run whose Go index lacks a file it parsed: the
+        target may be one of that file's, back once it can be read, and an
+        edge dropped now is gone for the next run's caller query, so only
+        re-parsing the caller brings it back, as a fresh index would make
+        it (PR #3959 review). An edge its link writes again is not one."""
+        return {
+            path
+            for row in captured
+            if isinstance(path := row.get(cs.KEY_CALLER_PATH), str)
+            and path
+            and not _relinked_edge(row)
+            and isinstance(label := row.get(cs.KEY_TARGET_LABEL), str)
+            and isinstance(qn := row.get(cs.KEY_TARGET_QN), str)
+            and not self._restore_target_exists(label, qn)
+        }
 
     def known_module_paths(self) -> dict[str, str]:
         # Module qns this updater has produced, mapped to file paths;
@@ -12413,6 +12441,7 @@ class GraphUpdater:
         self._go_engine_index = None
         self._go_engine_calls = None
         self._unreadable_for_retry.clear()
+        self._go_index_unreadable = frozenset()
         present, gone, skipped = self._reingest_split(paths, deleted)
         if skipped:
             logger.warning(ls.REINGEST_SKIPPED_IGNORED, paths=sorted(skipped))
