@@ -42,6 +42,7 @@ from codebase_rag.parsers.go_frontend import go_frontend_available
 from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
 from codebase_rag.services import IngestorProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.test_go_engine_calls import _out_of_reach_at_stage_7
 from codebase_rag.tests.test_go_engine_index import _embedded_graph
 from codebase_rag.types_defs import GoCallParts, ResultRow
 
@@ -652,6 +653,36 @@ class TestAReingestIsPythons:
         if not named and not deleted:
             assert walked == []
         _assert_same(python.graph, rust.graph, "graph")
+
+    @pytest.mark.parametrize("held", [False, True], ids=["fresh_updater", "watcher"])
+    def test_a_file_it_cannot_read_again_is_marked_for_the_next_sync(
+        self, held: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Read by the re-parse, out of reach when the engine reads it again
+        # at stage 7: its calls are missing, so the hash cache the re-ingest
+        # publishes marks it for the next sync, as a sync's own does (PR
+        # #3959 review).
+        files, edit = SYNC_CORNERS["method_beside_its_type"]
+        repo = _repo(tmp_path / "repo", files)
+        with ExitStack() as held_open:
+            rust = Synced(
+                repo, tmp_path / "rust", f"{L.GO}=rust", held_open if held else None
+            )
+            _write(repo, edit)
+            _out_of_reach_at_stage_7(
+                monkeypatch, repo / "p" / "m.go", as_folder=False, back=True
+            )
+            rust.reingest(["p/m.go"], [])
+            hashes = json.loads(
+                (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+            assert hashes["p/m.go"] == cs.HASH_CACHE_UNREADABLE
+
+            rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
 
     def test_a_go_file_reruns_the_type_checker(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

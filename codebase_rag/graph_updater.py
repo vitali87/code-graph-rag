@@ -2205,6 +2205,10 @@ class GraphUpdater:
         # The same index once the link has run on it, held for the call
         # pass, which the engine runs for Go's files in Python's place.
         self._go_engine_calls: engine_frame.GoIndexHandle | None = None
+        # The files a stage after the re-parse could not read again, this run
+        # or re-ingest (`_mark_unreadable_for_retry`), which a re-ingest
+        # marks in the hash cache it publishes.
+        self._unreadable_for_retry: set[str] = set()
         # The parser fingerprint a full build will stamp, also deferred to the
         # commit point (issue #1634): stamped inside `_process_files` it
         # outlived a build that died before its final flush, and the next run
@@ -3809,6 +3813,7 @@ class GraphUpdater:
         self._go_engine_files = None
         self._go_engine_index = None
         self._go_engine_calls = None
+        self._unreadable_for_retry.clear()
         if self.handoff_dir is not None:
             clear_handoffs(self.handoff_dir)
         self._clear_python_inference_caches()
@@ -11213,8 +11218,13 @@ class GraphUpdater:
         #3950). A file gone at that stage is marked too: back with the same
         bytes, its hash would say it is unchanged, while gone for good it is
         still deleted, as the next sync reconciles the cache's names whatever
-        their hashes hold."""
-        if not keys or self._pending_hash_cache is None:
+        their hashes hold. A re-ingest publishes its cache apart, and marks
+        the files kept here there (`_reingest_update_hashes`, PR #3959
+        review)."""
+        if not keys:
+            return
+        self._unreadable_for_retry.update(keys)
+        if self._pending_hash_cache is None:
             return
         _cache_path, new_hashes = self._pending_hash_cache
         for key in keys:
@@ -12238,6 +12248,13 @@ class GraphUpdater:
                 hashes[key] = hashlib.md5(data, usedforsecurity=False).hexdigest()
         for key in gone:
             hashes.pop(key, None)
+        # Re-parsed, then out of reach when a later stage read it again
+        # (`_mark_unreadable_for_retry`): its rows are missing, so the next
+        # run reads it again, as it does a file a sync marks.
+        if retry := sorted(self._unreadable_for_retry & hashes.keys()):
+            for key in retry:
+                hashes[key] = cs.HASH_CACHE_UNREADABLE
+            logger.warning(ls.INCREMENTAL_UNREADABLE_RETRY, count=len(retry))
         if self._exposes_map_kept:
             # As at the batch commit: the cache owes the skipped cleanup.
             hashes = _unconfirmed(hashes)
@@ -12387,6 +12404,7 @@ class GraphUpdater:
         self._go_engine_files = None
         self._go_engine_index = None
         self._go_engine_calls = None
+        self._unreadable_for_retry.clear()
         present, gone, skipped = self._reingest_split(paths, deleted)
         if skipped:
             logger.warning(ls.REINGEST_SKIPPED_IGNORED, paths=sorted(skipped))
