@@ -86,12 +86,17 @@ pub struct FileRows {
     pub flow: walk::FileFlow,
 }
 
-/// Stage 7's answer: each file's walk, and the rows the callable flow's
-/// finalize writes after every file.
+/// Stage 7's answer: each file's walk, the rows the callable flow's
+/// finalize writes after every file, and the files that could not be read
+/// again, in the order of the paths asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Calls {
     pub files: Vec<FileRows>,
     pub flow_rows: Vec<Row>,
+    /// Read when the run hashed them, gone or out of reach by stage 7: their
+    /// calls are missing, so the run marks them to be read again, or an
+    /// unchanged hash would keep them missing.
+    pub unreadable: Vec<String>,
 }
 
 /// What the call pass reads beside the index.
@@ -111,38 +116,57 @@ pub struct CallInputs<'a> {
 impl Engine {
     /// Stage 7 over `paths`, the run's Go files from the root in walk
     /// order: each read and parsed on the pool and its calls walked; the
-    /// results keep the order of `paths`. A file that cannot be read or
-    /// parsed, or that names no module of the index, yields nothing.
+    /// results keep the order of `paths`. A file that cannot be parsed, or
+    /// that names no module of the index, yields nothing; one that cannot be
+    /// read is named in `unreadable`.
     pub fn go_calls(&self, inputs: &CallInputs<'_>, paths: &[String]) -> Calls {
-        let view = View::new(
-            inputs.index,
-            inputs.link,
-            inputs.root,
-            inputs.project,
-            inputs.imports,
-            inputs.others,
-            inputs.facts,
-            inputs.checked_files,
-        );
-        let found: Vec<Option<FileRows>> =
-            self.map_init_ordered(paths, super::go_parser, |parser, path| {
-                let module_qn = view.path_to_module.get(path)?.clone();
-                let read = read_head(&joined(inputs.root, path), usize::MAX)?;
-                let source = wide_source(&read).unwrap_or(read);
-                let tree = parser.as_mut()?.parse(&source, None)?;
-                Some(file_rows(
-                    &view,
-                    path,
-                    &module_qn,
-                    &source,
-                    tree.root_node(),
-                ))
-            });
-        let files: Vec<FileRows> = found.into_iter().flatten().collect();
+        let view = View::new(inputs);
+        let found: Vec<Walked> = self.map_init_ordered(paths, super::go_parser, |parser, path| {
+            let Some(module_qn) = view.path_to_module.get(path) else {
+                return Walked::Skipped;
+            };
+            let Some(read) = read_head(&joined(inputs.root, path), usize::MAX) else {
+                return Walked::Unreadable;
+            };
+            let source = wide_source(&read).unwrap_or(read);
+            let Some(tree) = parser
+                .as_mut()
+                .and_then(|parser| parser.parse(&source, None))
+            else {
+                return Walked::Skipped;
+            };
+            Walked::Rows(Box::new(file_rows(
+                &view,
+                path,
+                module_qn,
+                &source,
+                tree.root_node(),
+            )))
+        });
+        let mut files: Vec<FileRows> = Vec::new();
+        let mut unreadable: Vec<String> = Vec::new();
+        for (path, walked) in paths.iter().zip(found) {
+            match walked {
+                Walked::Rows(rows) => files.push(*rows),
+                Walked::Unreadable => unreadable.push(path.clone()),
+                Walked::Skipped => {}
+            }
+        }
         let flows: Vec<&walk::FileFlow> = files.iter().map(|file| &file.flow).collect();
         let flow_rows = flow::finalize(&view, &flows);
-        Calls { files, flow_rows }
+        Calls {
+            files,
+            flow_rows,
+            unreadable,
+        }
     }
+}
+
+/// What stage 7 made of one path.
+enum Walked {
+    Rows(Box<FileRows>),
+    Unreadable,
+    Skipped,
 }
 
 /// One file's calls walked (`process_calls_in_file`).

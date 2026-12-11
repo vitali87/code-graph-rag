@@ -349,12 +349,13 @@ def go_calls(
 ) -> GoCallParts:
     """The engine's call pass over the index it read and linked for a run
     (`held`), at stage 7: `paths` are the run's Go files from the root, in
-    walk order, and `facts` the type checker's. Raises `RuntimeError` when
-    the extension holds no Go call pass."""
+    walk order, and `facts` the type checker's. The engine reads each file
+    again; those it no longer can come back in `unreadable`. Raises
+    `RuntimeError` when the extension holds no Go call pass."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_GO_CALLS):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
-    files, flow_rows = made.go_calls(
+    files, flow_rows, unreadable = made.go_calls(
         held,
         list(paths),
         [
@@ -370,6 +371,7 @@ def go_calls(
             for path, module_qn, rows, unresolved in files
         ],
         flow_rows=flow_rows,
+        unreadable=unreadable,
     )
 
 

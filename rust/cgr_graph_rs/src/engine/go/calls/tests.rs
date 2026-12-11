@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::view::SiteFacts;
 use super::{CallInputs, Calls, Property, Row};
@@ -49,6 +49,19 @@ fn calls_holding(
     files: &[(&str, &str)],
     facts: &SiteFacts,
     held: &[(&str, &str)],
+) -> Calls {
+    calls_after(threads, name, files, facts, held, |_| {})
+}
+
+/// `calls_holding`, with `between` run on the root once the files are
+/// indexed and linked, before their calls are walked.
+fn calls_after(
+    threads: usize,
+    name: &str,
+    files: &[(&str, &str)],
+    facts: &SiteFacts,
+    held: &[(&str, &str)],
+    between: impl FnOnce(&Path),
 ) -> Calls {
     let scratch = Scratch::new(name);
     for (rel, text) in files {
@@ -115,6 +128,7 @@ fn calls_holding(
         checked_files: &checked,
     };
     let paths: Vec<String> = files.iter().map(|(rel, _)| (*rel).to_owned()).collect();
+    between(&root);
     engine.go_calls(&call_inputs, &paths)
 }
 
@@ -801,4 +815,212 @@ fn a_bare_call_finds_what_another_language_holds_under_its_module_s_name() {
     );
     assert!(edges(&alone)
         .contains(&"proj.Core.Util.Use -CALLS-> proj.Core.Util.Helper [exact]".to_owned()));
+}
+
+// A file read when the run hashed it and out of reach by stage 7 has no
+// calls, and is named so the run marks it to be read again (#3950 review).
+
+#[test]
+fn a_file_it_cannot_read_again_is_named_unreadable() {
+    let files = [
+        ("p/a.go", "package p\n\nfunc helper() {}\n"),
+        ("p/b.go", "package p\n\nfunc Use() {\n\thelper()\n}\n"),
+        ("p/c.go", "package p\n\nfunc Other() {\n\thelper()\n}\n"),
+    ];
+    let found = calls_after(
+        2,
+        "unreadable",
+        &files,
+        &SiteFacts::default(),
+        &[],
+        |root| {
+            let blocked = root.join("p/b.go");
+            fs::remove_file(&blocked).unwrap();
+            fs::create_dir(&blocked).unwrap();
+        },
+    );
+
+    assert_eq!(found.unreadable, vec!["p/b.go".to_owned()]);
+    let walked: Vec<&str> = found.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(walked, ["p/a.go", "p/c.go"]);
+    assert!(has(
+        &found,
+        "proj.p.c.Other -CALLS-> proj.p.a.helper [exact]"
+    ));
+    assert!(!edges(&found)
+        .iter()
+        .any(|edge| edge.starts_with("proj.p.b.")));
+    assert!(calls("readable", &files).unreadable.is_empty());
+}
+
+// A sibling file's result types each package's local, from the one table
+// of free functions a run builds (#3950 review).
+
+#[test]
+fn a_sibling_file_s_result_types_each_package_s_locals() {
+    let files = [
+        (
+            "a/new.go",
+            "package a\n\ntype T struct{}\n\nfunc (t *T) Run() {}\n\nfunc New() *T { return nil }\n",
+        ),
+        ("a/use.go", "package a\n\nfunc Use() {\n\tx := New()\n\tx.Run()\n}\n"),
+        (
+            "b/new.go",
+            "package b\n\ntype U struct{}\n\nfunc (u *U) Run() {}\n\nfunc New() *U { return nil }\n",
+        ),
+        ("b/use.go", "package b\n\nfunc Use() {\n\tx := New()\n\tx.Run()\n}\n"),
+        ("b/more.go", "package b\n\nfunc More() {\n\ty := New()\n\ty.Run()\n}\n"),
+    ];
+    let found = calls("sibling_results", &files);
+
+    for edge in [
+        "proj.a.use.Use -CALLS-> proj.a.new.T.Run [exact]",
+        "proj.b.use.Use -CALLS-> proj.b.new.U.Run [exact]",
+        "proj.b.more.More -CALLS-> proj.b.new.U.Run [exact]",
+    ] {
+        assert!(has(&found, edge), "{edge}: {:?}", edges(&found));
+    }
+}
+
+// A factory in a chain is its package's function of that name: not a
+// method of it, nor a subpackage's (#3950 review).
+
+#[test]
+fn a_factory_in_a_chain_is_its_package_s_function_by_name() {
+    let files = [
+        (
+            "q/f.go",
+            "package q\n\ntype T struct{}\n\nfunc (t *T) Run() {}\n\n\
+             func Factory() *T { return &T{} }\n\n\
+             type W struct{}\n\nfunc (w *W) Run() {}\n\nfunc (w *W) Factory() *W { return w }\n",
+        ),
+        (
+            "q/use.go",
+            "package q\n\nfunc Use() {\n\tFactory().Run()\n}\n",
+        ),
+        (
+            "q/sub/f.go",
+            "package sub\n\ntype V struct{}\n\nfunc (v *V) Run() {}\n\n\
+             func Factory() *V { return &V{} }\n",
+        ),
+    ];
+    let found = calls("factory_suffix", &files);
+
+    assert!(
+        has(&found, "proj.q.use.Use -CALLS-> proj.q.f.T.Run [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(!edges(&found)
+        .iter()
+        .any(|edge| edge.starts_with("proj.q.use.Use")
+            && (edge.contains("V.Run") || edge.contains("W.Run"))));
+}
+
+// Each block's `x := x.Next()` reads the enclosing block's `x`, whose type
+// is inferred once per caller (#3950 review).
+
+/// `depth` blocks nested in one function, each redeclaring `x` from the
+/// enclosing block's `x` and marking it: `x` is `T<depth>` in block `depth`.
+fn nested_redeclarations(depth: usize) -> String {
+    let mut text = String::from("package n\n\n");
+    for level in 0..=depth {
+        text.push_str(&format!(
+            "type T{level} struct{{}}\n\nfunc (T{level}) Next() T{} {{ return T{}{{}} }}\n\n\
+             func (T{level}) Mark() {{}}\n\n",
+            level + 1,
+            level + 1
+        ));
+    }
+    text.push_str("func Walk() {\n\tx := T0{}\n\tx.Mark()\n");
+    for level in 1..=depth {
+        let indent = "\t".repeat(level);
+        text.push_str(&format!(
+            "{indent}{{\n{indent}\tx := x.Next()\n{indent}\tx.Mark()\n"
+        ));
+    }
+    for level in (1..=depth).rev() {
+        text.push_str(&format!("{}}}\n", "\t".repeat(level)));
+    }
+    text.push_str("}\n");
+    text
+}
+
+#[test]
+fn each_nested_redeclaration_reads_the_enclosing_one() {
+    let depth = 40;
+    let text = nested_redeclarations(depth);
+    let found = calls("nested", &[("n/n.go", text.as_str())]);
+
+    for level in 0..=depth {
+        let edge = format!("proj.n.n.Walk -CALLS-> proj.n.n.T{level}.Mark [exact]");
+        assert!(has(&found, &edge), "{edge}: {:?}", edges(&found));
+    }
+}
+
+// Two builds' copies of one method on a shared type: the second is `T.M@3`,
+// found at its declaration, where the pass looks a body's caller up, so each
+// body's calls are its own copy's (#3951, Python's #3952).
+
+#[test]
+fn each_build_s_copy_of_a_receiver_method_calls_out_of_its_own_body() {
+    let found = calls(
+        "variant_receiver_bodies",
+        &[
+            (
+                "p/t.go",
+                "package p\n\ntype T struct{}\n\nfunc a() {}\n\nfunc b() {}\n",
+            ),
+            ("p/m_linux.go", "package p\n\nfunc (T) M() {\n\ta()\n}\n"),
+            ("p/m_windows.go", "package p\n\nfunc (T) M() {\n\tb()\n}\n"),
+        ],
+    );
+
+    let method_calls: BTreeSet<String> = edges(&found)
+        .into_iter()
+        .filter(|edge| edge.starts_with("proj.p.t.T.M"))
+        .collect();
+    assert_eq!(
+        method_calls,
+        BTreeSet::from([
+            "proj.p.t.T.M -CALLS-> proj.p.t.a [exact]".to_owned(),
+            "proj.p.t.T.M@3 -CALLS-> proj.p.t.b [exact]".to_owned(),
+        ])
+    );
+}
+
+// A Python method `Util.Helper` of `Core/__init__.py`, walked after
+// `Core/Util.go`, is `proj.Core.Util.Helper@2`: a variant of Go's `func
+// Helper` in Python's one registry, so a bare `Helper()` fans out over both
+// as `overload`, as Python's pass does (#3948).
+
+#[test]
+fn a_bare_call_fans_out_over_another_language_s_variant_of_go_s_function() {
+    let files = [
+        (
+            "Core/Util.go",
+            "package util\n\nfunc Helper() {}\n\nfunc Use() {\n\tHelper()\n}\n",
+        ),
+        (
+            "Core/x.go",
+            "package util\n\nfunc Other() {\n\tHelper()\n}\n",
+        ),
+    ];
+    let held = [("proj.Core.Util.Helper@2", "Method")];
+
+    let found = calls_holding(1, "held_variant", &files, &SiteFacts::default(), &held);
+
+    let helper_calls: BTreeSet<String> = edges(&found)
+        .into_iter()
+        .filter(|edge| edge.contains("-CALLS-> proj.Core.Util.Helper"))
+        .collect();
+    assert_eq!(
+        helper_calls,
+        BTreeSet::from([
+            "proj.Core.Util.Use -CALLS-> proj.Core.Util.Helper [overload]".to_owned(),
+            "proj.Core.Util.Use -CALLS-> proj.Core.Util.Helper@2 [overload]".to_owned(),
+            "proj.Core.x.Other -CALLS-> proj.Core.Util.Helper [overload]".to_owned(),
+            "proj.Core.x.Other -CALLS-> proj.Core.Util.Helper@2 [overload]".to_owned(),
+        ])
+    );
 }

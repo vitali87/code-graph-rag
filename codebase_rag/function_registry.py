@@ -68,6 +68,8 @@ class FunctionRegistryTrie:
         "_body_scoped_names",
         "_callable_params",
         "_reserved",
+        "_unparsed",
+        "_held_taken",
         "_internal_linkage",
         "_same_definition",
     )
@@ -130,6 +132,8 @@ class FunctionRegistryTrie:
         self._body_scoped_names: set[QualifiedName] = set()
         self._callable_params: dict[QualifiedName, dict[str, int]] = {}
         self._reserved: dict[QualifiedName, tuple[int, int]] = {}
+        self._unparsed: frozenset[QualifiedName] = frozenset()
+        self._held_taken: set[QualifiedName] = set()
         # C/C++ functions with internal linkage (`static` at file scope),
         # by the module of the file defining them: callable only from their
         # own translation unit (issue #3154).
@@ -160,6 +164,24 @@ class FunctionRegistryTrie:
         file's reservations, which only ever name that file's definitions.
         """
         self._reserved = reservations
+
+    def hold_unparsed(self, qualified_names: frozenset[QualifiedName]) -> None:
+        """Keep the names the files a sync does not re-parse hold from the
+        definitions it does, until the graph is read back into the registry.
+
+        A fresh index meets every file's names as it registers; a sync reads
+        the unchanged files' back only after its definition pass, so a
+        re-parsed definition found a name an unchanged file holds free and
+        kept it where a fresh index gives the `@line` variant (issue #3946).
+        Each call replaces the last; an empty set lifts them.
+        """
+        self._unparsed = qualified_names
+        self._held_taken = set()
+
+    def held_taken(self) -> frozenset[QualifiedName]:
+        """The held names a registration since the hold met and so took
+        the `@line` variant of."""
+        return frozenset(self._held_taken)
 
     @staticmethod
     def _natural_leaf(qualified_name: QualifiedName) -> str:
@@ -304,7 +326,10 @@ class FunctionRegistryTrie:
         # A definition written above this one but registered by a later pass
         # is still owed the plain name (issue #2621, see `reserve_qns`).
         held = self._reserved.get(natural_qn, (start_line, start_col))
-        if natural_qn not in self._entries and held >= (start_line, start_col):
+        free = natural_qn not in self._entries
+        if free and natural_qn in self._unparsed:
+            self._held_taken.add(natural_qn)
+        elif free and held >= (start_line, start_col):
             return natural_qn
         if kind is not None and self.claim_other_space(natural_qn, kind):
             return natural_qn

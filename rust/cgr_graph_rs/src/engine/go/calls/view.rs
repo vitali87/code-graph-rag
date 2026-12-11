@@ -10,14 +10,17 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use crate::engine::go::builds::{all_of, any_of, decide, file_constraint, holds_wherever, Expr};
 use crate::engine::go::index::{is_test_file, stem, Location, MethodSpec};
 use crate::engine::go::interfaces::Signature as LinkSignature;
-use crate::engine::go::link::{strip_dup_marker, Link, Others};
+use crate::engine::go::link::strip_dup_marker;
 use crate::engine::merge::registry::{container_of, last_part};
 use crate::engine::merge::{Label, ProjectIndex};
+
+use super::resolve::{free_functions, protocol_impls, FreeFunctions};
+use super::CallInputs;
 
 pub(crate) const DOT: char = '.';
 pub(crate) const PATH_SEPARATOR: char = '/';
@@ -55,7 +58,8 @@ pub struct View<'a> {
     pub path_to_module: HashMap<String, String>,
     /// The modules of each folder (`_package_modules`).
     folder_modules: HashMap<String, Vec<String>>,
-    /// Each natural name's duplicates, the natural first (`variants`).
+    /// Each natural name's duplicates, the natural first (`variants`): Go's
+    /// in registration order, then other languages' by their place.
     variants: HashMap<String, Vec<String>>,
     /// Every registered name and every other language's, for the prefix
     /// lookups of the trie.
@@ -78,19 +82,25 @@ pub struct View<'a> {
     pub shadows: HashMap<String, HashSet<String>>,
     /// The constraints decided so far, per set of constraints.
     decided: Mutex<HashMap<BTreeSet<Expr>, Option<bool>>>,
+    /// The resolver's tables of the whole index, built at the first file
+    /// that asks and read by every file after (`free_functions`,
+    /// `protocol_impls`).
+    free_functions: OnceLock<FreeFunctions>,
+    protocol_impls: OnceLock<HashMap<String, String>>,
 }
 
 impl<'a> View<'a> {
-    pub fn new(
-        index: &'a ProjectIndex,
-        link: &'a Link,
-        root: &'a Path,
-        project: &'a str,
-        imports: &'a HashMap<String, HashMap<String, String>>,
-        others: &Others,
-        facts: &'a SiteFacts,
-        checked_files: &'a BTreeSet<String>,
-    ) -> View<'a> {
+    pub fn new(inputs: &CallInputs<'a>) -> View<'a> {
+        let CallInputs {
+            index,
+            link,
+            root,
+            project,
+            imports,
+            others,
+            facts,
+            checked_files,
+        } = *inputs;
         let mut path_to_module = HashMap::new();
         let mut folder_modules: HashMap<String, Vec<String>> = HashMap::new();
         for (qn, module) in &index.modules {
@@ -114,18 +124,41 @@ impl<'a> View<'a> {
         let mut sorted_names: Vec<String> = index.registry.labels().keys().cloned().collect();
         let mut other_labels: HashMap<String, Label> = HashMap::new();
         let mut other_named: HashMap<String, Vec<String>> = HashMap::new();
+        let mut other_variants: Vec<(MarkerPosition, &String, &str)> = Vec::new();
         for (qualified_name, label) in others.labelled() {
             sorted_names.push(qualified_name.clone());
             other_labels.insert(qualified_name.clone(), label);
             let last = last_part(qualified_name);
-            for name in BTreeSet::from([last, strip_dup_marker(last)]) {
+            let stripped = strip_dup_marker(last);
+            for name in BTreeSet::from([last, stripped]) {
                 other_named
                     .entry(name.to_owned())
                     .or_default()
                     .push(qualified_name.clone());
             }
+            if stripped.len() < last.len() {
+                let natural =
+                    &qualified_name[..qualified_name.len() - (last.len() - stripped.len())];
+                other_variants.push((
+                    marker_position(&last[stripped.len()..]),
+                    qualified_name,
+                    natural,
+                ));
+            }
         }
         sorted_names.sort();
+        // Python's one registry buckets every language's `@line` variant
+        // with its natural name, so a call bound to Go's `func Helper` fans
+        // out over a Python method `Helper@2` held under its module (#3948).
+        other_variants.sort();
+        for (_, qualified_name, natural) in other_variants {
+            let bucket = variants
+                .entry(natural.to_owned())
+                .or_insert_with(|| vec![natural.to_owned()]);
+            if !bucket.contains(qualified_name) {
+                bucket.push(qualified_name.clone());
+            }
+        }
         let mut implementers: HashMap<String, Vec<String>> = HashMap::new();
         for (interface, implementer) in link.proven.iter().chain(&link.guessed) {
             let held = implementers.entry(interface.clone()).or_default();
@@ -178,7 +211,19 @@ impl<'a> View<'a> {
                 .map(|(scope, names)| (scope.clone(), names.iter().cloned().collect()))
                 .collect(),
             decided: Mutex::new(HashMap::new()),
+            free_functions: OnceLock::new(),
+            protocol_impls: OnceLock::new(),
         }
+    }
+
+    /// Go's free functions by package and name, with their first results.
+    pub fn free_functions(&self) -> &FreeFunctions {
+        self.free_functions.get_or_init(|| free_functions(self))
+    }
+
+    /// The protocol each class implements by name.
+    pub fn protocol_impls(&self) -> &HashMap<String, String> {
+        self.protocol_impls.get_or_init(|| protocol_impls(self))
     }
 
     // The function registry.
@@ -206,23 +251,21 @@ impl<'a> View<'a> {
     /// dotted suffix matches whole trailing parts.
     pub fn ending_with(&self, suffix: &str) -> Vec<String> {
         if suffix.contains(DOT) {
-            let tail = format!("{DOT}{suffix}");
-            return self
-                .sorted_names
-                .iter()
-                .filter(|qn| qn.ends_with(&tail))
-                .cloned()
-                .collect();
+            return self.with_prefix_and_suffix("", suffix);
         }
-        let mut found: Vec<String> = self
-            .index
-            .registry
-            .named(suffix)
-            .chain(self.other_named.get(suffix).into_iter().flatten())
-            .cloned()
-            .collect();
+        let mut found: Vec<String> = self.named(suffix).cloned().collect();
         found.sort();
         found
+    }
+
+    /// The names found by `name` (`simple_name_lookup[name]`): every
+    /// registered name and other language's whose last part is `name`,
+    /// among others, unsorted.
+    fn named(&self, name: &str) -> impl Iterator<Item = &String> {
+        self.index
+            .registry
+            .named(name)
+            .chain(self.other_named.get(name).into_iter().flatten())
     }
 
     /// `find_with_prefix`: the names at or under `prefix`, part by part.
@@ -240,13 +283,23 @@ impl<'a> View<'a> {
             .collect()
     }
 
-    /// `find_with_prefix_and_suffix`.
+    /// `find_with_prefix_and_suffix`, sorted: a name ending with `.suffix`
+    /// has the suffix's last part as its own, so only the names found by
+    /// that part are read (`_find_with_prefix_and_suffix_indexed`), never
+    /// the whole package.
     pub fn with_prefix_and_suffix(&self, prefix: &str, suffix: &str) -> Vec<String> {
         let tail = format!("{DOT}{suffix}");
-        self.with_prefix(prefix)
-            .into_iter()
-            .filter(|qn| qn.ends_with(&tail))
-            .collect()
+        let under = format!("{prefix}{DOT}");
+        let mut found: Vec<String> = self
+            .named(last(suffix))
+            .filter(|qn| {
+                qn.ends_with(&tail)
+                    && (prefix.is_empty() || qn.as_str() == prefix || qn.starts_with(&under))
+            })
+            .cloned()
+            .collect();
+        found.sort();
+        found
     }
 
     /// `has_prefix`.
@@ -458,6 +511,20 @@ impl<'a> View<'a> {
             shadowed,
         })
     }
+}
+
+/// The line and column a `@line` or `@line_col` marker names, a plain
+/// line before its column-suffixed twins.
+type MarkerPosition = (usize, Option<usize>);
+
+/// `marker_position`.
+fn marker_position(marker: &str) -> MarkerPosition {
+    let digits = marker.trim_start_matches(DUP_MARKER);
+    let (line, column) = match digits.split_once('_') {
+        Some((line, column)) => (line, column.parse().ok()),
+        None => (digits, None),
+    };
+    (line.parse().unwrap_or_default(), column)
 }
 
 /// `qn.rpartition(".")[0]`: "" for a name without a dot.

@@ -179,6 +179,13 @@ CORNERS: dict[str, dict[str, str]] = {
         ),
         "Core/Util.go": "package util\n\n// x\nfunc Helper() {}\n",
     },
+    # A Go method's receiver named like a C# class another language holds
+    # under the package's name: the method goes to the Go type, which took
+    # the variant (#3944).
+    "receiver_beside_a_held_class": {
+        "Core.cs": "namespace Util {\n    public class T {}\n}\n",
+        "Core/Util.go": "package util\n\ntype T struct{}\n\nfunc (T) M() {}\n",
+    },
     # A Go method's receiver named like a Python class beside the package:
     # only the Go type takes it (#3944 review).
     "receiver_beside_a_python_class": {
@@ -292,6 +299,7 @@ def _assert_same(python: bytes, rust: bytes) -> None:
 _HELD_CORNERS = (
     "a_variant_claims_the_line_go_asks_for",
     "go_method_beside_a_python_function",
+    "receiver_beside_a_held_class",
     "same_name_in_a_namespace_and_a_go_module",
 )
 # A column and a file no corner's definitions hold.

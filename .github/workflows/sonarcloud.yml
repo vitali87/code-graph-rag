@@ -89,7 +89,12 @@ jobs:
           echo "could not fetch the embedding model after 3 attempts"
           exit 1
 
+      # PEP 669 sys.monitoring (Python 3.12+): records identical line coverage
+      # to ctrace without per-line tracing overhead, keeping the full suite well
+      # clear of the 90 min cap (runs were reaching 80-90 min under ctrace).
       - name: Run tests with coverage
+        env:
+          COVERAGE_CORE: sysmon
         run: uv run pytest -n auto -m "not integration" --tb=short --cov=codebase_rag --cov-report=xml
 
       - name: SonarCloud Scan
