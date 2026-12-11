@@ -765,6 +765,7 @@ def test_reappeared_deleted_path_and_directory_replacement_races(
     assert (cs.NodeLabel.MODULE.value, f"{PROJECT}.pkg.util") not in st_d.nodes
 
 
+@pytest.mark.index_engine("go=python")
 def test_language_frontends_and_libclang_rerun_on_reingest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -780,6 +781,8 @@ def test_language_frontends_and_libclang_rerun_on_reingest(
         "_run_python_frontend",
     ]
     for filename, expected, not_expected in (
+        # Python's path for Go: on the Rust engine a re-ingest reads none of
+        # Go's tables back (test_go_engine_incremental.py).
         (
             "svc.go",
             [

@@ -12,12 +12,18 @@ The `--engine-mode` option (docs/reports/PHASE1_SEAMS.md, section 2):
   and module-scoped fixtures are on it too.
 - `both`: as `rust`, and each time `GraphUpdater.run` returns on a repository
   holding a language the run's selection puts on Rust, the repository is
-  indexed afresh twice more, once with every language on Python and once
-  with that selection, each writing its hand-off files. The two runs' file
-  plans, project indexes and graphs are compared in that order, the order of
-  the pipeline, so the first that differs names the stage at which the
-  engines part. When any differs, the test fails at teardown; for a run in a
-  shared fixture, every test that uses it does.
+  indexed twice more, once with every language on Python and once with that
+  selection, each into a scratch graph of its own and writing its hand-off
+  files. The two runs' file plans, project indexes and graphs are compared
+  in that order, the order of the pipeline, so the first that differs names
+  the stage at which the engines part. When any differs, the test fails at
+  teardown; for a run in a shared fixture, every test that uses it does.
+  The two scratch graphs follow the test through its runs on the repository
+  (docs/reports/PHASE3_GO.md, section 6): the first indexes it afresh, and
+  each later one syncs them as the test's run syncs its own, forced when it
+  is, so a test that syncs after an edit compares the two engines' syncs; a
+  `GraphUpdater.reingest`, the watcher's path, re-ingests the same files on
+  both and compares the graphs.
 
 The engine's frame (docs/reports/PHASE2_FRAME.md, section 4) runs directly in
 Rust for discovery, file hashes, change detection's file half, the structure
@@ -41,6 +47,13 @@ compares every repository holding one. A module flag of this process: a
 moved so far, for Go its definitions, its interfaces and its calls
 (go_engine.py), and Python's passes for the rest.
 
+What the comparison's runs do stays out of what a test measures where it
+can: they write and clear their hand-off files with the writers it reads,
+whatever a test has put in their place, and a repository is not compared
+while the run has no grammar for any of its languages on Rust, as then
+neither engine parses those files. A test that counts what Python's passes
+do still sees the comparison's Python run beside its own.
+
 `@pytest.mark.index_engine("go=python")` sets one test's selection over the
 mode's, for an internals test that must stay on Python until it is
 rewritten. The test still runs in every mode.
@@ -63,7 +76,7 @@ import re
 import tempfile
 import traceback
 from collections import defaultdict
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
@@ -76,7 +89,7 @@ if TYPE_CHECKING:
     from codebase_rag import constants as cs
     from codebase_rag.capture import CaptureSelection
     from codebase_rag.graph_updater import GraphUpdater
-    from codebase_rag.types_defs import ExportRecord
+    from codebase_rag.types_defs import ExportRecord, ReingestReport
 
 ENGINE_MODE_OPTION = "--engine-mode"
 ENGINE_MODE_HELP = (
@@ -145,6 +158,8 @@ PATH_SAFE = "_"
 
 REPORT_LINES = 20
 REPORT_HEADING = "Python and Rust engines differ on {repo} ({languages} on Rust)"
+# Said after the heading of a comparison of syncs: the run the test made.
+REPORT_AFTER = " after {how}"
 REPORT_SAME = "  {artefact}: same"
 REPORT_DIFFERS = "  {artefact}: {python} lines only on Python, {rust} only on Rust"
 REPORT_FIRST = "  <- first difference"
@@ -217,6 +232,9 @@ OUTSIDE_A_TEST = "outside-a-test"
 ENGINE_SESSION_PLUGIN = "cgr-engine-session"
 LANGUAGE_SEPARATOR = ", "
 DIFF_ONLY_PYTHON = "-"
+# What `graph_updater` writes and clears the hand-off files with, by the
+# names it holds them under, each `codebase_rag.handoff`'s.
+HANDOFF_WRITERS = ("clear_handoffs", "write_file_plan", "write_project_index")
 
 
 class EngineMode(StrEnum):
@@ -242,6 +260,27 @@ class Artefact(StrEnum):
 ENGINE_HANDOFFS = (Artefact.FILES, Artefact.INDEX)
 
 
+# How the comparison applies a test's run to the two scratch graphs.
+class Applied(StrEnum):
+    FRESH = "a fresh index"
+    SYNC = "a sync"
+    FORCED = "a forced rebuild"
+    REINGEST = "a re-ingest"
+
+    @property
+    def compared(self) -> tuple[Artefact, ...]:
+        """What the two sides' runs are compared on. A sync compares its plan
+        and the graph: Python's registries then hold what it read back from
+        the graph and what the re-parsed files reach, the engine's a fresh
+        index's (docs/reports/PHASE3_GO.md, section 4), so their project
+        indexes part by design. A re-ingest writes no hand-off file."""
+        if self is Applied.SYNC:
+            return (Artefact.FILES, Artefact.GRAPH)
+        if self is Applied.REINGEST:
+            return (Artefact.GRAPH,)
+        return tuple(Artefact)
+
+
 class Side(NamedTuple):
     """One engine's fresh index of a repository: the lines of each artefact
     it handed on (none for a hand-off it did not write), the pass failures
@@ -253,9 +292,10 @@ class Side(NamedTuple):
     raised: list[str]
 
 
-class RepoState(NamedTuple):
-    """What a fresh index of a repository depends on: the updater's inputs
-    and a digest of every eligible file's path and bytes."""
+class RepoKey(NamedTuple):
+    """What a fresh index of a repository depends on but its files: the
+    updater's inputs. The comparison follows one pair of scratch graphs per
+    key."""
 
     repo: str
     project: str
@@ -263,10 +303,50 @@ class RepoState(NamedTuple):
     exclude: frozenset[str] | None
     unignore: frozenset[str] | None
     rust: frozenset[cs.SupportedLanguage]
-    files: str
 
 
 type Run = Callable[[GraphUpdater, bool], None]
+# What the comparison does to one side's scratch updater.
+type Apply = Callable[[GraphUpdater], None]
+# A hand-off writer, by the name `graph_updater` holds it under.
+type Writers = dict[str, Callable[..., None]]
+
+
+class Followed:
+    """A repository the comparison follows through a test's runs: each
+    side's scratch graph, sync state and hand-off directory, under one
+    temporary folder kept until the test (or the shared fixture) ends, and
+    the digest of the files the two last indexed, None after a re-ingest,
+    which applies only the files it names."""
+
+    def __init__(self) -> None:
+        self._folder = tempfile.TemporaryDirectory(
+            prefix=SCRATCH_PREFIX, ignore_cleanup_errors=True
+        )
+        self.root = Path(self._folder.name)
+        self.files: str | None = None
+
+    def close(self) -> None:
+        self._folder.cleanup()
+
+
+class Following:
+    """What the comparison follows for one test or shared fixture: its
+    repositories; `label`, which names where the runs were made, for
+    `CGR_PARITY_DIFF_DIR`, with how many comparisons were made there; and
+    the hand-off writers the scratch runs write with, by the names
+    `graph_updater` holds them under."""
+
+    def __init__(self, label: str, writers: Writers) -> None:
+        self.repos: dict[RepoKey, Followed] = {}
+        self.label = label
+        self.writers = writers
+        self.compared = 0
+
+    def close(self) -> None:
+        for followed in self.repos.values():
+            followed.close()
+        self.repos.clear()
 
 
 class SharedFixture(NamedTuple):
@@ -305,11 +385,13 @@ class EngineSession:
         # innermost last: what a run that returns is reported against.
         self._item: pytest.Item | None = None
         self._fixtures: list[SharedFixture] = []
-        self._compared: defaultdict[str, set[RepoState]] = defaultdict(set)
+        self._following: dict[str, Following] = {}
         self._test_reports: defaultdict[str, list[str]] = defaultdict(list)
         self._fixture_reports: defaultdict[SharedFixture, list[str]] = defaultdict(list)
-        from codebase_rag import engine_frame
+        from codebase_rag import engine_frame, handoff
 
+        # Read before any test can stand in for one.
+        self._writers = {name: getattr(handoff, name) for name in HANDOFF_WRITERS}
         self._patch.setattr(engine_frame, "CHECK", FramePlanCheck(self._file_report))
         # On in production; `both` keeps Python's answers for the run.
         self._patch.setattr(engine_frame, "ENABLED", mode is EngineMode.RUST)
@@ -324,21 +406,53 @@ class EngineSession:
         # skip and pass-failure gate, and any wrapper a test adds, see the
         # test's own runs only.
         class_run = GraphUpdater.run
+        class_reingest = GraphUpdater.reingest
 
         @functools.wraps(class_run)
         def run_then_compare(updater: GraphUpdater, force: bool = False) -> None:
             class_run(updater, force)
             # After the run, so one that skips for a missing grammar or fails
             # pays nothing extra.
-            self._compare(updater, class_run)
+            self._compare(
+                updater,
+                class_run,
+                lambda replica: class_run(replica, force),
+                Applied.FORCED if force else Applied.SYNC,
+            )
+
+        @functools.wraps(class_reingest)
+        def reingest_then_compare(
+            updater: GraphUpdater,
+            paths: Iterable[Path | str],
+            deleted: Iterable[Path | str] = (),
+            before_write: Callable[[], None] | None = None,
+        ) -> ReingestReport:
+            # Held, as the scratch updaters re-ingest the same files.
+            paths, deleted = list(paths), list(deleted)
+            report = class_reingest(updater, paths, deleted, before_write)
+
+            def reingest_replica(replica: GraphUpdater) -> None:
+                class_reingest(replica, paths, deleted)
+
+            self._compare(updater, class_run, reingest_replica, Applied.REINGEST)
+            return report
 
         self._patch.setattr(GraphUpdater, "run", run_then_compare)
+        self._patch.setattr(GraphUpdater, "reingest", reingest_then_compare)
 
-    def _compare(self, updater: GraphUpdater, run: Run) -> None:
+    def _compare(
+        self, updater: GraphUpdater, run: Run, apply: Apply, how: Applied
+    ) -> None:
         if not updater.rust_languages:
             return
         label = self._label()
-        report = compare_engines(updater, run, self._compared[label], label)
+        report = compare_engines(
+            updater,
+            self._following.setdefault(label, Following(label, self._writers)),
+            run,
+            apply,
+            how,
+        )
         if report is not None:
             self._file_report(report)
 
@@ -365,7 +479,8 @@ class EngineSession:
     def _reports_for(self, item: pytest.Item) -> list[str]:
         """What the test's own runs found, and what the runs of the shared
         fixtures it uses found, each once."""
-        self._compared.pop(item.nodeid, None)
+        if (following := self._following.pop(item.nodeid, None)) is not None:
+            following.close()
         chain = item.listchain()
         # Only a test function requests fixtures; any other item uses none.
         uses = item.fixturenames if isinstance(item, pytest.Function) else ()
@@ -420,6 +535,8 @@ class EngineSession:
             pytest.fail(REPORT_SEPARATOR.join(reports), pytrace=False)
 
     def pytest_unconfigure(self, config: pytest.Config) -> None:
+        for following in self._following.values():
+            following.close()
         self._patch.undo()
 
 
@@ -616,6 +733,10 @@ def _engine_mode(
 def _languages_on_rust(
     updater: GraphUpdater, files: list[tuple[str, str, str]]
 ) -> frozenset[cs.SupportedLanguage]:
+    """The languages of the repository's files the run puts on Rust and has a
+    grammar for: a file whose grammar the run lacks keeps its File node alone
+    on either engine (`GraphUpdater._route`), so the two would index it
+    alike."""
     from codebase_rag.language_spec import get_language_for_extension
 
     held = {
@@ -623,10 +744,26 @@ def _languages_on_rust(
         for _dirpath, filename, _rel_path in files
         if (language := get_language_for_extension(Path(filename).suffix))
     }
-    return frozenset(held & updater.rust_languages)
+    return frozenset(
+        language
+        for language in held & updater.rust_languages
+        if language in updater.parsers
+    )
 
 
-def _state(updater: GraphUpdater, files: list[tuple[str, str, str]]) -> RepoState:
+def _key(updater: GraphUpdater) -> RepoKey:
+    return RepoKey(
+        repo=str(updater.repo_path),
+        project=updater.project_name,
+        capture=updater.capture,
+        exclude=updater.exclude_paths,
+        unignore=updater.unignore_paths,
+        rust=updater.rust_languages,
+    )
+
+
+def _digest(files: list[tuple[str, str, str]]) -> str:
+    """A digest of every eligible file's path and bytes."""
     digest = hashlib.sha256()
     for dirpath, filename, rel_path in files:
         digest.update(rel_path.encode())
@@ -634,30 +771,56 @@ def _state(updater: GraphUpdater, files: list[tuple[str, str, str]]) -> RepoStat
             digest.update(hashlib.sha256(Path(dirpath, filename).read_bytes()).digest())
         except OSError:
             digest.update(UNREADABLE)
-    return RepoState(
-        repo=str(updater.repo_path),
-        project=updater.project_name,
-        capture=updater.capture,
-        exclude=updater.exclude_paths,
-        unignore=updater.unignore_paths,
-        rust=updater.rust_languages,
-        files=digest.hexdigest(),
-    )
+    return digest.hexdigest()
+
+
+@contextmanager
+def own_handoff_writers(writers: Writers) -> Generator[None]:
+    """`graph_updater`'s hand-off writers as `codebase_rag.handoff` defines
+    them, inside the block: the scratch runs' files are what the comparison
+    compares, and a test that stands in for a writer, to see that a run with
+    no hand-off directory writes none, must not see them call it."""
+    from codebase_rag import graph_updater
+
+    with pytest.MonkeyPatch.context() as patch:
+        for name, writer in writers.items():
+            patch.setattr(graph_updater, name, writer)
+        yield
+
+
+def _settle_by_hashes(scratch: Path) -> None:
+    """A scratch sync settles each file by its hash, never by its time: the
+    two sides' caches were stamped one after the other, and a test that sets
+    a file's time to just past its own cache's (as one that edits within a
+    clock tick must) would put it after one stamp and before the other.
+    A cache stamped at the epoch is the one a sync never trusts to skip a
+    file (`graph_updater._trustworthy_cache_mtime`)."""
+    from codebase_rag import constants as cs
+
+    cache = scratch / SCRATCH_STATE / cs.HASH_CACHE_FILENAME
+    if cache.is_file():
+        os.utime(cache, (0, 0))
 
 
 def compare_engines(
-    updater: GraphUpdater, run: Run, compared: set[RepoState], label: str
+    updater: GraphUpdater,
+    following: Following,
+    run: Run,
+    apply: Apply,
+    how: Applied,
 ) -> str | None:
-    """How the Python and Rust engines' fresh indexes of `updater`'s
-    repository differ, or None when they do not or need no comparing.
+    """How the Python and Rust engines differ on `updater`'s repository once
+    each has had the run the test just made applied to it, or None when they
+    do not or need no comparing.
 
     Compared only when the two selections part on a language the repository
     holds: never for an updater with no language on Rust (known without
-    reading the repository), nor for a single-file target, and once per
-    distinct state of the repository within a test or shared fixture,
-    recorded in `compared`. An incremental run is compared as a fresh index
-    of the files it saw. `label` names where the run was made, for
-    `CGR_PARITY_DIFF_DIR`.
+    reading the repository), nor for a single-file target. The first run a
+    test or shared fixture makes on a repository indexes it afresh on each
+    side (`run`, forced), into a scratch graph `following` then keeps; each
+    later one is applied to those (`apply`, as `how` says), unless the
+    files are as the two last indexed them, which leaves nothing to do. A
+    side that raised leaves its graph unknown, so the next run starts afresh.
     """
     from codebase_rag.utils.path_utils import walk_eligible_files
 
@@ -671,20 +834,39 @@ def compare_engines(
     languages = _languages_on_rust(updater, files)
     if not languages:
         return None
-    state = _state(updater, files)
-    if state in compared:
+    key, digest = _key(updater), _digest(files)
+    followed = following.repos.get(key)
+    if followed is not None and followed.files == digest:
         return None
-    compared.add(state)
-    with tempfile.TemporaryDirectory(
-        prefix=SCRATCH_PREFIX, ignore_cleanup_errors=True
-    ) as tmp:
+    if followed is None:
+        followed = following.repos[key] = Followed()
+        how = Applied.FRESH
+    applied: Apply = (
+        (lambda replica: run(replica, True)) if how is Applied.FRESH else apply
+    )
+    if how is Applied.SYNC:
+        for engine in _engines():
+            _settle_by_hashes(followed.root / engine)
+    with own_handoff_writers(following.writers):
         python, rust = (
-            _side(updater, engine, Path(tmp) / engine, run) for engine in _engines()
+            _side(updater, engine, followed.root / engine, applied)
+            for engine in _engines()
         )
-    differences = _differences(python, rust)
-    report = _report(updater, languages, python, rust, differences)
+    following.compared += 1
+    followed.files = None if how is Applied.REINGEST else digest
+    if python.raised or rust.raised:
+        followed.close()
+        del following.repos[key]
+    differences = _differences(python, rust, how.compared)
+    report = _report(updater, languages, python, rust, differences, how)
     if report is not None and (root := os.environ.get(PARITY_DIFF_DIR_ENV)):
-        _write_difference(Path(root), label, len(compared), (python, rust), differences)
+        _write_difference(
+            Path(root),
+            following.label,
+            following.compared,
+            (python, rust),
+            differences,
+        )
     return report
 
 
@@ -719,24 +901,28 @@ def swallowed_failures(engine: cs.IndexEngine) -> Generator[list[str]]:
         logger.remove(sink)
 
 
-def fresh_index(
-    updater: GraphUpdater, engine: cs.IndexEngine, scratch: Path, run: Run
+def scratch_index(
+    updater: GraphUpdater, engine: cs.IndexEngine, scratch: Path, apply: Apply
 ) -> ExportRecord:
-    """`updater`'s repository indexed afresh into a scratch embedded graph,
-    and that graph exported as `cgr start -o` writes it, as JSON.
+    """`apply` made, by a replica of `updater`, to `engine`'s scratch
+    embedded graph of `updater`'s repository, and that graph exported as
+    `cgr start -o` writes it, as JSON.
 
     On `engine`'s side: every language on Python, or the test's own
-    selection for Rust. A full index (`force`), with its own state directory
-    and no embeddings, by a replica of `updater`, so neither changes the
-    test's graph nor reads its sync state. The run writes its hand-off files
-    to `scratch / SCRATCH_HANDOFF`.
+    selection for Rust. The replica keeps its sync state in `scratch` and
+    makes no embeddings, so neither changes the test's graph nor reads its
+    sync state; the next replica made for the same scratch syncs what this
+    one wrote. Its run writes its hand-off files to `scratch /
+    SCRATCH_HANDOFF`, which hold no earlier run's: a re-ingest writes none.
     """
     from codebase_rag import constants as cs
     from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
+    from codebase_rag.handoff import clear_handoffs
     from codebase_rag.index_engine import parse_index_engine
     from codebase_rag.services.graph_service import MemgraphIngestor
 
-    scratch.mkdir(parents=True)
+    scratch.mkdir(parents=True, exist_ok=True)
+    clear_handoffs(scratch / SCRATCH_HANDOFF)
     selection = (
         parse_index_engine(cs.IndexEngine.PYTHON)
         if engine == cs.IndexEngine.PYTHON
@@ -755,7 +941,7 @@ def fresh_index(
             index_engine=selection,
             handoff_dir=scratch / SCRATCH_HANDOFF,
         )
-        run(replica, True)
+        apply(replica)
         export: ExportRecord = json.loads(
             json.dumps(ingestor.export_graph_to_dict(), ensure_ascii=False)
         )
@@ -771,13 +957,13 @@ def _written(path: Path) -> list[str]:
 
 
 def _side(
-    updater: GraphUpdater, engine: cs.IndexEngine, scratch: Path, run: Run
+    updater: GraphUpdater, engine: cs.IndexEngine, scratch: Path, apply: Apply
 ) -> Side:
     from codebase_rag.canonical_graph import canonical
 
     with swallowed_failures(engine) as failures:
         try:
-            export = fresh_index(updater, engine, scratch, run)
+            export = scratch_index(updater, engine, scratch, apply)
             artefacts = {
                 artefact: _written(scratch / SCRATCH_HANDOFF / artefact.file)
                 for artefact in ENGINE_HANDOFFS
@@ -791,10 +977,13 @@ def _side(
     return Side(artefacts, failures, [])
 
 
-def _differences(python: Side, rust: Side) -> dict[Artefact, list[str]]:
-    """Each artefact's difference, in pipeline order: the file plan in order,
-    the project index and the graph as multisets. Nothing when a side did
-    not finish, since its files would describe part of a run."""
+def _differences(
+    python: Side, rust: Side, compared: tuple[Artefact, ...] = tuple(Artefact)
+) -> dict[Artefact, list[str]]:
+    """Each artefact of `compared`'s difference, in pipeline order: the file
+    plan in order, the project index and the graph as multisets. Nothing
+    when a side did not finish, since its files would describe part of a
+    run."""
     from codebase_rag import constants as cs
     from codebase_rag.canonical_graph import difference, handoff_difference
 
@@ -807,6 +996,7 @@ def _differences(python: Side, rust: Side) -> dict[Artefact, list[str]]:
             rust.artefacts[artefact],
         )
         for artefact in ENGINE_HANDOFFS
+        if artefact in compared
     }
     differences[Artefact.GRAPH] = difference(
         python.artefacts[Artefact.GRAPH], rust.artefacts[Artefact.GRAPH]
@@ -834,26 +1024,28 @@ def _report(
     python: Side,
     rust: Side,
     differences: dict[Artefact, list[str]],
+    how: Applied = Applied.FRESH,
 ) -> str | None:
     """The comparison's message: the repository and the languages on Rust,
-    then each artefact in pipeline order with the first that differs marked,
-    then any failure a scratch run swallowed or raised."""
+    and the run the test made when it was not the first, then each artefact
+    in pipeline order with the first that differs marked, then any failure a
+    scratch run swallowed or raised."""
     first = next((artefact for artefact, diff in differences.items() if diff), None)
     if differences and first is None and not python.failures and not rust.failures:
         return None
+    heading = REPORT_HEADING.format(
+        repo=updater.repo_path,
+        languages=LANGUAGE_SEPARATOR.join(sorted(languages)),
+    )
     lines = [
-        REPORT_HEADING.format(
-            repo=updater.repo_path,
-            languages=LANGUAGE_SEPARATOR.join(sorted(languages)),
-        )
+        heading if how is Applied.FRESH else heading + REPORT_AFTER.format(how=how)
     ]
-    if differences:
-        for artefact, diff in differences.items():
+    for artefact in Artefact:
+        diff = differences.get(artefact)
+        if diff is None:
+            lines.append(REPORT_NOT_COMPARED.format(artefact=artefact))
+        else:
             lines.extend(_artefact(artefact, diff, first=artefact == first))
-    else:
-        lines.extend(
-            REPORT_NOT_COMPARED.format(artefact=artefact) for artefact in Artefact
-        )
     for engine, side in zip(_engines(), (python, rust), strict=True):
         name = engine.capitalize()
         if count := len(side.failures):

@@ -8,6 +8,11 @@ file but never this map, so on a reused updater a deleted file's entries
 persisted; the index is filled with `setdefault`, so a surviving or new
 sibling defining a free function of the same name lost to the stale entry and
 its return type was never recorded (issue #1668).
+
+The sweep is Python's: with Go on the Rust engine (a preview, until Go's
+default moves), a sync reads none of Go's tables back and the engine's
+hand-back replaces the whole map on every run (docs/reports/PHASE3_GO.md,
+section 4), so these tests pin Go to Python until they are rewritten.
 """
 
 from __future__ import annotations
@@ -19,6 +24,8 @@ import pytest
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import _MockIngestor
+
+pytestmark = pytest.mark.index_engine("go=python")
 
 A_GO = "package pkg\n\ntype A struct{}\n\nfunc New() *A { return &A{} }\n"
 USER_GO = "package pkg\n\nfunc Use() {\n\tx := New()\n\t_ = x\n}\n"

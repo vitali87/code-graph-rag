@@ -473,14 +473,20 @@ class TestTheRunTakesTheEnginesAnswers:
     def test_without_a_preview_no_run_asks_the_engine(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handed_back: HandBacks
     ) -> None:
-        # Without a preview no run asks the engine; with a preview, an
-        # incremental run keeps Python's answers from the graph.
+        monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
         repo = _write(tmp_path / "repo", CORNERS["receivers"])
-        with pytest.MonkeyPatch.context() as no_preview:
-            no_preview.setattr(index_engine, "PREVIEW", frozenset())
-            _index(repo, tmp_path / "no_preview", f"{L.GO}=rust")
-            assert handed_back.made == []
 
+        _index(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        assert handed_back.made == []
+
+    def test_an_incremental_run_takes_the_engines_answers_too(
+        self, tmp_path: Path, handed_back: HandBacks
+    ) -> None:
+        # The engine reads every walked Go file on a sync as on a full build,
+        # and its index replaces what Python registered and would have read
+        # back (step 8; test_go_engine_incremental.py).
+        repo = _write(tmp_path / "repo", CORNERS["receivers"])
         parsers, queries = load_parsers()
         if L.GO not in parsers:
             pytest.skip("go parser not available")
@@ -500,7 +506,8 @@ class TestTheRunTakesTheEnginesAnswers:
                 "package p\n\ntype S struct{ A int }\n", encoding=cs.ENCODING_UTF8
             )
             updater.run()
-        assert len(handed_back.of(updater)) == 1
+
+        assert len(handed_back.of(updater)) == 2
 
 
 def _engine_index(repo: Path, threads: int) -> go_engine.GoIndexParts:

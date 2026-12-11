@@ -333,6 +333,14 @@ reason = "Checked that a Go `Helper()` fanned out as `overload` over Go's functi
 pull_request = 3956
 
 [[removed]]
+test = "codebase_rag/tests/test_go_engine_index.py::TestTheRunTakesTheEnginesAnswers::test_an_incremental_run_keeps_pythons_answers"
+replaced_by = [
+    "codebase_rag/tests/test_go_engine_index.py::TestTheRunTakesTheEnginesAnswers::test_an_incremental_run_takes_the_engines_answers_too",
+]
+reason = "Checked that an incremental run under the Go preview kept Python's definition answers, because before phase 3 step 8 the engine did not run Go syncs. Step 8 runs Go syncs on the engine; the replacement verifies that an incremental run takes the engine's answers and that they equal Python's."
+pull_request = 3959
+
+[[removed]]
 test = "codebase_rag/tests/integration/test_audit_unattached_gloss_e2e.py::test_a_gloss_without_an_anchor_state_and_no_edge_still_fails"
 replaced_by = ["codebase_rag/tests/integration/test_gloss_mentions_e2e.py::test_a_renamed_mention_is_followed"]
 reason = "Unattached gloss audit rules are covered by test_doctor_graph_cgr_builds.py and test_gloss_mentions_e2e.py."
@@ -33623,12 +33631,6 @@ pull_request = 3958
 [[removed]]
 test = "codebase_rag/tests/test_go_engine_index.py::TestTheHandBack::test_a_constraint_read_by_the_engine_is_held_until_the_file_changes"
 replaced_by = ["codebase_rag/tests/test_go_engine_index.py::TestTheRunTakesTheEnginesAnswers::test_a_definition_the_engine_leaves_out_leaves_the_index", "codebase_rag/tests/test_go_engine_index.py::TestTheRunTakesTheEnginesAnswers::test_without_a_preview_no_run_asks_the_engine"]
-reason = "Bucketed CORNERS into 4 parametrized parity groups, folded held-corner/preview/thread/hand-back checks into 8 funcs / 11 cases (down from 11 funcs / 32 cases), preserving all exported helpers (CORNERS, _embedded_graph, _write) and Rust-vs-Python parity coverage."
-pull_request = 3958
-
-[[removed]]
-test = "codebase_rag/tests/test_go_engine_index.py::TestTheRunTakesTheEnginesAnswers::test_an_incremental_run_keeps_pythons_answers"
-replaced_by = ["codebase_rag/tests/test_go_engine_index.py::TestTheRunTakesTheEnginesAnswers::test_without_a_preview_no_run_asks_the_engine", "codebase_rag/tests/test_go_engine_index.py::TestTheEnginesIndexIsPythons::test_a_name_another_language_holds_keeps_its_duplicates"]
 reason = "Bucketed CORNERS into 4 parametrized parity groups, folded held-corner/preview/thread/hand-back checks into 8 funcs / 11 cases (down from 11 funcs / 32 cases), preserving all exported helpers (CORNERS, _embedded_graph, _write) and Rust-vs-Python parity coverage."
 pull_request = 3958
 
