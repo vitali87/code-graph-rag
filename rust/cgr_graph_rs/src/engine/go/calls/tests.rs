@@ -988,3 +988,39 @@ fn each_build_s_copy_of_a_receiver_method_calls_out_of_its_own_body() {
         ])
     );
 }
+
+// A Python method `Util.Helper` of `Core/__init__.py`, walked after
+// `Core/Util.go`, is `proj.Core.Util.Helper@2`: a variant of Go's `func
+// Helper` in Python's one registry, so a bare `Helper()` fans out over both
+// as `overload`, as Python's pass does (#3948).
+
+#[test]
+fn a_bare_call_fans_out_over_another_language_s_variant_of_go_s_function() {
+    let files = [
+        (
+            "Core/Util.go",
+            "package util\n\nfunc Helper() {}\n\nfunc Use() {\n\tHelper()\n}\n",
+        ),
+        (
+            "Core/x.go",
+            "package util\n\nfunc Other() {\n\tHelper()\n}\n",
+        ),
+    ];
+    let held = [("proj.Core.Util.Helper@2", "Method")];
+
+    let found = calls_holding(1, "held_variant", &files, &SiteFacts::default(), &held);
+
+    let helper_calls: BTreeSet<String> = edges(&found)
+        .into_iter()
+        .filter(|edge| edge.contains("-CALLS-> proj.Core.Util.Helper"))
+        .collect();
+    assert_eq!(
+        helper_calls,
+        BTreeSet::from([
+            "proj.Core.Util.Use -CALLS-> proj.Core.Util.Helper [overload]".to_owned(),
+            "proj.Core.Util.Use -CALLS-> proj.Core.Util.Helper@2 [overload]".to_owned(),
+            "proj.Core.x.Other -CALLS-> proj.Core.Util.Helper [overload]".to_owned(),
+            "proj.Core.x.Other -CALLS-> proj.Core.Util.Helper@2 [overload]".to_owned(),
+        ])
+    );
+}

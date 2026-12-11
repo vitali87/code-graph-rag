@@ -58,7 +58,8 @@ pub struct View<'a> {
     pub path_to_module: HashMap<String, String>,
     /// The modules of each folder (`_package_modules`).
     folder_modules: HashMap<String, Vec<String>>,
-    /// Each natural name's duplicates, the natural first (`variants`).
+    /// Each natural name's duplicates, the natural first (`variants`): Go's
+    /// in registration order, then other languages' by their place.
     variants: HashMap<String, Vec<String>>,
     /// Every registered name and every other language's, for the prefix
     /// lookups of the trie.
@@ -123,18 +124,41 @@ impl<'a> View<'a> {
         let mut sorted_names: Vec<String> = index.registry.labels().keys().cloned().collect();
         let mut other_labels: HashMap<String, Label> = HashMap::new();
         let mut other_named: HashMap<String, Vec<String>> = HashMap::new();
+        let mut other_variants: Vec<(MarkerPosition, &String, &str)> = Vec::new();
         for (qualified_name, label) in others.labelled() {
             sorted_names.push(qualified_name.clone());
             other_labels.insert(qualified_name.clone(), label);
             let last = last_part(qualified_name);
-            for name in BTreeSet::from([last, strip_dup_marker(last)]) {
+            let stripped = strip_dup_marker(last);
+            for name in BTreeSet::from([last, stripped]) {
                 other_named
                     .entry(name.to_owned())
                     .or_default()
                     .push(qualified_name.clone());
             }
+            if stripped.len() < last.len() {
+                let natural =
+                    &qualified_name[..qualified_name.len() - (last.len() - stripped.len())];
+                other_variants.push((
+                    marker_position(&last[stripped.len()..]),
+                    qualified_name,
+                    natural,
+                ));
+            }
         }
         sorted_names.sort();
+        // Python's one registry buckets every language's `@line` variant
+        // with its natural name, so a call bound to Go's `func Helper` fans
+        // out over a Python method `Helper@2` held under its module (#3948).
+        other_variants.sort();
+        for (_, qualified_name, natural) in other_variants {
+            let bucket = variants
+                .entry(natural.to_owned())
+                .or_insert_with(|| vec![natural.to_owned()]);
+            if !bucket.contains(qualified_name) {
+                bucket.push(qualified_name.clone());
+            }
+        }
         let mut implementers: HashMap<String, Vec<String>> = HashMap::new();
         for (interface, implementer) in link.proven.iter().chain(&link.guessed) {
             let held = implementers.entry(interface.clone()).or_default();
@@ -487,6 +511,20 @@ impl<'a> View<'a> {
             shadowed,
         })
     }
+}
+
+/// The line and column a `@line` or `@line_col` marker names, a plain
+/// line before its column-suffixed twins.
+type MarkerPosition = (usize, Option<usize>);
+
+/// `marker_position`.
+fn marker_position(marker: &str) -> MarkerPosition {
+    let digits = marker.trim_start_matches(DUP_MARKER);
+    let (line, column) = match digits.split_once('_') {
+        Some((line, column)) => (line, column.parse().ok()),
+        None => (digits, None),
+    };
+    (line.parse().unwrap_or_default(), column)
 }
 
 /// `qn.rpartition(".")[0]`: "" for a name without a dot.
