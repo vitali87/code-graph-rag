@@ -315,3 +315,11 @@ replaced_by = [
 ]
 reason = "Checked that get_function_source required node_id when it was the only supported identifier. Issue #2758 allows identifying a definition by either node_id or qualified_name so get_function_source works without semantic extras; the replacements verify both properties are advertised with empty required list and that omitting both returns ToolFailure."
 pull_request = 3929
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_index.py::TestTheRunTakesTheEnginesAnswers::test_an_incremental_run_keeps_pythons_answers"
+replaced_by = [
+    "codebase_rag/tests/test_go_engine_index.py::TestTheRunTakesTheEnginesAnswers::test_an_incremental_run_takes_the_engines_answers_too",
+]
+reason = "Checked that an incremental run under the Go preview kept Python's definition answers, because before phase 3 step 8 the engine did not run Go syncs. Step 8 runs Go syncs on the engine; the replacement verifies that an incremental run takes the engine's answers and that they equal Python's."
+pull_request = 3959
