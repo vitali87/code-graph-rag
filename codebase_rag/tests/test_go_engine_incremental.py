@@ -880,6 +880,36 @@ class TestNothingOfGoIsReadBack:
 
         assert (rust.held, "_rehydrate_go_method_sets") in made
 
+    @pytest.mark.parametrize("declared", [False, True], ids=["none", "string_calls"])
+    def test_whether_to_read_back_builds_no_call_processor(
+        self, declared: bool, tmp_path: Path
+    ) -> None:
+        # The answer turns on a declared string dispatcher, which the call
+        # processor reads, but a sync clears a changed file's state before
+        # the definition pass, and a processor built there snapshots
+        # half-built state (test_callable_flow_reingest.py).
+        files, _edit = SYNC_CORNERS["deleted_file"]
+        extra = {STRING_CALL_CONFIG: _STRING_CALLS} if declared else {}
+        repo = _repo(tmp_path / "repo", {**files, **extra})
+        parsers, queries = load_parsers()
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            updater = GraphUpdater(
+                ingestor=ingestor,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=_PROJECT,
+                skip_embeddings=True,
+                state_dir=tmp_path / "state",
+                index_engine=parse_index_engine(f"{L.GO}=rust"),
+            )
+
+            updater.remove_file_from_state(repo / "p" / "m.go")
+
+            assert updater.factory._call_processor is None
+            assert updater._go_read_back() is declared
+            assert updater.factory._call_processor is None
+
 
 @pytest.mark.usefixtures("go_previewed")
 class TestGosSyncFixesOnTheEngine:

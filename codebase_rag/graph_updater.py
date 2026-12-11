@@ -149,6 +149,7 @@ from .parsers.notebook import NotebookSkipped, is_notebook_path, read_notebook
 from .parsers.parameter_nodes import PendingParameterType
 from .parsers.py.ast_analyzer import clear_scope_facts
 from .parsers.rs import utils as rs_utils
+from .parsers.string_call import load_string_call_specs
 from .parsers.structure_processor import StructureProcessor
 from .parsers.type_facts import TypeFacts, recover_type_facts_at_line
 from .parsers.utils import (
@@ -2213,6 +2214,9 @@ class GraphUpdater:
         # (`_hand_back_go_index`), whose definitions are not back for a
         # captured edge to be restored into.
         self._go_index_unreadable: frozenset[str] = frozenset()
+        # Whether the repository declares string dispatchers, read before the
+        # call processor exists (`_declares_string_calls`).
+        self._string_calls_declared: bool | None = None
         # The parser fingerprint a full build will stamp, also deferred to the
         # commit point (issue #1634): stamped inside `_process_files` it
         # outlived a build that died before its final flush, and the next run
@@ -3850,6 +3854,7 @@ class GraphUpdater:
         self._go_engine_calls = None
         self._unreadable_for_retry.clear()
         self._go_index_unreadable = frozenset()
+        self._string_calls_declared = None
         if self.handoff_dir is not None:
             clear_handoffs(self.handoff_dir)
         self._clear_python_inference_caches()
@@ -11217,7 +11222,20 @@ class GraphUpdater:
         in Python until step 9 of phase 3, or with a `[[string_calls]]`
         dispatcher declared, whose edges to the routine a string names only
         Python's pass emits (CodeRabbit, PR #3950)."""
-        return self._io_group_on() or self.factory.call_processor.declares_string_calls
+        return self._io_group_on() or self._declares_string_calls()
+
+    def _declares_string_calls(self) -> bool:
+        """Whether the repository declares `[[string_calls]]` dispatchers, as
+        the call processor reads them, without building one: a sync clears a
+        changed file's state before the definition pass and asks this there,
+        and a processor built then snapshots half-built state (C# methods
+        under bare, unnamespaced names). Read once per run or re-ingest."""
+        built = self.factory._call_processor
+        if built is not None:
+            return built.declares_string_calls
+        if self._string_calls_declared is None:
+            self._string_calls_declared = bool(load_string_call_specs(self.repo_path))
+        return self._string_calls_declared
 
     def _go_on_the_engine(self) -> bool:
         """Whether a run or a re-ingest reads Go's index from the Rust engine
@@ -12465,6 +12483,7 @@ class GraphUpdater:
         self._go_engine_calls = None
         self._unreadable_for_retry.clear()
         self._go_index_unreadable = frozenset()
+        self._string_calls_declared = None
         present, gone, skipped = self._reingest_split(paths, deleted)
         if skipped:
             logger.warning(ls.REINGEST_SKIPPED_IGNORED, paths=sorted(skipped))
