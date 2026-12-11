@@ -346,7 +346,7 @@ replaced_by = [
     "codebase_rag/tests/test_go_engine_calls.py::TestTheRunTakesTheEnginesCalls::test_with_the_io_group_on_the_engine_walks_them_too",
 ]
 reason = "Checked that with the I/O group on, a run under the Go preview left Go's calls to Python's call pass, whose I/O walks read Go's trees until phase 3 step 9. Step 9 lists each Go caller for those walks from the engine; the replacement checks that the engine's call pass runs with every group on and lists every file's callers."
-pull_request = 3964
+pull_request = 3965
 
 [[removed]]
 test = "codebase_rag/tests/test_go_engine_incremental.py::TestNothingOfGoIsReadBack::test_with_the_io_group_on_python_reads_them_back"
@@ -354,4 +354,4 @@ replaced_by = [
     "codebase_rag/tests/test_go_engine_incremental.py::TestNothingOfGoIsReadBack::test_with_the_io_group_on_neither",
 ]
 reason = "Checked that with the I/O group on, a Go sync on the engine read Go's tables back from the graph, as Python's call pass walked Go then until phase 3 step 9. Step 9 runs the I/O walks on the engine's callers, so the replacement checks that a sync and a re-ingest with every group on read nothing of Go back."
-pull_request = 3964
+pull_request = 3965
