@@ -3532,14 +3532,7 @@ class GraphUpdater:
         mapping = import_processor.import_mapping
         # Read once: each restored map is re-pointed before the walk reads it.
         siblings = import_processor.stem_sibling_modules(module_paths)
-        # A run whose Go index is the engine's takes every walked Go file's
-        # map from its fresh read at the hand-back (go_engine.py), which
-        # replaces any restored here, so it restores none of Go's.
-        go_packages = (
-            {}
-            if self._go_on_the_engine()
-            else _go_package_modules(module_paths, self.repo_path, self.project_name)
-        )
+        go_packages = self._go_packages_to_restore(module_paths)
         # A header a later include took the local name of (`a/early.h`, then
         # `b/early.h`) is in no map, yet is still compiled into the file, and
         # the resolver follows it on to what it includes (`_include_closure`).
@@ -3551,30 +3544,9 @@ class GraphUpdater:
         restored = 0
         while pending:
             scope = pending.pop()
-            # A copy, not a live view: restoring a Rust module commits its
-            # inline-`mod` uses under their scope keys until its parse is
-            # retracted, and `mod b {}` in `a.rs` keys on the same qn as a
-            # cfg-twin `a/b.rs`, so `scope`'s own dict can change mid-loop.
-            # Its inline `mod`s' uses join it: they stay held back until the
-            # arbitration after this walk, and an import through one
-            # (`use crate::api::inner::Widget`) leads on from there.
-            targets = [
-                *mapping.get(scope, {}).values(),
-                *displaced.get(scope, ()),
-                *import_processor.rust_mod_scope_targets(scope),
-                # A Lean import passes the module's own imports on, and its
-                # map names each module by its path as written.
-                *import_processor.lean_import_targets(scope),
-            ]
-            targets += _js_entry_modules(targets, module_paths)
-            if go_packages:
-                targets += _go_package_files(
-                    scope,
-                    targets,
-                    module_paths,
-                    go_packages,
-                    (self.repo_path, self.project_name),
-                )
+            targets = self._import_closure_targets(
+                scope, displaced, module_paths, go_packages
+            )
             for target in targets:
                 holder = _module_holding(target, module_paths)
                 if holder is None or holder in walked:
@@ -3589,6 +3561,54 @@ class GraphUpdater:
                     displaced = import_processor.displaced_include_targets()
                 pending.append(holder)
         return restored
+
+    def _go_packages_to_restore(
+        self, module_paths: Mapping[str, Path]
+    ) -> dict[str, list[str]]:
+        """The Go packages whose files the import walk follows on to, by
+        `_go_package_modules`. Empty for a run whose Go index is the engine's:
+        it takes every walked Go file's map from its fresh read at the
+        hand-back (go_engine.py), which replaces any restored here, so it
+        restores none of Go's."""
+        if self._go_on_the_engine():
+            return {}
+        return _go_package_modules(module_paths, self.repo_path, self.project_name)
+
+    def _import_closure_targets(
+        self,
+        scope: str,
+        displaced: Mapping[str, frozenset[str]],
+        module_paths: Mapping[str, Path],
+        go_packages: Mapping[str, list[str]],
+    ) -> list[str]:
+        """What the import walk follows on to from `scope`
+        (`_restore_import_closure`)."""
+        import_processor = self.factory.import_processor
+        # A copy, not a live view: restoring a Rust module commits its
+        # inline-`mod` uses under their scope keys until its parse is
+        # retracted, and `mod b {}` in `a.rs` keys on the same qn as a
+        # cfg-twin `a/b.rs`, so `scope`'s own dict can change mid-loop.
+        # Its inline `mod`s' uses join it: they stay held back until the
+        # arbitration after this walk, and an import through one
+        # (`use crate::api::inner::Widget`) leads on from there.
+        targets = [
+            *import_processor.import_mapping.get(scope, {}).values(),
+            *displaced.get(scope, ()),
+            *import_processor.rust_mod_scope_targets(scope),
+            # A Lean import passes the module's own imports on, and its
+            # map names each module by its path as written.
+            *import_processor.lean_import_targets(scope),
+        ]
+        targets += _js_entry_modules(targets, module_paths)
+        if go_packages:
+            targets += _go_package_files(
+                scope,
+                targets,
+                module_paths,
+                go_packages,
+                (self.repo_path, self.project_name),
+            )
+        return targets
 
     def _restore_unparsed_rust_impl_self_paths(self) -> None:
         """Re-read the self path of each unparsed Rust impl block away from
@@ -3971,21 +3991,8 @@ class GraphUpdater:
         logger.info(ls.PASS_2_FILES)
         try:
             self._process_files(force=force)
-            # Before the partial join on an incremental run: rebuild the type
-            # locations for unchanged .cs files so a partial part living in one
-            # still joins its group (issue #1229). Pass-2 entries for re-parsed
-            # files are already present and take precedence. A cacheless full build
-            # (force=False but _is_full_build) already re-parsed every file, so the
-            # project-wide query would be wasted work -- skip it.
             if not force and not self._is_full_build:
-                self._rehydrate_csharp_type_locations()
-                # The Rust engine holds every walked Go file's (go_engine.py).
-                if self._go_read_back():
-                    # Same posture for the col-keyed indexes (issue #1240): the
-                    # Go IMPLEMENTS and semantic-call joins below resolve
-                    # against locations Pass 2 filled only for re-parsed files.
-                    self._rehydrate_go_type_locations()
-                self._rehydrate_function_locations()
+                self._rehydrate_unchanged_locations()
 
             # Partial groups join AFTER Pass 2: the Roslyn declaration
             # locations resolve against the Class qns Pass 2 just registered.
@@ -4118,6 +4125,22 @@ class GraphUpdater:
         if self._embeddings_interrupted:
             raise ex.EmbeddingsInterrupted
         self._retire_legacy_dotted_project()
+
+    def _rehydrate_unchanged_locations(self) -> None:
+        """Before the partial join on an incremental run: rebuild the type
+        locations for unchanged .cs files so a partial part living in one
+        still joins its group (issue #1229). Pass-2 entries for re-parsed
+        files are already present and take precedence. A cacheless full
+        build (force=False but _is_full_build) already re-parsed every file,
+        so the project-wide query would be wasted work, and `run` skips it."""
+        self._rehydrate_csharp_type_locations()
+        # The Rust engine holds every walked Go file's (go_engine.py).
+        if self._go_read_back():
+            # Same posture for the col-keyed indexes (issue #1240): the Go
+            # IMPLEMENTS and semantic-call joins resolve against locations
+            # Pass 2 filled only for re-parsed files.
+            self._rehydrate_go_type_locations()
+        self._rehydrate_function_locations()
 
     def _record_sync_time(self) -> None:
         """Stamp the Project with when this sync completed (issue #2444).
