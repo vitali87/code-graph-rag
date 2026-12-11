@@ -743,17 +743,18 @@ class ClassIngestMixin:
             # another namespace). Otherwise it is the type's only node -> keep it.
             if self._namespace_qn_has_definition(entry.ns_qn):
                 continue
-            self._process_class_node(
-                entry.class_node,
-                entry.module_qn,
-                entry.language,
-                entry.lang_queries,
-                entry.lang_config,
-                entry.file_path,
-                sorted_func_nodes=entry.sorted_func_nodes,
-                func_node_starts=entry.func_node_starts,
-                allow_defer=False,
-            )
+            with self.function_registry.in_language(entry.language):
+                self._process_class_node(
+                    entry.class_node,
+                    entry.module_qn,
+                    entry.language,
+                    entry.lang_queries,
+                    entry.lang_config,
+                    entry.file_path,
+                    sorted_func_nodes=entry.sorted_func_nodes,
+                    func_node_starts=entry.func_node_starts,
+                    allow_defer=False,
+                )
             registered += 1
         return registered
 

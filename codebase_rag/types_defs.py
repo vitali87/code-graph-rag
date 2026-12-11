@@ -10,6 +10,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -467,6 +468,18 @@ class FunctionRegistryTrieProtocol(Protocol):
     def type_kind(self, qualified_name: QualifiedName) -> NodeType | None: ...
 
     def variants(self, qualified_name: QualifiedName) -> list[QualifiedName]: ...
+
+    def in_language(
+        self, language: SupportedLanguage
+    ) -> AbstractContextManager[None]: ...
+
+    def in_language_of(
+        self, qualified_name: QualifiedName
+    ) -> AbstractContextManager[None]: ...
+
+    def mark_language(
+        self, qualified_name: QualifiedName, language: SupportedLanguage
+    ) -> None: ...
 
     def register_overload_qn(
         self,

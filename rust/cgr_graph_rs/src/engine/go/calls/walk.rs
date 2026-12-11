@@ -1784,15 +1784,16 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         call_name: &str,
         callee: Callee,
     ) {
-        let (callee_label, callee_qn) = callee;
+        let (callee_label, callee_qn) = self.own_family_callee(callee);
+        let defined_qn = self.defined_qn(&callee_qn);
         if callee_qn.starts_with(BUILTIN_PREFIX) {
             self.argument_references(caller, label, call, CALLS);
             return;
         }
-        self.collect_callable_flow(caller, call, &callee_qn);
+        self.collect_callable_flow(caller, call, &defined_qn);
         self.argument_references(caller, label, call, REFERENCES);
         // `_ingest_first_party_call`.
-        self.callable_param_calls(caller, call, callee_label, &callee_qn);
+        self.callable_param_calls(caller, call, callee_label, &defined_qn);
         if callee_label == Label::Class {
             let variants = self.view().variants(&callee_qn);
             self.resolution = if variants.len() > 1 {
@@ -1815,6 +1816,33 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         }
         self.callee_targets(caller, label, call_name, callee_label, &callee_qn);
         self.callee_fanouts(caller, label, callee_label, &callee_qn);
+    }
+
+    /// `_own_family_callee`: a name resolves to whatever holds it, and
+    /// another language's definition can hold the natural name of Go's own
+    /// (a C# class `Helper` of `namespace Util` beside `func Helper`, Go's
+    /// `Helper@3`). The call means Go's definitions, so it takes the label
+    /// of Go's first, or it would read as constructing the class, and keeps
+    /// the natural name, which `variants` answers with every Go variant
+    /// (#3954).
+    fn own_family_callee(&self, callee: Callee) -> Callee {
+        let view = self.view();
+        let own = view.variants(&callee.1);
+        if own.contains(&callee.1) {
+            return callee;
+        }
+        match view.label(&own[0]) {
+            Some(label) => (label, callee.1),
+            None => callee,
+        }
+    }
+
+    /// `_defined_qn`: the definition a call bound by `callee_qn` names, for
+    /// what is read under one definition (its callable parameters): the
+    /// callee itself, or Go's first variant of a natural name another
+    /// language holds.
+    fn defined_qn(&self, callee_qn: &str) -> String {
+        self.view().variants(callee_qn).swap_remove(0)
     }
 
     /// `_emit_resolved_callee_targets`.
