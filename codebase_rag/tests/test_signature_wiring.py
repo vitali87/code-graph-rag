@@ -90,18 +90,23 @@ def test_cli_dry_run_refusals_rollback_and_apply(repo: Indexed, tmp_path: Path) 
     r_dry, _ = _cli(repo, HELPER, "a", "n: int", "b", "--map", "n==1", "--dry-run")
     assert r_dry.exit_code == 0, r_dry.output
     dry = json.loads(r_dry.stdout)
-    assert dry["applied"] is False and dry["new_params"] == ["a", "n", "b"]
-    assert dry["verdict"] is None and dry["unmapped"] == []
+    assert dry["applied"] is False
+    assert dry["new_params"] == ["a", "n", "b"]
+    assert dry["verdict"] is None
+    assert dry["unmapped"] == []
     assert [s["kind"] for s in dry["sites"]] == ["definition", "call", "call"]
-    assert "+    return helper(2, 1)" in dry["diff"] and _read(root, APP) == FILES[APP]
+    assert "+    return helper(2, 1)" in dry["diff"]
+    assert _read(root, APP) == FILES[APP]
 
     # Bad mapping fails before touching graph; unknown definition refused.
     r_bad, fetch = _cli(repo, HELPER, "a", "--map", "nosep")
-    assert r_bad.exit_code == 1 and "NEW=SOURCE" in r_bad.stderr
+    assert r_bad.exit_code == 1
+    assert "NEW=SOURCE" in r_bad.stderr
     fetch.assert_not_called()
 
     r_miss, _ = _cli(repo, f"{PROJECT}.pkg.util.nothing", "a")
-    assert r_miss.exit_code == 1 and "No definition named" in r_miss.stderr
+    assert r_miss.exit_code == 1
+    assert "No definition named" in r_miss.stderr
 
     # Refuses another checkout.
     other = tmp_path / "other"
@@ -128,8 +133,10 @@ def test_cli_dry_run_refusals_rollback_and_apply(repo: Indexed, tmp_path: Path) 
                 str(other),
             ],
         )
-    assert r_other.exit_code == 1 and "was not indexed from" in r_other.stderr
-    assert _read(other, APP) == FILES[APP] and _read(root, APP) == FILES[APP]
+    assert r_other.exit_code == 1
+    assert "was not indexed from" in r_other.stderr
+    assert _read(other, APP) == FILES[APP]
+    assert _read(root, APP) == FILES[APP]
 
     # Syntax-breaking literal rolls back and exits nonzero.
     r_fail, _ = _cli(repo, HELPER, "a", "n", "b", "--map", "n==)")
@@ -143,7 +150,8 @@ def test_cli_dry_run_refusals_rollback_and_apply(repo: Indexed, tmp_path: Path) 
     r_ok, _ = _cli(repo, HELPER, "a", "n: int", "b", "--map", "n==1")
     assert r_ok.exit_code == 0, r_ok.output
     ok = json.loads(r_ok.stdout)
-    assert ok["applied"] is True and ok["verdict"]["ok"] is True
+    assert ok["applied"] is True
+    assert ok["verdict"]["ok"] is True
     assert "return helper(3, 1, 'z')" in _read(root, APP)
 
 
@@ -190,7 +198,8 @@ async def test_mcp_schema_dry_run_refusals_and_apply(repo: Indexed) -> None:
         dry_run=True,
         project=PROJECT,
     )
-    assert isinstance(dry, dict) and dry["applied"] is False
+    assert isinstance(dry, dict)
+    assert dry["applied"] is False
     assert dry[cs.KEY_UNMAPPED] == [
         {
             "owner": f"{PROJECT}.pkg.app.run",
@@ -200,7 +209,8 @@ async def test_mcp_schema_dry_run_refusals_and_apply(repo: Indexed) -> None:
             "reason": cs.SIGNATURE_SITE_NO_VALUE.format(name="b"),
         }
     ]
-    assert dry[cs.KEY_VERDICT] is None and _read(root, UTIL) == FILES[UTIL]
+    assert dry[cs.KEY_VERDICT] is None
+    assert _read(root, UTIL) == FILES[UTIL]
 
     dup = await registry.change_signature(
         qualified_name=HELPER, new_params=["a", "a"], project=PROJECT
@@ -220,8 +230,10 @@ async def test_mcp_schema_dry_run_refusals_and_apply(repo: Indexed) -> None:
         mapping={"n": "=1"},
         project=PROJECT,
     )
-    assert isinstance(applied, dict) and applied["applied"] is True
-    assert applied[cs.KEY_VERDICT]["ok"] is True and cs.DICT_KEY_ERROR not in applied
+    assert isinstance(applied, dict)
+    assert applied["applied"] is True
+    assert applied[cs.KEY_VERDICT]["ok"] is True
+    assert cs.DICT_KEY_ERROR not in applied
     assert "def helper(a: int, n: int, b: str = 'x') -> str:" in _read(root, UTIL)
 
 
@@ -261,7 +273,8 @@ def test_mcp_rollback_without_reingest_invalidates_the_graph(repo: Indexed) -> N
         assert isinstance(payload, dict)
         invalidate.assert_called_once_with(PROJECT)
         require_marker.assert_called_once_with(PROJECT, writing=True)
-        assert registry._live_updater is None and payload["graph_incomplete"] is True
+        assert registry._live_updater is None
+        assert payload["graph_incomplete"] is True
         assert payload.get(cs.DICT_KEY_ERROR) == marker_error
 
 
@@ -298,11 +311,11 @@ async def test_mcp_cold_registry_dry_run_refusal_unlisted_and_apply(
         dry_run=True,
         project=PROJECT,
     )
-    assert isinstance(dry, dict) and dry["applied"] is False
+    assert isinstance(dry, dict)
+    assert dry["applied"] is False
     assert "+    return helper(2, 1)" in dry["diff"]
-    assert registry._live_updater is None and not registry._persisted_incomplete(
-        PROJECT
-    )
+    assert registry._live_updater is None
+    assert not registry._persisted_incomplete(PROJECT)
 
     refused = await registry.change_signature(
         qualified_name=HELPER, new_params=["a", "a"], project=PROJECT
@@ -316,7 +329,8 @@ async def test_mcp_cold_registry_dry_run_refusal_unlisted_and_apply(
         mapping={"n": "=1"},
         project=PROJECT,
     )
-    assert isinstance(applied, dict) and applied["applied"] is True
+    assert isinstance(applied, dict)
+    assert applied["applied"] is True
     assert applied[cs.KEY_VERDICT]["ok"] is True
     assert "return helper(3, 1, 'z')" in _read(root, APP)
     assert registry._live_updater is not None
@@ -338,6 +352,9 @@ async def test_mcp_cold_registry_dry_run_refusal_unlisted_and_apply(
     unlisted = reg2._run_change_signature(
         PROJECT, HELPER, ["a", "b", "c=None"], None, False, False
     )
-    assert isinstance(unlisted, dict) and unlisted["applied"] is True
-    assert unlisted[cs.KEY_VERDICT] is None and reg2._live_updater is None
-    assert not reg2._persisted_incomplete(PROJECT) and "c=None" in _read(root2, UTIL)
+    assert isinstance(unlisted, dict)
+    assert unlisted["applied"] is True
+    assert unlisted[cs.KEY_VERDICT] is None
+    assert reg2._live_updater is None
+    assert not reg2._persisted_incomplete(PROJECT)
+    assert "c=None" in _read(root2, UTIL)

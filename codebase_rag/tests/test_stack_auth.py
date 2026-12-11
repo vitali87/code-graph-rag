@@ -278,7 +278,8 @@ def test_compose_config_verification_and_up_guard(
     ):
         mgr.up()
     cfg_call, up_call = run.call_args_list
-    assert "config" in cfg_call.args[0] and up_call.args[0][-2:] == ["up", "-d"]
+    assert "config" in cfg_call.args[0]
+    assert up_call.args[0][-2:] == ["up", "-d"]
     for c in (cfg_call, up_call):
         assert c.kwargs["env"][cs.ENV_MEMGRAPH_USER] == "cgr"
         assert c.kwargs["env"][cs.ENV_QDRANT_API_KEY] == "qdrant-key"
@@ -297,14 +298,12 @@ def test_compose_config_verification_and_up_guard(
         side_effect=[FAILED_CONFIG, yaml_cfg],
     ) as run:
         mgr._verify_resolved_auth(mgr._resolved_config())
-    assert (
-        "--format" in run.call_args_list[0].args[0]
-        and run.call_args_list[1].args[0][-1] == "config"
-    )
+    assert "--format" in run.call_args_list[0].args[0]
+    assert run.call_args_list[1].args[0][-1] == "config"
     with patch("codebase_rag.stack.manager.subprocess.run", return_value=yaml_cfg):
         mgr._verify_resolved_auth(mgr._resolved_config())
 
-    # Stale/missing environment, hardcoded empty key, unresolved vars, and failed config all fail.
+    # Stale/missing environment and hardcoded empty key fail auth verification.
     for bad_cfg, expected_in, forbidden in [
         (
             _compose_config({cs.SERVICE_MEMGRAPH: {}, cs.SERVICE_QDRANT: {}}),
@@ -321,16 +320,20 @@ def test_compose_config_verification_and_up_guard(
             f"{cs.SERVICE_QDRANT}: {cs.ENV_QDRANT_API_KEY}",
             f"{cs.SERVICE_MEMGRAPH}: {cs.ENV_MEMGRAPH_USER}",
         ),
-        (FAILED_CONFIG, "unknown flag: --format", None),
     ]:
-        with (
-            patch("codebase_rag.stack.manager.subprocess.run", return_value=bad_cfg),
-            pytest.raises(StackError) as exc,
-        ):
-            mgr._verify_resolved_auth(mgr._resolved_config())
+        with patch("codebase_rag.stack.manager.subprocess.run", return_value=bad_cfg):
+            resolved = mgr._resolved_config()
+            with pytest.raises(StackError) as exc:
+                mgr._verify_resolved_auth(resolved)
         assert expected_in in str(exc.value)
         if forbidden:
             assert forbidden not in str(exc.value)
+
+    with (
+        patch("codebase_rag.stack.manager.subprocess.run", return_value=FAILED_CONFIG),
+        pytest.raises(StackError, match="unknown flag: --format"),
+    ):
+        mgr._resolved_config()
 
     # `up()` refuses unresolved config without starting containers or stopping anything.
     with (
@@ -380,7 +383,8 @@ def test_compose_config_verification_and_up_guard(
             pytest.raises(StackError, match="no fixed host port") as exc,
         ):
             mgr.up()
-        assert f"resolves it to {shown})" in str(exc.value) and run.call_count == 1
+        assert f"resolves it to {shown})" in str(exc.value)
+        assert run.call_count == 1
 
     # Without credentials: unresolved vars succeed, stray key from .env is rejected without leaking secret.
     monkeypatch.setattr(settings, "MEMGRAPH_USERNAME", None)
@@ -398,11 +402,10 @@ def test_compose_config_verification_and_up_guard(
             cs.SERVICE_QDRANT: {cs.ENV_QDRANT_API_KEY: "key-from-env-file"},
         }
     )
-    with (
-        patch("codebase_rag.stack.manager.subprocess.run", return_value=env_file_cfg),
-        pytest.raises(StackError) as exc,
-    ):
-        no_cred_mgr._verify_resolved_auth(no_cred_mgr._resolved_config())
+    with patch("codebase_rag.stack.manager.subprocess.run", return_value=env_file_cfg):
+        _arg_1 = no_cred_mgr._resolved_config()
+        with pytest.raises(StackError) as exc:
+            no_cred_mgr._verify_resolved_auth(_arg_1)
     assert cs.ENV_QDRANT_API_KEY in str(exc.value)
     assert "key-from-env-file" not in str(exc.value)
 
@@ -639,7 +642,8 @@ def test_started_and_failed_starts_stop_only_newly_started_open_services(
             patch.object(mgr, "stop") as stop,
         ):
             err, _ = _failure_of(lambda: mgr.wait_healthy(0))
-        assert isinstance(err, StackError) and qp.call_count == len(answers)
+        assert isinstance(err, StackError)
+        assert qp.call_count == len(answers)
         assert [c.args for c in stop.call_args_list] == expected_stops
 
     monkeypatch.setattr(cs, "STARTED_SERVICES_CHECK_TIMEOUT_S", 0.05)
@@ -655,7 +659,8 @@ def test_started_and_failed_starts_stop_only_newly_started_open_services(
         pytest.raises(StackError, match="qdrant did not become healthy"),
     ):
         mgr.wait_healthy(0)
-    assert qp.call_count > 1 and stop.call_count == 0
+    assert qp.call_count > 1
+    assert stop.call_count == 0
 
 
 def test_running_stack_cli_restart_stop_and_container_listing(
@@ -670,12 +675,10 @@ def test_running_stack_cli_restart_stop_and_container_listing(
     # Running open stack is refused without stopping; protected stack succeeds.
     with patch.object(mgr, "stop") as stop:
         err, _, _, _ = _ensure_running_on_a_healthy_stack(mgr, True, True)
-    assert (
-        err is not None
-        and "still accept" in err
-        and cs.SERVICE_MEMGRAPH in err
-        and cs.SERVICE_QDRANT in err
-    )
+    assert err is not None
+    assert "still accept" in err
+    assert cs.SERVICE_MEMGRAPH in err
+    assert cs.SERVICE_QDRANT in err
     stop.assert_not_called()
 
     err, _, _, _ = _ensure_running_on_a_healthy_stack(mgr, False, False)
@@ -686,13 +689,15 @@ def test_running_stack_cli_restart_stop_and_container_listing(
     err, _, _, key_probe = _ensure_running_on_a_healthy_stack(
         mgr, False, False, qdrant_key_accepted=False
     )
-    assert err is None and key_probe.call_count == 0
+    assert err is None
+    assert key_probe.call_count == 0
 
     monkeypatch.setattr(settings, "QDRANT_ALLOW_INSECURE_API_KEY", True)
     err, _, _, _ = _ensure_running_on_a_healthy_stack(
         mgr, False, False, qdrant_key_accepted=False
     )
-    assert err is not None and "rejects the configured QDRANT_API_KEY" in err
+    assert err is not None
+    assert "rejects the configured QDRANT_API_KEY" in err
     with (
         patch("codebase_rag.stack.manager.wait_for_memgraph", return_value=True),
         patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
@@ -746,7 +751,8 @@ def test_running_stack_cli_restart_stop_and_container_listing(
         ),
     ):
         res = CliRunner().invoke(stack_cli.cli, ["restart"])
-    assert res.exit_code == 1 and "still accept" in res.output
+    assert res.exit_code == 1
+    assert "still accept" in res.output
     stop.assert_called_once_with(cs.SERVICE_MEMGRAPH)
 
     mgr.ensure_compose_file()
@@ -792,7 +798,9 @@ def test_running_stack_cli_restart_stop_and_container_listing(
     monkeypatch.setattr(settings, "MEMGRAPH_PASSWORD", None)
     no_cred = _manager(tmp_path)
     err, mg_p, qd_p, _ = _ensure_running_on_a_healthy_stack(no_cred, True, True)
-    assert err is None and mg_p.call_count == 0 and qd_p.call_count == 0
+    assert err is None
+    assert mg_p.call_count == 0
+    assert qd_p.call_count == 0
     with (
         patch("codebase_rag.stack.manager.wait_for_memgraph", return_value=False),
         patch("codebase_rag.stack.manager.memgraph_rejects_credentials") as rej,
@@ -801,7 +809,9 @@ def test_running_stack_cli_restart_stop_and_container_listing(
         pytest.raises(StackError, match="did not become healthy"),
     ):
         no_cred.wait_healthy(timeout=0)
-    assert rej.call_count == 0 and mga.call_count == 0 and qda.call_count == 0
+    assert rej.call_count == 0
+    assert mga.call_count == 0
+    assert qda.call_count == 0
 
 
 class TestAppStartOnARunningStack:
@@ -842,10 +852,13 @@ class TestAppStartOnARunningStack:
                     exit_code = exited.exit_code
             shown = " ".join(str(c.args[0]) for c in printed.call_args_list)
             if open_access:
-                assert exit_code == 1 and "still accept" in shown
-                assert cs.SERVICE_MEMGRAPH in shown and cs.SERVICE_QDRANT in shown
+                assert exit_code == 1
+                assert "still accept" in shown
+                assert cs.SERVICE_MEMGRAPH in shown
+                assert cs.SERVICE_QDRANT in shown
             else:
-                assert exit_code is None and shown == ""
+                assert exit_code is None
+                assert shown == ""
                 ensure_running.assert_not_called()
 
 
@@ -1022,7 +1035,9 @@ def test_qdrant_url_bind_host_and_published_endpoint_resolution(
     err, _, qp, kp = _ensure_running_on_a_healthy_stack(
         mgr, False, True, qdrant_key_accepted=False
     )
-    assert err is None and qp.call_count == 0 and kp.call_count == 0
+    assert err is None
+    assert qp.call_count == 0
+    assert kp.call_count == 0
 
     # `status()` does not resolve DNS; bind host resolution follows env > .env > 127.0.0.1.
     with (
@@ -1071,10 +1086,8 @@ def test_qdrant_url_bind_host_and_published_endpoint_resolution(
             ) as rp,
         ):
             st = _manager(tmp_path).status()
-        assert (
-            rp.call_args.kwargs["host"] == probe_host
-            and st.qdrant_endpoint == f"{probe_host}:6333"
-        )
+        assert rp.call_args.kwargs["host"] == probe_host
+        assert st.qdrant_endpoint == f"{probe_host}:6333"
 
     # Compose-resolved published Qdrant port drives key forwarding, locate_published_qdrant, and wait_healthy.
     monkeypatch.delenv(cs.COMPOSE_BIND_HOST_VAR, raising=False)
@@ -1169,7 +1182,8 @@ def test_qdrant_url_bind_host_and_published_endpoint_resolution(
             ),
         ):
             m.up()
-        assert (m.qdrant_host, m.qdrant_port) == expected
+        actual = (m.qdrant_host, m.qdrant_port)
+        assert actual == expected
 
     for ports in (None, [], [{"mode": "ingress", "target": 6334, "published": "6334"}]):
         c = _compose_config(

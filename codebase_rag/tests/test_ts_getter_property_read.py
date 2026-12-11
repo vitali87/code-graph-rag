@@ -576,7 +576,8 @@ def test_default_rename_of_js_ts_accessor_pair_rewrites_decls_and_read_write_sit
         root, store.fetch_all, PROJECT, target_qn, "amount", reingest=updater.reingest
     )
     assert report.applied, report.message
-    assert report.verdict is not None and report.verdict.ok
+    assert report.verdict is not None
+    assert report.verdict.ok
     assert (root / filename).read_text(encoding="utf-8") == source.replace(
         "value", "amount"
     )

@@ -251,11 +251,9 @@ def test_native_ebpf_conversion_filtering_and_path_traversal_guards(
         logger.remove(sink)
     hdr, recs = read_trace_file(out)
     recs = list(recs)
-    assert (
-        hdr.language == cs.TRACE_LANGUAGE_GO
-        and hdr.sampled is True
-        and count == len(recs) == 1
-    )
+    assert hdr.language == cs.TRACE_LANGUAGE_GO
+    assert hdr.sampled is True
+    assert count == len(recs) == 1
     assert (
         recs[0].caller.qualname,
         recs[0].callee.qualname,
@@ -263,9 +261,8 @@ def test_native_ebpf_conversion_filtering_and_path_traversal_guards(
         recs[0].workloads,
     ) == ("handle", "greet", 7, ("/api/greet",))
     assert recs[0].caller.path == (tmp_path / "src/app/service.go").as_posix()
-    assert "eBPF symbolisation: 1 unsymbolised locations" in "\n".join(
-        msgs
-    ) and "unsymbolised[/app/service]=1" in "\n".join(msgs)
+    assert "eBPF symbolisation: 1 unsymbolised locations" in "\n".join(msgs)
+    assert "unsymbolised[/app/service]=1" in "\n".join(msgs)
 
     # Fallback workload, non-matching service filter, and unmapped build paths.
     convert_ebpf_pprof(
@@ -296,9 +293,8 @@ def test_native_ebpf_conversion_filtering_and_path_traversal_guards(
     )
 
     # Component boundary check & `..` traversal rejection.
-    assert _prefix_matches("/build/src/app.go", "/build/src") and not _prefix_matches(
-        "/build/src-other/app.go", "/build/src"
-    )
+    assert _prefix_matches("/build/src/app.go", "/build/src")
+    assert not _prefix_matches("/build/src-other/app.go", "/build/src")
     assert (
         _reanchor("/build/src-other/app.go", [("/build/src", "/repo/src")])
         == "/build/src-other/app.go"
@@ -369,7 +365,8 @@ def test_ebpf_cli_convert_and_pull_http_security(
             "endpoint",
         ],
     )
-    assert res.exit_code == 0 and ("handle", "greet") in {
+    assert res.exit_code == 0
+    assert ("handle", "greet") in {
         (r.caller.qualname, r.callee.qualname) for r in read_trace_file(out)[1]
     }
 
@@ -448,7 +445,8 @@ def test_ebpf_cli_convert_and_pull_http_security(
         ),
     ]:
         r = runner.invoke(cli_mod.cli, args)
-        assert r.exit_code == 1 and expected in r.output
+        assert r.exit_code == 1
+        assert expected in r.output
 
     # `pull` downloads with auth, saves profile, enforces size cap, and strips credentials across redirects.
     saved = tmp_path / "prod.pb.gz"
@@ -472,7 +470,8 @@ def test_ebpf_cli_convert_and_pull_http_security(
                 "Authorization=Bearer tok",
             ],
         )
-        assert r.exit_code == 0 and saved.is_file()
+        assert r.exit_code == 0
+        assert saved.is_file()
         with monkeypatch.context() as mp:
             mp.setattr(cli_mod, "_MAX_PROFILE_BYTES", 16)
             with pytest.raises(cli_mod._ConvertUsageError):
@@ -515,7 +514,8 @@ def test_ebpf_cli_convert_and_pull_http_security(
     finally:
         target.shutdown()
         redir.shutdown()
-    assert data == payload and received == {"auth": None, "apikey": None}
+    assert data == payload
+    assert received == {"auth": None, "apikey": None}
 
 
 def test_interpreted_python_ebpf_frames_and_ingest(tmp_path: Path) -> None:
@@ -540,12 +540,10 @@ def test_interpreted_python_ebpf_frames_and_ingest(tmp_path: Path) -> None:
         logger.remove(sink)
     hdr, recs = read_trace_file(out)
     recs = list(recs)
-    assert (
-        hdr.language == cs.TRACE_LANGUAGE_PYTHON
-        and hdr.sampled is True
-        and hdr.tracer == cs.TRACE_TOOL_NAME_EBPF
-        and count == 2
-    )
+    assert hdr.language == cs.TRACE_LANGUAGE_PYTHON
+    assert hdr.sampled is True
+    assert hdr.tracer == cs.TRACE_TOOL_NAME_EBPF
+    assert count == 2
     edges = {(r.caller.qualname, r.callee.qualname): (r.caller, r.callee) for r in recs}
     assert set(edges) == {
         ("<module>", "Service.handle_request"),
@@ -581,9 +579,8 @@ def test_interpreted_python_ebpf_frames_and_ingest(tmp_path: Path) -> None:
     ]
     graph = _FakeGraph(callables)
     summary = ingest_trace(out, graph, tmp_path, project)
-    assert summary.unresolved == 0 and all(
-        p[cs.TRACE_PROP_SAMPLED] for _, _, p in graph.edges
-    )
+    assert summary.unresolved == 0
+    assert all(p[cs.TRACE_PROP_SAMPLED] for _, _, p in graph.edges)
     assert {(f, t) for f, t, _ in graph.edges} == {
         (f"{project}.app.service", f"{project}.app.service.Service.handle_request"),
         (
@@ -605,10 +602,8 @@ def test_jvm_ebpf_frames_grammar_scala_ambiguity_and_ingest(tmp_path: Path) -> N
     assert _jvm_symbol_parts(
         "void workload.Service$$Lambda$1.0x00007d62f8000c20.run()"
     ) == ("workload", "Service$$Lambda$1", "run")
-    assert (
-        _jvm_symbol_parts("int Main.run()") == ("", "Main", "run")
-        and _jvm_source_stem("", "Main") == "Main"
-    )
+    assert _jvm_symbol_parts("int Main.run()") == ("", "Main", "run")
+    assert _jvm_source_stem("", "Main") == "Main"
     assert all(
         _jvm_symbol_parts(x) is None
         for x in (
@@ -631,7 +626,8 @@ def test_jvm_ebpf_frames_grammar_scala_ambiguity_and_ingest(tmp_path: Path) -> N
     )
     hdr, recs = read_trace_file(out)
     recs = list(recs)
-    assert hdr.language == cs.TRACE_LANGUAGE_JVM and count == 3
+    assert hdr.language == cs.TRACE_LANGUAGE_JVM
+    assert count == 3
     edges = {(r.caller.qualname, r.callee.qualname): (r.caller, r.callee) for r in recs}
     assert set(edges) == {
         ("Service$Inner.spin", "Service.handleRequest"),
@@ -669,7 +665,8 @@ def test_jvm_ebpf_frames_grammar_scala_ambiguity_and_ingest(tmp_path: Path) -> N
         ]
     )
     summary = ingest_trace(out, graph, java_repo, project)
-    assert summary.unresolved == 1 and {(f, t) for f, t, _ in graph.edges} == {
+    assert summary.unresolved == 1
+    assert {(f, t) for f, t, _ in graph.edges} == {
         (
             f"{mod}.Service.Inner.spin(Service, int)",
             f"{mod}.Service.handleRequest(int)",

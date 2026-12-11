@@ -97,7 +97,8 @@ def test_local_verdicts_found_no_flow_unknown_and_cycles() -> None:
         _query_fn([("p.a.src", "p.a.other")], []), "p", "p.a.src", "p.a.sink"
     )
     assert no_flow.verdict == FLOW_VERDICT_NO_FLOW
-    assert no_flow.path == () and no_flow.gaps == ()
+    assert no_flow.path == ()
+    assert no_flow.gaps == ()
 
     unk = flow_reachability_verdict(
         _query_fn([], ["legacy/script.scala", "legacy/tool.rb"]),
@@ -121,7 +122,8 @@ def test_local_verdicts_found_no_flow_unknown_and_cycles() -> None:
         "p.a.src",
         "p.a.src",
     )
-    assert cyc.verdict == FLOW_VERDICT_FOUND and cyc.path == (
+    assert cyc.verdict == FLOW_VERDICT_FOUND
+    assert cyc.path == (
         "p.a.src",
         "p.a.mid",
         "p.a.src",
@@ -180,7 +182,8 @@ def test_remote_hops_network_rpc_self_call_and_dotted_projects() -> None:
         "p.a.src",
         "p.a.sink",
     )
-    assert local.verdict == FLOW_VERDICT_FOUND and local.remote_hops == ()
+    assert local.verdict == FLOW_VERDICT_FOUND
+    assert local.remote_hops == ()
     assert [p["project_name"] for q, p in calls if q == CYPHER_FLOW_EDGES and p] == [
         "p"
     ]
@@ -195,7 +198,8 @@ def test_remote_hops_network_rpc_self_call_and_dotted_projects() -> None:
         "p.a.src",
         "p.db.sink",
     )
-    assert self_hop.verdict == FLOW_VERDICT_FOUND and self_hop.remote_hops == ()
+    assert self_hop.verdict == FLOW_VERDICT_FOUND
+    assert self_hop.remote_hops == ()
 
     # Dotted project ownership (`svc.v2` vs `svc`).
     dotted = flow_reachability_verdict(
@@ -249,7 +253,8 @@ def test_coverage_gaps_across_entered_projects_only() -> None:
         "p.a.src",
         "q.db.sink",
     )
-    assert res_p.verdict == FLOW_VERDICT_UNKNOWN and res_p.gaps == ("p/uncovered.php",)
+    assert res_p.verdict == FLOW_VERDICT_UNKNOWN
+    assert res_p.gaps == ("p/uncovered.php",)
 
 
 def test_resource_scope_ownership_and_cross_project_isolation() -> None:
@@ -279,7 +284,8 @@ def test_resource_scope_ownership_and_cross_project_isolation() -> None:
         TOKEN,
         STDOUT,
     )
-    assert other.verdict == FLOW_VERDICT_UNKNOWN and other.gaps == ("q.api.handler",)
+    assert other.verdict == FLOW_VERDICT_UNKNOWN
+    assert other.gaps == ("q.api.handler",)
 
     # Dotted sibling project's writes are not owned by `p`; write does not join resource -> fn.
     assert (
@@ -313,7 +319,8 @@ def test_function_writes_handler_boundaries_and_reached_write_gaps() -> None:
         res = flow_reachability_verdict(
             _query_fn(NOTIFY_EDGES, [], writes=NOTIFY_WRITES), "p", fn, STDOUT
         )
-        assert res.verdict == FLOW_VERDICT_FOUND and res.path == (fn, STDOUT)
+        assert res.verdict == FLOW_VERDICT_FOUND
+        assert res.path == (fn, STDOUT)
 
     # Handler's own write/flow is not a flow of what was sent to it.
     for src in (TOKEN, "p.client.send"):
@@ -334,9 +341,8 @@ def test_function_writes_handler_boundaries_and_reached_write_gaps() -> None:
                 src,
                 STDOUT,
             )
-            assert res.verdict == FLOW_VERDICT_UNKNOWN and res.gaps == (
-                "q.api.handler",
-            )
+            assert res.verdict == FLOW_VERDICT_UNKNOWN
+            assert res.gaps == ("q.api.handler",)
 
     # Reached function writes are not followed blindly; named as gap only when resource goes on.
     q_fg = _query_fn([("p.app.f", "p.app.g")], [], writes={"p": [("p.app.g", STDOUT)]})
@@ -363,7 +369,8 @@ def test_function_writes_handler_boundaries_and_reached_write_gaps() -> None:
             "p.app.f",
             STDOUT,
         )
-        assert res.verdict == expected and res.gaps == gaps
+        assert res.verdict == expected
+        assert res.gaps == gaps
 
     # Function -> function walks through intermediate writes to remote handler.
     fn_to_fn = flow_reachability_verdict(
@@ -394,14 +401,16 @@ def test_function_writes_handler_boundaries_and_reached_write_gaps() -> None:
         == FLOW_VERDICT_FOUND
     )
     beyond = flow_reachability_verdict(q_res, "p", TOKEN, "q.db.save")
-    assert beyond.verdict == FLOW_VERDICT_UNKNOWN and beyond.gaps == (
+    assert beyond.verdict == FLOW_VERDICT_UNKNOWN
+    assert beyond.gaps == (
         "q.api.handler",
         "q.db.save",
     )
     res_fn = flow_reachability_verdict(
         _query_fn(NOTIFY_EDGES, [], writes=NOTIFY_WRITES), "p", TOKEN, "p.app.notify"
     )
-    assert res_fn.verdict == FLOW_VERDICT_UNKNOWN and res_fn.gaps == ("p.app.notify",)
+    assert res_fn.verdict == FLOW_VERDICT_UNKNOWN
+    assert res_fn.gaps == ("p.app.notify",)
 
 
 def _module_props(mock_ingestor: MagicMock) -> dict[str, dict]:
@@ -468,7 +477,8 @@ def test_protobuf_export_preserves_flow_coverage(tmp_path: Path) -> None:
     raw = (tmp_path / cs.PROTOBUF_INDEX_FILE).read_bytes()
     index = pb.GraphCodeIndex.FromString(raw)
     modules = [n.module for n in index.nodes if n.WhichOneof("payload") == "module"]
-    assert modules and modules[0].flow_covered is True
+    assert modules
+    assert modules[0].flow_covered is True
 
 
 def test_inline_modules_are_never_spurious_coverage_gaps(

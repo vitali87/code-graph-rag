@@ -75,7 +75,8 @@ def test_traversal_is_refused_across_api_cli_and_mcp(outside_file: Path) -> None
         ["workspace", "create", "--force", TRAVERSING_NAME],
     ):
         result = runner.invoke(app, args)
-        assert result.exit_code == 1 and INVALID_NAME in result.output
+        assert result.exit_code == 1
+        assert INVALID_NAME in result.output
         assert outside_file.read_text() == TARGET_BODY
 
     with pytest.raises(ValueError, match=INVALID_NAME):
@@ -127,4 +128,5 @@ def test_ordinary_names_round_trip_and_cli_dotted_name() -> None:
     res = runner.invoke(app, ["workspace", "create", "team.backend"])
     assert res.exit_code == 0, res.output
     res = runner.invoke(app, ["workspace", "delete", "team.backend"])
-    assert res.exit_code == 0 and "Deleted workspace 'team.backend'" in res.output
+    assert res.exit_code == 0
+    assert "Deleted workspace 'team.backend'" in res.output

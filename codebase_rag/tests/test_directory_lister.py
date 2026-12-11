@@ -64,7 +64,8 @@ def test_list_directory_contents_sorting_nested_hidden_empty_and_errors(
     root_out = lister.list_directory_contents(".")
     assert {"file1.txt", "file2.py", "subdir1"} <= set(root_out.splitlines())
     sub_out = lister.list_directory_contents("subdir1")
-    assert "nested" in sub_out and "file1.txt" not in sub_out
+    assert "nested" in sub_out
+    assert "file1.txt" not in sub_out
     assert "nested_file.txt" in lister.list_directory_contents("subdir1/nested")
     assert "nested" in lister.list_directory_contents(str(tmp_path / "subdir1"))
     assert "empty" in lister.list_directory_contents("empty").lower()
@@ -72,7 +73,8 @@ def test_list_directory_contents_sorting_nested_hidden_empty_and_errors(
     assert "not a valid directory" in lister.list_directory_contents("file1.txt")
     assert "file with spaces.txt" in lister.list_directory_contents("special-dir_123")
     hidden_out = lister.list_directory_contents("hidden")
-    assert ".hidden_file" in hidden_out and "visible_file" in hidden_out
+    assert ".hidden_file" in hidden_out
+    assert "visible_file" in hidden_out
 
 
 def test_create_directory_lister_tool(tmp_path: Path) -> None:
@@ -80,6 +82,8 @@ def test_create_directory_lister_tool(tmp_path: Path) -> None:
     (tmp_path / "subdir1").mkdir()
     tool = create_directory_lister_tool(DirectoryLister(str(tmp_path)))
     assert isinstance(tool, Tool)
-    assert tool.description is not None and "directory" in tool.description.lower()
+    assert tool.description is not None
+    assert "directory" in tool.description.lower()
     out = tool.function(".")
-    assert "file1.txt" in out and "subdir1" in out
+    assert "file1.txt" in out
+    assert "subdir1" in out

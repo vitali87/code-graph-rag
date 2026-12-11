@@ -34,11 +34,10 @@ def test_config_segments_and_abbreviated_repo(
         assert seg[cs.STATUS_BAR_CONFIG_LABEL_REPO] == "/tmp/myrepo"
 
         html = main_mod._config_status_html()
-        assert "claude-opus-4-7" in html and "/tmp/myrepo" in html
-        assert (
-            cs.STATUS_BAR_CONFIG_LABEL_O in html
-            and cs.STATUS_BAR_CONFIG_LABEL_REPO in html
-        )
+        assert "claude-opus-4-7" in html
+        assert "/tmp/myrepo" in html
+        assert cs.STATUS_BAR_CONFIG_LABEL_O in html
+        assert cs.STATUS_BAR_CONFIG_LABEL_REPO in html
 
         # Distinct models & toggled session flags.
         mock_settings.active_cypher_config.model_id = "anthropic:claude-haiku-4-5"
@@ -82,10 +81,8 @@ def test_status_bar_html_and_rich_wrapping_and_branch_order(
                 cs.STATUS_BAR_CONFIG_LABEL_O + ":"
             ) > rendered_html.index(main_mod._permission_mode_label())
             rich_wide = main_mod._rich_status_bar().plain
-            assert (
-                "\n" not in rich_wide
-                and (cs.STATUS_BAR_CONFIG_LABEL_O + ":") in rich_wide
-            )
+            assert "\n" not in rich_wide
+            assert (cs.STATUS_BAR_CONFIG_LABEL_O + ":") in rich_wide
 
         # Narrow: config wraps above body in HTML and adds newline in rich bar.
         with (

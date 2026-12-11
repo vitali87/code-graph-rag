@@ -369,7 +369,8 @@ def test_negative_star_conflicts_defaults_private_imports_and_cycles(
     calls = _calls(negative_store, "neg.src.neg.neg")
     assert calls.get(9, (None, None))[1] != EXACT, calls
     assert calls.get(17) == ("neg.src.a.onlyA", EXACT), calls
-    assert 27 not in calls and "neg.src.b.bdef" not in {t for t, _ in calls.values()}
+    assert 27 not in calls
+    assert "neg.src.b.bdef" not in {t for t, _ in calls.values()}
     assert calls.get(43) == ("neg.src.c.other", EXACT), calls
     assert 54 not in calls, calls
     assert calls.get(64) == ("neg.src.d.dup", EXACT), calls

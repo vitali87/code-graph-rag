@@ -435,7 +435,8 @@ def test_linked_worktree_watches_its_index_outside_the_checkout(
         linked, lambda _p: (_ for _ in ()).throw(AssertionError("should not build"))
     )
     index = git_index_path(linked)
-    assert index is not None and not index.is_relative_to(linked)
+    assert index is not None
+    assert not index.is_relative_to(linked)
     assert rules.outside_dirs() == {index.parent}
     assert index in rules.inputs
 

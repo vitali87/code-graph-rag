@@ -198,8 +198,10 @@ def test_object_member_marks_and_protobuf_export(
     }
     delays = {qn for qn in exported if qn.endswith(".delay")}
     runs = {qn for qn in exported if qn.endswith(".run")}
-    assert delays and all(exported[qn] for qn in delays)
-    assert runs and not any(exported[qn] for qn in runs)
+    assert delays
+    assert all(exported[qn] for qn in delays)
+    assert runs
+    assert not any(exported[qn] for qn in runs)
 
 
 def test_incremental_sync_of_the_caller_adds_no_edge(temp_repo: Path) -> None:

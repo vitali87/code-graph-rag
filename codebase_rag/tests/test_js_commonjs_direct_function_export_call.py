@@ -143,9 +143,8 @@ def test_iife_and_parenthesized_iife_module_exports_link(tmp_path: Path) -> None
         for frm, rel, to in coll_cap.rels
         if rel == calls and str(frm) == "p.ser"
     }
-    assert "p.ser.build" not in mod_calls and any(
-        t.startswith("p.ser.build") for t in mod_calls
-    )
+    assert "p.ser.build" not in mod_calls
+    assert any(t.startswith("p.ser.build") for t in mod_calls)
 
     paren_fn_cap = _run(
         tmp_path,

@@ -127,26 +127,27 @@ def test_short_targets_locations_and_bare_names_resolve_across_commands(
         ("resolve", "total", [REPORT_TOTAL, TOTAL]),
     ):
         code, out, err = _graph(tmp_path, command, target)
-        assert code == 0 and err == "", (command, target, err)
+        assert code == 0, (command, target, err)
+        assert err == "", (command, target, err)
         assert _qns(out) == expected, (command, target)
 
     # Full qn works without triggering existence check.
     connected.queries.clear()
     code, out, err = _graph(tmp_path, "callers", TOTAL)
-    assert code == 0 and _qns(out) == [AVERAGE, TEST_TOTAL]
+    assert code == 0
+    assert _qns(out) == [AVERAGE, TEST_TOTAL]
     assert cq.CYPHER_GRAPH_NODE_EXISTS not in connected.queries
 
     # Method line resolves to method, and every target command takes bare names.
     code, out, err = _graph(tmp_path, "overrides", "app/shapes.py:8")
-    assert (
-        code == 0
-        and json.loads(out) == []
-        and cq.CYPHER_GRAPH_OVERRIDES in connected.queries
-    )
+    assert code == 0
+    assert json.loads(out) == []
+    assert cq.CYPHER_GRAPH_OVERRIDES in connected.queries
 
     for command in TARGET_COMMANDS:
         code, out, err = _graph(tmp_path, command, "unused")
-        assert code == 0 and json.loads(out) == [], (command, err)
+        assert code == 0, (command, err)
+        assert json.loads(out) == [], (command, err)
 
 
 LOCAL_HELPER = f"{P}.app.lib.helper"
@@ -170,8 +171,11 @@ def test_ambiguous_and_unknown_short_targets_refused(
     connected: SpannedGraph, tmp_path: Path
 ) -> None:
     code, out, err = _graph(tmp_path, "callers", "total")
-    assert code == cs.GRAPH_EXIT_AMBIGUOUS_TARGET and out == ""
-    assert "'total' names 2 definitions" in err and TOTAL in err and REPORT_TOTAL in err
+    assert code == cs.GRAPH_EXIT_AMBIGUOUS_TARGET
+    assert out == ""
+    assert "'total' names 2 definitions" in err
+    assert TOTAL in err
+    assert REPORT_TOTAL in err
 
     for target in (
         f"{P}.app.average",
@@ -180,9 +184,11 @@ def test_ambiguous_and_unknown_short_targets_refused(
         "app/shapes.py:99",
     ):
         code, out, err = _graph(tmp_path, "callees", target)
-        assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET and out == ""
+        assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET
+        assert out == ""
         assert f"'{target}' is not in the graph" in err
 
     code, out, err = _graph(tmp_path, "callers", "app/nope.py:1")
-    assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET and out == ""
+    assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET
+    assert out == ""
     assert "No source file 'app/nope.py'" in err

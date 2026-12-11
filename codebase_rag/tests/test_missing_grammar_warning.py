@@ -129,7 +129,8 @@ def test_doctor_missing_incompatible_cli_and_docs(
         result = HealthChecker().check_tree_sitter_grammars()
         assert not result.passed, result
         assert result.error is not None
-        assert "go" in result.error and "typescript" in result.error
+        assert "go" in result.error
+        assert "typescript" in result.error
         assert "treesitter-full" in result.error
 
     # Incompatible ABI grammar is counted as missing.

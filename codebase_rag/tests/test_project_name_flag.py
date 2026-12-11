@@ -79,9 +79,8 @@ def test_default_explicit_and_directory_edge_case_project_names(
         == "my-library"
     )
     ver_default = _make_updater(ver, mock_ingestor, parsers_and_queries).project_name
-    assert ver_default == derive_project_name(ver) and ver_default.startswith(
-        "v1_3_2__"
-    )
+    assert ver_default == derive_project_name(ver)
+    assert ver_default.startswith("v1_3_2__")
 
     nested = temp_repo / "BRender" / "BlazingRenderer"
     nested.mkdir(parents=True)
@@ -109,11 +108,9 @@ def test_factory_and_processor_project_name_propagation(
         capture,
         True,
     )
-    assert (
-        pos.capture is capture
-        and pos.skip_embeddings is True
-        and pos.project_named is True
-    )
+    assert pos.capture is capture
+    assert pos.skip_embeddings is True
+    assert pos.project_named is True
 
     default_u = _make_updater(temp_repo, mock_ingestor, parsers_and_queries)
     assert default_u.factory.project_name == temp_repo.resolve().name

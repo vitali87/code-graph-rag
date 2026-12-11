@@ -107,15 +107,11 @@ def test_node_type_extraction_categorization_and_tree_sitter_json(
     cats = _categorize_node_types(
         sem, [{"type": "source_file", "root": True}, {"type": "id", "root": False}]
     )
-    assert (
-        "function_definition" in cats.functions
-        and "function_call" not in cats.functions
-    )
-    assert (
-        "function_call" in cats.calls
-        and "class_definition" in cats.classes
-        and "source_file" in cats.modules
-    )
+    assert "function_definition" in cats.functions
+    assert "function_call" not in cats.functions
+    assert "function_call" in cats.calls
+    assert "class_definition" in cats.classes
+    assert "source_file" in cats.modules
 
     # _find_node_types_path & _parse_node_types_file.
     nt = tmp_path / "type_script" / "src" / "node-types.json"
@@ -124,7 +120,8 @@ def test_node_type_extraction_categorization_and_tree_sitter_json(
     assert _find_node_types_path(str(tmp_path), "type-script") == str(nt)
     assert _find_node_types_path(str(tmp_path), "missing") is None
     parsed_nt = _parse_node_types_file(str(nt))
-    assert parsed_nt is not None and "function_declaration" in parsed_nt.functions
+    assert parsed_nt is not None
+    assert "function_declaration" in parsed_nt.functions
     bad_nt = tmp_path / "bad.json"
     bad_nt.write_text("not json", encoding="utf-8")
     assert _parse_node_types_file(str(bad_nt)) is None
@@ -139,7 +136,8 @@ def test_node_type_extraction_categorization_and_tree_sitter_json(
         info = _parse_tree_sitter_json(str(cfg), "tree-sitter-python", None)
         custom = _parse_tree_sitter_json(str(cfg), "tree-sitter-python", "custom")
     assert info == LanguageInfo(name="python", extensions=[".py", ".pyw"])
-    assert custom is not None and custom.name == "custom"
+    assert custom is not None
+    assert custom.name == "custom"
     assert _parse_tree_sitter_json("/no/such/file.json", "g", None) is None
     cfg.write_text(json.dumps({"grammars": []}), encoding="utf-8")
     assert _parse_tree_sitter_json(str(cfg), "g", None) is None
@@ -249,9 +247,8 @@ def test_add_grammar_and_list_languages_commands() -> None:
 
         with patch("codebase_rag.tools.language.subprocess.run"):
             res = runner.invoke(add_grammar, ["mylang"])
-        assert res.exit_code == 0 and '"mylang": LanguageSpec(' in cfg.read_text(
-            encoding="utf-8"
-        )
+        assert res.exit_code == 0
+        assert '"mylang": LanguageSpec(' in cfg.read_text(encoding="utf-8")
 
         # Declined custom URL does not run git.
         with patch("codebase_rag.tools.language.subprocess.run") as run:
@@ -286,7 +283,8 @@ def test_remove_language_command_and_safety_guards() -> None:
             patch("codebase_rag.tools.language.subprocess.run"),
         ):
             res = runner.invoke(remove_language, ["foo"])
-        assert res.exit_code == 0 and not modules.exists()
+        assert res.exit_code == 0
+        assert not modules.exists()
         content = cfg.read_text(encoding="utf-8")
         compile(content, "language_spec.py", "exec")
         assert _top_level_specs_keys(content) == []
@@ -303,7 +301,8 @@ def test_remove_language_command_and_safety_guards() -> None:
             patch("codebase_rag.tools.language.subprocess.run") as run,
         ):
             bad = runner.invoke(remove_language, ["foo"])
-        assert bad.exit_code == 1 and cfg.read_text(encoding="utf-8") == original
+        assert bad.exit_code == 1
+        assert cfg.read_text(encoding="utf-8") == original
         run.assert_not_called()
 
 
@@ -322,6 +321,8 @@ def test_cleanup_orphaned_modules_command() -> None:
 
         # Declining keeps orphan; confirming deletes orphan while keeping tracked.
         assert runner.invoke(cleanup_orphaned_modules, [], input="n\n").exit_code == 0
-        assert orphan.exists() and tracked.exists()
+        assert orphan.exists()
+        assert tracked.exists()
         assert runner.invoke(cleanup_orphaned_modules, [], input="y\n").exit_code == 0
-        assert not orphan.exists() and tracked.exists()
+        assert not orphan.exists()
+        assert tracked.exists()

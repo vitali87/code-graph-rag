@@ -133,7 +133,8 @@ def import_harness_module(name: str) -> ModuleType:
     sys.modules["atheris"] = _stub_atheris()
     try:
         spec = importlib.util.spec_from_file_location(f"_fuzz_{name}", path)
-        assert spec is not None and spec.loader is not None
+        assert spec is not None
+        assert spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
@@ -154,7 +155,8 @@ def corpus_builder() -> ModuleType:
     spec = importlib.util.spec_from_file_location(
         "_fuzz_build_corpus", FUZZ_DIR / "build_corpus.py"
     )
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -289,10 +291,9 @@ def test_parse_harness_seeds_oracles_recovery_and_query_slots(
     )
     try:
         src = b"def f():\n    return 1\n"
+        _arg_1 = parse_harness._PARSERS[py].parse(src).root_node
         with pytest.raises(IndexError, match="planted"):
-            parse_harness._extract_names(
-                py, parse_harness._PARSERS[py].parse(src).root_node, src
-            )
+            parse_harness._extract_names(py, _arg_1, src)
     finally:
         LANGUAGE_FQN_SPECS[py] = orig_spec
 
@@ -352,11 +353,9 @@ def test_parse_harness_seeds_oracles_recovery_and_query_slots(
             p = _StubProvider(seed.read_bytes())
             idx = p.ConsumeIntInRange(0, len(languages) - 1)
             src = p.ConsumeBytes(p.remaining_bytes())
-            assert (
-                languages[idx] == seed.stem
-                and src
-                and src.decode("utf-8", "replace")[0].isprintable()
-            )
+            assert languages[idx] == seed.stem
+            assert src
+            assert src.decode("utf-8", "replace")[0].isprintable()
 
         targeted = (
             corpus_builder.RECOVERY_EDGE_CASES | corpus_builder.PREDICATE_EDGE_CASES
@@ -425,7 +424,8 @@ def test_shell_harness_seeds_invariants_and_fault_detection(
         sc = p.ConsumeIntInRange(0, shell_harness.SUFFIX_CHOICES - 1)
         rs = p.ConsumeIntInRange(0, shell_harness.RESPELL_SEEDS)
         cmd = p.ConsumeUnicodeNoSurrogates(shell_harness.MAX_COMMAND_CHARS)
-        assert (cmd, sc, rs) == expected, name
+        actual = (cmd, sc, rs)
+        assert actual == expected, name
     assert {
         c % len(shell_harness.STRUCTURAL_SUFFIXES) for _, c, _ in table.values()
     } == set(range(len(shell_harness.STRUCTURAL_SUFFIXES)))
@@ -448,13 +448,14 @@ def test_shell_harness_seeds_invariants_and_fault_detection(
         if name.startswith("allowed_"):
             assert allowed, name
         elif name.startswith("nonint_"):
-            assert (
-                allowed and shell_harness._noninteractive_denial(cmd, root) is not None
-            ), name
+            assert allowed, name
+            assert shell_harness._noninteractive_denial(cmd, root) is not None, name
         elif name.startswith("yolo_only_"):
-            assert not allowed and yolo_ok, name
+            assert not allowed, name
+            assert yolo_ok, name
         else:
-            assert not allowed and not yolo_ok, name
+            assert not allowed, name
+            assert not yolo_ok, name
 
     # Settings defaults, confinement oracle, and respelling round-trip.
     fields = AppConfig.model_fields
@@ -675,8 +676,9 @@ def test_incremental_harness_seeds_plans_and_closed_defect_detection(
                     res,
                 )[2],
             )
+            _arg_1 = (corpus / seed_name).read_bytes()
             with pytest.raises(AssertionError, match="reingest disagreed") as exc:
-                harness.fuzz_incremental_update((corpus / seed_name).read_bytes())
+                harness.fuzz_incremental_update(_arg_1)
             assert named in str(exc.value)
 
 
@@ -785,27 +787,25 @@ def test_cypher_harness_seeds_layout_and_fault_detection(
             "check_plan",
             lambda _ops, q: (_ for _ in ()).throw(h.ex.ReadOnlyQueryError(q)),
         )
+        _arg_1 = (corpus / "plan_reads_scans_and_allowed_procedure.bin").read_bytes()
         with pytest.raises(AssertionError, match="read-only plan was refused"):
-            h.fuzz_cypher_guard(
-                (corpus / "plan_reads_scans_and_allowed_procedure.bin").read_bytes()
-            )
+            h.fuzz_cypher_guard(_arg_1)
 
     unquoting = llm.mask_literals_and_comments
     with monkeypatch.context() as mp:
         mp.setattr(llm, "mask_literals_and_comments", lambda q, **_: unquoting(q))
+        _arg_1 = (corpus / "query_unbounded_bracket_in_backtick_name.bin").read_bytes()
         with pytest.raises(AssertionError, match="unbounded path accepted"):
-            h.fuzz_cypher_guard(
-                (corpus / "query_unbounded_bracket_in_backtick_name.bin").read_bytes()
-            )
+            h.fuzz_cypher_guard(_arg_1)
+        _arg_1 = (corpus / "query_bounded_star_in_backtick_name.bin").read_bytes()
         with pytest.raises(AssertionError, match="bounded path rejected"):
-            h.fuzz_cypher_guard(
-                (corpus / "query_bounded_star_in_backtick_name.bin").read_bytes()
-            )
+            h.fuzz_cypher_guard(_arg_1)
 
     with monkeypatch.context() as mp:
         mp.setattr(h, "VALIDATORS", (lambda q: (_ for _ in ()).throw(IndexError(q)),))
+        _arg_1 = (corpus / "raw_fenced_response.bin").read_bytes()
         with pytest.raises(IndexError):
-            h.fuzz_cypher_guard((corpus / "raw_fenced_response.bin").read_bytes())
+            h.fuzz_cypher_guard(_arg_1)
 
 
 def test_dependency_harness_seeds_layout_and_fault_detection(
@@ -889,18 +889,16 @@ def test_dependency_harness_seeds_layout_and_fault_detection(
             "_lines",
             lambda v: list(v) if isinstance(v, list | str) else [],
         )
+        _arg_1 = (corpus / "manifest_pyproject_wrong_sections.bin").read_bytes()
         with pytest.raises(AssertionError, match="reported"):
-            h.fuzz_dependency_manifest(
-                (corpus / "manifest_pyproject_wrong_sections.bin").read_bytes()
-            )
+            h.fuzz_dependency_manifest(_arg_1)
 
     real_logger = h.dependency_parser.logger
     with monkeypatch.context() as mp:
         mp.setattr(h, "read_manifest", lambda p: (_ for _ in ()).throw(OSError(p)))
+        _arg_1 = (corpus / "manifest_gomod_every_shape.bin").read_bytes()
         with pytest.raises(OSError):
-            h.fuzz_dependency_manifest(
-                (corpus / "manifest_gomod_every_shape.bin").read_bytes()
-            )
+            h.fuzz_dependency_manifest(_arg_1)
     assert h.dependency_parser.logger is real_logger
 
 
@@ -939,7 +937,8 @@ def test_every_harness_silences_logging_and_build_script_bundles_deps() -> None:
     )
     assert f"--collect-all={EG_RUST_MODULE}" in build_code
     if "evals" in (FUZZ_DIR / "fuzz_incremental_update.py").read_text():
-        assert "export PYTHONPATH=" in build_code and "--paths" in build_code
+        assert "export PYTHONPATH=" in build_code
+        assert "--paths" in build_code
         pyproject = (FUZZ_DIR.parent / "pyproject.toml").read_text()
         include_line = next(
             ln for ln in pyproject.splitlines() if ln.strip().startswith("include =")

@@ -133,7 +133,8 @@ def test_legacy_mkdir_lock_reclamation_and_live_guard(
         stale = time.time() - 3600
         os.utime(dead_lock, (stale, stale))
     handle = acquire_build_lock(dead_lock, lambda: False, tries=1, poll_seconds=0.0)
-    assert handle is not None and dead_lock.is_file()
+    assert handle is not None
+    assert dead_lock.is_file()
     release_build_lock(handle)
 
     # Old bare legacy directory is reclaimed.
@@ -142,7 +143,8 @@ def test_legacy_mkdir_lock_reclamation_and_live_guard(
     stale = time.time() - 3600
     os.utime(bare_lock, (stale, stale))
     handle = acquire_build_lock(bare_lock, lambda: False, tries=1, poll_seconds=0.0)
-    assert handle is not None and bare_lock.is_file()
+    assert handle is not None
+    assert bare_lock.is_file()
     release_build_lock(handle)
 
     # Live legacy holder keeps the path busy and is waited for.
@@ -152,7 +154,8 @@ def test_legacy_mkdir_lock_reclamation_and_live_guard(
     assert (
         acquire_build_lock(live_lock, lambda: False, tries=3, poll_seconds=0.0) is None
     )
-    assert live_lock.is_dir() and polls == [0.0, 0.0, 0.0]
+    assert live_lock.is_dir()
+    assert polls == [0.0, 0.0, 0.0]
 
     # Unusable PIDs fall back to age-based reclamation.
     for idx, bad_pid in enumerate(("0", "-5", str(10**100), "not-a-pid")):
@@ -168,7 +171,8 @@ def test_legacy_mkdir_lock_reclamation_and_live_guard(
         reclaimed = acquire_build_lock(
             bad_lock, lambda: False, tries=1, poll_seconds=0.0
         )
-        assert reclaimed is not None and bad_lock.is_file(), bad_pid
+        assert reclaimed is not None, bad_pid
+        assert bad_lock.is_file(), bad_pid
         release_build_lock(reclaimed)
 
 
@@ -327,7 +331,9 @@ def test_read_only_cache_folder_falls_back_at_once(
         finally:
             frontend.cache().chmod(0o755)
         error = OSError(errno.EACCES, os.strerror(errno.EACCES), str(frontend.lock()))
-        assert polls == [] and not found and toolchain.builds == []
+        assert polls == []
+        assert not found
+        assert toolchain.builds == []
         assert warnings == [ls.FRONTEND_BUILD_LOCK_UNUSABLE.format(error=error)]
 
 
@@ -350,8 +356,12 @@ def test_unusable_locks_fall_back_at_once_for_all_frontends(
             second, later = frontend.run(repo)
             error = OSError(code, os.strerror(code), str(frontend.lock()))
             expected = ls.FRONTEND_BUILD_LOCK_UNUSABLE.format(error=error)
-            assert polls == [] and not first and not second and toolchain.builds == []
-            assert warnings == [expected] and later == [expected]
+            assert polls == []
+            assert not first
+            assert not second
+            assert toolchain.builds == []
+            assert warnings == [expected]
+            assert later == [expected]
             assert [p.name for p in home.rglob("*")] == [frontend.cache().name]
 
         # A lock whose folder is a file falls back immediately.
@@ -359,7 +369,9 @@ def test_unusable_locks_fall_back_at_once_for_all_frontends(
         frontend.cache().parent.mkdir(parents=True)
         frontend.cache().write_text("", encoding=cs.ENCODING_UTF8)
         found, warnings = frontend.run(repo)
-        assert polls == [] and not found and toolchain.builds == []
+        assert polls == []
+        assert not found
+        assert toolchain.builds == []
         assert len(warnings) == 1
         assert warnings[0].startswith(ls.FRONTEND_BUILD_LOCK_UNUSABLE.partition("{")[0])
         assert repr(str(frontend.cache())) in warnings[0]
@@ -387,7 +399,9 @@ def test_held_lock_waits_and_failed_or_stale_builds_warn_once(
             holder.kill()
             holder.wait()
         tries, poll = frontend.module._LOCK_TRIES, frontend.module._LOCK_POLL_SECONDS
-        assert polls == [poll] * tries and not found and toolchain.builds == []
+        assert polls == [poll] * tries
+        assert not found
+        assert toolchain.builds == []
         assert warnings == [
             ls.FRONTEND_BUILD_LOCK_TIMED_OUT.format(
                 lock=frontend.lock(), seconds=tries * poll
@@ -403,7 +417,9 @@ def test_held_lock_waits_and_failed_or_stale_builds_warn_once(
                 settings, "CGR_HOME", tmp_path / f"fail_{frontend.name}_{time_out}"
             )
             found, warnings = frontend.run(repo)
-            assert len(toolchain.builds) == 1 and len(warnings) == 1 and not found
+            assert len(toolchain.builds) == 1
+            assert len(warnings) == 1
+            assert not found
 
         # Exit-0 build leaving no fresh artifact warns once.
         toolchain.builds.clear()
@@ -411,7 +427,8 @@ def test_held_lock_waits_and_failed_or_stale_builds_warn_once(
         toolchain.exit_code = 0
         monkeypatch.setattr(settings, "CGR_HOME", tmp_path / f"stale_{frontend.name}")
         found, warnings = frontend.run(repo)
-        assert len(toolchain.builds) == 1 and not found
+        assert len(toolchain.builds) == 1
+        assert not found
         assert warnings == [
             ls.FRONTEND_BUILD_ARTIFACT_STALE.format(artifact=frontend.artifact())
         ]

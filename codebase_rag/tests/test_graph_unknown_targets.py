@@ -231,9 +231,11 @@ class TestUnknownProject:
         code, out, err = _graph(
             "callers", TOTAL, "--project", "gq__e7a07870", "--repo-path", str(tmp_path)
         )
-        assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT and out == ""
+        assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT
+        assert out == ""
         assert "'gq__e7a07870' is not indexed" in err
-        assert f"Did you mean: {P}" in err and UNRELATED not in err
+        assert f"Did you mean: {P}" in err
+        assert UNRELATED not in err
         assert connected.queries == [cq.CYPHER_LIST_PROJECTS]
 
         # Bare directory name suggests all checkouts of it.
@@ -241,7 +243,9 @@ class TestUnknownProject:
             "resolve", "total", "--project", "gq", "--repo-path", str(tmp_path)
         )
         assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT
-        assert P in err and TWIN in err and UNRELATED not in err
+        assert P in err
+        assert TWIN in err
+        assert UNRELATED not in err
 
         # Unrelated name lists every indexed project without "Did you mean".
         code, _, err = _graph(
@@ -253,7 +257,8 @@ class TestUnknownProject:
             str(tmp_path),
         )
         assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT
-        assert "Did you mean" not in err and all(name in err for name in ROOTS)
+        assert "Did you mean" not in err
+        assert all(name in err for name in ROOTS)
 
         # Every graph subcommand refuses an unknown project cleanly.
         for command in ("resolve", "definition", *TARGET_COMMANDS):
@@ -265,7 +270,8 @@ class TestUnknownProject:
                 "--repo-path",
                 str(tmp_path),
             )
-            assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT and out == "", command
+            assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT, command
+            assert out == "", command
 
 
 class TestNeverIndexedDirectory:
@@ -273,14 +279,16 @@ class TestNeverIndexedDirectory:
         self, graph: FakeGraph, connected: FakeGraph, tmp_path: Path
     ) -> None:
         code, out, err = _graph("resolve", "f", "--repo-path", str(tmp_path))
-        assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT and out == ""
+        assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT
+        assert out == ""
         assert f"No project is indexed for {tmp_path.resolve()}" in err
         assert "cgr start --update-graph" in err
 
         # Custom-named checkout is suggested.
         graph.roots["custom"] = str(tmp_path)
         code, _, err = _graph("resolve", "f", "--repo-path", str(tmp_path))
-        assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT and "Did you mean: custom" in err
+        assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT
+        assert "Did you mean: custom" in err
 
         # Derived project name answers normally.
         graph.roots[derive_project_name(tmp_path)] = str(tmp_path)
@@ -297,7 +305,8 @@ class TestUnknownTarget:
         code, out, err = _graph(
             "callers", f"{SHAPES}.tota", "--project", P, "--repo-path", str(tmp_path)
         )
-        assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET and out == ""
+        assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET
+        assert out == ""
         assert f"'{SHAPES}.tota' is not in the graph" in err
         assert f"Did you mean: {TOTAL}" in err
 
@@ -310,25 +319,25 @@ class TestUnknownTarget:
             "--repo-path",
             str(tmp_path),
         )
-        assert (
-            code == cs.GRAPH_EXIT_UNKNOWN_TARGET
-            and TOTAL in err
-            and REPORT_TOTAL in err
-        )
+        assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET
+        assert TOTAL in err
+        assert REPORT_TOTAL in err
 
         # Nothing close points at `cgr graph resolve`.
         code, _, err = _graph(
             "callers", f"{P}.zzz.qqq", "--project", P, "--repo-path", str(tmp_path)
         )
         assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET
-        assert "Did you mean" not in err and "cgr graph resolve" in err
+        assert "Did you mean" not in err
+        assert "cgr graph resolve" in err
 
         # Every target command refuses an unknown target.
         for command in TARGET_COMMANDS:
             code, out, _ = _graph(
                 command, f"{SHAPES}.tota", "--project", P, "--repo-path", str(tmp_path)
             )
-            assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET and out == "", command
+            assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET, command
+            assert out == "", command
 
 
 class TestWhatStillAnswers:
@@ -351,7 +360,8 @@ class TestWhatStillAnswers:
                 command, UNUSED, "--project", P, "--repo-path", str(tmp_path)
             )
             assert code == 0, err
-            assert json.loads(out) == [] and err == ""
+            assert json.loads(out) == []
+            assert err == ""
 
         # Nodes outside the project (ExternalModule / foreign project) still exist.
         for target in (EXTERNAL, FOREIGN):
@@ -365,11 +375,13 @@ class TestWhatStillAnswers:
         code, out, err = _graph(
             "resolve", "no_such_name", "--project", P, "--repo-path", str(tmp_path)
         )
-        assert code == 0 and json.loads(out) == [], err
+        assert code == 0, err
+        assert json.loads(out) == [], err
         code, out, err = _graph(
             "definition", f"{SHAPES}.tota", "--project", P, "--repo-path", str(tmp_path)
         )
-        assert code == 0 and json.loads(out)["found"] is False, err
+        assert code == 0, err
+        assert json.loads(out)["found"] is False, err
 
 
 def test_cli_exit_statuses_and_clean_connection_exit(
@@ -440,7 +452,8 @@ class TestMcp:
         for tool in ("callers", "tests_reaching"):
             handler: MCPHandlerType = getattr(registry, tool)
             result = await handler(f"{SHAPES}.tota", project=P)
-            assert isinstance(result, dict) and set(result) == {cs.DICT_KEY_ERROR}
+            assert isinstance(result, dict)
+            assert set(result) == {cs.DICT_KEY_ERROR}
             assert f"'{SHAPES}.tota' is not in the graph" in result[cs.DICT_KEY_ERROR]
             assert TOTAL in result[cs.DICT_KEY_ERROR]
 
@@ -519,7 +532,8 @@ class TestMcpIsError:
             raise RuntimeError("down")
 
         err_res = await _server_with(boom, tmp_path, monkeypatch)("callers")
-        assert err_res.is_error is True and "down" in _text(err_res)
+        assert err_res.is_error is True
+        assert "down" in _text(err_res)
 
         unk = await _server_with(None, tmp_path, monkeypatch)("no_such_tool")
         assert unk.is_error is True
@@ -528,7 +542,8 @@ class TestMcpIsError:
             return []
 
         ok_empty = await _server_with(empty, tmp_path, monkeypatch)("callers")
-        assert ok_empty.is_error is False and json.loads(_text(ok_empty)) == []
+        assert ok_empty.is_error is False
+        assert json.loads(_text(ok_empty)) == []
 
         async def applied() -> dict[str, str | bool]:
             return {"applied": True, cs.DICT_KEY_ERROR: "marker stuck"}

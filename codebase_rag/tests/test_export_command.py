@@ -97,9 +97,9 @@ def test_export_project_workspace_and_unscoped_behavior(
     # Unscoped export writes JSON, creates missing parent dirs, overwrites existing file.
     nested = tmp_path / "a" / "b" / "whole.json"
     res = _run(["export", "-o", str(nested)])
-    assert (
-        res.exit_code == 0 and _scope(connect) == [] and "deprecated" not in res.output
-    )
+    assert res.exit_code == 0
+    assert _scope(connect) == []
+    assert "deprecated" not in res.output
     _ingestor(connect).list_projects.assert_not_called()
     assert json.loads(nested.read_text(encoding="utf-8")) == GRAPH
 
@@ -122,11 +122,9 @@ def test_export_project_workspace_and_unscoped_behavior(
     _ingestor(connect).export_graph_to_dict.reset_mock()
     missing_out = tmp_path / "nope.json"
     bad = _run(["export", "-o", str(missing_out), "-n", "nope"])
-    assert (
-        bad.exit_code == 1
-        and "nope" in bad.output
-        and "alpha, beta, gamma" in bad.output
-    )
+    assert bad.exit_code == 1
+    assert "nope" in bad.output
+    assert "alpha, beta, gamma" in bad.output
     _ingestor(connect).export_graph_to_dict.assert_not_called()
     assert not missing_out.exists()
 
@@ -140,31 +138,30 @@ def test_export_project_workspace_and_unscoped_behavior(
 def test_export_deprecated_options_and_help(connect: MagicMock, tmp_path: Path) -> None:
     out1 = tmp_path / "b.json"
     r1 = _run(["export", "-o", str(out1), "--batch-size", "5000"])
-    assert (
-        r1.exit_code == 0 and "--batch-size" in r1.output and "deprecated" in r1.output
-    )
-    assert (
-        out1.exists()
-        and 5000 not in connect.call_args.args
-        and 5000 not in connect.call_args.kwargs.values()
-    )
+    assert r1.exit_code == 0
+    assert "--batch-size" in r1.output
+    assert "deprecated" in r1.output
+    assert out1.exists()
+    assert 5000 not in connect.call_args.args
+    assert 5000 not in connect.call_args.kwargs.values()
 
     out2 = tmp_path / "j.json"
     r2 = _run(["export", "-o", str(out2), "--json"])
-    assert (
-        r2.exit_code == 0
-        and "--json" in r2.output
-        and "deprecated" in r2.output
-        and out2.exists()
-    )
+    assert r2.exit_code == 0
+    assert "--json" in r2.output
+    assert "deprecated" in r2.output
+    assert out2.exists()
 
     connect.reset_mock()
     r3 = _run(["export", "-o", str(tmp_path / "x.bin"), "--no-json"])
-    assert r3.exit_code == 1 and "--no-json" in r3.output and "deprecated" in r3.output
+    assert r3.exit_code == 1
+    assert "--no-json" in r3.output
+    assert "deprecated" in r3.output
     connect.assert_not_called()
 
     help_text = click.unstyle(_run(["export", "--help"]).output)
-    assert "--project" in help_text and "--workspace" in help_text
+    assert "--project" in help_text
+    assert "--workspace" in help_text
     for hidden in ("--project-name", "--batch-size", "--no-json"):
         assert hidden not in help_text
 
@@ -196,8 +193,10 @@ def test_export_output_validation_before_graph_read(
 
     for target, expected in bad_targets:
         res = _run(["-q", "export", "-o", str(target)])
-        assert res.exit_code == 1 and len(_lines(res)) == 1
-        assert expected in res.output and "Traceback" not in res.output
+        assert res.exit_code == 1
+        assert len(_lines(res)) == 1
+        assert expected in res.output
+        assert "Traceback" not in res.output
     connect.assert_not_called()
 
     if sys.platform != cs.PLATFORM_WINDOWS and os.geteuid() != 0:
@@ -208,11 +207,9 @@ def test_export_output_validation_before_graph_read(
             res = _run(["-q", "export", "-o", str(sealed / "reports" / "graph.json")])
         finally:
             sealed.chmod(0o700)
-        assert (
-            res.exit_code == 1
-            and len(_lines(res)) == 1
-            and os.strerror(errno.EACCES) in res.output
-        )
+        assert res.exit_code == 1
+        assert len(_lines(res)) == 1
+        assert os.strerror(errno.EACCES) in res.output
         connect.assert_not_called()
 
     # Probe surfaces non-missing stat errors even when exists()/is_dir() swallow OSError (Py 3.14).
@@ -271,7 +268,8 @@ def test_export_output_validation_before_graph_read(
                     str(bad_out),
                 ]
             )
-        assert res.exit_code == 1 and "Traceback" not in res.output
+        assert res.exit_code == 1
+        assert "Traceback" not in res.output
         update.assert_not_called()
 
 
@@ -280,7 +278,8 @@ def test_export_failure_logging_and_sync_exit(
 ) -> None:
     _ingestor(connect).export_graph_to_dict.side_effect = RuntimeError("boom")
     res_q = _run(["-q", "export", "-o", str(tmp_path / "x.json")])
-    assert res_q.exit_code == 1 and _lines(res_q) == ["Failed to export graph: boom"]
+    assert res_q.exit_code == 1
+    assert _lines(res_q) == ["Failed to export graph: boom"]
 
     records: list[tuple[str, bool]] = []
     logger.add(

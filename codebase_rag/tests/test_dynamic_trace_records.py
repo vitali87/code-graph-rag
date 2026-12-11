@@ -55,7 +55,8 @@ def test_trace_records_valid_roundtrip_blank_lines_and_sampled_flag(
     p = tmp_path / "valid.jsonl"
     p.write_text(_header_line() + "\n" + _call_line() + "\n\n", encoding="utf-8")
     hdr, recs = read_trace_file(p)
-    assert hdr.sampled is False and [r.count for r in recs] == [1]
+    assert hdr.sampled is False
+    assert [r.count for r in recs] == [1]
 
     for sampled in (True, False):
         rt = tmp_path / f"rt_{sampled}.jsonl"
@@ -79,7 +80,8 @@ def test_trace_records_valid_roundtrip_blank_lines_and_sampled_flag(
             ],
         )
         parsed_hdr, parsed_recs = read_trace_file(rt)
-        assert parsed_hdr.sampled is sampled and len(list(parsed_recs)) == 1
+        assert parsed_hdr.sampled is sampled
+        assert len(list(parsed_recs)) == 1
 
 
 def test_trace_records_rejects_malformed_headers_and_records(tmp_path: Path) -> None:

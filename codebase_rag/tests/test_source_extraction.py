@@ -104,7 +104,8 @@ def test_validate_source_location_valid_and_invalid() -> None:
         Path("relative/path.py"),
     )
     valid_win, win_path = validate_source_location("C:\\Users\\test\\file.py", 1, 10)
-    assert valid_win is True and win_path is not None
+    assert valid_win is True
+    assert win_path is not None
 
     invalid_cases = [
         ("/path/to/file.py", 0, 10),

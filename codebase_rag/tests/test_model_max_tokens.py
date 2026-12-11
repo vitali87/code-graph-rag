@@ -31,9 +31,8 @@ def test_providers_carry_max_tokens_and_preserve_flags(
     with monkeypatch.context() as mp:
         mp.setattr(base, "settings", AppConfig.model_construct())
         modern = base.AnthropicProvider(api_key="k").create_model("claude-x")
-        assert (
-            modern.settings is not None and modern.settings.get("max_tokens") == 16_000
-        )
+        assert modern.settings is not None
+        assert modern.settings.get("max_tokens") == 16_000
         for flag in (
             "anthropic_cache_instructions",
             "anthropic_cache_tool_definitions",
@@ -44,36 +43,31 @@ def test_providers_carry_max_tokens_and_preserve_flags(
         c3 = base.AnthropicProvider(api_key="k").create_model(
             "claude-3-7-sonnet-latest"
         )
-        assert (
-            c3.settings is not None
-            and c3.settings.get("max_tokens") == _declared_default()
-        )
+        assert c3.settings is not None
+        assert c3.settings.get("max_tokens") == _declared_default()
 
         mp.setattr(base, "settings", AppConfig.model_construct(MODEL_MAX_TOKENS=4000))
         explicit = base.AnthropicProvider(api_key="k").create_model("claude-x")
-        assert (
-            explicit.settings is not None
-            and explicit.settings.get("max_tokens") == 4000
-        )
+        assert explicit.settings is not None
+        assert explicit.settings.get("max_tokens") == 4000
 
     # Google & MiniMax Anthropic-compatible endpoints carry max_tokens; Google keeps thinking_budget.
     expected = AppConfig().MODEL_MAX_TOKENS
     g_plain = base.GoogleProvider(api_key="k").create_model("gemini-x")
-    assert (
-        g_plain.settings is not None and g_plain.settings.get("max_tokens") == expected
-    )
+    assert g_plain.settings is not None
+    assert g_plain.settings.get("max_tokens") == expected
     g_think = base.GoogleProvider(api_key="k", thinking_budget=512).create_model(
         "gemini-x"
     )
-    assert (
-        g_think.settings is not None and g_think.settings.get("max_tokens") == expected
-    )
+    assert g_think.settings is not None
+    assert g_think.settings.get("max_tokens") == expected
     assert g_think.settings.get("google_thinking_config") == {"thinking_budget": 512}
 
     mm = base.MiniMaxProvider(
         api_key="k", endpoint=f"https://api.minimax.io{cs.MINIMAX_ANTHROPIC_SDK_PATH}"
     ).create_model("MiniMax-M2")
-    assert mm.settings is not None and mm.settings.get("max_tokens") == expected
+    assert mm.settings is not None
+    assert mm.settings.get("max_tokens") == expected
 
 
 def test_retired_models_clamped_and_small_budget_kept(
@@ -81,15 +75,14 @@ def test_retired_models_clamped_and_small_budget_kept(
 ) -> None:
     for model_id in ("claude-3-haiku-20240307", "anthropic:claude-3-haiku-20240307"):
         m = base.AnthropicProvider(api_key="k").create_model(model_id)
-        assert (
-            m.settings is not None
-            and m.settings.get("max_tokens") == cs.DEFAULT_MAX_OUTPUT_TOKENS
-        )
+        assert m.settings is not None
+        assert m.settings.get("max_tokens") == cs.DEFAULT_MAX_OUTPUT_TOKENS
 
     with monkeypatch.context() as mp:
         mp.setattr(base, "settings", AppConfig.model_construct(MODEL_MAX_TOKENS=12_000))
         cur = base.AnthropicProvider(api_key="k").create_model("claude-sonnet-5")
-        assert cur.settings is not None and cur.settings.get("max_tokens") == 12_000
+        assert cur.settings is not None
+        assert cur.settings.get("max_tokens") == 12_000
 
     with monkeypatch.context() as mp:
         mp.setattr(settings, "MODEL_MAX_TOKENS", 1024, raising=False)

@@ -78,7 +78,10 @@ def test_failures_unreachable_graph_and_status_go_to_stderr() -> None:
     ]
     for args, ingestor, named in failures:
         code, stdout, stderr = _run(args, ingestor)
-        assert code == 1 and stdout == "" and stderr.strip() and named in stderr, args
+        assert code == 1, args
+        assert stdout == "", args
+        assert stderr.strip(), args
+        assert named in stderr, args
 
     unreachable = GraphUnavailableError("graph down at 127.0.0.1:7687")
     for args in (
@@ -88,11 +91,14 @@ def test_failures_unreachable_graph_and_status_go_to_stderr() -> None:
     ):
         with patch("codebase_rag.cli.connect_memgraph", side_effect=unreachable):
             res = CliRunner().invoke(app, args)
-        assert res.exit_code == 1 and res.stdout == "" and "graph down" in res.stderr
+        assert res.exit_code == 1
+        assert res.stdout == ""
+        assert "graph down" in res.stderr
 
     _code, stdout, stderr = _run(["stats", "-n", "alpha"], _ingestor())
     status = cs.CLI_MSG_CONNECTING_STATS.strip(". ")
-    assert status in stderr and status not in stdout
+    assert status in stderr
+    assert status not in stdout
 
 
 def test_reports_still_write_to_stdout() -> None:
@@ -105,8 +111,10 @@ def test_reports_still_write_to_stdout() -> None:
     ]
 
     code, stdout, stderr = _run(["dead-code", "-n", "alpha"], _ingestor())
-    assert code == 0 and "alpha.mod._orphan" in stdout
+    assert code == 0
+    assert "alpha.mod._orphan" in stdout
     assert "alpha.mod._orphan" not in stderr
 
     code, stdout, _stderr = _run(["stats", "-n", "alpha"], _ingestor())
-    assert code == 0 and "Function" in stdout
+    assert code == 0
+    assert "Function" in stdout

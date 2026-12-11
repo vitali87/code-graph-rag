@@ -49,7 +49,9 @@ async def test_query_code_graph_forwarding_results_and_errors(
     )
     res = await mcp_registry.query_code_graph("Find function 你好")
     mock_func.assert_called_once_with("Find function 你好")
-    assert len(res["results"]) == 2 and "cypher_query" in res and "summary" in res
+    assert len(res["results"]) == 2
+    assert "cypher_query" in res
+    assert "summary" in res
 
     mock_func.return_value = MagicMock(
         model_dump=lambda: {
@@ -59,11 +61,13 @@ async def test_query_code_graph_forwarding_results_and_errors(
         }
     )
     empty = await mcp_registry.query_code_graph("Find nonexistent")
-    assert empty["results"] == [] and "No results" in empty["summary"]
+    assert empty["results"] == []
+    assert "No results" in empty["summary"]
 
     mock_func.side_effect = Exception("Database error")
     err = await mcp_registry.query_code_graph("Find all nodes")
-    assert "error" in err and err["results"] == []
+    assert "error" in err
+    assert err["results"] == []
 
 
 async def test_index_and_update_repository_ordering_constraints_and_isolation(
@@ -87,12 +91,13 @@ async def test_index_and_update_repository_ordering_constraints_and_isolation(
         manager.updater.run.return_value = None
 
         res = await registry.index_repository()
-        assert "Error:" not in res and str(temp_project_root) in res
+        assert "Error:" not in res
+        assert str(temp_project_root) in res
         kw = mock_updater_cls.call_args.kwargs
-        assert kw["ingestor"] is manager.ingestor and kw["repo_path"] == Path(
-            temp_project_root
-        )
-        assert "parsers" in kw and "queries" in kw
+        assert kw["ingestor"] is manager.ingestor
+        assert kw["repo_path"] == Path(temp_project_root)
+        assert "parsers" in kw
+        assert "queries" in kw
         calls = [name for name, _, _ in manager.mock_calls if name in tracked]
         assert calls == [
             "ingestor.delete_project",
@@ -119,7 +124,8 @@ async def test_index_and_update_repository_ordering_constraints_and_isolation(
         # Error propagation.
         manager.updater.run.side_effect = Exception("Indexing failed")
         err = await registry.index_repository()
-        assert "Error" in err and "Indexing failed" in err
+        assert "Error" in err
+        assert "Indexing failed" in err
 
     # Sequential index across two projects only clears each project's own data.
     shared_ing = MagicMock()
@@ -144,33 +150,36 @@ async def test_index_and_update_repository_ordering_constraints_and_isolation(
 async def test_list_and_delete_projects(mcp_registry: MCPToolsRegistry) -> None:
     mcp_registry.ingestor.list_projects.return_value = ["project1", "project2"]  # type: ignore[attr-defined]
     res = await mcp_registry.list_projects()
-    assert (
-        res["projects"] == ["project1", "project2"]
-        and res["count"] == 2
-        and "error" not in res
-    )
+    assert res["projects"] == ["project1", "project2"]
+    assert res["count"] == 2
+    assert "error" not in res
 
     mcp_registry.ingestor.list_projects.return_value = []  # type: ignore[attr-defined]
     assert (await mcp_registry.list_projects())["count"] == 0
 
     mcp_registry.ingestor.list_projects.side_effect = Exception("DB error")  # type: ignore[attr-defined]
     err_list = await mcp_registry.list_projects()
-    assert "error" in err_list and err_list["projects"] == [] and err_list["count"] == 0
+    assert "error" in err_list
+    assert err_list["projects"] == []
+    assert err_list["count"] == 0
 
     mcp_registry.ingestor.list_projects.side_effect = None  # type: ignore[attr-defined]
     mcp_registry.ingestor.list_projects.return_value = ["my-project", "other"]  # type: ignore[attr-defined]
     ok = await mcp_registry.delete_project("my-project")
-    assert ok["success"] is True and ok["project"] == "my-project"
+    assert ok["success"] is True
+    assert ok["project"] == "my-project"
     mcp_registry.ingestor.delete_project.assert_called_once_with("my-project")  # type: ignore[attr-defined]
 
     mcp_registry.ingestor.delete_project.reset_mock()  # type: ignore[attr-defined]
     missing = await mcp_registry.delete_project("nonexistent")
-    assert missing["success"] is False and "not found" in missing["error"].lower()
+    assert missing["success"] is False
+    assert "not found" in missing["error"].lower()
     mcp_registry.ingestor.delete_project.assert_not_called()  # type: ignore[attr-defined]
 
     mcp_registry.ingestor.delete_project.side_effect = Exception("Delete failed")  # type: ignore[attr-defined]
     failed = await mcp_registry.delete_project("my-project")
-    assert failed["success"] is False and "error" in failed
+    assert failed["success"] is False
+    assert "error" in failed
 
 
 async def test_wipe_database_confirmation_vector_purge_and_retry(
@@ -187,7 +196,8 @@ async def test_wipe_database_confirmation_vector_purge_and_retry(
         side_effect=lambda: incomplete_during.append(mcp_registry._graph_incomplete),
     ) as clear:
         ok = await mcp_registry.wipe_database(confirm=True)
-    assert "wiped" in ok.lower() and incomplete_during == [True]
+    assert "wiped" in ok.lower()
+    assert incomplete_during == [True]
     assert mcp_registry._graph_incomplete is False
     clear.assert_called_once()
 
@@ -197,17 +207,18 @@ async def test_wipe_database_confirmation_vector_purge_and_retry(
         side_effect=[RuntimeError("purge failed"), None],
     ) as clear:
         failed = await mcp_registry.wipe_database(confirm=True)
-        assert "purge failed" in failed and mcp_registry._graph_incomplete is True
-        assert (
-            mcp_registry._flag_from_failed_clear is None
-            and mcp_registry._live_updater is None
-        )
+        assert "purge failed" in failed
+        assert mcp_registry._graph_incomplete is True
+        assert mcp_registry._flag_from_failed_clear is None
+        assert mcp_registry._live_updater is None
 
         retried = await mcp_registry.wipe_database(confirm=True)
-        assert "wiped" in retried.lower() and mcp_registry._graph_incomplete is False
+        assert "wiped" in retried.lower()
+        assert mcp_registry._graph_incomplete is False
         assert clear.call_count == 2
 
     # Database clean error marks incomplete.
     mcp_registry.ingestor.clean_database.side_effect = Exception("Wipe failed")  # type: ignore[attr-defined]
     err = await mcp_registry.wipe_database(confirm=True)
-    assert "error" in err.lower() and mcp_registry._graph_incomplete is True
+    assert "error" in err.lower()
+    assert mcp_registry._graph_incomplete is True

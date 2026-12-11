@@ -46,7 +46,8 @@ def test_parse_shard_and_split_items_invariants() -> None:
 
     # Disjointness, whole-file ownership, collection order, balance, order-independence, and excess shards.
     kept, dropped = split_items(items, 0, 2)
-    assert set(kept).isdisjoint(dropped) and set(kept) | set(dropped) == set(items)
+    assert set(kept).isdisjoint(dropped)
+    assert set(kept) | set(dropped) == set(items)
 
     owner: dict[str, int] = {}
     for idx in range(3):
@@ -100,15 +101,15 @@ def test_pytest_shard_option_partitions_real_collection_and_rejects_malformed() 
 
     first_res = _collect(*files, "--shard", "1/2")
     second_res = _collect(*files, "--shard", "2/2")
-    assert first_res.returncode == 0 and second_res.returncode == 0
+    assert first_res.returncode == 0
+    assert second_res.returncode == 0
     first = {line for line in first_res.stdout.splitlines() if "::" in line}
     second = {line for line in second_res.stdout.splitlines() if "::" in line}
-    assert (
-        first and second and first.isdisjoint(second) and (first | second) == everything
-    )
+    assert first
+    assert second
+    assert first.isdisjoint(second)
+    assert (first | second) == everything
 
     bad = _collect(files[0], "--shard", "3/2")
-    assert (
-        bad.returncode == pytest.ExitCode.USAGE_ERROR
-        and "--shard expects" in bad.stderr
-    )
+    assert bad.returncode == pytest.ExitCode.USAGE_ERROR
+    assert "--shard expects" in bad.stderr

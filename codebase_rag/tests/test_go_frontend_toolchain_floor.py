@@ -272,7 +272,8 @@ def test_old_new_and_unreadable_go_versions(
         assert fake.builds == 0
         assert not facts.call_sites
         assert len(warnings) == 1
-        assert found in warnings[0] and "1.27.2" in warnings[0]
+        assert found in warnings[0]
+        assert "1.27.2" in warnings[0]
 
     # A fresh enough Go or a devel/unreadable version builds the helper.
     for idx, ver in enumerate(("go1.27.2", "devel +abcdef")):
@@ -340,8 +341,11 @@ def test_timeout_and_os_errors_fall_back_without_caching_failure(
     monkeypatch.setattr(settings, "CGR_HOME", home_file)
     unwritable = _FakeGo("go1.27.2", build_ok=True)
     facts, warnings = _run(monkeypatch, go_repo, unwritable)
-    assert not facts.call_sites and unwritable.builds == 0 and unwritable.runs == 0
-    assert len(warnings) == 1 and home_file.name in warnings[0]
+    assert not facts.call_sites
+    assert unwritable.builds == 0
+    assert unwritable.runs == 0
+    assert len(warnings) == 1
+    assert home_file.name in warnings[0]
 
     # A broken `go` binary on PATH falls back with a warning and caches no marker.
     home_broken = tmp_path / "home_broken"
@@ -360,7 +364,8 @@ def test_timeout_and_os_errors_fall_back_without_caching_failure(
     finally:
         logger.remove(sink)
     failed = ls.GO_FRONTEND_BUILD_FAILED.partition("{")[0]
-    assert not first.call_sites and not second.call_sites
+    assert not first.call_sites
+    assert not second.call_sites
     assert len(broken_warnings) == 2
     assert all(w.startswith(failed) for w in broken_warnings)
     assert not list(home_broken.rglob(fe._BUILD_FAILED_MARKER))
@@ -431,7 +436,8 @@ def test_remembered_failure_invalidation_and_redaction(
         _set_env(monkeypatch, name, now)
         fake.build_ok = True
         _facts, warnings = _run(monkeypatch, go_repo, fake)
-        assert fake.builds == 2 and warnings == [], name
+        assert fake.builds == 2, name
+        assert warnings == [], name
 
     for idx, (name, failed_under, now) in enumerate(
         (
@@ -449,7 +455,8 @@ def test_remembered_failure_invalidation_and_redaction(
         _run(monkeypatch, go_repo, fake)
         _set_env(monkeypatch, name, now)
         _facts, warnings = _run(monkeypatch, go_repo, fake)
-        assert fake.builds == 1 and len(warnings) == 1, name
+        assert fake.builds == 1, name
+        assert len(warnings) == 1, name
 
 
 def test_goenv_file_changes_retry_unless_masked_by_env(
@@ -472,7 +479,8 @@ def test_goenv_file_changes_retry_unless_masked_by_env(
         )
         fake.build_ok = True
         _facts, warnings = _run(monkeypatch, go_repo, fake)
-        assert fake.builds == 2 and warnings == []
+        assert fake.builds == 2
+        assert warnings == []
 
     # When env masks GOENV, editing only GOENV keeps the remembered failure.
     monkeypatch.setattr(settings, "CGR_HOME", tmp_path / "goenv_masked")
@@ -485,7 +493,8 @@ def test_goenv_file_changes_retry_unless_masked_by_env(
     _run(monkeypatch, go_repo, fake_masked)
     env_file.write_text("GOPROXY=direct\nGOFLAGS=-mod=mod\n", encoding=cs.ENCODING_UTF8)
     _facts, warnings = _run(monkeypatch, go_repo, fake_masked)
-    assert fake_masked.builds == 1 and len(warnings) == 1
+    assert fake_masked.builds == 1
+    assert len(warnings) == 1
 
 
 def test_cached_helper_reuse_and_floor_guards(
@@ -499,12 +508,18 @@ def test_cached_helper_reuse_and_floor_guards(
     monkeypatch.setattr(fe.subprocess, "run", fake)
     first = fe._build_tool("/usr/bin/go")
     second = fe._build_tool("/usr/bin/go")
-    assert first is not None and second == first and fake.builds == 1
+    assert first is not None
+    assert second == first
+    assert fake.builds == 1
 
     older = _FakeGo("go1.27.1", build_ok=True)
     facts, warnings = _run(monkeypatch, go_repo, older)
-    assert older.builds == 0 and older.runs == 0 and not facts.call_sites
-    assert len(warnings) == 1 and "1.27.1" in warnings[0] and "1.27.2" in warnings[0]
+    assert older.builds == 0
+    assert older.runs == 0
+    assert not facts.call_sites
+    assert len(warnings) == 1
+    assert "1.27.1" in warnings[0]
+    assert "1.27.2" in warnings[0]
 
     # A helper built under a lower floor is not reused once the floor rises.
     monkeypatch.setattr(settings, "CGR_HOME", tmp_path / "lower_floor")
@@ -520,8 +535,10 @@ def test_cached_helper_reuse_and_floor_guards(
         binary = fe._build_tool("/usr/bin/go")
     finally:
         logger.remove(sink)
-    assert binary is None and old_go.builds == 1
-    assert len(floor_warnings) == 1 and "1.27.2" in floor_warnings[0]
+    assert binary is None
+    assert old_go.builds == 1
+    assert len(floor_warnings) == 1
+    assert "1.27.2" in floor_warnings[0]
 
 
 _ALIAS_FIXTURE = """package main

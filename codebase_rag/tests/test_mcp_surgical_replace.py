@@ -37,7 +37,8 @@ async def test_surgical_replace_forwards_arguments_and_returns_tool_output(
     ]:
         mock_func.reset_mock()
         res = await mcp_registry.surgical_replace_code(path, target, replacement)
-        assert "Error:" not in res and "replaced" in res.lower()
+        assert "Error:" not in res
+        assert "replaced" in res.lower()
         mock_func.assert_called_once_with(
             file_path=path, target_code=target, replacement_code=replacement
         )

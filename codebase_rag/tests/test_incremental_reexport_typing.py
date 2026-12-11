@@ -365,7 +365,8 @@ def test_python_reexports_factory_and_stem_sibling_incremental_parity(
     ) in store.edges
     assert _snapshot(store, r1) == _snapshot(clean, r1)
     mapping = updater.factory.import_processor.import_mapping
-    assert "proj.pkg" in mapping and "proj.pkg.unrelated" not in mapping
+    assert "proj.pkg" in mapping
+    assert "proj.pkg.unrelated" not in mapping
 
     # 2. Restored modules do not rewrite IMPORTS edges; scoped reingest stays exact; force build restores nothing.
     r2 = tmp_path / "rec"
@@ -431,10 +432,12 @@ def test_lean_transitive_import_incremental_parity(tmp_path: Path) -> None:
         r1, LEAN_FIXTURE, "Main.lean", "\ndef unrelated : Nat := 0\n", "lean"
     )
     calls = _calls_from(store, "proj.Main.N.g")
-    assert "proj.A.N.f" in calls and "proj.C.f" not in calls
+    assert "proj.A.N.f" in calls
+    assert "proj.C.f" not in calls
     assert _snapshot(store, r1) == _snapshot(clean, r1)
     mapping = updater.factory.import_processor.import_mapping
-    assert "proj.B" in mapping and "proj.Unused" not in mapping
+    assert "proj.B" in mapping
+    assert "proj.Unused" not in mapping
 
     r2 = tmp_path / "lean2"
     rec = _RelationshipRecorder()
@@ -444,7 +447,8 @@ def test_lean_transitive_import_incremental_parity(tmp_path: Path) -> None:
     rec.written.clear()
     _updater(rec, r2, "lean").run()
     importers = {src for rel, src in rec.written if rel == _IMPORTS}
-    assert "proj.Main" in importers and "proj.B" not in importers
+    assert "proj.Main" in importers
+    assert "proj.B" not in importers
 
 
 def test_rust_reexport_and_workspace_incremental_parity(tmp_path: Path) -> None:
@@ -610,8 +614,10 @@ def test_rust_duplicate_methods_and_twins_across_files(tmp_path: Path) -> None:
     st_mod = _StatefulIngestor()
     _updater(st_mod, r_mod, "rust").run()
     module = st_mod.nodes[(cs.NodeLabel.MODULE.value, "proj.src.a.b")]
-    assert module[cs.KEY_PATH] == "src/a/b.rs" and module[cs.KEY_NAME] == "b.rs"
-    assert cs.KEY_START_LINE not in module and cs.KEY_DECORATORS not in module
+    assert module[cs.KEY_PATH] == "src/a/b.rs"
+    assert module[cs.KEY_NAME] == "b.rs"
+    assert cs.KEY_START_LINE not in module
+    assert cs.KEY_DECORATORS not in module
 
 
 def test_rust_inline_module_reexport_and_file_module_holder(tmp_path: Path) -> None:

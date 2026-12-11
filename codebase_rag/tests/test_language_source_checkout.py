@@ -159,29 +159,29 @@ def test_installed_package_and_other_projects_refuse_mutating_commands(
         ["language", "add-grammar", LANG, "--grammar-url", grammar_url],
         prog_name="cgr",
     )
-    assert (
-        res.exit_code == 1
-        and res.output.count(REFUSAL_MARKER) == 1
-        and error_logs == []
-    )
-    assert (
-        _git(user_repo, "status", "--porcelain") == ""
-        and not (user_repo / "grammars").exists()
-    )
+    assert res.exit_code == 1
+    assert res.output.count(REFUSAL_MARKER) == 1
+    assert error_logs == []
+    assert _git(user_repo, "status", "--porcelain") == ""
+    assert not (user_repo / "grammars").exists()
 
     res_rm = TyperCliRunner().invoke(
         app, ["language", "remove-language", "python"], prog_name="cgr"
     )
-    assert res_rm.exit_code == 1 and REFUSAL_MARKER in res_rm.output
+    assert res_rm.exit_code == 1
+    assert REFUSAL_MARKER in res_rm.output
     assert (package / "language_spec.py").read_text(encoding="utf-8") == EMPTY_SPECS
 
     orphan = user_repo / ".git" / "modules" / "grammars" / "tree-sitter-x"
     orphan.mkdir(parents=True)
     res_cl = CliRunner().invoke(cli, ["cleanup-orphaned-modules"])
-    assert res_cl.exit_code == 1 and REFUSAL_MARKER in res_cl.output and orphan.is_dir()
+    assert res_cl.exit_code == 1
+    assert REFUSAL_MARKER in res_cl.output
+    assert orphan.is_dir()
 
     res_ls = CliRunner().invoke(cli, ["list-languages"])
-    assert res_ls.exit_code == 0 and "Supported Languages" in res_ls.output
+    assert res_ls.exit_code == 0
+    assert "Supported Languages" in res_ls.output
 
     # Outside any git repo refuses cleanly; vendored package in another project also refuses.
     plain = tmp_path / "plain"
@@ -190,22 +190,18 @@ def test_installed_package_and_other_projects_refuse_mutating_commands(
     res_plain = CliRunner().invoke(
         cli, ["add-grammar", LANG, "--grammar-url", grammar_url]
     )
-    assert (
-        res_plain.exit_code == 1
-        and isinstance(res_plain.exception, SystemExit)
-        and list(plain.iterdir()) == []
-    )
+    assert res_plain.exit_code == 1
+    assert isinstance(res_plain.exception, SystemExit)
+    assert list(plain.iterdir()) == []
 
     other = _make_checkout(tmp_path / "other", monkeypatch, project_name="someone-else")
     monkeypatch.chdir(other)
     res_other = CliRunner().invoke(
         cli, ["add-grammar", LANG, "--grammar-url", grammar_url]
     )
-    assert (
-        res_other.exit_code == 1
-        and REFUSAL_MARKER in res_other.output
-        and _git(other, "status", "--porcelain") == ""
-    )
+    assert res_other.exit_code == 1
+    assert REFUSAL_MARKER in res_other.output
+    assert _git(other, "status", "--porcelain") == ""
 
 
 def test_source_checkout_add_remove_git_env_and_rollback(
@@ -232,9 +228,11 @@ def test_source_checkout_add_remove_git_env_and_rollback(
     assert res.exit_code == 0, res.output
     assert _git(user_repo, "status", "--porcelain") == ""
     status = _git(root, "status", "--porcelain").splitlines()
-    assert f"A  {GRAMMAR_PATH}" in status and "M  .gitmodules" in status
+    assert f"A  {GRAMMAR_PATH}" in status
+    assert "M  .gitmodules" in status
     spec_text = (root / "codebase_rag" / "language_spec.py").read_text(encoding="utf-8")
-    assert f'"{LANG}": LanguageSpec(' in spec_text and "'.ml'" in spec_text
+    assert f'"{LANG}": LanguageSpec(' in spec_text
+    assert "'.ml'" in spec_text
 
     with monkeypatch.context() as mp:
         mp.setenv("GIT_AUTHOR_NAME", "Hook Author")
@@ -246,9 +244,10 @@ def test_source_checkout_add_remove_git_env_and_rollback(
     monkeypatch.chdir(root)
     monkeypatch.setattr(language, "LANGUAGE_SPECS", {LANG: _spec(LANG)})
     res_rm = CliRunner().invoke(cli, ["remove-language", LANG, "--keep-submodule"])
-    assert res_rm.exit_code == 0 and f'"{LANG}"' not in (
-        root / "codebase_rag" / "language_spec.py"
-    ).read_text(encoding="utf-8")
+    assert res_rm.exit_code == 0
+    assert f'"{LANG}"' not in (root / "codebase_rag" / "language_spec.py").read_text(
+        encoding="utf-8"
+    )
 
     # Config failure rolls back newly added submodule (with or without tracked .gitmodules), but keeps pre-existing submodule.
     for tracked in (True, False):
@@ -263,12 +262,11 @@ def test_source_checkout_add_remove_git_env_and_rollback(
         res = CliRunner().invoke(
             cli, ["add-grammar", LANG, "--grammar-url", grammar_url]
         )
-        assert (
-            res.exit_code == 1
-            and res.output.count("Could not find LANGUAGE_SPECS") == 1
-            and error_logs == []
-        )
-        assert _git(r, "status", "--porcelain") == "" and not (r / "grammars").exists()
+        assert res.exit_code == 1
+        assert res.output.count("Could not find LANGUAGE_SPECS") == 1
+        assert error_logs == []
+        assert _git(r, "status", "--porcelain") == ""
+        assert not (r / "grammars").exists()
         assert not (r / ".git" / "modules" / GRAMMAR_PATH).exists()
 
     r_keep = _make_checkout(tmp_path / "rb_keep", monkeypatch, UNPATCHABLE_SPECS)
@@ -281,24 +279,19 @@ def test_source_checkout_add_remove_git_env_and_rollback(
         .exit_code
         == 1
     )
-    assert (r_keep / GRAMMAR_PATH / "tree-sitter.json").is_file() and _git(
-        r_keep, "status", "--porcelain"
-    ) == ""
+    assert (r_keep / GRAMMAR_PATH / "tree-sitter.json").is_file()
+    assert _git(r_keep, "status", "--porcelain") == ""
 
     # Failed https clone & existing non-git directory exit cleanly without destroying user files.
     r_err = _make_checkout(tmp_path / "err", monkeypatch)
     monkeypatch.chdir(r_err)
     error_logs.clear()
     res_clone = CliRunner().invoke(cli, ["add-grammar", LANG])
-    assert (
-        res_clone.exit_code == 1
-        and isinstance(res_clone.exception, SystemExit)
-        and error_logs == []
-    )
-    assert (
-        res_clone.output.count("transport 'https' not allowed") == 1
-        and not (r_err / "grammars").exists()
-    )
+    assert res_clone.exit_code == 1
+    assert isinstance(res_clone.exception, SystemExit)
+    assert error_logs == []
+    assert res_clone.output.count("transport 'https' not allowed") == 1
+    assert not (r_err / "grammars").exists()
 
     squatter = r_err / GRAMMAR_PATH / "notes.txt"
     squatter.parent.mkdir(parents=True)
@@ -306,10 +299,8 @@ def test_source_checkout_add_remove_git_env_and_rollback(
     res_sq = CliRunner().invoke(
         cli, ["add-grammar", LANG, "--grammar-url", grammar_url]
     )
-    assert (
-        res_sq.exit_code == 1
-        and "already exists and is not a valid git repo" in res_sq.output
-    )
+    assert res_sq.exit_code == 1
+    assert "already exists and is not a valid git repo" in res_sq.output
     assert squatter.read_text(encoding="utf-8") == "mine\n"
 
 
@@ -323,11 +314,9 @@ def test_cleanup_and_grammar_ops_in_plain_worktree_and_submodule_checkouts(
     orphan = plain / ".git" / "modules" / "grammars" / "tree-sitter-orphan"
     orphan.mkdir(parents=True)
     res = CliRunner().invoke(cli, ["cleanup-orphaned-modules"], input="y\n")
-    assert (
-        res.exit_code == 0
-        and not orphan.exists()
-        and (plain / ".git" / "modules" / GRAMMAR_PATH).is_dir()
-    )
+    assert res.exit_code == 0
+    assert not orphan.exists()
+    assert (plain / ".git" / "modules" / GRAMMAR_PATH).is_dir()
 
     # Linked worktree: cleanup removes worktree orphan, ignores main's tracked grammar, rollback & remove clean worktree git dir.
     main_wt = _make_checkout(tmp_path / "wt", monkeypatch)
@@ -345,11 +334,9 @@ def test_cleanup_and_grammar_ops_in_plain_worktree_and_submodule_checkouts(
     wt_orphan.mkdir(parents=True)
     (wt_orphan / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     res_wt = CliRunner().invoke(cli, ["cleanup-orphaned-modules"], input="y\n")
-    assert (
-        res_wt.exit_code == 0
-        and not wt_orphan.exists()
-        and _modules(main_wt, GRAMMAR_PATH).is_dir()
-    )
+    assert res_wt.exit_code == 0
+    assert not wt_orphan.exists()
+    assert _modules(main_wt, GRAMMAR_PATH).is_dir()
 
     (worktree / "codebase_rag" / "language_spec.py").write_text(
         UNPATCHABLE_SPECS, encoding="utf-8"
@@ -371,10 +358,8 @@ def test_cleanup_and_grammar_ops_in_plain_worktree_and_submodule_checkouts(
     _git(worktree, "commit", "-q", "-m", "add")
     monkeypatch.setattr(language, "LANGUAGE_SPECS", {LANG: _spec(LANG)})
     assert CliRunner().invoke(cli, ["remove-language", LANG]).exit_code == 0
-    assert (
-        not _modules(worktree, GRAMMAR_PATH).exists()
-        and not (worktree / GRAMMAR_PATH).exists()
-    )
+    assert not _modules(worktree, GRAMMAR_PATH).exists()
+    assert not (worktree / GRAMMAR_PATH).exists()
 
     # Checkout cloned as a submodule finds & removes its orphan under parent/.git/modules.
     source = _make_checkout(tmp_path / "sub_src", monkeypatch)

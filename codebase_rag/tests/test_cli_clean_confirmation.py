@@ -56,14 +56,16 @@ def test_clean_confirmation_prompts_counts_yes_and_fail_closed(
         ing.clean_database.reset_mock()
         ing.list_projects.return_value = projects
         res = runner.invoke(app, _start_args(tmp_path))
-        assert res.exit_code == 0 and cs.CLI_MSG_CLEAN_DONE in res.output
+        assert res.exit_code == 0
+        assert cs.CLI_MSG_CLEAN_DONE in res.output
         ing.clean_database.assert_called_once()
 
     # Non-interactive with other projects refuses without --yes; --yes allows it.
     ing.clean_database.reset_mock()
     ing.list_projects.return_value = [*OTHER_PROJECTS, PROJECT_NAME]
     refused = runner.invoke(app, _start_args(tmp_path))
-    assert refused.exit_code == 1 and "--yes" in refused.output
+    assert refused.exit_code == 1
+    assert "--yes" in refused.output
     ing.clean_database.assert_not_called()
 
     allowed = runner.invoke(app, _start_args(tmp_path, "--yes"))

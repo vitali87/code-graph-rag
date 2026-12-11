@@ -19,7 +19,8 @@ def test_build_keyword_pattern_boundaries_comments_and_all_keywords() -> None:
     pat = _build_keyword_pattern("DELETE")
     assert isinstance(pat, re.Pattern)
     assert pat.search("DELETE n") is not None
-    assert pat.search("XDELETE") is None and pat.search("DELETEX") is None
+    assert pat.search("XDELETE") is None
+    assert pat.search("DELETEX") is None
     assert pat.search("delete") is None
 
     mw = _build_keyword_pattern("LOAD CSV")
@@ -35,7 +36,8 @@ def test_build_keyword_pattern_boundaries_comments_and_all_keywords() -> None:
         "LOAD //\nCSV",
     ):
         assert mw.search(matching) is not None, matching
-    assert mw.search("PRELOAD CSV") is None and mw.search("LOAD CSVX") is None
+    assert mw.search("PRELOAD CSV") is None
+    assert mw.search("LOAD CSVX") is None
 
     for kw in cs.CYPHER_DANGEROUS_KEYWORDS:
         assert _build_keyword_pattern(kw).search(kw) is not None, kw

@@ -138,7 +138,8 @@ def test_contract_nodes_project_isolation_and_prefix_cleanup(tmp_path: Path) -> 
         for _, p in ing.writes_with_params
         if "repo_prefix" in (p or {})
     ]
-    assert prefixes and all(str(p).endswith("/") for p in prefixes)
+    assert prefixes
+    assert all(str(p).endswith("/") for p in prefixes)
 
 
 def test_rpc_anchoring_project_scoping_and_ambiguity(tmp_path: Path) -> None:
@@ -210,33 +211,30 @@ def test_capture_gate_and_sweep_ownership(tmp_path: Path) -> None:
     # Capture gate dropping EXPOSES emits no contract nodes.
     ing_gate = _ingestor()
     ing_gate.rel_enabled = lambda rel: str(rel) != "EXPOSES"  # type: ignore[attr-defined]
-    assert (
-        link_contracts(ing_gate, repo, project_name="proj") == 0 and not ing_gate.nodes
-    )
+    assert link_contracts(ing_gate, repo, project_name="proj") == 0
+    assert not ing_gate.nodes
 
     # Unindexed contract file declares nothing; empty repo writes nothing.
     ing_unidx = _FakeIngestor({"'ENDPOINT'": [], "'RPC'": [], "(f:File)": []})
-    assert (
-        link_contracts(ing_unidx, repo, project_name="proj") == 0
-        and not ing_unidx.nodes
-    )
+    assert link_contracts(ing_unidx, repo, project_name="proj") == 0
+    assert not ing_unidx.nodes
 
     empty = tmp_path / "empty"
     empty.mkdir()
     ing_empty = _ingestor(endpoints=[_endpoint_row("POST /v2/things")])
-    assert (
-        link_contracts(ing_empty, empty, project_name="proj") == 0
-        and not ing_empty.nodes
-    )
+    assert link_contracts(ing_empty, empty, project_name="proj") == 0
+    assert not ing_empty.nodes
 
     # Sweep is scoped to CONTRACT targets and clears files that stopped declaring operations.
     ing = _ingestor()
     link_contracts(ing, repo, project_name="proj")
-    assert ing.writes and all("'CONTRACT'" in q for q in ing.writes)
+    assert ing.writes
+    assert all("'CONTRACT'" in q for q in ing.writes)
 
     (repo / "schemas/things.json").write_text("{}", encoding="utf-8")
     (repo / "schemas/things.proto").write_text("", encoding="utf-8")
     ing.nodes.clear()
     ing.writes.clear()
-    assert link_contracts(ing, repo, project_name="proj") == 0 and not ing.nodes
+    assert link_contracts(ing, repo, project_name="proj") == 0
+    assert not ing.nodes
     assert any("EXPOSES" in q for q in ing.writes)

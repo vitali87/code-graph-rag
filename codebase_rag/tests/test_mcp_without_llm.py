@@ -104,20 +104,19 @@ async def test_server_starts_serves_deterministic_tools_and_recovers_when_model_
     ):
         served = {s.name for s in registry.get_tool_schemas()}
         for tool in NO_LLM_TOOLS:
-            assert tool in served and registry.get_tool_handler(tool) is not None
+            assert tool in served
+            assert registry.get_tool_handler(tool) is not None
 
         handler, _ = registry.get_tool_handler(cs.MCPToolName.READ_FILE) or (None, None)
-        assert handler is not None and "def add" in str(
-            await handler(file_path="calc.py")
-        )
+        assert handler is not None
+        assert "def add" in str(await handler(file_path="calc.py"))
 
         # Natural language query & ask_agent fail cleanly while unreachable.
         first = await registry.query_code_graph("Which functions call add?")
-        assert (
-            OLLAMA_DOWN in first.get("error", "")
-            and "CYPHER_PROVIDER" in first["error"]
-        )
-        assert first["results"] == [] and first["query_used"] == cs.QUERY_NOT_AVAILABLE
+        assert OLLAMA_DOWN in first.get("error", "")
+        assert "CYPHER_PROVIDER" in first["error"]
+        assert first["results"] == []
+        assert first["query_used"] == cs.QUERY_NOT_AVAILABLE
         ingestor.fetch_read_only.assert_not_called()
         assert OLLAMA_DOWN in (await registry.ask_agent("What does add do?")).get(
             "error", ""
@@ -126,11 +125,9 @@ async def test_server_starts_serves_deterministic_tools_and_recovers_when_model_
         # Once provider comes up, queries succeed without server restart.
         ollama_up.return_value = True
         second = await registry.query_code_graph("Which functions call add?")
-        assert (
-            "error" not in second
-            and second["query_used"] == GENERATED_QUERY
-            and second["results"] == [ROW]
-        )
+        assert "error" not in second
+        assert second["query_used"] == GENERATED_QUERY
+        assert second["results"] == [ROW]
 
 
 async def test_query_tool_failure_shapes_and_lazy_cypher_generator() -> None:
@@ -143,7 +140,8 @@ async def test_query_tool_failure_shapes_and_lazy_cypher_generator() -> None:
     bad_trans = await create_query_tool(ingestor=ing, cypher_gen=cypher_gen).function(
         natural_language_query="Which functions call add?"
     )
-    assert bad_trans.error is None and "model returned prose" in bad_trans.summary
+    assert bad_trans.error is None
+    assert "model returned prose" in bad_trans.summary
     ing.fetch_read_only.assert_not_called()
 
     with (
@@ -156,9 +154,8 @@ async def test_query_tool_failure_shapes_and_lazy_cypher_generator() -> None:
         api_err = await create_query_tool(
             ingestor=ing, cypher_gen=llm.CypherGenerator()
         ).function(natural_language_query="Which functions call add?")
-    assert "Connection error." in (api_err.error or "") and "CYPHER_PROVIDER" in (
-        api_err.error or ""
-    )
+    assert "Connection error." in (api_err.error or "")
+    assert "CYPHER_PROVIDER" in (api_err.error or "")
     assert api_err.query_used == cs.QUERY_NOT_AVAILABLE
 
     # LazyCypherGenerator defers build, reuses across calls, handles repair, and wraps init failures.
@@ -171,7 +168,8 @@ async def test_query_tool_failure_shapes_and_lazy_cypher_generator() -> None:
         assert await lazy.repair("q", "MATCH (", "syntax error") == "MATCH (n)"
         gen_cls.assert_called_once_with(active_projects=["proj"])
         sent = gen_cls.return_value.generate.await_args.args[0]
-        assert "MATCH (" in sent and "syntax error" in sent
+        assert "MATCH (" in sent
+        assert "syntax error" in sent
 
     with patch.object(
         llm,
@@ -218,7 +216,8 @@ def test_cli_keeps_stdout_clean_for_protocol_across_outcomes(
     ]:
         code = _run_cli(serve, transport)
         out, err = capsys.readouterr()
-        assert code == exp_code and out == ""
+        assert code == exp_code
+        assert out == ""
         if exp_err:
             assert exp_err in err
 
@@ -227,4 +226,6 @@ def test_cli_keeps_stdout_clean_for_protocol_across_outcomes(
     with patch.object(srv, "setup_logging"):
         code = _run_cli(AsyncMock(wraps=srv.serve_stdio))
     out, err = capsys.readouterr()
-    assert code == 1 and out == "" and str(missing) in err
+    assert code == 1
+    assert out == ""
+    assert str(missing) in err

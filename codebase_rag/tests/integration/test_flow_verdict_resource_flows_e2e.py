@@ -146,11 +146,13 @@ def services(ingestor: MemgraphIngestor, tmp_path: Path) -> MemgraphIngestor:
 
 def test_intra_project_resource_and_function_flows(notify: MemgraphIngestor) -> None:
     res_env = flow_reachability_verdict(notify.fetch_all, "notify", SLACK, STDOUT)
-    assert res_env.verdict == FLOW_VERDICT_FOUND and res_env.path == (SLACK, STDOUT)
+    assert res_env.verdict == FLOW_VERDICT_FOUND
+    assert res_env.path == (SLACK, STDOUT)
 
     for fn in ("notify.app.notify", "notify.app.send", "notify.app.hello"):
         res_fn = flow_reachability_verdict(notify.fetch_all, "notify", fn, STDOUT)
-        assert res_fn.verdict == FLOW_VERDICT_FOUND and res_fn.path == (fn, STDOUT)
+        assert res_fn.verdict == FLOW_VERDICT_FOUND
+        assert res_fn.path == (fn, STDOUT)
 
     f2f = flow_reachability_verdict(
         notify.fetch_all, "notify", "notify.app.notify", "notify.app.send"

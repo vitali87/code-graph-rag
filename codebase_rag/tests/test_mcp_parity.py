@@ -46,7 +46,9 @@ async def test_find_duplicate_code_and_get_function_source_exposure_and_dispatch
         cs.MCPParamName.PROJECT,
     } <= set(dup_schema.inputSchema["properties"])
     entry = mcp_registry.get_tool_handler(cs.MCPToolName.FIND_DUPLICATE_CODE)
-    assert entry is not None and callable(entry[0]) and entry[1] is False
+    assert entry is not None
+    assert callable(entry[0])
+    assert entry[1] is False
 
     mcp_registry._find_duplicates_tool = MagicMock()
     mcp_registry._find_duplicates_tool.function = AsyncMock(
@@ -77,7 +79,9 @@ async def test_find_duplicate_code_and_get_function_source_exposure_and_dispatch
     assert props[cs.MCPParamName.NODE_ID]["type"] == cs.MCPSchemaType.INTEGER
     assert props[cs.MCPParamName.QUALIFIED_NAME]["type"] == cs.MCPSchemaType.STRING
     src_entry = mcp_registry.get_tool_handler(cs.MCPToolName.GET_FUNCTION_SOURCE)
-    assert src_entry is not None and callable(src_entry[0]) and src_entry[1] is False
+    assert src_entry is not None
+    assert callable(src_entry[0])
+    assert src_entry[1] is False
 
     mcp_registry._function_source_tool = MagicMock()
     mcp_registry._function_source_tool.function = AsyncMock(return_value="def f(): ...")

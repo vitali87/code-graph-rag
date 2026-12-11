@@ -105,14 +105,18 @@ def test_truncated_names_reported_across_languages_padding_fields_and_replacemen
     ts_dirty = b"class Greeter {\n  gr\xffeet = (n: string) => n;\n}\n"
     clean_names, clean_w = _index(parsers_and_queries, "a.ts", ts_clean)
     _dirty_names, dirty_w = _index(parsers_and_queries, "a.ts", ts_dirty)
-    assert "proj.a.Greeter.greet" in clean_names and not clean_w and dirty_w
+    assert "proj.a.Greeter.greet" in clean_names
+    assert not clean_w
+    assert dirty_w
 
     # Lua dotted name keeps U+FFFD inside the extracted name.
     lua_clean = b"function Greeter.greet(n) return n end\n"
     lua_dirty = b"function Greeter.gr\xffeet(n) return n end\n"
     lua_names, lua_clean_w = _index(parsers_and_queries, "a.lua", lua_clean)
     _, lua_dirty_w = _index(parsers_and_queries, "a.lua", lua_dirty)
-    assert "proj.a.Greeter.greet" in lua_names and not lua_clean_w and lua_dirty_w
+    assert "proj.a.Greeter.greet" in lua_names
+    assert not lua_clean_w
+    assert lua_dirty_w
 
 
 def test_valid_non_ascii_and_harmless_bad_bytes_not_reported(
@@ -121,7 +125,8 @@ def test_valid_non_ascii_and_harmless_bad_bytes_not_reported(
     for identifier in ("alpha", "café", "élan", "函数"):
         source = f"def {identifier}():\n    return 1\n".encode()
         names, warnings = _index(parsers_and_queries, "a.py", source)
-        assert not warnings and f"proj.a.{identifier}" in names, identifier
+        assert not warnings, identifier
+        assert f"proj.a.{identifier}" in names, identifier
 
     # Bad bytes outside identifier spans (header, comment, nested string body).
     for label, source in (
@@ -129,7 +134,8 @@ def test_valid_non_ascii_and_harmless_bad_bytes_not_reported(
         ("body_comment", b"def alpha():\n    # \xa9 Sun\n    return 1\n"),
     ):
         names, warnings = _index(parsers_and_queries, "a.py", source)
-        assert not warnings and "proj.a.alpha" in names, label
+        assert not warnings, label
+        assert "proj.a.alpha" in names, label
 
     nested = (
         b"class Outer:\n"
@@ -138,7 +144,8 @@ def test_valid_non_ascii_and_harmless_bad_bytes_not_reported(
         b'            def deep(self):\n                return "\xa9"\n'
     )
     names, warnings = _index(parsers_and_queries, "a.py", nested)
-    assert not warnings and "proj.a.Outer.Mid.Inner" in names
+    assert not warnings
+    assert "proj.a.Outer.Mid.Inner" in names
 
     # Valid multibyte char directly beside a name does not trigger false positive.
     for lead in (b"", *LEADING_PADDING):

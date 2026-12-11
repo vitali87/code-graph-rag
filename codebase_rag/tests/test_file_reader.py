@@ -53,13 +53,12 @@ def test_file_reader_init_and_schema(temp_project_root: Path) -> None:
     assert {".pdf", ".png", ".jpg", ".jpeg"} <= cs.BINARY_EXTENSIONS
 
     ok = FileReadResult(file_path="test.txt", content="Hello")
-    assert (
-        ok.file_path == "test.txt"
-        and ok.content == "Hello"
-        and ok.error_message is None
-    )
+    assert ok.file_path == "test.txt"
+    assert ok.content == "Hello"
+    assert ok.error_message is None
     err = FileReadResult(file_path="test.txt", error_message="File not found")
-    assert err.content is None and err.error_message == "File not found"
+    assert err.content is None
+    assert err.error_message == "File not found"
 
 
 async def test_read_file_success_and_error_cases(
@@ -69,35 +68,40 @@ async def test_read_file_success_and_error_cases(
     sample_python_file: Path,
 ) -> None:
     res = await file_reader.read_file("sample.txt")
-    assert res.content == "Hello, World!\nLine 2\nLine 3" and res.error_message is None
+    assert res.content == "Hello, World!\nLine 2\nLine 3"
+    assert res.error_message is None
 
     py = await file_reader.read_file("sample.py")
-    assert "def hello():" in str(py.content) and py.error_message is None
+    assert "def hello():" in str(py.content)
+    assert py.error_message is None
 
     (temp_project_root / "unicode.txt").write_text(
         "Hello 世界\nПривет мир", encoding="utf-8"
     )
     uni = await file_reader.read_file("unicode.txt")
-    assert "Hello 世界" in str(uni.content) and "Привет мир" in str(uni.content)
+    assert "Hello 世界" in str(uni.content)
+    assert "Привет мир" in str(uni.content)
 
     (temp_project_root / "empty.txt").write_text("", encoding="utf-8")
     empty = await file_reader.read_file("empty.txt")
-    assert empty.content == "" and empty.error_message is None
+    assert empty.content == ""
+    assert empty.error_message is None
 
     subdir = temp_project_root / "subdir"
     subdir.mkdir()
     (subdir / "nested.txt").write_text("Nested content", encoding="utf-8")
     nested = await file_reader.read_file("subdir/nested.txt")
-    assert nested.content == "Nested content" and nested.error_message is None
+    assert nested.content == "Nested content"
+    assert nested.error_message is None
 
     # Errors: missing, traversal, binary files, directory
     missing = await file_reader.read_file("nonexistent.txt")
-    assert missing.content is None and "not found" in str(missing.error_message).lower()
+    assert missing.content is None
+    assert "not found" in str(missing.error_message).lower()
 
     traversal = await file_reader.read_file("../../../etc/passwd")
-    assert (
-        traversal.content is None and "security" in str(traversal.error_message).lower()
-    )
+    assert traversal.content is None
+    assert "security" in str(traversal.error_message).lower()
 
     for fname, raw in (
         ("document.pdf", b"%PDF-1.4 binary content"),
@@ -105,12 +109,12 @@ async def test_read_file_success_and_error_cases(
     ):
         (temp_project_root / fname).write_bytes(raw)
         bin_res = await file_reader.read_file(fname)
-        assert (
-            bin_res.content is None and "binary" in str(bin_res.error_message).lower()
-        )
+        assert bin_res.content is None
+        assert "binary" in str(bin_res.error_message).lower()
 
     dir_res = await file_reader.read_file("subdir")
-    assert dir_res.content is None and dir_res.error_message is not None
+    assert dir_res.content is None
+    assert dir_res.error_message is not None
 
 
 async def test_create_file_reader_tool(
@@ -118,7 +122,8 @@ async def test_create_file_reader_tool(
 ) -> None:
     tool = create_file_reader_tool(file_reader)
     assert isinstance(tool, Tool)
-    assert tool.description is not None and "read" in tool.description.lower()
+    assert tool.description is not None
+    assert "read" in tool.description.lower()
 
     ok = await tool.function(
         MagicMock(tool_call_approved=False), file_path="sample.txt"

@@ -204,7 +204,8 @@ def test_forwarded_uninvoked_and_siteless_callbacks(
     monkeypatch.setattr(cp, "callable_parameter_invocations", lambda *_: {})
     mock_sl = _index(tmp_path / "siteless", PY_ISSUE)
     sl_edges = _rels(mock_sl, "CALLS", ".pkg.util.apply", ".pkg.main.double")
-    assert sl_edges and _sites(sl_edges) == {None}
+    assert sl_edges
+    assert _sites(sl_edges) == {None}
     assert all(cs.KEY_VIA_PARAM not in p for p in sl_edges)
 
 
@@ -249,7 +250,8 @@ def test_go_and_js_callback_sites(tmp_path: Path) -> None:
         _span(js_util, "f(y)")
     }
     arrow_edges = _rels(mock_js, "CALLS", ".util.apply", ".main.main.anonymous_5_15")
-    assert arrow_edges and _sites(arrow_edges) == {_span(js_util, "f(y)")}
+    assert arrow_edges
+    assert _sites(arrow_edges) == {_span(js_util, "f(y)")}
 
 
 def test_watch_edits_preserve_or_move_invocation_site(tmp_path: Path) -> None:
@@ -362,14 +364,9 @@ def test_rename_refuses_stale_position_and_class_via_param(tmp_path: Path) -> No
         "def main():\n    return build(Model)\n"
     )
     files = {"pkg/__init__.py": "", "pkg/util.py": util, "pkg/main.py": main}
+    _arg_1 = _query(_store(repo2, files))
     with pytest.raises(RenameRefused) as refused2:
-        rename(
-            repo2,
-            _query(_store(repo2, files)),
-            PROJECT,
-            f"{PROJECT}.pkg.main.Model",
-            "Entity",
-        )
+        rename(repo2, _arg_1, PROJECT, f"{PROJECT}.pkg.main.Model", "Entity")
     assert refused2.value.unlocatable == [
         cs.RENAME_UNLOCATABLE_SITE.format(
             owner=f"{PROJECT}.pkg.util.build",

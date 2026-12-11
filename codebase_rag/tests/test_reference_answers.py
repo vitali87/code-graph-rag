@@ -244,7 +244,8 @@ def test_answer_formatting_placeholders_and_byte_exact_diff(tmp_path: Path) -> N
         ("a\u2028b\n", "a\nb\n"),
     ]:
         diff = difference(rec, ans)
-        assert diff and all("\r" not in ln for ln in diff)
+        assert diff
+        assert all("\r" not in ln for ln in diff)
 
 
 def test_compare_record_run_and_query_env(
@@ -264,18 +265,14 @@ def test_compare_record_run_and_query_env(
     )
     text = "\n".join(lines)
     assert status == cs.REFERENCE_EXIT_DIFFERENT
-    assert (
-        "same" not in text
-        and "changed differs" in text
-        and "new: no recorded answer" in text
-        and "gone.txt answers no case" in text
-    )
+    assert "same" not in text
+    assert "changed differs" in text
+    assert "new: no recorded answer" in text
+    assert "gone.txt answers no case" in text
 
     record(REPO, {"kept": "new\n"}, cmp_dir)
-    assert (
-        recorded_names(REPO, cmp_dir) == {"kept"}
-        and read_answer(answer_path(REPO, "kept", cmp_dir)) == "new\n"
-    )
+    assert recorded_names(REPO, cmp_dir) == {"kept"}
+    assert read_answer(answer_path(REPO, "kept", cmp_dir)) == "new\n"
 
     # Environment gate closed fails before fetch.
     monkeypatch.setattr(
@@ -336,11 +333,9 @@ def test_compare_record_run_and_query_env(
         ),
         ROOT,
     )
-    assert (
-        env["CGR_HOME"] == f"{WORK}/home"
-        and "FORCE_COLOR" not in env
-        and "tty_compatible" not in env
-    )
+    assert env["CGR_HOME"] == f"{WORK}/home"
+    assert "FORCE_COLOR" not in env
+    assert "tty_compatible" not in env
     assert env["COLUMNS"] == cs.REFERENCE_ANSWERS_CONSOLE_ENV["COLUMNS"]
     assert env[cs.REFERENCE_ANSWERS_TARGET_REPO_ENV] == str(ROOT)
 
@@ -362,7 +357,8 @@ def test_mcp_session_protocol_drains_stderr_and_detects_server_exit(
     finally:
         session.close()
 
-    assert first["id"] == 1 and first["result"] == {
+    assert first["id"] == 1
+    assert first["result"] == {
         "echo": {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
     }
     assert second["result"]["echo"] == {  # type: ignore[index]
@@ -386,7 +382,8 @@ def test_recorded_answers_manifest_surface_coverage_and_ci_job() -> None:
     for repo in repos:
         cases = load_cases(repo)
         names = {c["name"] for c in cases}
-        assert cases and recorded_names(repo, ANSWERS_DIR) == names, repo["name"]
+        assert cases, repo["name"]
+        assert recorded_names(repo, ANSWERS_DIR) == names, repo["name"]
         for case in cases:
             if "cli" in case:
                 words = case["cli"]

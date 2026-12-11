@@ -76,8 +76,9 @@ def test_async_timing_decorator() -> None:
         mock_logger.info.assert_called_once()
         assert "async_add" in mock_logger.info.call_args[0][0]
 
+        _arg_1 = async_failing()
         with pytest.raises(ValueError, match="async error"):
-            asyncio.run(async_failing())
+            asyncio.run(_arg_1)
 
 
 def test_validate_project_path() -> None:
@@ -102,7 +103,8 @@ def test_validate_project_path() -> None:
         valid = asyncio.run(service.read(file_path="src/file.py"))
         assert valid.error_message is None
         saved = asyncio.run(service.save("my content", "src/file.py"))
-        assert saved.error_message is None and "file.py" in saved.file_path
+        assert saved.error_message is None
+        assert "file.py" in saved.file_path
 
     outside = asyncio.run(service.read(file_path="../etc/passwd"))
     assert outside.error_message is not None
@@ -172,9 +174,11 @@ def test_recursion_guard() -> None:
     assert analyzer.analyze("k1") == "result_k1"
 
     calls.clear()
-    assert analyzer.shared_a("t") is None and calls == ["sa:t"]
+    assert analyzer.shared_a("t") is None
+    assert calls == ["sa:t"]
     calls.clear()
-    assert analyzer.sep_a("t") is None and calls == ["a:t", "b:t"]
+    assert analyzer.sep_a("t") is None
+    assert calls == ["a:t", "b:t"]
 
     assert analyzer.process("x", "y", optional="z") == "done"
     assert received_kwargs == [{"optional": "z"}]
@@ -198,8 +202,9 @@ def test_mcp_try_except() -> None:
     assert asyncio.run(dict_handler()) == {"error": "db error", "status": "failed"}
 
     for fatal in (KeyboardInterrupt(), SystemExit(1), asyncio.CancelledError()):
+        _arg_1 = handler(0, "x", fatal)
         with pytest.raises(type(fatal)):
-            asyncio.run(handler(0, "x", fatal))
+            asyncio.run(_arg_1)
 
 
 def test_depth_guard() -> None:

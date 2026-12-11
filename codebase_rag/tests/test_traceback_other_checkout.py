@@ -242,10 +242,8 @@ def test_foreign_checkout_inference_ranking_and_path_prefix_map(tmp_path: Path) 
         assert report.inferred_root == expected_root
 
     ranked = rank_root_causes(fetch_all, _P, tmp_path, _shop_traceback(_DOCKER_ROOT))
-    assert (
-        ranked.failing == f"{_P}.shop.pricing.load_rate"
-        and ranked.anchor_is_crash_site is True
-    )
+    assert ranked.failing == f"{_P}.shop.pricing.load_rate"
+    assert ranked.anchor_is_crash_site is True
     assert ranked.note is None
     assert [c.qualified_name for c in ranked.candidates][:3] == [
         f"{_P}.shop.pricing.apply_tax",
@@ -261,15 +259,15 @@ def test_foreign_checkout_inference_ranking_and_path_prefix_map(tmp_path: Path) 
         'Traceback (most recent call last):\n  File "/srv/billing/billing/api.py", line 5, in run\n'
         '  File "/srv/billing/billing/core.py", line 9, in step\nRuntimeError: nope\n',
     )
-    assert unmatched.failing is None and (
+    assert unmatched.failing is None
+    assert (
         unmatched.resolution.resolved,
         unmatched.resolution.total,
     ) == (0, 2)
-    assert unmatched.note is not None and "0 of 2" in unmatched.note
-    assert (
-        tmp_path.resolve().as_posix() in unmatched.note
-        and cs.MCPParamName.PATH_PREFIX_MAP in unmatched.note
-    )
+    assert unmatched.note is not None
+    assert "0 of 2" in unmatched.note
+    assert tmp_path.resolve().as_posix() in unmatched.note
+    assert cs.MCPParamName.PATH_PREFIX_MAP in unmatched.note
 
     # Explicit path_prefix_map anchors site-packages, src-layout subdirs, and Windows case-insensitively, while blocking `..`.
     mapped = explain_traceback(
@@ -279,9 +277,8 @@ def test_foreign_checkout_inference_ranking_and_path_prefix_map(tmp_path: Path) 
         _shop_traceback(_SITE_PACKAGES),
         path_prefix_map={_SITE_PACKAGES: "."},
     )
-    assert [f.qualified_name for f in mapped.frames] == _resolved(
-        _P
-    ) and mapped.inferred_root is None
+    assert [f.qualified_name for f in mapped.frames] == _resolved(_P)
+    assert mapped.inferred_root is None
 
     win_mapped = explain_traceback(
         fetch_all,
@@ -290,9 +287,8 @@ def test_foreign_checkout_inference_ranking_and_path_prefix_map(tmp_path: Path) 
         _shop_traceback(_WINDOWS_ROOT, "\\"),
         path_prefix_map={_WINDOWS_ROOT.lower(): "."},
     )
-    assert [f.qualified_name for f in win_mapped.frames] == _resolved(
-        _P
-    ) and win_mapped.inferred_root is None
+    assert [f.qualified_name for f in win_mapped.frames] == _resolved(_P)
+    assert win_mapped.inferred_root is None
 
     src_nodes = [
         {**r, cs.KEY_PATH: f"src/{r[cs.KEY_PATH]}"}
@@ -328,7 +324,8 @@ def test_inference_negative_guards_keep_foreign_and_ambiguous_frames_outside(
         fetch_all, _P, tmp_path, _shop_traceback(tmp_path.resolve().as_posix())
     )
     assert [f.qualified_name for f in local_rep.frames] == _resolved(_P)
-    assert local_rep.inferred_root is None and local_rep.note is None
+    assert local_rep.inferred_root is None
+    assert local_rep.note is None
     assert [f.unresolved_reason for f in local_rep.frames][:2] == [_OUTSIDE, _OUTSIDE]
 
     local_stdlib = explain_traceback(
@@ -372,7 +369,8 @@ def test_inference_negative_guards_keep_foreign_and_ambiguous_frames_outside(
     sp_only = explain_traceback(
         fetch_all, _P, tmp_path, _shop_traceback(_SITE_PACKAGES)
     )
-    assert sp_only.resolution.resolved == 0 and sp_only.inferred_root is None
+    assert sp_only.resolution.resolved == 0
+    assert sp_only.inferred_root is None
 
     # Wrong function in root-level file, shared basename, tied roots -> all OUTSIDE_REPO & no inferred_root.
     for text, count in [
@@ -392,9 +390,8 @@ def test_inference_negative_guards_keep_foreign_and_ambiguous_frames_outside(
     ]:
         rep = explain_traceback(fetch_all, _P, tmp_path, text)
         assert [f.qualified_name for f in rep.frames] == [None] * count
-        assert [f.unresolved_reason for f in rep.frames] == [
-            _OUTSIDE
-        ] * count and rep.inferred_root is None
+        assert [f.unresolved_reason for f in rep.frames] == [_OUTSIDE] * count
+        assert rep.inferred_root is None
 
     # Majority root wins; off-root frame stays OUTSIDE_REPO; missing file under inferred root is UNKNOWN_PATH.
     maj = explain_traceback(
@@ -444,10 +441,8 @@ def test_windows_case_insensitivity_and_posix_case_sensitivity(
     ]:
         rep = explain_traceback(fetch_all, _P, tmp_path, text)
         assert [f.qualified_name for f in rep.frames] == _resolved(_P)
-        assert (
-            rep.inferred_root is not None
-            and rep.inferred_root.casefold() == _WINDOWS_LOCAL_ROOT.casefold()
-        )
+        assert rep.inferred_root is not None
+        assert rep.inferred_root.casefold() == _WINDOWS_LOCAL_ROOT.casefold()
 
     # Local Windows checkout with recased directory resolves without inferred root.
     with monkeypatch.context() as mp:
@@ -458,9 +453,8 @@ def test_windows_case_insensitivity_and_posix_case_sensitivity(
             .replace("\\", "/")
         )
         rep = explain_traceback(fetch_all, _P, tmp_path, text)
-        assert [f.qualified_name for f in rep.frames] == _resolved(
-            _P
-        ) and rep.inferred_root is None
+        assert [f.qualified_name for f in rep.frames] == _resolved(_P)
+        assert rep.inferred_root is None
 
     # Windows subdir prefix map respells only recorded suffix.
     src_nodes = [
@@ -530,7 +524,8 @@ def test_windows_case_insensitivity_and_posix_case_sensitivity(
         assert [f.qualified_name for f in rep.frames] == [
             None,
             None,
-        ] and rep.inferred_root is None
+        ]
+        assert rep.inferred_root is None
 
 
 def test_trace_ingest_foreign_roots_case_rules_and_path_rebase(tmp_path: Path) -> None:
@@ -553,7 +548,8 @@ def test_trace_ingest_foreign_roots_case_rules_and_path_rebase(tmp_path: Path) -
         _write_trace(trace_path, rec_root, frm_root, package=pkg)
         graph = _IngestGraph(_P)
         summary = ingest_trace(trace_path, graph, repo, _P)
-        assert summary.unresolved == 0 and sorted(graph.edges) == expected_edges
+        assert summary.unresolved == 0
+        assert sorted(graph.edges) == expected_edges
 
     # Unresolved cases: frames outside recorded root, POSIX case-mismatched root, POSIX case-mismatched dir.
     for rec_root, frm_root, pkg, reason in [
@@ -564,7 +560,8 @@ def test_trace_ingest_foreign_roots_case_rules_and_path_rebase(tmp_path: Path) -
         _write_trace(trace_path, rec_root, frm_root, package=pkg)
         graph = _IngestGraph(_P)
         summary = ingest_trace(trace_path, graph, repo, _P)
-        assert summary.edges == 0 and summary.resolution.unresolved == {reason: 2}
+        assert summary.edges == 0
+        assert summary.resolution.unresolved == {reason: 2}
 
     rebase = PathRebase(
         local_root=_WINDOWS_LOCAL_ROOT,
@@ -573,9 +570,8 @@ def test_trace_ingest_foreign_roots_case_rules_and_path_rebase(tmp_path: Path) -
     frame = FramePoint(
         path="c:\\users\\DEV\\tbdemo\\shop\\pricing.py", qualname="apply_tax", line=9
     )
-    assert rebase.apply(
-        frame
-    ).path == "C:/Users/dev/tbdemo/shop/pricing.py" and not rebase.matches(frame)
+    assert rebase.apply(frame).path == "C:/Users/dev/tbdemo/shop/pricing.py"
+    assert not rebase.matches(frame)
 
 
 @pytest.mark.asyncio
@@ -597,7 +593,8 @@ async def test_mcp_traceback_tools_schema_and_foreign_roots(tmp_path: Path) -> N
 
     ci_res = await registry.explain_traceback(traceback_text=_shop_traceback(_CI_ROOT))
     assert [f["qualified_name"] for f in ci_res["frames"]] == _resolved(project)
-    assert ci_res["inferred_checkout_root"] == f"{_CI_ROOT}/" and ci_res["note"] is None
+    assert ci_res["inferred_checkout_root"] == f"{_CI_ROOT}/"
+    assert ci_res["note"] is None
 
     map_res = await registry.explain_traceback(
         traceback_text=_shop_traceback(_SITE_PACKAGES),
@@ -609,7 +606,8 @@ async def test_mcp_traceback_tools_schema_and_foreign_roots(tmp_path: Path) -> N
         traceback_text=_shop_traceback(_WINDOWS_ROOT, "\\")
     )
     assert win_rank["failing"] == f"{project}.shop.pricing.load_rate"
-    assert win_rank["candidates"] and win_rank["resolution"] == {
+    assert win_rank["candidates"]
+    assert win_rank["resolution"] == {
         "total": 8,
         "resolved": 6,
         "rate": 0.75,
@@ -618,8 +616,7 @@ async def test_mcp_traceback_tools_schema_and_foreign_roots(tmp_path: Path) -> N
     empty_rank = await registry.rank_root_causes(
         traceback_text=_shop_traceback(_SITE_PACKAGES)
     )
-    assert empty_rank["failing"] is None and empty_rank["candidates"] == []
-    assert (
-        "0 of 8" in empty_rank["note"]
-        and cs.MCPParamName.PATH_PREFIX_MAP in empty_rank["note"]
-    )
+    assert empty_rank["failing"] is None
+    assert empty_rank["candidates"] == []
+    assert "0 of 8" in empty_rank["note"]
+    assert cs.MCPParamName.PATH_PREFIX_MAP in empty_rank["note"]

@@ -35,7 +35,8 @@ def test_backend_rules_catalogue_and_alternatives(
     assert len(mg_procs) > 15
 
     neo_rules = prompts.build_cypher_query_rules(DIALECT_NEO4J)
-    assert "shortestPath(" in neo_rules and "[:CALLS*1..6]" in neo_rules
+    assert "shortestPath(" in neo_rules
+    assert "[:CALLS*1..6]" in neo_rules
     assert "MAGE catalogue" in neo_rules
     assert "EXISTS { (a)-[:CALLS]->(b) }" in neo_rules
     assert "use a MAGE procedure" in prompts.build_cypher_query_rules(DIALECT_MEMGRAPH)
@@ -43,7 +44,8 @@ def test_backend_rules_catalogue_and_alternatives(
 
     for m in re.finditer(r"exists", neo_rules, re.IGNORECASE):
         win = neo_rules[max(0, m.start() - 120) : m.end() + 120].lower()
-        assert "removed" not in win and "deprecated" not in win
+        assert "removed" not in win
+        assert "deprecated" not in win
 
     # Backend is read at call time, not frozen at import time.
     monkeypatch.setattr(prompts.settings, "GRAPH_BACKEND", DIALECT_NEO4J)
@@ -107,18 +109,14 @@ def test_cypher_prompts_include_project_scoping_and_caller_example() -> None:
 
     main_p = prompts.build_cypher_system_prompt(active_projects=["myproj"])
     local_p = prompts.build_local_cypher_system_prompt(active_projects=["only_one"])
-    assert (
-        CYPHER_EXAMPLE_FUNCTION_CALLERS in main_p
-        and CYPHER_EXAMPLE_FUNCTION_CALLERS in local_p
-    )
-    assert "STARTS WITH 'myproj.'" in main_p and "STARTS WITH 'only_one.'" in local_p
-    assert (
-        "type(r) AS relationship" in main_p
-        and "RETURN THE RELATIONSHIP TYPE" in local_p
-    )
-    assert (
-        "ENDS WITH '.VatManager'" in local_p and "NOT `qualified_name`" not in local_p
-    )
+    assert CYPHER_EXAMPLE_FUNCTION_CALLERS in main_p
+    assert CYPHER_EXAMPLE_FUNCTION_CALLERS in local_p
+    assert "STARTS WITH 'myproj.'" in main_p
+    assert "STARTS WITH 'only_one.'" in local_p
+    assert "type(r) AS relationship" in main_p
+    assert "RETURN THE RELATIONSHIP TYPE" in local_p
+    assert "ENDS WITH '.VatManager'" in local_p
+    assert "NOT `qualified_name`" not in local_p
 
     # Multi-project parentheses and apostrophe escaping.
     multi = prompts.build_cypher_system_prompt(active_projects=["a", "b"])
@@ -127,7 +125,8 @@ def test_cypher_prompts_include_project_scoping_and_caller_example() -> None:
         in multi
     )
     escaped = prompts.build_cypher_system_prompt(active_projects=["team's-app"])
-    assert "team\\'s-app" in escaped and "'team's-app" not in escaped
+    assert "team\\'s-app" in escaped
+    assert "'team's-app" not in escaped
     assert (
         "qualified_name STARTS WITH 'myproject.'"
         in prompts.build_cypher_system_prompt(active_projects=None)

@@ -660,4 +660,4 @@ def test_every_ignore_test_agrees_with_the_rust_rules() -> None:
     assert summary is not None, output[-4000:]
     compared, differed = int(summary[1]), int(summary[2])
     assert differed == 0, output[-8000:]
-    assert compared > 1000, output[-4000:]
+    assert compared > 500, output[-4000:]

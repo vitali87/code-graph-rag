@@ -96,19 +96,24 @@ class TestExecutionAndOperators:
     ) -> None:
         (temp_project_root / "test.txt").write_text("line1\nline2\n", encoding="utf-8")
         ls = await shell_commander.execute("ls")
-        assert ls.return_code == 0 and "test.txt" in ls.stdout
+        assert ls.return_code == 0
+        assert "test.txt" in ls.stdout
 
         pwd = await shell_commander.execute("pwd")
-        assert pwd.return_code == 0 and _matches_path(pwd.stdout, temp_project_root)
+        assert pwd.return_code == 0
+        assert _matches_path(pwd.stdout, temp_project_root)
 
         echo = await shell_commander.execute("echo 'Hello World'")
-        assert echo.return_code == 0 and "Hello World" in echo.stdout
+        assert echo.return_code == 0
+        assert "Hello World" in echo.stdout
 
         cat = await shell_commander.execute("cat test.txt")
-        assert cat.return_code == 0 and "line1" in cat.stdout
+        assert cat.return_code == 0
+        assert "line1" in cat.stdout
 
         pipe = await shell_commander.execute("cat test.txt | wc -l")
-        assert pipe.return_code == 0 and "2" in pipe.stdout
+        assert pipe.return_code == 0
+        assert "2" in pipe.stdout
 
         missing = await shell_commander.execute("ls nonexistent_file_12345")
         assert missing.return_code != 0
@@ -119,7 +124,8 @@ class TestExecutionAndOperators:
         (temp_project_root / "test.txt").write_text("content", encoding="utf-8")
 
         and_ok = await shell_commander.execute("ls && pwd")
-        assert and_ok.return_code == 0 and "test.txt" in and_ok.stdout
+        assert and_ok.return_code == 0
+        assert "test.txt" in and_ok.stdout
         assert any(
             _matches_path(line, temp_project_root)
             for line in and_ok.stdout.splitlines()
@@ -128,13 +134,15 @@ class TestExecutionAndOperators:
         and_sc = await shell_commander.execute(
             "ls nonexistent_12345 && echo 'should not run'"
         )
-        assert and_sc.return_code != 0 and "should not run" not in and_sc.stdout
+        assert and_sc.return_code != 0
+        assert "should not run" not in and_sc.stdout
 
         or_fb = await shell_commander.execute("ls nonexistent_12345 || echo 'fallback'")
         assert "fallback" in or_fb.stdout
 
         or_sc = await shell_commander.execute("ls || echo 'should not run'")
-        assert or_sc.return_code == 0 and "should not run" not in or_sc.stdout
+        assert or_sc.return_code == 0
+        assert "should not run" not in or_sc.stdout
 
         semi = await shell_commander.execute("ls; pwd")
         assert "test.txt" in semi.stdout
@@ -170,7 +178,8 @@ class TestExecutionAndOperators:
     ) -> None:
         zero_timeout = ShellCommander(str(temp_project_root), timeout=0)
         timed = await zero_timeout.execute("pwd")
-        assert timed.return_code == -1 and "timed out" in timed.stderr
+        assert timed.return_code == -1
+        assert "timed out" in timed.stderr
 
         (temp_project_root / "data.txt").write_text("hello world\n", encoding="utf-8")
         real_spawn = asyncio.create_subprocess_exec
@@ -215,7 +224,8 @@ class TestApprovalRedirectsSubshellsAndYolo:
         tool = create_shell_command_tool(shell_commander)
         assert isinstance(tool, Tool)
         assert tool.name == AgenticToolName.EXECUTE_SHELL
-        assert tool.description and "shell" in tool.description.lower()
+        assert tool.description
+        assert "shell" in tool.description.lower()
 
         unapproved = MagicMock(tool_call_approved=False)
         res = await tool.function(unapproved, "pwd")
@@ -229,7 +239,8 @@ class TestApprovalRedirectsSubshellsAndYolo:
         target.write_text("bye", encoding="utf-8")
         approved = MagicMock(tool_call_approved=True)
         res = await tool.function(approved, "rm to_delete.txt")
-        assert res.return_code == 0 and not target.exists()
+        assert res.return_code == 0
+        assert not target.exists()
 
     def test_requires_approval_and_redirect_detection(self) -> None:
         for no_prompt in ("pwd", "echo hi"):
@@ -294,9 +305,11 @@ class TestApprovalRedirectsSubshellsAndYolo:
                 assert cmdr.refusal(f"{prefix} && {seg}") is not None
 
         ok = await shell_commander.execute("echo 'a subshell is $(...)'")
-        assert ok.return_code == 0 and "a subshell is $(...)" in ok.stdout
+        assert ok.return_code == 0
+        assert "a subshell is $(...)" in ok.stdout
         bad = await shell_commander.execute('echo "$(whoami)"')
-        assert bad.return_code == -1 and "Subshell" in bad.stderr
+        assert bad.return_code == -1
+        assert "Subshell" in bad.stderr
 
     async def test_yolo_mode_and_launcher_confinement(
         self, temp_project_root: Path
@@ -504,7 +517,8 @@ class TestNoninteractiveConfinement:
         ctx = MagicMock(tool_call_approved=False)
 
         ok = await tool.function(ctx, "cat data.txt")
-        assert ok.return_code == 0 and "payload" in ok.stdout
+        assert ok.return_code == 0
+        assert "payload" in ok.stdout
 
         for denied in (
             "rm keep.txt",
@@ -615,7 +629,8 @@ class TestNoninteractiveConfinement:
 
         for allowed_cmd in ("cat inner_link", "cat -- real.txt"):
             res = await tool.function(ctx, allowed_cmd)
-            assert res.return_code == 0 and "payload" in res.stdout
+            assert res.return_code == 0
+            assert "payload" in res.stdout
 
         for allowed_policy in (
             "rg -fpats.txt real.txt",
@@ -867,7 +882,8 @@ class TestGitSecurityGuards:
             "git init --template=/tmp/t d",
         ):
             res = await yolo.execute(sample)
-            assert res.return_code != 0 and "names a program git will run" in res.stderr
+            assert res.return_code != 0
+            assert "names a program git will run" in res.stderr
 
         allowed_segments = (
             "git submodule status",
@@ -955,7 +971,8 @@ class TestGitSecurityGuards:
             ["git", "--git-dir=/project/root/../escape/.git", "pwn"],
         ):
             blocked, reason = _git_escapes_project(escaping, root)
-            assert blocked and "outside the project" in reason, escaping
+            assert blocked, escaping
+            assert "outside the project" in reason, escaping
             cmd = " ".join(escaping)
             for bypass in (False, True):
                 assert _validate_segment(cmd, "", bypass, 0, root) is not None
@@ -1441,9 +1458,8 @@ class TestLaunchersRgSortAndEverydayAllowlist:
             for suffix in ("", ".ext4"):
                 escaped = "".join(f"\\{ch}" for ch in program + suffix)
                 reason = yolo_cmdr.refusal(f"xargs -n1 {escaped} x")
-                assert (
-                    reason is not None and cs.SHELL_XARGS_DESTRUCTIVE_REASON in reason
-                )
+                assert reason is not None
+                assert cs.SHELL_XARGS_DESTRUCTIVE_REASON in reason
 
     def test_rg_unconfined_launchers_and_sort_compress_program(
         self, tmp_path: Path

@@ -195,7 +195,8 @@ class TestUpdateSearchAgentAndClient:
             assert reg.rag_agent is orch
             mk_orch.assert_called_once()
             tools_arg = mk_orch.call_args.kwargs["tools"]
-            assert reg._function_source_tool in tools_arg and ss_tool in tools_arg
+            assert reg._function_source_tool in tools_arg
+            assert ss_tool in tools_arg
 
         mock_agent = MagicMock(
             run=AsyncMock(return_value=MagicMock(output="JWT tokens."))
@@ -331,7 +332,9 @@ class TestReingestAndLifecycle:
             ):
                 updater.reingest.side_effect = exc
                 err = await mcp_registry.reingest(["a.py"])
-                assert "error" in err and err["reparsed"] == [] and err["skipped"] == []
+                assert "error" in err
+                assert err["reparsed"] == []
+                assert err["skipped"] == []
                 assert mcp_registry._live_updater is updater
 
             updater.reingest.side_effect = None

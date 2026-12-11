@@ -502,9 +502,8 @@ def test_every_other_import_handler_wildcard_and_prefix_records_site(
         for src, _dst, props in _edges(dart_mock, cs.RelationshipType.IMPORTS)
         if src.endswith(".a")
     ]
-    assert out_of_a and all(
-        props is not None and cs.KEY_LINE in props for props in out_of_a
-    )
+    assert out_of_a
+    assert all(props is not None and cs.KEY_LINE in props for props in out_of_a)
     assert _site(_import_props(dart_mock, ".a")["u"]) == _span(
         DART_PREFIXED_SRC, "import 'util.dart' as u;"
     )
@@ -624,7 +623,8 @@ def test_rust_sub_scope_reparse_and_call_site_cache_identity(temp_repo: Path) ->
         assert second.kwargs["properties"][cs.KEY_ARG_COUNT] == 3
         assert second.kwargs["properties"][cs.KEY_KWARG_NAMES] == ["k"]
         assert _site(second.kwargs["properties"]) == _span(src_b, "g(1, 2, k=3)")
-        assert cp._site_cache is not None and cp._site_cache[0] is call_b
+        assert cp._site_cache is not None
+        assert cp._site_cache[0] is call_b
 
     # Rust sub-scope reparse retracts own entries and preserves sibling writers' entries.
     if cs.SupportedLanguage.RUST not in parsers:
@@ -661,4 +661,5 @@ def test_rust_sub_scope_reparse_and_call_site_cache_identity(temp_repo: Path) ->
     inline_site = p3._import_sites[scope]["Inline"]
     run_parse(p3, scope, "use std::fmt::Write as Own2;\n")
     assert p3._import_sites[scope]["Inline"] is inline_site
-    assert "Own" not in p3._import_sites[scope] and "Own2" in p3._import_sites[scope]
+    assert "Own" not in p3._import_sites[scope]
+    assert "Own2" in p3._import_sites[scope]

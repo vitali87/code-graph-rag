@@ -229,4 +229,5 @@ def test_local_module_and_java_import_caches(tmp_path: Path) -> None:
     for _ in range(3):
         p1._is_local_java_import("com.example.Service")
     info_j = p1._java_source_root_prefix_cached.cache_info()
-    assert info_j.hits >= 2 and info_j.misses == 1
+    assert info_j.hits >= 2
+    assert info_j.misses == 1

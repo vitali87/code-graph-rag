@@ -280,7 +280,8 @@ def test_ascii_missing_other_checkout_no_root_and_single_read(
         graph_query.callers(fetch, P, LABEL),
         graph_query.importers(imp_fetch, P, f"{P}.greet"),
     ):
-        assert rows and all(cs.KEY_COL_CHAR not in r for r in rows)
+        assert rows
+        assert all(cs.KEY_COL_CHAR not in r for r in rows)
 
     # Each file is read only once per answer.
     reads: list[Path] = []

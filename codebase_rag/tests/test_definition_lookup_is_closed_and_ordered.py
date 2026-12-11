@@ -85,7 +85,8 @@ def test_definition_lookups_closed_allowlist_ordering_and_schema_parity() -> Non
         assert labels == expected, (name, sorted(labels), sorted(expected))
         assert "LIMIT 1" in query, name
         order_at = query.find("ORDER BY")
-        assert order_at != -1 and order_at < query.find("LIMIT 1"), name
+        assert order_at != -1, name
+        assert order_at < query.find("LIMIT 1"), name
         order_clause = query[order_at:].splitlines()[0]
         assert "labels(n)" in order_clause, (name, order_clause)
         assert "NOT n:" not in query, name
@@ -139,4 +140,5 @@ async def test_readable_span_nodes_are_retrievable(tmp_path: Path) -> None:
         ingestor.fetch_all.return_value = [row] if label.value in admitted else []
         retriever = CodeRetriever(str(tmp_path), ingestor)
         result = await retriever.find_code_snippet(qn)
-        assert result.found and result.source_code, label.value
+        assert result.found, label.value
+        assert result.source_code, label.value

@@ -128,7 +128,8 @@ export function factoryOnly(): number { return newBox().with(1).bump(); }
     assert _ts("Decoy.finish") not in _use("crossType")
 
     fo = _callees(edges, "tsproj.factory_only.factoryOnly")
-    assert fo.get(_ts("TBox.with")) == _EXACT and fo.get(_ts("TBox.bump")) == _EXACT
+    assert fo.get(_ts("TBox.with")) == _EXACT
+    assert fo.get(_ts("TBox.bump")) == _EXACT
 
     for fn in ("unknownHop", "mixedReturns"):
         assert not {c for c in _use(fn) if c.endswith(".bump")}, fn
@@ -236,12 +237,12 @@ def factory_only(): return new_box().with_(1).bump()
     assert vf.get("pyproj.app.future_box.QBox.bump") == _EXACT
 
     fo = _callees(edges, "pyproj.app.factory_only.factory_only")
-    assert fo.get(_py("Box.with_")) == _EXACT and fo.get(_py("Box.bump")) == _EXACT
+    assert fo.get(_py("Box.with_")) == _EXACT
+    assert fo.get(_py("Box.bump")) == _EXACT
 
     uh = _use("unknown_hop")
-    assert uh.get(_py("Box.opaque")) == _EXACT and not {
-        c for c in uh if c.endswith(".bump")
-    }
+    assert uh.get(_py("Box.opaque")) == _EXACT
+    assert not {c for c in uh if c.endswith(".bump")}
 
     bound = {callee for _, callee in edges}
     assert not {c for c in bound if c.startswith(_py("Decoy."))}
@@ -273,7 +274,8 @@ def test_py_long_chain_under_cap_and_no_recursion_past_cap(temp_repo: Path) -> N
         },
     )
     c = _callees(edges, "under.m.under_cap")
-    assert c.get("under.m.Box.with_") == _EXACT and c.get("under.m.Box.bump") == _EXACT
+    assert c.get("under.m.Box.with_") == _EXACT
+    assert c.get("under.m.Box.bump") == _EXACT
 
     overflows: list[str] = []
     original = PythonExpressionAnalyzerMixin._infer_chained_call_return_type_fixed
@@ -379,9 +381,8 @@ export function staticDisagreeQ(): number { return E.build("x").done(); }
         ("instanceFirst", "tsover.over.Q.done"),
     ):
         c = _u(fn)
-        assert c.get(exp) == _EXACT and {
-            k for k in c if k.endswith((".finish", ".done"))
-        } == {exp}, fn
+        assert c.get(exp) == _EXACT, fn
+        assert {k for k in c if k.endswith((".finish", ".done"))} == {exp}, fn
 
 
 def test_py_coroutines_and_async_generators(temp_repo: Path) -> None:
@@ -428,15 +429,11 @@ async def awaited_hop(): return (await Box().step()).close()
         ), fn
 
     sync = _callees(edges, "pyaio.app.aio.sync_hop")
-    assert (
-        sync.get("pyaio.app.aio.Box.step_sync") == _EXACT
-        and sync.get("pyaio.app.aio.Box.close") == _EXACT
-    )
+    assert sync.get("pyaio.app.aio.Box.step_sync") == _EXACT
+    assert sync.get("pyaio.app.aio.Box.close") == _EXACT
     awaited = _callees(edges, "pyaio.app.aio.awaited_hop")
-    assert (
-        awaited.get("pyaio.app.aio.Box.step") == _EXACT
-        and "pyaio.app.aio.Box.close" not in awaited
-    )
+    assert awaited.get("pyaio.app.aio.Box.step") == _EXACT
+    assert "pyaio.app.aio.Box.close" not in awaited
     assert (
         _callees(edges, "pyaio.app.aio.async_for_over_generator").get(
             "pyaio.app.aio.Box.close"
@@ -479,13 +476,11 @@ export class M {
         assert _from_callers(edges, caller).get(exp) == _EXACT, caller
     assert "tsthis.st.A.done" not in _from_callers(edges, "tsthis.st.A.runNested")
     st_m = _from_callers(edges, "tsthis.st.M.viaStatic")
-    assert (
-        st_m.get("tsthis.st.PS.finish") == _EXACT and "tsthis.st.QS.finish" not in st_m
-    )
+    assert st_m.get("tsthis.st.PS.finish") == _EXACT
+    assert "tsthis.st.QS.finish" not in st_m
     in_m = _from_callers(edges, "tsthis.st.M.viaInstance")
-    assert (
-        in_m.get("tsthis.st.QS.finish") == _EXACT and "tsthis.st.PS.finish" not in in_m
-    )
+    assert in_m.get("tsthis.st.QS.finish") == _EXACT
+    assert "tsthis.st.PS.finish" not in in_m
 
 
 def test_js_ts_object_literal_this_isolation(temp_repo: Path) -> None:
@@ -529,7 +524,8 @@ export class Outer {
                 == _EXACT
             ), (mod, m)
         cls_lit = _from_callers(edges, f"{mod}.Outer.classInLiteral")
-        assert f"{mod}.Outer.done" not in cls_lit and f"{mod}.Other.done" not in cls_lit
+        assert f"{mod}.Outer.done" not in cls_lit
+        assert f"{mod}.Other.done" not in cls_lit
 
 
 def test_js_ts_static_class_values_and_subclass_shadowing(temp_repo: Path) -> None:
@@ -588,7 +584,11 @@ export function viaShadowedFirstHop() { return S.self().other(); }
             ("subInherited", "C.other", "D.other"),
         ):
             c = _callees(edges, f"{mod}.{fn}")
-            assert c.get(f"{mod}.{exp}") == _EXACT and f"{mod}.{absent}" not in c, (
+            assert c.get(f"{mod}.{exp}") == _EXACT, (
+                mod,
+                fn,
+            )
+            assert f"{mod}.{absent}" not in c, (
                 mod,
                 fn,
             )
@@ -608,9 +608,8 @@ export function viaShadowedFirstHop() { return S.self().other(); }
             ("viaOwn", f"{mod}.K.other"),
         ):
             c = _callees(edges, f"{mod}.{fn}")
-            assert c.get(exp) == _EXACT and {k for k in c if k.endswith(".other")} == {
-                exp
-            }, (mod, fn)
+            assert c.get(exp) == _EXACT, (mod, fn)
+            assert {k for k in c if k.endswith(".other")} == {exp}, (mod, fn)
 
 
 def test_js_ts_class_name_base_scoping_and_nested_classes(temp_repo: Path) -> None:
@@ -669,20 +668,15 @@ export namespace N { export class Inner { make() { return new Right(); } } expor
             (f"{proj}.local.sameModule", f"{proj}.local.Item.finish"),
         ):
             c = _callees(edges, caller)
-            assert c.get(exp) == _EXACT and {k for k in c if k.endswith(".finish")} == {
-                exp
-            }, (ext, caller)
+            assert c.get(exp) == _EXACT, (ext, caller)
+            assert {k for k in c if k.endswith(".finish")} == {exp}, (ext, caller)
         for mod in (f"{proj}.nfn", f"{proj}.nmeth"):
             c = _callees(edges, f"{mod}.useTop")
-            assert (
-                c.get(f"{mod}.Right.finish") == _EXACT
-                and f"{mod}.Wrong.finish" not in c
-            )
+            assert c.get(f"{mod}.Right.finish") == _EXACT
+            assert f"{mod}.Wrong.finish" not in c
         sc = _callees(edges, f"{proj}.nfn.early.Box.selfChain")
-        assert (
-            sc.get(f"{proj}.nfn.Wrong.finish") == _EXACT
-            and f"{proj}.nfn.Right.finish" not in sc
-        )
+        assert sc.get(f"{proj}.nfn.Wrong.finish") == _EXACT
+        assert f"{proj}.nfn.Right.finish" not in sc
         for fn in ("useLone", "useDefault"):
             assert (
                 _callees(edges, f"{proj}.lone.{fn}").get(f"{proj}.lone.Right.finish")
@@ -690,10 +684,8 @@ export namespace N { export class Inner { make() { return new Right(); } } expor
             )
         if ext == ".ts":
             nsc = _callees(edges, f"{proj}.ns.N.useInside")
-            assert (
-                nsc.get(f"{proj}.ns.Right.finish") == _EXACT
-                and f"{proj}.ns.Wrong.finish" not in nsc
-            )
+            assert nsc.get(f"{proj}.ns.Right.finish") == _EXACT
+            assert f"{proj}.ns.Wrong.finish" not in nsc
 
 
 def test_js_ts_scoped_returns_and_type_value_namespaces(temp_repo: Path) -> None:
@@ -775,7 +767,8 @@ export function withFunction() { function Product() { return 0; } class Builder 
         ("scp.ns.N.Inferred.use", "scp.ns.N.Product.finish", "scp.ns.Product.finish"),
     ):
         c = _callees(edges, caller)
-        assert mod_lvl not in c and c.get(exp) == _EXACT, caller
+        assert mod_lvl not in c, caller
+        assert c.get(exp) == _EXACT, caller
     for caller, exp in (
         ("scp.fn.f.Builder.useShared", "scp.fn.Shared.finish"),
         ("scp.fn.f.Inferred.useShared", "scp.fn.Shared.finish"),

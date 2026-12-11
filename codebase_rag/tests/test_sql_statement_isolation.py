@@ -21,6 +21,8 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.types_defs import PropertyValue
 from evals.cgr_graph import _StatefulIngestor
 
+pytest.importorskip("tree_sitter_sql")
+
 PROJECT = "sqlpp"
 
 

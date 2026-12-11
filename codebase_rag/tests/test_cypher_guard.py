@@ -169,17 +169,15 @@ def test_fetch_read_only_plans_then_runs_and_blocks_writes(
         )
         if should_pass:
             assert ingestor.fetch_read_only("MATCH (n) RETURN n") == [{"name": "f"}]
-            assert len(executed) == 2 and executed[0].startswith(
-                cs.CYPHER_EXPLAIN_PREFIX
-            )
+            assert len(executed) == 2
+            assert executed[0].startswith(cs.CYPHER_EXPLAIN_PREFIX)
         else:
             with pytest.raises(ex.ReadOnlyQueryError):
                 ingestor.fetch_read_only(
                     "MATCH (n) CALL { CREATE (x:Y) RETURN x } RETURN x"
                 )
-            assert len(executed) == 1 and executed[0].startswith(
-                cs.CYPHER_EXPLAIN_PREFIX
-            )
+            assert len(executed) == 1
+            assert executed[0].startswith(cs.CYPHER_EXPLAIN_PREFIX)
 
 
 def test_neo4j_plan_guard_allows_reads_and_refuses_writes() -> None:

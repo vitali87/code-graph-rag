@@ -58,12 +58,14 @@ def test_python_sibling_stem_and_depth_deletions(tmp_path: Path) -> None:
     updater = _build(r1, {"a.py": _A_PY, "a/__init__.py": "", "a/b.py": _B_PY})
     p1 = r1.name
     survivors = {qn for qn in _qns(updater) if f"{p1}.a.b" in qn}
-    assert survivors and f"{p1}.a.top" in _qns(updater)
+    assert survivors
+    assert f"{p1}.a.top" in _qns(updater)
     (r1 / "a.py").unlink()
     updater.remove_file_from_state(r1 / "a.py")
     after = _qns(updater)
     assert not (survivors - after)
-    assert f"{p1}.a.b.Nested" in after and f"{p1}.a.b.Nested.deep" in after
+    assert f"{p1}.a.b.Nested" in after
+    assert f"{p1}.a.b.Nested.deep" in after
     assert f"{p1}.a.top" not in after
 
     # 2. Plain deletion with no stem collision removes everything under solo.
@@ -83,7 +85,8 @@ def test_python_sibling_stem_and_depth_deletions(tmp_path: Path) -> None:
     u3.remove_file_from_state(r3 / "a" / "b.py")
     after3 = _qns(u3)
     assert f"{p3}.a.top" in after3
-    assert f"{p3}.a.b.Nested" not in after3 and f"{p3}.a.b.sibling" not in after3
+    assert f"{p3}.a.b.Nested" not in after3
+    assert f"{p3}.a.b.sibling" not in after3
 
     # 4. Deeper stem collisions (depth 2 and 3) also preserve nested survivors.
     for depth in (2, 3):
@@ -119,7 +122,8 @@ def test_csharp_sibling_stem_deletion_uses_owner_record(tmp_path: Path) -> None:
     project = tmp_path.name
     deleted_cls = f"{project}.Core.Util.Helper"
     surviving_cls = f"{project}.Core.Util.Other.Sibling"
-    assert deleted_cls in _qns(updater) and surviving_cls in _qns(updater)
+    assert deleted_cls in _qns(updater)
+    assert surviving_cls in _qns(updater)
 
     (tmp_path / "Core.cs").unlink()
     updater.remove_file_from_state(tmp_path / "Core.cs")
@@ -143,7 +147,8 @@ def test_rehydrated_sibling_stem_deletion(tmp_path: Path) -> None:
     (r1 / "a.py").unlink()
     u1.remove_file_from_state(r1 / "a.py")
     after1 = _qns(u1)
-    assert survivor in after1 and f"{p1}.a.top" not in after1
+    assert survivor in after1
+    assert f"{p1}.a.top" not in after1
 
     # Rehydrated class belonging to the deleted file still gets removed.
     r2 = tmp_path / "rehyd_drop"

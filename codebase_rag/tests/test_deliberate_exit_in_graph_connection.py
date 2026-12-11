@@ -127,14 +127,18 @@ async def test_deliberate_exits_not_logged_as_failures_sync_async_and_cause(
         with pytest.raises(type(stop)) as raised, _ingestor():
             raise stop
         assert _alarming(logged) == [], stop
-        assert raised.value is stop and _exit_code(raised.value) == code
+        assert raised.value is stop
+        assert _exit_code(raised.value) == code
 
     # `async with` behaves identically.
     logged.clear()
+    cm = _ingestor()
+    err = typer.Exit(1)
     with pytest.raises(typer.Exit) as raised:
-        async with _ingestor():
-            raise typer.Exit(1)
-    assert _alarming(logged) == [] and raised.value.exit_code == 1
+        async with cm:
+            raise err
+    assert _alarming(logged) == []
+    assert raised.value.exit_code == 1
 
     # Chained cause stays visible at DEBUG.
     logged.clear()
@@ -142,11 +146,9 @@ async def test_deliberate_exits_not_logged_as_failures_sync_async_and_cause(
     with pytest.raises(typer.Exit), _ingestor():
         raise typer.Exit(1) from cause
     debug = [r for r in logged if r.level == "DEBUG" and r.error is not None]
-    assert (
-        len(debug) == 1
-        and debug[0].error is not None
-        and debug[0].error.__cause__ is cause
-    )
+    assert len(debug) == 1
+    assert debug[0].error is not None
+    assert debug[0].error.__cause__ is cause
 
 
 def test_real_errors_logged_and_connection_flushed_and_closed(
@@ -223,7 +225,8 @@ def test_cli_delete_project_and_rename_refusal_exit_cleanly(
     failure = ConnectionError("bolt connection lost")
     with patch.object(MemgraphIngestor, "list_projects", side_effect=failure):
         res_err = runner.invoke(app, ["delete-project", "-n", "click"])
-    assert res_err.exit_code == 1 and "bolt connection lost" in _plain(res_err.output)
+    assert res_err.exit_code == 1
+    assert "bolt connection lost" in _plain(res_err.output)
     assert ls.MG_EXCEPTION.format(error=failure) in {
         r.message for r in logged if r.level == "ERROR"
     }

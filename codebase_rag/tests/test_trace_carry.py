@@ -167,10 +167,8 @@ def test_capture_scoping_folding_and_carry_classification(tmp_path: Path) -> Non
         ResolvedFrame(_FUNCTION, _CALLEE),
         True,
     )
-    assert (
-        set(edge.observation) == set(cs.TRACE_CARRIED_PROPS)
-        and edge.observation[cs.TRACE_PROP_CALL_COUNT] == 3
-    )
+    assert set(edge.observation) == set(cs.TRACE_CARRIED_PROPS)
+    assert edge.observation[cs.TRACE_PROP_CALL_COUNT] == 3
 
     # Carry confirms pair that gained a static edge (no duplicate site-less batch edge).
     s_conf = _Store(
@@ -182,13 +180,12 @@ def test_capture_scoping_folding_and_carry_classification(tmp_path: Path) -> Non
         s_conf, capture_trace_edges(s_conf, ["pkg/a.py"], _PREFIX), tmp_path
     )
     assert (sum_conf.carried, sum_conf.newly_stale, sum_conf.dropped) == (1, 0, 0)
-    assert s_conf.edges == [] and s_conf.flushed == 1
+    assert s_conf.edges == []
+    assert s_conf.flushed == 1
     ((q, params),) = s_conf.writes
     assert q == build_trace_confirm_calls_query(_FUNCTION, _FUNCTION)
-    assert (
-        params[cs.KEY_RESOLUTION] == cs.EdgeResolution.TRACE_CONFIRMED
-        and params[cs.TRACE_PROP_STATIC_MISSED] is False
-    )
+    assert params[cs.KEY_RESOLUTION] == cs.EdgeResolution.TRACE_CONFIRMED
+    assert params[cs.TRACE_PROP_STATIC_MISSED] is False
 
     # Carry keeps runtime-only edge without stale site props and logs info when fresh.
     s_dyn = _Store(
@@ -199,28 +196,23 @@ def test_capture_scoping_folding_and_carry_classification(tmp_path: Path) -> Non
         sum_dyn = carry_trace_edges(
             s_dyn, capture_trace_edges(s_dyn, ["pkg/a.py"], _PREFIX), tmp_path
         )
-    assert sum_dyn.newly_stale == 0 and s_dyn.writes == []
+    assert sum_dyn.newly_stale == 0
+    assert s_dyn.writes == []
     props = s_dyn.edges[0][3]
-    assert (
-        props is not None
-        and props[cs.KEY_RESOLUTION] == cs.EdgeResolution.DYNAMIC
-        and props[cs.KEY_UNLOCATABLE] is True
-    )
-    assert (
-        cs.KEY_LINE not in props
-        and cs.KEY_DISPATCH_LITERAL not in props
-        and props[cs.TRACE_PROP_STALE] is False
-    )
+    assert props is not None
+    assert props[cs.KEY_RESOLUTION] == cs.EdgeResolution.DYNAMIC
+    assert props[cs.KEY_UNLOCATABLE] is True
+    assert cs.KEY_LINE not in props
+    assert cs.KEY_DISPATCH_LITERAL not in props
+    assert props[cs.TRACE_PROP_STALE] is False
     log.warning.assert_not_called()
     log.info.assert_called_once_with(ls.TRACE_EDGES_CARRIED, carried=1)
 
     # Empty carry does zero reads or writes.
     s_noop = _Store()
-    assert (
-        carry_trace_edges(s_noop, [], tmp_path).carried == 0
-        and s_noop.reads == []
-        and s_noop.writes == []
-    )
+    assert carry_trace_edges(s_noop, [], tmp_path).carried == 0
+    assert s_noop.reads == []
+    assert s_noop.writes == []
 
 
 def test_carry_staleness_dropping_and_updater_failure_posture(tmp_path: Path) -> None:
@@ -233,7 +225,8 @@ def test_carry_staleness_dropping_and_updater_failure_posture(tmp_path: Path) ->
         res = carry_trace_edges(
             st, capture_trace_edges(st, ["pkg/a.py"], _PREFIX), tmp_path
         )
-        assert res.newly_stale == 1 and st.edges[0][3][cs.TRACE_PROP_STALE] is True  # type: ignore[index]
+        assert res.newly_stale == 1  # type: ignore[index]
+        assert st.edges[0][3][cs.TRACE_PROP_STALE] is True
 
     s_stale = _Store(
         captured=[_captured_row(dynamic_stale=True)], endpoints=_endpoints()
@@ -261,7 +254,8 @@ def test_carry_staleness_dropping_and_updater_failure_posture(tmp_path: Path) ->
         res_m = carry_trace_edges(
             s_miss, capture_trace_edges(s_miss, ["pkg/a.py"], _PREFIX), tmp_path
         )
-    assert (res_m.carried, res_m.dropped) == (0, 1) and s_miss.edges == []
+    assert (res_m.carried, res_m.dropped) == (0, 1)
+    assert s_miss.edges == []
     log.warning.assert_called_once_with(
         ls.TRACE_EDGES_OUTDATED, carried=0, stale=0, dropped=1
     )
@@ -273,7 +267,8 @@ def test_carry_staleness_dropping_and_updater_failure_posture(tmp_path: Path) ->
         tmp_path,
         gone_paths=frozenset({"pkg/b.py"}),
     )
-    assert (res_g.carried, res_g.dropped) == (0, 1) and s_gone.edges == []
+    assert (res_g.carried, res_g.dropped) == (0, 1)
+    assert s_gone.edges == []
 
     # GraphUpdater failure posture: incremental capture aborts; full-build capture & carry warn and continue.
     u_inc = GraphUpdater(

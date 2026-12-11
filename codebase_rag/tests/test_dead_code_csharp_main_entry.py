@@ -118,7 +118,9 @@ def test_csharp_entry_signatures_and_spellings_root_main() -> None:
             param_types=param_types,
         )
         dead = _dead(main)
-        assert _MAIN_QN not in dead and _HELPER_QN not in dead and _ORPHAN_QN in dead
+        assert _MAIN_QN not in dead
+        assert _HELPER_QN not in dead
+        assert _ORPHAN_QN in dead
 
     for return_type, param_types in [
         ("System.Threading.Tasks.Task", []),
@@ -143,7 +145,11 @@ def test_csharp_entry_signatures_and_spellings_root_main() -> None:
             param_types=param_types,
         )
         dead = _dead(main)
-        assert _MAIN_QN not in dead and _HELPER_QN not in dead, (
+        assert _MAIN_QN not in dead, (
+            return_type,
+            param_types,
+        )
+        assert _HELPER_QN not in dead, (
             return_type,
             param_types,
         )
@@ -178,7 +184,8 @@ def test_csharp_entry_signatures_and_spellings_root_main() -> None:
             path=path,
         )
         dead = _dead(main)
-        assert qn not in dead and _HELPER_QN not in dead, qn
+        assert qn not in dead, qn
+        assert _HELPER_QN not in dead, qn
 
     public_main = _row(
         _MAIN_QN,
@@ -188,7 +195,8 @@ def test_csharp_entry_signatures_and_spellings_root_main() -> None:
         is_exported=True,
     )
     dead = _dead(public_main)
-    assert _MAIN_QN not in dead and _HELPER_QN not in dead
+    assert _MAIN_QN not in dead
+    assert _HELPER_QN not in dead
 
 
 def test_non_entry_signatures_and_non_csharp_stay_candidates() -> None:
@@ -215,7 +223,8 @@ def test_non_entry_signatures_and_non_csharp_stay_candidates() -> None:
                 param_types=param_types,
             )
         )
-        assert qn in dead and _HELPER_QN in dead, (name, return_type, param_types)
+        assert qn in dead, (name, return_type, param_types)
+        assert _HELPER_QN in dead, (name, return_type, param_types)
 
     java_qn = "proj.app.Program.Main"
     assert java_qn in _dead(

@@ -83,7 +83,8 @@ def test_update_graph_refuses_assistant_only_options(
 
 
 def test_start_help_and_project_name_help_texts(tmp_path: Path) -> None:
-    assert "continuing" not in ch.HELP_UPDATE_GRAPH and "exit" in ch.HELP_UPDATE_GRAPH
+    assert "continuing" not in ch.HELP_UPDATE_GRAPH
+    assert "exit" in ch.HELP_UPDATE_GRAPH
     for option in ("--ask-agent", "--no-sync", "--projects"):
         assert option in ch.HELP_UPDATE_GRAPH
 
@@ -143,10 +144,14 @@ def test_update_graph_and_normal_start_option_routing(
     )
     assert code == 0, output
     kwargs = start.sync.call_args.kwargs
-    assert kwargs["clean"] is True and kwargs["assume_yes"] is True
-    assert kwargs["output"] == str(out) and kwargs["project_name"] == "tsmove"
-    assert kwargs["project_named"] is True and kwargs["exclude"] == ["vendor"]
-    assert kwargs["capture"] == ["calls"] and kwargs["skip_embeddings"] is True
+    assert kwargs["clean"] is True
+    assert kwargs["assume_yes"] is True
+    assert kwargs["output"] == str(out)
+    assert kwargs["project_name"] == "tsmove"
+    assert kwargs["project_named"] is True
+    assert kwargs["exclude"] == ["vendor"]
+    assert kwargs["capture"] == ["calls"]
+    assert kwargs["skip_embeddings"] is True
     assert kwargs["batch_size"] == 7
 
     # Normal start with -a syncs then asks; --no-sync asks without syncing.
@@ -171,9 +176,11 @@ def test_update_graph_and_normal_start_option_routing(
     # Independent flag errors stay intact.
     start.sync.reset_mock()
     code, output = _invoke(tmp_path, "--output-format", "json")
-    assert code == 1 and cs.CLI_ERR_JSON_REQUIRES_ASK_AGENT in output
+    assert code == 1
+    assert cs.CLI_ERR_JSON_REQUIRES_ASK_AGENT in output
     assert "--update-graph" not in output
 
     code, output = _invoke(tmp_path, "-o", str(out))
-    assert code == 1 and cs.CLI_ERR_OUTPUT_REQUIRES_UPDATE in output
+    assert code == 1
+    assert cs.CLI_ERR_OUTPUT_REQUIRES_UPDATE in output
     start.sync.assert_not_called()

@@ -171,11 +171,11 @@ def test_method_reference_forms_static_unbound_bound_this_super_and_expressions(
 
     # this:: vs super::.
     mine = _targets(edges, "REFERENCES", ".Child.mine(List<String>)")
-    assert _ends(mine, ".Child.fmt(String)") and not _ends(mine, ".Base.fmt(String)")
+    assert _ends(mine, ".Child.fmt(String)")
+    assert not _ends(mine, ".Base.fmt(String)")
     parent = _targets(edges, "REFERENCES", ".Child.parent(List<String>)")
-    assert _ends(parent, ".Base.fmt(String)") and not _ends(
-        parent, ".Child.fmt(String)"
-    )
+    assert _ends(parent, ".Base.fmt(String)")
+    assert not _ends(parent, ".Child.fmt(String)")
 
     # Expression receivers (chained, new, cast, explicit type args).
     for caller, target in (

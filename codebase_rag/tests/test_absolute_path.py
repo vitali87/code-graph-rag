@@ -80,7 +80,8 @@ def test_python_nodes_have_resolved_posix_absolute_path_and_project_has_none(
         for node_call in nodes:
             props = node_call[0][1]
             abs_path = props[cs.KEY_ABSOLUTE_PATH]
-            assert Path(abs_path).is_absolute() and "\\" not in abs_path
+            assert Path(abs_path).is_absolute()
+            assert "\\" not in abs_path
             if label == cs.NodeLabel.FILE:
                 assert abs_path == Path(abs_path).resolve().as_posix()
             if needs_rel:
@@ -98,9 +99,8 @@ def test_python_nodes_have_resolved_posix_absolute_path_and_project_has_none(
     )
 
     project_nodes = get_nodes(mock_ingestor, cs.NodeLabel.PROJECT)
-    assert project_nodes and all(
-        cs.KEY_ABSOLUTE_PATH not in c[0][1] for c in project_nodes
-    )
+    assert project_nodes
+    assert all(cs.KEY_ABSOLUTE_PATH not in c[0][1] for c in project_nodes)
 
 
 def test_typescript_interface_and_enum_nodes_have_absolute_path(
@@ -117,9 +117,8 @@ def test_typescript_interface_and_enum_nodes_have_absolute_path(
 
     for label in (cs.NodeLabel.INTERFACE, cs.NodeLabel.ENUM):
         nodes = get_nodes(mock_ingestor, label)
-        assert nodes and all(
-            Path(c[0][1][cs.KEY_ABSOLUTE_PATH]).is_absolute() for c in nodes
-        )
+        assert nodes
+        assert all(Path(c[0][1][cs.KEY_ABSOLUTE_PATH]).is_absolute() for c in nodes)
 
 
 def test_cpp_module_interface_and_implementation_have_absolute_path(

@@ -152,7 +152,8 @@ def test_branch_valued_callee_function_operands_are_referenced(tmp_path: Path) -
         "const a = (k ? function* gt () { yield onlyHere(1) } : null)()\nmodule.exports = { a }\n",
     )
     named = [n for n in tern_cap.nodes if n.endswith(".gt")]
-    assert len(named) == 1 and _has_inbound(tern_cap, named[0])
+    assert len(named) == 1
+    assert _has_inbound(tern_cap, named[0])
 
     log_cap = _run(
         tmp_path,
@@ -161,4 +162,5 @@ def test_branch_valued_callee_function_operands_are_referenced(tmp_path: Path) -
         "const b = (null || function () { return onlyHere(2) })()\nmodule.exports = { b }\n",
     )
     anon = [n for n in log_cap.nodes if cs.PREFIX_ANONYMOUS in n]
-    assert len(anon) == 1 and _has_inbound(log_cap, anon[0])
+    assert len(anon) == 1
+    assert _has_inbound(log_cap, anon[0])

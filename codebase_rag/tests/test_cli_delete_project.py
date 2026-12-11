@@ -58,11 +58,13 @@ def test_delete_project_core_embeddings_cache_and_validation(
     # Blank name fails before connecting; missing project fails without deleting or sweeping.
     with patch("codebase_rag.cli.delete_project_embeddings") as mock_emb:
         blank = runner.invoke(app, ["delete-project", "--name", "   "])
-        assert blank.exit_code == 1 and cs.CLI_ERR_PROJECT_NAME_REQUIRED in blank.output
+        assert blank.exit_code == 1
+        assert cs.CLI_ERR_PROJECT_NAME_REQUIRED in blank.output
         mock_memgraph_connect.assert_not_called()
 
         ghost = runner.invoke(app, ["delete-project", "--name", "ghost"])
-        assert ghost.exit_code == 1 and "ghost" in ghost.output
+        assert ghost.exit_code == 1
+        assert "ghost" in ghost.output
         ing.delete_project.assert_not_called()
         ing.execute_write.assert_not_called()
         mock_emb.assert_not_called()
@@ -130,7 +132,8 @@ def test_delete_project_gloss_sweep_ordering_and_failure_modes(
     ing.delete_project.side_effect = RuntimeError("prune failed")
     with patch("codebase_rag.cli.delete_project_embeddings"):
         gone_fail = runner.invoke(app, ["delete-project", "--name", "platform"])
-    assert gone_fail.exit_code == 1 and ing.mock_calls.count(sweep) == 1
+    assert gone_fail.exit_code == 1
+    assert ing.mock_calls.count(sweep) == 1
 
     ing.reset_mock()
     ing.list_projects.side_effect = None
@@ -138,7 +141,8 @@ def test_delete_project_gloss_sweep_ordering_and_failure_modes(
     ing.delete_project.side_effect = RuntimeError("connection reset")
     with patch("codebase_rag.cli.delete_project_embeddings"):
         still_fail = runner.invoke(app, ["delete-project", "--name", "platform"])
-    assert still_fail.exit_code == 1 and sweep not in ing.mock_calls
+    assert still_fail.exit_code == 1
+    assert sweep not in ing.mock_calls
 
 
 def test_delete_project_shared_root_warning(mock_memgraph_connect: MagicMock) -> None:
@@ -161,6 +165,5 @@ def test_delete_project_shared_root_warning(mock_memgraph_connect: MagicMock) ->
     ing.list_project_roots.return_value = {"legacy": None, "platform": None}
     with patch("codebase_rag.cli.delete_project_embeddings"):
         res_none = runner.invoke(app, ["delete-project", "--name", "platform"])
-    assert res_none.exit_code == 0 and "same directory" not in _strip_ansi(
-        res_none.output
-    )
+    assert res_none.exit_code == 0
+    assert "same directory" not in _strip_ansi(res_none.output)

@@ -89,9 +89,8 @@ async def test_workspace_refusals_never_leak_outside_projects(tmp_path: Path) ->
 
     for tool in TOOLS:
         ref_close = await _refusal(reg_some, tool, SERVED)
-        assert (
-            ref_close.startswith(f"Unknown project {SERVED!r}") and ALPHA in ref_close
-        )
+        assert ref_close.startswith(f"Unknown project {SERVED!r}")
+        assert ALPHA in ref_close
         assert [n for n in NOT_SERVED if n in ref_close] == []
 
         assert await _refusal(
@@ -137,9 +136,8 @@ async def test_workspace_close_matches_and_served_reads_still_work(
     ref_root = _registry(
         tmp_path, _workspace(tmp_path, SERVED, "custom"), roots
     )._root_not_indexed_error(derived, sorted(roots))
-    assert (
-        ref_root.endswith(graph_query.did_you_mean(["custom"])) and near not in ref_root
-    )
+    assert ref_root.endswith(graph_query.did_you_mean(["custom"]))
+    assert near not in ref_root
 
     reg_ok = _registry(tmp_path, _workspace(tmp_path, SERVED, ALPHA))
     assert await reg_ok.resolve("total", project=ALPHA) == []

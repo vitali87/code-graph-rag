@@ -505,7 +505,8 @@ def test_registry_declaration_space_rules() -> None:
         f"m.input{cs.DUP_QN_MARKER}9"
     )
     del registry["m.input"]
-    assert registry.get("m.input") is None and registry.type_kind("m.input") is None
+    assert registry.get("m.input") is None
+    assert registry.type_kind("m.input") is None
 
     # Value takes over entry from an earlier type.
     reg_box = FunctionRegistryTrie()
@@ -606,4 +607,5 @@ def test_method_container_label_on_twin_and_class_pass(
     )
     run_updater(temp_repo, mock_ingestor)
     greeter = [qn for qn in seen if qn.endswith(".Greeter")]
-    assert len(greeter) == 1 and seen[greeter[0]] == cs.NodeLabel.INTERFACE
+    assert len(greeter) == 1
+    assert seen[greeter[0]] == cs.NodeLabel.INTERFACE

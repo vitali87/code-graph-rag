@@ -76,7 +76,8 @@ async def test_read_file_input_bounds_and_schema(temp_repo: Path) -> None:
         ),
     ]:
         res = await registry.read_file("web/a.ts", **args)
-        assert isinstance(res, te.ToolFailure) and str(res) == f"Error: {msg}"
+        assert isinstance(res, te.ToolFailure)
+        assert str(res) == f"Error: {msg}"
 
     for args, header in [
         ({"offset": 2, "limit": 3}, "# Lines 3-5 of 7\n"),
@@ -84,14 +85,13 @@ async def test_read_file_input_bounds_and_schema(temp_repo: Path) -> None:
         ({"offset": 5, "limit": 100}, "# Lines 6-7 of 7\n"),
     ]:
         ok = await registry.read_file("web/a.ts", **args)
-        assert not isinstance(ok, te.ToolFailure) and ok.startswith(header)
+        assert not isinstance(ok, te.ToolFailure)
+        assert ok.startswith(header)
 
     (temp_repo / "empty.ts").write_text("", encoding="utf-8")
     empty_past = await registry.read_file("empty.ts", offset=1, limit=5)
-    assert (
-        isinstance(empty_past, te.ToolFailure)
-        and str(empty_past) == "Error: offset 1 is past the end of empty.ts (0 lines)"
-    )
+    assert isinstance(empty_past, te.ToolFailure)
+    assert str(empty_past) == "Error: offset 1 is past the end of empty.ts (0 lines)"
     assert not isinstance(
         await registry.read_file("empty.ts", offset=0, limit=5), te.ToolFailure
     )
@@ -100,7 +100,8 @@ async def test_read_file_input_bounds_and_schema(temp_repo: Path) -> None:
 async def test_resolve_out_of_range_and_valid_line(temp_repo: Path) -> None:
     registry = _registry(temp_repo)
     huge = await registry.resolve("web/a.ts:99999999999999999999")
-    assert isinstance(huge, dict) and _reports_failure(huge)
+    assert isinstance(huge, dict)
+    assert _reports_failure(huge)
     assert (
         huge[cs.DICT_KEY_ERROR]
         == "Line 99999999999999999999 of web/a.ts is out of range."
@@ -115,9 +116,8 @@ async def test_resolve_out_of_range_and_valid_line(temp_repo: Path) -> None:
     assert graph_query.resolve(fetch_guard, "p", "web/a.ts:99999999999999999999") == []
 
     valid = await registry.resolve("web/a.ts:2")
-    assert isinstance(valid, list) and [
-        r["qualified_name"].rsplit(".", 1)[-1] for r in valid
-    ] == ["f"]
+    assert isinstance(valid, list)
+    assert [r["qualified_name"].rsplit(".", 1)[-1] for r in valid] == ["f"]
 
 
 async def test_structural_search_matcherless_patterns_and_valid_match(
@@ -133,9 +133,9 @@ async def test_structural_search_matcherless_patterns_and_valid_match(
         text = str(
             await registry.structural_search(pattern=pattern, language="typescript")
         )
-        assert (
-            cause in text and "Stack backtrace" not in text and "\n" not in text.strip()
-        )
+        assert cause in text
+        assert "Stack backtrace" not in text
+        assert "\n" not in text.strip()
     assert "f(1)" in str(
         await registry.structural_search(pattern="f($X)", language="typescript")
     )
@@ -146,20 +146,18 @@ async def test_unknown_symbol_refusal_consistency(temp_repo: Path) -> None:
     project = derive_project_name(temp_repo)
 
     known = await registry.definition(f"{project}.web.a.f")
-    assert (
-        isinstance(known, dict)
-        and not _reports_failure(known)
-        and known["found"] is True
-    )
+    assert isinstance(known, dict)
+    assert not _reports_failure(known)
+    assert known["found"] is True
 
     definition = await registry.definition("no.such.symbol")
     callers = await registry.callers("no.such.symbol")
-    assert isinstance(definition, dict) and isinstance(callers, dict)
-    assert _reports_failure(definition) and _reports_failure(callers)
-    assert (
-        definition[cs.DICT_KEY_ERROR] == callers[cs.DICT_KEY_ERROR]
-        and definition["found"] is False
-    )
+    assert isinstance(definition, dict)
+    assert isinstance(callers, dict)
+    assert _reports_failure(definition)
+    assert _reports_failure(callers)
+    assert definition[cs.DICT_KEY_ERROR] == callers[cs.DICT_KEY_ERROR]
+    assert definition["found"] is False
 
     registry._code_tool = MagicMock()
 
@@ -178,8 +176,6 @@ async def test_unknown_symbol_refusal_consistency(temp_repo: Path) -> None:
 
     registry._code_tool.function = not_found
     snip = await registry.get_code_snippet("no.such.symbol")
-    assert (
-        _reports_failure(snip)
-        and snip.get(cs.DICT_KEY_ERROR) == callers[cs.DICT_KEY_ERROR]
-        and snip["found"] is False
-    )
+    assert _reports_failure(snip)
+    assert snip.get(cs.DICT_KEY_ERROR) == callers[cs.DICT_KEY_ERROR]
+    assert snip["found"] is False

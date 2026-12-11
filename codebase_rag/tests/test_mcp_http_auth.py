@@ -56,12 +56,14 @@ def test_bearer_auth_middleware_and_non_http_fail_closed() -> None:
         [(b"authorization", b"Bearer SEKRIT")],
     ):
         status, resp_hdrs, _ = _drive(app, hdrs)
-        assert status == 401 and (b"www-authenticate", b"Bearer") in resp_hdrs
+        assert status == 401
+        assert (b"www-authenticate", b"Bearer") in resp_hdrs
 
     # Scheme is case-insensitive, token is case-sensitive.
     for scheme in (b"Bearer", b"bearer", b"BEARER"):
         status, _, body = _drive(app, [(b"authorization", scheme + b" sekrit")])
-        assert status == 200 and body == b"inner"
+        assert status == 200
+        assert body == b"inner"
 
     # Websocket and unknown ASGI scopes fail closed without invoking inner app.
     called = False
@@ -83,10 +85,12 @@ def test_bearer_auth_middleware_and_non_http_fail_closed() -> None:
     asyncio.run(
         guarded({"type": "websocket", "path": "/mcp", "headers": []}, recv, send)
     )
-    assert not called and sent == [{"type": "websocket.close", "code": 1008}]
+    assert not called
+    assert sent == [{"type": "websocket.close", "code": 1008}]
     sent.clear()
     asyncio.run(guarded({"type": "custom", "path": "/mcp", "headers": []}, recv, send))
-    assert not called and sent == []
+    assert not called
+    assert sent == []
 
 
 def test_http_exposure_and_token_validation(monkeypatch: pytest.MonkeyPatch) -> None:

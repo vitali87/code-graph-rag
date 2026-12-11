@@ -1271,13 +1271,15 @@ def test_comprehension_walrus_precedence_and_nonlocal_walrus(
     calls_rebound = _calls_at(
         built, "comprehension_walrus_then_rebound", "return t.go()"
     )
-    assert calls_rebound.get(OTHER_GO) == EXACT and THING_GO not in calls_rebound
+    assert calls_rebound.get(OTHER_GO) == EXACT
+    assert THING_GO not in calls_rebound
     assert _local_types(built, "comprehension_walrus_then_rebound").get("t") == "Other"
 
     calls_alias = _calls_at(
         built, "comprehension_walrus_then_match_alias", "return t.go()"
     )
-    assert calls_alias.get(OTHER_GO) == EXACT and THING_GO not in calls_alias
+    assert calls_alias.get(OTHER_GO) == EXACT
+    assert THING_GO not in calls_alias
     assert (
         _local_types(built, "comprehension_walrus_then_match_alias").get("t") == OTHER
     )
@@ -1345,7 +1347,8 @@ def test_match_unpacking_ordering_and_arm_agreement(built: GraphUpdater) -> None
         ("loop_then_alias", "return t.go()"),
     ):
         site = _calls_at(built, fn, stmt)
-        assert site.get(THING_GO) == EXACT and OTHER_GO not in site, (fn, site)
+        assert site.get(THING_GO) == EXACT, (fn, site)
+        assert OTHER_GO not in site, (fn, site)
 
     assert _local_types(built, "unpack_before_capture").get("t") == "Other"
     assert _local_types(built, "unpack_before_alias").get("t") == OTHER

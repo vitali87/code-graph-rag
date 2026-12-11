@@ -96,14 +96,17 @@ def test_google_provider_validation_precedence_and_model_creation(
         provider_type=GoogleProviderType.GLA,
         thinking_budget=5000,
     )
-    assert gla.api_key == "explicit-key" and gla.thinking_budget == 5000
+    assert gla.api_key == "explicit-key"
+    assert gla.thinking_budget == 5000
     gla.validate_config()
 
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    _target = GoogleProvider(provider_type=GoogleProviderType.GLA)
     with pytest.raises(ValueError, match="Gemini GLA provider requires api_key"):
-        GoogleProvider(provider_type=GoogleProviderType.GLA).validate_config()
+        _target.validate_config()
+    _target = GoogleProvider(provider_type=GoogleProviderType.VERTEX)
     with pytest.raises(ValueError, match="Gemini Vertex provider requires project_id"):
-        GoogleProvider(provider_type=GoogleProviderType.VERTEX).validate_config()
+        _target.validate_config()
 
     with (
         patch("pydantic_ai.providers.google.GoogleProvider"),
@@ -163,16 +166,19 @@ def test_openai_and_azure_providers() -> None:
         )
         mock_om.assert_called_once_with("gpt-4o", provider=mock_op.return_value)
 
+    _target = AzureOpenAIProvider(endpoint="https://r.openai.azure.com")
     with pytest.raises(ValueError, match="Azure OpenAI provider requires api_key"):
-        AzureOpenAIProvider(endpoint="https://r.openai.azure.com").validate_config()
+        _target.validate_config()
+    _target = AzureOpenAIProvider(api_key="k")
     with pytest.raises(ValueError, match="Azure OpenAI provider requires endpoint"):
-        AzureOpenAIProvider(api_key="k").validate_config()
+        _target.validate_config()
     with patch.dict(
         "os.environ",
         {"AZURE_API_KEY": "ek", "AZURE_OPENAI_ENDPOINT": "https://e.openai.azure.com"},
     ):
         az = AzureOpenAIProvider()
-        assert az.api_key == "ek" and az.endpoint == "https://e.openai.azure.com"
+        assert az.api_key == "ek"
+        assert az.endpoint == "https://e.openai.azure.com"
     with (
         patch("pydantic_ai.providers.azure.AzureProvider") as mock_ap,
         patch("pydantic_ai.models.openai.OpenAIChatModel") as mock_cm,
@@ -253,7 +259,8 @@ def test_ollama_and_litellm_validation_and_model_creation() -> None:
     p = get_provider_from_config(
         ModelConfig(provider=Provider.LITELLM_PROXY, model_id="gpt-4o")
     )
-    assert isinstance(p, LiteLLMProvider) and p.endpoint == "http://localhost:4000/v1"
+    assert isinstance(p, LiteLLMProvider)
+    assert p.endpoint == "http://localhost:4000/v1"
 
     with patch("httpx.Client") as mock_client:
         get = mock_client.return_value.__enter__.return_value.get
@@ -274,14 +281,16 @@ def test_ollama_and_litellm_validation_and_model_creation() -> None:
         get.return_value = MagicMock(status_code=404)
         with pytest.raises(ValueError, match="Ollama server not responding"):
             OllamaProvider().validate_config()
+        _target = LiteLLMProvider(endpoint="http://litellm:4000/v1")
         with pytest.raises(ValueError, match="LiteLLM proxy server not responding"):
-            LiteLLMProvider(endpoint="http://litellm:4000/v1").validate_config()
+            _target.validate_config()
 
         get.side_effect = httpx.ConnectError("down")
         with pytest.raises(ValueError, match="Ollama server not responding"):
             OllamaProvider().validate_config()
+        _target = LiteLLMProvider(endpoint="http://litellm:4000/v1")
         with pytest.raises(ValueError, match="LiteLLM proxy server not responding"):
-            LiteLLMProvider(endpoint="http://litellm:4000/v1").validate_config()
+            _target.validate_config()
 
     with (
         patch("pydantic_ai.providers.openai.OpenAIProvider") as mock_op,

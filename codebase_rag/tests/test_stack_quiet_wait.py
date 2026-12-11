@@ -193,13 +193,10 @@ def test_daemon_up_silent_wait_succeeds_and_reports_timeout(
             patch.object(health.mgclient, "connect", side_effect=_memgraph),
         ):
             res = CliRunner().invoke(stack_cli.cli, ["up"])
-        assert (
-            res.exit_code == 0
-            and f"state:    {cs.StackState.RUNNING.value}" in res.output
-        )
-        assert (
-            next(probes_after) > 3 and capfd.readouterr().err.count(MGCLIENT_NOISE) == 0
-        )
+        assert res.exit_code == 0
+        assert f"state:    {cs.StackState.RUNNING.value}" in res.output
+        assert next(probes_after) > 3
+        assert capfd.readouterr().err.count(MGCLIENT_NOISE) == 0
 
         # A Memgraph that never starts still fails wait_healthy and `daemon up` quietly.
         with (
@@ -313,9 +310,8 @@ def test_stderr_redirection_errors_concurrency_and_unusable_fd2(
         ),
     ):
         assert not health._bolt_reachable(cs.LOOPBACK_HOST, 7687)
-    assert rt_closed.fds == {} and [
-        lvl for lvl, txt in debug_records if MGCLIENT_NOISE in txt
-    ] == ["DEBUG"]
+    assert rt_closed.fds == {}
+    assert [lvl for lvl, txt in debug_records if MGCLIENT_NOISE in txt] == ["DEBUG"]
 
     with (tmp_path / "terminal").open("wb") as f:
         rt_bad = _SeparateCRuntime(f.fileno())

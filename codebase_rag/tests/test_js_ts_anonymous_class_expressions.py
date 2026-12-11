@@ -536,7 +536,8 @@ class TestCommonJsExportShapes:
             assert graph.exported(cls), case_id
             assert graph.exported(f"{cls}.run"), case_id
             dead = _dead(graph)
-            assert cls not in dead and f"{cls}.run" not in dead, case_id
+            assert cls not in dead, case_id
+            assert f"{cls}.run" not in dead, case_id
 
         module_cases = [
             ("string_key", 'exports["Rule"] = class { run() {} };\n'),

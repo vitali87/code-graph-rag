@@ -153,7 +153,8 @@ def test_diff_index_stdout_json_matches_file_and_handles_empty(
             ["diff-index", "--old", "a", "--new", "b", "--json-out", str(written)],
         )
         to_stdout = CliRunner().invoke(app, ["diff-index", "--old", "a", "--new", "b"])
-    assert to_file.exit_code == 0 and to_stdout.exit_code == 0
+    assert to_file.exit_code == 0
+    assert to_stdout.exit_code == 0
     assert json.loads(to_stdout.stdout) == diff
     assert to_stdout.stdout == written.read_text(encoding="utf-8")
     assert "\x1b[" not in to_stdout.stdout
@@ -179,9 +180,11 @@ def test_plain_names_title_markup_and_colour_survive() -> None:
         )
     )
     out = _output(console)
-    assert "proj.mod.orphan" in out and "7-9" in out
+    assert "proj.mod.orphan" in out
+    assert "7-9" in out
     assert "Dead Code Candidates (proj)" in out
-    assert "[bold" not in out and "[/bold" not in out
+    assert "[bold" not in out
+    assert "[/bold" not in out
 
     coloured = Console(
         file=io.StringIO(), width=200, color_system="standard", force_terminal=True

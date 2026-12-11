@@ -36,13 +36,14 @@ def test_file_writer_init_and_schema(temp_project_root: Path) -> None:
     assert FileWriter(".").project_root == Path(".").resolve()
 
     ok = FileCreationResult(file_path="test.txt")
-    assert (
-        ok.file_path == "test.txt" and ok.success is True and ok.error_message is None
-    )
+    assert ok.file_path == "test.txt"
+    assert ok.success is True
+    assert ok.error_message is None
     err = FileCreationResult(
         file_path="test.txt", success=False, error_message="Error occurred"
     )
-    assert err.success is False and err.error_message == "Error occurred"
+    assert err.success is False
+    assert err.error_message == "Error occurred"
 
 
 async def test_create_file_success_and_security_rejection(
@@ -57,20 +58,21 @@ async def test_create_file_success_and_security_rejection(
         ("multiline.txt", "Line 1\nLine 2\nLine 3\n"),
     ):
         res = await file_writer.create_file(rel, content)
-        assert res.success is True and res.error_message is None, rel
+        assert res.success is True, rel
+        assert res.error_message is None, rel
         assert (temp_project_root / rel).read_text(encoding="utf-8") == content
 
     # Overwrite existing file.
     existing = temp_project_root / "existing.txt"
     existing.write_text("Old content", encoding="utf-8")
     over = await file_writer.create_file("existing.txt", "New content")
-    assert (
-        over.success is True and existing.read_text(encoding="utf-8") == "New content"
-    )
+    assert over.success is True
+    assert existing.read_text(encoding="utf-8") == "New content"
 
     # Reject traversal outside root.
     bad = await file_writer.create_file("../../../tmp/malicious.txt", "content")
-    assert bad.success is False and "security" in str(bad.error_message).lower()
+    assert bad.success is False
+    assert "security" in str(bad.error_message).lower()
 
 
 async def test_create_file_writer_tool(
@@ -78,7 +80,8 @@ async def test_create_file_writer_tool(
 ) -> None:
     tool = create_file_writer_tool(file_writer)
     assert isinstance(tool, Tool)
-    assert tool.description is not None and "create" in tool.description.lower()
+    assert tool.description is not None
+    assert "create" in tool.description.lower()
     assert tool.requires_approval is True
 
     result = await tool.function(file_path="tool_test.txt", content="Tool content")

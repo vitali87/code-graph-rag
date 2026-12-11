@@ -488,7 +488,8 @@ def test_windows_two_crt_starts_log_once_and_never_touch_parent_fds(
             )
             assert _noise(debug_records) == ["DEBUG"]
             assert windows.process.closed_while_named == []
-            assert windows.ucrt.calls == [] and windows.msvcrt.calls == []
+            assert windows.ucrt.calls == []
+            assert windows.msvcrt.calls == []
 
     # Terminal still receives writes from both runtimes after a probe.
     for start in (_through_a_venv, _on_a_console):
@@ -788,7 +789,8 @@ def test_unanswered_or_hung_child_blocks_auth_check_and_reaps_process(
 
     monkeypatch.setattr(subprocess, "Popen", _track_popen)
     assert not health._bolt_reachable(LOOPBACK, 7687, LOGIN)
-    assert len(started) == 1 and started[0].returncode not in (None, 0)
+    assert len(started) == 1
+    assert started[0].returncode not in (None, 0)
     assert _noise(debug_records) == ["DEBUG"]
 
 
@@ -810,10 +812,8 @@ def test_real_probe_child_frozen_entrypoint_and_refusing_memgraph(
     )
     assert child.returncode == 0, child.stderr
     report = json.loads(child.stdout)
-    assert (
-        report["succeeded"] is False
-        and "couldn't connect to host" in report["connect_error"]
-    )
+    assert report["succeeded"] is False
+    assert "couldn't connect to host" in report["connect_error"]
 
     # Refused login is told apart from no-answer both in-process and in a real child.
     child_rt = health._CRuntimeLibrary(host_rt)

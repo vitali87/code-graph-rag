@@ -89,7 +89,8 @@ def test_cypher_templates_and_sweep_label_partition() -> None:
 
     guarded = cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS_IF_GONE
     head, sweep = guarded.split("\nOPTIONAL MATCH (longer:Project)", 1)
-    assert "(other:Project {name: $project_name})" in head and "IncompleteRun" in head
+    assert "(other:Project {name: $project_name})" in head
+    assert "IncompleteRun" in head
     assert "\nOPTIONAL MATCH (longer:Project)" + sweep.replace(
         "WITH recreated, writers, collect", "WITH collect", 1
     ) == (cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS)
@@ -137,7 +138,8 @@ def test_stub_delete_project_routing_conditional_and_unconditional(
         _reset()
         calls.reads = reads
         assert stub.delete_project("proj__1", expected_root="/repo") is False
-        assert calls.executed == [] and calls.pruned_resources is False
+        assert calls.executed == []
+        assert calls.pruned_resources is False
 
     # Repointed between read and delete skips cut-off sweep.
     _reset()
@@ -239,7 +241,8 @@ def _residual(graph: MemgraphIngestor, name: str) -> ResultValue:
         {cs.KEY_PROJECT_NAME: name, cs.KEY_PROJECT_PREFIX: f"{name}."},
     )
     counts = [row[cs.KEY_RESIDUAL_NODES] for row in rows]
-    assert counts and all(isinstance(c, int) for c in counts), rows
+    assert counts, rows
+    assert all(isinstance(c, int) for c in counts), rows
     return sum(c for c in counts if isinstance(c, int))
 
 
@@ -247,7 +250,8 @@ def test_sqlite_conditional_and_unconditional_purge_and_residual(
     tmp_path: Path,
 ) -> None:
     with _make_graph(tmp_path, "cond") as g:
-        assert _residual(g, "old") == 7 and _residual(g, "ghost") == 0
+        assert _residual(g, "old") == 7
+        assert _residual(g, "ghost") == 0
         # Mismatch, ghost, and direct conditional query with wrong root delete nothing.
         assert g.delete_project("old", expected_root="/gone") is False
         assert g.delete_project("ghost", expected_root="/w") is False
@@ -262,11 +266,13 @@ def test_sqlite_conditional_and_unconditional_purge_and_residual(
         assert _keys(g) == _EVERYTHING
         # Matching root purges old + detached definitions while keeping shared Folder/File and old.v2.
         assert g.delete_project("old", expected_root="/w") is True
-        assert _keys(g) == _WITHOUT_OLD and _residual(g, "old") == 0
+        assert _keys(g) == _WITHOUT_OLD
+        assert _residual(g, "old") == 0
 
     with _make_graph(tmp_path, "uncond") as g2:
         assert g2.delete_project("old") is True
-        assert _keys(g2) == _WITHOUT_OLD and _residual(g2, "old") == 0
+        assert _keys(g2) == _WITHOUT_OLD
+        assert _residual(g2, "old") == 0
 
 
 _SWEEP_PARAMS = {
@@ -296,7 +302,8 @@ def test_sqlite_guarded_sweep_recreation_and_plain_sweep_contrast(
         g.execute_write(_RECREATE)
         g.execute_write(cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS_IF_GONE, _SWEEP_PARAMS)
         keys = _keys(g)
-        assert "old.fresh" in keys and "old.cut_off" in keys
+        assert "old.fresh" in keys
+        assert "old.cut_off" in keys
 
     with _make_graph(tmp_path, "plain") as g:
         _purge_without_sweep(g)
@@ -331,7 +338,8 @@ def test_sqlite_incomplete_run_writer_guards(tmp_path: Path) -> None:
         _mark(g, True)
         g.execute_write(cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS_IF_GONE, _SWEEP_PARAMS)
         keys = _keys(g)
-        assert "old.cut_off" in keys and "old.src.cart.stray" in keys
+        assert "old.cut_off" in keys
+        assert "old.src.cart.stray" in keys
 
     # Prologue run (writing=False) and caller's own_run_id do not block purge.
     with _make_graph(tmp_path, "prologue") as g:

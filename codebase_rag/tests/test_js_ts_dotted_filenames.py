@@ -136,9 +136,8 @@ def test_dotted_importer_siblings_parent_index_and_unresolved(temp_repo: Path) -
         assert (importer, "src.utils.url") not in idx_imports
     for callee in ("src.utils.index.fromIndex", "src.lib.index.fromLib"):
         dotted = idx_calls.get(("src.utils.url.test.t1", callee))
-        assert dotted is not None and dotted == idx_calls.get(
-            ("src.utils.plain.t1", callee)
-        )
+        assert dotted is not None
+        assert dotted == idx_calls.get(("src.utils.plain.t1", callee))
 
 
 def test_dotted_targets_nest_layout_esm_reexports_and_tsconfig_alias(
@@ -268,7 +267,8 @@ def test_dotted_directories_and_whole_module_namespace_imports(temp_repo: Path) 
             },
         )
         imp = _imports(ing)
-        assert ("src.main", "src.v1.2.index") in imp and (
+        assert ("src.main", "src.v1.2.index") in imp
+        assert (
             "src.main",
             "src.v1.index",
         ) in imp

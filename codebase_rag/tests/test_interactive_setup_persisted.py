@@ -98,9 +98,11 @@ def test_keep_persistence_prompt_and_existing_rules(
     # Declining keeps for this run only and tells user how to persist.
     r1 = _make_repo(tmp_path / "r1")
     kept, _ = _keep(r1, "1", confirm=False)
-    assert "bin" in kept and not (r1 / CGRIGNORE_FILENAME).exists()
+    assert "bin" in kept
+    assert not (r1 / CGRIGNORE_FILENAME).exists()
     printed = _printed(console)
-    assert "this run" in printed and "!bin" in printed
+    assert "this run" in printed
+    assert "!bin" in printed
 
     # Keeping nothing asks no confirmation.
     kept_none, confirm_none = _keep(r1, "none", confirm=True)
@@ -114,7 +116,8 @@ def test_keep_persistence_prompt_and_existing_rules(
     assert "bin" in kept2
     confirm2.assert_called_once()
     lines = (r2 / CGRIGNORE_FILENAME).read_text().splitlines()
-    assert lines[0] == "vendor" and "!bin" in lines
+    assert lines[0] == "vendor"
+    assert "!bin" in lines
     assert "bin" in load_ignore_patterns(r2).unignore
     assert load_ignore_patterns(r2).exclude >= {"vendor"}
 
@@ -129,17 +132,19 @@ def test_lifting_cgrignore_exclusions_bom_and_escaped_space(
     v1 = _make_vendored(tmp_path / "v1")
     assert _skipped(v1, "vendor/lib.py")
     _keep(v1, "all", confirm=True)
-    assert not _skipped(v1, "vendor/lib.py") and not _skipped(v1, "build/out.py")
+    assert not _skipped(v1, "vendor/lib.py")
+    assert not _skipped(v1, "build/out.py")
     lines = (v1 / CGRIGNORE_FILENAME).read_text().splitlines()
-    assert (
-        lines[0] == "# third-party" and "vendor" not in lines and "build" not in lines
-    )
+    assert lines[0] == "# third-party"
+    assert "vendor" not in lines
+    assert "build" not in lines
 
     # UTF-8 BOM: lifting vendor only keeps build excluded.
     v2 = _make_vendored(tmp_path / "v2")
     (v2 / CGRIGNORE_FILENAME).write_bytes(codecs.BOM_UTF8 + b"vendor\nbuild\n")
     _keep(v2, "3", confirm=True)
-    assert not _skipped(v2, "vendor/lib.py") and _skipped(v2, "build/out.py")
+    assert not _skipped(v2, "vendor/lib.py")
+    assert _skipped(v2, "build/out.py")
 
     # Escaped trailing space in .cgrignore is lifted.
     r_esc = _make_repo(tmp_path / "r_esc")
@@ -153,10 +158,10 @@ def test_lifting_cgrignore_exclusions_bom_and_escaped_space(
     before = (v3 / CGRIGNORE_FILENAME).read_text()
     console.print.reset_mock()
     _keep(v3, "3", confirm=False)
-    assert (v3 / CGRIGNORE_FILENAME).read_text() == before and _skipped(
-        v3, "vendor/lib.py"
-    )
-    assert "vendor" in _printed(console) and "still excluded" in _printed(console)
+    assert (v3 / CGRIGNORE_FILENAME).read_text() == before
+    assert _skipped(v3, "vendor/lib.py")
+    assert "vendor" in _printed(console)
+    assert "still excluded" in _printed(console)
 
     with (
         patch("codebase_rag.cli.connect_memgraph") as connect,
@@ -173,7 +178,8 @@ def test_lifting_cgrignore_exclusions_bom_and_escaped_space(
         )
     assert res.exit_code == 0, res.output
     excluded = updater.call_args.kwargs["exclude_paths"] or frozenset()
-    assert "vendor" not in excluded and "build" in excluded
+    assert "vendor" not in excluded
+    assert "build" in excluded
 
 
 def test_atomic_write_symlink_safety_permissions_and_concurrency(
@@ -285,7 +291,8 @@ def test_excluded_ancestor_broad_pattern_and_gitignore_negation(
 
     _keep(gen, "2", confirm=True)
     walked_gen = _walked(gen)
-    assert "bin/cli.py" in walked_gen and "bin/tool.js" not in walked_gen
+    assert "bin/cli.py" in walked_gen
+    assert "bin/tool.js" not in walked_gen
 
     # Broad .cgrignore `bin/` blocks `app/bin` alone while saving sibling `app/node_modules`; keeping whole `bin` lifts it.
     broad = _make_repo(tmp_path / "broad")
@@ -296,16 +303,18 @@ def test_excluded_ancestor_broad_pattern_and_gitignore_negation(
     console.print.reset_mock()
     _keep_nested(broad, ["1e,2", "1"], confirm=True)
     lines = (broad / CGRIGNORE_FILENAME).read_text().splitlines()
-    assert "!app/node_modules" in lines and "!app/bin" not in lines and "bin/" in lines
-    assert "app/node_modules/m.py" in _walked(
-        broad
-    ) and "app/bin/cli.py" not in _walked(broad)
+    assert "!app/node_modules" in lines
+    assert "!app/bin" not in lines
+    assert "bin/" in lines
+    assert "app/node_modules/m.py" in _walked(broad)
+    assert "app/bin/cli.py" not in _walked(broad)
     assert "Not kept: app/bin" in _printed(console)
 
     console.print.reset_mock()
     _keep_nested(broad, ["1"], confirm=True)
     assert "bin/" not in (broad / CGRIGNORE_FILENAME).read_text().splitlines()
-    assert "app/bin/cli.py" in _walked(broad) and "Not kept" not in _printed(console)
+    assert "app/bin/cli.py" in _walked(broad)
+    assert "Not kept" not in _printed(console)
 
     # Saved keep inside excluded dir keeps nothing.
     sec = _make_repo(tmp_path / "sec")
@@ -374,7 +383,8 @@ def test_cli_run_level_and_ignore_file_precedence(tmp_path: Path) -> None:
     # Run-level --exclude generated beats saved nested keep in both `start` and `index`.
     for cmd in (["start", "--update-graph"], ["index", "-o", str(tmp_path / "out")]):
         w = _walked_by_cli([*cmd, "--exclude", "generated"])
-        assert not any(r.startswith("generated/") for r in w) and "src/lib.py" in w
+        assert not any(r.startswith("generated/") for r in w)
+        assert "src/lib.py" in w
 
     # Run-level file pattern applies inside kept directory.
     w_js = _walked_by_cli(["start", "--update-graph", "--exclude", "*.js"])
@@ -384,4 +394,5 @@ def test_cli_run_level_and_ignore_file_precedence(tmp_path: Path) -> None:
     # .gitignore directory exclusion also beats saved nested keep.
     (repo / ".gitignore").write_text("generated/\n")
     w_git = _walked_by_cli(["start", "--update-graph"])
-    assert not any(r.startswith("generated/") for r in w_git) and "src/lib.py" in w_git
+    assert not any(r.startswith("generated/") for r in w_git)
+    assert "src/lib.py" in w_git

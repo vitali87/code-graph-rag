@@ -228,7 +228,8 @@ def test_endpoint_resource_project_property_audit_and_export(
         for n in nodes
         if n.label == cs.NodeLabel.RESOURCE and n.properties.get("kind") == "ENDPOINT"
     ]
-    assert endpoints and all(n.properties.get(cs.KEY_PROJECT) for n in endpoints)
+    assert endpoints
+    assert all(n.properties.get(cs.KEY_PROJECT) for n in endpoints)
     assert ga.find_property_violations(endpoints) == []
 
     fetch = _live(
@@ -271,8 +272,10 @@ def test_endpoint_resource_project_property_audit_and_export(
     resources = _exported_resources(export_repo, tmp_path / "export")
     exp_endpoints = [r for r in resources.values() if r.kind == "ENDPOINT"]
     exp_shared = [r for r in resources.values() if r.kind == "ENV"]
-    assert exp_endpoints and [r.project for r in exp_endpoints] == [export_repo.name]
-    assert exp_shared and all(
+    assert exp_endpoints
+    assert [r.project for r in exp_endpoints] == [export_repo.name]
+    assert exp_shared
+    assert all(
         cs.KEY_PROJECT not in {field.name for field, _ in r.ListFields()}
         for r in exp_shared
     )
@@ -324,12 +327,14 @@ def test_findings_lifecycle_across_capture_edits_and_deletes(tmp_path: Path) -> 
 
     _write(r1, {"other.py": PLAIN_PY + "\n\ndef more():\n    return 2\n"})
     _sync(s1, r1, _WITH_FINDINGS)
-    assert _findings(s1) == first and _attached_findings(s1) == first
+    assert _findings(s1) == first
+    assert _attached_findings(s1) == first
 
     _sync(s1, r1, [])
     assert _findings(s1) == set()
     _sync(s1, r1, _WITH_FINDINGS)
-    assert _findings(s1) == first and _attached_findings(s1) == first
+    assert _findings(s1) == first
+    assert _attached_findings(s1) == first
 
     # Removing the offending call deletes only that finding.
     _write(r1, {"app.py": FINDINGS_PY.replace("eval(data)", "data")})
@@ -350,8 +355,10 @@ def test_findings_lifecycle_across_capture_edits_and_deletes(tmp_path: Path) -> 
             holders.setdefault(str(target), set()).add(str(source))
     twin = f"{r2.name}.twin"
     twin_findings = {qn for qn, modules in holders.items() if modules == {twin}}
-    assert twin_findings and all(len(modules) == 1 for modules in holders.values())
+    assert twin_findings
+    assert all(len(modules) == 1 for modules in holders.values())
 
     (r2 / "app.py").unlink()
     _sync(s2, r2, _WITH_FINDINGS)
-    assert _findings(s2) == twin_findings and _attached_findings(s2) == twin_findings
+    assert _findings(s2) == twin_findings
+    assert _attached_findings(s2) == twin_findings

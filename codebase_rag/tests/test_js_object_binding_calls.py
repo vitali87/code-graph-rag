@@ -261,7 +261,8 @@ def test_bound_object_member_calls_resolve_exact(
     }
     assert _targets(calls, "dup.useA") == {"dup.go": cs.EdgeResolution.EXACT}
     ((b_callee, b_res),) = _targets(calls, "dup.useB").items()
-    assert b_callee.startswith("dup.go@") and b_res == cs.EdgeResolution.EXACT
+    assert b_callee.startswith("dup.go@")
+    assert b_res == cs.EdgeResolution.EXACT
 
     # Aliased export reaches `publicApi`, not the unexported `const api`.
     exported_exact = [
@@ -269,7 +270,8 @@ def test_bound_object_member_calls_resolve_exact(
         for callee, res in _targets(calls, "exporteduse.viaExport").items()
         if res == cs.EdgeResolution.EXACT
     ]
-    assert len(exported_exact) == 1 and exported_exact[0].startswith("exported.run@")
+    assert len(exported_exact) == 1
+    assert exported_exact[0].startswith("exported.run@")
 
 
 def test_unbound_keys_nested_objects_and_sibling_blocks(

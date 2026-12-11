@@ -129,9 +129,11 @@ def test_non_stack_memgraph_and_other_backends_stay_embedded(
         monkeypatch.setattr(settings, "MEMGRAPH_HOST", host)
         monkeypatch.setattr(settings, "MEMGRAPH_PORT", port)
         kwargs, messages = _client_kwargs_logged("INFO")
-        assert kwargs == _embedded() and open_qdrant.paths == []
+        assert kwargs == _embedded()
+        assert open_qdrant.paths == []
         said = " ".join(messages)
-        assert f"{host}:{port}" in said and "QDRANT_URL" in said
+        assert f"{host}:{port}" in said
+        assert "QDRANT_URL" in said
 
     # SQLite and Neo4j backends never auto-adopt stack Qdrant or call Docker, unless explicit QDRANT_URL.
     monkeypatch.setattr(settings, "MEMGRAPH_HOST", "localhost")
@@ -141,7 +143,9 @@ def test_non_stack_memgraph_and_other_backends_stay_embedded(
         monkeypatch.setattr(settings, "GRAPH_BACKEND", backend)
         monkeypatch.setattr(settings, "QDRANT_URL", None)
         kwargs, messages = _client_kwargs_logged("INFO")
-        assert kwargs == _embedded() and open_qdrant.paths == [] and compose.calls == []
+        assert kwargs == _embedded()
+        assert open_qdrant.paths == []
+        assert compose.calls == []
         assert f"GRAPH_BACKEND={backend}" in " ".join(messages)
 
         monkeypatch.setattr(settings, "QDRANT_URL", _bundled(open_qdrant.port)["url"])
@@ -191,7 +195,8 @@ def test_multi_address_resolution_and_udp_mapping(
         compose.memgraph_published = published
         _machine(monkeypatch, order, listening={"::1", stack_cs.LOOPBACK_HOST})
         monkeypatch.setattr(settings, "MEMGRAPH_HOST", host)
-        assert _client_kwargs() == _embedded() and open_qdrant.paths == []
+        assert _client_kwargs() == _embedded()
+        assert open_qdrant.paths == []
 
     # Free ::1 falls through to 127.0.0.1; dual-stack wildcard serves ::1.
     for host, published, order, listening in [
@@ -208,12 +213,14 @@ def test_multi_address_resolution_and_udp_mapping(
     compose.memgraph_published = [_STACK_BOLT]
     _machine(monkeypatch, [_V4, _V6], listening={"::1"})
     monkeypatch.setattr(settings, "MEMGRAPH_HOST", "localhost")
-    assert _client_kwargs() == _embedded() and open_qdrant.paths == []
+    assert _client_kwargs() == _embedded()
+    assert open_qdrant.paths == []
 
     compose.memgraph_protocol = "udp"
     _machine(monkeypatch, [_V4], listening={stack_cs.LOOPBACK_HOST})
     monkeypatch.setattr(settings, "MEMGRAPH_HOST", stack_cs.LOOPBACK_HOST)
-    assert _client_kwargs() == _embedded() and open_qdrant.paths == []
+    assert _client_kwargs() == _embedded()
+    assert open_qdrant.paths == []
 
 
 @pytest.mark.usefixtures("stack_home")

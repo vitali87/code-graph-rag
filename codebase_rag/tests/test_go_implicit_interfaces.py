@@ -1099,8 +1099,9 @@ def test_rename_guessed_proven_and_cross_module_hierarchies(
     _write(ren_dir, "shapes.go", RENAMED)
     graph = _rename_index(ren_dir, MagicMock())
     pkg = f"{graph.project}.shapes"
+    _arg_1 = _query(graph)
     with pytest.raises(RenameRefused):
-        rename(ren_dir, _query(graph), graph.project, f"{pkg}.Square.Area", "Size")
+        rename(ren_dir, _arg_1, graph.project, f"{pkg}.Square.Area", "Size")
     assert (ren_dir / "shapes.go").read_text(encoding="utf-8") == RENAMED
     report = rename(
         ren_dir,
@@ -1138,10 +1139,9 @@ def test_rename_guessed_proven_and_cross_module_hierarchies(
     assert _edges(gg_ing, cs.RelationshipType.OVERRIDES)[
         (f"{gg_pkg}.Name.Get", f"{gg_pkg}.Getter.Get")
     ] == {cs.KEY_RESOLUTION: cs.EdgeResolution.HEURISTIC}
+    _arg_1 = _query(gg_graph)
     with pytest.raises(RenameRefused):
-        rename(
-            gg_dir, _query(gg_graph), gg_graph.project, f"{gg_pkg}.Name.Get", "Fetch"
-        )
+        rename(gg_dir, _arg_1, gg_graph.project, f"{gg_pkg}.Name.Get", "Fetch")
     assert (gg_dir / "app.go").read_text(encoding="utf-8") == GUESSED_GETTER
     gg_report = rename(
         gg_dir,
@@ -1232,8 +1232,9 @@ def test_rename_guessed_proven_and_cross_module_hierarchies(
         _two_modules(two_dir, patch)
         two_graph = _rename_index(two_dir, MagicMock())
         target = f"{two_graph.project}.a.I1.M"
+        _arg_1 = _query(two_graph)
         with pytest.raises(RenameRefused):
-            rename(two_dir, _query(two_graph), two_graph.project, target, "N")
+            rename(two_dir, _arg_1, two_graph.project, target, "N")
         assert (two_dir / "a.go").read_text(encoding="utf-8") == MODULE_A
         assert (two_dir / "modb" / "b.go").read_text(encoding="utf-8") == MODULE_B
         two_report = rename(

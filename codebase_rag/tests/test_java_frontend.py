@@ -76,7 +76,8 @@ def test_parse_payload_defaults_and_wheel_packaging() -> None:
         '{"calls": {}}',
     ):
         empty = _parse_payload(bad)
-        assert empty.call_sites == {} and empty.external_sites == set(), bad
+        assert empty.call_sites == {}, bad
+        assert empty.external_sites == set(), bad
 
     partial = _parse_payload(
         '{"calls": [{"file": "A.java", "line": "x", "col": 8, "name": "h",'
@@ -126,7 +127,8 @@ def test_compile_tool_staging_failure_timeout_and_success(
         java_frontend_module.subprocess, "run", _staging_writer(returncode=1)
     )
     assert _compile_tool("javac", c1, o1) is False
-    assert p1.read_bytes() == b"good" and not (c1 / "staging").exists()
+    assert p1.read_bytes() == b"good"
+    assert not (c1 / "staging").exists()
 
     # Timed-out build preserves cache and cleans staging.
     c2, o2, p2 = _seeded_cache(tmp_path, "timeout")
@@ -138,7 +140,8 @@ def test_compile_tool_staging_failure_timeout_and_success(
 
     monkeypatch.setattr(java_frontend_module.subprocess, "run", timeout_run)
     assert _compile_tool("javac", c2, o2) is False
-    assert p2.read_bytes() == b"good" and not (c2 / "staging").exists()
+    assert p2.read_bytes() == b"good"
+    assert not (c2 / "staging").exists()
 
     # Successful build publishes new cache and removes staging.
     c3, o3, p3 = _seeded_cache(tmp_path, "ok")
@@ -146,7 +149,8 @@ def test_compile_tool_staging_failure_timeout_and_success(
         java_frontend_module.subprocess, "run", _staging_writer(returncode=0)
     )
     assert _compile_tool("javac", c3, o3) is True
-    assert p3.read_bytes() == b"partial" and not (c3 / "staging").exists()
+    assert p3.read_bytes() == b"partial"
+    assert not (c3 / "staging").exists()
 
 
 @pytest.mark.skipif(
@@ -164,7 +168,8 @@ def test_javac_frontend_attribution_annotations_and_utf8(tmp_path: Path) -> None
         for key, site in f1.call_sites.items()
         if key[0] == caller and key[3] == "handle"
     }
-    assert targets[10] == (widget, 8) and targets[11] == (widget, 4)
+    assert targets[10] == (widget, 8)
+    assert targets[11] == (widget, 4)
     assert {"add", "valueOf"} <= {key[3] for key in f1.external_sites}
     assert not {key for key in f1.call_sites if key in f1.external_sites}
 

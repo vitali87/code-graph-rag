@@ -27,13 +27,14 @@ def test_clean_cypher_response_formatting() -> None:
 
     fenced = "```cypher\nMATCH (n:Function)-[:CALLS]->(m:Function)\nWHERE n.name = 'main'\nRETURN m.name\n```"
     cleaned = _clean_cypher_response(fenced)
-    assert (
-        cleaned.startswith("MATCH") and cleaned.endswith(";") and "```" not in cleaned
-    )
+    assert cleaned.startswith("MATCH")
+    assert cleaned.endswith(";")
+    assert "```" not in cleaned
     multiline = _clean_cypher_response(
         "MATCH (n)\nWHERE n.type = 'class'\nRETURN n.name"
     )
-    assert multiline.endswith(";") and "MATCH" in multiline
+    assert multiline.endswith(";")
+    assert "MATCH" in multiline
 
 
 @pytest.mark.asyncio
@@ -105,7 +106,8 @@ def test_create_rag_orchestrator_tools_and_error() -> None:
         orch_agent = mock_agent[None, str | DeferredToolRequests]
         orch_agent.assert_called_once()
         assert orch_agent.call_args.kwargs["tools"] == tools
-        assert agent is not None and prompt == "System prompt"
+        assert agent is not None
+        assert prompt == "System prompt"
 
         mock_get_provider.side_effect = Exception("Config error")
         with pytest.raises(ex.LLMGenerationError):

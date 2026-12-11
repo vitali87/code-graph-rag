@@ -299,7 +299,8 @@ def test_snapshot_oracle_and_reingest_matches_clean_index(tmp_path: Path) -> Non
 
     both = _snapshot(build([{"line": 10}, {"line": 10, "col": 4}]))
     one = _snapshot(build([{"line": 10, "col": 4}]))
-    assert both != one and one[1] < both[1]
+    assert both != one
+    assert one[1] < both[1]
 
     edits: list[tuple[str, Edit]] = [
         *SINGLE_EDITS.items(),
@@ -392,8 +393,9 @@ def test_same_stem_siblings_walk_order_and_rehydration(tmp_path: Path) -> None:
         return real_fetch(query, params)
 
     st_abort.fetch_all = failing  # type: ignore[method-assign]
+    _target = _updater(st_abort, r_abort, project="sib")
     with pytest.raises(ReingestAborted, match="module paths could not be read") as info:
-        _updater(st_abort, r_abort, project="sib").reingest(["util.ts"])
+        _target.reingest(["util.ts"])
     assert isinstance(info.value.__cause__, RuntimeError)
     assert _snapshot(st_abort) == snap_before
 
@@ -412,10 +414,8 @@ def test_same_stem_siblings_walk_order_and_rehydration(tmp_path: Path) -> None:
     _write(r_forget, "main.py", "def go():\n    return 1\n")
     u_f = _updater(st_f, r_forget, project="sib")
     u_f.reingest(["main.py"], deleted=["util.py"])
-    assert (
-        "sib.util" not in u_f.known_module_paths()
-        and "sib.main" in u_f.known_module_paths()
-    )
+    assert "sib.util" not in u_f.known_module_paths()
+    assert "sib.main" in u_f.known_module_paths()
 
     # Reparses in canonical walk order across directories.
     r_order = tmp_path / "order"
@@ -435,7 +435,8 @@ def test_same_stem_siblings_walk_order_and_rehydration(tmp_path: Path) -> None:
     u_o._reingest_delete = spy  # type: ignore[method-assign]
     shuffled = [layout[i] for i in (3, 0, 5, 2, 1, 4)]
     u_o.reingest(shuffled)
-    assert seen == [k for k in walk_order if k in set(layout)] and seen != shuffled
+    assert seen == [k for k in walk_order if k in set(layout)]
+    assert seen != shuffled
 
 
 def test_hash_cache_publish_safety_backdating_and_symlink_replacement(
@@ -482,9 +483,8 @@ def test_hash_cache_publish_safety_backdating_and_symlink_replacement(
             warns = _warnings_during(lambda: up.reingest(ch, deleted=dl))
         assert any("Failed to save hash cache" in w and cause in w for w in warns)
         assert not any("Could not publish" in w for w in warns)
-        assert (
-            cache.read_bytes() == before_bytes and cache.stat().st_mtime == before_mtime
-        )
+        assert cache.read_bytes() == before_bytes
+        assert cache.stat().st_mtime == before_mtime
         _updater(stp, rp).run(force=False)
         assert _snapshot(stp) == _clean_index(rp)
 
@@ -518,9 +518,8 @@ def test_hash_cache_publish_safety_backdating_and_symlink_replacement(
             warns = _warnings_during(lambda: uc.reingest(ch, deleted=dl))
         assert any("Could not publish" in w for w in warns)
         if unlink_fails:
-            assert cache.exists() and any(
-                "Could not remove" in w and "EPERM unlink" in w for w in warns
-            )
+            assert cache.exists()
+            assert any("Could not remove" in w and "EPERM unlink" in w for w in warns)
         else:
             assert not cache.exists()
 
@@ -579,7 +578,8 @@ def test_hash_cache_publish_safety_backdating_and_symlink_replacement(
         c5.symlink_to(target)
         ch5, dl5 = _edit_add(r5)
         u5.reingest(ch5, deleted=dl5)
-        assert target.read_text(encoding="utf-8") == orig and not c5.is_symlink()
+        assert target.read_text(encoding="utf-8") == orig
+        assert not c5.is_symlink()
 
 
 def test_type_annotation_edges_replaced_and_preserved_across_reingest(
@@ -634,7 +634,8 @@ def test_type_annotation_edges_replaced_and_preserved_across_reingest(
         if fresh:
             u2 = _updater(st2, r2)
         rep = u2.reingest(["types_.py"])
-        assert rep.affected == () and _snapshot(st2) == _clean_index(r2)
+        assert rep.affected == ()
+        assert _snapshot(st2) == _clean_index(r2)
 
 
 def test_reporting_refusals_ignore_rules_noop_and_inbound_abort(tmp_path: Path) -> None:
@@ -681,11 +682,9 @@ def test_reporting_refusals_ignore_rules_noop_and_inbound_abort(tmp_path: Path) 
 
     ch, _ = _edit_rename(root)
     rep = updater.reingest(ch)
-    assert (
-        rep.reparsed == ("pkg/util.py",)
-        and rep.affected == ("pkg/app.py",)
-        and rep.elapsed_ms > 0
-    )
+    assert rep.reparsed == ("pkg/util.py",)
+    assert rep.affected == ("pkg/app.py",)
+    assert rep.elapsed_ms > 0
 
     # Ignore rules skip ignored dirs, suffixes, and cli excludes on both `paths` and `deleted`.
     r_ign = tmp_path / "ign" / PROJECT
@@ -702,9 +701,8 @@ def test_reporting_refusals_ignore_rules_noop_and_inbound_abort(tmp_path: Path) 
                 if via_deleted
                 else u_ign.reingest([rel])
             )
-            assert r_skip.skipped == (rel,) and not (
-                r_skip.reparsed or r_skip.affected or r_skip.removed
-            )
+            assert r_skip.skipped == (rel,)
+            assert not (r_skip.reparsed or r_skip.affected or r_skip.removed)
     assert _snapshot(st_ign) == snap_ign
 
 
@@ -719,7 +717,8 @@ def test_reappeared_deleted_path_and_directory_replacement_races(
         updater.run(force=True)
         _write(root, "pkg/util.py", "def helper():\n    return 99\n")
         report = updater.reingest(changed, deleted=["pkg/util.py"])
-        assert report.removed == () and "pkg/util.py" in report.reparsed
+        assert report.removed == ()
+        assert "pkg/util.py" in report.reparsed
         assert (
             cs.NodeLabel.FUNCTION.value,
             f"{PROJECT}.pkg.util.helper",
@@ -870,7 +869,8 @@ def test_scoped_call_pass_deletes_secondary_tier_and_non_code_files(
     u.factory.call_processor.reset_resolution_caches()
     u._process_function_calls(only={r_sub / "pkg/app.py"})
     scoped = {e for e in st.edges if e[2] == cs.RelationshipType.CALLS.value}
-    assert scoped and scoped == {e for e in before if e[1] == f"{PROJECT}.pkg.app.run"}
+    assert scoped
+    assert scoped == {e for e in before if e[1] == f"{PROJECT}.pkg.app.run"}
 
     # Project-scoped Module delete, abs-path File delete, secondary tier, parse-once, non-code File.
     repo = tmp_path / "contract"
@@ -958,7 +958,8 @@ def test_cpp_reingest_keeps_deferred_relationships(tmp_path: Path) -> None:
                 and (e[3], e[4]) in known
             )
 
-        assert _def(actual) == _def(before) and known <= actual[0], edited
+        assert _def(actual) == _def(before), edited
+        assert known <= actual[0], edited
 
 
 def test_mount_prefix_edits_reemit_and_rehydrate_nested_routers(tmp_path: Path) -> None:

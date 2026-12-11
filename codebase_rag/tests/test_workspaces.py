@@ -72,11 +72,13 @@ def test_workspace_storage_crud_and_windows_paths(tmp_path: Path) -> None:
     repo_b.mkdir()
     cfg_a, wr_a = add_repo("alpha", str(repo_a))
     assert wr_a.path == str(repo_a.resolve())
-    assert wr_a.project_name.startswith("some_repo__") and wr_a.project_named is False
+    assert wr_a.project_name.startswith("some_repo__")
+    assert wr_a.project_named is False
     assert cfg_a.repos[0].project_name == wr_a.project_name
 
     _, wr_b = add_repo("alpha", str(repo_b), project_name="custom_name")
-    assert wr_b.project_name == "custom_name" and wr_b.project_named is True
+    assert wr_b.project_name == "custom_name"
+    assert wr_b.project_named is True
 
     with pytest.raises(WorkspaceError):
         add_repo("alpha", str(tmp_path / "does_not_exist"))
@@ -91,7 +93,8 @@ def test_workspace_storage_crud_and_windows_paths(tmp_path: Path) -> None:
 
 def test_workspace_cli_commands(tmp_path: Path) -> None:
     res = runner.invoke(app, ["workspace", "list"])
-    assert res.exit_code == 0 and "no workspaces" in res.output.lower()
+    assert res.exit_code == 0
+    assert "no workspaces" in res.output.lower()
 
     assert runner.invoke(app, ["workspace", "create", "mono"]).exit_code == 0
     assert "mono" in runner.invoke(app, ["workspace", "list"]).output
@@ -100,7 +103,8 @@ def test_workspace_cli_commands(tmp_path: Path) -> None:
     repo_dir = tmp_path / "the_repo"
     repo_dir.mkdir()
     add_res = runner.invoke(app, ["workspace", "add-repo", "mono", str(repo_dir)])
-    assert add_res.exit_code == 0 and str(repo_dir.resolve()) in add_res.output
+    assert add_res.exit_code == 0
+    assert str(repo_dir.resolve()) in add_res.output
     assert (
         str(repo_dir.resolve())
         in runner.invoke(app, ["workspace", "show", "mono"]).output

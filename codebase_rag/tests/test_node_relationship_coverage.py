@@ -35,11 +35,11 @@ def test_all_node_labels_and_types_have_valid_constraints() -> None:
 
 def test_all_supported_languages_have_specs_metadata_and_extensions() -> None:
     for lang in SupportedLanguage:
-        assert lang in LANGUAGE_METADATA and LANGUAGE_METADATA[lang].status is not None
+        assert lang in LANGUAGE_METADATA
+        assert LANGUAGE_METADATA[lang].status is not None
         spec = LANGUAGE_SPECS.get(lang)
-        assert spec is not None and spec.file_extensions, (
-            f"Missing spec/exts for {lang}"
-        )
+        assert spec is not None, f"Missing spec/exts for {lang}"
+        assert spec.file_extensions, f"Missing spec/exts for {lang}"
         assert spec.function_node_types is not None
         assert spec.class_node_types is not None
         assert spec.module_node_types is not None
@@ -110,8 +110,10 @@ def test_all_relationship_types_flush_including_siteless_two_query_path() -> Non
         )
         ingestor.flush_relationships()
         queries = [c.args[0] for c in mock_cursor.execute.call_args_list]
-        assert len(queries) == 2 and not any("MERGE" in q for q in queries), queries
-        assert "IS NULL" in queries[0] and "CREATE" in queries[1], queries
+        assert len(queries) == 2, queries
+        assert not any("MERGE" in q for q in queries), queries
+        assert "IS NULL" in queries[0], queries
+        assert "CREATE" in queries[1], queries
         assert ingestor._rel_count == 0
 
 

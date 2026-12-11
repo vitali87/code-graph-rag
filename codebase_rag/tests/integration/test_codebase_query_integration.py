@@ -144,7 +144,8 @@ class TestQueryToolInputsAndStructure:
         ):
             result = await tool.function(natural_language_query=prompt)
             assert isinstance(result, QueryGraphData)
-            assert result.query_used is not None and result.summary is not None
+            assert result.query_used is not None
+            assert result.summary is not None
             assert result.results[0]["count"] == 42
             assert result.results[0]["active"] is True
             assert result.results[0]["ratio"] == 3.14

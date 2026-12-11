@@ -77,11 +77,9 @@ def test_cpuprofile_edges_counts_filtering_deep_trees_and_case_rules(
     count = _convert_raw(tmp_path, _profile(tmp_path), workload="suite")
     hdr, recs = read_trace_file(tmp_path / "out.jsonl")
     recs = list(recs)
-    assert (
-        hdr.language == cs.TRACE_LANGUAGE_JS
-        and hdr.repo_root == str(tmp_path)
-        and count == len(recs)
-    )
+    assert hdr.language == cs.TRACE_LANGUAGE_JS
+    assert hdr.repo_root == str(tmp_path)
+    assert count == len(recs)
     edges = {(r.caller.qualname, r.callee.qualname): r for r in recs}
 
     # 1-based lines, subtree counts, module toplevel, walked-through node:internal, excluded node_modules, workload.
@@ -93,7 +91,8 @@ def test_cpuprofile_edges_counts_filtering_deep_trees_and_case_rules(
         10,
         7,
     )
-    assert (cs.TRACE_QUALNAME_MODULE, "runAll") in edges and (
+    assert (cs.TRACE_QUALNAME_MODULE, "runAll") in edges
+    assert (
         "runAll",
         "callback",
     ) in edges
@@ -250,7 +249,8 @@ def test_cpuprofile_containment_size_cap_and_fifo_security(
             ),
         ]
     }
-    assert _convert_raw(tmp_path, attack, repo_root=repo) == 0 and seen == []
+    assert _convert_raw(tmp_path, attack, repo_root=repo) == 0
+    assert seen == []
 
     # Oversized profile and POSIX FIFO are refused.
     with monkeypatch.context() as mp:

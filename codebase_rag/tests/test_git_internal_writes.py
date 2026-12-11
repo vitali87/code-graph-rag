@@ -81,7 +81,8 @@ def test_file_writer_editor_and_transaction_refuse_git_internals(repo: Path) -> 
     for relative in (".git/config", ".git/hooks/pre-commit"):
         before = (repo / relative).read_bytes() if (repo / relative).exists() else None
         res = asyncio.run(writer.create_file(relative, "x"))
-        assert not res.success and ".git" in (res.error_message or "")
+        assert not res.success
+        assert ".git" in (res.error_message or "")
         assert (
             (repo / relative).read_bytes() if (repo / relative).exists() else None
         ) == before

@@ -148,7 +148,8 @@ def test_nonlocal_tuple_unpacking_binds_only_declared_names(tmp_path: Path) -> N
     )
     assert maps["all_nonlocal"]["a"] == "Widget"
     assert maps["all_nonlocal"]["b"] == "Banner"
-    assert "a" not in maps["plain_nested"] and "b" not in maps["plain_nested"]
+    assert "a" not in maps["plain_nested"]
+    assert "b" not in maps["plain_nested"]
     assert maps["mixed_nonlocal"]["a"] == "Widget"
     assert "b" not in maps["mixed_nonlocal"]
 

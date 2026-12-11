@@ -144,24 +144,30 @@ def test_cwd_and_repo_path_select_checkout_project(
 ) -> None:
     monkeypatch.chdir(checkout)
     code, out = _run(["dead-code", "--format", "json"])
-    assert code == 0 and _scanned(dead_code_scan) == click_project, out
+    assert code == 0, out
+    assert _scanned(dead_code_scan) == click_project, out
     code, out = _run(["duplicates", "--format", "json"])
-    assert code == 0 and _scanned(duplicates_scan) == click_project, out
+    assert code == 0, out
+    assert _scanned(duplicates_scan) == click_project, out
 
     dead_code_scan.reset_mock()
     duplicates_scan.reset_mock()
     monkeypatch.chdir(tmp_path)
 
     code, out = _run(["dead-code", "--repo-path", str(checkout)])
-    assert code == 0 and _scanned(dead_code_scan) == click_project, out
+    assert code == 0, out
+    assert _scanned(dead_code_scan) == click_project, out
     code, out = _run(["duplicates", "--repo-path", str(checkout)])
-    assert code == 0 and _scanned(duplicates_scan) == click_project, out
+    assert code == 0, out
+    assert _scanned(duplicates_scan) == click_project, out
     code, out = _run(["stats", "--repo-path", str(checkout)])
-    assert code == 0 and _stats_scope(ingestor) == [click_project], out
+    assert code == 0, out
+    assert _stats_scope(ingestor) == [click_project], out
     code, out = _run(
         ["export", "-o", str(tmp_path / "g.json"), "--repo-path", str(checkout)]
     )
-    assert code == 0 and _export_scope(exported) == [click_project], out
+    assert code == 0, out
+    assert _export_scope(exported) == [click_project], out
 
     cache = state_file(checkout, cs.HASH_CACHE_FILENAME)
     cache.write_text(json.dumps({"a.py": "abc"}))
@@ -185,25 +191,30 @@ def test_project_option_across_commands_and_help_spelling(
         duplicates_scan.reset_mock()
         ingestor.delete_project.reset_mock()
         code, out = _run(["dead-code", flag, COBRA])
-        assert code == 0 and _scanned(dead_code_scan) == COBRA, out
+        assert code == 0, out
+        assert _scanned(dead_code_scan) == COBRA, out
         code, out = _run(["duplicates", flag, COBRA])
-        assert code == 0 and _scanned(duplicates_scan) == COBRA, out
+        assert code == 0, out
+        assert _scanned(duplicates_scan) == COBRA, out
         code, out = _run(["delete-project", flag, COBRA])
         assert code == 0, out
         ingestor.delete_project.assert_called_once_with(COBRA)
 
     code, out = _run(["stats", "-p", ACME, "--project", COBRA])
-    assert code == 0 and _stats_scope(ingestor) == [ACME, COBRA], out
+    assert code == 0, out
+    assert _stats_scope(ingestor) == [ACME, COBRA], out
     code, out = _run(
         ["export", "-o", str(tmp_path / "g.json"), "-p", ACME, "--project", COBRA]
     )
-    assert code == 0 and _export_scope(exported) == [ACME, COBRA], out
+    assert code == 0, out
+    assert _export_scope(exported) == [ACME, COBRA], out
 
     with patch("codebase_rag.cli_runtime.connect_memgraph", return_value=ingestor):
         res = ClickRunner().invoke(
             graph_cli, ["resolve", "f", "-p", ACME, "--repo-path", str(checkout)]
         )
-        assert res.exit_code == 0 and json.loads(res.stdout) == [], res.output
+        assert res.exit_code == 0, res.output
+        assert json.loads(res.stdout) == [], res.output
 
     with patch("codebase_rag.cli.load_parsers", return_value=({}, {})):
         chk = CliRunner().invoke(
@@ -226,8 +237,10 @@ def test_project_option_across_commands_and_help_spelling(
     ):
         code, out = _run(["help", *command])
         assert code == 0, (command, out)
-        assert "--project" in out and re.search(r"(?<![\w-])-p\b", out), (command, out)
-        assert "--project-name" not in out and "--name" not in out, (command, out)
+        assert "--project" in out, (command, out)
+        assert re.search(r"(?<![\w-])-p\b", out), (command, out)
+        assert "--project-name" not in out, (command, out)
+        assert "--name" not in out, (command, out)
 
 
 def test_refusals_suggest_close_matches(
@@ -244,28 +257,35 @@ def test_refusals_suggest_close_matches(
     elsewhere.mkdir(parents=True)
     monkeypatch.chdir(elsewhere)
     code, out = _run(["dead-code"])
-    assert code == 1 and f"No project is indexed for {elsewhere.resolve()}" in out
-    assert f"Did you mean: {click_project}" in out and ACME not in out
+    assert code == 1
+    assert f"No project is indexed for {elsewhere.resolve()}" in out
+    assert f"Did you mean: {click_project}" in out
+    assert ACME not in out
     dead_code_scan.assert_not_called()
 
     code, out = _run(["duplicates", "-p", "click"])
-    assert code == 1 and "Project 'click' is not indexed" in out
-    assert f"Did you mean: {click_project}" in out and ACME not in out
+    assert code == 1
+    assert "Project 'click' is not indexed" in out
+    assert f"Did you mean: {click_project}" in out
+    assert ACME not in out
     duplicates_scan.assert_not_called()
 
     named = tmp_path / "shop-checkout"
     named.mkdir()
     roots["shop"] = str(named)
     code, out = _run(["delete-project", "--repo-path", str(named)])
-    assert code == 1 and f"No project is indexed for {named.resolve()}" in out
+    assert code == 1
+    assert f"No project is indexed for {named.resolve()}" in out
     assert "Did you mean: shop" in out
     ingestor.delete_project.assert_not_called()
     embeddings.assert_not_called()
 
     typo = click_project[:-1] + ("1" if click_project[-1] != "1" else "2")
     code, out = _run(["stats", "-p", typo])
-    assert code == 1 and f"Not indexed: {typo}." in out
-    assert f"Did you mean: {click_project}" in out and ACME not in out
+    assert code == 1
+    assert f"Not indexed: {typo}." in out
+    assert f"Did you mean: {click_project}" in out
+    assert ACME not in out
     assert _stats_scope(ingestor) is None
 
 
@@ -280,7 +300,8 @@ def test_explicit_precedence_and_conflicting_aliases(
 ) -> None:
     monkeypatch.chdir(checkout)
     code, out = _run(["dead-code", "-p", COBRA])
-    assert code == 0 and _scanned(dead_code_scan) == COBRA, out
+    assert code == 0, out
+    assert _scanned(dead_code_scan) == COBRA, out
 
     code, out = _run(["delete-project", "-p", COBRA, "--repo-path", str(checkout)])
     assert code == 0, out
@@ -289,7 +310,8 @@ def test_explicit_precedence_and_conflicting_aliases(
     unindexed = tmp_path / "unindexed"
     unindexed.mkdir()
     code, out = _run(["duplicates", "--repo-path", str(unindexed)])
-    assert code == 1 and f"No project is indexed for {unindexed.resolve()}" in out
+    assert code == 1
+    assert f"No project is indexed for {unindexed.resolve()}" in out
     duplicates_scan.assert_not_called()
 
     for command, alias in (
@@ -299,7 +321,9 @@ def test_explicit_precedence_and_conflicting_aliases(
     ):
         ingestor.connect.reset_mock()
         code, out = _run([*command, "-p", ACME, alias, COBRA])
-        assert code == 1 and ACME in out and COBRA in out
+        assert code == 1
+        assert ACME in out
+        assert COBRA in out
         ingestor.connect.assert_not_called()
 
 
@@ -351,18 +375,23 @@ def test_outside_any_indexed_repo_rules(
     monkeypatch.chdir(outside)
 
     code, out = _run(["duplicates"])
-    assert code == 1 and f"No project is indexed for {outside.resolve()}" in out
-    assert ACME in out and COBRA in out
+    assert code == 1
+    assert f"No project is indexed for {outside.resolve()}" in out
+    assert ACME in out
+    assert COBRA in out
     duplicates_scan.assert_not_called()
 
     stats_code, stats_out = _run(["stats"])
     export_code, export_out = _run(["export", "-o", str(tmp_path / "g.json")])
-    assert stats_code == 0 and _stats_scope(ingestor) is None, stats_out
-    assert export_code == 0 and _export_scope(exported) == [], export_out
+    assert stats_code == 0, stats_out
+    assert _stats_scope(ingestor) is None, stats_out
+    assert export_code == 0, export_out
+    assert _export_scope(exported) == [], export_out
 
     roots.clear()
     code, out = _run(["dead-code"])
-    assert code == 1 and "cgr start --update-graph" in out
+    assert code == 1
+    assert "cgr start --update-graph" in out
     dead_code_scan.assert_not_called()
 
     roots[ACME] = "/srv/acme"
@@ -371,12 +400,14 @@ def test_outside_any_indexed_repo_rules(
     dead_code_scan.assert_not_called()
 
     code, out = _run(["dead-code"])
-    assert code == 0 and _scanned(dead_code_scan) == ACME, out
+    assert code == 0, out
+    assert _scanned(dead_code_scan) == ACME, out
 
     monkeypatch.chdir(checkout)
     ingestor.connect.reset_mock()
     code, out = _run(["delete-project"])
-    assert code == 1 and "--project" in out
+    assert code == 1
+    assert "--project" in out
     ingestor.connect.assert_not_called()
     ingestor.delete_project.assert_not_called()
 

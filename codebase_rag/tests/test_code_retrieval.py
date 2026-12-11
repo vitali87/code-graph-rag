@@ -22,11 +22,13 @@ async def test_retriever_init_query_not_found_and_ingestor_error() -> None:
     assert missing.error_message == "Entity not found in graph."
     assert missing.qualified_name == "module.func"
     query, params = mock_ingestor.fetch_all.call_args[0][:2]
-    assert "qualified_name" in query and params == {"qn": "module.func"}
+    assert "qualified_name" in query
+    assert params == {"qn": "module.func"}
 
     mock_ingestor.fetch_all.side_effect = RuntimeError("Database error")
     err = await retriever.find_code_snippet("module.func")
-    assert err.found is False and err.error_message is not None
+    assert err.found is False
+    assert err.error_message is not None
     assert "Database error" in err.error_message
 
 
@@ -40,7 +42,8 @@ async def test_find_code_snippet_rejects_bad_paths_and_missing_lines() -> None:
             {"path": bad_path, "start": 1, "end": 1, "name": "func"}
         ]
         res = await retriever.find_code_snippet("module.func")
-        assert res.found is False and res.error_message is not None
+        assert res.found is False
+        assert res.error_message is not None
         assert "missing location data" in res.error_message, bad_path
 
     for row in (
@@ -75,22 +78,20 @@ async def test_find_code_snippet_rejects_invalid_ranges_and_root_escape(
             {"path": "module.py", "start": start_line, "end": end_line, "name": "func"}
         ]
         res = await retriever.find_code_snippet("module.func")
-        assert res.found is False and res.source_code == ""
-        assert (
-            res.error_message is not None
-            and "missing location data" in res.error_message
-        )
+        assert res.found is False
+        assert res.source_code == ""
+        assert res.error_message is not None
+        assert "missing location data" in res.error_message
 
     for bad_path in (str(outside_file), "../outside.py"):
         mock_ingestor.fetch_all.return_value = [
             {"path": bad_path, "start": 1, "end": 1, "name": "func"}
         ]
         res = await retriever.find_code_snippet("module.func")
-        assert res.found is False and res.source_code == ""
-        assert (
-            res.error_message is not None
-            and "missing location data" in res.error_message
-        )
+        assert res.found is False
+        assert res.source_code == ""
+        assert res.error_message is not None
+        assert "missing location data" in res.error_message
 
 
 @pytest.mark.asyncio
@@ -106,7 +107,8 @@ async def test_create_code_retrieval_tool_wiring() -> None:
         )
     )
     tool = create_code_retrieval_tool(mock_retriever)
-    assert tool is not None and tool.description is not None
+    assert tool is not None
+    assert tool.description is not None
     assert "qualified name" in tool.description.lower()
     result = await tool.function("test.func")
     mock_retriever.find_code_snippet.assert_called_once_with("test.func")

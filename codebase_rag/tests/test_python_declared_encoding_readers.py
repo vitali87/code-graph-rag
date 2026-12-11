@@ -68,7 +68,8 @@ def test_renaming_ascii_non_ascii_and_unencodable_in_latin1_module(
     assert "+def main_menu():" in preview.diff, preview.diff
     _rename(r1, g1, f"{g1.project}.menu.menu", "main_menu", False)
     text = _on_disk(r1)
-    assert "def main_menu():" in text and "def café(price):" in text
+    assert "def main_menu():" in text
+    assert "def café(price):" in text
 
     # 2) Non-ASCII identifier rename updates definition and call site cleanly.
     r2 = temp_repo / "non_ascii"
@@ -118,7 +119,8 @@ async def test_file_reader_handles_declared_undeclared_and_utf8_python(
     # Without a cookie, latin-1 bytes are invalid UTF-8 and must report an error.
     (tmp_path / "raw.py").write_bytes("x = 'café'\n".encode(_LATIN1))
     raw = await reader.read_file("raw.py")
-    assert raw.content is None and raw.error_message is not None
+    assert raw.content is None
+    assert raw.error_message is not None
 
     # Plain UTF-8 files continue reading unchanged.
     (tmp_path / "plain.py").write_text("x = 'café'\n", encoding="utf-8")

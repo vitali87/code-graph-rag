@@ -321,7 +321,8 @@ def test_reexport_and_external_spelling_disambiguation() -> None:
             changed_keys=["tests/test_client.py"],
             graph_class_qns=rivals,
         )
-        assert len(ed) == 1 and ed[0].new_bases == ()
+        assert len(ed) == 1
+        assert ed[0].new_bases == ()
 
     deep_new = build_class_changes(
         [reexp],
@@ -370,10 +371,8 @@ def test_reexport_and_external_spelling_disambiguation() -> None:
         {},
         PROJECT,
     )
-    assert (
-        "proj.pkg._client.Client.m" in prefixes
-        and "proj.pkg._client.Client" in base_qns
-    )
+    assert "proj.pkg._client.Client.m" in prefixes
+    assert "proj.pkg._client.Client" in base_qns
 
     # External <-> first-party identity transitions & mixed bases.
     ext_to_fp = build_class_changes(
@@ -418,9 +417,8 @@ def test_reexport_and_external_spelling_disambiguation() -> None:
         changed_keys=["base.py", "ext.py"],
     )
     ch_added = next(c for c in added_res if c.qn == "proj.ext.Child")
-    assert ch_added.old_bases == ("foo.Bar",) and ch_added.new_bases == (
-        "proj.foo.Bar",
-    )
+    assert ch_added.old_bases == ("foo.Bar",)
+    assert ch_added.new_bases == ("proj.foo.Bar",)
 
     mixed = _scanned(
         "ext.py",
@@ -464,7 +462,8 @@ def test_subclass_targets_method_union_components_and_descendants() -> None:
         {},
         PROJECT,
     )
-    assert tp_prefixes == set() and tp_bases == set()
+    assert tp_prefixes == set()
+    assert tp_bases == set()
 
     u_prefixes, _ = dispatch_target_prefixes(
         [
@@ -570,7 +569,8 @@ def test_protocol_conformance_removal_and_inherited_method_owners() -> None:
         {"proj.lib.ClientProtocol": {"get", "set"}},
         PROJECT,
     )
-    assert "proj.real.Client.get" in named_p and "proj.real.Client.set" not in named_p
+    assert "proj.real.Client.get" in named_p
+    assert "proj.real.Client.set" not in named_p
 
     rem_p, _ = dispatch_target_prefixes(
         [_change("proj.real.Real", {"get"}, set())],
@@ -624,7 +624,8 @@ def test_protocol_named_uniqueness_across_old_and_new_states() -> None:
         proto,
         PROJECT,
     )
-    assert "proj.a.Client.get" in p1 and "proj.b.Client.get" not in p1
+    assert "proj.a.Client.get" in p1
+    assert "proj.b.Client.get" not in p1
 
     # Root base breaks named-implementer uniqueness (plus positive control).
     p_root, _ = dispatch_target_prefixes(

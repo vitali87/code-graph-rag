@@ -192,16 +192,16 @@ def test_publish_workflow_and_release_script_gate_on_crate_wheels() -> None:
 
     script = RELEASE_SCRIPT.read_text(encoding="utf-8")
     check_pos = script.index("scripts/check_cgr_graph_rs_on_pypi.py")
-    assert check_pos < script.index("git commit") and check_pos < script.index(
-        "twine upload"
-    )
+    assert check_pos < script.index("git commit")
+    assert check_pos < script.index("twine upload")
     (line,) = [
         ln
         for ln in script.splitlines()
         if "scripts/check_cgr_graph_rs_on_pypi.py" in ln
     ]
     requires = _toml(REPO_ROOT / "pyproject.toml")["project"]["requires-python"]
-    assert line.startswith("uv run --no-project ") and f'--python "{requires}"' in line
+    assert line.startswith("uv run --no-project ")
+    assert f'--python "{requires}"' in line
 
 
 def test_dockerfiles_and_fuzz_build_rust_toolchain() -> None:
@@ -211,12 +211,15 @@ def test_dockerfiles_and_fuzz_build_rust_toolchain() -> None:
     assert crate["source"] == {"directory": "rust/cgr_graph_rs"}
 
     build = (REPO_ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
-    assert "uv export --frozen" in build and '-r "$LOCKED_REQUIREMENTS"' in build
+    assert "uv export --frozen" in build
+    assert '-r "$LOCKED_REQUIREMENTS"' in build
     installs = build.count("uv pip install")
-    assert installs and build.count("-u RUSTFLAGS") == installs
+    assert installs
+    assert build.count("-u RUSTFLAGS") == installs
 
     fuzz_image = FUZZ_IMAGE.read_text(encoding="utf-8")
-    assert "CARGO_HOME=/rust" in fuzz_image and "RUSTUP_SHA256=" in fuzz_image
+    assert "CARGO_HOME=/rust" in fuzz_image
+    assert "RUSTUP_SHA256=" in fuzz_image
     assert "sha256sum -c -" in fuzz_image.split("rustup-init", 1)[1]
 
     floor_match = FUZZ_TOOLCHAIN.search(fuzz_image)
@@ -238,10 +241,8 @@ def test_path_crates_watched_by_version_check_and_uv_cache() -> None:
     crates = _path_crates()
     assert crates
     for crate in crates:
-        assert (
-            crate.is_relative_to(CRATE_DIR.resolve())
-            and (crate / "Cargo.toml").is_file()
-        )
+        assert crate.is_relative_to(CRATE_DIR.resolve())
+        assert (crate / "Cargo.toml").is_file()
 
     jobs = yaml.safe_load(WHEELS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     (step,) = [
@@ -265,4 +266,5 @@ def test_path_crates_watched_by_version_check_and_uv_cache() -> None:
     assert "src/**/*.rs" in keys
     for crate in crates:
         top = crate.relative_to(CRATE_DIR.resolve()).parts[0]
-        assert f"{top}/**/*.rs" in keys and f"{top}/**/Cargo.toml" in keys
+        assert f"{top}/**/*.rs" in keys
+        assert f"{top}/**/Cargo.toml" in keys

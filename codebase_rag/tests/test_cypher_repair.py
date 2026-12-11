@@ -88,19 +88,22 @@ async def test_rejected_query_retries_once_and_non_rejections_do_not_retry() -> 
         _REJECTED,
         _REPAIRED,
     ]
-    assert res.query_used == _REPAIRED and res.results == _ROWS
+    assert res.query_used == _REPAIRED
+    assert res.results == _ROWS
 
     tool2, _, cg2 = _tool([_OperationalError("connection refused")])
     res2 = await tool2.function(natural_language_query=_QUESTION)
     cg2.repair.assert_not_awaited()
-    assert res2.results == [] and "connection refused" in res2.summary
+    assert res2.results == []
+    assert "connection refused" in res2.summary
 
     tool3, ing3, cg3 = _tool(
         [_DatabaseError(_LIST_SORT_ERROR), _DatabaseError("still bad")]
     )
     res3 = await tool3.function(natural_language_query=_QUESTION)
     cg3.repair.assert_awaited_once()
-    assert ing3.fetch_read_only.call_count == 2 and "still bad" in res3.summary
+    assert ing3.fetch_read_only.call_count == 2
+    assert "still bad" in res3.summary
 
 
 async def test_repaired_query_keeps_project_scope_and_repair_prompt_format() -> None:
@@ -109,11 +112,9 @@ async def test_repaired_query_keeps_project_scope_and_repair_prompt_format() -> 
         [_DatabaseError(_LIST_SORT_ERROR)], repaired=unscoped, project_name="proj"
     )
     res = await tool.function(natural_language_query=_QUESTION)
-    assert (
-        ingestor.fetch_read_only.call_count == 1
-        and res.query_used == unscoped
-        and res.error
-    )
+    assert ingestor.fetch_read_only.call_count == 1
+    assert res.query_used == unscoped
+    assert res.error
 
     gen = CypherGenerator.__new__(CypherGenerator)
     with patch.object(
@@ -124,4 +125,6 @@ async def test_repaired_query_keeps_project_scope_and_repair_prompt_format() -> 
     assert request == build_cypher_repair_request(
         _QUESTION, _REJECTED, _LIST_SORT_ERROR
     )
-    assert _QUESTION in request and _REJECTED in request and _LIST_SORT_ERROR in request
+    assert _QUESTION in request
+    assert _REJECTED in request
+    assert _LIST_SORT_ERROR in request

@@ -29,7 +29,8 @@ async def test_structural_search_and_editor_tools(
     (r1 / "a.py").write_text("print(x)\n")
     search = create_structural_search_tool(AstGrepService(str(r1)))
     out = await search.function(pattern="print($A)")
-    assert "a.py:1:0" in out and "print(x)" in out
+    assert "a.py:1:0" in out
+    assert "print(x)" in out
 
     (r1 / "a.py").write_text("x = 1\n")
     assert await search.function(pattern="print($A)") == cs.AST_GREP_NO_MATCHES.format(
@@ -55,7 +56,8 @@ async def test_structural_search_and_editor_tools(
     target.write_text("print(x)\n")
     editor = create_structural_editor_tool(AstGrepService(str(r3)))
     dry = await editor.function(pattern="print($A)", rewrite="log($A)", dry_run=True)
-    assert "Dry run" in dry and target.read_text() == "print(x)\n"
+    assert "Dry run" in dry
+    assert target.read_text() == "print(x)\n"
     await editor.function(pattern="print($A)", rewrite="log($A)", dry_run=False)
     assert "log(x)" in target.read_text()
 

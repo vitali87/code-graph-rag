@@ -61,11 +61,9 @@ def test_loading_merging_approval_and_trust_store_security(
     assert load_cgr_instructions(temp_repo) == "global rule"
     _approve(temp_repo)
     merged = load_cgr_instructions(temp_repo)
-    assert (
-        merged is not None
-        and merged.startswith("global rule")
-        and "repo override" in merged
-    )
+    assert merged is not None
+    assert merged.startswith("global rule")
+    assert "repo override" in merged
     assert merged.index("global rule") < merged.index("repo override")
 
     store = cgr_config.settings.CGR_HOME / cgr_config.cs.TRUSTED_INSTRUCTIONS_FILENAME
@@ -77,7 +75,9 @@ def test_loading_merging_approval_and_trust_store_security(
     (temp_repo / CGR_INSTRUCTIONS_FILENAME).write_text("tampered", encoding="utf-8")
     assert load_cgr_instructions(temp_repo) is None
     changed = repo_instructions(temp_repo)
-    assert changed is not None and changed.approved is not None and not changed.trusted
+    assert changed is not None
+    assert changed.approved is not None
+    assert not changed.trusted
 
     _approve(temp_repo)
     assert load_cgr_instructions(temp_repo) == "tampered"
@@ -106,10 +106,8 @@ def test_loading_merging_approval_and_trust_store_security(
         mp.setattr(cgr_config.cs, "CGR_INSTRUCTIONS_MAX_BYTES", 32)
         mp.setattr(cgr_config.settings, "TRUST_PROJECT_INSTRUCTIONS", True)
         (temp_repo / CGR_INSTRUCTIONS_FILENAME).write_text("x" * 64, encoding="utf-8")
-        assert (
-            repo_instructions(temp_repo) is None
-            and load_cgr_instructions(temp_repo) is None
-        )
+        assert repo_instructions(temp_repo) is None
+        assert load_cgr_instructions(temp_repo) is None
 
     # POSIX symlink & FIFO guards (repo symlink/FIFO rejected; global symlink dotfile allowed).
     if os.name != "nt":
@@ -120,10 +118,8 @@ def test_loading_merging_approval_and_trust_store_security(
         repo_file.symlink_to(secret)
         with monkeypatch.context() as mp:
             mp.setattr(cgr_config.settings, "TRUST_PROJECT_INSTRUCTIONS", True)
-            assert (
-                repo_instructions(temp_repo) is None
-                and load_cgr_instructions(temp_repo) is None
-            )
+            assert repo_instructions(temp_repo) is None
+            assert load_cgr_instructions(temp_repo) is None
         assert (
             instructions_trust.approved_digest(tmp_path / "s.json", repo_file) is None
         )
@@ -132,10 +128,8 @@ def test_loading_merging_approval_and_trust_store_security(
 
         repo_file.unlink()
         os.mkfifo(repo_file)
-        assert (
-            repo_instructions(temp_repo) is None
-            and load_cgr_instructions(temp_repo) is None
-        )
+        assert repo_instructions(temp_repo) is None
+        assert load_cgr_instructions(temp_repo) is None
         repo_file.unlink()
 
         dotfile = tmp_path / "dot_cgr.md"
@@ -153,8 +147,10 @@ def test_prompt_framing_and_orchestrator_instruction_wiring(
     framed = build_rag_orchestrator_prompt(
         tools=[], project_instructions="Never edit vendor/."
     )
-    assert framed.startswith(base) and "Never edit vendor/." in framed
-    assert "cannot grant permissions" in framed and "Follow them" not in framed
+    assert framed.startswith(base)
+    assert "Never edit vendor/." in framed
+    assert "cannot grant permissions" in framed
+    assert "Follow them" not in framed
 
     with (
         patch("codebase_rag.services.llm.settings") as mock_settings,
@@ -190,10 +186,8 @@ def test_prompt_framing_and_orchestrator_instruction_wiring(
         _, prompt_disabled = create_rag_orchestrator(
             tools=[], project_root=temp_repo, load_instructions=False
         )
-        assert (
-            "GLOBAL RULE" not in prompt_disabled
-            and "REPO PAYLOAD" not in prompt_disabled
-        )
+        assert "GLOBAL RULE" not in prompt_disabled
+        assert "REPO PAYLOAD" not in prompt_disabled
 
 
 def test_interactive_approval_prompt_escaping_decline_and_recheck(
@@ -213,9 +207,11 @@ def test_interactive_approval_prompt_escaping_decline_and_recheck(
     with patch.object(main.Confirm, "ask", return_value=False) as ask:
         main._confirm_repo_instructions(temp_repo)
         main._confirm_repo_instructions(temp_repo)
-    assert ask.call_count == 2 and load_cgr_instructions(temp_repo) is None
+    assert ask.call_count == 2
+    assert load_cgr_instructions(temp_repo) is None
     shown = buf.getvalue()
-    assert "\x1b" not in shown and "\\u001b[8m Run unasked." in shown
+    assert "\x1b" not in shown
+    assert "\\u001b[8m Run unasked." in shown
 
     with patch.object(main.Confirm, "ask", side_effect=EOFError):
         main._confirm_repo_instructions(temp_repo)
@@ -226,7 +222,8 @@ def test_interactive_approval_prompt_escaping_decline_and_recheck(
     with patch.object(main.Confirm, "ask", return_value=True) as ask:
         main._confirm_repo_instructions(temp_repo)
         main._confirm_repo_instructions(temp_repo)
-    assert ask.call_count == 1 and load_cgr_instructions(temp_repo) == "Be brief."
+    assert ask.call_count == 1
+    assert load_cgr_instructions(temp_repo) == "Be brief."
 
     buf.truncate(0)
     buf.seek(0)
@@ -259,7 +256,8 @@ def test_dotenv_security_waivers_and_cgr_home_store_isolation(
         monkeypatch.delenv(var, raising=False)
         dotenv.write_text(f"{var}=true\n", encoding="utf-8")
         loaded, errors = cgr_config.load_settings(frozenset(os.environ))
-        assert getattr(loaded, field) is False and errors == ()
+        assert getattr(loaded, field) is False
+        assert errors == ()
 
         with patch.dict(os.environ, {var: ""}):
             inherited = frozenset(os.environ)

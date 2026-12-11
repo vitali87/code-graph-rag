@@ -65,7 +65,8 @@ def test_pruning_oldest_first_preserves_dialogue_ids_floor_and_idempotence() -> 
         history, protect_recent_tokens=100, minimum_recovered_tokens=1
     )
     contents = _tool_contents(pruned)
-    assert contents[0] == PRUNED_PLACEHOLDER and "NEW RESULT" in contents[-1]
+    assert contents[0] == PRUNED_PLACEHOLDER
+    assert "NEW RESULT" in contents[-1]
     assert sum(count_tokens(c) for c in contents) < tokens_before
 
     # Dialogue, message count, and call/return pairing remain intact.
@@ -82,11 +83,9 @@ def test_pruning_oldest_first_preserves_dialogue_ids_floor_and_idempotence() -> 
     returns_after = [
         p.tool_call_id for m in pruned for p in m.parts if isinstance(p, ToolReturnPart)
     ]
-    assert (
-        calls_after == calls_before
-        and returns_after == returns_before
-        and sorted(calls_after) == sorted(returns_after)
-    )
+    assert calls_after == calls_before
+    assert returns_after == returns_before
+    assert sorted(calls_after) == sorted(returns_after)
 
     # Idempotence: repeated passes return the exact same object without recounting placeholders.
     for _ in range(3):
@@ -226,7 +225,8 @@ def test_structured_and_non_string_tool_results_preserved_while_text_prunes() ->
             for p in m.parts
             if isinstance(p, ToolReturnPart) and p.tool_call_id == "c-big"
         )
-        assert survivor.content == content and plain.content == PRUNED_PLACEHOLDER
+        assert survivor.content == content
+        assert plain.content == PRUNED_PLACEHOLDER
 
 
 def test_the_call_site_prunes_the_callers_list_and_precedes_the_counter() -> None:
@@ -278,5 +278,6 @@ def test_the_call_site_prunes_the_callers_list_and_precedes_the_counter() -> Non
             for a in node.args
         )
     ]
-    assert slice_assignments and spawn_lines
+    assert slice_assignments
+    assert spawn_lines
     assert min(a.lineno for a in slice_assignments) < max(spawn_lines)

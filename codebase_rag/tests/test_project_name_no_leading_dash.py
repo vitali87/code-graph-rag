@@ -47,7 +47,8 @@ def test_derived_project_name_strips_dashes_preserves_digest_and_cli_accepts_it(
         repo = tmp_path / directory
         repo.mkdir()
         name = derive_project_name(repo)
-        assert not name.startswith("-") and _base(name) == base, directory
+        assert not name.startswith("-"), directory
+        assert _base(name) == base, directory
 
     repo = tmp_path / "мой-repo"
     digest = hashlib.sha256(str(repo.resolve()).encode("utf-8")).hexdigest()[
@@ -74,6 +75,5 @@ def test_derived_project_name_strips_dashes_preserves_digest_and_cli_accepts_it(
         result = CliRunner().invoke(
             app, ["graph", "callers", qn, "--repo-path", str(repo)]
         )
-    assert "No such option" not in result.output and result.exit_code == 0, (
-        result.output
-    )
+    assert "No such option" not in result.output, result.output
+    assert result.exit_code == 0, result.output

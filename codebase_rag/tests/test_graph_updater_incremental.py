@@ -103,8 +103,10 @@ def test_hash_file_cache_io_and_slots(tmp_path: Path) -> None:
     f2.write_text("same", encoding="utf-8")
     f3.write_text("other", encoding="utf-8")
     h1 = _hash_file(f1)
-    assert isinstance(h1, str) and len(h1) == 32
-    assert h1 == _hash_file(f2) and h1 != _hash_file(f3)
+    assert isinstance(h1, str)
+    assert len(h1) == 32
+    assert h1 == _hash_file(f2)
+    assert h1 != _hash_file(f3)
 
     broken = tmp_path / "broken_link"
     broken.symlink_to(tmp_path / "missing-target")
@@ -115,7 +117,8 @@ def test_hash_file_cache_io_and_slots(tmp_path: Path) -> None:
     assert _load_hash_cache(cache_path) == {}
     data = {"module_a.py": "abc123", "module_b.py": "def456"}
     _save_hash_cache(cache_path, data)
-    assert cache_path.is_file() and _load_hash_cache(cache_path) == data
+    assert cache_path.is_file()
+    assert _load_hash_cache(cache_path) == data
     assert json.loads(cache_path.read_text(encoding="utf-8")) == data
 
     cache_path.write_text("not valid json {{{", encoding="utf-8")
@@ -143,11 +146,9 @@ def test_incremental_skip_reparse_add_delete_force_and_broken_symlink(
     _updater(repo, mock_ingestor).run()
     assert cache_path.is_file()
     initial = json.loads(cache_path.read_text(encoding="utf-8"))
-    assert (
-        "module_a.py" in initial
-        and "module_b.py" in initial
-        and "result" not in initial
-    )
+    assert "module_a.py" in initial
+    assert "module_b.py" in initial
+    assert "result" not in initial
 
     # Unchanged repo skips all files.
     u_skip = _updater(repo, mock_ingestor)
@@ -170,9 +171,11 @@ def test_incremental_skip_reparse_add_delete_force_and_broken_symlink(
     ) as spy:
         u_edit.run()
         processed = [c.args[0] for c in spy.call_args_list]
-        assert repo / "module_a.py" in processed and repo / "module_c.py" in processed
+        assert repo / "module_a.py" in processed
+        assert repo / "module_c.py" in processed
     counts = _deleted_module_counts(mock_ingestor)
-    assert counts["module_a.py"] == 1 and all(n == 1 for n in counts.values())
+    assert counts["module_a.py"] == 1
+    assert all(n == 1 for n in counts.values())
 
     # Deleted file removed from state & cache and deleted exactly once.
     (repo / "module_b.py").unlink()
@@ -184,7 +187,8 @@ def test_incremental_skip_reparse_add_delete_force_and_broken_symlink(
         u_del.run()
         assert repo / "module_b.py" in [c.args[0] for c in spy.call_args_list]
     del_counts = _deleted_module_counts(mock_ingestor)
-    assert del_counts["module_b.py"] == 1 and all(n == 1 for n in del_counts.values())
+    assert del_counts["module_b.py"] == 1
+    assert all(n == 1 for n in del_counts.values())
     assert "module_b.py" not in json.loads(cache_path.read_text(encoding="utf-8"))
 
     # Force bypasses cache.
@@ -219,7 +223,8 @@ def test_crash_races_publish_ordering_and_prune_flush(
     with monkeypatch.context() as mp:
         mp.setattr(graph_updater_module, "_publish_hash_cache", _edit_then_save)
         _updater(r1, mock_ingestor).run()
-    assert reached and _updater(r1, mock_ingestor)._is_already_in_sync() is False
+    assert reached
+    assert _updater(r1, mock_ingestor)._is_already_in_sync() is False
 
     # 2. Edit between file hash and loop end is not skipped.
     r2 = _make_py_project(tmp_path / "r2")
@@ -241,7 +246,8 @@ def test_crash_races_publish_ordering_and_prune_flush(
     with monkeypatch.context() as mp:
         mp.setattr(graph_updater_module, "_hash_file_with_bytes", _hash_then_edit)
         _updater(r2, mock_ingestor).run()
-    assert fired and _updater(r2, mock_ingestor)._is_already_in_sync() is False
+    assert fired
+    assert _updater(r2, mock_ingestor)._is_already_in_sync() is False
 
     # 3. Stop between hash_cache and dir_mtimes publishes hash_cache first & is detected.
     r3 = _make_py_project(tmp_path / "r3")
@@ -273,11 +279,10 @@ def test_crash_races_publish_ordering_and_prune_flush(
     r4 = _make_py_project(tmp_path / "r4")
     _updater(r4, mock_ingestor).run()
     (r4 / "module_b.py").unlink()
-    with (
-        patch.object(mock_ingestor, "flush_all", side_effect=RuntimeError("db gone")),
-        pytest.raises(RuntimeError),
-    ):
-        _updater(r4, mock_ingestor).run()
+    with patch.object(mock_ingestor, "flush_all", side_effect=RuntimeError("db gone")):
+        _target = _updater(r4, mock_ingestor)
+        with pytest.raises(RuntimeError):
+            _target.run()
     mock_ingestor.reset_mock()
     _updater(r4, mock_ingestor).run()
     assert "module_b.py" in _deleted_module_paths(mock_ingestor)
@@ -338,7 +343,8 @@ def test_read_only_publish_failed_cleanup_and_dir_mtimes_withheld(
     with monkeypatch.context() as mp:
         mp.setattr(graph_updater_module.os, "open", _refuse_os_open)
         _updater(r1, mock_ingestor).run()
-    assert refused and c1.read_text(encoding="utf-8") == before1
+    assert refused
+    assert c1.read_text(encoding="utf-8") == before1
     assert not list(r1.glob("*.tmp"))
 
     # 2. Failed replace does not advance dir_mtimes & handles failed temp cleanup.
@@ -405,7 +411,8 @@ def test_fast_path_in_sync_triggers_force_named_and_skipped_flag_reset(
         patch.object(u2, "_process_function_calls") as spy_c,
     ):
         u2.run()
-        assert spy_f.call_count == 0 and spy_c.call_count == 0
+        assert spy_f.call_count == 0
+        assert spy_c.call_count == 0
 
     (repo / "module_a.py").write_text("def func_a():\n    return 1\n", encoding="utf-8")
     force_mtime_after_cache(repo, repo / "module_a.py")
@@ -425,10 +432,8 @@ def test_fast_path_in_sync_triggers_force_named_and_skipped_flag_reset(
     mock_ingestor.reset_mock()
     second = _updater(named, mock_ingestor, project_name="proj")
     second.run()
-    assert (
-        second.skipped_because_in_sync is True
-        and _module_path_queries(mock_ingestor) == 0
-    )
+    assert second.skipped_because_in_sync is True
+    assert _module_path_queries(mock_ingestor) == 0
     changed = _updater(
         named,
         mock_ingestor,
@@ -588,7 +593,8 @@ def test_exclusion_crash_failed_query_empty_query_and_memo_reset(
         else []
     )
     _updater(r2, mock_ingestor, exclude_paths=excl).run()
-    assert _module_path_queries(mock_ingestor) == 1 and not stamp2.exists()
+    assert _module_path_queries(mock_ingestor) == 1
+    assert not stamp2.exists()
 
     mock_ingestor.reset_mock()
     mock_ingestor.fetch_all.side_effect = lambda q, _p=None: (
@@ -597,7 +603,8 @@ def test_exclusion_crash_failed_query_empty_query_and_memo_reset(
         else []
     )
     _updater(r2, mock_ingestor, exclude_paths=excl).run()
-    assert "module_a.py" in _deleted_module_paths(mock_ingestor) and stamp2.exists()
+    assert "module_a.py" in _deleted_module_paths(mock_ingestor)
+    assert stamp2.exists()
 
     # Control: without graph module paths, delete vanishes.
     stamp2.unlink()
@@ -615,10 +622,8 @@ def test_exclusion_crash_failed_query_empty_query_and_memo_reset(
     prev3 = stamp3.read_text(encoding="utf-8")
     mock_ingestor.reset_mock()
     _updater(r3, mock_ingestor, exclude_paths=excl).run()
-    assert (
-        _module_path_queries(mock_ingestor) == 1
-        and stamp3.read_text(encoding="utf-8") != prev3
-    )
+    assert _module_path_queries(mock_ingestor) == 1
+    assert stamp3.read_text(encoding="utf-8") != prev3
 
     # 3. _exclusion_match memo resets per run in both directions (False->True and True->False).
     r4 = _make_excludable_project(tmp_path / "c4")
@@ -628,17 +633,20 @@ def test_exclusion_crash_failed_query_empty_query_and_memo_reset(
     reused = _updater(r4, mock_ingestor)
     mock_ingestor.reset_mock()
     reused.run()
-    assert reused._exclusion_match is False and _module_path_queries(mock_ingestor) == 1
+    assert reused._exclusion_match is False
+    assert _module_path_queries(mock_ingestor) == 1
     mock_ingestor.reset_mock()
     reused.run()
-    assert reused._exclusion_match is True and reused.skipped_because_in_sync is True
+    assert reused._exclusion_match is True
+    assert reused.skipped_because_in_sync is True
     assert _module_path_queries(mock_ingestor) == 0
     stamp4.write_text(
         json.dumps({"exclude": ["module_a.py"], "unignore": []}), encoding="utf-8"
     )
     mock_ingestor.reset_mock()
     reused.run()
-    assert reused._exclusion_match is False and _module_path_queries(mock_ingestor) == 1
+    assert reused._exclusion_match is False
+    assert _module_path_queries(mock_ingestor) == 1
 
 
 def test_graph_only_delete_order_parse_failure_and_pre_parse_failure(
@@ -665,7 +673,8 @@ def test_graph_only_delete_order_parse_failure_and_pre_parse_failure(
         real_parse(*a, **k),
     )
     u1.run()
-    assert deleted_first and "module_c.py" in deleted_first[0]
+    assert deleted_first
+    assert "module_c.py" in deleted_first[0]
     assert _deleted_module_counts(mock_ingestor)["module_c.py"] == 1
     mock_ingestor.fetch_all.side_effect = None
 
@@ -762,7 +771,8 @@ def test_hash_cache_publish_symlink_safety_across_platforms(
         assert not graph_updater_module._publish_hash_cache(
             c_fd, {"a.py": "x"}, 1_000_000.0
         )
-    assert victim.stat().st_mtime == before_mtime and not c_fd.is_symlink()
+    assert victim.stat().st_mtime == before_mtime
+    assert not c_fd.is_symlink()
 
     # 3. Path-stamp fallback branch (no supports_fd) stamps normally and refuses swap.
     with monkeypatch.context() as mp:
@@ -800,10 +810,8 @@ def test_hash_cache_publish_symlink_safety_across_platforms(
         assert not graph_updater_module._publish_hash_cache(
             tmp_path / "w2.json", {"a.py": "y"}, 2_000_000.0
         )
-        assert (
-            victim.stat().st_mtime == before_mtime
-            and not (tmp_path / "w2.json").exists()
-        )
+        assert victim.stat().st_mtime == before_mtime
+        assert not (tmp_path / "w2.json").exists()
 
     # 5. Non-Windows without safe stamp declines stamped publish but allows unstamped.
     with monkeypatch.context() as mp:

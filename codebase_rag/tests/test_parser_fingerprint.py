@@ -92,7 +92,8 @@ def test_fingerprint_determinism_source_inputs_and_module_qn_guard(
     tmp_path: Path,
 ) -> None:
     first = compute_parser_fingerprint()
-    assert first == compute_parser_fingerprint() and len(first) == 32
+    assert first == compute_parser_fingerprint()
+    assert len(first) == 32
     int(first, 16)
 
     # Edits to parser dir, extracted modules, path_utils, and Roslyn tool all change digest.
@@ -224,7 +225,8 @@ def test_frontend_modes_availability_and_compile_db_streaming(
     )
     entries = pf._repo_frontend_inputs(repo)
     assert any(e.startswith("CPP_COMPDB=") for e in entries)
-    assert read_sizes and all(0 < s <= pf._FILE_HASH_CHUNK_SIZE for s in read_sizes)
+    assert read_sizes
+    assert all(0 < s <= pf._FILE_HASH_CHUNK_SIZE for s in read_sizes)
 
 
 @pytest.mark.usefixtures("no_engine_preview")
@@ -301,7 +303,8 @@ def test_index_engine_identity_and_switch_reparses_once(
     monkeypatch.setattr(config.settings, "INDEX_ENGINE", "python")
     fp_py = compute_parser_fingerprint()
     monkeypatch.setattr(config.settings, "INDEX_ENGINE", "go=rust")
-    assert compute_parser_fingerprint() == on_rust and on_rust != fp_py
+    assert compute_parser_fingerprint() == on_rust
+    assert on_rust != fp_py
 
     # Switching engines on an indexed project reparses once, warns, then settles.
     (py_project / "module_b.py").write_text("def func_b():\n    pass\n")

@@ -191,7 +191,8 @@ def test_installation_status_hints_missing_extras_and_added_grammar() -> None:
     ):
         res = _invoke()
     rows = _by_name(_table(res.output, _LANGUAGE_HEADERS), "Language")
-    assert rows["Rust"]["Installed"] == "no" and rows["Python"]["Installed"] == "yes"
+    assert rows["Rust"]["Installed"] == "no"
+    assert rows["Python"]["Installed"] == "yes"
     assert "code-graph-rag[treesitter-full]" in res.output
 
     with (
@@ -232,7 +233,8 @@ def test_installation_status_hints_missing_extras_and_added_grammar() -> None:
     with patch.dict(sys.modules, {"yaml": None}):
         res_y = _invoke()
     y_rows = _by_name(_table(res_y.output, _LANGUAGE_HEADERS), "Language")
-    assert y_rows["Ruby"]["Installed"] == "no" and y_rows["Swift"]["Installed"] == "no"
+    assert y_rows["Ruby"]["Installed"] == "no"
+    assert y_rows["Swift"]["Installed"] == "no"
     assert "code-graph-rag[ast-grep]" in res_y.output
 
     with patch(
@@ -310,7 +312,8 @@ def test_optional_frontends_listing_toolchain_status_and_single_probe(
     assert (j_on["Toolchain"], j_on["Active"]) == (
         "found",
         "yes",
-    ) and probe.call_count == 1
+    )
+    assert probe.call_count == 1
 
 
 def test_grammar_installed_and_submodule_non_execution_safety(
@@ -349,4 +352,5 @@ def test_grammar_installed_and_submodule_non_execution_safety(
     ):
         sys.modules.pop("tree_sitter_rust", None)
         rows = _by_name(_table(_invoke().output, _LANGUAGE_HEADERS), "Language")
-    assert rows["Rust"]["Installed"] == "yes" and not m_rust.exists()
+    assert rows["Rust"]["Installed"] == "yes"
+    assert not m_rust.exists()

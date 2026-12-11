@@ -309,7 +309,8 @@ def test_sync_edit_clean_registration_and_tree_isolation(
         d = prepare_state_dir(repo)
     finally:
         logger.remove(sink)
-    assert d.is_dir() and list(d.iterdir()) == []
+    assert d.is_dir()
+    assert list(d.iterdir()) == []
     assert not any(
         n.startswith(ls.CHECKOUT_STATE_ADOPTED.split("{", 1)[0]) for n in notes
     )
@@ -501,7 +502,8 @@ def test_upgrade_migration_keeps_cache_incremental_history_and_mtimes(
     kept.write_text('{"pkg/util.py": "current"}')
     (r4 / cs.HASH_CACHE_FILENAME).write_text('{"pkg/util.py": "stale"}')
     prepare_state_dir(r4)
-    assert kept.read_text() == '{"pkg/util.py": "current"}' and _state_in_tree(r4) == []
+    assert kept.read_text() == '{"pkg/util.py": "current"}'
+    assert _state_in_tree(r4) == []
 
 
 def test_adoption_cross_device_ro_tree_races_and_disk_full(
@@ -513,13 +515,10 @@ def test_adoption_cross_device_ro_tree_races_and_disk_full(
     with monkeypatch.context() as mp:
         _replace_fails_for(left, OSError(errno.EXDEV, "xdev"), mp)
         moved = state_file(r1, cs.HASH_CACHE_FILENAME)
-    assert (
-        moved.read_bytes() == b'{"kept": true}'
-        and moved.stat().st_mtime == 1_700_000_000
-    )
-    assert not left.exists() and sorted(p.name for p in moved.parent.iterdir()) == [
-        cs.HASH_CACHE_FILENAME
-    ]
+    assert moved.read_bytes() == b'{"kept": true}'
+    assert moved.stat().st_mtime == 1_700_000_000
+    assert not left.exists()
+    assert sorted(p.name for p in moved.parent.iterdir()) == [cs.HASH_CACHE_FILENAME]
 
     # 2. Read-only tree keeps tree copy and subsequent runs keep current CGR_HOME copy.
     r2 = _mk_repo(tmp_path, "rotree")
@@ -539,10 +538,8 @@ def test_adoption_cross_device_ro_tree_races_and_disk_full(
         moved2 = state_file(r2, cs.HASH_CACHE_FILENAME)
         moved2.write_text('{"kept": "since"}')
         prepare_state_dir(r2)
-    assert (
-        left2.read_bytes() == b'{"kept": true}'
-        and moved2.read_text() == '{"kept": "since"}'
-    )
+    assert left2.read_bytes() == b'{"kept": true}'
+    assert moved2.read_text() == '{"kept": "since"}'
 
     # 3. Concurrent process moving first produces no error or warning.
     r3 = _mk_repo(tmp_path, "raced")
@@ -563,7 +560,8 @@ def test_adoption_cross_device_ro_tree_races_and_disk_full(
             prepare_state_dir(r3)
     finally:
         logger.remove(sink)
-    assert target3.read_bytes() == b'{"kept": true}' and not left3.exists()
+    assert target3.read_bytes() == b'{"kept": true}'
+    assert not left3.exists()
     assert not any(
         n.startswith(
             (
@@ -598,9 +596,8 @@ def test_adoption_cross_device_ro_tree_races_and_disk_full(
 
             mp.setattr(patch_target, _fail)
             w = _warnings_during(lambda: prepare_state_dir(rx))
-        assert (
-            lx.read_bytes() == b'{"kept": true}' and list(state_dir(rx).iterdir()) == []
-        )
+        assert lx.read_bytes() == b'{"kept": true}'
+        assert list(state_dir(rx).iterdir()) == []
         assert any(
             m.startswith(ls.CHECKOUT_STATE_ADOPT_FAILED.split("{", 1)[0]) for m in w
         )
@@ -621,7 +618,9 @@ def test_published_state_never_overwritten_with_or_without_hard_links(
                 _no_hard_links(mp)
             fired = _published_after_the_check(target, mp)
             prepare_state_dir(r)
-        assert fired and target.read_bytes() == _CURRENT and not left.exists()
+        assert fired
+        assert target.read_bytes() == _CURRENT
+        assert not left.exists()
         assert sorted(p.name for p in target.parent.iterdir()) == [target.name]
 
     # No-hard-links uncontested move succeeds with mtime; disk-full keeps tree copy.
@@ -630,11 +629,9 @@ def test_published_state_never_overwritten_with_or_without_hard_links(
     with monkeypatch.context() as mp:
         _no_hard_links(mp)
         moved = state_file(r_ok, cs.HASH_CACHE_FILENAME)
-    assert (
-        moved.read_bytes() == b'{"kept": true}'
-        and moved.stat().st_mtime == 1_700_000_000
-        and not left_ok.exists()
-    )
+    assert moved.read_bytes() == b'{"kept": true}'
+    assert moved.stat().st_mtime == 1_700_000_000
+    assert not left_ok.exists()
 
     r_full = _mk_repo(tmp_path, "nl_full")
     left_full = _left_in_tree(r_full)
@@ -645,10 +642,8 @@ def test_published_state_never_overwritten_with_or_without_hard_links(
             lambda *_: (_ for _ in ()).throw(OSError(errno.ENOSPC, "full")),
         )
         w = _warnings_during(lambda: prepare_state_dir(r_full))
-    assert (
-        left_full.read_bytes() == b'{"kept": true}'
-        and list(state_dir(r_full).iterdir()) == []
-    )
+    assert left_full.read_bytes() == b'{"kept": true}'
+    assert list(state_dir(r_full).iterdir()) == []
     assert any(m.startswith(ls.CHECKOUT_STATE_ADOPT_FAILED.split("{", 1)[0]) for m in w)
 
     # Failed copystat after concurrent os.replace never deletes published state.
@@ -670,10 +665,8 @@ def test_published_state_never_overwritten_with_or_without_hard_links(
 
         mp.setattr("codebase_rag.checkout_state.shutil.copystat", _pub_then_fail)
         prepare_state_dir(r_cs)
-    assert (
-        target_cs.read_bytes() == _PUBLISHED
-        and left_cs.read_bytes() == b'{"kept": true}'
-    )
+    assert target_cs.read_bytes() == _PUBLISHED
+    assert left_cs.read_bytes() == b'{"kept": true}'
 
 
 def test_legacy_tree_edit_lock_exclusion_and_failure_modes(
@@ -686,9 +679,8 @@ def test_legacy_tree_edit_lock_exclusion_and_failure_modes(
     ino_before = lock1.stat().st_ino
     prepare_state_dir(r1)
     assert _commit_util(r1, "return 2")
-    assert lock1.stat().st_ino == ino_before and _state_in_tree(r1) == [
-        cs.EDIT_LOCK_FILENAME
-    ]
+    assert lock1.stat().st_ino == ino_before
+    assert _state_in_tree(r1) == [cs.EDIT_LOCK_FILENAME]
 
     hist1 = r1 / cs.EDIT_HISTORY_FILENAME
     hist1.write_text(json.dumps([_a_recorded_entry("before-upgrade")]))
@@ -699,8 +691,10 @@ def test_legacy_tree_edit_lock_exclusion_and_failure_modes(
             assert _waits(w)
             entries = json.loads(hist1.read_text()) if hist1.is_file() else []
             hist1.write_text(json.dumps([*entries, _a_recorded_entry("older-cgr")]))
-    assert _finishes(w) and out[0].applied
-    assert "older-cgr" in _ids(r1) and out[0].transaction_id == _ids(r1)[-1]
+    assert _finishes(w)
+    assert out[0].applied
+    assert "older-cgr" in _ids(r1)
+    assert out[0].transaction_id == _ids(r1)[-1]
 
     # 2. Directory at tree lock path is ignored; CGR_HOME lock excludes without creating tree lock.
     r2 = _mk_repo(tmp_path, "lock2")
@@ -717,7 +711,9 @@ def test_legacy_tree_edit_lock_exclusion_and_failure_modes(
             assert _waits(w3)
         finally:
             _unlock_file(handle)
-    assert _finishes(w3) and out3[0].applied and _state_in_tree(r3) == []
+    assert _finishes(w3)
+    assert out3[0].applied
+    assert _state_in_tree(r3) == []
 
     # 3. Unreadable tree lock stops commit & undo; vanishing tree lock counts as none.
     r4 = _mk_repo(tmp_path, "lock4")
@@ -792,7 +788,8 @@ def test_older_cgr_concurrent_edits_verify_merge_undo_and_aging(
     r3 = _mk_repo(tmp_path, "m3")
     tx_ok = EditTransaction(r3)
     tx_ok.stage("pkg/util.py", "def helper():\n    return 2\n")
-    assert tx_ok.commit(lambda _t: True).applied and _state_in_tree(r3) == []
+    assert tx_ok.commit(lambda _t: True).applied
+    assert _state_in_tree(r3) == []
 
     tx_conf = EditTransaction(r3)
     tx_conf.stage("pkg/util.py", "def helper():\n    return 3\n")
@@ -822,7 +819,8 @@ def test_older_cgr_concurrent_edits_verify_merge_undo_and_aging(
     with _an_older_cgr_holds_the_tree_lock(r4):
         locked.set()
         assert _waits(w4)
-    assert _finishes(w4) and out4[0].applied
+    assert _finishes(w4)
+    assert out4[0].applied
 
     # 4. Appending to git-restored / unremovable history + aging past EDIT_HISTORY_LIMIT.
     r5 = _mk_repo(tmp_path, "m5")
@@ -931,7 +929,8 @@ def test_malformed_deep_locked_and_unwritable_history_resilience(
         h.write_bytes(bad_bytes)
         _an_older_cgr_edits(rx, "pkg/util.py", _UTIL_BY_AN_OLDER_CGR, "older")
         prepare_state_dir(rx)
-        assert h.read_bytes() == bad_bytes and (rx / cs.EDIT_HISTORY_FILENAME).is_file()
+        assert h.read_bytes() == bad_bytes
+        assert (rx / cs.EDIT_HISTORY_FILENAME).is_file()
 
     # Sync never waits for held edit lock; unwritable CGR_HOME history warns & keeps tree copy; commit fails & retries in order.
     r3 = _mk_repo(tmp_path, "sync_nowait")

@@ -157,10 +157,10 @@ def test_body_conflicts_refuse_unsafe_and_allow_safe_changes() -> None:
         (SOURCE, ["count", "b"], [("a", "count")], "renaming is not supported"),
     ):
         header = _header(source)
+        _arg_1 = [p.name for p in header.params]
+        _arg_2 = _specs(*new)
         with pytest.raises(SignatureRefused, match=reason):
-            _refuse_body_conflicts(
-                [header], [p.name for p in header.params], _specs(*new), renamed
-            )
+            _refuse_body_conflicts([header], _arg_1, _arg_2, renamed)
 
     eval_hdr = _header("function helper(a, b) {\n  return eval('a - b');\n}\n")
     _refuse_body_conflicts([eval_hdr], ["a", "b"], _specs("b", "a"), [])

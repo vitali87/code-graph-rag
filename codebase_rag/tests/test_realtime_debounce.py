@@ -169,14 +169,18 @@ class TestCodeChangeEventHandlerDebounce:
         h_on = CodeChangeEventHandler(
             mock_updater, debounce_seconds=5, max_wait_seconds=30
         )
-        assert h_on.debounce_seconds == 5 and h_on.max_wait_seconds == 30
+        assert h_on.debounce_seconds == 5
+        assert h_on.max_wait_seconds == 30
         assert h_on.debounce_enabled is True
-        assert not h_on.timers and not h_on.first_event_time and not h_on.pending_events
+        assert not h_on.timers
+        assert not h_on.first_event_time
+        assert not h_on.pending_events
 
         h_off = CodeChangeEventHandler(
             mock_updater, debounce_seconds=0, max_wait_seconds=30
         )
-        assert h_off.debounce_seconds == 0 and h_off.debounce_enabled is False
+        assert h_off.debounce_seconds == 0
+        assert h_off.debounce_enabled is False
 
         h_def = CodeChangeEventHandler(mock_updater)
         assert h_def.debounce_seconds == DEFAULT_DEBOUNCE_SECONDS
@@ -202,10 +206,12 @@ class TestCodeChangeEventHandlerDebounce:
             mock_updater, debounce_seconds=0.1, max_wait_seconds=1
         )
         h_dir.dispatch(dir_ev)
-        assert not h_dir.timers and not mock_ingestor.execute_write.called
+        assert not h_dir.timers
+        assert not mock_ingestor.execute_write.called
 
         h_off.dispatch(FileModifiedEvent(str(sample_file)))
-        assert not h_off.pending_events and not h_off.timers
+        assert not h_off.pending_events
+        assert not h_off.timers
         mock_ingestor.flush_all.assert_called_once()
         mock_ingestor.flush_all.reset_mock()
 
@@ -215,7 +221,8 @@ class TestCodeChangeEventHandlerDebounce:
         fired: list[str] = []
         probe = ManualTimer(0.0, lambda: fired.append("fired"))
         probe.start()
-        assert fired == [] and ManualTimer.pending == [probe]
+        assert fired == []
+        assert ManualTimer.pending == [probe]
 
         ManualTimer.reset()
         h_man = CodeChangeEventHandler(
@@ -228,12 +235,13 @@ class TestCodeChangeEventHandlerDebounce:
         first_timer = h_man.timers[next(iter(h_man.timers))]
         for _ in range(4):
             h_man.dispatch(FileModifiedEvent(str(sample_file)))
-        assert first_timer.cancelled and first_timer.daemon is True
-        assert (
-            len(h_man.pending_events) == 1 and mock_ingestor.flush_all.call_count == 0
-        )
+        assert first_timer.cancelled
+        assert first_timer.daemon is True
+        assert len(h_man.pending_events) == 1
+        assert mock_ingestor.flush_all.call_count == 0
         ManualTimer.fire_all()
-        assert mock_ingestor.flush_all.call_count == 1 and h_man.pending_events == {}
+        assert mock_ingestor.flush_all.call_count == 1
+        assert h_man.pending_events == {}
 
         f1 = tmp_path / "file1.py"
         f2 = tmp_path / "file2.py"
@@ -242,7 +250,8 @@ class TestCodeChangeEventHandlerDebounce:
         ManualTimer.reset()
         h_man.dispatch(FileCreatedEvent(str(f1)))
         h_man.dispatch(FileDeletedEvent(str(f2)))
-        assert len(h_man.pending_events) == 2 and len(h_man.timers) == 2
+        assert len(h_man.pending_events) == 2
+        assert len(h_man.timers) == 2
 
     def test_timer_cleanup_max_wait_and_thread_safety(
         self,
@@ -258,9 +267,11 @@ class TestCodeChangeEventHandlerDebounce:
             mock_updater, debounce_seconds=0.05, max_wait_seconds=5
         )
         h_clean.dispatch(FileModifiedEvent(str(sample_file)))
-        assert len(h_clean.pending_events) == 1 and len(h_clean.first_event_time) == 1
+        assert len(h_clean.pending_events) == 1
+        assert len(h_clean.first_event_time) == 1
         assert _wait_until(lambda: not h_clean.timers)
-        assert not h_clean.pending_events and not h_clean.first_event_time
+        assert not h_clean.pending_events
+        assert not h_clean.first_event_time
 
         # Max wait forces flush even while debounce window would extend.
         mock_ingestor.flush_all.reset_mock()

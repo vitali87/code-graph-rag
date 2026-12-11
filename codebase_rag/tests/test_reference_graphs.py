@@ -128,7 +128,8 @@ def test_canonical_graph_determinism_placeholders_diff_and_roundtrip(
     assert lines == sorted(lines)
 
     text = "\n".join(lines)
-    assert str(ROOT) not in text and "last_synced_at" not in text
+    assert str(ROOT) not in text
+    assert "last_synced_at" not in text
     assert f"{cs.REFERENCE_ROOT_PLACEHOLDER}/pkg" in text
 
     calls = next(line for line in lines if "\tCALLS\t" in line)
@@ -146,7 +147,8 @@ def test_canonical_graph_determinism_placeholders_diff_and_roundtrip(
 
     exp2["relationships"].append(exp2["relationships"][-1])  # type: ignore[union-attr]
     dup_diff = difference(lines, canonical(exp2, ROOT))
-    assert len(dup_diff) == 1 and dup_diff[0].startswith("+ E\tCALLS")
+    assert len(dup_diff) == 1
+    assert dup_diff[0].startswith("+ E\tCALLS")
     assert difference(["a", "b"], ["b", "c"]) == ["- a", "+ c"]
     assert difference(["a"], ["a"]) == []
 
@@ -176,7 +178,8 @@ def test_manifest_recorded_graphs_environment_and_go_interface_edges() -> None:
         assert gp.is_file(), repo["name"]
         assert f"{cs.LanguageTier.TREE_SITTER}{_SEP}{repo['language']}" in recorded_env
         for line in read_graph(gp):
-            assert '"absolute_path":"/' not in line and '"root_path":"/' not in line
+            assert '"absolute_path":"/' not in line
+            assert '"root_path":"/' not in line
             if repo["language"] == cs.SupportedLanguage.GO and line.startswith(
                 f"{cs.REFERENCE_EDGE_TAG}{_SEP}"
             ):
@@ -215,16 +218,12 @@ def test_env_isolation_selection_probe_and_command_resolution(
     env = _index_env(tmp_path, seed=3)
     assert env["GO_FRONTEND"] == cs.REFERENCE_ENV["GO_FRONTEND"]
     assert env["PYTHON_FRONTEND"] == cs.REFERENCE_ENV["PYTHON_FRONTEND"]
-    assert (
-        env[cs.REFERENCE_HOME_ENV] == str(tmp_path)
-        and env[cs.REFERENCE_SEED_ENV] == "3"
-    )
+    assert env[cs.REFERENCE_HOME_ENV] == str(tmp_path)
+    assert env[cs.REFERENCE_SEED_ENV] == "3"
     assert env["PATH_FOR_THE_INDEX"] == "kept"
-    assert (
-        "SQLITE_GRAPH_PATH" not in env
-        and "CGR_CAPTURE" not in env
-        and "CGR_INDEX_ENGINE" not in env
-    )
+    assert "SQLITE_GRAPH_PATH" not in env
+    assert "CGR_CAPTURE" not in env
+    assert "CGR_INDEX_ENGINE" not in env
     assert not (
         {n.upper() for n in env if n.islower()}
         & {"SQLITE_GRAPH_PATH", "GO_FRONTEND", "CGR_HOME"}
@@ -232,7 +231,8 @@ def test_env_isolation_selection_probe_and_command_resolution(
     assert _index_env(tmp_path, None, "go=rust")["CGR_INDEX_ENGINE"] == "go=rust"
 
     git_env = reference_graphs._git_env()
-    assert "GIT_DIR" not in git_env and git_env["GIT_CONFIG_GLOBAL"] == "/g"
+    assert "GIT_DIR" not in git_env
+    assert git_env["GIT_CONFIG_GLOBAL"] == "/g"
 
     # Selection reaches index subprocess only when requested.
     repo = load_manifest()[0]
@@ -253,11 +253,9 @@ def test_env_isolation_selection_probe_and_command_resolution(
         assert not reference_graphs._runs_this_python([other])
     assert not reference_graphs._runs_this_python(["no-such-cgr-anywhere"])
     prog, *rest = cgr_command("./target/release/cgr --flag")
-    assert (
-        Path(prog).is_absolute()
-        and rest == ["--flag"]
-        and cgr_command("cgr") == ["cgr"]
-    )
+    assert Path(prog).is_absolute()
+    assert rest == ["--flag"]
+    assert cgr_command("cgr") == ["cgr"]
 
     # `probe()` reports sorted tiers & forced frontends; `_setting_env_names()` leaves os.environ alone.
     probed = reference_graphs.probe()
@@ -316,10 +314,8 @@ def test_run_check_record_environment_gating_and_cli_selection(
         == cs.REFERENCE_EXIT_FAILED
     )
     out = capsys.readouterr().out
-    assert (
-        "this machine cannot parse: bash, ruby (ast-grep missing)" in out
-        and cs.REFERENCE_INSTALL in out
-    )
+    assert "this machine cannot parse: bash, ruby (ast-grep missing)" in out
+    assert cs.REFERENCE_INSTALL in out
 
     write_graph(environment_path(tmp_path), WITHOUT_AST_GREP)
     _machine(monkeypatch, ENVIRONMENT, ["a"])
@@ -332,9 +328,8 @@ def test_run_check_record_environment_gating_and_cli_selection(
     # Full & partial recording; disagreeing runs write nothing.
     _machine(monkeypatch, ENVIRONMENT, ["a"])
     assert reference_graphs.run("record", [repo], ["cgr"], tmp_path, 1, tmp_path) == 0
-    assert read_graph(environment_path(tmp_path)) == ENVIRONMENT and read_graph(
-        graph_path(repo, tmp_path)
-    ) == ["a"]
+    assert read_graph(environment_path(tmp_path)) == ENVIRONMENT
+    assert read_graph(graph_path(repo, tmp_path)) == ["a"]
 
     _machine(monkeypatch, WITHOUT_AST_GREP, ["b"])
     assert (
@@ -406,10 +401,8 @@ def test_run_check_record_environment_gating_and_cli_selection(
     assert asked == ["go=rust", None]
     with pytest.raises(SystemExit) as exited:
         reference_graphs.main(["check", "--index-engine", "go=fortran"])
-    assert (
-        exited.value.code == 2
-        and "'fortran' is not an engine" in capsys.readouterr().err
-    )
+    assert exited.value.code == 2
+    assert "'fortran' is not an engine" in capsys.readouterr().err
 
 
 def test_ci_workflow_installs_extras_and_checks_every_engine() -> None:

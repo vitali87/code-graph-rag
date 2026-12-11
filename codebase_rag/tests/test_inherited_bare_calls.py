@@ -194,7 +194,8 @@ class Sign extends Base {
         ("lib.signs.Sign.partCall", "lib.pieces.hum"),
     ):
         c = _callees(imp, caller)
-        assert callee in c and not any(".Base." in to for to in c), caller
+        assert callee in c, caller
+        assert not any(".Base." in to for to in c), caller
     assert _callees(imp, "lib.signs.Sign.prefixedCall") == {
         "lib.signs.Base.yell": "exact"
     }
@@ -216,7 +217,8 @@ class Sign extends Base { String packageCall() => shout(); String unreadCall() =
         "dart",
     )
     pc = _callees(pkg, "lib.signs.Sign.packageCall")
-    assert "lib.helpers.shout" in pc and not any(".Base." in to for to in pc)
+    assert "lib.helpers.shout" in pc
+    assert not any(".Base." in to for to in pc)
     assert _callees(pkg, "lib.signs.Sign.unreadCall") == {"lib.base.Base.emit": "exact"}
     assert _callees(pkg, "lib.plain.Plain.resolvedCall") == {
         "lib.base.Base.shout": "exact"
@@ -569,6 +571,5 @@ class D extends P { String run() => label(); }
         ("lib.again.D.run", "lib.again.P.label"),
     ):
         c = _callees(dart, caller)
-        assert c.get(callee) == "exact" and all(
-            r != "exact" for to, r in c.items() if to != callee
-        )
+        assert c.get(callee) == "exact"
+        assert all(r != "exact" for to, r in c.items() if to != callee)

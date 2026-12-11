@@ -83,7 +83,8 @@ def test_xdebug_conversion_receivers_gzip_and_error_guards(
     count = convert_xdebug_trace(plain, output=out, workload="phpunit")
     hdr, recs = read_trace_file(out)
     recs = list(recs)
-    assert hdr.language == cs.TRACE_LANGUAGE_PHP and count == len(recs)
+    assert hdr.language == cs.TRACE_LANGUAGE_PHP
+    assert count == len(recs)
     edges = {(r.caller.qualname, r.callee.qualname): r for r in recs}
 
     # Exact counts, internal call_user_func seen through, require excluded, toplevel/callsite/callee file recovered, receivers.
@@ -197,8 +198,7 @@ def test_live_xdebug_and_phpunit_capture_dynamic_dispatch(tmp_path: Path) -> Non
         > 0
     )
     edges = {(r.caller.qualname, r.callee.qualname): r for r in read_trace_file(out)[1]}
-    assert edges[("dispatch", "Dog->sound")].count == 2 and edges[
-        ("dispatch", "Dog->sound")
-    ].receiver_types == ("Dog",)
+    assert edges[("dispatch", "Dog->sound")].count == 2
+    assert edges[("dispatch", "Dog->sound")].receiver_types == ("Dog",)
     assert edges[("dispatch", "Cat->sound")].receiver_types == ("Cat",)
     assert edges[("run", "Service->greet")].receiver_types == ("Service",)

@@ -232,7 +232,8 @@ def test_tuple_generics_unions_mismatch_and_self_text(tmp_path: Path) -> None:
         "        _n, w = p\n        return 0\n",
         package="pkg",
     )
-    assert "a" not in maps["mismatch"] and "b" not in maps["mismatch"]
+    assert "a" not in maps["mismatch"]
+    assert "b" not in maps["mismatch"]
     assert maps["use_opt"].get("b") == "Banner"
     assert maps["use_nested"].get("b") == "Banner"
     assert maps["use_nested"].get("d") == "dict[str, list[Widget]]"
@@ -413,7 +414,8 @@ def test_annotated_local_normalisation_and_container_loop_types(tmp_path: Path) 
     assert maps["loop_from_value"].get("w") == "Widget"
     assert maps["loop_from_annot"].get("items") == "list[Widget]"
     assert maps["loop_from_annot"].get("w") == "Widget"
-    assert "d" not in maps["unreadable_dict"] and "k" not in maps["unreadable_dict"]
+    assert "d" not in maps["unreadable_dict"]
+    assert "k" not in maps["unreadable_dict"]
 
     targets = _render_targets(tmp_path, body, name="norm_edges")
     for fn in ("opt", "opt_q", "pipe", "quoted"):

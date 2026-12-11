@@ -38,12 +38,13 @@ def test_validate_api_key_providers_and_roles(monkeypatch: pytest.MonkeyPatch) -
         model_id="gemini-pro",
         provider_type=cs.GoogleProviderType.VERTEX,
     ).validate_api_key()
+    _target = ModelConfig(
+        provider=cs.Provider.GOOGLE,
+        model_id="gemini-pro",
+        provider_type=cs.GoogleProviderType.GLA,
+    )
     with pytest.raises(ValueError, match="API Key Missing"):
-        ModelConfig(
-            provider=cs.Provider.GOOGLE,
-            model_id="gemini-pro",
-            provider_type=cs.GoogleProviderType.GLA,
-        ).validate_api_key()
+        _target.validate_api_key()
 
     # Absent, empty, whitespace, or placeholder keys raise and forward role.
     for kw in (
@@ -52,14 +53,12 @@ def test_validate_api_key_providers_and_roles(monkeypatch: pytest.MonkeyPatch) -
         {"api_key": "   "},
         {"api_key": cs.DEFAULT_API_KEY},
     ):
+        _target = ModelConfig(provider=cs.Provider.OPENAI, model_id="gpt-4", **kw)
         with pytest.raises(ValueError, match="API Key Missing"):
-            ModelConfig(
-                provider=cs.Provider.OPENAI, model_id="gpt-4", **kw
-            ).validate_api_key()
+            _target.validate_api_key()
+    _target = ModelConfig(provider=cs.Provider.OPENAI, model_id="gpt-4")
     with pytest.raises(ValueError, match="cypher"):
-        ModelConfig(provider=cs.Provider.OPENAI, model_id="gpt-4").validate_api_key(
-            role="cypher"
-        )
+        _target.validate_api_key(role="cypher")
     ModelConfig(
         provider=cs.Provider.OPENAI, model_id="gpt-4", api_key="sk-real-key-123"
     ).validate_api_key()
@@ -76,28 +75,27 @@ def test_validate_api_key_providers_and_roles(monkeypatch: pytest.MonkeyPatch) -
 
     # Unknown provider is refused even when matching env var exists.
     monkeypatch.setenv("MADEUP_API_KEY", "k")
+    _target = ModelConfig(provider="madeup", model_id="m")
     with pytest.raises(ValueError, match="Unknown provider 'madeup'"):
-        ModelConfig(provider="madeup", model_id="m").validate_api_key()
+        _target.validate_api_key()
 
 
 def test_format_missing_api_key_errors() -> None:
     openai_msg = format_missing_api_key_errors(cs.Provider.OPENAI)
-    assert (
-        "OPENAI_API_KEY" in openai_msg
-        and "https://platform.openai.com/api-keys" in openai_msg
-    )
-    assert "OpenAI" in openai_msg and "for model" not in openai_msg
+    assert "OPENAI_API_KEY" in openai_msg
+    assert API_KEY_INFO[cs.Provider.OPENAI]["url"] in openai_msg
+    assert "OpenAI" in openai_msg
+    assert "for model" not in openai_msg
 
     assert "ANTHROPIC_API_KEY" in format_missing_api_key_errors(cs.Provider.ANTHROPIC)
     mm_msg = format_missing_api_key_errors(cs.Provider.MINIMAX)
-    assert (
-        "MINIMAX_API_KEY" in mm_msg
-        and "https://platform.minimax.io/" in mm_msg
-        and "MiniMax" in mm_msg
-    )
+    assert "MINIMAX_API_KEY" in mm_msg
+    assert API_KEY_INFO[cs.Provider.MINIMAX]["url"] in mm_msg
+    assert "MiniMax" in mm_msg
 
     generic = format_missing_api_key_errors("deepseek")
-    assert "DEEPSEEK_API_KEY" in generic and "Deepseek" in generic
+    assert "DEEPSEEK_API_KEY" in generic
+    assert "Deepseek" in generic
     assert "for cypher" in format_missing_api_key_errors(
         cs.Provider.OPENAI, role="cypher"
     )
@@ -120,7 +118,8 @@ def test_dotenv_not_walked_from_parent_and_extra_keys_ignored(tmp_path: Path) ->
         "import os; import codebase_rag.config; print(os.environ.get('GOOGLE_API_KEY', 'missing'))",
         env=env,
     )
-    assert res_parent.returncode == 0 and res_parent.stdout.strip() == "missing"
+    assert res_parent.returncode == 0
+    assert res_parent.stdout.strip() == "missing"
 
     # Foreign .env key doesn't break AppConfig, doesn't leak secret, and isn't stored on model_extra.
     (child / ".env").write_text("CRATES_API_TOKEN=project-secret\n", encoding="utf-8")
@@ -130,7 +129,8 @@ def test_dotenv_not_walked_from_parent_and_extra_keys_ignored(tmp_path: Path) ->
         "assert not hasattr(c, 'CRATES_API_TOKEN'); assert not c.model_extra; print('loaded')",
         env=env,
     )
-    assert res_extra.returncode == 0 and "loaded" in res_extra.stdout
+    assert res_extra.returncode == 0
+    assert "loaded" in res_extra.stdout
     assert "project-secret" not in res_extra.stderr
 
     # Declared setting with invalid value in .env is still refused.
@@ -138,11 +138,9 @@ def test_dotenv_not_walked_from_parent_and_extra_keys_ignored(tmp_path: Path) ->
     res_bad = _run_py(
         child, "from codebase_rag.config import AppConfig; AppConfig()", env=env
     )
-    assert (
-        res_bad.returncode != 0
-        and "MEMGRAPH_PORT" in res_bad.stderr
-        and "int_parsing" in res_bad.stderr
-    )
+    assert res_bad.returncode != 0
+    assert "MEMGRAPH_PORT" in res_bad.stderr
+    assert "int_parsing" in res_bad.stderr
 
 
 def test_all_provider_keys_in_dotenv_satisfy_gate(tmp_path: Path) -> None:

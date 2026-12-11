@@ -752,7 +752,8 @@ class TestCommand:
             saved = _plain(report.read_text(encoding="utf-8"))
             assert code == 0, output
             assert rule in _plain(output)
-            assert rule in saved and other not in saved
+            assert rule in saved
+            assert other not in saved
 
     def test_saved_json_report_stays_parseable(self, tmp_path: Path) -> None:
         report = tmp_path / "report.json"

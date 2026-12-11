@@ -74,7 +74,8 @@ async def test_code_retriever_cross_project_resolution_and_roots_caching(
     res = await CodeRetriever(str(current_repo), ingestor).find_code_snippet(
         "user-service.src.handlers.get_user"
     )
-    assert res.found is True and res.source_code == _SOURCE
+    assert res.found is True
+    assert res.source_code == _SOURCE
 
     # Falls back to project root when absolute_path is stale; returns error if neither exists.
     (current_repo / "src" / "handlers.py").write_text(_SOURCE, encoding="utf-8")
@@ -92,16 +93,16 @@ async def test_code_retriever_cross_project_resolution_and_roots_caching(
     res_stale = await CodeRetriever(
         str(current_repo), stale_ingestor
     ).find_code_snippet("order-service.src.handlers.get_user")
-    assert res_stale.found is True and res_stale.source_code == _SOURCE
+    assert res_stale.found is True
+    assert res_stale.source_code == _SOURCE
 
     empty_repo = tmp_path / "empty-service"
     empty_repo.mkdir()
     res_miss = await CodeRetriever(str(empty_repo), stale_ingestor).find_code_snippet(
         "order-service.src.handlers.get_user"
     )
-    assert res_miss.found is False and "Source file not found" in str(
-        res_miss.error_message
-    )
+    assert res_miss.found is False
+    assert "Source file not found" in str(res_miss.error_message)
 
     # Project roots are fetched once and cached per retriever.
     cached_ing = _bounded_ingestor(
@@ -165,7 +166,8 @@ async def test_bounded_absolute_path_reads_and_dotted_project_names(
         str(current_repo),
         _bounded_ingestor(inside, {"user-service": str(tmp_path / "user-service")}),
     ).find_code_snippet("user-service.src.handlers.get_user")
-    assert in_res.found is True and in_res.source_code == _SOURCE
+    assert in_res.found is True
+    assert in_res.source_code == _SOURCE
 
     unk_res = await CodeRetriever(
         str(current_repo), _bounded_ingestor(inside, {})
@@ -219,7 +221,8 @@ def test_function_source_across_projects(
             }
         ]
         source = get_function_source_code(ingestor, node_id=1)
-        assert source is not None and "def get_user" in source
+        assert source is not None
+        assert "def get_user" in source
 
 
 def test_mcp_project_naming_and_server_scope(

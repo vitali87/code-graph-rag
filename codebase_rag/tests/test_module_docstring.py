@@ -75,7 +75,9 @@ def test_python_module_docstrings_on_graph_nodes(
 def test_module_schema_and_language_spec_coverage() -> None:
     specs = parsed_node_schemas()[NodeLabel.MODULE]
     docstring = [s for s in specs if s.name == "docstring"]
-    assert docstring and docstring[0].type_name == "string" and docstring[0].optional
+    assert docstring
+    assert docstring[0].type_name == "string"
+    assert docstring[0].optional
 
     handled_elsewhere = {SupportedLanguage.PYTHON, SupportedLanguage.SQL}
     assert not (set(SupportedLanguage) - set(MODULE_DOC_SPECS) - handled_elsewhere)

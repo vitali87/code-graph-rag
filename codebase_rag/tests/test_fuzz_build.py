@@ -217,7 +217,8 @@ def test_harnesses_compile_under_coverage_stub_and_have_valid_dictionaries() -> 
         dictionary = FUZZ_DIR / f"{harness.stem}.dict"
         assert dictionary.is_file(), f"{harness.name} has no {dictionary.name}"
         words = read_dictionary(dictionary.read_bytes())
-        assert words and all(len(w) <= MAX_DICTIONARY_WORD for w in words)
+        assert words
+        assert all(len(w) <= MAX_DICTIONARY_WORD for w in words)
         assert len(words) == len(set(words)), f"duplicate word in {dictionary.name}"
 
 
@@ -247,31 +248,34 @@ def test_build_sh_installs_locked_deps_ships_dicts_and_fails_on_errors(
     result, out, log = _run_build(tmp_path / "ok")
     assert result.returncode == 0, result.stderr
     exports = [line for line in log if line.startswith("uv export")]
-    assert len(exports) == 1 and "--frozen" in exports[0].split()
+    assert len(exports) == 1
+    assert "--frozen" in exports[0].split()
     installs = [line for line in log if line.startswith("uv pip install")]
     assert len(installs) == 2
     locked, project = (line.split() for line in installs)
-    assert "-r" in locked and "--no-deps" not in locked
-    assert project[-1] == "." and "--no-deps" in project
+    assert "-r" in locked
+    assert "--no-deps" not in locked
+    assert project[-1] == "."
+    assert "--no-deps" in project
     assert not [line for line in log if " -m pip install" in line]
     for harness in HARNESSES:
         shipped = out / f"{harness.stem}.dict"
         assert shipped.read_bytes() == (FUZZ_DIR / f"{harness.stem}.dict").read_bytes()
         runs = [line for line in log if line.startswith(f"run {harness.stem} ")]
-        assert len(runs) == 1 and f"-dict={shipped}" in runs[0].split()
+        assert len(runs) == 1
+        assert f"-dict={shipped}" in runs[0].split()
         assert (out / f"{harness.stem}_seed_corpus.zip").exists()
 
     res_exp, out_exp, log_exp = _run_build(tmp_path / "exp_fail", UV_EXPORT_FAILS="1")
-    assert res_exp.returncode != 0 and not list(out_exp.iterdir())
+    assert res_exp.returncode != 0
+    assert not list(out_exp.iterdir())
     assert not [line for line in log_exp if line.startswith("uv pip install")]
 
     res_fail, _, _ = _run_build(
         tmp_path / "target_fail", STUB_FAIL_TARGET="fuzz_parse_source"
     )
-    assert (
-        res_fail.returncode != 0
-        and "fuzz_parse_source failed to run" in res_fail.stderr
-    )
+    assert res_fail.returncode != 0
+    assert "fuzz_parse_source failed to run" in res_fail.stderr
 
 
 def test_clusterfuzzlite_workflows_pins_timeouts_languages_budgets_and_sarif() -> None:
@@ -306,9 +310,11 @@ def test_clusterfuzzlite_workflows_pins_timeouts_languages_budgets_and_sarif() -
         for job_name, inputs in _steps(wf, "run_fuzzers"):
             assert inputs.get("language") == built[job_name], (wf_path.name, job_name)
             langs = _languages(jobs[job_name], inputs.get("language"))
-            assert langs and set(langs) <= FUZZ_LANGUAGES
+            assert langs
+            assert set(langs) <= FUZZ_LANGUAGES
 
-    assert len(refs) == 1 and FULL_SHA.fullmatch(next(iter(refs))), refs
+    assert len(refs) == 1, refs
+    assert FULL_SHA.fullmatch(next(iter(refs))), refs
 
     for name, mode in [
         ("cflite_pr.yml", "code-change"),
@@ -316,7 +322,8 @@ def test_clusterfuzzlite_workflows_pins_timeouts_languages_budgets_and_sarif() -
         ("cflite_cron.yml", "prune"),
     ]:
         wf = _workflow(name)
-        assert _runs(wf, mode, "python") and _runs(wf, mode, "rust"), name
+        assert _runs(wf, mode, "python"), name
+        assert _runs(wf, mode, "rust"), name
 
     # Main build & coverage are Python-only; main build uploads on push to main.
     build_wf = _workflow("cflite_build.yml")
@@ -326,7 +333,8 @@ def test_clusterfuzzlite_workflows_pins_timeouts_languages_budgets_and_sarif() -
         for j, i in _steps(build_wf, "build_fuzzers")
         if str(i.get("upload-build")).lower() == "true"
     ]
-    assert uploads and all(
+    assert uploads
+    assert all(
         _languages(build_wf["jobs"][j], i.get("language")) == ["python"]
         for j, i in uploads
     )
@@ -335,9 +343,8 @@ def test_clusterfuzzlite_workflows_pins_timeouts_languages_budgets_and_sarif() -
     pr_wf = _workflow("cflite_pr.yml")
     [(pr_job_name, pr_in)] = _steps(pr_wf, "run_fuzzers")
     pr_job = pr_wf["jobs"][pr_job_name]
-    assert (
-        pr_in["mode"] == "code-change" and pr_job["timeout-minutes"] <= PR_JOB_MINUTES
-    )
+    assert pr_in["mode"] == "code-change"
+    assert pr_job["timeout-minutes"] <= PR_JOB_MINUTES
     assert (
         int(pr_in["fuzz-seconds"]) + PR_BUILD_SECONDS <= pr_job["timeout-minutes"] * 60
     )
@@ -378,9 +385,8 @@ def test_clusterfuzzlite_workflows_pins_timeouts_languages_budgets_and_sarif() -
         "prune",
         "coverage",
     }
-    assert _runs(cron_wf, "coverage", "python") and not _runs(
-        cron_wf, "coverage", "rust"
-    )
+    assert _runs(cron_wf, "coverage", "python")
+    assert not _runs(cron_wf, "coverage", "rust")
     prune_job, prune_in = _run_job("cflite_cron.yml", "prune")
     assert sorted(prune_job["strategy"]["matrix"]["target"]) == [
         h.stem for h in HARNESSES
@@ -392,10 +398,8 @@ def test_clusterfuzzlite_workflows_pins_timeouts_languages_budgets_and_sarif() -
     [prune_name] = _runs(cron_wf, "prune", "python")
     [cov_name] = _runs(cron_wf, "coverage", "python")
     cov_job = cron_wf["jobs"][cov_name]
-    assert (
-        cov_job["needs"] in (prune_name, [prune_name])
-        and "!cancelled()" in cov_job["if"]
-    )
+    assert cov_job["needs"] in (prune_name, [prune_name])
+    assert "!cancelled()" in cov_job["if"]
     assert {"schedule", "workflow_dispatch"} <= set(_triggers(cron_wf))
 
 
@@ -463,4 +467,5 @@ def test_per_target_selection_script_filters_and_fails_on_missing_target(
                 }
                 assert after == kept | {"llvm-symbolizer"}
             else:
-                assert res.returncode != 0 and after == before
+                assert res.returncode != 0
+                assert after == before

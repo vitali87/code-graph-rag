@@ -133,8 +133,11 @@ def test_enforce_contract_pass_unmapped_and_heuristic_rules(
     # 1. Passing change is kept with its verdict.
     ok_res = harness.run(_report())
     assert harness.measured == [("pkg/util.py", "pkg/app.py")]
-    assert ok_res.applied and ok_res.verdict is not None and ok_res.verdict.ok
-    assert ok_res.message == "applied" and harness.undone == []
+    assert ok_res.applied
+    assert ok_res.verdict is not None
+    assert ok_res.verdict.ok
+    assert ok_res.message == "applied"
+    assert harness.undone == []
 
     # 2. Listed unmapped site is keyed by column; unkeyed site never excuses one.
     harness.delta = _delta(
@@ -145,20 +148,20 @@ def test_enforce_contract_pass_unmapped_and_heuristic_rules(
         UnmappedSite("p.pkg.app.run", "pkg/app.py", None, None, "no location"),
     )
     fail_unmapped = harness.run(_report(unmapped=listed))
-    assert fail_unmapped.verdict is not None and not fail_unmapped.verdict.ok
+    assert fail_unmapped.verdict is not None
+    assert not fail_unmapped.verdict.ok
     assert fail_unmapped.verdict.failures == (
         cs.CONTRACT_SITES_UNMAPPED.format(sites="pkg/app.py:7:20 (too_many)"),
     )
-    assert not fail_unmapped.applied and harness.undone == [(ROOT, TXN)]
+    assert not fail_unmapped.applied
+    assert harness.undone == [(ROOT, TXN)]
 
     harness.undone.clear()
     harness.delta = _delta([_finding("pkg/app.py", 7, 4)])
     kept_unmapped = harness.run(_report(unmapped=listed))
-    assert (
-        kept_unmapped.applied
-        and kept_unmapped.verdict is not None
-        and kept_unmapped.verdict.ok
-    )
+    assert kept_unmapped.applied
+    assert kept_unmapped.verdict is not None
+    assert kept_unmapped.verdict.ok
     assert harness.undone == []
 
     # 3. Heuristic rewrite is undone by default, kept when allow_heuristic=True.
@@ -168,12 +171,15 @@ def test_enforce_contract_pass_unmapped_and_heuristic_rules(
     heur_fail = harness.run(_report(resolution="heuristic"))
     assert harness.undone == [(ROOT, TXN)]
     assert harness.reingested == [["pkg/util.py", "pkg/app.py"]]
-    assert not heur_fail.applied and not heur_fail.graph_incomplete
+    assert not heur_fail.applied
+    assert not heur_fail.graph_incomplete
     assert heur_fail.message == cs.SIGNATURE_CONTRACT_FAILED.format(reasons=reasons)
 
     harness.undone.clear()
     heur_ok = harness.run(_report(resolution="heuristic"), allow_heuristic=True)
-    assert heur_ok.applied and heur_ok.verdict is not None and heur_ok.verdict.ok
+    assert heur_ok.applied
+    assert heur_ok.verdict is not None
+    assert heur_ok.verdict.ok
     assert harness.undone == []
 
 
@@ -185,18 +191,18 @@ def test_enforce_contract_rollback_and_measurement_failures(
     # 1. Rollback refused by TransactionConflict keeps change without reingest.
     harness.undo_error = TransactionConflict("stacked")
     conflict_res = harness.run(_report(resolution="heuristic"))
-    assert (
-        conflict_res.applied
-        and conflict_res.verdict is not None
-        and not conflict_res.verdict.ok
-    )
+    assert conflict_res.applied
+    assert conflict_res.verdict is not None
+    assert not conflict_res.verdict.ok
     assert conflict_res.message == cs.SIGNATURE_ROLLBACK_REFUSED.format(reasons=reasons)
     assert harness.reingested == []
 
     # 2. Rollback raising OSError keeps change and flags graph incomplete.
     harness.undo_error = OSError("disk full")
     err_res = harness.run(_report(resolution="heuristic"))
-    assert err_res.applied and err_res.verdict is not None and not err_res.verdict.ok
+    assert err_res.applied
+    assert err_res.verdict is not None
+    assert not err_res.verdict.ok
     assert err_res.graph_incomplete
     assert err_res.message == cs.SIGNATURE_ROLLBACK_FAILED.format(
         reasons=reasons, error="disk full"
@@ -208,7 +214,8 @@ def test_enforce_contract_rollback_and_measurement_failures(
     harness.reingest_error = RuntimeError("db gone")
     reingest_res = harness.run(_report(resolution="heuristic"))
     assert harness.undone == [(ROOT, TXN)]
-    assert not reingest_res.applied and reingest_res.graph_incomplete
+    assert not reingest_res.applied
+    assert reingest_res.graph_incomplete
     assert reingest_res.message == cs.SIGNATURE_ROLLBACK_UNMEASURED.format(
         reasons=reasons, error="db gone"
     )
@@ -223,7 +230,8 @@ def test_enforce_contract_rollback_and_measurement_failures(
     ):
         harness.delta = error
         res = harness.run(_report())
-        assert res.applied and res.verdict is None
+        assert res.applied
+        assert res.verdict is None
         assert res.graph_incomplete is incomplete
         assert res.message == cs.SIGNATURE_CONTRACT_UNMEASURED.format(error=error)
         assert harness.undone == []

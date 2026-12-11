@@ -355,7 +355,8 @@ class TestRequiresProjectEvidence:
             scoped = await create_query_tool(ing, cg, project_name=ALPHA).function(
                 "dup"
             )
-            assert scoped.error is not None and scoped.results == []
+            assert scoped.error is not None
+            assert scoped.results == []
             ing.fetch_read_only.assert_not_called()
 
         # Unscoped runs normally; unique literal aliases pass evidence check.
@@ -403,7 +404,8 @@ class TestHandlerCliSchemaAndBudget:
         res_bad = await create_query_tool(ing, cg_bad, project_name=ALPHA).function(
             "names"
         )
-        assert res_bad.error is not None and res_bad.results == []
+        assert res_bad.error is not None
+        assert res_bad.results == []
         ing.fetch_read_only.assert_not_called()
 
         # Unfiltered query projecting QN still scopes rows; unscoped returns both.
@@ -415,9 +417,8 @@ class TestHandlerCliSchemaAndBudget:
         scoped = await create_query_tool(ing, cg_unfilt, project_name=ALPHA).function(
             "all"
         )
-        assert scoped.results and all(
-            r["qualified_name"].startswith(f"{ALPHA}.") for r in scoped.results
-        )
+        assert scoped.results
+        assert all(r["qualified_name"].startswith(f"{ALPHA}.") for r in scoped.results)
         unscoped = await create_query_tool(ing, cg_unfilt).function("all")
         assert {r["qualified_name"].split(".")[0] for r in unscoped.results} == {
             ALPHA,
@@ -429,16 +430,20 @@ class TestHandlerCliSchemaAndBudget:
         handler = _registry_over_graph(_ROWS, cypher=_QN_CYPHER)
         alpha = await handler.query_code_graph("everything", project=ALPHA)
         beta = await handler.query_code_graph("everything", project=BETA)
-        assert _prefixes(alpha) == {ALPHA} and cs.MCP_KEY_ERROR not in alpha
-        assert _prefixes(beta) == {BETA} and cs.MCP_KEY_ERROR not in beta
+        assert _prefixes(alpha) == {ALPHA}
+        assert cs.MCP_KEY_ERROR not in alpha
+        assert _prefixes(beta) == {BETA}
+        assert cs.MCP_KEY_ERROR not in beta
 
         both = await _handler_returning(_ROWS).query_code_graph("everything")
-        assert _prefixes(both) == {ALPHA, BETA} and cs.MCP_KEY_ERROR not in both
+        assert _prefixes(both) == {ALPHA, BETA}
+        assert cs.MCP_KEY_ERROR not in both
 
         unknown = await _handler_returning(_ROWS).query_code_graph(
             "x", project="no-such"
         )
-        assert unknown.get("error") and "no-such" in str(unknown["error"])
+        assert unknown.get("error")
+        assert "no-such" in str(unknown["error"])
 
         # Handler refuses cross-project aggregate & unscopeable query, allows own aggregate.
         foreign_agg = _registry_over_graph(
@@ -446,20 +451,23 @@ class TestHandlerCliSchemaAndBudget:
             cypher=f'MATCH (n) WHERE n.qualified_name STARTS WITH "{BETA}." RETURN count(n) AS total',
         )
         res_foreign = await foreign_agg.query_code_graph("how many", project=ALPHA)
-        assert res_foreign.get("error") and res_foreign["results"] == []
+        assert res_foreign.get("error")
+        assert res_foreign["results"] == []
 
         own_agg = _registry_over_graph(
             [{"total": 99}],
             cypher=f'MATCH (n) WHERE n.qualified_name STARTS WITH "{ALPHA}." RETURN count(n) AS total',
         )
         res_own = await own_agg.query_code_graph("how many", project=ALPHA)
-        assert not res_own.get("error") and res_own["results"] == [{"total": 99}]
+        assert not res_own.get("error")
+        assert res_own["results"] == [{"total": 99}]
 
         unjudgeable = _registry_over_graph(
             [{"name": "h"}], cypher="MATCH (n:Function) RETURN n.name AS name"
         )
         res_unj = await unjudgeable.query_code_graph("names", project=ALPHA)
-        assert res_unj.get("error") and res_unj["results"] == []
+        assert res_unj.get("error")
+        assert res_unj["results"] == []
 
         # Translation error survives rather than reading as unscopeable.
         err_handler = _registry_over_graph([], cypher=_QN_CYPHER)
@@ -540,7 +548,8 @@ class TestHandlerCliSchemaAndBudget:
             registry._hydrate_reingest_updater(BETA)
 
         callback = registry._guarded_rename_reingest(ALPHA)
-        assert callback is not None and callback.__closure__ is not None
+        assert callback is not None
+        assert callback.__closure__ is not None
         assert any(cell.cell_contents is cached for cell in callback.__closure__)
 
 
@@ -572,14 +581,16 @@ class TestIncompleteGraphReadGuards:
             res = await _make(*flags)._graph_query(
                 cs.MCPToolName.DEFINITION, ALPHA, ran.append
             )
-            assert ran == [] and cs.DICT_KEY_ERROR in res
+            assert ran == []
+            assert cs.DICT_KEY_ERROR in res
 
         # Whole graph runs normally; writes bypass the read guard.
         ran_ok: list[str] = []
         ok = await _make(False, False)._graph_query(
             cs.MCPToolName.DEFINITION, ALPHA, lambda n: ran_ok.append(n) or {"ok": True}
         )
-        assert ran_ok == [ALPHA] and ok == {"ok": True}
+        assert ran_ok == [ALPHA]
+        assert ok == {"ok": True}
 
         ran_write: list[str] = []
         wr = await _make(True, True)._graph_query(
@@ -587,7 +598,8 @@ class TestIncompleteGraphReadGuards:
             ALPHA,
             lambda n: ran_write.append(n) or {"applied": True},
         )
-        assert ran_write == [ALPHA] and wr == {"applied": True}
+        assert ran_write == [ALPHA]
+        assert wr == {"applied": True}
 
         # Per-project isolation: ALPHA damage does not block healthy BETA; None blocks all.
         scoped_dmg = _make(True, False, project=ALPHA)
@@ -617,7 +629,8 @@ class TestIncompleteGraphReadGuards:
 
         refused = await h.query_code_graph("anything", project=ALPHA)
         h._query_tool.function.assert_not_awaited()
-        assert refused[cs.DICT_KEY_RESULTS] == [] and ALPHA in refused[cs.MCP_KEY_ERROR]
+        assert refused[cs.DICT_KEY_RESULTS] == []
+        assert ALPHA in refused[cs.MCP_KEY_ERROR]
 
         # Store outage: reads do not falsely report incomplete, reingest fails closed.
         dead = MCPToolsRegistry.__new__(MCPToolsRegistry)
@@ -667,11 +680,13 @@ class TestIncompleteGraphReadGuards:
         assert h1._graph_incomplete is True
 
         _, p2 = _run(graph_incomplete=True, persist_ok=False)
-        assert cs.DICT_KEY_ERROR in p2 and ALPHA in p2[cs.DICT_KEY_ERROR]
+        assert cs.DICT_KEY_ERROR in p2
+        assert ALPHA in p2[cs.DICT_KEY_ERROR]
 
         h3, p3 = _run(graph_incomplete=False, persist_ok=True)
         h3._persist_incomplete.assert_not_called()
-        assert h3._graph_incomplete is False and cs.DICT_KEY_ERROR not in p3
+        assert h3._graph_incomplete is False
+        assert cs.DICT_KEY_ERROR not in p3
 
     def test_reader_inventory_covers_every_mcp_tool(self) -> None:
         from codebase_rag.mcp import tools as mcp_tools

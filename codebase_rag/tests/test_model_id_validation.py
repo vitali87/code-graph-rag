@@ -20,10 +20,13 @@ def _config(provider: str, model_id: str, **extra: object) -> ModelConfig:
 def test_known_catalogues_reject_typos_with_suggestions_and_accept_valid_ids() -> None:
     # Reported typo rejected with focused near-miss suggestion regardless of provider case.
     for provider in ("anthropic", "Anthropic", "ANTHROPIC"):
+        _arg_1 = _config(provider, "opus-5")
         with pytest.raises(ValueError) as excinfo:
-            validate_model_id(_config(provider, "opus-5"))
+            validate_model_id(_arg_1)
         msg = str(excinfo.value)
-        assert "opus-5" in msg and "Did you mean" in msg and "claude-opus-5" in msg
+        assert "opus-5" in msg
+        assert "Did you mean" in msg
+        assert "claude-opus-5" in msg
         assert msg.count("claude-") <= 3
         validate_model_id(_config(provider, "claude-opus-5"))
 
@@ -39,8 +42,9 @@ def test_known_catalogues_reject_typos_with_suggestions_and_accept_valid_ids() -
     ]:
         validate_model_id(_config(provider, model_id))
 
+    _arg_1 = _config(cs.Provider.OPENAI, "gpt4o")
     with pytest.raises(ValueError):
-        validate_model_id(_config(cs.Provider.OPENAI, "gpt4o"))
+        validate_model_id(_arg_1)
 
 
 def test_open_model_spaces_custom_endpoints_and_vertex_garden_not_gated() -> None:
@@ -57,14 +61,13 @@ def test_open_model_spaces_custom_endpoints_and_vertex_garden_not_gated() -> Non
             endpoint="http://localhost:8000/v1",
         )
     )
+    _arg_1 = _config(
+        cs.Provider.OPENAI,
+        "Qwen2.5-Coder-32B-Instruct",
+        endpoint=cs.OPENAI_DEFAULT_ENDPOINT,
+    )
     with pytest.raises(ValueError):
-        validate_model_id(
-            _config(
-                cs.Provider.OPENAI,
-                "Qwen2.5-Coder-32B-Instruct",
-                endpoint=cs.OPENAI_DEFAULT_ENDPOINT,
-            )
-        )
+        validate_model_id(_arg_1)
 
     # Vertex Model Garden ids pass; Google GLA remains gated.
     for model_id in (
@@ -76,21 +79,19 @@ def test_open_model_spaces_custom_endpoints_and_vertex_garden_not_gated() -> Non
                 cs.Provider.GOOGLE, model_id, provider_type=cs.GoogleProviderType.VERTEX
             )
         )
+    _arg_1 = _config(
+        cs.Provider.GOOGLE,
+        "gemini-not-a-real-model",
+        provider_type=cs.GoogleProviderType.GLA,
+    )
     with pytest.raises(ValueError):
-        validate_model_id(
-            _config(
-                cs.Provider.GOOGLE,
-                "gemini-not-a-real-model",
-                provider_type=cs.GoogleProviderType.GLA,
-            )
-        )
+        validate_model_id(_arg_1)
 
 
 def test_startup_wiring_validates_model_id() -> None:
+    _arg_1 = _config(cs.Provider.ANTHROPIC, "opus-5")
     with pytest.raises(ValueError, match="opus-5"):
-        _validate_provider_config(
-            cs.ModelRole.ORCHESTRATOR, _config(cs.Provider.ANTHROPIC, "opus-5")
-        )
+        _validate_provider_config(cs.ModelRole.ORCHESTRATOR, _arg_1)
     _validate_provider_config(
         cs.ModelRole.ORCHESTRATOR, _config(cs.Provider.ANTHROPIC, "claude-opus-5")
     )

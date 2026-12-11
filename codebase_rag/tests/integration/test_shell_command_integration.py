@@ -43,16 +43,20 @@ class TestShellCommandIntegration:
     ) -> None:
         ls_res = await shell_commander.execute("ls -la")
         assert ls_res.return_code == 0
-        assert "file1.txt" in ls_res.stdout and "subdir" in ls_res.stdout
+        assert "file1.txt" in ls_res.stdout
+        assert "subdir" in ls_res.stdout
 
         cat_res = await shell_commander.execute("cat file1.txt")
-        assert cat_res.return_code == 0 and "content1" in cat_res.stdout
+        assert cat_res.return_code == 0
+        assert "content1" in cat_res.stdout
 
         echo_res = await shell_commander.execute("echo 'Hello World'")
-        assert echo_res.return_code == 0 and "Hello World" in echo_res.stdout
+        assert echo_res.return_code == 0
+        assert "Hello World" in echo_res.stdout
 
         find_res = await shell_commander.execute("find . -name '*.txt'")
-        assert find_res.return_code == 0 and "file1.txt" in find_res.stdout
+        assert find_res.return_code == 0
+        assert "file1.txt" in find_res.stdout
 
         pwd_res = await shell_commander.execute("pwd")
         assert pwd_res.return_code == 0
@@ -101,7 +105,8 @@ class TestShellCommandToolIntegration:
         mock_ctx.tool_call_approved = False
         assert (await tool.function(mock_ctx, "pwd")).return_code == 0
         ls_res = await tool.function(mock_ctx, "ls")
-        assert ls_res.return_code == 0 and "file1.txt" in ls_res.stdout
+        assert ls_res.return_code == 0
+        assert "file1.txt" in ls_res.stdout
 
     async def test_tool_requires_approval_for_outside_read_and_write(
         self, shell_commander: ShellCommander
@@ -152,19 +157,22 @@ class TestPipedCommandIntegration:
         self, shell_commander: ShellCommander
     ) -> None:
         pipe_res = await shell_commander.execute("echo 'one two three' | wc -w")
-        assert pipe_res.return_code == 0 and "3" in pipe_res.stdout
+        assert pipe_res.return_code == 0
+        assert "3" in pipe_res.stdout
 
         sort_res = await shell_commander.execute("ls | sort | head -2")
         assert sort_res.return_code == 0
         assert len(sort_res.stdout.strip().splitlines()) <= 2
 
         and_res = await shell_commander.execute("ls && echo ok")
-        assert and_res.return_code == 0 and "file1.txt" in and_res.stdout
+        assert and_res.return_code == 0
+        assert "file1.txt" in and_res.stdout
         assert "ok" in and_res.stdout
 
         semi_res = await shell_commander.execute("echo first; echo second")
         assert semi_res.return_code == 0
-        assert "first" in semi_res.stdout and "second" in semi_res.stdout
+        assert "first" in semi_res.stdout
+        assert "second" in semi_res.stdout
 
     async def test_disallowed_pipe_and_subshell_rejected(
         self, shell_commander: ShellCommander

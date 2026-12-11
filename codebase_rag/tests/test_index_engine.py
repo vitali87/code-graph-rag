@@ -170,11 +170,9 @@ def test_resolution_fallbacks_and_warnings(
     resolve_index_engines(parse_index_engine("go=rust"))
     resolve_index_engines(parse_index_engine("go=rust,java=rust"))
     warnings = [m for lvl, m in records if lvl == "WARNING"]
-    assert (
-        len(warnings) == 2
-        and re.search(r"\bgo\b", warnings[0])
-        and re.search(r"\bjava\b", warnings[1])
-    )
+    assert len(warnings) == 2
+    assert re.search(r"\bgo\b", warnings[0])
+    assert re.search(r"\bjava\b", warnings[1])
 
     # Default unavailable Rust falls back quietly.
     records.clear()
@@ -207,24 +205,26 @@ def test_default_selection_and_startup_validation(
     monkeypatch.delenv("CGR_INDEX_ENGINE", raising=False)
     monkeypatch.chdir(tmp_path)
     loaded, errors = config.load_settings(frozenset(os.environ))
-    assert errors == () and loaded.INDEX_ENGINE == "auto"
+    assert errors == ()
+    assert loaded.INDEX_ENGINE == "auto"
 
     (tmp_path / ".env").write_text("CGR_INDEX_ENGINE=python\n", encoding="utf-8")
     loaded, errors = config.load_settings(frozenset(os.environ))
-    assert errors == () and loaded.INDEX_ENGINE == "python"
+    assert errors == ()
+    assert loaded.INDEX_ENGINE == "python"
 
     monkeypatch.setenv("CGR_INDEX_ENGINE", "Python,GO=Rust")
     loaded, errors = config.load_settings(frozenset(os.environ))
-    assert errors == () and loaded.INDEX_ENGINE == "python,go=rust"
+    assert errors == ()
+    assert loaded.INDEX_ENGINE == "python,go=rust"
 
     monkeypatch.setenv("CGR_INDEX_ENGINE", "go=fortran")
     loaded, errors = config.load_settings(frozenset(os.environ))
-    assert (
-        loaded.INDEX_ENGINE == "auto"
-        and len(errors) == 1
-        and "CGR_INDEX_ENGINE" in errors[0]
-    )
+    assert loaded.INDEX_ENGINE == "auto"
+    assert len(errors) == 1
+    assert "CGR_INDEX_ENGINE" in errors[0]
 
     monkeypatch.setenv("CGR_INDEX_ENGINE", "cpp=rust")
     _, errors = config.load_settings(frozenset(os.environ))
-    assert len(errors) == 1 and "c, cpp" in errors[0]
+    assert len(errors) == 1
+    assert "c, cpp" in errors[0]

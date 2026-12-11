@@ -188,10 +188,8 @@ class Multi(BaseClass, Mixin1, Mixin2):
     derived_a = [
         c for c in overrides if c.args[0][2] == f"{p}.base.DerivedClass.method_a"
     ]
-    assert (
-        len(derived_a) == 1
-        and derived_a[0].args[2][2] == f"{p}.base.MiddleClass.method_a"
-    )
+    assert len(derived_a) == 1
+    assert derived_a[0].args[2][2] == f"{p}.base.MiddleClass.method_a"
     assert not [
         c for c in overrides if c.args[0][2] == f"{p}.base.DerivedClass.method_e"
     ]

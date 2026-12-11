@@ -80,7 +80,8 @@ def test_apply_dry_run_plan_and_parse_rollback(tmp_path: Path) -> None:
     dry = change_signature(
         r1, st1.fetch_all, PROJECT, HELPER, ["b: str", "a: int"], dry_run=True
     )
-    assert not dry.applied and dry.files == (APP, UTIL)
+    assert not dry.applied
+    assert dry.files == (APP, UTIL)
     assert "+def helper(b: str, a: int) -> str:" in dry.diff
     assert "+    return helper('z', 3)" in dry.diff
     assert [(s.owner, s.reason) for s in dry.unmapped] == [
@@ -93,10 +94,12 @@ def test_apply_dry_run_plan_and_parse_rollback(tmp_path: Path) -> None:
     plan_rep, edits = changer.plan(
         HELPER, ["a", "text: str = 'x'"], {"text": "b"}, False
     )
-    assert plan_rep.old_params == ("a", "b") and plan_rep.new_params == ("a", "text")
+    assert plan_rep.old_params == ("a", "b")
+    assert plan_rep.new_params == ("a", "text")
     assert plan_rep.message == cs.SIGNATURE_PLANNED.format(count=2, skipped=0)
     assert sorted(e.text for e in edits) == ["(a: int, text: str = 'x')", "text"]
-    assert {e.path for e in edits} == {UTIL} and _read(r1, UTIL) == FILES[UTIL]
+    assert {e.path for e in edits} == {UTIL}
+    assert _read(r1, UTIL) == FILES[UTIL]
 
     # 3. Unparsable rewrite is rejected in preview and rolled back on apply.
     bad_args = (r1, st1.fetch_all, PROJECT, HELPER, ["a", "n", "b"], {"n": "=)"})
@@ -104,11 +107,10 @@ def test_apply_dry_run_plan_and_parse_rollback(tmp_path: Path) -> None:
         *bad_args, dry_run=True
     ).message == cs.SIGNATURE_PARSE_FAILED.format(files=APP)
     bad_apply = change_signature(*bad_args)
-    assert (
-        not bad_apply.applied
-        and bad_apply.message == cs.SIGNATURE_PARSE_FAILED.format(files=APP)
-    )
-    assert _read(r1, APP) == FILES[APP] and _read(r1, UTIL) == FILES[UTIL]
+    assert not bad_apply.applied
+    assert bad_apply.message == cs.SIGNATURE_PARSE_FAILED.format(files=APP)
+    assert _read(r1, APP) == FILES[APP]
+    assert _read(r1, UTIL) == FILES[UTIL]
 
     # 4. Apply with reingest rewrites definition + sites under contract.
     rep = change_signature(
@@ -120,18 +122,22 @@ def test_apply_dry_run_plan_and_parse_rollback(tmp_path: Path) -> None:
         {"n": "=1"},
         reingest=u1.reingest,
     )
-    assert rep.applied and rep.transaction_id and set(rep.files) == {UTIL, APP}
-    assert rep.verdict is not None and rep.verdict.ok
+    assert rep.applied
+    assert rep.transaction_id
+    assert set(rep.files) == {UTIL, APP}
+    assert rep.verdict is not None
+    assert rep.verdict.ok
     assert "def helper(a: int, n: int, b: str = 'x') -> str:" in _read(r1, UTIL)
-    assert "return helper(2, 1)" in _read(
-        r1, APP
-    ) and "return helper(3, 1, 'z')" in _read(r1, APP)
+    assert "return helper(2, 1)" in _read(r1, APP)
+    assert "return helper(3, 1, 'z')" in _read(r1, APP)
     assert [s.kind for s in rep.sites] == ["definition", "call", "call"]
 
     # 5. Apply without reingest skips contract; defaulted param touches only definition.
     r2, st2, _ = _indexed(tmp_path / "r2", FILES)
     rep2 = change_signature(r2, st2.fetch_all, PROJECT, HELPER, ["a", "b", "c=None"])
-    assert rep2.applied and rep2.verdict is None and rep2.files == (UTIL,)
+    assert rep2.applied
+    assert rep2.verdict is None
+    assert rep2.files == (UTIL,)
     assert "def helper(a: int, b: str = 'x', c=None) -> str:" in _read(r2, UTIL)
 
 
@@ -150,10 +156,11 @@ def test_refusals_body_reads_shadowing_types_headers_and_disk_race(
         change_signature(
             root, store.fetch_all, PROJECT, HELPER, ["a", "n: int", "b"], {"n": "='x'"}
         )
+    _target = SignatureChanger(root, store.fetch_all, PROJECT)
+    _arg_2 = [_Edit(UTIL, (0, 10_000), "x")]
+    _arg_3 = Patcher(root)
     with pytest.raises(SignatureRefused, match="Cannot stage the signature change"):
-        SignatureChanger(root, store.fetch_all, PROJECT)._stage(
-            [_Edit(UTIL, (0, 10_000), "x")], Patcher(root)
-        )
+        _target._stage(_arg_2, _arg_3)
 
     # File changed between planning and staging is refused.
     changed_app = "# line added\n" + FILES[APP]
@@ -169,7 +176,8 @@ def test_refusals_body_reads_shadowing_types_headers_and_disk_race(
             change_signature(
                 root, store.fetch_all, PROJECT, HELPER, ["a", "n", "b"], {"n": "=1"}
             )
-    assert _read(root, APP) == changed_app and _read(root, UTIL) == FILES[UTIL]
+    assert _read(root, APP) == changed_app
+    assert _read(root, UTIL) == FILES[UTIL]
 
     # Moved definition & deleted file refused.
     (root / UTIL).write_text("\n\n\n\n" + FILES[UTIL], encoding="utf-8")
@@ -223,7 +231,8 @@ def test_refusals_body_reads_shadowing_types_headers_and_disk_race(
     ):
         with pytest.raises(SignatureRefused, match="is not valid Python") as exc:
             change_signature(rh, sth.fetch_all, PROJECT, BASE_F, new_params)
-        assert err in str(exc.value) and _read(rh, SHAPES) == hier
+        assert err in str(exc.value)
+        assert _read(rh, SHAPES) == hier
 
 
 def test_unmapped_sites_side_effects_generators_and_unreadable_rows(
@@ -299,9 +308,9 @@ def test_unmapped_sites_side_effects_generators_and_unreadable_rows(
         unmapped: list = []
         row: CallSiteRow = {**base_row, **overrides}  # type: ignore[assignment]
         changer._consider(row, header, header.params, False, patcher, cands, unmapped)
-        assert (
-            cands == [] and len(unmapped) == 1 and unmapped[0].reason.startswith(prefix)
-        )
+        assert cands == []
+        assert len(unmapped) == 1
+        assert unmapped[0].reason.startswith(prefix)
 
 
 def test_explicit_receiver_calls_alias_and_classmethod(tmp_path: Path) -> None:
@@ -313,12 +322,15 @@ def test_explicit_receiver_calls_alias_and_classmethod(tmp_path: Path) -> None:
     )
     assert rep1.applied
     text1 = _read(r1, SHAPES)
-    assert "def f(self, a, n, b=0):" in text1 and "return Base().f(5, 9)" in text1
-    assert "return Base.f(obj, 5)" in text1 and "return type(obj).f(obj, 5)" in text1
+    assert "def f(self, a, n, b=0):" in text1
+    assert "return Base().f(5, 9)" in text1
+    assert "return Base.f(obj, 5)" in text1
+    assert "return type(obj).f(obj, 5)" in text1
     reasons = {s.owner.rsplit(".", 1)[-1]: s.reason for s in rep1.unmapped}
-    assert set(reasons) <= {"through_class", "through_type"} and reasons[
-        "through_class"
-    ] == (cs.SIGNATURE_SITE_EXPLICIT_RECEIVER.format(text="Base.f(obj, 5)"))
+    assert set(reasons) <= {"through_class", "through_type"}
+    assert reasons["through_class"] == (
+        cs.SIGNATURE_SITE_EXPLICIT_RECEIVER.format(text="Base.f(obj, 5)")
+    )
 
     use = "pkg/use.py"
     r2, st2, _ = _indexed(
@@ -332,7 +344,8 @@ def test_explicit_receiver_calls_alias_and_classmethod(tmp_path: Path) -> None:
     rep2 = change_signature(
         r2, st2.fetch_all, PROJECT, BASE_F, ["a", "n", "b"], {"n": "=9"}
     )
-    assert rep2.applied and "return base.f(obj, 5)" in _read(r2, use)
+    assert rep2.applied
+    assert "return base.f(obj, 5)" in _read(r2, use)
     assert [s.reason for s in rep2.unmapped] == [
         cs.SIGNATURE_SITE_EXPLICIT_RECEIVER.format(text="base.f(obj, 5)")
     ]
@@ -343,7 +356,8 @@ def test_explicit_receiver_calls_alias_and_classmethod(tmp_path: Path) -> None:
     rep3 = change_signature(
         r3, st3.fetch_all, PROJECT, BASE_MAKE, ["a", "n", "b"], {"n": "=9"}
     )
-    assert rep3.applied and rep3.unmapped == ()
+    assert rep3.applied
+    assert rep3.unmapped == ()
     assert "return Base.make(5, 9)" in _read(r3, SHAPES)
 
 

@@ -67,10 +67,11 @@ def test_compose_file_rendering_loopback_and_telemetry_defaults(
     target.write_text("custom: yes\n", encoding="utf-8")
     assert mgr.ensure_compose_file().read_text(encoding="utf-8") == "custom: yes\n"
 
+    _target = StackManager(
+        home=tmp_path / "missing-home", package_compose=tmp_path / "nope.yaml"
+    )
     with pytest.raises(StackError):
-        StackManager(
-            home=tmp_path / "missing-home", package_compose=tmp_path / "nope.yaml"
-        ).ensure_compose_file()
+        _target.ensure_compose_file()
 
     # Packaged docker-compose.yaml defaults every port to loopback, covers all services, and disables vendor telemetry.
     rendered = StackManager(
@@ -113,8 +114,12 @@ def test_docker_checks_status_compose_cmd_and_ensure_running(
     mgr = StackManager(home=stack_home, package_compose=src, project_name="cgr-test")
 
     cmd = mgr._compose_cmd("up", "-d")
-    assert cmd[:2] == ["docker", "compose"] and "-p" in cmd and "cgr-test" in cmd
-    assert "-f" in cmd and str(mgr.compose_file) in cmd and cmd[-2:] == ["up", "-d"]
+    assert cmd[:2] == ["docker", "compose"]
+    assert "-p" in cmd
+    assert "cgr-test" in cmd
+    assert "-f" in cmd
+    assert str(mgr.compose_file) in cmd
+    assert cmd[-2:] == ["up", "-d"]
 
     with patch("codebase_rag.stack.manager.shutil.which", return_value=None):
         with pytest.raises(StackError, match="(?i)docker not found"):
@@ -407,7 +412,8 @@ class TestImplicitStartKeepsRunningMemgraph:
 
         # Refuses moving a Memgraph running on another port (including compose-published drift, missing file, and _maybe_start_stack).
         ups, err = self._start(_mgr(), _ps(self.RUNNING_PORT), _mgr().ensure_running)
-        assert ups == [] and isinstance(err, StackError)
+        assert ups == []
+        assert isinstance(err, StackError)
         assert all(
             tok in str(err)
             for tok in (
@@ -425,22 +431,23 @@ class TestImplicitStartKeepsRunningMemgraph:
             m_same.ensure_running,
             published=self.REQUESTED_PORT,
         )
-        assert (
-            ups == []
-            and isinstance(err, StackError)
-            and str(self.REQUESTED_PORT) in str(err)
-        )
+        assert ups == []
+        assert isinstance(err, StackError)
+        assert str(self.REQUESTED_PORT) in str(err)
 
         m_nofile = _mgr(keep_file=False)
         ups, err = self._start(
             m_nofile, _ps(self.RUNNING_PORT), m_nofile.ensure_running
         )
-        assert ups == [] and isinstance(err, StackError)
+        assert ups == []
+        assert isinstance(err, StackError)
 
         m_cli = _mgr()
         with patch("codebase_rag.cli.StackManager", return_value=m_cli):
             ups, err = self._start(m_cli, _ps(self.RUNNING_PORT), _maybe_start_stack)
-        assert ups == [] and isinstance(err, typer.Exit) and err.exit_code == 1
+        assert ups == []
+        assert isinstance(err, typer.Exit)
+        assert err.exit_code == 1
 
         # Allows starting when one-off container, same port, or no container running.
         for ps_out in (
@@ -450,7 +457,8 @@ class TestImplicitStartKeepsRunningMemgraph:
         ):
             m = _mgr()
             ups, err = self._start(m, ps_out, m.ensure_running)
-            assert err is None and len(ups) == 1
+            assert err is None
+            assert len(ups) == 1
 
         # Explicit `cgr daemon up` and `cgr daemon restart` move Memgraph deliberately.
         for command in ("up", "restart"):
@@ -464,4 +472,5 @@ class TestImplicitStartKeepsRunningMemgraph:
                         CliRunner().invoke(stack_cli.cli, [cmd])
                     ),
                 )
-            assert results[0].exit_code == 0 and len(ups) == 1
+            assert results[0].exit_code == 0
+            assert len(ups) == 1

@@ -74,7 +74,9 @@ def test_outputs_are_skipped_without_being_read() -> None:
     output = {"output_type": "stream", "name": "stdout", "text": [blob, '"]}{[']}
     notebook = _read(_nb([_code(["x = 1\n"], outputs=[output]), _code(["y = 2"])]))
     text = notebook.source.decode()
-    assert "in_output" not in text and "x = 1" in text and "y = 2" in text
+    assert "in_output" not in text
+    assert "x = 1" in text
+    assert "y = 2" in text
 
 
 def test_magic_handling_distinguishes_statements_from_python_continuations() -> None:
@@ -123,7 +125,8 @@ def test_magic_handling_distinguishes_statements_from_python_continuations() -> 
         assert [line for line in parsed if line.strip()][-1] == "pass", magic
 
     indented = _read(_nb([_code(["for f in files:\n", "    !cp {f} out/\n"])]))
-    assert "    pass" in _lines(indented) and "!cp" not in indented.source.decode()
+    assert "    pass" in _lines(indented)
+    assert "!cp" not in indented.source.decode()
 
 
 def test_kernel_language_and_empty_notebooks() -> None:
@@ -178,5 +181,6 @@ def test_json_cursor_scalar_valid_and_invalid_inputs() -> None:
         assert (cursor.scalar(), cursor.pos) == (token, end), data
 
     for bad in (b"nul", b".5", b"+1", b"-", b"True", b"", b'"4"'):
+        _target = _Cursor(bad)
         with pytest.raises(ValueError):
-            _Cursor(bad).scalar()
+            _target.scalar()

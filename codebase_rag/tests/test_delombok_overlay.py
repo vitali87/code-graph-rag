@@ -232,7 +232,8 @@ def test_delombok_jar_selection_identity_and_corrupt_state(
     monkeypatch.setattr(java_lombok.Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(java_lombok.settings, "LOMBOK_JAR", None)
     jar = java_lombok.find_lombok_jar()
-    assert jar is not None and jar.name == "lombok-1.18.30.jar"
+    assert jar is not None
+    assert jar.name == "lombok-1.18.30.jar"
 
     # Replacing same-named jar flips content digest.
     local_jar = tmp_path / "lombok.jar"

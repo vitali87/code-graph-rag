@@ -181,7 +181,8 @@ def test_end_to_end_pairing_verdicts_ambiguity_tests_and_summary(
         "name": 0,
     }
     assert (summary["old_only"], summary["new_only"], summary["ambiguous"]) == (1, 1, 1)
-    assert has_differences(report) and report["old"] == {
+    assert has_differences(report)
+    assert report["old"] == {
         "project": PROJECT,
         "scope": "py",
         "definitions": 8,
@@ -191,10 +192,8 @@ def test_end_to_end_pairing_verdicts_ambiguity_tests_and_summary(
     paired = _check(pairs=[("nightly.run", "rs.jobs.run")])
     assert paired["ambiguous"] == []
     nightly = _pair_of(paired, _qn("py.jobs.nightly.run"))
-    assert (
-        nightly["paired_by"] == cs.PairedBy.EXPLICIT
-        and nightly["verdict"] == cs.ParityVerdict.MATCH
-    )
+    assert nightly["paired_by"] == cs.PairedBy.EXPLICIT
+    assert nightly["verdict"] == cs.ParityVerdict.MATCH
     assert _qn("py.jobs.weekly.run") in [
         r["qualified_name"] for r in paired["old_only"]
     ]
@@ -253,18 +252,22 @@ def test_scope_pair_refusals_and_cli_behavior(indexed: Path) -> None:
         return res.exit_code, res.stdout, res.stderr
 
     code, out, _ = _cli("py", "rs")
-    assert code == 0 and json.loads(out)["summary"]["pairs"] == 5
+    assert code == 0
+    assert json.loads(out)["summary"]["pairs"] == 5
 
     code, out, _ = _cli("py", "rs", "--fail-on-found")
-    assert code == cs.PORT_EXIT_DIFFERS and json.loads(out)["summary"]["differs"] == 2
+    assert code == cs.PORT_EXIT_DIFFERS
+    assert json.loads(out)["summary"]["differs"] == 2
 
     code, out, err = _cli("py", "rs", "--new-project", "nope__00000000")
-    assert (
-        code == cs.GRAPH_EXIT_UNKNOWN_PROJECT and out == "" and "nope__00000000" in err
-    )
+    assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT
+    assert out == ""
+    assert "nope__00000000" in err
 
     code, out, err = _cli("py", "rs", "--pair", "nightly.run")
-    assert code == cs.PORT_EXIT_USAGE and out == "" and "OLD=NEW" in err
+    assert code == cs.PORT_EXIT_USAGE
+    assert out == ""
+    assert "OLD=NEW" in err
 
 
 def test_parity_helpers_normalization_calls_and_arity() -> None:
@@ -302,9 +305,8 @@ def test_parity_helpers_normalization_calls_and_arity() -> None:
     )
     unpaired = _calls_parity({"old.helper": exact}, {"new.inlined": exact}, {}, {})
     assert unpaired["verdict"] == cs.ParityVerdict.MATCH
-    assert unpaired["unpaired_old"] == ["old.helper"] and unpaired["unpaired_new"] == [
-        "new.inlined"
-    ]
+    assert unpaired["unpaired_old"] == ["old.helper"]
+    assert unpaired["unpaired_new"] == ["new.inlined"]
 
     callees: dict[str, str | None] = {}
     for res in (heur, exact, cs.EdgeResolution.OVERLOAD.value):
@@ -336,9 +338,8 @@ def test_parity_helpers_normalization_calls_and_arity() -> None:
         assert _arity(_c(path), positional) == _Arity(fixed, False)
 
     star = _arity(_c("m.py", method, decl=2), ("self",))
-    assert star == _Arity(0, True) and _arity(_c("m.ts"), ("a", "...rest")) == _Arity(
-        1, True
-    )
+    assert star == _Arity(0, True)
+    assert _arity(_c("m.ts"), ("a", "...rest")) == _Arity(1, True)
     assert _arity_parity(star, _Arity(1, False))["verdict"] == cs.ParityVerdict.UNKNOWN
     assert _arity(_c("m.lua"), None) is None
     assert _arity_parity(None, _Arity(2, False)) == {

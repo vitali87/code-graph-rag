@@ -138,7 +138,8 @@ def test_try_with_resources_explicit_var_final_multiple_and_factory(
     two_targets = {
         t for f, t in calls if f.endswith(".Main.two()") and t.endswith(".read()")
     }
-    assert len(two_targets) == 1 and next(iter(two_targets)).endswith(".Res.read()")
+    assert len(two_targets) == 1
+    assert next(iter(two_targets)).endswith(".Res.read()")
     _assert_calls(calls, ".Main.chained()", ".Wrap.read()", ".Other.read()")
 
 
@@ -178,9 +179,8 @@ def test_try_with_resources_bare_nested_and_field_shadowing(temp_repo: Path) -> 
     nested_targets = {
         t for f, t in calls if f.endswith(".Main.nested()") and t.endswith(".read()")
     }
-    assert len(nested_targets) == 1 and next(iter(nested_targets)).endswith(
-        ".Res.read()"
-    )
+    assert len(nested_targets) == 1
+    assert next(iter(nested_targets)).endswith(".Res.read()")
 
 
 def test_catch_parameters_modifiers_multiple_and_imports(temp_repo: Path) -> None:

@@ -76,7 +76,8 @@ def test_project_name_validation_and_cli_refusal(
         (".hidden", "hidden"),
     ):
         err = project_name_error(bad)
-        assert err is not None and f"'{suggestion}'" in err
+        assert err is not None
+        assert f"'{suggestion}'" in err
     for ok in ("acme", "acme_web", "my-repo__4bd9a922"):
         assert project_name_error(ok) is None
 
@@ -85,7 +86,8 @@ def test_project_name_validation_and_cli_refusal(
         ("--project-name", "acme.web", "--ask-agent", "hi"),
     ):
         res = runner.invoke(app, _start(tmp_path, *extra))
-        assert res.exit_code == 2 and "acme_web" in res.output, res.output
+        assert res.exit_code == 2, res.output
+        assert "acme_web" in res.output, res.output
         sync.assert_not_called()
 
     for name in ("acme", "acme_web", "acme-web", "Acme2"):
@@ -113,7 +115,8 @@ def test_workspace_refuses_dotted_project_names_and_syncs_plain(
     cli_res = runner.invoke(
         app, ["workspace", "add-repo", "mono", str(tmp_path), "-p", "acme.web"]
     )
-    assert cli_res.exit_code == 1 and "acme_web" in cli_res.output
+    assert cli_res.exit_code == 1
+    assert "acme_web" in cli_res.output
 
     _, kept = add_repo("mono", str(tmp_path), project_name="acme_web")
     assert kept.project_name == "acme_web"
@@ -132,7 +135,8 @@ def test_workspace_refuses_dotted_project_names_and_syncs_plain(
         app, _start(plain, "--workspace", "legacy", "--ask-agent", "hi")
     )
     assert legacy_res.exit_code == 1
-    assert "acme.web" in legacy_res.output and "acme_web" in legacy_res.output
+    assert "acme.web" in legacy_res.output
+    assert "acme_web" in legacy_res.output
     sync.assert_not_called()
 
     create_workspace("clean")
@@ -261,7 +265,8 @@ def test_legacy_dotted_project_retirement_and_ownership_guards(
         s = _Retiring()
         _legacy_project(s, "acme.web", owner)
         _index(dotted_checkout, s, None)
-        assert s.deleted == [] and (cs.NodeLabel.PROJECT, "acme.web") in s.nodes
+        assert s.deleted == []
+        assert (cs.NodeLabel.PROJECT, "acme.web") in s.nodes
 
     named_store = _Retiring()
     _legacy_project(named_store, "acme.web", dotted_checkout)
@@ -286,7 +291,8 @@ def test_legacy_dotted_project_retirement_and_ownership_guards(
     _legacy_project(insync_store, "acme.web", dotted_checkout)
     updater = GraphUpdater(insync_store, dotted_checkout, parsers, queries)
     updater.run()
-    assert updater.skipped_because_in_sync and insync_store.deleted == ["acme.web"]
+    assert updater.skipped_because_in_sync
+    assert insync_store.deleted == ["acme.web"]
 
 
 def _with_folder(root: Path) -> Path:
@@ -321,7 +327,8 @@ def test_retirement_order_preserves_new_nodes_and_shared_folders(
     _legacy_project(failing, "acme.web", dotted_checkout)
     with pytest.raises(RuntimeError, match="flush failed"):
         _index(dotted_checkout, failing, None)
-    assert failing.deleted == [] and (cs.NodeLabel.PROJECT, "acme.web") in failing.nodes
+    assert failing.deleted == []
+    assert (cs.NodeLabel.PROJECT, "acme.web") in failing.nodes
 
 
 class _WithVectors(_Retiring):
@@ -387,10 +394,8 @@ def test_retirement_vector_cleanup_ordering_and_failure_guards(
         _index(dotted_checkout, unreadable, None)
     finally:
         logger.remove(sink)
-    assert (
-        unreadable.deleted == []
-        and (cs.NodeLabel.PROJECT, "acme.web") in unreadable.nodes
-    )
+    assert unreadable.deleted == []
+    assert (cs.NodeLabel.PROJECT, "acme.web") in unreadable.nodes
     assert any("acme.web" in r and "graph read failed" in r for r in records)
 
     retrying = _WithVectors()
@@ -402,9 +407,8 @@ def test_retirement_vector_cleanup_ordering_and_failure_guards(
         _index(dotted_checkout, retrying, None)
     finally:
         logger.remove(sink)
-    assert (
-        retrying.deleted == [] and (cs.NodeLabel.PROJECT, "acme.web") in retrying.nodes
-    )
+    assert retrying.deleted == []
+    assert (cs.NodeLabel.PROJECT, "acme.web") in retrying.nodes
     assert ls.LEGACY_DOTTED_PROJECT_VECTORS_KEPT.format(legacy="acme.web") in [
         r.rstrip("\n") for r in warn_recs
     ]

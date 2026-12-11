@@ -341,7 +341,8 @@ def test_unseen_edits_skip_callers_in_sync_and_reingest(tmp_path: Path) -> None:
         if fresh:
             updater = _updater(store, root)
         report = updater.reingest([PY_TARGET])
-        assert report.reparsed == (PY_TARGET,) and report.affected == ()
+        assert report.reparsed == (PY_TARGET,)
+        assert report.affected == ()
         clean = _clean(root)
         assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
 
@@ -520,7 +521,8 @@ def test_reingest_race_line_twin_callback_arg_and_opt_in_capture(
     }
     r_twin = tmp_path / "twin" / PROJECT
     rep, synced = _sync(r_twin, twins, {"twins.py": "# header\n" + twins["twins.py"]})
-    assert "user.py" in rep and synced == _clean(r_twin)
+    assert "user.py" in rep
+    assert synced == _clean(r_twin)
 
     # Caller passing callable into edited file is reparsed.
     cb_files = {
@@ -604,7 +606,8 @@ def test_dependency_chains_and_woken_files_propagate_to_callers(tmp_path: Path) 
     ):
         r_st = tmp_path / f"st{idx}" / PROJECT
         rep_st, synced_st = _sync(r_st, CHAIN, edits)
-        assert rep_st == only and synced_st == _clean(r_st)
+        assert rep_st == only
+        assert synced_st == _clean(r_st)
 
     # Woken by added file (sync, reingest, and unrelated stable isolation).
     waiting = {
@@ -662,7 +665,8 @@ def test_constructor_callable_field_bindings_sync_and_reingest(tmp_path: Path) -
     ):
         root = tmp_path / f"fu{idx}" / PROJECT
         rep, synced = _sync(root, kw_files, {"spec.py": edit(spec_src)})
-        assert rep == {"spec.py"} and synced == _clean(root)
+        assert rep == {"spec.py"}
+        assert synced == _clean(root)
 
     r_sc = tmp_path / "f_sc" / PROJECT
     _materialise(r_sc, kw_files)
@@ -747,7 +751,8 @@ def test_forwarded_callables_and_symbol_installations_reparse_holders(
             mp.setattr(GraphUpdater, "_interface_stable_modules", _none_stable)
             _, baseline = _sync(root, files, edits)
         rep, synced = _sync(root, files, edits)
-        assert holder in rep and synced == baseline, _diff(synced, baseline)
+        assert holder in rep, _diff(synced, baseline)
+        assert synced == baseline, _diff(synced, baseline)
 
     # Same forwarded callables keep callers.
     r_same = tmp_path / "ts_same" / PROJECT
@@ -760,7 +765,8 @@ def test_forwarded_callables_and_symbol_installations_reparse_holders(
             )(ts_app)
         },
     )
-    assert rep_s == {"src/app.ts"} and synced_s == _clean(r_same)
+    assert rep_s == {"src/app.ts"}
+    assert synced_s == _clean(r_same)
 
     # TS symbol-keyed installation (via local & in-place).
     sym_app = (
@@ -837,7 +843,8 @@ def test_go_receiver_returned_method_and_flow_seeded_callbacks(tmp_path: Path) -
     for idx, files in enumerate((ret_inv, ret_non)):
         root = tmp_path / f"ret_sync_{idx}" / PROJECT
         rep, synced = _sync(root, files, {"app.py": to_b(files["app.py"])})
-        assert "user.py" in rep and synced == _clean(root)
+        assert "user.py" in rep
+        assert synced == _clean(root)
         assert "proj.app.B.run" in _calls(_clean(root), "proj.user.go")
 
         r_sc = tmp_path / f"ret_reingest_{idx}" / PROJECT
@@ -856,7 +863,8 @@ def test_go_receiver_returned_method_and_flow_seeded_callbacks(tmp_path: Path) -
     rep_sd, synced_sd = _sync(
         r_seed, seeded, {"engine.py": _comment(seeded["engine.py"])}
     )
-    assert "driver.py" in rep_sd and synced_sd == _clean(r_seed)
+    assert "driver.py" in rep_sd
+    assert synced_sd == _clean(r_seed)
     assert "proj.engine.on_done" in _calls(_clean(r_seed), "proj.engine.run")
 
     r_seed_sc = tmp_path / "seed_sc" / PROJECT

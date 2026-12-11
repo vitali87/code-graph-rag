@@ -587,8 +587,10 @@ def test_old_go_failed_timed_out_and_stale_builds_match_python(
     fake_go.set(version=FLOOR, build=BUILD_OK_NOT_UTF8, helper="echo '{}'")
     expected_ok = python_run(repo)
     actual_ok = rust_run(repo, engine, cgr_home=_home(tmp_path, "ok_nonutf8_rs"))
-    assert actual_ok == expected_ok and expected_ok[1] == []
-    assert expected_ok[0].analysed_modules == (".", "sub") and fake_go.builds() == 2
+    assert actual_ok == expected_ok
+    assert expected_ok[1] == []
+    assert expected_ok[0].analysed_modules == (".", "sub")
+    assert fake_go.builds() == 2
 
     # Unwritable CGR_HOME file and missing go binary fail alike without markers.
     home_file = tmp_path / "home-file"
@@ -633,7 +635,8 @@ def test_old_go_failed_timed_out_and_stale_builds_match_python(
         monkeypatch.setattr(settings, "CGR_HOME", py_h)
         exp = python_run(repo)
         act = rust_run(repo, engine, cgr_home=rs_h)
-        assert _in(py_h, exp[1]) == _in(rs_h, act[1]) and act[0] == exp[0]
+        assert _in(py_h, exp[1]) == _in(rs_h, act[1])
+        assert act[0] == exp[0]
         binary = frontend._cache_dir() / "out" / frontend._BINARY_NAME
         assert exp[1] == [
             ("WARNING", ls.FRONTEND_BUILD_ARTIFACT_STALE.format(artifact=binary))
@@ -644,7 +647,8 @@ def test_old_go_failed_timed_out_and_stale_builds_match_python(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(settings, "CGR_HOME", Path("relative-home"))
     cache = frontend._cache_dir()
-    assert cache.is_absolute() and cache.parent == tmp_path / "relative-home"
+    assert cache.is_absolute()
+    assert cache.parent == tmp_path / "relative-home"
 
 
 _SUB_ANSWER = (
@@ -740,7 +744,8 @@ def test_shared_helper_cache_and_build_lock_parity(
     with _held_lock():
         expected_to = python_run(repo)
         actual_to = rust_run(repo, engine, limits=limits)
-    assert actual_to == expected_to and fake_go.builds() == 0
+    assert actual_to == expected_to
+    assert fake_go.builds() == 0
     assert [t for _, t in expected_to[1]] == [
         ls.FRONTEND_BUILD_LOCK_TIMED_OUT.format(lock=_lock(), seconds=0.03)
     ]
@@ -760,7 +765,9 @@ def test_shared_helper_cache_and_build_lock_parity(
         assert held is not None
         threading.Timer(0.2, build_lock.release_build_lock, (held,)).start()
         runs.append(run())
-    assert runs[1] == runs[0] and runs[0][1] == [] and fake_go.builds() == 2
+    assert runs[1] == runs[0]
+    assert runs[0][1] == []
+    assert fake_go.builds() == 2
 
     # Unusable locks (cache folder is a file, dangling link, read-only dir) fail at once alike.
     fake_go.reset_builds()
@@ -788,7 +795,9 @@ def test_shared_helper_cache_and_build_lock_parity(
             act = [rust_run(repo, engine) for _ in range(2)]
         finally:
             cdir.chmod(0o755)
-        assert act == exp and exp[1] == exp[0] and fake_go.builds() == 0
+        assert act == exp
+        assert exp[1] == exp[0]
+        assert fake_go.builds() == 0
         error = OSError(code, os.strerror(code), str(_lock()))
         assert [t for _, t in exp[0][1]] == [
             ls.FRONTEND_BUILD_LOCK_UNUSABLE.format(error=error)
@@ -1088,7 +1097,8 @@ def test_run_build_and_modfile_scan_goflags_gowork_parity(
         exp_rec = _records(run_record)
         act = rust_run(repo, engine, ALL_LEVELS)
         assert (act, _records(run_record)) == (exp, exp_rec), (goflags, gowork)
-        assert len(exp_rec) == 2 and exp[0].analysed_modules == (".", "sub")
+        assert len(exp_rec) == 2
+        assert exp[0].analysed_modules == (".", "sub")
 
     # Every build receives identical GOFLAGS (-modcacherw only), GOWORK=off, unset GOOS/GOARCH.
     build_record = fake_go.folder / "build-env"
@@ -1157,7 +1167,8 @@ def test_failed_build_marker_settings_digest_and_goenv_parity(
     monkeypatch.setenv(cs.GO_ENV_GOWORK, str(tmp_path / "go.work"))
     monkeypatch.setenv("GOOS", "windows")
     still = [rust_run(repo, engine), python_run(repo)]
-    assert rs_fails == py_fails and rs_honours == py_honours == still[0] == still[1]
+    assert rs_fails == py_fails
+    assert rs_honours == py_honours == still[0] == still[1]
     assert list(by_py) == list(by_rs) == ["go_version", "go_settings", "failed_at"]
     assert by_rs["go_settings"] == _build_settings_digest() != by_py["go_settings"]
     assert fake_go.builds() == 2
@@ -1170,7 +1181,8 @@ def test_failed_build_marker_settings_digest_and_goenv_parity(
     py_f = python_run(repo)
     rs_h = rust_run(repo, engine)
     _keep_goflags(tmp_path, monkeypatch, "-mod=mod")
-    assert rust_run(repo, engine) == py_f and python_run(repo) == rs_h
+    assert rust_run(repo, engine) == py_f
+    assert python_run(repo) == rs_h
     assert fake_go.builds() == 2
 
     fake_go.reset_builds()
@@ -1183,7 +1195,8 @@ def test_failed_build_marker_settings_digest_and_goenv_parity(
     monkeypatch.delenv("GOPRIVATE")
     assert [rust_run(repo, engine), python_run(repo)] == [rs_h2, rs_h2]
     _keep_go_settings(tmp_path, monkeypatch, b"GOPROXY=https://proxy.example.com\n")
-    assert rust_run(repo, engine) == py_f2 and python_run(repo) == rs_h2
+    assert rust_run(repo, engine) == py_f2
+    assert python_run(repo) == rs_h2
     assert fake_go.builds() == 2
 
 
@@ -1363,12 +1376,11 @@ def test_real_helper_facts_graph_and_vendoring_parity(
         actual = rust_run(repo, engine, cgr_home=rs_home)
         assert actual == expected
         facts, messages = expected
-        assert messages == [] and facts.degraded_modules == ()
-        assert (
-            facts.analysed_modules == (".",)
-            and facts.implements
-            and facts.external_sites
-        )
+        assert messages == []
+        assert facts.degraded_modules == ()
+        assert facts.analysed_modules == (".",)
+        assert facts.implements
+        assert facts.external_sites
         py_graph = _graph(repo)
         orig = go_frontend_adapter.run_go_frontend
         monkeypatch.setattr(
@@ -1390,7 +1402,8 @@ def test_real_helper_facts_graph_and_vendoring_parity(
         vrepo = _go_module_repo(sub)
         exp_v = python_run(vrepo)
         assert rust_run(vrepo, engine, cgr_home=rs_home) == exp_v
-        assert exp_v[1] == [] and exp_v[0].analysed_modules == (".",)
+        assert exp_v[1] == []
+        assert exp_v[0].analysed_modules == (".",)
         for home in (py_home, rs_home):
             assert [p.name for p in home.rglob(frontend._BINARY_NAME)] == [
                 frontend._BINARY_NAME
@@ -1417,7 +1430,9 @@ def test_real_helper_facts_graph_and_vendoring_parity(
                 )
             finally:
                 _release(pipe)
-            assert act_k == exp_k and exp_k[1] == [] and exp_k[0].external_sites
+            assert act_k == exp_k
+            assert exp_k[1] == []
+            assert exp_k[0].external_sites
 
 
 def _pinned(name: str) -> ReferenceRepo:
@@ -1441,4 +1456,5 @@ def test_the_pinned_repositories_get_the_same_facts(
         actual = rust_run(repo, engine)
         assert actual == expected, name
         assert expected[0].degraded_modules == ()
-        assert expected[0].call_sites and expected[0].external_sites
+        assert expected[0].call_sites
+        assert expected[0].external_sites

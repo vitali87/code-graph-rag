@@ -178,7 +178,8 @@ def test_workspace_and_repo_update_graph_routing_and_option_guards(
     bad_name = runner.invoke(
         app, _start(tmp_path, "--workspace", "legacy", "--update-graph")
     )
-    assert bad_name.exit_code == 1 and "acme_web" in click.unstyle(bad_name.output)
+    assert bad_name.exit_code == 1
+    assert "acme_web" in click.unstyle(bad_name.output)
     sync.assert_not_called()
 
     # Workspace --update-graph refuses unsupported options and --no-sync.
@@ -190,7 +191,8 @@ def test_workspace_and_repo_update_graph_routing_and_option_guards(
         r = runner.invoke(
             app, _start(elsewhere, "--workspace", "shop", "--update-graph", *extra)
         )
-        assert r.exit_code == 1 and opt in click.unstyle(r.output)
+        assert r.exit_code == 1
+        assert opt in click.unstyle(r.output)
     no_sync = runner.invoke(
         app, _start(elsewhere, "--workspace", "shop", "--update-graph", "--no-sync")
     )
@@ -273,9 +275,8 @@ def test_home_and_root_sync_protection_and_yes_flag(
     refused = runner.invoke(
         app, _start(tmp_path, "--workspace", "dotfiles", "--update-graph")
     )
-    assert refused.exit_code == 1 and "refusing to index" in click.unstyle(
-        refused.output
-    )
+    assert refused.exit_code == 1
+    assert "refusing to index" in click.unstyle(refused.output)
     graph.assert_not_called()
 
     allowed = runner.invoke(

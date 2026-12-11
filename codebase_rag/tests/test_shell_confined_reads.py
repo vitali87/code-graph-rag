@@ -146,8 +146,9 @@ async def test_unconfined_reads_outside_options_symlinks_and_unknown_flags_ask(
         "find pkg -newerish x",
         "sort --rev README.md",
     ):
+        _arg_1 = _unapproved()
         with pytest.raises(ApprovalRequired):
-            await tool.function(_unapproved(), command)
+            await tool.function(_arg_1, command)
     assert spawned == []
 
 
@@ -156,11 +157,13 @@ async def test_allowlist_refusals_never_prompt_or_bypass_with_approval(
 ) -> None:
     tool = _tool(project)
     res_grep = await tool.function(_unapproved(), "grep -rn run pkg")
-    assert res_grep.return_code != 0 and "rg" in res_grep.stderr
+    assert res_grep.return_code != 0
+    assert "rg" in res_grep.stderr
 
     approved = MagicMock(tool_call_approved=True)
     res_curl = await tool.function(approved, "curl http://example.com")
-    assert res_curl.return_code != 0 and "allowlist" in res_curl.stderr
+    assert res_curl.return_code != 0
+    assert "allowlist" in res_curl.stderr
     assert spawned == []
 
 
@@ -219,7 +222,8 @@ def test_windows_namesake_classification_and_git_path_priority(
 def test_shell_description_and_orchestrator_prompt_route_to_graph() -> None:
     description = td.SHELL_COMMAND
     assert td.AgenticToolName.QUERY_GRAPH in description
-    assert "grep" in description and "rg" in description
+    assert "grep" in description
+    assert "rg" in description
 
     prompt = prompts.build_rag_orchestrator_prompt([]).lower()
     assert "fallback" in prompt

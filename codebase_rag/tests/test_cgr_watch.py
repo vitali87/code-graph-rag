@@ -417,10 +417,8 @@ def test_package_command_help_and_contributor_shim(
         watch.CodeChangeEventHandler, "func", watch.CodeChangeEventHandler
     )
     assert handler_cls.__module__ == "codebase_rag.watch"
-    assert (
-        ch.CLICommandName.WATCH == "watch"
-        and "watch" in typer.main.get_group(app).commands
-    )
+    assert ch.CLICommandName.WATCH == "watch"
+    assert "watch" in typer.main.get_group(app).commands
 
     help_text = _output(_watch("--help"))
     for flag in (
@@ -437,7 +435,8 @@ def test_package_command_help_and_contributor_shim(
         r"\bwatch\b", _output(runner.invoke(app, ["help"], prog_name="cgr"))
     )
     start_help = _output(runner.invoke(app, ["start", "--help"]))
-    assert "--debounce" not in start_help and "--max-wait" not in start_help
+    assert "--debounce" not in start_help
+    assert "--max-wait" not in start_help
 
     for argv, expected in (
         (["/r"], ["watch", "--repo-path", "/r"]),
@@ -448,16 +447,16 @@ def test_package_command_help_and_contributor_shim(
         assert watch.script_args(argv) == expected
 
     ns = runpy.run_path(str(_SHIM), run_name="realtime_updater")
-    assert "CodeChangeEventHandler" not in ns and "start_watcher" not in ns
+    assert "CodeChangeEventHandler" not in ns
+    assert "start_watcher" not in ns
 
     monkeypatch.setattr(
         sys, "argv", [str(_SHIM), str(shop), "--no-start-stack", "-d", "0"]
     )
     with pytest.raises(SystemExit) as stopped:
         runpy.run_path(str(_SHIM), run_name="__main__")
-    assert stopped.value.code == 0 and scans[0].project_name == derive_project_name(
-        shop
-    )
+    assert stopped.value.code == 0
+    assert scans[0].project_name == derive_project_name(shop)
     assert watching.handler().debounce_seconds == 0.0
 
 
@@ -487,7 +486,8 @@ def test_events_debounce_options_and_ignored_paths(
     assert any("Graph updated successfully for change in: m.py" in m for m in messages)
     assert any(project in m and str(shop) in m for m in messages)
     handler, path = watching.observer.schedule.call_args_list[0].args
-    assert path == str(shop) and handler.updater is scans[0]
+    assert path == str(shop)
+    assert handler.updater is scans[0]
     watching.observer.start.assert_called_once()
     watching.observer.stop.assert_called_once()
     watching.observer.join.assert_called_once()
@@ -556,7 +556,8 @@ def test_events_debounce_options_and_ignored_paths(
 
     watching.while_watching = touch_ignored
     assert _watch("--repo-path", str(shop), "--no-start-stack").exit_code == 0
-    assert ignored_timers == [] and reingested == []
+    assert ignored_timers == []
+    assert reingested == []
     assert not any("leaked" in n for n in _functions(watching.graph))
 
 
@@ -611,7 +612,8 @@ def test_project_name_and_path_resolution_matches_cgr_start(
                 "shop" if spelling == "relative" else str(shop / ".." / "shop"),
             )
         assert _watch(*args, "--no-start-stack").exit_code == 0
-        assert scans[0].repo_path == shop and scans[0].project_name == project
+        assert scans[0].repo_path == shop
+        assert scans[0].project_name == project
 
 
 def test_refused_inputs_and_home_or_root_guard(
@@ -627,8 +629,10 @@ def test_refused_inputs_and_home_or_root_guard(
     for flag in ("--host", "--port"):
         assert _watch("--repo-path", str(shop), flag, "7687").exit_code == 2
     miss = _watch("--repo-path", str(tmp_path / "nope"), "--no-start-stack")
-    assert miss.exit_code == 1 and "does not exist" in _output(miss)
-    assert scans == [] and watching.batch_sizes == []
+    assert miss.exit_code == 1
+    assert "does not exist" in _output(miss)
+    assert scans == []
+    assert watching.batch_sizes == []
 
     # $HOME, /, and cwd=$HOME refused before starting stack; --yes/-y and subdir inside $HOME allowed.
     user_home = (tmp_path / "me").resolve()
@@ -643,7 +647,8 @@ def test_refused_inputs_and_home_or_root_guard(
             ("--repo-path", str(Path(user_home.anchor))),
         ):
             res = _watch(*target_args)
-            assert res.exit_code == 1 and "--yes" in _output(res)
+            assert res.exit_code == 1
+            assert "--yes" in _output(res)
         monkeypatch.chdir(user_home)
         assert _watch().exit_code == 1
         start_stack.assert_not_called()
@@ -680,12 +685,11 @@ def test_project_ownership_claims_takeover_and_mid_watch_loss(
     refused = _watch(
         "--repo-path", str(shop), "--project-name", "api2", "--no-start-stack"
     )
-    assert (
-        refused.exit_code == 1
-        and str(billing) in _squashed(refused.output)
-        and "--yes" in _output(refused)
-    )
-    assert scans == [] and _project_root(watching.graph, "api2") == str(billing)
+    assert refused.exit_code == 1
+    assert str(billing) in _squashed(refused.output)
+    assert "--yes" in _output(refused)
+    assert scans == []
+    assert _project_root(watching.graph, "api2") == str(billing)
 
     for flag in ("--yes", "-y"):
         watching.reset(_Graph())
@@ -703,9 +707,8 @@ def test_project_ownership_claims_takeover_and_mid_watch_loss(
             ).exit_code
             == 0
         )
-        assert _project_root(watching.graph, "api2") == str(shop) and _functions(
-            watching.graph
-        ) == ["api2.m.a"]
+        assert _project_root(watching.graph, "api2") == str(shop)
+        assert _functions(watching.graph) == ["api2.m.a"]
 
     # Claimed by watcher blocks later `cgr start` of billing without --yes.
     assert _cgr_start(watching.graph, billing, "--project-name", "api2").exit_code == 1
@@ -715,7 +718,9 @@ def test_project_ownership_claims_takeover_and_mid_watch_loss(
     scans.clear()
     watching.reset(_OwnerUnreadable())
     unr = _watch("--repo-path", str(shop), "--project-name", "api2", "--no-start-stack")
-    assert unr.exit_code == 1 and "lost connection" in _output(unr) and scans == []
+    assert unr.exit_code == 1
+    assert "lost connection" in _output(unr)
+    assert scans == []
     watching.reset(_OwnerUnreadable())
     assert (
         _watch(
@@ -815,12 +820,11 @@ def test_incomplete_run_marker_constraints_and_failure_recovery(
     assert (
         _watch("--repo-path", str(shop), "--no-start-stack", "-d", "0").exit_code == 0
     )
-    assert mid_state["down"] is True and g.marker_down is False
-    assert (
-        g.timeline.count("constraints") == 1
-        and g.unmarked_writes == []
-        and len(scans) == 3
-    )
+    assert mid_state["down"] is True
+    assert g.marker_down is False
+    assert g.timeline.count("constraints") == 1
+    assert g.unmarked_writes == []
+    assert len(scans) == 3
 
     # 2. Read-only prologue failure leaves no marker; foreign marker triggers full rebuild on edit.
     g2 = _MarkedGraph()
@@ -841,7 +845,8 @@ def test_incomplete_run_marker_constraints_and_failure_recovery(
             _watch("--repo-path", str(shop), "--no-start-stack", "-d", "0").exit_code
             == 0
         )
-    assert g2.events == ["mark", "clear"] and g2.marker_down is False
+    assert g2.events == ["mark", "clear"]
+    assert g2.marker_down is False
 
     g3 = _MarkedGraph()
     watching.reset(g3)
@@ -853,17 +858,16 @@ def test_incomplete_run_marker_constraints_and_failure_recovery(
     assert (
         _watch("--repo-path", str(shop), "--no-start-stack", "-d", "0").exit_code == 0
     )
-    assert len(scans) == 2 and g3.marker_down is False
+    assert len(scans) == 2
+    assert g3.marker_down is False
 
     # 3. Constraint failure, scan crash, pre-commit Ctrl+C keep marker; post-commit Ctrl+C clears marker.
     cf = _ConstraintsFail()
     watching.reset(cf)
     res_cf = _watch("--repo-path", str(shop), "--no-start-stack")
-    assert (
-        res_cf.exit_code == 1
-        and cf.timeline == ["mark", "constraints", "release"]
-        and cf.marker_down is True
-    )
+    assert res_cf.exit_code == 1
+    assert cf.timeline == ["mark", "constraints", "release"]
+    assert cf.marker_down is True
 
     real_run = GraphUpdater.run
     for kind, fn, exp_down in (
@@ -891,7 +895,8 @@ def test_incomplete_run_marker_constraints_and_failure_recovery(
         with monkeypatch.context() as mp:
             mp.setattr(GraphUpdater, "run", fn)
             r = _watch("--repo-path", str(shop), "--no-start-stack")
-        assert r.exit_code != 0 and gx.marker_down is exp_down, kind
+        assert r.exit_code != 0, kind
+        assert gx.marker_down is exp_down, kind
 
 
 def test_marker_coordination_against_other_writers(
@@ -925,7 +930,8 @@ def test_marker_coordination_against_other_writers(
             _watch("--repo-path", str(shop), "--no-start-stack", "-d", "0").exit_code
             == 0
         )
-    assert seen == ["refused"] and g.marker_down is False
+    assert seen == ["refused"]
+    assert g.marker_down is False
 
     for target_attr in ("reingest", "run"):
         gx = _MarkedGraph()
@@ -947,7 +953,8 @@ def test_marker_coordination_against_other_writers(
                 ).exit_code
                 == 0
             )
-        assert gx.marker_down is True and gx.marker_owner == "other-checkout"
+        assert gx.marker_down is True
+        assert gx.marker_owner == "other-checkout"
 
     # 2. Scan or rules-change finding earlier writer's marker rebuilds (force=True); clean state stays incremental (force=False).
     (shop / "n.py").write_text(_DEPENDENT, encoding="utf-8")
@@ -970,11 +977,9 @@ def test_marker_coordination_against_other_writers(
     g_rec.put_foreign_marker("dead-watcher")
     watching.slept = False
     assert _watch("--repo-path", str(shop), "--no-start-stack").exit_code == 0
-    assert (
-        dep in _functions(g_rec)
-        and forces == [False, True]
-        and g_rec.marker_down is False
-    )
+    assert dep in _functions(g_rec)
+    assert forces == [False, True]
+    assert g_rec.marker_down is False
 
     # Clean restart stays incremental; rules-change rebuilds only over foreign marker.
     forces.clear()
@@ -999,7 +1004,8 @@ def test_marker_coordination_against_other_writers(
             _watch("--repo-path", str(shop), "--no-start-stack", "-d", "0").exit_code
             == 0
         )
-        assert forces == exp and g_r.marker_down is False
+        assert forces == exp
+        assert g_r.marker_down is False
 
 
 def test_connection_settings_stack_and_lock_contention(
@@ -1067,7 +1073,8 @@ def test_connection_settings_stack_and_lock_contention(
         assert _watch("--repo-path", str(shop), "--no-start-stack").exit_code == 0
     finally:
         h1.release()
-    assert order == ["waited:0", "released"] and len(scans) == 1
+    assert order == ["waited:0", "released"]
+    assert len(scans) == 1
 
     # Edit waits for running sync; manual cgr start refused while watcher holds lock.
     watching.reset(_Graph())
@@ -1112,8 +1119,6 @@ def test_connection_settings_stack_and_lock_contention(
     proj = derive_project_name(shop)
     assert seen["while_held"] == [f"{proj}.m.a"]
     assert _functions(watching.graph) == [f"{proj}.m.a", f"{proj}.m.b_added"]
-    assert (
-        manual[0].exit_code == 1
-        and "Another sync of" in _output(manual[0])
-        and connected == []
-    )
+    assert manual[0].exit_code == 1
+    assert "Another sync of" in _output(manual[0])
+    assert connected == []

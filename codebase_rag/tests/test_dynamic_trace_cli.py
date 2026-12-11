@@ -65,17 +65,16 @@ def test_trace_ingest_cli_summary_and_malformed_trace(
     res = CliRunner().invoke(
         cli, ["ingest", str(trace), "--repo-path", str(repo), "--project-name", "proj"]
     )
-    assert (
-        res.exit_code == 0
-        and "records:          0" in res.output
-        and "edges written:    0" in res.output
-    )
+    assert res.exit_code == 0
+    assert "records:          0" in res.output
+    assert "edges written:    0" in res.output
     assert len(graph.queries) == 2
 
     bad = tmp_path / "bad.jsonl"
     bad.write_text("not a trace\n", encoding="utf-8")
     res_bad = CliRunner().invoke(cli, ["ingest", str(bad), "--repo-path", str(repo)])
-    assert res_bad.exit_code == 1 and "header" in res_bad.output.lower()
+    assert res_bad.exit_code == 1
+    assert "header" in res_bad.output.lower()
 
 
 def test_trace_convert_cli_sniffs_formats_and_validates_inputs(
@@ -139,7 +138,8 @@ def test_trace_convert_cli_sniffs_formats_and_validates_inputs(
     assert r_cpu.exit_code == 0
     hdr, recs = read_trace_file(out_cpu)
     (rec,) = list(recs)
-    assert hdr.language == cs.TRACE_LANGUAGE_JS and (
+    assert hdr.language == cs.TRACE_LANGUAGE_JS
+    assert (
         rec.caller.qualname,
         rec.callee.qualname,
         rec.workloads,
@@ -220,7 +220,8 @@ def test_trace_convert_cli_sniffs_formats_and_validates_inputs(
             lambda *a, **kw: (_ for _ in ()).throw(PermissionError("denied")),
         )
         r_perm = runner.invoke(cli, ["convert", str(tmp_path / "run.xt")])
-        assert r_perm.exit_code == 1 and "denied" in r_perm.output
+        assert r_perm.exit_code == 1
+        assert "denied" in r_perm.output
 
     # pprof (Go/Rust/unknown language) & .addrs sniffing + error paths.
     pprof = tmp_path / "cpu.pb.gz"

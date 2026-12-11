@@ -114,7 +114,8 @@ def test_js_scope_memoization_and_own_scope_skip(
 
     engine, _registry = _make_type_inference(tmp_path)
     parent_block = nested_funcs[0].parent
-    assert parent_block is not None and parent_block.parent is not None
+    assert parent_block is not None
+    assert parent_block.parent is not None
     outer_span = (parent_block.parent.start_byte, parent_block.parent.end_byte)
 
     own_outer_calls = 0

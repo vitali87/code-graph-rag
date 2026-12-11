@@ -213,9 +213,8 @@ def test_parse_exception_groups_task_groups_nesting_chains_and_limits(
     assert parsed.omitted_members == 0
 
     tg = parse_python_traceback(_run(temp_repo, "tasks.py", TASKS))
-    assert tg.exception_type == "ExceptionGroup" and "main" in [
-        f.qualname for f in tg.frames
-    ]
+    assert tg.exception_type == "ExceptionGroup"
+    assert "main" in [f.qualname for f in tg.frames]
     assert [_outline(m) for m in tg.members] == [
         ("KeyError", "'price'", ["total", "<genexpr>"], []),
         ("ValueError", "item has no name", ["name"], []),
@@ -253,7 +252,8 @@ def test_parse_exception_groups_task_groups_nesting_chains_and_limits(
         "0",
         "1",
         "2",
-    ] and wide.omitted_members == 2
+    ]
+    assert wide.omitted_members == 2
 
     deep = _raised(
         ExceptionGroup,
@@ -271,9 +271,8 @@ def test_parse_exception_groups_task_groups_nesting_chains_and_limits(
     )
     deep_parsed = parse_python_traceback(_format(deep, max_group_depth=2))
     (shown,) = deep_parsed.members
-    assert [m.exception_type for m in shown.members] == [
-        "ValueError"
-    ] and shown.omitted_members == 1
+    assert [m.exception_type for m in shown.members] == ["ValueError"]
+    assert shown.omitted_members == 1
 
     # Chained member, group raised while handling another error, and logged group caused by another group.
     def _wrapped() -> BaseException:
@@ -301,9 +300,8 @@ def test_parse_exception_groups_task_groups_nesting_chains_and_limits(
             raise ExceptionGroup("late", [_raised(ValueError, "v")]) from None
     except ExceptionGroup:
         late_grp = parse_python_traceback(traceback.format_exc())
-    assert late_grp.exception_type == "ExceptionGroup" and [
-        m.exception_type for m in late_grp.members
-    ] == ["ValueError"]
+    assert late_grp.exception_type == "ExceptionGroup"
+    assert [m.exception_type for m in late_grp.members] == ["ValueError"]
 
     logged = ExceptionGroup("reported-batch", [_raised(TypeError, "new-check")])
     logged.__cause__ = _raised(
@@ -348,18 +346,16 @@ def test_parse_exception_group_negative_and_edge_shapes(temp_repo: Path) -> None
         '    |   File "/app/a.py", line 7, in check_name\n    | ValueError: item has no name\n'
         "    +------------------------------------\n"
     )
-    assert (frag.exception_type, frag.frames) == ("", ()) and frag.members[
-        0
-    ].exception_type == "ValueError"
+    assert (frag.exception_type, frag.frames) == ("", ())
+    assert frag.members[0].exception_type == "ValueError"
 
     # Source line starting with `|`, note shaped like separator (alone & before a group), logged error with cause.
     bar = parse_python_traceback(
         'Traceback (most recent call last):\n  File "/app/flags.py", line 6, in flags\n    | c.missing\n'
         "      ^^^^^^^^^\nAttributeError: 'C' object has no attribute 'missing'\n"
     )
-    assert bar.exception_type == "AttributeError" and [
-        f.qualname for f in bar.frames
-    ] == ["flags"]
+    assert bar.exception_type == "AttributeError"
+    assert [f.qualname for f in bar.frames] == ["flags"]
 
     err_note = _raised(ValueError, "x")
     err_note.add_note("+---------------- 1 ----------------")
@@ -374,9 +370,8 @@ def test_parse_exception_group_negative_and_edge_shapes(temp_repo: Path) -> None
         raise ExceptionGroup("late", [_raised(TypeError, "t")]) from err_note
     except ExceptionGroup as grp:
         p_after_note = parse_python_traceback(_format(grp))
-    assert p_after_note.exception_type == "ExceptionGroup" and [
-        m.exception_type for m in p_after_note.members
-    ] == ["TypeError"]
+    assert p_after_note.exception_type == "ExceptionGroup"
+    assert [m.exception_type for m in p_after_note.members] == ["TypeError"]
 
     logged_err = RuntimeError("logged")
     logged_err.__cause__ = _raised(KeyError, "k")
@@ -411,18 +406,14 @@ def test_explain_and_rank_exception_groups_local_ci_logged_and_omitted(
         ("KeyError", ["validate", "check_price"], 1.0),
         ("ValueError", ["validate", "check_name"], 1.0),
     ]
-    assert (
-        exp.note is not None
-        and "2 sub-exceptions" in exp.note
-        and all(m.note is None for m in exp.members)
-    )
+    assert exp.note is not None
+    assert "2 sub-exceptions" in exp.note
+    assert all(m.note is None for m in exp.members)
 
     ranked = rank_root_causes(fetch_all, project, temp_repo, text)
-    assert (
-        _short(ranked.failing) == "validate"
-        and ranked.note is not None
-        and "under members" in ranked.note
-    )
+    assert _short(ranked.failing) == "validate"
+    assert ranked.note is not None
+    assert "under members" in ranked.note
     assert [
         (m.exception_type, _short(m.failing), m.anchor_is_crash_site)
         for m in ranked.members
@@ -436,9 +427,8 @@ def test_explain_and_rank_exception_groups_local_ci_logged_and_omitted(
 
     # CI-rebased & logged-group CI-rebased resolve members under inferred root.
     ci_exp = explain_traceback(fetch_all, project, temp_repo, _recorded_on_ci(text))
-    assert ci_exp.inferred_root == f"{_CI_ROOT}/" and [
-        m.resolution.rate for m in ci_exp.members
-    ] == [1.0, 1.0]
+    assert ci_exp.inferred_root == f"{_CI_ROOT}/"
+    assert [m.resolution.rate for m in ci_exp.members] == [1.0, 1.0]
 
     logged_src = APP.replace(
         '        raise ExceptionGroup("invalid item", errors)',
@@ -450,7 +440,8 @@ def test_explain_and_rank_exception_groups_local_ci_logged_and_omitted(
         temp_repo,
         _recorded_on_ci(_run(temp_repo, "app.py", logged_src)),
     )
-    assert logged_exp.exception_type == "ExceptionGroup" and logged_exp.frames == ()
+    assert logged_exp.exception_type == "ExceptionGroup"
+    assert logged_exp.frames == ()
     assert [m.resolution.rate for m in logged_exp.members] == [1.0, 1.0]
 
     # Omitted members reported in note (width & depth).
@@ -461,11 +452,9 @@ def test_explain_and_rank_exception_groups_local_ci_logged_and_omitted(
         max_group_width=1,
     )
     wide_rep = explain_traceback(lambda _q, _p=None: [], "p", temp_repo, wide_txt)
-    assert (
-        wide_rep.omitted_members == 2
-        and wide_rep.note is not None
-        and "left out 2 more" in wide_rep.note
-    )
+    assert wide_rep.omitted_members == 2
+    assert wide_rep.note is not None
+    assert "left out 2 more" in wide_rep.note
 
     cut_txt = _format(
         _raised(
@@ -476,11 +465,9 @@ def test_explain_and_rank_exception_groups_local_ci_logged_and_omitted(
         max_group_depth=1,
     )
     cut_rep = explain_traceback(lambda _q, _p=None: [], "p", temp_repo, cut_txt)
-    assert (
-        (cut_rep.members, cut_rep.omitted_members) == ((), 1)
-        and cut_rep.note is not None
-        and "left out 1 more" in cut_rep.note
-    )
+    assert (cut_rep.members, cut_rep.omitted_members) == ((), 1)
+    assert cut_rep.note is not None
+    assert "left out 1 more" in cut_rep.note
 
     # Plain traceback produces no members and no group note.
     plain_txt = _run(
@@ -509,10 +496,8 @@ async def test_mcp_explain_and_rank_exception_groups(temp_repo: Path) -> None:
 
     explained = await registry.explain_traceback(text)
     json.dumps(explained)
-    assert (
-        explained["exception_type"] == "ExceptionGroup"
-        and explained["omitted_members"] == 0
-    )
+    assert explained["exception_type"] == "ExceptionGroup"
+    assert explained["omitted_members"] == 0
     assert [
         (m["exception_type"], [f["name"] for f in m["frames"]])
         for m in explained["members"]

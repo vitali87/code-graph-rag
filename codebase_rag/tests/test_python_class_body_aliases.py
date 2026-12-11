@@ -429,7 +429,8 @@ class TestNeighboursUnchanged:
             "def use():\n    return Dispatcher().run()\n",
         )
         calls = _targets(_edges(ing, _CALLS), f"{MODULE}.use")
-        assert f"{CLS}.run" in calls and f"{CLS}._plain" not in calls
+        assert f"{CLS}.run" in calls
+        assert f"{CLS}._plain" not in calls
 
         # Condition of a conditional alias is not referenced.
         ing = _index_case(
@@ -507,7 +508,8 @@ class TestNeighboursUnchanged:
             "    run = _impl\n",
         )
         calls = _targets(_edges(ing, _CALLS), f"{CLS}._impl")
-        assert f"{MODULE}.Base.run" in calls and f"{CLS}._impl" not in calls
+        assert f"{MODULE}.Base.run" in calls
+        assert f"{CLS}._impl" not in calls
 
         # `prop = property(_get, _set)` keeps heuristic call edges.
         ing = _index_case(
@@ -731,14 +733,14 @@ class TestTypedReceiverBeforeEnclosingAlias:
         )
         calls = _edges(ing, _CALLS)
         rebound = _targets(calls, f"{HOST}.rebound")
-        assert f"{OTHER}.run" in rebound and f"{HOST}._own" not in rebound
+        assert f"{OTHER}.run" in rebound
+        assert f"{HOST}._own" not in rebound
         plain = _targets(calls, f"{HOST}.plain")
-        assert (
-            plain.get(f"{HOST}._own") == cs.EdgeResolution.EXACT
-            and f"{OTHER}.run" not in plain
-        )
+        assert plain.get(f"{HOST}._own") == cs.EdgeResolution.EXACT
+        assert f"{OTHER}.run" not in plain
         typed_local = _targets(calls, f"{HOST}.typed_local")
-        assert f"{OTHER}.run" in typed_local and f"{HOST}._own" not in typed_local
+        assert f"{OTHER}.run" in typed_local
+        assert f"{HOST}._own" not in typed_local
 
         # Rebound `self = Other()` also skips a plain `def run` on the enclosing class.
         ing = _index_case(
@@ -752,7 +754,8 @@ class TestTypedReceiverBeforeEnclosingAlias:
             "        return self.run()\n",
         )
         go = _targets(_edges(ing, _CALLS), f"{HOST}.go")
-        assert f"{OTHER}.run" in go and f"{HOST}.run" not in go
+        assert f"{OTHER}.run" in go
+        assert f"{HOST}.run" not in go
 
 
 # ---------------------------------------------------------------------------
@@ -820,7 +823,8 @@ class TestReceiverRebindingIsPositional:
         )
         go = _targets(_edges(ing, _CALLS), f"{HOST}.go")
         assert go.get(f"{HOST}._own") == cs.EdgeResolution.EXACT
-        assert SUBHOST_RUN in go and f"{OTHER}.run" not in go
+        assert SUBHOST_RUN in go
+        assert f"{OTHER}.run" not in go
 
         # Call before rebinding reaches class `def` and subclass override.
         ing = _index_case(
@@ -835,7 +839,8 @@ class TestReceiverRebindingIsPositional:
             "        return result\n" + _SUBHOST,
         )
         go = _targets(_edges(ing, _CALLS), f"{HOST}.go")
-        assert f"{HOST}.run" in go and SUBHOST_RUN in go
+        assert f"{HOST}.run" in go
+        assert SUBHOST_RUN in go
 
         # Partial-path rebinding (loop body or conditional) keeps both targets.
         for case_name, method in (
@@ -856,7 +861,8 @@ class TestReceiverRebindingIsPositional:
         ):
             ing = _index_case(temp_repo, case_name, _HOST + method)
             go = _targets(_edges(ing, _CALLS), f"{HOST}.go")
-            assert f"{HOST}._own" in go and f"{OTHER}.run" in go, (case_name, go)
+            assert f"{HOST}._own" in go, (case_name, go)
+            assert f"{OTHER}.run" in go, (case_name, go)
 
         # Unconditional rebinding in enclosing block retypes nested call alone.
         ing = _index_case(
@@ -869,9 +875,9 @@ class TestReceiverRebindingIsPositional:
             "                self.run()\n" + _SUBHOST,
         )
         go = _targets(_edges(ing, _CALLS), f"{HOST}.go")
-        assert (
-            f"{OTHER}.run" in go and f"{HOST}._own" not in go and SUBHOST_RUN not in go
-        )
+        assert f"{OTHER}.run" in go
+        assert f"{HOST}._own" not in go
+        assert SUBHOST_RUN not in go
 
 
 # ---------------------------------------------------------------------------

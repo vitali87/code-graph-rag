@@ -99,8 +99,9 @@ async def test_read_file_tool_gates_credentials_and_allows_source(
     (tmp_path / "app.py").write_text("print('hi')\n", encoding="utf-8")
     tool = create_file_reader_tool(FileReader(str(tmp_path)))
 
+    _arg_1 = _ctx(approved=False)
     with pytest.raises(ApprovalRequired):
-        await tool.function(_ctx(approved=False), file_path=".env")
+        await tool.function(_arg_1, file_path=".env")
     assert SECRET in await tool.function(_ctx(approved=True), file_path=".env")
     assert "print" in await tool.function(_ctx(approved=False), file_path="app.py")
 
@@ -129,7 +130,8 @@ async def test_agent_noninteractive_run_enforces_denial_and_approval(
         output_type=[str, DeferredToolRequests],
     )
     denied = await run_to_text_answer(agent, "show .env", approve=False, denial=DENIAL)
-    assert SECRET not in denied and DENIAL in denied
+    assert SECRET not in denied
+    assert DENIAL in denied
 
     allowed = await run_to_text_answer(agent, "show .env", approve=True, denial=DENIAL)
     assert SECRET in allowed
@@ -179,7 +181,8 @@ def test_mcp_read_file_refuses_credentials_unless_setting_enabled(
 
     for kwargs in ({}, {"offset": 0, "limit": 5}):
         result = asyncio.run(registry.read_file(".env", **kwargs))
-        assert SECRET not in result and "CGR_ALLOW_SENSITIVE_READS" in result
+        assert SECRET not in result
+        assert "CGR_ALLOW_SENSITIVE_READS" in result
     assert "print" in asyncio.run(registry.read_file("app.py"))
 
     monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_READS", True)

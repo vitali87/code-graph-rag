@@ -34,13 +34,15 @@ class TestCypherQueryBuildersUnit:
             == "MERGE (n:Function {qualified_name: row.id})\nSET n += row.props"
         )
         ids_q = build_nodes_by_ids_query([1, 2, 3])
-        assert "[$0, $1, $2]" in ids_q and "qualified_name" in ids_q
+        assert "[$0, $1, $2]" in ids_q
+        assert "qualified_name" in ids_q
 
     def test_merge_relationship_query_variants(self) -> None:
         no_props = build_merge_relationship_query(
             "Module", "qualified_name", "DEFINES", "Function", "qualified_name"
         )
-        assert "MERGE (a)-[r:DEFINES]->(b)" in no_props and "SET r +=" not in no_props
+        assert "MERGE (a)-[r:DEFINES]->(b)" in no_props
+        assert "SET r +=" not in no_props
 
         with_props = build_merge_relationship_query(
             "Function",
@@ -158,7 +160,8 @@ class TestCypherFindByQualifiedNameIntegration:
         meth_res = memgraph_ingestor._execute_query(
             CYPHER_FIND_BY_QUALIFIED_NAME, {"qn": "mymodule.Box.open"}
         )
-        assert len(meth_res) == 1 and meth_res[0]["path"] == "src/mymodule.py"
+        assert len(meth_res) == 1
+        assert meth_res[0]["path"] == "src/mymodule.py"
         assert (
             memgraph_ingestor._execute_query(
                 CYPHER_FIND_BY_QUALIFIED_NAME, {"qn": "nonexistent.func"}
@@ -186,11 +189,13 @@ class TestCypherFindByQualifiedNameIntegration:
         own_res = memgraph_ingestor._execute_query(
             CYPHER_FIND_BY_QUALIFIED_NAME, {"qn": "pkg.own"}
         )
-        assert len(own_res) == 1 and own_res[0]["path"] == "src/own.py"
+        assert len(own_res) == 1
+        assert own_res[0]["path"] == "src/own.py"
         orphan_res = memgraph_ingestor._execute_query(
             CYPHER_FIND_BY_QUALIFIED_NAME, {"qn": "pkg.orphan.helper"}
         )
-        assert len(orphan_res) == 1 and orphan_res[0]["path"] is None
+        assert len(orphan_res) == 1
+        assert orphan_res[0]["path"] is None
 
 
 @pytest.mark.integration

@@ -92,7 +92,8 @@ def test_candidate_selection_and_safety_exemptions(
 
     # Dry-run lists dead root without deleting; markup chars rendered verbatim.
     res = runner.invoke(app, ["prune", "--dry-run"])
-    assert res.exit_code == 0 and "dead__22222222" in res.output
+    assert res.exit_code == 0
+    assert "dead__22222222" in res.output
     assert "would be pruned" in res.output
     ingestor.delete_project.assert_not_called()
 
@@ -101,7 +102,8 @@ def test_candidate_selection_and_safety_exemptions(
         "web__55555555": gone_markup
     }
     res = runner.invoke(app, ["prune", "--dry-run"])
-    assert res.exit_code == 0 and gone_markup in " ".join(res.output.split())
+    assert res.exit_code == 0
+    assert gone_markup in " ".join(res.output.split())
 
     # Symlink loop is treated as undeterminable (live), not a candidate.
     if sys.platform != "win32":
@@ -113,14 +115,16 @@ def test_candidate_selection_and_safety_exemptions(
         }
         res = runner.invoke(app, ["prune", "--dry-run"])
         assert res.exit_code == 0
-        assert "dead__22222222" in res.output and "loop__66666666" not in res.output
+        assert "dead__22222222" in res.output
+        assert "loop__66666666" not in res.output
 
     # No candidates when only live roots exist.
     ingestor.list_project_roots.side_effect = lambda *a, **k: {
         "live__11111111": roots["live__11111111"]
     }
     res = runner.invoke(app, ["prune", "--yes"])
-    assert res.exit_code == 0 and "nothing to prune" in res.output
+    assert res.exit_code == 0
+    assert "nothing to prune" in res.output
 
     # Unreadable root and undeterminable cwd prune nothing.
     ingestor.list_project_roots.side_effect = lambda *a, **k: dict(roots)
@@ -129,11 +133,13 @@ def test_candidate_selection_and_safety_exemptions(
         side_effect=PermissionError("stat blocked"),
     ):
         res = runner.invoke(app, ["prune", "--yes"])
-    assert res.exit_code == 0 and "nothing to prune" in res.output
+    assert res.exit_code == 0
+    assert "nothing to prune" in res.output
 
     with patch("codebase_rag.cli.Path.cwd", side_effect=FileNotFoundError("cwd gone")):
         res = runner.invoke(app, ["prune", "--yes"])
-    assert res.exit_code == 0 and "nothing to prune" in res.output
+    assert res.exit_code == 0
+    assert "nothing to prune" in res.output
 
     # Current checkout is never a candidate.
     monkeypatch.chdir(tmp_path)
@@ -141,7 +147,8 @@ def test_candidate_selection_and_safety_exemptions(
         "here__33333333": str(tmp_path)
     }
     res = runner.invoke(app, ["prune", "--yes"])
-    assert res.exit_code == 0 and "nothing to prune" in res.output
+    assert res.exit_code == 0
+    assert "nothing to prune" in res.output
     ingestor.delete_project.assert_not_called()
 
     # Legacy project with None root is exempted while dead root is pruned.
@@ -164,7 +171,8 @@ def test_deletion_vectors_and_root_races(
     # Normal prune removes dead project and deletes embeddings.
     with patch("codebase_rag.cli.delete_project_embeddings") as mock_emb:
         res = runner.invoke(app, ["prune", "--yes"])
-    assert res.exit_code == 0 and "Pruned project 'dead__22222222'" in res.output
+    assert res.exit_code == 0
+    assert "Pruned project 'dead__22222222'" in res.output
     mock_emb.assert_called_once_with("dead__22222222", [1], [])
 
     # Nested project keeps its vectors.
@@ -193,7 +201,8 @@ def test_deletion_vectors_and_root_races(
         "codebase_rag.cli.root_proven_missing", side_effect=[False, True, False]
     ):
         res = runner.invoke(app, ["prune", "--yes"])
-    assert res.exit_code == 0 and "no longer a prune candidate" in res.output
+    assert res.exit_code == 0
+    assert "no longer a prune candidate" in res.output
     ingestor.delete_project.assert_not_called()
 
     # Repointed root (conditional delete returns False) is skipped.
@@ -257,7 +266,8 @@ def test_run_coordination_and_marker_lifecycle(
         patch("codebase_rag.cli.delete_project_embeddings") as emb,
     ):
         res = runner.invoke(app, ["prune", "--yes"])
-    assert res.exit_code == 1 and "could not be verified" in res.output
+    assert res.exit_code == 1
+    assert "could not be verified" in res.output
     emb.assert_not_called()
 
     # Unreadable marker fails without deleting.
@@ -358,15 +368,18 @@ def test_confirmation_gates(
 
     # Non-interactive without --yes refused.
     res = runner.invoke(app, ["prune"])
-    assert res.exit_code == 1 and "--yes" in res.output
+    assert res.exit_code == 1
+    assert "--yes" in res.output
     ingestor.delete_project.assert_not_called()
 
     # Interactive decline leaves untouched; accept prunes.
     with patch("codebase_rag.cli._stdin_is_interactive", return_value=True):
         declined = runner.invoke(app, ["prune"], input="n\n")
         accepted = runner.invoke(app, ["prune"], input="y\n")
-    assert declined.exit_code == 1 and "left untouched" in declined.output
-    assert accepted.exit_code == 0 and "Pruned 1 project(s)" in accepted.output
+    assert declined.exit_code == 1
+    assert "left untouched" in declined.output
+    assert accepted.exit_code == 0
+    assert "Pruned 1 project(s)" in accepted.output
     ingestor.delete_project.assert_called_once_with(
         "dead__22222222", expected_root=roots["dead__22222222"], own_run_id=ANY
     )

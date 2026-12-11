@@ -29,6 +29,8 @@ from codebase_rag.tests.test_incremental_deleted_dependents import _materialise
 from codebase_rag.types_defs import PropertyParams, PropertyValue, ResultRow
 from evals.cgr_graph import _StatefulIngestor
 
+pytest.importorskip("tree_sitter_sql")
+
 PROJECT = "sqlddl"
 
 

@@ -115,7 +115,7 @@ def test_import_binds_to_imported_package_not_same_named_sibling(
         b for a, r, b in flat_rels if r == "IMPORTS" and a.endswith("main")
     }
     assert "mytool.util.util" in import_targets
-    assert not any(t.startswith("github.com/") for t in import_targets)
+    assert all("/" not in t for t in import_targets)
 
 
 def test_nested_gomod_module_maps_to_its_directory(tmp_path: Path) -> None:

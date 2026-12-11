@@ -87,7 +87,8 @@ def test_parse_new_param_and_new_specs_rules() -> None:
 
     specs = _new_specs(["b", "e: str", "c"], OLD)
     assert [s.name for s in specs] == ["b", "e", "c"]
-    assert specs[0] is OLD[1] and specs[2] is OLD[2]
+    assert specs[0] is OLD[1]
+    assert specs[2] is OLD[2]
     with pytest.raises(SignatureRefused, match="listed twice"):
         _new_specs(["a", "a"], OLD)
     with pytest.raises(SignatureRefused, match="comes after a defaulted"):
@@ -125,8 +126,9 @@ def test_check_literal_accepts_compatible_and_refuses_mismatched_types() -> None
         ("int | None", "b'x'"),
         ("list[int]", "(1,)"),
     ):
+        _arg_1 = _spec("p", annotation)
         with pytest.raises(SignatureRefused, match="does not fit the declared type"):
-            _check_literal(_spec("p", annotation), literal)
+            _check_literal(_arg_1, literal)
 
 
 def test_sites_and_unmapped_serialise_to_dicts() -> None:

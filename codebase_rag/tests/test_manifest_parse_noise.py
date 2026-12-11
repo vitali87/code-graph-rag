@@ -150,7 +150,8 @@ def test_index_run_and_reingest_summarize_manifests_without_error(
     create_and_run_updater(broken_repo, ing2)
     loud = _loud_about_manifests(records, broken_repo)
     assert [lvl for lvl, _ in loud] == ["WARNING"]
-    assert loud[0][1].startswith("2 ") and "test/fixtures/broken/" in loud[0][1]
+    assert loud[0][1].startswith("2 ")
+    assert "test/fixtures/broken/" in loud[0][1]
     debug = [msg for lvl, msg in records if lvl == "DEBUG"]
     for manifest in (broken_json, broken_toml):
         assert any(str(manifest) in msg for msg in debug)
@@ -203,7 +204,8 @@ def test_index_run_and_reingest_summarize_manifests_without_error(
     records.clear()
     updater.reingest(changed)
     loud_re = _loud_about_manifests(records, reingest_repo)
-    assert [lvl for lvl, _ in loud_re] == ["WARNING"] and loud_re[0][1].startswith("2 ")
+    assert [lvl for lvl, _ in loud_re] == ["WARNING"]
+    assert loud_re[0][1].startswith("2 ")
 
 
 def test_valid_manifest_and_parser_bug_error_handling(
@@ -222,10 +224,8 @@ def test_valid_manifest_and_parser_bug_error_handling(
     assert parse_dependencies(pyproject) == []
     errors = [msg for lvl, msg in records if lvl == "ERROR"]
     assert len(errors) == 1
-    assert (
-        errors[0].startswith("Error parsing pyproject.toml ")
-        and "parser bug" in errors[0]
-    )
+    assert errors[0].startswith("Error parsing pyproject.toml ")
+    assert "parser bug" in errors[0]
 
 
 def test_partial_manifest_survival_and_unparsable_load(
@@ -241,12 +241,14 @@ def test_partial_manifest_survival_and_unparsable_load(
         Dependency("serde", "1.0"),
         Dependency("tokio", "1.38"),
     ]
-    assert parsed_good.unparsable is None and records == []
+    assert parsed_good.unparsable is None
+    assert records == []
 
     # Invalid Cargo.toml fails to load cleanly.
     bad = _write(tmp_path / "bad" / "Cargo.toml", b"[dependencies\nserde = 1")
     parsed_bad = dependency_parser.read_manifest(bad)
-    assert parsed_bad.dependencies == [] and parsed_bad.unparsable is not None
+    assert parsed_bad.dependencies == []
+    assert parsed_bad.unparsable is not None
 
     # Lines before non-UTF-8 bytes in requirements.txt survive while marked unparsable.
     records.clear()
@@ -256,7 +258,8 @@ def test_partial_manifest_survival_and_unparsable_load(
     )
     parsed_req = dependency_parser.read_manifest(req)
     assert parsed_req.dependencies[:1] == [Dependency("requests", "==2.31.0")]
-    assert parsed_req.unparsable is not None and _at_least_warning(records) == []
+    assert parsed_req.unparsable is not None
+    assert _at_least_warning(records) == []
 
     # Mid-parse fault in Cargo.toml preserves prior dependencies and logs ERROR.
     real_version = dependency_parser._version
@@ -274,4 +277,5 @@ def test_partial_manifest_survival_and_unparsable_load(
     records.clear()
     assert parse_dependencies(partial) == [Dependency("serde", "1.0")]
     errors = [msg for lvl, msg in records if lvl == "ERROR"]
-    assert len(errors) == 1 and errors[0].startswith("Error parsing Cargo.toml ")
+    assert len(errors) == 1
+    assert errors[0].startswith("Error parsing Cargo.toml ")

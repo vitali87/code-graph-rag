@@ -200,10 +200,8 @@ def test_transitive_implementors_overrides_directions_and_batched_hops() -> None
     }
 
     stop2 = graph_query.implementors(_fetch_for(), P, GRAPH, depth=2)
-    assert (
-        DEEP not in {r["qualified_name"] for r in stop2}
-        and max(r["depth"] for r in stop2) == 2
-    )
+    assert DEEP not in {r["qualified_name"] for r in stop2}
+    assert max(r["depth"] for r in stop2) == 2
 
     assert _walk(
         graph_query.overrides(_fetch_for(), P, f"{GRAPH}.add_edge", depth=2)
@@ -264,7 +262,8 @@ def test_direct_defaults_cycles_dedup_project_isolation_and_order_invariance() -
     dedup = graph_query.implementors(
         _fetch_for(inherits=[*INHERITS, (DEEP, GRAPH, "INHERITS")]), P, GRAPH, depth=5
     )
-    assert [r["qualified_name"] for r in dedup].count(DEEP) == 1 and (
+    assert [r["qualified_name"] for r in dedup].count(DEEP) == 1
+    assert (
         1,
         DEEP,
         GRAPH,
@@ -314,10 +313,13 @@ def test_cli_implementors_and_overrides_depth_bounds_and_help(tmp_path: Path) ->
             res = CliRunner().invoke(
                 graph_cli, [cmd, "x", "--depth", bad, "--repo-path", str(tmp_path)]
             )
-            assert res.exit_code == 2 and "is not in the range" in res.output
+            assert res.exit_code == 2
+            assert "is not in the range" in res.output
         hlp = CliRunner().invoke(graph_cli, [cmd, "--help"])
         text = " ".join(hlp.output.split())
-        assert hlp.exit_code == 0 and "--depth" in text and note in text
+        assert hlp.exit_code == 0
+        assert "--depth" in text
+        assert note in text
 
 
 async def test_mcp_schema_descriptions_depth_parity_clamping_and_unknown_project(
@@ -339,7 +341,9 @@ async def test_mcp_schema_descriptions_depth_parity_clamping_and_unknown_project
         assert schema["properties"][cs.MCPParamName.DEPTH] == callers_depth
         assert cs.MCPParamName.DEPTH not in schema["required"]
         desc = td.MCP_TOOLS[tool]
-        assert "only by default" in desc and "`depth`" in desc and "`through`" in desc
+        assert "only by default" in desc
+        assert "`depth`" in desc
+        assert "`through`" in desc
 
     assert _json(await reg.implementors(GRAPH, depth=3, project=P)) == _cli(
         tmp_path, "implementors", GRAPH, "--depth", "3"
@@ -349,9 +353,8 @@ async def test_mcp_schema_descriptions_depth_parity_clamping_and_unknown_project
     )
 
     direct_impl = await reg.implementors(GRAPH, project=P)
-    assert isinstance(direct_impl, list) and all(
-        "depth" not in r and "through" not in r for r in direct_impl
-    )
+    assert isinstance(direct_impl, list)
+    assert all("depth" not in r and "through" not in r for r in direct_impl)
     assert _json(direct_impl) == _cli(tmp_path, "implementors", GRAPH)
     assert _json(await reg.implementors(GRAPH, P)) == _cli(
         tmp_path, "implementors", GRAPH
@@ -361,12 +364,11 @@ async def test_mcp_schema_descriptions_depth_parity_clamping_and_unknown_project
     )
 
     clamped = await reg.implementors(GRAPH, depth=99, project=P)
-    assert (
-        isinstance(clamped, list)
-        and max(r["depth"] for r in clamped) <= cs.GRAPH_QUERY_MAX_DEPTH
-    )
+    assert isinstance(clamped, list)
+    assert max(r["depth"] for r in clamped) <= cs.GRAPH_QUERY_MAX_DEPTH
 
     ing.fetch_all.reset_mock()
     err = await reg.implementors(GRAPH, depth=3, project="typo")
-    assert isinstance(err, dict) and "typo" in err["error"]
+    assert isinstance(err, dict)
+    assert "typo" in err["error"]
     ing.fetch_all.assert_not_called()

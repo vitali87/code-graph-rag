@@ -95,7 +95,8 @@ def _held_elsewhere(
         encoding=cs.ENCODING_UTF8,
         env=env,
     )
-    assert holder.stdout is not None and holder.stdin is not None
+    assert holder.stdout is not None
+    assert holder.stdin is not None
     try:
         started, _, pid = holder.stdout.readline().strip().partition(" ")
         if started != "held":
@@ -250,10 +251,13 @@ def test_exclusion_reentry_release_other_checkout_and_single_file(
     other.mkdir()
     (other / "a.py").write_text("def a(): pass\n")
     with _held_elsewhere(repo, "click__a4231746") as holder:
+        _target = _updater(repo, mock_ingestor)
         with pytest.raises(SyncInProgressError) as refused:
-            _updater(repo, mock_ingestor).run()
+            _target.run()
         msg = str(refused.value)
-        assert str(holder.pid) in msg and "click__a4231746" in msg and str(repo) in msg
+        assert str(holder.pid) in msg
+        assert "click__a4231746" in msg
+        assert str(repo) in msg
         mock_ingestor.ensure_node_batch.assert_not_called()
         assert not (state_dir(repo) / cs.HASH_CACHE_FILENAME).exists()
         _updater(other, MagicMock(), project="other").run()
@@ -268,15 +272,17 @@ def test_exclusion_reentry_release_other_checkout_and_single_file(
         r_leg, "click__a4231746", script=_HOLDER_AFTER_STATE_MOVE
     ) as holder:
         assert (state_dir(r_leg) / cs.HASH_CACHE_FILENAME).is_file()
+        _target = _updater(r_leg, MagicMock())
         with pytest.raises(SyncInProgressError) as refused:
-            _updater(r_leg, MagicMock()).run()
+            _target.run()
         assert str(holder.pid) in str(refused.value)
     assert (r_leg / cs.SYNC_LOCK_FILENAME).is_file()
 
     # 3. Same-process thread refused; re-entry on same thread succeeds; failed run & killed holder release lock.
     with _held_by_another_thread(repo, "click"):
+        _target = _updater(repo, mock_ingestor)
         with pytest.raises(SyncInProgressError):
-            _updater(repo, mock_ingestor).run()
+            _target.run()
     with repo_sync_lock(repo, "click"):
         _updater(repo, mock_ingestor).run()
     mock_ingestor.ensure_node_batch.assert_called()
@@ -291,13 +297,15 @@ def test_exclusion_reentry_release_other_checkout_and_single_file(
     with _held_elsewhere(repo, "click"):
         with pytest.raises(SyncInProgressError):
             single.run()
-    assert not _lock_path(pkg).exists() and not _lock_path(target).exists()
+    assert not _lock_path(pkg).exists()
+    assert not _lock_path(target).exists()
 
     # Failure releases lock; SIGKILL releases lock.
     boom_ing = MagicMock()
     boom_ing.ensure_node_batch.side_effect = RuntimeError("boom")
+    _target = _updater(repo, boom_ing)
     with pytest.raises(RuntimeError, match="boom"):
-        _updater(repo, boom_ing).run()
+        _target.run()
     with repo_sync_lock(repo, "click"):
         pass
 
@@ -331,21 +339,17 @@ def test_cli_start_index_and_clean_locking(
                 ],
             )
             txt = " ".join(click.unstyle(res.output).split())
-            assert (
-                res.exit_code == 1
-                and str(holder.pid) in txt
-                and "click__a4231746" in txt
-                and "Traceback" not in txt
-            )
+            assert res.exit_code == 1
+            assert str(holder.pid) in txt
+            assert "click__a4231746" in txt
+            assert "Traceback" not in txt
         idx_res = runner.invoke(
             app, ["index", "--repo-path", str(repo), "-o", str(out_dir)]
         )
         idx_txt = " ".join(click.unstyle(idx_res.output).split())
-        assert (
-            idx_res.exit_code == 1
-            and str(holder.pid) in idx_txt
-            and "Traceback" not in idx_txt
-        )
+        assert idx_res.exit_code == 1
+        assert str(holder.pid) in idx_txt
+        assert "Traceback" not in idx_txt
     cli_sync.assert_not_called()
     assert not list(out_dir.rglob("*.bin"))
 
@@ -391,7 +395,8 @@ async def test_mcp_update_and_index_refused_while_sync_runs(repo: Path) -> None:
         upd = await registry.update_repository()
         idx = await registry.index_repository()
 
-    assert str(holder.pid) in upd and str(holder.pid) in idx
+    assert str(holder.pid) in upd
+    assert str(holder.pid) in idx
     updater_cls.assert_not_called()
     registry.ingestor.execute_write.assert_not_called()
     registry.ingestor.delete_project.assert_not_called()
@@ -418,13 +423,16 @@ def test_waiting_lock_reingest_watcher_scan_and_rules_change(
             )
             w.start()
             time.sleep(0.35)
-            assert started_at == [] and w.is_alive()
+            assert started_at == []
+            assert w.is_alive()
             release_at = time.monotonic()
             assert holder.process.stdin is not None
             holder.process.stdin.close()
             holder.process.wait(timeout=10)
         w.join(10)
-    assert not w.is_alive() and started_at and started_at[0] >= release_at
+    assert not w.is_alive()
+    assert started_at
+    assert started_at[0] >= release_at
 
     # 2. Watcher _initial_scan and rules-change (owed=False/True) wait for running sync; free lock runs immediately.
     for action in (
@@ -472,7 +480,8 @@ def test_dead_holder_release_grace_and_refusal_bounds(
     # Dead holder retries and succeeds, and holds lock for real once acquired.
     with _lock_still_held(repo, _record(gone), refusals=3) as attempts:
         _updater(repo, mock_ingestor).run()
-    assert attempts.call_count == 4 and mock_ingestor.ensure_node_batch.called
+    assert attempts.call_count == 4
+    assert mock_ingestor.ensure_node_batch.called
 
     with _lock_still_held(repo, _record(gone), refusals=3):
         with repo_sync_lock(repo, "click"):
@@ -486,24 +495,30 @@ def test_dead_holder_release_grace_and_refusal_bounds(
             "codebase_rag.sync_lock._try_lock", side_effect=sync_lock._try_lock
         ) as att,
     ):
+        _target = _updater(repo, MagicMock())
         with pytest.raises(SyncInProgressError) as refused:
-            _updater(repo, MagicMock()).run()
-        assert att.call_count == 1 and str(holder.pid) in str(refused.value)
+            _target.run()
+        assert att.call_count == 1
+        assert str(holder.pid) in str(refused.value)
 
     for bad_rec in (b"", b"not-a-pid\nclick\n", b"4231746\n"):
         with _lock_still_held(repo, bad_rec) as att:
+            _target = _updater(repo, MagicMock())
             with pytest.raises(SyncInProgressError) as refused:
-                _updater(repo, MagicMock()).run()
-            assert att.call_count == 1 and ex.SYNC_HOLDER_UNKNOWN in str(refused.value)
+                _target.run()
+            assert att.call_count == 1
+            assert ex.SYNC_HOLDER_UNKNOWN in str(refused.value)
 
     # Lock outlasting grace is refused; wait=True waits past grace.
     with (
         patch.object(cs, "SYNC_LOCK_RELEASE_GRACE_SECONDS", 0.25),
         _lock_still_held(repo, _record(gone)) as att,
     ):
+        _target = _updater(repo, MagicMock())
         with pytest.raises(SyncInProgressError) as refused:
-            _updater(repo, MagicMock()).run()
-        assert att.call_count > 1 and f"pid {gone}," in str(refused.value)
+            _target.run()
+        assert att.call_count > 1
+        assert f"pid {gone}," in str(refused.value)
 
     with (
         patch.object(cs, "SYNC_LOCK_RELEASE_GRACE_SECONDS", 0.1),
@@ -531,11 +546,11 @@ def test_open_errors_ro_fallback_enlock_and_directory_lock(
             return real_open(path, flags, *a)
 
         with patch("codebase_rag.sync_lock.os.open", side_effect=_deny):
+            _target = _updater(repo, MagicMock())
             with pytest.raises(SyncLockError) as ref:
-                _updater(repo, MagicMock()).run()
-            assert str(lock_path) in str(ref.value) and os.strerror(code) in str(
-                ref.value
-            )
+                _target.run()
+            assert str(lock_path) in str(ref.value)
+            assert os.strerror(code) in str(ref.value)
             if code == errno.EACCES:
                 res = runner.invoke(
                     app,
@@ -549,11 +564,9 @@ def test_open_errors_ro_fallback_enlock_and_directory_lock(
                     ],
                 )
                 out = "".join(click.unstyle(res.output).split())
-                assert (
-                    res.exit_code == 1
-                    and "".join(str(lock_path).split()) in out
-                    and "Traceback" not in out
-                )
+                assert res.exit_code == 1
+                assert "".join(str(lock_path).split()) in out
+                assert "Traceback" not in out
     cli_sync.assert_not_called()
 
     # 2. RW open fails (EROFS/EACCES), RO succeeds: excludes live holder AND acquires RO lock cleanly.
@@ -568,8 +581,9 @@ def test_open_errors_ro_fallback_enlock_and_directory_lock(
             _held_elsewhere(repo, "click__a4231746") as holder,
             patch("codebase_rag.sync_lock.os.open", side_effect=_rw_fail),
         ):
+            _target = _updater(repo, MagicMock())
             with pytest.raises(SyncInProgressError) as ref:
-                _updater(repo, MagicMock()).run()
+                _target.run()
             assert str(holder.pid) in str(ref.value)
 
         logged: list[str] = []
@@ -610,15 +624,18 @@ def test_open_errors_ro_fallback_enlock_and_directory_lock(
     unguarded = [
         m for m in logged2 if m.startswith(ls.SYNC_LOCK_UNGUARDED.split("{", 1)[0])
     ]
-    assert len(unguarded) == 1 and str(ro_lock) in unguarded[0] and not ro_lock.exists()
+    assert len(unguarded) == 1
+    assert str(ro_lock) in unguarded[0]
+    assert not ro_lock.exists()
 
     # 4. Lock path as directory refuses sync; ENOLCK raises SyncLockUnavailableError without waiting and closes fd.
     r_dir = tmp_path / "dir_lock"
     r_dir.mkdir()
     (r_dir / "a.py").write_text("def a(): pass\n")
     _lock_path(r_dir).mkdir(parents=True)
+    _target = _updater(r_dir, MagicMock())
     with pytest.raises(SyncLockError):
-        _updater(r_dir, MagicMock()).run()
+        _target.run()
 
     tried, closed = [], []
     real_close = os.close
@@ -642,11 +659,14 @@ def test_open_errors_ro_fallback_enlock_and_directory_lock(
         patch("codebase_rag.sync_lock.time") as clock,
     ):
         clock.sleep.side_effect = AssertionError("must not poll")
+        _target = _updater(repo, MagicMock())
         with pytest.raises(SyncLockUnavailableError):
-            _updater(repo, MagicMock()).run()
+            _target.run()
+        _target = _updater(repo, MagicMock())
         with pytest.raises(SyncLockUnavailableError):
-            _updater(repo, MagicMock()).reingest([repo / "core.py"])
-    assert tried and set(tried) <= set(closed)
+            _target.reingest([repo / "core.py"])
+    assert tried
+    assert set(tried) <= set(closed)
     clock.sleep.assert_not_called()
 
 
@@ -660,15 +680,15 @@ def test_lock_not_indexed_and_unwritable_cgr_home(
     legacy = repo / cs.SYNC_LOCK_FILENAME
     legacy.write_text("4242\nclick\n")
     _updater(repo, mock_ingestor).run()
-    assert _lock_path(repo).is_file() and legacy.read_text() == "4242\nclick\n"
+    assert _lock_path(repo).is_file()
+    assert legacy.read_text() == "4242\nclick\n"
     files = [
         str(c.args[1])
         for c in mock_ingestor.ensure_node_batch.call_args_list
         if c.args[0] == cs.NodeLabel.FILE
     ]
-    assert any("core.py" in p for p in files) and not any(
-        cs.SYNC_LOCK_FILENAME in p for p in files
-    )
+    assert any("core.py" in p for p in files)
+    assert not any(cs.SYNC_LOCK_FILENAME in p for p in files)
     second = _updater(repo, MagicMock())
     second.run()
     assert second.skipped_because_in_sync is True
@@ -708,7 +728,8 @@ def test_planted_lock_symlink_never_followed(
     (repo / cs.SYNC_LOCK_FILENAME).symlink_to(outside)
     ing_ok = MagicMock()
     _updater(repo, ing_ok).run()
-    assert outside.read_bytes() == b"do not touch\n" and ing_ok.ensure_node_batch.called
+    assert outside.read_bytes() == b"do not touch\n"
+    assert ing_ok.ensure_node_batch.called
 
     # Symlink at state lock path refuses run, reingest, rules change, CLI, late race, and dangling target.
     r2 = tmp_path / "sym"
@@ -718,10 +739,12 @@ def test_planted_lock_symlink_never_followed(
     lp.parent.mkdir(parents=True, exist_ok=True)
     lp.symlink_to(outside)
 
+    _target = _updater(r2, MagicMock())
     with pytest.raises(UnsafeSyncLockError):
-        _updater(r2, MagicMock()).run()
+        _target.run()
+    _target = _updater(r2, MagicMock())
     with pytest.raises(UnsafeSyncLockError):
-        _updater(r2, MagicMock()).reingest([r2 / "core.py"])
+        _target.reingest([r2 / "core.py"])
     h = _rules_handler(r2, _updater(r2, MagicMock()), owed=False)
     h.dispatch(FileModifiedEvent(str(r2 / ".git" / "index")))
     assert h._needs_full_rebuild
@@ -738,7 +761,9 @@ def test_planted_lock_symlink_never_followed(
         ],
     )
     out = " ".join(click.unstyle(res.output).split())
-    assert res.exit_code == 1 and "symbolic link" in out and "Traceback" not in out
+    assert res.exit_code == 1
+    assert "symbolic link" in out
+    assert "Traceback" not in out
     cli_sync.assert_not_called()
 
     if hasattr(os, "O_NOFOLLOW"):
@@ -759,6 +784,7 @@ def test_planted_lock_symlink_never_followed(
     dangling = outside.with_name("planted.txt")
     lp.unlink()
     lp.symlink_to(dangling)
+    _target = _updater(r2, MagicMock())
     with pytest.raises(UnsafeSyncLockError):
-        _updater(r2, MagicMock()).run()
+        _target.run()
     assert not dangling.exists()

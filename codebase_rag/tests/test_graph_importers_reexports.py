@@ -322,7 +322,8 @@ def test_reexport_exclusions_scoping_dedup_and_ts_vs_whole_module() -> None:
     assert f"{P}.web.wire" not in {m for m, _ in _hops(_through(f"{P}.web.frame"))}
     # Direct importer also importing facade is listed once at direct depth.
     direct_rows = [r for r in py_rows if r["module"] == f"{P}.direct"]
-    assert len(direct_rows) == 1 and (
+    assert len(direct_rows) == 1
+    assert (
         direct_rows[0]["line"],
         direct_rows[0]["via"],
     ) == (1, [])
@@ -442,7 +443,8 @@ def test_reexport_cycles_and_late_name_propagation() -> None:
     rows_c = graph_query.importers_through_reexports(
         _fetch_for(cycle, budget=10), P, f"{P}.pkg._core"
     )
-    assert len(rows_c) == 3 and _hops(rows_c) == {
+    assert len(rows_c) == 3
+    assert _hops(rows_c) == {
         (f"{P}.pkg", ()),
         (f"{P}.pkg._compat", (f"{P}.pkg",)),
         (f"{P}.user", (f"{P}.pkg",)),
@@ -457,7 +459,8 @@ def test_reexport_cycles_and_late_name_propagation() -> None:
     rows_l = graph_query.importers_through_reexports(
         _fetch_for(late, budget=10), P, f"{P}.core"
     )
-    assert len(rows_l) == 3 and _hops(rows_l) == {
+    assert len(rows_l) == 3
+    assert _hops(rows_l) == {
         (f"{P}.mid", ()),
         (f"{P}.pkg", ()),
         (f"{P}.consumer", (f"{P}.mid", f"{P}.pkg")),
@@ -495,10 +498,8 @@ async def test_cli_and_mcp_importers_through_reexports_parity(tmp_path: Path) ->
     cli_help = " ".join(
         CliRunner().invoke(graph_cli, ["importers", "--help"]).output.split()
     )
-    assert (
-        "--through-reexports" in cli_help
-        and "Direct importers only, unless --through-reexports." in cli_help
-    )
+    assert "--through-reexports" in cli_help
+    assert "Direct importers only, unless --through-reexports." in cli_help
 
     cli_direct = _cli()
     cli_through = _cli("--through-reexports")
@@ -534,7 +535,7 @@ async def test_cli_and_mcp_importers_through_reexports_parity(tmp_path: Path) ->
     )
     default_rows = await reg.importers(f"{P}.shop._client", project=P)
     pos_rows = await reg.importers(f"{P}.shop._client", P)
-    assert _fmt(default_rows) == cli_direct and _fmt(pos_rows) == cli_direct
-    assert all("via" not in r for r in default_rows) and all(
-        "via" not in r for r in pos_rows
-    )
+    assert _fmt(default_rows) == cli_direct
+    assert _fmt(pos_rows) == cli_direct
+    assert all("via" not in r for r in default_rows)
+    assert all("via" not in r for r in pos_rows)

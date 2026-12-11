@@ -72,13 +72,15 @@ def test_js_signature_edits_add_reorder_override_and_void_0(temp_repo: Path) -> 
     # Add parameter to function and method.
     r1 = _indexed(temp_repo / "add")
     rep1 = _change(r1, HELPER, ["a", "n", "b"], {"n": "=1"})
-    assert rep1.applied and "function helper(a, n, b = 'x') {" in _read(r1, UTIL)
+    assert rep1.applied
+    assert "function helper(a, n, b = 'x') {" in _read(r1, UTIL)
     assert "return helper(2, 1);" in _read(r1, APP)
     assert "return helper(3, 1, 'z')" in _read(r1, APP)
 
     r2 = _indexed(temp_repo / "method")
     rep2 = _change(r2, AREA, ["scale", "pad = 0", "unit = 'px'"], {"unit": "='em'"})
-    assert rep2.applied and "  area(scale, pad = 0, unit = 'px') {" in _read(r2, UTIL)
+    assert rep2.applied
+    assert "  area(scale, pad = 0, unit = 'px') {" in _read(r2, UTIL)
     assert "new Shape().area(1, 2, 'em')" in _read(r2, APP)
 
     # Override hierarchy keeps per-override default for `$a`.
@@ -95,7 +97,8 @@ def test_js_signature_edits_add_reorder_override_and_void_0(temp_repo: Path) -> 
         ),
     )
     rep3 = _change(r3, f"{PROJECT}.lib.util.Base.f", ["$a", "n = 0"])
-    assert rep3.applied and len(rep3.hierarchy) == 2
+    assert rep3.applied
+    assert len(rep3.hierarchy) == 2
     assert "  f($a = 1, n = 0) {\n    return $a;" in _read(r3, UTIL)
     assert "  f($a = 2, n = 0) {\n    return $a * 2;" in _read(r3, UTIL)
 
@@ -130,7 +133,8 @@ def test_js_signature_refusals(temp_repo: Path) -> None:
         _change(root, HELPER, ["a", "n", "b"], {"n": "=1, 2"})
     with pytest.raises(SignatureRefused, match="still uses `b`"):
         _change(root, HELPER, ["a"])
-    assert _read(root, UTIL) == UTIL_SOURCE and _read(root, APP) == APP_SOURCE
+    assert _read(root, UTIL) == UTIL_SOURCE
+    assert _read(root, APP) == APP_SOURCE
 
     strict_util = (
         "function helper(a) {\n  'use strict';\n  return a;\n}\n"
@@ -156,7 +160,8 @@ def test_js_signature_refusals(temp_repo: Path) -> None:
         r = _indexed(temp_repo / f"def_{idx}", util=util, app=app)
         with pytest.raises(SignatureRefused, match=reason):
             _change(r, HELPER, ["b", "a"])
-        assert _read(r, UTIL) == util and _read(r, APP) == app
+        assert _read(r, UTIL) == util
+        assert _read(r, APP) == app
 
 
 def test_js_unmapped_positional_sites(temp_repo: Path) -> None:

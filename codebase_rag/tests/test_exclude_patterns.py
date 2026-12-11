@@ -96,7 +96,8 @@ def test_prompt_for_unignored_directories(
     assert prompt_for_unignored_directories(tmp_path) == frozenset()
     mock_ask.return_value = "2"
     selected = prompt_for_unignored_directories(tmp_path)
-    assert ".venv" in selected and ".git" not in selected
+    assert ".venv" in selected
+    assert ".git" not in selected
 
     # Expand group and pick one nested entry.
     repo2 = tmp_path / "r2"

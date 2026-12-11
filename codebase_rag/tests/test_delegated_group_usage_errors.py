@@ -88,8 +88,9 @@ def test_run_delegated_group_handles_usage_abort_failure_and_success(
         ),
     ]
     for group, path, args, usage, error in usage_cases:
+        _arg_1 = _ctx(path, args)
         with pytest.raises(typer.Exit) as raised:
-            _run_delegated_group(group, _ctx(path, args))
+            _run_delegated_group(group, _arg_1)
         assert raised.value.exit_code == 2
         err = capsys.readouterr().err
         assert usage in err
@@ -97,14 +98,16 @@ def test_run_delegated_group_handles_usage_abort_failure_and_success(
         assert "Traceback" not in err
 
     # Aborted prompt exits 1 with Aborted!.
+    _arg_1 = _ctx("cgr prompting", ["ask"])
     with pytest.raises(typer.Exit) as raised:
-        _run_delegated_group(_prompting, _ctx("cgr prompting", ["ask"]))
+        _run_delegated_group(_prompting, _arg_1)
     assert raised.value.exit_code == 1
     assert "Aborted!" in capsys.readouterr().err
 
     # Real failures propagate; valid commands succeed.
+    _arg_1 = _ctx("cgr prompting", ["boom"])
     with pytest.raises(RuntimeError, match="real failure"):
-        _run_delegated_group(_prompting, _ctx("cgr prompting", ["boom"]))
+        _run_delegated_group(_prompting, _arg_1)
 
     _run_delegated_group(_prompting, _ctx("cgr prompting", ["fine"]))
     assert capsys.readouterr().out == "done\n"

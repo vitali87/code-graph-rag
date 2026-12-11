@@ -37,7 +37,8 @@ def test_get_project_root_resolution_precedence_and_validation(
     monkeypatch.chdir(cwd_dir)
     with patch.dict(os.environ, {"TARGET_REPO_PATH": "./child"}):
         res = get_project_root()
-        assert res == (cwd_dir / "child").resolve() and res.is_absolute()
+        assert res == (cwd_dir / "child").resolve()
+        assert res.is_absolute()
 
     if os.name != "nt":
         link = tmp_path / "link_repo"
@@ -77,9 +78,9 @@ async def test_service_lifecycle_stdio_shutdown_and_plain_schema_messages() -> N
         mock_ing = MagicMock()
         with patch.object(srv, "close_qdrant_client") as mock_close:
             if raise_err:
-                with pytest.raises(RuntimeError):
-                    with srv._service_lifecycle(mock_ing):
-                        raise RuntimeError("boom")
+                err = RuntimeError("boom")
+                with pytest.raises(RuntimeError), srv._service_lifecycle(mock_ing):
+                    raise err
             else:
                 with srv._service_lifecycle(mock_ing):
                     mock_ing.__enter__.assert_called_once()
@@ -141,11 +142,9 @@ async def test_service_lifecycle_stdio_shutdown_and_plain_schema_messages() -> N
     tools = MagicMock()
     tools.get_tool_schemas.return_value = [schema]
     err = srv._invalid_arguments(tools, "explain_traceback", {})
-    assert (
-        err is not None
-        and "'traceback_text' is a required property" in err
-        and "MCPParamName" not in err
-    )
+    assert err is not None
+    assert "'traceback_text' is a required property" in err
+    assert "MCPParamName" not in err
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipes and PTYs only")
@@ -182,7 +181,8 @@ def test_interruptible_stdio_stdin_primitives_and_diversion(
     try:
         assert not done.wait(timeout=0.05)
         raw2.wake()
-        assert done.wait(timeout=2.0) and out == [""]
+        assert done.wait(timeout=2.0)
+        assert out == [""]
     finally:
         t.join(timeout=2.0)
         reader2.close()
@@ -210,7 +210,8 @@ def test_interruptible_stdio_stdin_primitives_and_diversion(
     with monkeypatch.context() as mp:
         mp.setattr(os, "read", _flaky)
         buf = bytearray(8)
-        assert raw3.readinto(buf) == 2 and bytes(buf[:2]) == b"ok"
+        assert raw3.readinto(buf) == 2
+        assert bytes(buf[:2]) == b"ok"
         os.write(w3, b"x")
         assert raw3.readinto(buf) == 0
         dup2_calls: list[tuple[int, int]] = []
@@ -257,11 +258,9 @@ def test_interruptible_stdio_stdin_primitives_and_diversion(
         mp.setattr(os, "open", lambda _p, _f: 99)
         mp.setattr(os, "dup2", lambda s, d: dup2_c.append((s, d)))
         mp.setattr(os, "close", closed_c.append)
-        assert (
-            srv._divert_stdin_fd() == (42, True)
-            and dup2_c == [(99, 0)]
-            and closed_c == [99]
-        )
+        assert srv._divert_stdin_fd() == (42, True)
+        assert dup2_c == [(99, 0)]
+        assert closed_c == [99]
 
         mp.setattr(
             srv,
@@ -285,7 +284,8 @@ def test_interruptible_stdio_stdin_primitives_and_diversion(
                 raise OSError("dup2 fail")
 
         mp.setattr(os, "dup2", _fail_first)
-        assert srv._divert_stdin_fd() == (43, False) and restored == [(98, 0), (43, 0)]
+        assert srv._divert_stdin_fd() == (43, False)
+        assert restored == [(98, 0), (43, 0)]
 
     with monkeypatch.context() as mp:
         mp.setattr(srv, "_stdin_is_os_fd_zero", lambda: True)

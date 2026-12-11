@@ -60,7 +60,8 @@ def _prunable_history() -> list[ModelRequest | ModelResponse]:
     candidates, recoverable = _prunable_candidates(
         messages, DEFAULT_PROTECT_RECENT_TOKENS
     )
-    assert candidates and recoverable >= DEFAULT_MINIMUM_RECOVERED_TOKENS
+    assert candidates
+    assert recoverable >= DEFAULT_MINIMUM_RECOVERED_TOKENS
     return messages
 
 
@@ -110,7 +111,8 @@ def test_prune_report_counts_parts_savings_and_decline() -> None:
     for index in range(30):
         mixed.extend(_turn(f"big{index}", "result " * 4_000))
     mixed_report = describe_prune(mixed, prune_old_tool_results(mixed))
-    assert mixed_report.pruned is True and mixed_report.recovered_tokens > 50_000
+    assert mixed_report.pruned is True
+    assert mixed_report.recovered_tokens > 50_000
 
     # Two prunable ToolReturnParts in one message both prune and count as 2 parts.
     blob = "result " * 4_000
@@ -168,7 +170,8 @@ def test_tiny_results_skipped_and_opt_out_returns_same_object() -> None:
 
 def test_opt_out_env_var_and_notice_alias(monkeypatch: pytest.MonkeyPatch) -> None:
     alias = AppConfig.model_fields["CONTEXT_COMPACTION_ENABLED"].validation_alias
-    assert isinstance(alias, str) and alias in cli_cs.COMPACTION_NOTICE
+    assert isinstance(alias, str)
+    assert alias in cli_cs.COMPACTION_NOTICE
 
     def _cfg(value: str | None) -> AppConfig:
         for name in (
@@ -215,14 +218,16 @@ def test_compact_context_if_needed_runtime_gates(
 
     # Below threshold: untouched and silent.
     changed, printed = _run(_prunable_history(), critical - 1, enabled=True)
-    assert not changed and printed == ""
+    assert not changed
+    assert printed == ""
 
     # At threshold: prunes in place and announces exact counts.
     hist = _prunable_history()
     snapshot = list(hist)
     changed, printed = _run(hist, critical, enabled=True)
     expected = describe_prune(snapshot, hist)
-    assert changed and expected.pruned
+    assert changed
+    assert expected.pruned
     assert str(expected.dropped_parts) in printed
     assert (
         f"{expected.recovered_tokens:,}" in printed
@@ -239,7 +244,8 @@ def test_compact_context_if_needed_runtime_gates(
         changed_off, printed_off = _run(
             _prunable_history(), critical + 10, enabled=False
         )
-    assert not changed_off and printed_off == ""
+    assert not changed_off
+    assert printed_off == ""
 
     # Declined prune (below recovery floor) skips describe_prune walk completely.
     with monkeypatch.context() as mp:
@@ -247,4 +253,5 @@ def test_compact_context_if_needed_runtime_gates(
         changed_small, printed_small = _run(
             _history(turns=2, output_tokens=10), critical + 10, enabled=True
         )
-    assert not changed_small and printed_small == ""
+    assert not changed_small
+    assert printed_small == ""

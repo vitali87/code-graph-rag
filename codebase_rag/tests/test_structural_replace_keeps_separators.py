@@ -63,7 +63,8 @@ def test_variadic_captures_preserve_separators_and_parse(tmp_path: Path) -> None
         r1, "function $F($$$P) { $$$B }", "function $F($$$P) { $$$B }", "javascript"
     )
     res1 = f1.read_text(encoding="utf-8")
-    assert res1 == UTIL_JS_REWRITTEN and _parses(res1, "javascript")
+    assert res1 == UTIL_JS_REWRITTEN
+    assert _parses(res1, "javascript")
 
     r2, f2 = _case_dir(tmp_path, "js_exp", "util.js", UTIL_JS)
     _replace(
@@ -73,7 +74,8 @@ def test_variadic_captures_preserve_separators_and_parse(tmp_path: Path) -> None
         "javascript",
     )
     res2 = f2.read_text(encoding="utf-8")
-    assert res2 == f"export {UTIL_JS_REWRITTEN}" and _parses(res2, "javascript")
+    assert res2 == f"export {UTIL_JS_REWRITTEN}"
+    assert _parses(res2, "javascript")
 
     # Identity rewrites equal to source around captures change nothing.
     for slug, name, text, pattern, lang in (

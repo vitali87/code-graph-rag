@@ -104,7 +104,8 @@ def test_python_reexported_moves_aliases_values_and_methods(tmp_path: Path) -> N
             "path": "py/util.py",
         }
     ]
-    assert not has_findings(delta) and _runs(r1) == "hello-world"
+    assert not has_findings(delta)
+    assert _runs(r1) == "hello-world"
 
     r_mod = tmp_path / "mod"
     app_mod = "import py.util as u\n\n\ndef page(title):\n    return u.slug(title)\n"
@@ -127,7 +128,8 @@ def test_python_reexported_moves_aliases_values_and_methods(tmp_path: Path) -> N
         d = _move(r, util_after)
         assert _callers(d) == _DANGLES
         assert d["dangling_callers"][0]["renamed_to"] == f"{PROJECT}.py.text.slug"
-        assert has_findings(d) and "Error" in _runs(r)
+        assert has_findings(d)
+        assert "Error" in _runs(r)
 
     # Rename with alias vs plain rename vs non-callable value replacement.
     for tag, body, expect_dangling, expect_out in [
@@ -206,12 +208,14 @@ def test_python_type_checking_guards_on_reexports_and_definitions(
         r = tmp_path / tag
         d = _move(r, util_src)
         if should_dangle:
-            assert _callers(d) == _DANGLES and (f"{PROJECT}.py.app", "slug") in [
+            assert _callers(d) == _DANGLES, tag
+            assert (f"{PROJECT}.py.app", "slug") in [
                 (x["importer"], x["name"]) for x in d["dangling_importers"]
             ], tag
             assert "ImportError" in _runs(r), tag
         else:
-            assert d["dangling_callers"] == [] and d["dangling_importers"] == [], tag
+            assert d["dangling_callers"] == [], tag
+            assert d["dangling_importers"] == [], tag
             assert _runs(r) == "hello-world", tag
 
     # Definition inside TYPE_CHECKING dangles; definition in its else branch runs and does not dangle.
@@ -435,4 +439,5 @@ def test_cgr_check_passes_a_move_with_a_re_export(temp_repo: Path) -> None:
     (root / "py/util.py").write_text(REEXPORT, encoding="utf-8")
     parsers, queries = load_parsers()
     delta = run_check(root, "HEAD", PROJECT, store, parsers, queries)
-    assert delta["dangling_callers"] == [] and not has_findings(delta)
+    assert delta["dangling_callers"] == []
+    assert not has_findings(delta)

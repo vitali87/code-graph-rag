@@ -130,7 +130,8 @@ def test_ollama_probe_pulled_models_and_path_prefix_parity(
         with _ollama(_tags(pulled)) as (url, requests):
             monkeypatch.setattr(settings, "OLLAMA_BASE_URL", url)
             result = _orchestrator()
-        assert result.passed and "ready" in result.name
+        assert result.passed
+        assert "ready" in result.name
         assert requests == [cs.OLLAMA_HEALTH_PATH]
 
     monkeypatch.setattr(settings, "ORCHESTRATOR_MODEL", cs.DEFAULT_MODEL)
@@ -160,7 +161,9 @@ def test_key_based_provider_reports_credentials_without_probing(
     monkeypatch.setattr(settings, "ORCHESTRATOR_MODEL", "gpt-4o")
     monkeypatch.setattr(settings, "ORCHESTRATOR_API_KEY", "sk-test")
     result = _orchestrator()
-    assert result.passed and "credentials" in result.name and "ready" not in result.name
+    assert result.passed
+    assert "credentials" in result.name
+    assert "ready" not in result.name
 
     monkeypatch.setattr(settings, "ORCHESTRATOR_API_KEY", None)
     monkeypatch.delenv(cs.ENV_OPENAI_API_KEY, raising=False)

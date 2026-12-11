@@ -695,7 +695,8 @@ def test_sync_summary_call_pass_failure_reporting(
             )
 
     clean = _start([])
-    assert clean.exit_code == 0 and "Call analysis failed" not in clean.output
+    assert clean.exit_code == 0
+    assert "Call analysis failed" not in clean.output
 
     two = _start([tmp_path / "src/lib.rs", tmp_path / "go/a.go"])
     assert two.exit_code == 0

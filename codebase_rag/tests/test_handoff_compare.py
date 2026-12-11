@@ -93,9 +93,8 @@ def test_compare_agreement_planted_diffs_and_preview(
     ]
     assert [c.env[ENGINE] for c in started] == [FIRST, SECOND]
     for c in started:
-        assert (
-            SEED not in c.env and c.env[cs.SETTING_GO_FRONTEND] == cs.GoFrontend.GOTYPES
-        )
+        assert SEED not in c.env
+        assert c.env[cs.SETTING_GO_FRONTEND] == cs.GoFrontend.GOTYPES
         assert handoff.GRAPH_FLAG in c.command
         assert (
             Path(c.command[c.command.index(handoff.INDEX_COMMAND) + 1])
@@ -151,11 +150,9 @@ def test_compare_agreement_planted_diffs_and_preview(
             == cs.REFERENCE_EXIT_DIFFERENT
         )
         out = capsys.readouterr().out.splitlines()
-        assert (
-            "<- first difference" in out[2]
-            and f"    - {HELPER}" in out
-            and out[4].startswith("  graph.txt: 1 lines")
-        )
+        assert "<- first difference" in out[2]
+        assert f"    - {HELPER}" in out
+        assert out[4].startswith("  graph.txt: 1 lines")
 
     def _plant_swap(
         repo: ReferenceRepo,
@@ -177,9 +174,8 @@ def test_compare_agreement_planted_diffs_and_preview(
             == cs.REFERENCE_EXIT_DIFFERENT
         )
         out = capsys.readouterr().out.splitlines()
-        assert out[1].startswith("  files.txt: 1 lines") and out[1].endswith(
-            "<- first difference"
-        )
+        assert out[1].startswith("  files.txt: 1 lines")
+        assert out[1].endswith("<- first difference")
 
 
 @pytest.mark.usefixtures("fingerprint_inputs_once_per_session")
@@ -289,9 +285,8 @@ def test_compare_parted_languages_and_cli_validation(
         assert handoff.parted_languages(first, second) == expected
 
     compared = handoff.compared_repos(load_manifest(), "python", "go=rust")
-    assert all(r["language"] == L.GO for r in compared) and "uuid" in [
-        r["name"] for r in compared
-    ]
+    assert all(r["language"] == L.GO for r in compared)
+    assert "uuid" in [r["name"] for r in compared]
 
     calls: list[tuple[list[str], tuple[str, str], str | None]] = []
     monkeypatch.setattr(
@@ -342,4 +337,5 @@ def test_compare_parted_languages_and_cli_validation(
     ]:
         with pytest.raises(SystemExit) as exited:
             handoff.main(argv)
-        assert exited.value.code == 2 and refusal in capsys.readouterr().err
+        assert exited.value.code == 2
+        assert refusal in capsys.readouterr().err

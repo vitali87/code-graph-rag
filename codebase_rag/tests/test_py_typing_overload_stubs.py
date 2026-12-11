@@ -307,7 +307,8 @@ def test_rename_rewrites_stubs_and_preserves_unrelated_same_named_method(
         )
         assert report.applied, (name, report.message)
         assert report.ambiguous == ()
-        assert report.verdict is not None and report.verdict.ok
+        assert report.verdict is not None
+        assert report.verdict.ok
         util = (root / "pkg" / "util.py").read_text(encoding="utf-8")
         assert util.count("def cmd(") == 3, (name, util)
         assert "def command(self):" in util
@@ -520,7 +521,8 @@ def test_non_typing_and_rebound_decorators_keep_every_definition(
         ing = MagicMock()
         create_and_run_updater(root, ing)
         get = _named(_defs(ing, cs.NodeLabel.METHOD), "rbm.deco.Box.get")
-        assert len(get) == 3 and "rbm.deco.Box.get" in get
+        assert len(get) == 3
+        assert "rbm.deco.Box.get" in get
 
     # Every rebinding form agrees between indexing and rename stub lookup.
     for imports, deco in NOT_TYPING_AND_REBOUND:
@@ -528,7 +530,8 @@ def test_non_typing_and_rebound_decorators_keep_every_definition(
         root = _parse(text)
         line = _line_of(text, "def command(name=None):") - 1
         token = root.descendant_for_point_range((line, 4), (line, 4))
-        assert token is not None and token.parent is not None
+        assert token is not None
+        assert token.parent is not None
         assert len(folded_overload_stubs(root)) == 0, imports
         assert overload_stub_names(token.parent, root) == [], imports
 
@@ -550,7 +553,8 @@ def test_typing_overload_live_at_the_stubs_still_folds(tmp_path: Path) -> None:
         parsed = _parse(text)
         line = _line_of(text, "def command(name=None):") - 1
         token = parsed.descendant_for_point_range((line, 4), (line, 4))
-        assert token is not None and token.parent is not None
+        assert token is not None
+        assert token.parent is not None
         assert len(folded_overload_stubs(parsed)) == 2
         assert [
             n.start_point[0] for n in overload_stub_names(token.parent, parsed)
@@ -610,7 +614,8 @@ def test_loop_and_match_case_rebindings_govern_folding() -> None:
         assert len(folded_overload_stubs(root)) == stubs
         line = _line_of(text, "    def command(name=None):") - 1
         token = root.descendant_for_point_range((line, 8), (line, 8))
-        assert token is not None and token.parent is not None
+        assert token is not None
+        assert token.parent is not None
         assert len(overload_stub_names(token.parent, root)) == stubs
 
     for pattern, stubs in (
@@ -715,7 +720,8 @@ def test_nested_stubs_follow_module_and_nonlocal_bindings(tmp_path: Path) -> Non
         assert len(folded_overload_stubs(parsed)) == command_stubs + get_stubs, name
         line = _line_of(text, "    def command(name=None):") - 1
         token = parsed.descendant_for_point_range((line, 8), (line, 8))
-        assert token is not None and token.parent is not None
+        assert token is not None
+        assert token.parent is not None
         assert len(overload_stub_names(token.parent, parsed)) == command_stubs, name
 
 

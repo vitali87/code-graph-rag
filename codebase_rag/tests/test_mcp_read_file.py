@@ -32,34 +32,27 @@ async def test_read_file_full_paginated_large_and_unicode(
     assert await mcp_registry.read_file("test_file.txt") == sample_content
 
     off_only = await mcp_registry.read_file("test_file.txt", offset=10)
-    assert (
-        off_only.splitlines()[:2] == ["# Lines 11-100 of 100", "Line 11"]
-        and "Line 100" in off_only
-    )
+    assert off_only.splitlines()[:2] == ["# Lines 11-100 of 100", "Line 11"]
+    assert "Line 100" in off_only
 
     lim_only = await mcp_registry.read_file("test_file.txt", limit=10)
     lim_lines = lim_only.splitlines()
-    assert (
-        lim_lines[0] == "# Lines 1-10 of 100"
-        and lim_lines[1] == "Line 1"
-        and lim_lines[10] == "Line 10"
-        and "Line 11" not in lim_only
-    )
+    assert lim_lines[0] == "# Lines 1-10 of 100"
+    assert lim_lines[1] == "Line 1"
+    assert lim_lines[10] == "Line 10"
+    assert "Line 11" not in lim_only
 
     window = await mcp_registry.read_file("test_file.txt", offset=20, limit=10)
     w_lines = window.splitlines()
-    assert (
-        w_lines[0] == "# Lines 21-30 of 100"
-        and w_lines[1] == "Line 21"
-        and w_lines[10] == "Line 30"
-    )
-    assert "Line 20" not in window and "Line 31" not in window
+    assert w_lines[0] == "# Lines 21-30 of 100"
+    assert w_lines[1] == "Line 21"
+    assert w_lines[10] == "Line 30"
+    assert "Line 20" not in window
+    assert "Line 31" not in window
 
     zero = await mcp_registry.read_file("test_file.txt", offset=0, limit=5)
-    assert (
-        zero.splitlines()[0] == "# Lines 1-5 of 100"
-        and zero.splitlines()[5] == "Line 5"
-    )
+    assert zero.splitlines()[0] == "# Lines 1-5 of 100"
+    assert zero.splitlines()[5] == "Line 5"
 
     # Empty, single-line, unicode, and 10k-line middle/tail reads.
     (tmp_path / "empty.txt").write_text("", encoding="utf-8")
@@ -77,7 +70,9 @@ async def test_read_file_full_paginated_large_and_unicode(
         encoding="utf-8",
     )
     uni = await mcp_registry.read_file("unicode.txt", offset=1, limit=2)
-    assert "Привет мир" in uni and "مرحبا بالعالم" in uni and "Hello 世界" not in uni
+    assert "Привет мир" in uni
+    assert "مرحبا بالعالم" in uni
+    assert "Hello 世界" not in uni
 
     large = tmp_path / "large_file.txt"
     large.write_text(
@@ -85,13 +80,12 @@ async def test_read_file_full_paginated_large_and_unicode(
         encoding="utf-8",
     )
     mid = await mcp_registry.read_file("large_file.txt", offset=5000, limit=10)
-    assert (
-        mid.splitlines()[0] == "# Lines 5001-5010 of 10000"
-        and "This is line 5001" in mid
-        and "line 1 " not in mid
-    )
+    assert mid.splitlines()[0] == "# Lines 5001-5010 of 10000"
+    assert "This is line 5001" in mid
+    assert "line 1 " not in mid
     tail = await mcp_registry.read_file("large_file.txt", offset=9995, limit=10)
-    assert "Lines 9996-10000" in tail.splitlines()[0] and "This is line 10000" in tail
+    assert "Lines 9996-10000" in tail.splitlines()[0]
+    assert "This is line 10000" in tail
 
 
 async def test_read_file_errors_and_path_traversal(
@@ -114,6 +108,7 @@ async def test_read_file_errors_and_path_traversal(
     try:
         for path in (str(secret), f"../{secret.name}"):
             res = await mcp_registry.read_file(path, offset=0, limit=5)
-            assert "TOP SECRET" not in res and "outside of project root" in res
+            assert "TOP SECRET" not in res
+            assert "outside of project root" in res
     finally:
         secret.unlink(missing_ok=True)

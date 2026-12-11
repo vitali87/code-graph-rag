@@ -205,13 +205,13 @@ def test_static_call_resolution_exact_heuristic_rebound_callbacks_and_overload(
     app_cb = _resolutions(m2, ".pkg.app.run")
     assert app_cb["sorted"] == {cs.EdgeResolution.EXACT}
     lonely = {k: v for k, v in app_cb.items() if k.startswith("lonely")}
-    assert len(lonely) == 2 and all(
-        v == {cs.EdgeResolution.OVERLOAD} for v in lonely.values()
-    )
+    assert len(lonely) == 2
+    assert all(v == {cs.EdgeResolution.OVERLOAD} for v in lonely.values())
     twin_edges = [
         props for src, _dst, props in _edges(m2, "CALLS") if src.endswith(".m.other")
     ]
-    assert len(twin_edges) >= 2 and {p.get(cs.KEY_RESOLUTION) for p in twin_edges} == {
+    assert len(twin_edges) >= 2
+    assert {p.get(cs.KEY_RESOLUTION) for p in twin_edges} == {
         cs.EdgeResolution.OVERLOAD
     }
 
@@ -358,9 +358,8 @@ def test_java_and_cpp_engine_bound_and_constructor_resolution(tmp_path: Path) ->
         for k, v in _resolutions(jmock, ".Main.ctors()").items()
         if k.startswith("Svc(")
     }
-    assert ctor_labels and all(
-        v == {cs.EdgeResolution.OVERLOAD} for v in ctor_labels.values()
-    )
+    assert ctor_labels
+    assert all(v == {cs.EdgeResolution.OVERLOAD} for v in ctor_labels.values())
 
     cpp_root = tmp_path / "cpp_repo"
     cpp_root.mkdir()
@@ -449,7 +448,8 @@ def test_trace_upgrades_observed_edges_and_tags_dynamic_ones(tmp_path: Path) -> 
         ],
     )
     summary = ingest_trace(trace, graph, repo, PROJECT)
-    assert summary.confirmed_static == 1 and summary.static_missed == 3
+    assert summary.confirmed_static == 1
+    assert summary.static_missed == 3
     ((query, params),) = graph.writes
     assert query == build_trace_confirm_calls_query("Function", "Function")
     assert params[cs.KEY_RESOLUTION] == "trace_confirmed"
@@ -461,10 +461,8 @@ def test_trace_upgrades_observed_edges_and_tags_dynamic_ones(tmp_path: Path) -> 
     )
     assert by_callee["hidden"][cs.KEY_DISPATCH_LITERAL] is True
     assert by_callee["keyed"][cs.KEY_LINE] == 4
-    assert (
-        by_callee["ghost"][cs.KEY_UNLOCATABLE] is True
-        and cs.KEY_LINE not in by_callee["ghost"]
-    )
+    assert by_callee["ghost"][cs.KEY_UNLOCATABLE] is True
+    assert cs.KEY_LINE not in by_callee["ghost"]
 
 
 def test_dispatch_literal_uniqueness_invoked_rules_and_nested_scopes(
@@ -482,9 +480,11 @@ def test_dispatch_literal_uniqueness_invoked_rules_and_nested_scopes(
         '    return getattr(obj, "elsewhere")\n'
     )
     solo = locate_dispatch_literal(tmp_path, "app.py", 1, 7, "solo")
-    assert solo is not None and (solo[cs.KEY_LINE], solo[cs.KEY_COL]) == (5, 17)
+    assert solo is not None
+    assert (solo[cs.KEY_LINE], solo[cs.KEY_COL]) == (5, 17)
     twice = locate_dispatch_literal(tmp_path, "app.py", 1, 7, "twice")
-    assert twice is not None and twice[cs.KEY_LINE] == 7
+    assert twice is not None
+    assert twice[cs.KEY_LINE] == 7
     assert locate_dispatch_literal(tmp_path, "app.py", 1, 7, "elsewhere") is None
 
     for name, body in (
@@ -498,7 +498,8 @@ def test_dispatch_literal_uniqueness_invoked_rules_and_nested_scopes(
         'def run(table):\n    fn = table["target"]\n    return fn()\n'
     )
     bound = locate_dispatch_literal(tmp_path, "bound.py", 1, 3, "target")
-    assert bound is not None and bound[cs.KEY_LINE] == 2
+    assert bound is not None
+    assert bound[cs.KEY_LINE] == 2
     (tmp_path / "direct.py").write_text(
         'def run(obj):\n    return getattr(obj, "target")()\n'
     )
@@ -516,9 +517,11 @@ def test_dispatch_literal_uniqueness_invoked_rules_and_nested_scopes(
         "    return first(obj) or second(obj) or third(obj)\n"
     )
     first = locate_dispatch_literal(tmp_path, "nest.py", 2, 3, "target")
-    assert first is not None and (first[cs.KEY_LINE], first[cs.KEY_COL]) == (3, 26)
+    assert first is not None
+    assert (first[cs.KEY_LINE], first[cs.KEY_COL]) == (3, 26)
     second = locate_dispatch_literal(tmp_path, "nest.py", 5, 7, "target")
-    assert second is not None and second[cs.KEY_LINE] == 7
+    assert second is not None
+    assert second[cs.KEY_LINE] == 7
     assert locate_dispatch_literal(tmp_path, "nest.py", 9, 10, "target") is None
     assert locate_dispatch_literal(tmp_path, "nest.py", 1, 12, "target") is None
 
@@ -609,7 +612,8 @@ def test_dispatch_literal_rebinding_ordering_and_conditional_guards(
         "    return fn() + inner()\n"
     )
     site = locate_dispatch_literal(tmp_path, "mask.py", 4, 7, "target")
-    assert site is not None and site[cs.KEY_LINE] == 6
+    assert site is not None
+    assert site[cs.KEY_LINE] == 6
 
     for fname, nl_line, end_line in (
         ("nl.py", "        nonlocal fn\n", 9),
@@ -634,7 +638,8 @@ def test_dispatch_literal_rebinding_ordering_and_conditional_guards(
         "        return fn()\n\n    return inner()\n"
     )
     b_site = locate_dispatch_literal(tmp_path, "before.py", 2, 4, "target")
-    assert b_site is not None and b_site[cs.KEY_LINE] == 3
+    assert b_site is not None
+    assert b_site[cs.KEY_LINE] == 3
 
     # Conditional literal bindings vs unconditional control.
     for guard in (
@@ -657,7 +662,8 @@ def test_dispatch_literal_rebinding_ordering_and_conditional_guards(
         'def run(registry, fallback):\n    fn = fallback\n    fn = registry["target"]\n    return fn()\n'
     )
     u_site = locate_dispatch_literal(tmp_path, "uncond.py", 1, 4, "target")
-    assert u_site is not None and u_site[cs.KEY_LINE] == 3
+    assert u_site is not None
+    assert u_site[cs.KEY_LINE] == 3
 
 
 def test_dead_code_min_resolution_ranking_filtering_and_cli() -> None:

@@ -113,9 +113,8 @@ def test_parse_python_traceback_chained_bare_unicode_and_exception_group() -> No
         "ValueError",
         "wrapped failure",
     )
-    assert [f.qualname for f in chained.frames][-1] == "handle" and all(
-        f.line > 0 for f in chained.frames
-    )
+    assert [f.qualname for f in chained.frames][-1] == "handle"
+    assert all(f.line > 0 for f in chained.frames)
 
     bare = parse_python_traceback(
         'Traceback (most recent call last):\n  File "/app/main.py", line 3, in <module>\n    run()\nKeyboardInterrupt\n'
@@ -149,9 +148,8 @@ def test_parse_python_traceback_chained_bare_unicode_and_exception_group() -> No
         _gather()
     except BaseException:
         grp = parse_python_traceback(traceback.format_exc())
-    assert (
-        grp.exception_type == "ExceptionGroup" and grp.frames[-1].qualname == "_gather"
-    )
+    assert grp.exception_type == "ExceptionGroup"
+    assert grp.frames[-1].qualname == "_gather"
     (member,) = grp.members
     assert (member.exception_type, member.exception_message) == (
         "ValueError",
@@ -168,7 +166,8 @@ def test_explain_traceback_neighbourhood_and_resolution_rates(
         flow_edges=[(f"{_P}.app.service.load_config", f"{_P}.app.service.handle")]
     )
     rep = explain_traceback(fetch_all, _P, tmp_path, _crash_text(tmp_path))
-    assert rep.exception_type == "AttributeError" and (
+    assert rep.exception_type == "AttributeError"
+    assert (
         rep.resolution.resolved,
         rep.resolution.total,
         rep.resolution.rate,
@@ -250,10 +249,8 @@ def test_explain_traceback_neighbourhood_and_resolution_rates(
         'Traceback (most recent call last):\n  File "/usr/lib/python3.12/site-packages/lib.py", line 5, in call\n'
         f'  File "{src}", line 10, in handle\nAttributeError: boom\n',
     )
-    assert (
-        missing_reason.frames[0].qualified_name is None
-        and missing_reason.frames[0].unresolved_reason is None
-    )
+    assert missing_reason.frames[0].qualified_name is None
+    assert missing_reason.frames[0].unresolved_reason is None
     assert (
         missing_reason.resolution.resolved,
         missing_reason.resolution.total,
@@ -271,20 +268,16 @@ def test_rank_root_causes_scoring_gaps_anchor_and_diamonds(tmp_path: Path) -> No
         tmp_path,
         _crash_text(tmp_path),
     )
-    assert (
-        with_flow.failing == f"{_P}.app.service.handle"
-        and with_flow.flow_used is True
-        and with_flow.anchor_is_crash_site is True
-    )
+    assert with_flow.failing == f"{_P}.app.service.handle"
+    assert with_flow.flow_used is True
+    assert with_flow.anchor_is_crash_site is True
     assert [(c.qualified_name, c.score) for c in with_flow.candidates] == [
         (f"{_P}.app.service.dispatch", 0.7),
         (f"{_P}.app.service.load_config", 0.6),
         (f"{_P}.app.service.main", 0.5),
     ]
-    assert (
-        with_flow.candidates[1].path == "app/service.py"
-        and with_flow.candidates[1].line == 2
-    )
+    assert with_flow.candidates[1].path == "app/service.py"
+    assert with_flow.candidates[1].line == 2
     assert any("FLOWS_TO" in r for r in with_flow.candidates[1].reasons)
 
     # Without flow & with unrelated flow: gaps stay disclosed.
@@ -294,7 +287,8 @@ def test_rank_root_causes_scoring_gaps_anchor_and_diamonds(tmp_path: Path) -> No
         tmp_path,
         _crash_text(tmp_path),
     )
-    assert no_flow.flow_used is False and no_flow.flow_gaps == ("app/service.py",)
+    assert no_flow.flow_used is False
+    assert no_flow.flow_gaps == ("app/service.py",)
     assert [c.qualified_name for c in no_flow.candidates] == [
         f"{_P}.app.service.dispatch",
         f"{_P}.app.service.main",
@@ -309,9 +303,8 @@ def test_rank_root_causes_scoring_gaps_anchor_and_diamonds(tmp_path: Path) -> No
         tmp_path,
         _crash_text(tmp_path),
     )
-    assert unrelated_flow.flow_used is True and unrelated_flow.flow_gaps == (
-        "app/service.py",
-    )
+    assert unrelated_flow.flow_used is True
+    assert unrelated_flow.flow_gaps == ("app/service.py",)
 
     # Anchors on innermost resolved frame when crash finishes in library; empty when nothing resolves.
     src = (tmp_path / "app" / "service.py").as_posix()
@@ -322,10 +315,8 @@ def test_rank_root_causes_scoring_gaps_anchor_and_diamonds(tmp_path: Path) -> No
         f'Traceback (most recent call last):\n  File "{src}", line 16, in dispatch\n  File "{src}", line 10, in handle\n'
         '  File "/usr/lib/python3.12/site-packages/lib.py", line 5, in parse\nAttributeError: boom\n',
     )
-    assert (
-        lib_crash.failing == f"{_P}.app.service.handle"
-        and lib_crash.anchor_is_crash_site is False
-    )
+    assert lib_crash.failing == f"{_P}.app.service.handle"
+    assert lib_crash.anchor_is_crash_site is False
 
     empty = rank_root_causes(
         _fetch_all_for(flow_edges=[]),
@@ -333,11 +324,9 @@ def test_rank_root_causes_scoring_gaps_anchor_and_diamonds(tmp_path: Path) -> No
         tmp_path,
         'Traceback (most recent call last):\n  File "/elsewhere/x.py", line 5, in run\nRuntimeError: nope\n',
     )
-    assert (
-        empty.failing is None
-        and empty.candidates == ()
-        and empty.exception_type == "RuntimeError"
-    )
+    assert empty.failing is None
+    assert empty.candidates == ()
+    assert empty.exception_type == "RuntimeError"
 
     # Deterministic shortest path over diamond regardless of row order.
     diamond_nodes = [
@@ -417,11 +406,10 @@ def test_arity_diagnosis_reaches_explain_traceback(tmp_path: Path) -> None:
             tmp_path,
             _arity_crash_text(tmp_path, msg),
         )
-        assert rep.arity is not None and rep.arity.callee_qualified_name == exp_qn
-        assert (
-            rep.arity.verdict is not None
-            and rep.arity.verdict.confirmed is exp_confirmed
-        )
+        assert rep.arity is not None
+        assert rep.arity.callee_qualified_name == exp_qn
+        assert rep.arity.verdict is not None
+        assert rep.arity.verdict.confirmed is exp_confirmed
         assert rep.arity.verdict.declared_count == exp_declared
 
     # Unknown callee yields no verdict; non-arity TypeError & non-TypeError yield no arity finding.
@@ -433,11 +421,9 @@ def test_arity_diagnosis_reaches_explain_traceback(tmp_path: Path) -> None:
             tmp_path, "nowhere() takes 1 positional argument but 2 were given"
         ),
     )
-    assert (
-        unk.arity is not None
-        and unk.arity.callee_qualified_name is None
-        and unk.arity.verdict is None
-    )
+    assert unk.arity is not None
+    assert unk.arity.callee_qualified_name is None
+    assert unk.arity.verdict is None
 
     non_arity = explain_traceback(
         _fetch_all_for(flow_edges=[]),
@@ -450,4 +436,5 @@ def test_arity_diagnosis_reaches_explain_traceback(tmp_path: Path) -> None:
     plain = explain_traceback(
         _fetch_all_for(flow_edges=[]), _P, tmp_path, _crash_text(tmp_path)
     )
-    assert plain.arity is None and plain.resolution.resolved == 3
+    assert plain.arity is None
+    assert plain.resolution.resolved == 3

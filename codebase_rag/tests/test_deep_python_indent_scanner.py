@@ -157,7 +157,8 @@ def test_bounded_scanner_parity_and_fallbacks(monkeypatch: pytest.MonkeyPatch) -
 
     # Loader uses bounded copy with identical grammar fingerprint.
     language = parser.language
-    assert language is not None and language != pkg_lang
+    assert language is not None
+    assert language != pkg_lang
     assert crate_grammars.grammar_fingerprint(
         language
     ) == crate_grammars.grammar_fingerprint(pkg_lang)
@@ -175,7 +176,8 @@ def test_bounded_scanner_parity_and_fallbacks(monkeypatch: pytest.MonkeyPatch) -
         with monkeypatch.context() as mp:
             mp.setattr(crate_grammars, "rust_extension", ext)
             loader = crate_grammars.bounded_scanner_loader(tree_sitter_python.language)
-            assert loader is not None and Language(loader()) == pkg_lang
+            assert loader is not None
+            assert Language(loader()) == pkg_lang
 
     # Integer address (non-capsule) and None loader fallbacks.
     bound = getattr(rust_extension(), cs.EG_RUST_BOUNDED_SCANNER)

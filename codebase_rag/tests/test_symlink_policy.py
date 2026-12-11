@@ -564,8 +564,10 @@ def test_walk_skips_links_reports_them_honors_ignores_and_linked_root(
     layout: Path,
 ) -> None:
     walked = _walked(layout)
-    assert "pkg/linked.py" not in walked and "NOTES.md" not in walked
-    assert "pkg/alias.py" not in walked and "pkg/core.py" in walked
+    assert "pkg/linked.py" not in walked
+    assert "NOTES.md" not in walked
+    assert "pkg/alias.py" not in walked
+    assert "pkg/core.py" in walked
 
     reported: list[str] = []
     list(walk_eligible_files(layout, on_symlink=reported.append))
@@ -728,7 +730,8 @@ def test_index_skips_links_logs_summary_and_resolves_explicit_single_file(
         assert SECRET not in json.dumps(props, default=str)
 
     modules = get_node_names(mock_ingestor, cs.NodeLabel.MODULE)
-    assert "repo.pkg.linked" not in modules and "repo.NOTES_md" not in modules
+    assert "repo.pkg.linked" not in modules
+    assert "repo.NOTES_md" not in modules
     assert not get_node_names(mock_ingestor, cs.NodeLabel.SECTION)
     assert get_node_names(mock_ingestor, cs.NodeLabel.FUNCTION) == {
         "repo.pkg.core.helper"
@@ -739,11 +742,9 @@ def test_index_skips_links_logs_summary_and_resolves_explicit_single_file(
         for c in mock_ingestor.ensure_node_batch.call_args_list
         if c.args[0] in (cs.NodeLabel.PACKAGE, cs.NodeLabel.FOLDER)
     }
-    assert (
-        "app/vendored" not in containers
-        and "pkg/linkdir" not in containers
-        and "pkg" in containers
-    )
+    assert "app/vendored" not in containers
+    assert "pkg/linkdir" not in containers
+    assert "pkg" in containers
     cache = json.loads(
         state_file(layout, cs.HASH_CACHE_FILENAME).read_text(encoding="utf-8")
     )
@@ -755,7 +756,8 @@ def test_index_skips_links_logs_summary_and_resolves_explicit_single_file(
     summaries = [
         text for level, text in records if level == "INFO" and "symlink" in text.lower()
     ]
-    assert len(summaries) == 1 and str(len(LINKS)) in summaries[0]
+    assert len(summaries) == 1
+    assert str(len(LINKS)) in summaries[0]
 
     # Single-file symlink target resolves to its target.
     (layout / ".git").mkdir()
@@ -852,12 +854,15 @@ def test_named_pipes_skipped_in_walk_index_sync_csharp_and_ast_grep(
         repo / "pipe.py",
     )
     paths = _emitted_paths(mock_ingestor)
-    assert "a.py" in paths and not ({"pipe.py", "sub/mypipe"} & paths)
+    assert "a.py" in paths
+    assert not ({"pipe.py", "sub/mypipe"} & paths)
     assert sorted(json.loads(state_file(repo, cs.HASH_CACHE_FILENAME).read_text())) == [
         "a.py"
     ]
     warns = [t for lvl, t in records if lvl == "WARNING" and "pipe" in t.lower()]
-    assert len(warns) == 1 and "pipe.py" in warns[0] and "sub/mypipe" in warns[0]
+    assert len(warns) == 1
+    assert "pipe.py" in warns[0]
+    assert "sub/mypipe" in warns[0]
 
     # Repo with pipe stays in sync; cached file replaced by pipe is dropped.
     st = _StatefulIngestor()
@@ -874,7 +879,8 @@ def test_named_pipes_skipped_in_walk_index_sync_csharp_and_ast_grep(
     (r_rep / "b.py").unlink()
     os.mkfifo(r_rep / "b.py")
     _run_within_deadline(_stateful_updater(r_rep, st_r), r_rep / "b.py")
-    assert _file_paths(st_r) == {"a.py"} and _function_qns(st_r) == {"rep_pipe.a.a"}
+    assert _file_paths(st_r) == {"a.py"}
+    assert _function_qns(st_r) == {"rep_pipe.a.a"}
 
     # C# project discovery & AstGrepService search/replace ignore pipes.
     r_cs = tmp_path / "cs_pipe"
@@ -927,7 +933,8 @@ def test_named_pipes_in_manifests_contracts_go_root_and_rust_never_read(
             GraphUpdater(ingestor=m1, repo_path=r1, parsers=parsers, queries=queries),
             r1 / manifest,
         )
-        assert "a.py" in _emitted_paths(m1) and manifest not in _emitted_paths(m1)
+        assert "a.py" in _emitted_paths(m1)
+        assert manifest not in _emitted_paths(m1)
 
         base2 = tmp_path / f"lnk_{manifest}"
         r2 = _manifest_repo(base2)
@@ -939,7 +946,8 @@ def test_named_pipes_in_manifests_contracts_go_root_and_rust_never_read(
             GraphUpdater(ingestor=m2, repo_path=r2, parsers=parsers, queries=queries),
             pipe2,
         )
-        assert "a.py" in _emitted_paths(m2) and manifest not in _emitted_paths(m2)
+        assert "a.py" in _emitted_paths(m2)
+        assert manifest not in _emitted_paths(m2)
 
     # Contracts & package manifest replaced by pipe.
     for contract in ("api.json", "svc.proto"):
@@ -957,7 +965,8 @@ def test_named_pipes_in_manifests_contracts_go_root_and_rust_never_read(
             ),
             rc / contract,
         )
-        assert "a.py" in _emitted_paths(mc) and contract not in _emitted_paths(mc)
+        assert "a.py" in _emitted_paths(mc)
+        assert contract not in _emitted_paths(mc)
 
     pkg = tmp_path / "pkg_m"
     pkg.mkdir()
@@ -984,9 +993,8 @@ def test_named_pipes_in_manifests_contracts_go_root_and_rust_never_read(
             GraphUpdater(ingestor=mgo, repo_path=rgo, parsers=parsers, queries=queries),
             rgo / "zz.go",
         )
-        assert "cmd/main.go" in _emitted_paths(mgo) and "zz.go" not in _emitted_paths(
-            mgo
-        )
+        assert "cmd/main.go" in _emitted_paths(mgo)
+        assert "zz.go" not in _emitted_paths(mgo)
 
     # Rust: super:: sweep pipe, squatter pipe/dir vs mod.rs, workspace member Cargo.toml pipe, entry/mod pipes.
     r_rs = tmp_path / "rs_super"
@@ -1000,9 +1008,8 @@ def test_named_pipes_in_manifests_contracts_go_root_and_rust_never_read(
         GraphUpdater(ingestor=mrs, repo_path=r_rs, parsers=parsers, queries=queries),
         r_rs / "src" / "zz.rs",
     )
-    assert {"src/a.rs", "src/b.rs"} <= _emitted_paths(
-        mrs
-    ) and "src/zz.rs" not in _emitted_paths(mrs)
+    assert {"src/a.rs", "src/b.rs"} <= _emitted_paths(mrs)
+    assert "src/zz.rs" not in _emitted_paths(mrs)
 
     def _rs_imports(kind: str) -> set[tuple[object, object]]:
         r = tmp_path / f"sq_{kind}" / "repo"
@@ -1032,11 +1039,9 @@ def test_named_pipes_in_manifests_contracts_go_root_and_rust_never_read(
         }
 
     plain_rs = _rs_imports("plain")
-    assert (
-        plain_rs
-        and _rs_imports("pipe") == plain_rs
-        and _rs_imports("directory") == plain_rs
-    )
+    assert plain_rs
+    assert _rs_imports("pipe") == plain_rs
+    assert _rs_imports("directory") == plain_rs
 
     r_ws = tmp_path / "rs_ws"
     _write(r_ws / cs.PKG_CARGO_TOML, '[workspace]\nmembers = ["crates/*"]\n')
@@ -1055,9 +1060,8 @@ def test_named_pipes_in_manifests_contracts_go_root_and_rust_never_read(
         GraphUpdater(ingestor=mws, repo_path=r_ws, parsers=parsers, queries=queries),
         r_ws / "crates" / "other" / cs.PKG_CARGO_TOML,
     )
-    assert "crates/app/src/main.rs" in _emitted_paths(
-        mws
-    ) and "crates/other/Cargo.toml" not in _emitted_paths(mws)
+    assert "crates/app/src/main.rs" in _emitted_paths(mws)
+    assert "crates/other/Cargo.toml" not in _emitted_paths(mws)
 
     for pipe in ("src/lib.rs", "src/a.rs"):
         re = tmp_path / f"rs_ent_{pipe.replace('/', '_')}"
@@ -1077,7 +1081,8 @@ def test_named_pipes_in_manifests_contracts_go_root_and_rust_never_read(
             GraphUpdater(ingestor=me, repo_path=re, parsers=parsers, queries=queries),
             re / pipe,
         )
-        assert "src/main.rs" in _emitted_paths(me) and pipe not in _emitted_paths(me)
+        assert "src/main.rs" in _emitted_paths(me)
+        assert pipe not in _emitted_paths(me)
 
 
 @needs_fifo
@@ -1128,14 +1133,16 @@ def test_go_type_checker_overlay_skips_in_repo_and_sibling_pipes(
         (r / pipe).parent.mkdir(exist_ok=True)
         os.mkfifo(r / pipe)
         facts = _go_facts_within_deadline(r, r / pipe)
-        assert facts.degraded_modules == () and facts.call_sites[_GO_CALL] == _GO_CALLEE
+        assert facts.degraded_modules == ()
+        assert facts.call_sites[_GO_CALL] == _GO_CALLEE
 
     r_lnk = _go_module_repo(tmp_path / "real_lnk")
     p_lnk = tmp_path / "real_lnk" / "pipe"
     os.mkfifo(p_lnk)
     _link(r_lnk / "zz.go", str(p_lnk))
     f_lnk = _go_facts_within_deadline(r_lnk, p_lnk)
-    assert f_lnk.degraded_modules == () and f_lnk.call_sites[_GO_CALL] == _GO_CALLEE
+    assert f_lnk.degraded_modules == ()
+    assert f_lnk.call_sites[_GO_CALL] == _GO_CALLEE
 
     r_sib = tmp_path / "real_sib" / "repo"
     _write(r_sib / "lib" / "go.mod", "module example.com/lib\n\ngo 1.21\n")
@@ -1143,7 +1150,8 @@ def test_go_type_checker_overlay_skips_in_repo_and_sibling_pipes(
     _replacing_module(r_sib / "app", "../lib")
     os.mkfifo(r_sib / "lib" / "zz.go")
     f_sib = _go_facts_within_deadline(r_sib, r_sib / "lib" / "zz.go")
-    assert f_sib.degraded_modules == () and f_sib.analysed_modules == ("app", "lib")
+    assert f_sib.degraded_modules == ()
+    assert f_sib.analysed_modules == ("app", "lib")
 
 
 @needs_fifo
@@ -1159,7 +1167,8 @@ def test_go_type_checker_replace_workspace_and_entry_bounds(
         expected = {str(opened)} | ({str(pipe)} if pipe.is_relative_to(repo) else set())
         with monkeypatch.context() as mp:
             overlays = _overlays_handed(repo, mp).overlays
-        assert overlays and all(ov == dict.fromkeys(expected, "") for ov in overlays)
+        assert overlays
+        assert all(ov == dict.fromkeys(expected, "") for ov in overlays)
 
     for target in ("example.com/other v1.0.0", "../missing"):
         r = tmp_path / f"nonlocal_{abs(hash(target))}" / "repo"
@@ -1167,9 +1176,8 @@ def test_go_type_checker_replace_workspace_and_entry_bounds(
         os.mkfifo(r / "zz.go")
         with monkeypatch.context() as mp:
             run = _overlays_handed(r, mp)
-        assert run.overlays == [
-            {str(r / "zz.go"): ""}
-        ] and run.facts.analysed_modules == (".",)
+        assert run.overlays == [{str(r / "zz.go"): ""}]
+        assert run.facts.analysed_modules == (".",)
 
     for layout_name in _WORKSPACE_LAYOUTS:
         repo, pipe = _workspace_layout(tmp_path / f"ov_ws_{layout_name}", layout_name)
@@ -1182,21 +1190,24 @@ def test_go_type_checker_replace_workspace_and_entry_bounds(
         mp.setenv("GOWORK", "off")
         r_off, _ = _workspace_layout(tmp_path / "ws_off", "replace")
         run_off = _overlays_handed(r_off, mp)
-        assert run_off.overlays == [{}] and run_off.commands == []
+        assert run_off.overlays == [{}]
+        assert run_off.commands == []
 
     with monkeypatch.context() as mp:
         mp.delenv("GOWORK", raising=False)
         r_plain = _go_module_repo(tmp_path / "plain_no_cmd")
         os.mkfifo(r_plain / "zz.go")
         run_p = _overlays_handed(r_plain, mp)
-        assert run_p.overlays == [{str(r_plain / "zz.go"): ""}] and run_p.commands == []
+        assert run_p.overlays == [{str(r_plain / "zz.go"): ""}]
+        assert run_p.commands == []
 
     # Bounded replace target listing warns.
     r_cap, _, _, _ = _replace_layout(tmp_path / "cap", "outside")
     with monkeypatch.context() as mp:
         mp.setattr(cs, "GO_REPLACE_TARGET_MAX_ENTRIES", 1)
         run_c = _overlays_handed(r_cap, mp)
-    assert run_c.facts.analysed_modules == (".",) and len(run_c.overlays[0]) <= 1
+    assert run_c.facts.analysed_modules == (".",)
+    assert len(run_c.overlays[0]) <= 1
     assert any(
         str(tmp_path / "cap" / "lib") in t for lvl, t in records if lvl == "WARNING"
     )
@@ -1208,7 +1219,8 @@ def test_go_type_checker_replace_workspace_and_entry_bounds(
             tmp_path / f"gt_rep_{layout_name}", layout_name
         )
         facts = _go_facts_within_deadline(repo, pipe)
-        assert facts.degraded_modules == () and mod in facts.analysed_modules
+        assert facts.degraded_modules == ()
+        assert mod in facts.analysed_modules
     with monkeypatch.context() as mp:
         mp.delenv("GOWORK", raising=False)
         for layout_name in _WORKSPACE_LAYOUTS:
@@ -1216,7 +1228,8 @@ def test_go_type_checker_replace_workspace_and_entry_bounds(
                 tmp_path / f"gt_ws_{layout_name}", layout_name
             )
             facts = _go_facts_within_deadline(repo, pipe)
-            assert facts.degraded_modules == () and facts.analysed_modules == (".",)
+            assert facts.degraded_modules == ()
+            assert facts.analysed_modules == (".",)
 
 
 @needs_fifo
@@ -1259,7 +1272,8 @@ def test_go_modfile_goenv_and_directory_link_overlays(
             mp.delenv("GOWORK", raising=False)
             mp.setenv("GOFLAGS", goflags)
             run = _overlays_handed(r, mp)
-            assert run.overlays == [{}] and run.commands == []
+            assert run.overlays == [{}]
+            assert run.commands == []
 
     b_ws = tmp_path / "mf_ws"
     r_ws, p_ws = _workspace_layout(b_ws, "replace")
@@ -1346,9 +1360,8 @@ def test_go_modfile_goenv_and_directory_link_overlays(
             mp.delenv("GOWORK", raising=False)
             mp.delenv("GOFLAGS", raising=False)
             run = _overlays_handed(repo, mp)
-            assert run.overlays and all(
-                ov.get(str(opened)) == "" for ov in run.overlays
-            )
+            assert run.overlays
+            assert all(ov.get(str(opened)) == "" for ov in run.overlays)
             mp.setattr(
                 go_frontend, "_build_tool", lambda _g: _go_list_helper(b / "helper")
             )
@@ -1418,7 +1431,8 @@ def test_undecodable_non_utf8_names_skipped_across_walks_and_overlays(
         "pkg/__init__.py",
     ]
     warns = [t for lvl, t in records if lvl == "WARNING" and "UTF-8" in t]
-    assert len(warns) == 1 and all(n in warns[0] for n in _UNDECODABLE)
+    assert len(warns) == 1
+    assert all(n in warns[0] for n in _UNDECODABLE)
 
     # Go sibling edit & Python package flip skip undecodable sibling.
     with monkeypatch.context() as mp:
@@ -1438,7 +1452,8 @@ def test_undecodable_non_utf8_names_skipped_across_walks_and_overlays(
         CodeChangeEventHandler(u_go, debounce_seconds=0).dispatch(
             FileModifiedEvent(str(edited))
         )
-        assert "a.go" in _emitted_paths(m_go) and _unstorable(m_go) == []
+        assert "a.go" in _emitted_paths(m_go)
+        assert _unstorable(m_go) == []
 
     r_pkg = tmp_path / "pkg_u"
     _write(r_pkg / "pkg" / "core.py", "def helper():\n    return 1\n")
@@ -1447,7 +1462,8 @@ def test_undecodable_non_utf8_names_skipped_across_walks_and_overlays(
     u_pkg = create_and_run_updater(r_pkg, m_pkg)
     m_pkg.reset_mock()
     u_pkg.reingest((_write(r_pkg / "pkg" / "__init__.py", ""),))
-    assert "pkg/core.py" in _emitted_paths(m_pkg) and _unstorable(m_pkg) == []
+    assert "pkg/core.py" in _emitted_paths(m_pkg)
+    assert _unstorable(m_pkg) == []
 
     # Rust workspace crate roots & Java delombok overlay skip undecodable entries.
     r_rs = tmp_path / "rs_u"
@@ -1472,7 +1488,8 @@ def test_undecodable_non_utf8_names_skipped_across_walks_and_overlays(
     _make_undecodable(src_root, b"Bad\xff.java", "class Bad {}\n")
     _make_undecodable(expanded, b"Bad\xff.java", "class Bad { int y; }\n")
     overlay = _overlay_from_root(r_jv, src_root, expanded)
-    assert sorted(overlay) == ["src/main/java/Good.java"] and overlay_identity(overlay)
+    assert sorted(overlay) == ["src/main/java/Good.java"]
+    assert overlay_identity(overlay)
 
 
 def test_watcher_link_filtering_and_replacement(
@@ -1620,7 +1637,8 @@ def test_package_prune_scope_across_projects_checkouts_and_links(
     _sync(beta, st1, "beta", force=True)
     (alpha / "pkg" / "__init__.py").unlink()
     _sync(alpha, st1, "alpha", force=False)
-    assert "alpha.pkg" not in _packages(st1) and "beta.pkg" in _packages(st1)
+    assert "alpha.pkg" not in _packages(st1)
+    assert "beta.pkg" in _packages(st1)
 
     # 2. Shared project name leaves other checkout's package & _delete_package itself is scoped.
     st2 = _StatefulIngestor()
@@ -1693,7 +1711,8 @@ def test_package_prune_scope_across_projects_checkouts_and_links(
     edited = _write(r3 / "pkg" / "m.py", "X = 2\n")
     force_mtime_after_cache(r3, edited)
     _sync(r3, st3, "proj", force=False)
-    assert "proj.pkg.linkdir" not in _packages(st3) and {
+    assert "proj.pkg.linkdir" not in _packages(st3)
+    assert {
         "proj.pkg",
         "proj.vendor",
     } <= _packages(st3)
@@ -1719,7 +1738,8 @@ def test_package_prune_scope_across_projects_checkouts_and_links(
     _write(mine4 / "main.py", "X = 2\n")
     force_mtime_after_cache(mine4, main4)
     _sync(mine4, st4, "shared", force=False)
-    assert "shared.pkg" in _packages(st4) and "shared.vendored" not in _packages(st4)
+    assert "shared.pkg" in _packages(st4)
+    assert "shared.vendored" not in _packages(st4)
 
 
 def test_python_stub_beside_linked_or_real_implementation_and_transition(

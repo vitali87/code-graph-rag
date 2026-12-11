@@ -73,14 +73,14 @@ def test_multimodal_paths_variants_media_type_and_user_prompt(tmp_path: Path) ->
     img2.write_bytes(b"second")
 
     parts = _build_user_prompt(f"Start '{img1}' Middle \"{img2}\" End")
-    assert (
-        isinstance(parts, list)
-        and parts[0] == "Start"
-        and parts[2] == "Middle"
-        and parts[4] == "End"
-    )
-    assert isinstance(parts[1], BinaryContent) and parts[1].data == b"fakepng"
-    assert isinstance(parts[3], BinaryContent) and parts[3].data == b"second"
+    assert isinstance(parts, list)
+    assert parts[0] == "Start"
+    assert parts[2] == "Middle"
+    assert parts[4] == "End"
+    assert isinstance(parts[1], BinaryContent)
+    assert parts[1].data == b"fakepng"
+    assert isinstance(parts[3], BinaryContent)
+    assert parts[3].data == b"second"
 
     missing_q = f"describe {tmp_path / 'gone.png'} in detail"
     assert _build_user_prompt(missing_q) == [missing_q]
@@ -175,7 +175,8 @@ def test_configuration_table_deduplicates_shared_ollama_endpoint() -> None:
             provider=cs.Provider.OLLAMA, model_id="l", endpoint="http://two:11434"
         ),
     )
-    assert "http://one:11434" in t_distinct and "http://two:11434" in t_distinct
+    assert "http://one:11434" in t_distinct
+    assert "http://two:11434" in t_distinct
 
 
 @pytest.mark.asyncio
@@ -240,7 +241,8 @@ async def test_update_model_settings_provider_switch_defaults_and_token_counter(
             if role == cs.ModelRole.ORCHESTRATOR
             else fresh.active_cypher_config
         )
-        assert cfg.api_key == "sk-ant-from-env" and cfg.endpoint is None
+        assert cfg.api_key == "sk-ant-from-env"
+        assert cfg.endpoint is None
 
     fresh = AppConfig(_env_file=None)
     monkeypatch.setattr("codebase_rag.main.settings", fresh)
@@ -270,7 +272,8 @@ def test_export_graph_to_file_and_setup_common_initialization(
     }
     output = tmp_path / "nested" / "graph.json"
     assert export_graph_to_file(ingestor, str(output)) is True
-    assert output.exists() and "Export contains 3 nodes and 2 relationships" in _plain(
+    assert output.exists()
+    assert "Export contains 3 nodes and 2 relationships" in _plain(
         capsys.readouterr().out
     )
 
@@ -284,7 +287,8 @@ def test_export_graph_to_file_and_setup_common_initialization(
     (stale / "leftover.txt").write_text("old", encoding="utf-8")
     with patch("codebase_rag.main.logger"):
         assert _setup_common_initialization(str(tmp_path)) == tmp_path.resolve()
-    assert stale.is_dir() and list(stale.iterdir()) == []
+    assert stale.is_dir()
+    assert list(stale.iterdir()) == []
     assert app_context.session.target_repo == tmp_path.resolve()
 
     repo2 = tmp_path / "r2"

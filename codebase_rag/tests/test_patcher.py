@@ -88,12 +88,15 @@ def test_offsets_and_span_edits() -> None:
         assert apply_span_edits(ordered_src, seq) == b"AAAA B C D"
 
     digits = b"0123456789"
+    _arg_1 = [SpanEdit(0, 5, b"x"), SpanEdit(4, 6, b"y")]
     with pytest.raises(PatcherError, match="overlaps"):
-        apply_span_edits(digits, [SpanEdit(0, 5, b"x"), SpanEdit(4, 6, b"y")])
+        apply_span_edits(digits, _arg_1)
+    _arg_1 = [SpanEdit(0, 11, b"x")]
     with pytest.raises(PatcherError, match="outside"):
-        apply_span_edits(digits, [SpanEdit(0, 11, b"x")])
+        apply_span_edits(digits, _arg_1)
+    _arg_1 = [SpanEdit(5, 2, b"x")]
     with pytest.raises(PatcherError, match="outside"):
-        apply_span_edits(digits, [SpanEdit(5, 2, b"x")])
+        apply_span_edits(digits, _arg_1)
     assert (
         apply_span_edits(digits, [SpanEdit(0, 5, b"a"), SpanEdit(5, 10, b"b")]) == b"ab"
     )
@@ -112,7 +115,8 @@ def test_python_rename_validation_mixed_edits_and_overlay(tmp_path: Path) -> Non
     patcher.replace_identifier_at("mod.py", 7, 15, "helper", "assist")
     (result,) = patcher.apply().values()
     after = result.content.decode()
-    assert result.parses is True and result.edits == 3
+    assert result.parses is True
+    assert result.edits == 3
     changed = _changed_lines(PY_SRC, after)
     assert len(changed) == 6
     assert all("helper" in line for line in changed if line.startswith("-"))
@@ -191,7 +195,8 @@ def test_staging_parse_failure_and_unverified_reporting(
     p_txt.replace_identifier_at("notes.txt", 1, 6, "beta", "gamma")
     stub_txt = Stub()
     r_txt = p_txt.stage_into(stub_txt)["notes.txt"]
-    assert r_txt.parses is None and r_txt.formatter is None
+    assert r_txt.parses is None
+    assert r_txt.formatter is None
     assert stub_txt.staged == {"notes.txt": b"alpha gamma\n"}
     assert r_txt.message == cs.PATCH_UNVERIFIED.format(path="notes.txt", count=1)
 
@@ -214,7 +219,8 @@ def test_staging_parse_failure_and_unverified_reporting(
     p_drift = Patcher(tmp_path, parsers={})
     p_drift.replace_identifier_at("m.rs", 1, 3, "helper", "assist")
     (r_drift,) = p_drift.apply().values()
-    assert r_drift.parses is None and r_drift.formatted is False
+    assert r_drift.parses is None
+    assert r_drift.formatted is False
     assert r_drift.message == cs.PATCH_UNVERIFIED_DRIFT.format(
         path="m.rs", count=1, tool=cs.PATCH_RUSTFMT
     )
@@ -267,7 +273,8 @@ def test_other_languages_rename_preserves_syntax_and_checks_formatters(
         for line, col in ((1, 16), (2, 9), (4, 14)):
             p.replace_identifier_at("m.ts", line, col, "helper", "assist")
         (res,) = p.apply().values()
-        assert res.parses is True and res.content.count(b"assist") == 3
+        assert res.parses is True
+        assert res.content.count(b"assist") == 3
         assert res.content.decode() == TS_SRC.replace("helper", "assist").replace(
             "{ assist,", "{ helper: assist,"
         )
@@ -292,7 +299,8 @@ def test_other_languages_rename_preserves_syntax_and_checks_formatters(
         for line, col in coords:
             p.replace_identifier_at(fname, line, col, "helper", "assist")
         (res,) = p.apply().values()
-        assert res.parses is True and res.formatter == tool
+        assert res.parses is True
+        assert res.formatter == tool
         assert res.content.decode().replace("assist", "helper") == src
         assert res.formatted is (True if _runnable_formatter(tool) else None)
 
@@ -309,7 +317,8 @@ def test_formatter_drift_and_missing_tool(
                 "m.go", (GO_SRC.index("func "), GO_SRC.index("func ") + 5), "func  "
             )
             (result,) = patcher.apply().values()
-            assert result.parses is True and result.formatted is False
+            assert result.parses is True
+            assert result.formatted is False
             assert result.message == cs.PATCH_FORMAT_DRIFT.format(
                 path="m.go", tool=cs.PATCH_GOFMT
             )

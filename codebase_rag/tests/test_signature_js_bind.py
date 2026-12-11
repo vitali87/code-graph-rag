@@ -83,8 +83,9 @@ def test_argument_rendering_order_void_0_and_effectful_guards() -> None:
         _render("helper(f(), g())", [A, C, B], [_Source(0), None, _Source(1)])
         == "(f(), void 0, g())"
     )
+    _arg_1 = [_Source(1), _Source(0)]
     with pytest.raises(_Unmapped, match="in another order"):
-        _render("helper(f(), g())", [B, A], [_Source(1), _Source(0)])
+        _render("helper(f(), g())", [B, A], _arg_1)
 
 
 SOURCE = "function helper(a, b = 'x') {\n  return String(a) + b;\n}\n"
@@ -121,10 +122,10 @@ def test_parse_new_param_and_header_edits() -> None:
     assert [edit.text for edit in edits] == ["(a, n, b = 'x')"]
     assert edits[0].span == header.span
 
+    _arg_1 = [header.params[0], ParamSpec("n", "n = )", None, True)]
+    _arg_2 = set()
     with pytest.raises(SignatureRefused, match="not valid JavaScript"):
-        _definition_edits(
-            header, [header.params[0], ParamSpec("n", "n = )", None, True)], set(), []
-        )
+        _definition_edits(header, _arg_1, _arg_2, [])
 
 
 def test_default_reordering_evaluation_order_rules() -> None:
@@ -141,8 +142,10 @@ def test_default_reordering_evaluation_order_rules() -> None:
     ):
         hdr = _header(f"function helper{params} {{\n  return 0;\n}}\n")
         own = {p.name: p for p in hdr.params}
+        _arg_1 = [own[name] for name in new]
+        _arg_2 = set(new)
         with pytest.raises(SignatureRefused, match="would run in the other order"):
-            _definition_edits(hdr, [own[name] for name in new], set(new), [])
+            _definition_edits(hdr, _arg_1, _arg_2, [])
 
     for params, new in (
         ("(a = 1, b = g())", ["b", "a"]),
@@ -170,10 +173,9 @@ def test_use_strict_directive_interaction_with_defaults() -> None:
             _definition_edits(hdr, specs, {"a"}, [])
 
     method_hdr = _header("class C {\n  helper(a) { 'use strict'; }\n}\n")
+    _arg_1 = [method_hdr.params[0], _parse_new_param("n = 0", {})]
     with pytest.raises(SignatureRefused, match="'use strict' directive"):
-        _definition_edits(
-            method_hdr, [method_hdr.params[0], _parse_new_param("n = 0", {})], {"a"}, []
-        )
+        _definition_edits(method_hdr, _arg_1, {"a"}, [])
 
     kept_hdr = _header("function helper(a, b = 1) {\n  'use strict';\n}\n")
     with pytest.raises(SignatureRefused, match="'use strict' directive"):

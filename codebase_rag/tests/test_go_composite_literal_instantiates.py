@@ -128,7 +128,8 @@ def test_a_dot_imported_struct_and_a_shadowing_local_type_resolve(
     assert cross_by.get("viaDot") == {"proj.m.types.Error"}, cross_by
     assert cross_by.get("pkgLevel") == {"proj.m.shadow.Local"}, cross_by
     targets = cross_by.get("withLocal")
-    assert targets is not None and len(targets) == 1
+    assert targets is not None
+    assert len(targets) == 1
     assert next(iter(targets)).startswith("proj.m.inner."), targets
 
     # Same-file shadowing + block/column/case-clause visibility.

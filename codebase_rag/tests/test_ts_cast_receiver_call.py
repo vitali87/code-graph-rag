@@ -150,5 +150,6 @@ def test_cast_binds_instance_member_not_static(graph: RecordedGraph) -> None:
     for caller in ("st.castChild", "st.angleChild", "st.readonlyChild"):
         assert _module_callees(graph, caller) == {"st.Base.run": "exact"}, caller
     own_callees = _module_callees(graph, "st.castOwn")
-    assert own_callees and all(c.startswith("st.Own.run") for c in own_callees)
+    assert own_callees
+    assert all(c.startswith("st.Own.run") for c in own_callees)
     assert _module_callees(graph, "st.onClass") == {"st.Child.run": "exact"}

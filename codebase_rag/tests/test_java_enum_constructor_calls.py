@@ -180,7 +180,8 @@ def test_enum_constructor_overloads_arity_same_arity_and_varargs(
     # Arity selection + comment ignored + unused arity stays dead.
     none_edge = calls.get((module, MODULE_QN, f"{OUTER_QN}.Op.Op()"))
     one_edge = calls.get((module, MODULE_QN, f"{OUTER_QN}.Op.Op(String)"))
-    assert none_edge is not None and one_edge is not None, sorted(calls)
+    assert none_edge is not None, sorted(calls)
+    assert one_edge is not None, sorted(calls)
     assert none_edge[cs.KEY_LINE] == one_edge[cs.KEY_LINE] == 5
     assert none_edge[cs.KEY_COL] < one_edge[cs.KEY_COL]
     assert (none_edge[cs.KEY_ARG_COUNT], one_edge[cs.KEY_ARG_COUNT]) == (0, 1)
@@ -189,9 +190,8 @@ def test_enum_constructor_overloads_arity_same_arity_and_varargs(
     # Same-arity overloads both receive overload-resolution edges.
     for ctor in ("Ambig(String)", "Ambig(int)"):
         edge = calls.get((module, MODULE_QN, f"{OUTER_QN}.Ambig.{ctor}"))
-        assert (
-            edge is not None and edge[cs.KEY_RESOLUTION] == cs.EdgeResolution.OVERLOAD
-        )
+        assert edge is not None
+        assert edge[cs.KEY_RESOLUTION] == cs.EdgeResolution.OVERLOAD
 
     # Varargs accepts 0 and 2 args, not 3-arg non-varargs overload.
     varargs_ctor = f"{OUTER_QN}.Mode.Mode(String...)"

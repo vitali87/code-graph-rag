@@ -117,19 +117,18 @@ def test_handoff_runs_agreement_recording_and_frame_checks(
     out_dir = tmp_path / "handoffs"
     status = handoff.run([REPO], tmp_path / "cache", 2, out=out_dir)
     out = capsys.readouterr().out
-    assert status == 0 and out.splitlines() == [
-        "demo (python): 4 files, 10 index lines"
-    ]
+    assert status == 0
+    assert out.splitlines() == ["demo (python): 4 files, 10 index lines"]
     first, second = children
-    assert SEED not in first.env and second.env[SEED] == "1"
+    assert SEED not in first.env
+    assert second.env[SEED] == "1"
     src1 = Path(first.command[first.command.index(handoff.INDEX_COMMAND) + 1])
     src2 = Path(second.command[second.command.index(handoff.INDEX_COMMAND) + 1])
-    assert (
-        src1 == pinned.resolve()
-        and src2 != pinned.resolve()
-        and src2.name == REPO["name"]
-    )
-    assert first.cwd != second.cwd and handoff.PROJECT_ROOT not in (
+    assert src1 == pinned.resolve()
+    assert src2 != pinned.resolve()
+    assert src2.name == REPO["name"]
+    assert first.cwd != second.cwd
+    assert handoff.PROJECT_ROOT not in (
         first.cwd,
         second.cwd,
     )
@@ -255,7 +254,8 @@ def test_handoff_engine_selection_cli_dispatch_and_validation(
     ]:
         with pytest.raises(SystemExit) as exited:
             handoff.main(argv)
-        assert exited.value.code == 2 and refusal in capsys.readouterr().err
+        assert exited.value.code == 2
+        assert refusal in capsys.readouterr().err
 
 
 def test_ci_workflow_checks_handoffs_and_compares_with_go() -> None:
@@ -272,5 +272,6 @@ def test_ci_workflow_checks_handoffs_and_compares_with_go() -> None:
         for i, s in enumerate(steps)
         if s.get("uses", "").startswith("actions/setup-go@")
     ]
-    assert len(go_steps) == 1 and go_steps[0] < steps.index(checks[1])
+    assert len(go_steps) == 1
+    assert go_steps[0] < steps.index(checks[1])
     assert steps[go_steps[0]]["with"]["go-version"] == ">=1.27.2"

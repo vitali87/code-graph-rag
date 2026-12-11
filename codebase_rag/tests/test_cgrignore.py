@@ -86,7 +86,8 @@ def test_bom_and_invalid_pattern_warnings(tmp_path: Path) -> None:
     (idx_bom / "secret.py").write_text("def s():\n    return 1\n", encoding="utf-8")
     (idx_bom / "a.py").write_text("def a():\n    return 1\n", encoding="utf-8")
     files = _indexed_files(idx_bom)
-    assert "a.py" in files and "secret.py" not in files
+    assert "a.py" in files
+    assert "secret.py" not in files
 
     warn_repo = tmp_path / "warn"
     warn_repo.mkdir()
@@ -106,7 +107,8 @@ def test_bom_and_invalid_pattern_warnings(tmp_path: Path) -> None:
         assert loaded.exclude == frozenset({"vendor"})
         assert loaded.unignore == frozenset({"keep"})
         assert len(warnings) == 1, warnings
-        assert str(cgrignore) in warnings[0] and expected_line in warnings[0]
+        assert str(cgrignore) in warnings[0]
+        assert expected_line in warnings[0]
 
     dbl_repo = tmp_path / "dbl"
     dbl_repo.mkdir()
@@ -114,7 +116,8 @@ def test_bom_and_invalid_pattern_warnings(tmp_path: Path) -> None:
     (dbl_repo / "secret.py").write_text("def s():\n    return 1\n", encoding="utf-8")
     (dbl_repo / "a.py").write_text("def a():\n    return 1\n", encoding="utf-8")
     dbl_files = _indexed_files(dbl_repo)
-    assert "a.py" in dbl_files and "secret.py" not in dbl_files
+    assert "a.py" in dbl_files
+    assert "secret.py" not in dbl_files
 
 
 def test_cgrignore_errors_symlinks_size_and_fifo_safety(
@@ -204,7 +207,8 @@ def test_prompt_for_unignored_directories_excludes_and_negations(
     mock_ask.return_value = "none"
     res_none = prompt_for_unignored_directories(repo)
     assert "vendor" in res_none
-    assert "custom_exclude" not in res_none and ".git" not in res_none
+    assert "custom_exclude" not in res_none
+    assert ".git" not in res_none
 
     mock_ask.return_value = "1"
     res_one = prompt_for_unignored_directories(repo)

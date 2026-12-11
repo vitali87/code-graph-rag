@@ -118,7 +118,8 @@ def test_loopback_dns_rebinding_headers() -> None:
         assert _status(host, origin) == expected
 
     hosts_80, origins_80 = srv._loopback_only_headers(80)
-    assert "localhost" in hosts_80 and "http://localhost" in origins_80
+    assert "localhost" in hosts_80
+    assert "http://localhost" in origins_80
 
 
 def test_serve_http_security_settings_with_and_without_token(

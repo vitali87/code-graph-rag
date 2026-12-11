@@ -58,11 +58,9 @@ async def test_workspace_allowlist_defaults_and_project_tools(tmp_path: Path) ->
 
     # list_projects splits served+indexed vs not_indexed; non-workspace shows all.
     listed = await reg_b.list_projects()
-    assert (
-        listed["projects"] == [ALPHA, BETA]
-        and listed["count"] == 2
-        and listed.get("not_indexed") == [GAMMA]
-    )
+    assert listed["projects"] == [ALPHA, BETA]
+    assert listed["count"] == 2
+    assert listed.get("not_indexed") == [GAMMA]
     assert (await _registry(tmp_path, None).list_projects())["projects"] == [
         ALPHA,
         BETA,
@@ -109,7 +107,8 @@ async def test_workspace_allowlist_defaults_and_project_tools(tmp_path: Path) ->
     reg_out._find_duplicates_tool.function.assert_not_called()
 
     del_res = await reg_out.delete_project("other__9999")
-    assert del_res["success"] is False and del_res["error"] == outside
+    assert del_res["success"] is False
+    assert del_res["error"] == outside
     reg_out.ingestor.delete_project.assert_not_called()
 
     # Source root resolves per member repo and falls back to server root for others.
@@ -184,7 +183,8 @@ async def test_agent_tools_and_direct_handlers_enforce_workspace_and_prefix_long
         name="other__9999.pkg.g", workspace="ws", known=f"{ALPHA}, {BETA}"
     )
     raw_snip = await registry.get_code_snippet("other__9999.pkg.g")
-    assert raw_snip["found"] is False and raw_snip["error_message"] == refused
+    assert raw_snip["found"] is False
+    assert raw_snip["error_message"] == refused
     assert await registry.get_function_source(8) == refused
 
     # Agent toolset wraps duplicates, code snippet, function source, and checks stored root proof.
@@ -285,9 +285,12 @@ async def test_fixed_root_handlers_and_agent_query_tool_binding(tmp_path: Path) 
     # Fixed-root handlers take workspace default, refuse ambiguity without querying graph, keep non-workspace intact.
     assert _registry(tmp_path, ws, root="b")._fixed_root_project() == (BETA, None)
     proj, refusal = _registry(tmp_path, ws, root="elsewhere")._fixed_root_project()
-    assert proj is None and refusal is not None and "ws" in refusal
+    assert proj is None
+    assert refusal is not None
+    assert "ws" in refusal
     plain_proj, plain_ref = _registry(tmp_path, None)._fixed_root_project()
-    assert plain_proj is not None and plain_ref is None
+    assert plain_proj is not None
+    assert plain_ref is None
 
     ambig_reg = _registry(tmp_path, ws, root="elsewhere")
     for res in [
@@ -353,7 +356,8 @@ async def test_workspace_read_only_file_tools_target_member_repos_and_enforce_sc
     ] == "b_mod.py"
     assert "BETA_MARKER = 2" in await out_reg.read_file("b_mod.py", project=BETA)
     sliced = await out_reg.read_file("b_mod.py", offset=0, limit=1, project=BETA)
-    assert "BETA_MARKER = 2" in sliced and "SECOND_LINE" not in sliced
+    assert "BETA_MARKER = 2" in sliced
+    assert "SECOND_LINE" not in sliced
     assert "b_mod.py" in await out_reg.list_directory(".", project=BETA)
     assert isinstance(await out_reg.read_file(".env", project=BETA), te.ToolFailure)
 

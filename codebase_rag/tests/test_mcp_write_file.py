@@ -39,7 +39,8 @@ async def test_write_file_creates_overwrites_subdirs_unicode_and_large_content(
         res = await mcp_registry.write_file(rel, content)
         assert "Error:" not in res, (rel, res)
         target = (tmp_path / rel).resolve()
-        assert target.exists() and target.read_text(encoding="utf-8") == content
+        assert target.exists()
+        assert target.read_text(encoding="utf-8") == content
 
     # Overwrite existing file.
     res_over = await mcp_registry.write_file("test.txt", "Overwritten")

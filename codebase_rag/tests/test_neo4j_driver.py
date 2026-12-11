@@ -101,7 +101,8 @@ def test_cursor_protocol_buffering_parameters_and_timeout(
     t_session = FakeSession(keys=["n"], rows=[(1,)])
     Neo4jCursor(t_session).execute("MATCH (n) RETURN n", timeout_s=45.0)
     sent_q, sent_p = t_session.calls[0]
-    assert sent_p == {} and getattr(sent_q, "text", None) == "MATCH (n) RETURN n"
+    assert sent_p == {}
+    assert getattr(sent_q, "text", None) == "MATCH (n) RETURN n"
     assert getattr(sent_q, "timeout", None) == 45.0
 
 
@@ -146,7 +147,8 @@ def test_explain_walks_nested_plan_and_refuses_malformed_nodes() -> None:
         {"operatorType": "Odd", "args": ""},
         {"operatorType": "Odd", "children": {}},
     ]:
+        _target = Neo4jConnection(
+            _PlanSession({"operatorType": "Produce", "children": [malformed]})
+        )
         with pytest.raises(ReadOnlyQueryError):
-            Neo4jConnection(
-                _PlanSession({"operatorType": "Produce", "children": [malformed]})
-            ).explain("MATCH (n) RETURN n")
+            _target.explain("MATCH (n) RETURN n")

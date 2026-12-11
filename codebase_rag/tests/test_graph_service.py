@@ -37,12 +37,14 @@ def test_init_validation_and_credential_normalization() -> None:
             MemgraphIngestor(host="localhost", port=7687, **kwargs)  # type: ignore[arg-type]
 
     blank = MemgraphIngestor(host="localhost", port=7687, username="  ", password="  ")
-    assert blank._username is None and blank._password is None
+    assert blank._username is None
+    assert blank._password is None
 
     trimmed = MemgraphIngestor(
         host="localhost", port=7687, username=" user ", password=" pass "
     )
-    assert trimmed._username == "user" and trimmed._password == "pass"
+    assert trimmed._username == "user"
+    assert trimmed._password == "pass"
 
 
 def test_context_manager_connect_auth_and_exit_logging() -> None:
@@ -51,7 +53,8 @@ def test_context_manager_connect_auth_and_exit_logging() -> None:
         mock_mg.connect.return_value = mock_conn
         with MemgraphIngestor(host="testhost", port=1234) as ing:
             mock_mg.connect.assert_called_once_with(host="testhost", port=1234)
-            assert ing.conn is mock_conn and mock_conn.autocommit is True
+            assert ing.conn is mock_conn
+            assert mock_conn.autocommit is True
         mock_conn.close.assert_called_once()
 
         mock_mg.connect.reset_mock()
@@ -214,13 +217,12 @@ def test_legacy_path_key_migration_and_purge_counts() -> None:
         q.startswith("DROP CONSTRAINT") or "DETACH DELETE" in q for q in exec_clean
     )
 
-    with (
-        patch.object(
-            MemgraphIngestor, "_execute_query", side_effect=ConnectionError("refused")
-        ),
-        pytest.raises(ConnectionError),
+    with patch.object(
+        MemgraphIngestor, "_execute_query", side_effect=ConnectionError("refused")
     ):
-        MemgraphIngestor(host="localhost", port=7687).ensure_constraints()
+        _target = MemgraphIngestor(host="localhost", port=7687)
+        with pytest.raises(ConnectionError):
+            _target.ensure_constraints()
 
 
 def test_flush_nodes_edge_cases_and_merge_vs_create_mode() -> None:
@@ -243,11 +245,9 @@ def test_flush_nodes_edge_cases_and_merge_vs_create_mode() -> None:
     ing.flush_nodes()
     mock_cursor.execute.assert_called_once()
     query, params = mock_cursor.execute.call_args[0]
-    assert (
-        "MERGE" in query
-        and len(params["batch"]) == 1
-        and params["batch"][0]["id"] == "/valid.txt"
-    )
+    assert "MERGE" in query
+    assert len(params["batch"]) == 1
+    assert params["batch"][0]["id"] == "/valid.txt"
 
     # use_merge=False emits CREATE for nodes and relationships.
     ing_create = MemgraphIngestor(
@@ -261,20 +261,16 @@ def test_flush_nodes_edge_cases_and_merge_vs_create_mode() -> None:
     ing_create.conn = mock_conn
     ing_create.node_buffer.append(("File", {"absolute_path": "/a.py", "name": "a"}))
     ing_create.flush_nodes()
-    assert (
-        "CREATE" in mock_cursor.execute.call_args[0][0]
-        and "MERGE" not in mock_cursor.execute.call_args[0][0]
-    )
+    assert "CREATE" in mock_cursor.execute.call_args[0][0]
+    assert "MERGE" not in mock_cursor.execute.call_args[0][0]
 
     mock_cursor.reset_mock()
     ing_create.ensure_relationship_batch(
         ("File", "path", "/a.py"), "IMPORTS", ("File", "path", "/b.py")
     )
     ing_create.flush_relationships()
-    assert (
-        "CREATE" in mock_cursor.execute.call_args[0][0]
-        and "MERGE" not in mock_cursor.execute.call_args[0][0]
-    )
+    assert "CREATE" in mock_cursor.execute.call_args[0][0]
+    assert "MERGE" not in mock_cursor.execute.call_args[0][0]
     assert len(ing_create._rel_groups) == 0
 
 

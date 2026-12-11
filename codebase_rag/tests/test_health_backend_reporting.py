@@ -58,7 +58,8 @@ def test_reported_endpoint_engine_name_and_credentials(
     monkeypatch.setattr(health_checker.settings, "MEMGRAPH_PORT", 7687)
     assert _backend_endpoint() == "mg-host:7687"
     mg_res = HealthChecker().check_memgraph_connection()
-    assert mg_res.passed and mg_res.name == "Memgraph connection successful"
+    assert mg_res.passed
+    assert mg_res.name == "Memgraph connection successful"
 
     monkeypatch.setattr(health_checker.settings, "GRAPH_BACKEND", DIALECT_NEO4J)
     monkeypatch.setattr(
@@ -66,11 +67,10 @@ def test_reported_endpoint_engine_name_and_credentials(
     )
     assert _backend_endpoint() == "bolt://neo-server.example:7999"
     neo_res = HealthChecker().check_memgraph_connection()
-    assert neo_res.passed and neo_res.name == "Neo4j connection successful"
-    assert (
-        "neo-server.example:7999" in neo_res.message
-        and "mg-host" not in neo_res.message
-    )
+    assert neo_res.passed
+    assert neo_res.name == "Neo4j connection successful"
+    assert "neo-server.example:7999" in neo_res.message
+    assert "mg-host" not in neo_res.message
 
     # Half-set Memgraph credential allowed on Neo4j, rejected on Memgraph.
     MemgraphIngestor(
@@ -106,12 +106,13 @@ def test_driver_release_and_cleanup_error_isolation(
 
     with _backend_connection() as handed:
         assert handed is conn
-    assert conn.closed and closed == ["driver"]
+    assert conn.closed
+    assert closed == ["driver"]
 
     closed.clear()
-    with pytest.raises(RuntimeError):
-        with _backend_connection():
-            raise RuntimeError("boom")
+    err = RuntimeError("boom")
+    with pytest.raises(RuntimeError), _backend_connection():
+        raise err
     assert closed == ["driver"]
 
     # Integrity audit explicitly exits connection before returning (not relying on GC).
@@ -133,7 +134,9 @@ def test_driver_release_and_cleanup_error_isolation(
     with monkeypatch.context() as mp:
         mp.setattr(health_checker, "_backend_connection", _TrackedCM)
         results = HealthChecker().check_graph_integrity()
-    assert results and exited == [True] and closed == ["driver"]
+    assert results
+    assert exited == [True]
+    assert closed == ["driver"]
 
     # Cleanup failure does not mask a successful audit; unreachable server yields [].
     class BadCloseConn(FakeConn):
@@ -146,7 +149,8 @@ def test_driver_release_and_cleanup_error_isolation(
         lambda self: BadCloseConn(),
     )
     results = HealthChecker().check_graph_integrity()
-    assert len(results) == 1 and results[0].passed
+    assert len(results) == 1
+    assert results[0].passed
 
     monkeypatch.setattr(
         health_checker.MemgraphIngestor,
@@ -183,7 +187,8 @@ def test_connection_failure_classification_per_engine(
         health_checker.MemgraphIngestor, "close_driver", lambda self: None
     )
     res = HealthChecker().check_memgraph_connection()
-    assert not res.passed and res.message == "Connection or query failed"
+    assert not res.passed
+    assert res.message == "Connection or query failed"
 
 
 def test_probe_query_roundtrip_and_neo4j_laziness(

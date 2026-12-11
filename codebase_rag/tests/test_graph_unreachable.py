@@ -75,10 +75,11 @@ def test_ingestor_unreachable_auth_and_post_connect_errors(
         def close(self) -> None:
             pass
 
+    err = RuntimeError("query broke")
+    ingestor = MemgraphIngestor(host="127.0.0.1", port=nothing_listening)
     with patch.object(MemgraphIngestor, "_create_connection", return_value=_Conn()):
-        with pytest.raises(RuntimeError, match="query broke"):
-            with MemgraphIngestor(host="127.0.0.1", port=nothing_listening):
-                raise RuntimeError("query broke")
+        with pytest.raises(RuntimeError, match="query broke"), ingestor:
+            raise err
 
 
 def test_cli_commands_and_sync_print_one_line_and_exit_1(
@@ -101,7 +102,8 @@ def test_cli_commands_and_sync_print_one_line_and_exit_1(
         output = "".join(click.unstyle(result.output).split())
         assert result.exit_code == 1, (args, output)
         assert output.count(f"127.0.0.1:{nothing_listening}") == 1, (args, output)
-        assert "Traceback" not in output and "TransientError" not in output
+        assert "Traceback" not in output
+        assert "TransientError" not in output
         assert not isinstance(result.exception, mgclient.Error)
         assert errors == [], (args, errors)
 
@@ -160,9 +162,11 @@ def test_mcp_server_unreachable_exits_1_and_healthy_starts(
         with server:
             result = runner.invoke(app, ["mcp-server", "--transport", transport])
         output = " ".join(click.unstyle(result.output).split())
-        assert result.exit_code == 1 and result.stdout == "", (transport, output)
+        assert result.exit_code == 1, (transport, output)
+        assert result.stdout == "", (transport, output)
         assert output.count(f"127.0.0.1:{nothing_listening}") == 1
-        assert "cgr daemon up" in output and "Traceback" not in output
+        assert "cgr daemon up" in output
+        assert "Traceback" not in output
 
     @contextlib.asynccontextmanager
     async def streams() -> AsyncIterator[tuple[MagicMock, MagicMock]]:

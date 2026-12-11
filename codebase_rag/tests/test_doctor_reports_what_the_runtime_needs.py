@@ -128,7 +128,8 @@ def test_model_checks_agree_with_startup_gate_and_remediation(
 ) -> None:
     # Default local Ollama needs no key.
     for role, result in _role_results().items():
-        assert result.passed and cs.Provider.OLLAMA in result.name
+        assert result.passed
+        assert cs.Provider.OLLAMA in result.name
         assert _runtime_accepts(role)
 
     # Provider env var satisfies orchestrator.
@@ -146,7 +147,8 @@ def test_model_checks_agree_with_startup_gate_and_remediation(
         mp.setattr(settings, "CYPHER_MODEL", "gpt-test")
         patch_active_model(mp, "_active_cypher", None)
         res_fail = _role_results()[cs.ModelRole.CYPHER]
-        assert not res_fail.passed and "CYPHER_API_KEY" in (res_fail.error or "")
+        assert not res_fail.passed
+        assert "CYPHER_API_KEY" in (res_fail.error or "")
         assert f"{cs.Provider.OPENAI}:gpt-test" in res_fail.name
         assert not _runtime_accepts(cs.ModelRole.CYPHER)
 
@@ -198,7 +200,8 @@ def test_run_all_checks_measures_only_what_matters(
 
     checker = HealthChecker()
     names = [r.name for r in checker.run_all_checks()]
-    assert "cmake" not in probed and "rg" in probed
+    assert "cmake" not in probed
+    assert "rg" in probed
     assert not any("Gemini" in n or "OpenAI" in n for n in names)
     assert sum("model" in n for n in names) == len(cs.ModelRole)
     assert checker.get_summary() == (len(names) - 1, len(names))

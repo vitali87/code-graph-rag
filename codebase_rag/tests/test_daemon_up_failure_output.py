@@ -133,26 +133,28 @@ def test_optional_lab_failure_rules_across_project_names(
     dot_home.mkdir()
     dot_mgr = StackManager(home=dot_home, package_compose=src, project_name="my.stack")
     for other in ("myxstack", "cgr"):
+        _arg_1 = _bind_failure(stack_cs.SERVICE_LAB, 3000, other)
         with pytest.raises(StackError):
-            _up(
-                dot_mgr,
-                _bind_failure(stack_cs.SERVICE_LAB, 3000, other),
-                {stack_cs.SERVICE_MEMGRAPH, stack_cs.SERVICE_QDRANT},
-            )
+            _up(dot_mgr, _arg_1, {stack_cs.SERVICE_MEMGRAPH, stack_cs.SERVICE_QDRANT})
 
     # Lab failure with Memgraph down still raises StackError.
+    _arg_1 = _bind_failure(stack_cs.SERVICE_LAB, 3000)
     with pytest.raises(StackError) as exc:
-        _up(mgr, _bind_failure(stack_cs.SERVICE_LAB, 3000), {stack_cs.SERVICE_QDRANT})
+        _up(mgr, _arg_1, {stack_cs.SERVICE_QDRANT})
     assert "127.0.0.1:3000" in str(exc.value)
 
 
 def test_daemon_up_error_formatting_debug_log_and_cli_once(mgr: StackManager) -> None:
     # Bind failure names cause without compose progress noise.
+    _arg_1 = _bind_failure(stack_cs.SERVICE_MEMGRAPH, 7687)
+    _arg_2 = set()
     with pytest.raises(StackError) as bind_exc:
-        _up(mgr, _bind_failure(stack_cs.SERVICE_MEMGRAPH, 7687), set())
+        _up(mgr, _arg_1, _arg_2)
     bind_msg = str(bind_exc.value)
-    assert "127.0.0.1:7687" in bind_msg and "MEMGRAPH_PORT" in bind_msg
-    assert "Creating" not in bind_msg and "Started" not in bind_msg
+    assert "127.0.0.1:7687" in bind_msg
+    assert "MEMGRAPH_PORT" in bind_msg
+    assert "Creating" not in bind_msg
+    assert "Started" not in bind_msg
 
     # Pull failure keeps error line, drops progress, and logs raw output at DEBUG.
     debug_records: list[str] = []
@@ -163,7 +165,8 @@ def test_daemon_up_error_formatting_debug_log_and_cli_once(mgr: StackManager) ->
     finally:
         logger.remove(sink)
     pull_msg = str(pull_exc.value)
-    assert "toomanyrequests" in pull_msg and "Extracting" not in pull_msg
+    assert "toomanyrequests" in pull_msg
+    assert "Extracting" not in pull_msg
     assert any(r.startswith("DEBUG|") and "Extracting 1B" in r for r in debug_records)
 
     # Unrecognised failure is reported verbatim.
