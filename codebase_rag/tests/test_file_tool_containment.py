@@ -223,20 +223,29 @@ async def test_mcp_file_tools_share_pinned_root(workspace: tuple[Path, Path]) ->
 async def test_mcp_read_file_does_not_repin_replaced_root(
     workspace: tuple[Path, Path],
 ) -> None:
+    from codebase_rag.workspaces import WorkspaceConfig, WorkspaceRepo
+
     root, outside = workspace
+    ws = WorkspaceConfig(
+        name="ws",
+        repos=[WorkspaceRepo(path=str(root), project_name="proj__1111")],
+    )
     registry = MCPToolsRegistry(str(root), MagicMock(), MagicMock())
+    ws_registry = MCPToolsRegistry(str(root), MagicMock(), MagicMock(), workspace=ws)
     try:
         saved_root = root.with_name("saved-project")
         root.rename(saved_root)
         _create_dir_link(root, outside)
-        direct = await registry.read_file("target.py")
-        paginated = await registry.read_file("target.py", offset=0, limit=1)
-        assert "EXTERNAL_SECRET" not in direct
-        assert "EXTERNAL_SECRET" not in paginated
-        assert "Error:" in direct
-        assert "Error:" in paginated
+        for reg in (registry, ws_registry):
+            direct = await reg.read_file("target.py")
+            paginated = await reg.read_file("target.py", offset=0, limit=1)
+            assert "EXTERNAL_SECRET" not in direct
+            assert "EXTERNAL_SECRET" not in paginated
+            assert "Error:" in direct
+            assert "Error:" in paginated
     finally:
         registry.project_files.close()
+        ws_registry.project_files.close()
 
 
 async def test_mcp_write_and_undo_refuse_replaced_root_and_rollback_uses_pinned_root(

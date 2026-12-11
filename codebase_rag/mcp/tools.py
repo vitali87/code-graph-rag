@@ -6343,10 +6343,13 @@ class MCPToolsRegistry:
             os.path.normpath(os.path.abspath(target_root))
             == os.path.normpath(os.path.abspath(configured_root))
         )
-        reader = (
-            self.file_reader if same_root else FileReader(project_root=str(target_root))
-        )
+        reader: FileReader | None = None
         try:
+            if same_root:
+                reader = self.file_reader
+            else:
+                self.project_files.verify_root_unchanged()
+                reader = FileReader(project_root=str(target_root))
             if not settings.ALLOW_SENSITIVE_READS and reader.is_sensitive(file_path):
                 return te.failure(cs.MCP_READ_SENSITIVE_REFUSED.format(path=file_path))
             return await _read_file_body(reader, file_path, offset, limit)
@@ -6354,7 +6357,7 @@ class MCPToolsRegistry:
             logger.error(lg.MCP_ERROR_READ.format(error=e))
             return te.failure(e)
         finally:
-            if not same_root:
+            if reader is not None and not same_root:
                 reader.files.close()
 
     def _sensitive_write_refused(self, file_path: str) -> te.ToolFailure | None:
