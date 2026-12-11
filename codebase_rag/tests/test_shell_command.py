@@ -927,6 +927,95 @@ class TestNoninteractiveMode:
         assert result.return_code == 0, result.stderr
         assert "payload" in result.stdout
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "rg -flinked_file/{",
+            "rg -f=linked_file/{ x",
+            "rg --file=linked_file/{ x",
+            "cat linked_file/{",
+            "cat linked_dir/missing.txt",
+            "rg -flinked_dir/missing.txt .",
+            "cat -- -linked/{",
+        ],
+    )
+    def test_denies_nonexistent_child_through_escaping_symlink(
+        self, tmp_path: Path, command: str
+    ) -> None:
+        # `os.path.lexists` returns False on a path through an escaping symlink
+        # to a non-existent or non-directory child (`linked_file/{`,
+        # `linked_dir/missing.txt`), which once skipped resolution and let the
+        # command pass (fuzz_shell_command).
+        from codebase_rag.tools.shell_command import _noninteractive_denial
+
+        root = (tmp_path / "proj").resolve()
+        root.mkdir()
+        outside = (tmp_path / "outside").resolve()
+        outside.mkdir()
+        secret = outside / "secret.txt"
+        secret.write_text("host data", encoding="utf-8")
+        (root / "linked_file").symlink_to(secret)
+        (root / "linked_dir").symlink_to(outside, target_is_directory=True)
+        (root / "-linked").symlink_to(secret)
+        assert _noninteractive_denial(command, root) is not None
+
+    def test_nonexistent_child_through_in_root_symlink_stays_allowed(
+        self, tmp_path: Path
+    ) -> None:
+        from codebase_rag.tools.shell_command import _noninteractive_denial
+
+        root = (tmp_path / "proj").resolve()
+        root.mkdir()
+        (root / "real.txt").write_text("payload", encoding="utf-8")
+        (root / "inner_link").symlink_to(root / "real.txt")
+        assert _noninteractive_denial("rg -finner_link/{ x", root) is None
+        assert _noninteractive_denial("cat inner_link/missing", root) is None
+
+    def test_nonexistent_child_through_symlink_loop_is_denied(
+        self, tmp_path: Path
+    ) -> None:
+        from codebase_rag.tools.shell_command import _noninteractive_denial
+
+        root = (tmp_path / "proj").resolve()
+        root.mkdir()
+        (root / "loop").symlink_to("loop")
+        assert _noninteractive_denial("cat loop/sub", root) is not None
+        assert _noninteractive_denial("rg -floop/sub x", root) is not None
+
+    def test_unresolved_ancestor_symlink_loop_is_denied_like_python_313(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # On Python 3.13+, Path.resolve stops at a loop and returns `loop/sub`
+        # unresolved; `_resolve` must still raise ELOOP because an ancestor is
+        # a symlink.
+        from codebase_rag.tools.shell_command import _noninteractive_denial
+
+        root = (tmp_path / "proj").resolve()
+        root.mkdir()
+        (root / "loop").symlink_to("loop")
+        real = Path.resolve
+
+        def resolve(self: Path, strict: bool = False) -> Path:
+            if "loop" in self.parts:
+                return self
+            return real(self, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", resolve)
+        assert _noninteractive_denial("cat loop/sub", root) is not None
+        assert _noninteractive_denial("rg -floop/sub x", root) is not None
+
+    def test_overlong_component_does_not_fail_resolve_symlink_check(
+        self, tmp_path: Path
+    ) -> None:
+        # Before Python 3.14 Path.is_symlink raised ENAMETOOLONG on an overlong
+        # component; `_resolve` uses `os.path.islink` so in-root paths stay
+        # resolvable instead of misreporting as escaping.
+        from codebase_rag.tools.shell_command import _escapes_root
+
+        root = (tmp_path / "proj").resolve()
+        root.mkdir()
+        assert _escapes_root(root / ("u" * 400), root) is False
+
     async def test_denies_symlink_escape_after_double_dash(
         self, tmp_path: Path
     ) -> None:

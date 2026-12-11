@@ -132,7 +132,9 @@ def _run(
         text=True,
         encoding=cs.ENCODING_UTF8,
         check=False,
-        timeout=15,
+        # MSYS2 Git Bash under parallel xdist on Windows runners can exceed
+        # 15 s when spawning jq/python stubs, turning healthy runs red.
+        timeout=60,
     )
     calls = tmp_path / "calls"
     lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []

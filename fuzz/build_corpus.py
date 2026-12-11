@@ -336,6 +336,9 @@ SHELL_SEEDS: dict[str, tuple[str, int, int]] = {
     "nonint_dashdash_link": ("cat -- -linked", 28, 32),
     "nonint_loop": ("cat loop", 9, 33),
     "nonint_rg_short_file": ("rg -flinked_file x", 19, 34),
+    # A path through an escaping symlink to a non-existent child once skipped
+    # resolution because os.path.lexists returned False.
+    "nonint_rg_short_file_child": ("rg -flinked_file/{", 19, 47),
     "nonint_rg_long_file": ("rg --file=linked_file x", 29, 35),
     "nonint_traversal": ("cat sub/../../outside/secret.txt", 0, 36),
     "nonint_absolute": ("head -n1 /etc/passwd", 10, 37),
