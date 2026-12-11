@@ -292,6 +292,37 @@ async def test_mcp_write_and_undo_refuse_replaced_root_and_rollback_uses_pinned_
         registry.project_files.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX file symlinks")
+async def test_mcp_write_and_surgical_edit_through_in_root_symlink(
+    workspace: tuple[Path, Path],
+) -> None:
+    root, _ = workspace
+    real_file = root / "race" / "target.py"
+    alias = root / "alias.py"
+    alias.symlink_to(real_file)
+    registry = MCPToolsRegistry(str(root), MagicMock(), MagicMock())
+    try:
+        written = await registry.write_file("alias.py", "value = 1\n")
+        assert "Error:" not in written
+        assert real_file.read_text(encoding="utf-8") == "value = 1\n"
+        assert alias.is_symlink()
+
+        edited = await registry.surgical_replace_code(
+            "alias.py", "value = 1", "value = 2"
+        )
+        assert "Error:" not in edited
+        assert real_file.read_text(encoding="utf-8") == "value = 2\n"
+        assert alias.is_symlink()
+
+        undone = await registry.edits_undo(count=1)
+        assert isinstance(undone, dict)
+        assert "error" not in undone
+        assert real_file.read_text(encoding="utf-8") == "value = 1\n"
+        assert alias.is_symlink()
+    finally:
+        registry.project_files.close()
+
+
 async def test_unsupported_platform_refuses_all_file_operations(
     workspace: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

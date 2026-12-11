@@ -110,6 +110,16 @@ def test_write_truncate_failure_leaves_original_file_unchanged(
     assert path.read_text(encoding="utf-8") == "original longer contents"
 
 
+def test_write_text_invalid_utf8_preserves_existing_file(
+    project: ProjectFiles,
+) -> None:
+    path = project.root / "utf8.txt"
+    path.write_text("ORIGINAL", encoding="utf-8")
+    with pytest.raises(UnicodeEncodeError):
+        project.write_text("utf8.txt", "broken \ud800 surrogate")
+    assert path.read_text(encoding="utf-8") == "ORIGINAL"
+
+
 def test_verify_root_unchanged_and_unlink(project: ProjectFiles) -> None:
     project.verify_root_unchanged()
     target = project.root / "sub" / "ephemeral.txt"

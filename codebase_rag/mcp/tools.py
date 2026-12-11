@@ -6209,23 +6209,32 @@ class MCPToolsRegistry:
                 error_message=str(e),
             )
 
-    def _strict_base_source(self, file_path: str) -> dict[str, bytes | None]:
+    def _canonical_target(self, file_path: str) -> tuple[Path, str] | None:
+        """Resolve `file_path` once inside the pinned root and return `(canonical, rel)`."""
+        try:
+            canonical = self.project_files.resolve_path(file_path)
+            rel = canonical.relative_to(self.project_files.root).as_posix()
+        except (ValueError, RuntimeError, OSError):
+            return None
+        return canonical, rel
+
+    def _strict_base_source(
+        self,
+        file_path: str,
+        *,
+        target: tuple[Path, str] | None = None,
+    ) -> dict[str, bytes | None]:
         """Snapshot `file_path` strictly before mutating it for undo history.
 
         Unlike `_base_sources`, an existing file that cannot be read raises
         before any write runs rather than being treated as absent (`None`).
         """
-        root = self.project_files.root
-        normalized = sd.normalise_paths([file_path], root)
-        if not normalized:
+        resolved = target if target is not None else self._canonical_target(file_path)
+        if resolved is None:
             return {}
-        rel = normalized[0]
+        canonical, rel = resolved
         try:
-            self.project_files.resolve_path(rel)
-        except (ValueError, RuntimeError, OSError):
-            return {}
-        try:
-            return {rel: self.project_files.read_bytes(rel)}
+            return {rel: self.project_files.read_bytes(canonical, resolve=False)}
         except FileNotFoundError:
             return {rel: None}
         except IsADirectoryError as exc:
@@ -6240,16 +6249,19 @@ class MCPToolsRegistry:
         root = self.project_files.root
         with repo_write_lock(root):
             self.project_files.verify_root_unchanged()
-            bases = self._strict_base_source(file_path)
+            target = self._canonical_target(file_path)
+            bases = self._strict_base_source(file_path, target=target)
+            edit_path = target[1] if target is not None else file_path
             edit_result = self.file_editor.apply_code_block(
-                file_path, target_code, replacement_code
+                edit_path, target_code, replacement_code
             )
             if not edit_result.success:
                 return bases, te.ToolFailure(
                     edit_result.error_message
                     or cs.MSG_SURGICAL_FAILED.format(path=file_path)
                 )
-            self._record_external_write(file_path, bases)
+            if target is not None:
+                self._record_external_write(target[0], target[1], bases)
             return bases, cs.MSG_SURGICAL_SUCCESS.format(path=file_path)
 
     def _build_file_editor_tool(self) -> Tool:
@@ -6274,6 +6286,11 @@ class MCPToolsRegistry:
             requires_approval=base.requires_approval,
         )
 
+    def _take_last_surgical_bases(self) -> dict[str, bytes | None] | None:
+        bases = self._last_surgical_bases
+        self._last_surgical_bases = None
+        return bases
+
     async def surgical_replace_code(
         self, file_path: str, target_code: str, replacement_code: str
     ) -> str:
@@ -6289,13 +6306,14 @@ class MCPToolsRegistry:
                         target_code=target_code,
                         replacement_code=replacement_code,
                     )
-                    bases = self._last_surgical_bases
+                    bases = self._take_last_surgical_bases()
                 finally:
                     self._last_surgical_bases = None
                 if isinstance(outcome, te.ToolFailure):
                     return outcome
+                delta_paths = list(bases) if bases else [file_path]
                 lead, delta = await _run_in_thread(
-                    self._write_delta, [file_path], bases
+                    self._write_delta, delta_paths, bases
                 )
                 return lead + str(outcome) + delta
         except Exception as e:
@@ -6355,11 +6373,16 @@ class MCPToolsRegistry:
         root = self.project_files.root
         with repo_write_lock(root):
             self.project_files.verify_root_unchanged()
-            bases = self._strict_base_source(file_path)
-            result = self.file_writer.create_file_sync(file_path, content)
+            target = self._canonical_target(file_path)
+            bases = self._strict_base_source(file_path, target=target)
+            if target is not None:
+                result = self.file_writer._write_validated(target[0], content)
+            else:
+                result = self.file_writer.create_file_sync(file_path, content)
             if not result.success:
                 return bases, te.failure(result.error_message)
-            self._record_external_write(file_path, bases)
+            if target is not None:
+                self._record_external_write(target[0], target[1], bases)
             return bases, None
 
     async def write_file(self, file_path: str, content: str) -> str:
@@ -6373,8 +6396,9 @@ class MCPToolsRegistry:
                 )
                 if err is not None:
                     return err
+                delta_paths = list(bases) if bases else [file_path]
                 lead, delta = await _run_in_thread(
-                    self._write_delta, [file_path], bases
+                    self._write_delta, delta_paths, bases
                 )
                 return lead + cs.MCP_WRITE_SUCCESS.format(path=file_path) + delta
         except Exception as e:
@@ -6382,19 +6406,14 @@ class MCPToolsRegistry:
             return te.failure(e)
 
     def _record_external_write(
-        self, file_path: str, bases: dict[str, bytes | None]
+        self, canonical: Path, rel: str, bases: dict[str, bytes | None]
     ) -> None:
         """Record a locked write_file / surgical_replace_code in edit history."""
         from codebase_rag.editing.transaction import record_file_mutation
 
         root = self.project_files.root
-        normalized = sd.normalise_paths([file_path], root)
-        if not normalized:
-            return
-        rel = normalized[0]
         if rel not in bases:
             return
-        canonical = root / rel
         try:
             after = self.project_files.read_bytes(canonical, resolve=False)
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):

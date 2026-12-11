@@ -341,17 +341,11 @@ class ProjectFiles:
         create: bool = False,
         resolve: bool = True,
     ) -> None:
-        with (
-            self._open_fd(
-                path, access_mode=os.O_WRONLY, create=create, resolve=resolve
-            ) as descriptor,
-            os.fdopen(
-                descriptor, "w", encoding=_ENCODING_UTF8, closefd=False
-            ) as handle,
-        ):
-            handle.seek(0)
-            handle.truncate(0)
-            handle.write(content)
+        # Encode before opening or truncating so invalid UTF-8 (e.g. lone
+        # surrogates) raises without erasing existing file contents, while
+        # preserving native text newline translation.
+        encoded = content.replace("\n", os.linesep).encode(_ENCODING_UTF8)
+        self.write_bytes(path, encoded, create=create, resolve=resolve)
 
     def unlink(
         self,
