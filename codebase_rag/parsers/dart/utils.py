@@ -1000,22 +1000,24 @@ def _bound_names(node: Node) -> list[str]:
 
 
 def dart_binding_spans(
-    root: Node, names: frozenset[str]
+    root: Node, names: frozenset[str] | None = None
 ) -> dict[str, list[tuple[int, int]]]:
-    """`{name: [byte span it is bound in]}` for the given names only.
+    """`{name: [byte span it is bound in]}`, optionally for selected names.
 
     Used to tell a local or parameter that SHADOWS an import prefix from the
     prefix itself: inside one of these spans the bare name is that binding,
     so a chain rooted at it must not fold through the import map.
     """
-    if not names:
+    if names is not None and not names:
         return {}
     spans: dict[str, list[tuple[int, int]]] = {}
     stack = [root]
     while stack:
         node = stack.pop()
         for name in _bound_names(node):
-            if name in names and (span := _binding_scope_span(node, root)):
+            if (names is None or name in names) and (
+                span := _binding_scope_span(node, root)
+            ):
                 spans.setdefault(name, []).append(span)
         stack.extend(node.children)
     return spans

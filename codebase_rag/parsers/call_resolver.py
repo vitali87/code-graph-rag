@@ -25,6 +25,7 @@ from .csharp.overloads import (
     unshadowed,
     written_bindings,
 )
+from .dart.utils import dart_binding_spans
 from .go import interfaces as go_ifaces
 from .go import utils as go_utils
 from .go.builds import ALWAYS, Expr, all_of, holds_wherever, possible
@@ -415,9 +416,11 @@ class CallResolver:
         "_php_class_namespaces",
         "_php_composition_memo",
         "_dart_mixin_memo",
+        "_dart_local_binding_spans",
         "_php_cased_index",
         "_php_fqcn_bases_cache",
         "_js_return_class_cache",
+        "_module_variable_types",
     )
 
     def __init__(
@@ -586,6 +589,8 @@ class CallResolver:
         # {JS/TS callable qn: the class a call to it returns}, read off its
         # declaration on first use (issue #2468).
         self._js_return_class_cache: dict[tuple[str, bool], str | None] = {}
+        self._module_variable_types: dict[str, dict[str, str]] = {}
+        self._dart_local_binding_spans: dict[str, dict[str, list[tuple[int, int]]]] = {}
         # {definition qn: recorded file path} for definitions an incremental
         # run rehydrated from the graph instead of re-parsing (shared ref).
         self.rehydrated_definition_paths = (
@@ -832,12 +837,14 @@ class CallResolver:
         self._php_composition_memo.clear()
         # Or a re-parsed Dart one declare a mixin as a class, or back.
         self._dart_mixin_memo.clear()
+        self._dart_local_binding_spans.clear()
         # Or a re-parsed Python one assign other instance attributes.
         self._py_instance_attrs_memo.clear()
         self._php_cased_index = None
         self._php_fqcn_bases_cache = None
         # A re-parsed TS file may declare a different return.
         self._js_return_class_cache.clear()
+        self._module_variable_types.clear()
         # The rel-path -> module qn inverse rebuilds only when its size
         # differs from `module_qn_to_file_path`; a rename removes one entry
         # and adds one, so the size is unchanged and the memo would keep the
@@ -2489,6 +2496,7 @@ class CallResolver:
             constructing,
             receiver,
         )
+        call = self._with_module_receiver_type(call)
         handled, result = self._resolve_caller_scoped_stages(call)
         if handled:
             return result
@@ -2535,6 +2543,116 @@ class CallResolver:
             return None
 
         return self._resolve_via_trie_last(call, cache_key)
+
+    def _with_module_receiver_type(self, call: _CallSite) -> _CallSite:
+        language = call.language
+        if language not in cs.JS_TS_LANGUAGES and language != cs.SupportedLanguage.DART:
+            return call
+        head, dot, _ = call.call_name.partition(cs.SEPARATOR_DOT)
+        if not dot or head in (call.local_var_types or {}) or call.call_point is None:
+            return call
+        if language == cs.SupportedLanguage.DART:
+            qn = self._dart_module_receiver_type(call, head, call.call_point)
+        else:
+            qn = self._js_module_receiver_type(call, head, call.call_point)
+        if not qn:
+            return call
+        return call._replace(local_var_types={**(call.local_var_types or {}), head: qn})
+
+    def _module_bindings(self, module_qn: str) -> dict[str, str]:
+        cached = self._module_variable_types.get(module_qn)
+        if cached is not None:
+            return cached
+        language = self._module_language(module_qn)
+        types: dict[str, str] = {}
+        if (root := self._cached_module_root(module_qn)) is not None:
+            if language == cs.SupportedLanguage.DART:
+                types = self.type_inference.dart_type_inference.module_variable_types(
+                    root
+                )
+            elif language is not None and language in cs.JS_TS_LANGUAGES:
+                types = self.type_inference.js_type_inference.module_variable_types(
+                    root, module_qn, language
+                )
+        self._module_variable_types[module_qn] = types
+        return types
+
+    def _js_module_receiver_type(
+        self, call: _CallSite, name: str, point: int
+    ) -> str | None:
+        module = call.module_qn
+        owner = module
+        written = self._module_bindings(module).get(name)
+        if written is None:
+            target = self.import_processor.import_mapping.get(module, {}).get(name)
+            if not target or self.js_member_head_is_external(call.call_name, module):
+                return None
+            paths = self.type_inference.module_qn_to_file_path
+            followed = self.import_processor.follow_js_reexports(
+                target, paths, self.function_registry
+            )
+            owner, _, binding = followed.rpartition(cs.SEPARATOR_DOT)
+            owner = js_ts_module_qn(owner, paths) or owner
+            if (
+                followed == target
+                and binding
+                not in self.import_processor.js_export_bindings.get(owner, {})
+            ):
+                return None
+            written = self._module_bindings(owner).get(binding)
+        if written is None or call.language is None:
+            return None
+        if (root := self._cached_module_root(module)) is None or (
+            self.type_inference.js_type_inference.module_binding_is_shadowed(
+                root, name, point, call.language
+            )
+        ):
+            return None
+        if cs.SEPARATOR_DOT not in written:
+            written = self.import_processor.import_mapping.get(owner, {}).get(
+                written, f"{owner}{cs.SEPARATOR_DOT}{written}"
+            )
+        qn = self._follow_reexports(written)
+        return (
+            qn if self.function_registry.get(qn) in _CONSTRUCTIBLE_NODE_TYPES else None
+        )
+
+    def _dart_module_receiver_type(
+        self, call: _CallSite, name: str, point: int
+    ) -> str | None:
+        if call.class_context and self._dart_registered_member_named(
+            call.class_context, name
+        ):
+            return None
+        module = call.module_qn
+        library = self.import_processor.dart_part_of.get(module, module)
+        bindings = self._dart_module_receiver_bindings(
+            self._dart_library_units(library), name
+        )
+        if not bindings and not name.startswith(cs.CHAR_UNDERSCORE):
+            bindings = self._dart_module_receiver_bindings(
+                self._dart_bare_visible_libraries(library, name), name
+            )
+        if len(bindings) != 1:
+            return None
+        owner, written = bindings[0]
+        spans = self._dart_local_binding_spans.get(module)
+        if spans is None:
+            root = self._cached_module_root(module)
+            spans = dart_binding_spans(root) if root is not None else {}
+            self._dart_local_binding_spans[module] = spans
+        if any(start <= point < end for start, end in spans.get(name, ())):
+            return None
+        return self._dart_visible_type(written, owner)
+
+    def _dart_module_receiver_bindings(
+        self, libraries: Iterable[str], name: str
+    ) -> list[tuple[str, str]]:
+        return [
+            (library, written)
+            for library in libraries
+            if (written := self._module_bindings(library).get(name))
+        ]
 
     def _resolve_via_trie_last(
         self, call: _CallSite, cache_key: _ResolutionKey | None
@@ -7293,7 +7411,7 @@ class CallResolver:
                     return typed
 
         return self._resolve_field_hop_method(
-            parts, call_name, import_map, module_qn, local_var_types
+            parts, call_name, import_map, module_qn, local_var_types, language
         )
 
     def _import_qualified_method(
@@ -7368,6 +7486,7 @@ class CallResolver:
         import_map: dict[str, str],
         module_qn: str,
         local_var_types: dict[str, str] | None,
+        language: cs.SupportedLanguage | None,
     ) -> tuple[str, str] | None:
         # A paren-free field-hop receiver called inline (gin's `c.writermem.reset`):
         # `c` is a typed local (Context), each middle segment is a struct FIELD whose
@@ -7386,12 +7505,7 @@ class CallResolver:
         for field in parts[1:-1]:
             if not class_qn:
                 return None
-            field_type = self.type_inference.class_field_types.get(class_qn, {}).get(
-                field
-            )
-            if not field_type:
-                return None
-            class_qn = self._field_type_class_qn(field_type, class_qn, module_qn)
+            class_qn = self._field_hop_class_qn(class_qn, field, module_qn, language)
         if not class_qn:
             return None
         method_name = parts[-1]
@@ -7406,6 +7520,25 @@ class CallResolver:
             )
             return self.function_registry[method_qn], method_qn
         return self._resolve_inherited_method(class_qn, method_name)
+
+    def _field_hop_class_qn(
+        self,
+        class_qn: str,
+        field: str,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> str:
+        if field_type := self.type_inference.class_field_types.get(class_qn, {}).get(
+            field
+        ):
+            return self._field_type_class_qn(field_type, class_qn, module_qn)
+        if language == cs.SupportedLanguage.DART:
+            member = self._try_resolve_method(
+                class_qn, field
+            ) or self._dart_extension_member(class_qn, field, module_qn)
+            if member and self.function_registry.is_property(member[1]):
+                return self._dart_member_return_type(class_qn, field, module_qn) or ""
+        return ""
 
     def operator_dunder_targets(
         self,

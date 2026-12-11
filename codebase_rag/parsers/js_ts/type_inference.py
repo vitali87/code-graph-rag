@@ -456,6 +456,31 @@ class JsTypeInferenceEngine:
         self._apply_own_scope_writes(scopes, annotated, writes)
         return scopes
 
+    def module_variable_types(
+        self, root: Node, module_qn: str, language: cs.SupportedLanguage
+    ) -> dict[str, str]:
+        scopes = self.own_scope_variable_types(root, module_qn, language)
+        bindings = scopes.get((root.start_byte, root.end_byte), {})
+        return {name: qn for name, qn in bindings.items() if qn is not None}
+
+    def module_binding_is_shadowed(
+        self,
+        root: Node,
+        name: str,
+        point: int,
+        language: cs.SupportedLanguage,
+    ) -> bool:
+        module_span = (root.start_byte, root.end_byte)
+        if any(
+            (start, end) != module_span and start <= point < end
+            for start, end in self._js_binding_index(root, root, language).get(name, ())
+        ):
+            return True
+        site = root.named_descendant_for_byte_range(point, point + 1)
+        return site is not None and self._js_bound_by_enclosing_callable(
+            site, name, language
+        )
+
     def _walk_own_scope(
         self,
         func_node: ASTNode,
@@ -470,7 +495,11 @@ class JsTypeInferenceEngine:
         # functions' writes to names no declaration of theirs holds at the
         # write. Walk own body first so a scope with no typed locals (such as
         # a bundled library's outer IIFE) never walks its nested functions.
-        body = func_node.child_by_field_name(cs.FIELD_BODY)
+        body = (
+            func_node
+            if func_node.parent is None
+            else func_node.child_by_field_name(cs.FIELD_BODY)
+        )
         if body is None:
             return []
         own_write_nodes, nested_roots = self._scan_own_scope_body(
@@ -616,7 +645,14 @@ class JsTypeInferenceEngine:
         language: cs.SupportedLanguage | None,
     ) -> None:
         typed: dict[str, str] = {}
-        self._record_declarator(declarator, typed, module_qn, language)
+        if func_node.parent is None:
+            name = safe_decode_text(declarator.child_by_field_name(cs.FIELD_NAME))
+            if name and (
+                qn := self._module_declarator_type(declarator, module_qn, language)
+            ):
+                typed[name] = qn
+        else:
+            self._record_declarator(declarator, typed, module_qn, language)
         if not typed:
             return
         span = self._js_declarator_span(declarator, func_node)
@@ -628,6 +664,22 @@ class JsTypeInferenceEngine:
             else None
         )
         annotated.update(((span, name), annotation) for name in typed)
+
+    def _module_declarator_type(
+        self, declarator: ASTNode, module_qn: str, language: cs.SupportedLanguage | None
+    ) -> str | None:
+        target = declarator.child_by_field_name(cs.FIELD_NAME)
+        if target is None or target.type != cs.TS_IDENTIFIER:
+            return None
+        annotation = declarator.child_by_field_name(cs.FIELD_TYPE)
+        if annotation is not None:
+            return self._annotation_type(annotation, module_qn)
+        value = declarator.child_by_field_name(cs.FIELD_VALUE)
+        if value is None:
+            return None
+        if value.type == cs.TS_CALL_EXPRESSION:
+            return self._call_return_type(value, module_qn)
+        return self._infer_js_variable_type_from_value(value, module_qn, language)
 
     @staticmethod
     def _js_plain_write_target(node: ASTNode) -> str | None:

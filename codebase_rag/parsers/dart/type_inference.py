@@ -3,6 +3,7 @@ from __future__ import annotations
 from tree_sitter import Node
 
 from ... import constants as cs
+from ..utils import safe_decode_text
 from .utils import _selector_member_name, dart_body_node
 
 
@@ -82,6 +83,38 @@ class DartTypeInferenceEngine:
                     continue
                 self._record_field(member, fields)
         return fields
+
+    def module_variable_types(self, root: Node) -> dict[str, str]:
+        # Unlike a local declaration, the annotation and declarator list
+        # are siblings in the program, separated from the next declaration
+        # by an unnamed semicolon.
+        types: dict[str, str] = {}
+        conflicts: set[str] = set()
+        returns = {
+            name: type_name
+            for node in root.named_children
+            if node.type == cs.TS_DART_FUNCTION_SIGNATURE
+            and (name := safe_decode_text(node.child_by_field_name(cs.FIELD_NAME)))
+            and (type_name := _declared_type_name(node))
+        }
+        annotation: str | None = None
+        for node in root.children:
+            if node.type == cs.CHAR_SEMICOLON:
+                annotation = None
+            elif node.type == cs.TS_DART_TYPE_IDENTIFIER:
+                annotation = safe_decode_text(node)
+            elif node.type in (
+                cs.TS_DART_INITIALIZED_IDENTIFIER_LIST,
+                cs.TS_DART_STATIC_FINAL_DECLARATION_LIST,
+            ):
+                for binding in node.named_children:
+                    parts = binding.named_children
+                    _record_binding(parts, annotation, types, conflicts, returns)
+            elif node.type == cs.TS_DART_GETTER_SIGNATURE:
+                name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+                if name and (type_name := _declared_type_name(node)):
+                    _record(name, type_name, types, conflicts)
+        return types
 
     @staticmethod
     def _record_field(member: Node, fields: dict[str, str]) -> None:
@@ -192,6 +225,7 @@ def _record_binding(
     declared_type: str | None,
     types: dict[str, str],
     conflicts: set[str],
+    returns: dict[str, str] | None = None,
 ) -> None:
     # One name-plus-initializer run: the first identifier is the variable,
     # a second identifier followed by an argument selector is a
@@ -214,8 +248,12 @@ def _record_binding(
     if declared_type is not None:
         _record(var_name, declared_type, types, conflicts)
         return
-    if init_base is not None and has_argument_selector and init_base[:1].isupper():
-        _record(var_name, init_base, types, conflicts)
+    if init_base is not None and has_argument_selector:
+        inferred = returns.get(init_base) if returns is not None else None
+        if inferred is None and init_base[:1].isupper():
+            inferred = init_base
+        if inferred is not None:
+            _record(var_name, inferred, types, conflicts)
 
 
 def _record_static_call(
