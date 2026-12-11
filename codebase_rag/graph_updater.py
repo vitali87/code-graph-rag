@@ -3886,13 +3886,7 @@ class GraphUpdater:
         # Read before the write below replaces it: the root the graph's
         # project was last indexed from decides whether this repo's cache
         # still describes it (#2411).
-        previous_root = (
-            self._stored_project_root()
-            if not force
-            and self._single_file is None
-            and (self.state_dir / cs.HASH_CACHE_FILENAME).is_file()
-            else None
-        )
+        previous_root = self._previous_project_root(force)
         self._embeddings_interrupted = False
         # Per-run as well: an in-sync run walks no calls, and must not report
         # a previous run's failures as its own.
@@ -4004,8 +3998,21 @@ class GraphUpdater:
         logger.info(ls.PASS_2_FILES)
         try:
             self._process_files(force=force)
+            # Before the partial join on an incremental run: rebuild the type
+            # locations for unchanged .cs files so a partial part living in one
+            # still joins its group (issue #1229). Pass-2 entries for re-parsed
+            # files are already present and take precedence. A cacheless full build
+            # (force=False but _is_full_build) already re-parsed every file, so the
+            # project-wide query would be wasted work -- skip it.
             if not force and not self._is_full_build:
-                self._rehydrate_unchanged_locations()
+                self._rehydrate_csharp_type_locations()
+                # The Rust engine holds every walked Go file's (go_engine.py).
+                if self._go_read_back():
+                    # Same posture for the col-keyed indexes (issue #1240): the
+                    # Go IMPLEMENTS and semantic-call joins below resolve
+                    # against locations Pass 2 filled only for re-parsed files.
+                    self._rehydrate_go_type_locations()
+                self._rehydrate_function_locations()
 
             # Partial groups join AFTER Pass 2: the Roslyn declaration
             # locations resolve against the Class qns Pass 2 just registered.
@@ -4139,21 +4146,17 @@ class GraphUpdater:
             raise ex.EmbeddingsInterrupted
         self._retire_legacy_dotted_project()
 
-    def _rehydrate_unchanged_locations(self) -> None:
-        """Before the partial join on an incremental run: rebuild the type
-        locations for unchanged .cs files so a partial part living in one
-        still joins its group (issue #1229). Pass-2 entries for re-parsed
-        files are already present and take precedence. A cacheless full
-        build (force=False but _is_full_build) already re-parsed every file,
-        so the project-wide query would be wasted work, and `run` skips it."""
-        self._rehydrate_csharp_type_locations()
-        # The Rust engine holds every walked Go file's (go_engine.py).
-        if self._go_read_back():
-            # Same posture for the col-keyed indexes (issue #1240): the Go
-            # IMPLEMENTS and semantic-call joins resolve against locations
-            # Pass 2 filled only for re-parsed files.
-            self._rehydrate_go_type_locations()
-        self._rehydrate_function_locations()
+    def _previous_project_root(self, force: bool) -> str | None:
+        """The root the graph's project was last indexed from, on a run that
+        may keep this repository's hash cache: not a forced or single-file
+        run, nor one with no cache to keep."""
+        if (
+            force
+            or self._single_file is not None
+            or not (self.state_dir / cs.HASH_CACHE_FILENAME).is_file()
+        ):
+            return None
+        return self._stored_project_root()
 
     def _record_sync_time(self) -> None:
         """Stamp the Project with when this sync completed (issue #2444).
