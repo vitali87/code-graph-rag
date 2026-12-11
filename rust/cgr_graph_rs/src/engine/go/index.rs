@@ -102,6 +102,11 @@ pub struct GoIndex {
     pub interfaces: Vec<(String, InterfaceDecl)>,
     /// Each Go file's build constraint, by its path from the root.
     pub builds: BTreeMap<String, Expr>,
+    /// The run's Go files that could not be read when the index was read
+    /// (`Engine::go_index`), by their path from the root, in walk order.
+    /// They claim nothing, so their rows are missing, and the run marks
+    /// them to be read again, or an unchanged hash would keep them missing.
+    pub unreadable: Vec<String>,
     deferred: Vec<Deferred>,
 }
 
@@ -306,15 +311,28 @@ pub fn place_receivers(index: &mut ProjectIndex) {
                 .callable_params
                 .insert(method_qn.clone(), entry.receiver.callable_params.clone());
         }
+        // At its declaration as well as its name, as a free function's is:
+        // the call pass finds a body's method at `func`, where rebuilt from
+        // the receiver a second build's copy (`T.M@3`) was the first's `T.M`
+        // (#3951, Python's #3952).
+        let location = Location {
+            label: Label::Method,
+            qualified_name: method_qn.clone(),
+            container: Some(container.clone()),
+        };
+        index.go.locations.insert(
+            (
+                entry.module_qn.clone(),
+                entry.receiver.line,
+                entry.receiver.column,
+            ),
+            location.clone(),
+        );
         if let Some((line, column)) = entry.receiver.name_position {
-            index.go.locations.insert(
-                (entry.module_qn.clone(), line, column),
-                Location {
-                    label: Label::Method,
-                    qualified_name: method_qn.clone(),
-                    container: Some(container.clone()),
-                },
-            );
+            index
+                .go
+                .locations
+                .insert((entry.module_qn.clone(), line, column), location);
         }
         let clause = index.go.packages.get(&entry.module_qn).map(String::as_str);
         index.go.methods.insert(

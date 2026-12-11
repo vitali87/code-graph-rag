@@ -291,6 +291,7 @@ type RawGoIndex = tuple[
     list[tuple[str, str]],
     list[tuple[str, RawGoConstraint]],
     list[RawGoInterface],
+    list[str],
     GoIndexHandle,
 ]
 # The Go type checker's facts as the engine hands them back
@@ -489,8 +490,9 @@ class Engine(Protocol):
 
     # Go's definitions (phase 3, step 4; go_engine.py), which only a run
     # under the preview asks for: the project index of a run's files with
-    # Go's part filled, read on the pool and folded in walk order, and the
-    # handle that holds it for the interface link.
+    # Go's part filled, read on the pool and folded in walk order, the Go
+    # files it could not read, and the handle that holds it for the
+    # interface link.
     def go_index(
         self,
         root: Path,
@@ -522,8 +524,9 @@ class Engine(Protocol):
 
     # Go's calls (phase 3, step 7; go_engine.py): stage 7 on the index the
     # link ran on, for the run's Go files in walk order, given the type
-    # checker's exact and external call sites and the files it checked. With
-    # `io` (step 9), each file's callers as the I/O group's walks read them.
+    # checker's exact and external call sites and the files it checked;
+    # last, the paths it could not read again. With `io` (step 9), each
+    # file's callers as the I/O group's walks read them.
     def go_calls(
         self,
         index: GoIndexHandle,
@@ -532,7 +535,7 @@ class Engine(Protocol):
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
         io: bool = False,
-    ) -> tuple[list[RawGoFileCalls], list[GoCallRow]]: ...
+    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str]]: ...
 
     # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked
     # files a sync re-parses beside its changed Go files and the method

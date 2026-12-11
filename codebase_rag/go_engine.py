@@ -56,7 +56,9 @@ compiles, as the engine does (crate_grammars.py).
 
 Python's pass 2 still writes Go's definition rows and its IMPORTS rows from
 the engine's index, and the shared type-edge pass and the I/O group's walks
-still read Go's trees in Python. With no preview nothing here runs.
+still read Go's trees in Python. Only with a `[[string_calls]]` dispatcher
+declared does Python's call pass walk Go too, and read Go's tables back on a
+sync. With no preview nothing here runs.
 """
 
 from __future__ import annotations
@@ -196,7 +198,8 @@ def go_index(
     """The engine's index of a run's files for Go: `claims` are every file
     the run parses, in walk order, and `files` the walk's path of each, by
     its path from the root; `held` the names other languages' definitions
-    hold, which Go's are named around (`held_names`). Raises `RuntimeError`
+    hold, which Go's are named around (`held_names`). The Go files it could
+    not read are named in `GoIndexParts.unreadable`. Raises `RuntimeError`
     when the extension holds no Go engine, and `ValueError` where Python
     raises on a pattern."""
     made = engine_frame.engine()
@@ -218,6 +221,7 @@ def go_index(
         results,
         builds,
         interfaces,
+        unreadable,
         handle,
     ) = made.go_index(
         repo_path,
@@ -265,6 +269,7 @@ def go_index(
             for qn, embeds, package, file in interfaces
         },
         held=tuple(held),
+        unreadable=tuple(unreadable),
     )
     return GoEngineIndex(parts, handle)
 
@@ -385,14 +390,15 @@ def go_calls(
 ) -> GoCallParts:
     """The engine's call pass over the index it read and linked for a run
     (`held`), at stage 7: `paths` are the run's Go files from the root, in
-    walk order, and `facts` the type checker's. With `io`, each file's
-    callers as the I/O group's walks read them (docs/reports/PHASE3_GO.md,
-    section 5). Raises `RuntimeError` when the extension holds no Go call
-    pass."""
+    walk order, and `facts` the type checker's. The engine reads each file
+    again; those it no longer can come back in `unreadable`. With `io`, each
+    file's callers as the I/O group's walks read them
+    (docs/reports/PHASE3_GO.md, section 5). Raises `RuntimeError` when the
+    extension holds no Go call pass."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_GO_CALLS):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
-    files, flow_rows = made.go_calls(
+    files, flow_rows, unreadable = made.go_calls(
         held,
         list(paths),
         [
@@ -415,6 +421,7 @@ def go_calls(
             for path, module_qn, rows, unresolved, callers in files
         ],
         flow_rows=flow_rows,
+        unreadable=unreadable,
     )
 
 
@@ -586,7 +593,9 @@ def hand_back(parts: GoIndexParts, into: GoRegistries) -> None:
     owned = {qn for qn, _label in into.registry.items() if qn in declared}
     owned_parents = [qn for qn in into.parents if qn in declared]
     _replace_in_place(into.modules, go_modules, parts.modules)
-    into.registry.replace_definitions(owned, parts.definitions, parts.held)
+    # Go's own, as Python's pass would have recorded them (issue #3954).
+    with into.registry.in_language(cs.SupportedLanguage.GO):
+        into.registry.replace_definitions(owned, parts.definitions, parts.held)
     imports = into.import_processor
     for module_qn in go_modules - parts.modules.keys():
         imports.import_mapping.pop(module_qn, None)

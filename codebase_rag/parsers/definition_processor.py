@@ -686,6 +686,28 @@ class DefinitionProcessor(
         source_bytes: bytes | None = None,
         pre_parsed: tuple[ASTNode, dict[str, list] | None] | None = None,
     ) -> tuple[ASTNode, cs.SupportedLanguage] | None:
+        # Every definition the file registers is recorded as its language's,
+        # which is what keeps a call from fanning out to another language's
+        # namesake (issue #3954).
+        with self.function_registry.in_language(language):
+            return self._process_file(
+                file_path,
+                language,
+                queries,
+                structural_elements,
+                source_bytes,
+                pre_parsed,
+            )
+
+    def _process_file(
+        self,
+        file_path: Path,
+        language: cs.SupportedLanguage,
+        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+        structural_elements: dict[Path, str | None],
+        source_bytes: bytes | None,
+        pre_parsed: tuple[ASTNode, dict[str, list] | None] | None,
+    ) -> tuple[ASTNode, cs.SupportedLanguage] | None:
         if isinstance(file_path, str):
             file_path = Path(file_path)
         relative_path = cached_relative_path(file_path, self.repo_path)

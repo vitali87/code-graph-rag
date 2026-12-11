@@ -729,8 +729,8 @@ impl PyEngine {
     /// order, each class's parents, each Go module's imports, the package
     /// clauses, the method signatures, the first results, each Go file's
     /// build constraint and each interface's declaration `(qn, embeds,
-    /// package, file)`; then the `GoIndex` that holds the index for
-    /// `go_link`. `held` are the names other languages' definitions hold,
+    /// package, file)`, and the Go files it could not read; then the
+    /// `GoIndex` that holds the index for `go_link`. `held` are the names other languages' definitions hold,
     /// each `(qualified name, natural name, line, column, file)` as
     /// `merge::Held` reads them. Raises `ValueError` where Python raises on
     /// a pattern pathspec refuses. The interpreter lock is released
@@ -865,12 +865,12 @@ impl PyEngine {
     /// type-checked. Crosses as one `(path, module_qn, rows, unresolved,
     /// callers)` per file read, then the rows the callable flow's finalize
     /// writes, each row `(start label, start qn, rel_type, end label, end
-    /// qn, [(key, value), ...])` in the order Python emits them. With `io`,
-    /// `callers` lists each caller as the I/O group's walks read it
-    /// (`engine::go::calls::io`), as `(kind, start byte, end byte, qn,
-    /// label, class context, [(name, type), ...], ([slot, ...], variadic),
-    /// [((line, col, name), (label, qn) or None, verdict), ...])`; without
-    /// it, nothing.
+    /// qn, [(key, value), ...])` in the order Python emits them, then the
+    /// paths that could not be read again. With `io`, `callers` lists each
+    /// caller as the I/O group's walks read it (`engine::go::calls::io`), as
+    /// `(kind, start byte, end byte, qn, label, class context, [(name,
+    /// type), ...], ([slot, ...], variadic), [((line, col, name), (label,
+    /// qn) or None, verdict), ...])`; without it, nothing.
     /// The interpreter lock is released meanwhile. Raises `RuntimeError`
     /// before `go_link` has run on the index.
     #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -955,7 +955,7 @@ impl PyEngine {
                 callers,
             ))?;
         }
-        (files, rows_tuple(&found.flow_rows)?).into_pyobject(py)
+        (files, rows_tuple(&found.flow_rows)?, found.unreadable).into_pyobject(py)
     }
 
     /// Go's same-folder rule (`engine::go::changes`): the walked files a
@@ -1433,6 +1433,7 @@ fn go_index_tuple<'py>(
         index.go.return_types.iter().collect::<Vec<_>>(),
         builds,
         interfaces,
+        index.go.unreadable.clone(),
     )
         .into_pyobject(py)
 }

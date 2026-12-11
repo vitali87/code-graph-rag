@@ -285,6 +285,45 @@ fn canonical(index: &ProjectIndex, rel: &str) -> String {
 }
 
 #[test]
+fn a_receiver_method_is_found_at_its_declaration_and_its_name() {
+    // The second build's copy is `T.M@3`: found at `func` too, where the call
+    // pass looks a body's caller up, it is not rebuilt as the first's `T.M`
+    // from its receiver (#3951, Python's #3952).
+    let index = index(
+        "go-index-variant-locations",
+        &[
+            ("v/t.go", "package v\n\ntype T struct{}\n"),
+            ("v/m_linux.go", "package v\n\nfunc (T) M() {}\n"),
+            ("v/m_windows.go", "package v\n\nfunc (T) M() {}\n"),
+        ],
+    );
+
+    for (module, qn) in [
+        ("proj.v.m_linux", "proj.v.t.T.M"),
+        ("proj.v.m_windows", "proj.v.t.T.M@3"),
+    ] {
+        let found: BTreeMap<(usize, usize), (&str, Label, Option<&str>)> = index
+            .go
+            .locations
+            .iter()
+            .filter(|((held, _, _), _)| held == module)
+            .map(|((_, line, column), location)| {
+                (
+                    (*line, *column),
+                    (
+                        location.qualified_name.as_str(),
+                        location.label,
+                        location.container.as_deref(),
+                    ),
+                )
+            })
+            .collect();
+        let method = (qn, Label::Method, Some("proj.v.t.T"));
+        assert_eq!(found, BTreeMap::from([((3, 0), method), ((3, 9), method)]));
+    }
+}
+
+#[test]
 fn init_and_blank_identifiers_register_as_written() {
     let index = index(
         "go-init",
@@ -400,6 +439,27 @@ fn a_file_that_cannot_be_read_claims_nothing() {
     );
 
     assert_eq!(index.modules.keys().collect::<Vec<_>>(), ["proj.a"]);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_named_unreadable() {
+    // Parsed by the run, out of reach when the index reads it: its rows are
+    // missing, so it is named for the run to mark (#3959 review).
+    let scratch = Scratch::new("go-unread-named");
+    fs::write(scratch.0.join("go.mod"), format!("module {MODULE_PATH}\n")).unwrap();
+    fs::write(scratch.0.join("a.go"), "package a\n\nfunc F() {}\n").unwrap();
+    fs::write(scratch.0.join("b.go"), "package a\n\nfunc {\n").unwrap();
+    fs::create_dir_all(scratch.0.join("dir.go")).unwrap();
+
+    let index = indexed(
+        2,
+        &scratch.0,
+        &[("dir.go", ""), ("a.go", ""), ("gone.go", ""), ("b.go", "")],
+    );
+
+    // Walk order; a file read whatever its parse is not among them.
+    assert_eq!(index.go.unreadable, ["dir.go", "gone.go"]);
+    assert!(index.modules.contains_key("proj.b"));
 }
 
 #[test]

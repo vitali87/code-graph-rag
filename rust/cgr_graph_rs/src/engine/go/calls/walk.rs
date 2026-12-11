@@ -11,7 +11,7 @@ use super::infer::{
     self, binding_scopes, call_var_bindings, callee_segments, children, declared_type_at, field,
     infer_value_type, local_bindings, local_variable_types, name_text, named_children,
     span_bindings, text, type_identifier_text, unparenthesized, written_type_text, Bindings,
-    SpanBinding, ValueType, UNTYPED,
+    DeclaredTypes, SpanBinding, ValueType, UNTYPED,
 };
 use super::io::{flow_call_name, flow_calls, parameter_slots, site_key, IoCaller};
 use super::resolve::{Callee, Locals, Resolution, Resolver};
@@ -289,16 +289,16 @@ fn returned_names(node: Node<'_>, source: &[u8]) -> Vec<String> {
 
 /// The caller's value types for its span bindings (`value_type` and
 /// `span_type` of `collect_go_span_bindings`).
-struct SpanTyper<'x, 'r, 'v, 'a, 't> {
-    resolver: std::cell::RefCell<&'x mut Resolver<'v, 'a>>,
-    _r: std::marker::PhantomData<&'r ()>,
+struct SpanTyper<'x, 'v, 'a, 't> {
+    resolver: &'x Resolver<'v, 'a>,
     module_qn: &'x str,
     var_types: &'x Locals,
     bindings: &'x Bindings<'t>,
     source: &'x [u8],
+    declared: DeclaredTypes,
 }
 
-impl ValueType for SpanTyper<'_, '_, '_, '_, '_> {
+impl ValueType for SpanTyper<'_, '_, '_, '_> {
     fn value_type(&self, value: Node<'_>) -> Option<String> {
         if let Some(typed) = infer_value_type(value, self.source) {
             return Some(typed);
@@ -317,24 +317,22 @@ impl ValueType for SpanTyper<'_, '_, '_, '_, '_> {
                 self,
                 self.source,
             ) {
-                let in_scope = self
-                    .resolver
-                    .borrow()
-                    .go_span_type(&declared, self.module_qn);
+                let in_scope = self.resolver.go_span_type(&declared, self.module_qn);
                 if !in_scope.is_empty() {
                     infer::set(&mut receiver_types, segments[0].clone(), in_scope);
                 }
             }
         }
         self.resolver
-            .borrow_mut()
             .go_call_return_type(&segments, self.module_qn, &receiver_types)
     }
 
     fn span_type(&self, type_name: &str) -> String {
-        self.resolver
-            .borrow()
-            .go_span_type(type_name, self.module_qn)
+        self.resolver.go_span_type(type_name, self.module_qn)
+    }
+
+    fn declared_types(&self) -> &DeclaredTypes {
+        &self.declared
     }
 }
 
@@ -674,14 +672,14 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         let module_qn = self.module_qn.clone();
         let spans = {
             let typer = SpanTyper {
-                resolver: std::cell::RefCell::new(&mut *self.resolver),
-                _r: std::marker::PhantomData,
+                resolver: &*self.resolver,
                 module_qn: &module_qn,
                 var_types: &locals,
                 bindings: &bindings,
                 source: self.source,
+                declared: DeclaredTypes::default(),
             };
-            span_bindings(caller.node, &typer, self.source)
+            span_bindings(caller.node, &bindings, &typer, self.source)
         };
         caller.locals = Some(locals);
         caller.spans = spans;
@@ -1835,15 +1833,16 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         call_name: &str,
         callee: Callee,
     ) {
-        let (callee_label, callee_qn) = callee;
+        let (callee_label, callee_qn) = self.own_family_callee(callee);
+        let defined_qn = self.defined_qn(&callee_qn);
         if callee_qn.starts_with(BUILTIN_PREFIX) {
             self.argument_references(caller, label, call, CALLS);
             return;
         }
-        self.collect_callable_flow(caller, call, &callee_qn);
+        self.collect_callable_flow(caller, call, &defined_qn);
         self.argument_references(caller, label, call, REFERENCES);
         // `_ingest_first_party_call`.
-        self.callable_param_calls(caller, call, callee_label, &callee_qn);
+        self.callable_param_calls(caller, call, callee_label, &defined_qn);
         if callee_label == Label::Class {
             let variants = self.view().variants(&callee_qn);
             self.resolution = if variants.len() > 1 {
@@ -1866,6 +1865,33 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         }
         self.callee_targets(caller, label, call_name, callee_label, &callee_qn);
         self.callee_fanouts(caller, label, callee_label, &callee_qn);
+    }
+
+    /// `_own_family_callee`: a name resolves to whatever holds it, and
+    /// another language's definition can hold the natural name of Go's own
+    /// (a C# class `Helper` of `namespace Util` beside `func Helper`, Go's
+    /// `Helper@3`). The call means Go's definitions, so it takes the label
+    /// of Go's first, or it would read as constructing the class, and keeps
+    /// the natural name, which `variants` answers with every Go variant
+    /// (#3954).
+    fn own_family_callee(&self, callee: Callee) -> Callee {
+        let view = self.view();
+        let own = view.variants(&callee.1);
+        if own.contains(&callee.1) {
+            return callee;
+        }
+        match view.label(&own[0]) {
+            Some(label) => (label, callee.1),
+            None => callee,
+        }
+    }
+
+    /// `_defined_qn`: the definition a call bound by `callee_qn` names, for
+    /// what is read under one definition (its callable parameters): the
+    /// callee itself, or Go's first variant of a natural name another
+    /// language holds.
+    fn defined_qn(&self, callee_qn: &str) -> String {
+        self.view().variants(callee_qn).swap_remove(0)
     }
 
     /// `_emit_resolved_callee_targets`.

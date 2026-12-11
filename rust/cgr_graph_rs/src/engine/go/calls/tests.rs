@@ -8,9 +8,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::view::SiteFacts;
+use super::view::{natural, SiteFacts};
 use super::{CallInputs, Calls, Property, Row};
 use crate::engine::go::imports::ModulePath;
 use crate::engine::go::link::{link, Facts, Others};
@@ -38,7 +38,7 @@ fn naming() -> NamingRules {
 /// and their calls walked on `threads` threads, with the type checker's
 /// `facts`.
 fn calls_on(threads: usize, name: &str, files: &[(&str, &str)], facts: &SiteFacts) -> Calls {
-    calls_with(threads, name, files, facts, &[], false)
+    calls_with(threads, name, files, facts, &[], false, |_| {})
 }
 
 /// `calls_on`, listing each file's callers for the I/O group's walks when
@@ -50,7 +50,7 @@ pub(super) fn calls_listing(
     facts: &SiteFacts,
     io: bool,
 ) -> Calls {
-    calls_with(threads, name, files, facts, &[], io)
+    calls_with(threads, name, files, facts, &[], io, |_| {})
 }
 
 /// `calls_on`, with what other languages hold under the Go modules' names,
@@ -62,10 +62,23 @@ fn calls_holding(
     facts: &SiteFacts,
     held: &[(&str, &str)],
 ) -> Calls {
-    calls_with(threads, name, files, facts, held, false)
+    calls_with(threads, name, files, facts, held, false, |_| {})
 }
 
-/// `calls_holding`, listing each file's callers when `io`.
+/// `calls_holding`, with `between` run on the root once the files are
+/// indexed and linked, before their calls are walked.
+fn calls_after(
+    threads: usize,
+    name: &str,
+    files: &[(&str, &str)],
+    facts: &SiteFacts,
+    held: &[(&str, &str)],
+    between: impl FnOnce(&Path),
+) -> Calls {
+    calls_with(threads, name, files, facts, held, false, between)
+}
+
+/// `calls_after`, listing each file's callers when `io`.
 fn calls_with(
     threads: usize,
     name: &str,
@@ -73,6 +86,7 @@ fn calls_with(
     facts: &SiteFacts,
     held: &[(&str, &str)],
     io: bool,
+    between: impl FnOnce(&Path),
 ) -> Calls {
     let scratch = Scratch::new(name);
     for (rel, text) in files {
@@ -140,6 +154,7 @@ fn calls_with(
         io,
     };
     let paths: Vec<String> = files.iter().map(|(rel, _)| (*rel).to_owned()).collect();
+    between(&root);
     engine.go_calls(&call_inputs, &paths)
 }
 
@@ -791,11 +806,12 @@ fn the_same_rows_on_one_thread_two_and_four() {
 
 // A C# `namespace Util` in `Core.cs` holds `proj.Core.Util.<name>` under
 // Go's module of `Core/Util.go` (#3944 review): Go's `Helper` is
-// `Helper@3`, and Python's resolver, reading its one registry, finds the
-// C# class by the module's name first.
+// `Helper@3`. A bare `Helper()` finds the C# class by the module's name, but
+// means Go's own definitions: it takes the label of Go's first and calls it,
+// constructing no C# class (#3954).
 
 #[test]
-fn a_bare_call_finds_what_another_language_holds_under_its_module_s_name() {
+fn a_bare_call_beside_another_language_s_class_calls_go_s_own_variant() {
     let files = [
         (
             "Core/Util.go",
@@ -811,19 +827,329 @@ fn a_bare_call_finds_what_another_language_holds_under_its_module_s_name() {
     let found = calls_holding(1, "held_bare", &files, &SiteFacts::default(), &held);
     let alone = calls("held_bare_alone", &files);
 
-    let held_edges = edges(&found);
-    assert!(
-        held_edges.contains(
-            &"proj.Core.Util.Use -INSTANTIATES-> proj.Core.Util.Helper [overload]".to_owned()
-        ),
-        "{held_edges:?}"
-    );
-    // Another file of the package finds Go's function by the package's name.
-    assert!(
-        held_edges
-            .contains(&"proj.Core.x.Other -CALLS-> proj.Core.Util.Helper@3 [exact]".to_owned()),
-        "{held_edges:?}"
+    let helper_edges: BTreeSet<String> = edges(&found)
+        .into_iter()
+        .filter(|edge| edge.contains("> proj.Core.Util.Helper"))
+        .collect();
+    assert_eq!(
+        helper_edges,
+        BTreeSet::from([
+            "proj.Core.Util.Use -CALLS-> proj.Core.Util.Helper@3 [exact]".to_owned(),
+            "proj.Core.x.Other -CALLS-> proj.Core.Util.Helper@3 [exact]".to_owned(),
+        ])
     );
     assert!(edges(&alone)
         .contains(&"proj.Core.Util.Use -CALLS-> proj.Core.Util.Helper [exact]".to_owned()));
+}
+
+// A file read when the run hashed it and out of reach by stage 7 has no
+// calls, and is named so the run marks it to be read again (#3950 review).
+
+#[test]
+fn a_file_it_cannot_read_again_is_named_unreadable() {
+    let files = [
+        ("p/a.go", "package p\n\nfunc helper() {}\n"),
+        ("p/b.go", "package p\n\nfunc Use() {\n\thelper()\n}\n"),
+        ("p/c.go", "package p\n\nfunc Other() {\n\thelper()\n}\n"),
+    ];
+    let found = calls_after(
+        2,
+        "unreadable",
+        &files,
+        &SiteFacts::default(),
+        &[],
+        |root| {
+            let blocked = root.join("p/b.go");
+            fs::remove_file(&blocked).unwrap();
+            fs::create_dir(&blocked).unwrap();
+        },
+    );
+
+    assert_eq!(found.unreadable, vec!["p/b.go".to_owned()]);
+    let walked: Vec<&str> = found.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(walked, ["p/a.go", "p/c.go"]);
+    assert!(has(
+        &found,
+        "proj.p.c.Other -CALLS-> proj.p.a.helper [exact]"
+    ));
+    assert!(!edges(&found)
+        .iter()
+        .any(|edge| edge.starts_with("proj.p.b.")));
+    assert!(calls("readable", &files).unreadable.is_empty());
+}
+
+// A sibling file's result types each package's local, from the one table
+// of free functions a run builds (#3950 review).
+
+#[test]
+fn a_sibling_file_s_result_types_each_package_s_locals() {
+    let files = [
+        (
+            "a/new.go",
+            "package a\n\ntype T struct{}\n\nfunc (t *T) Run() {}\n\nfunc New() *T { return nil }\n",
+        ),
+        ("a/use.go", "package a\n\nfunc Use() {\n\tx := New()\n\tx.Run()\n}\n"),
+        (
+            "b/new.go",
+            "package b\n\ntype U struct{}\n\nfunc (u *U) Run() {}\n\nfunc New() *U { return nil }\n",
+        ),
+        ("b/use.go", "package b\n\nfunc Use() {\n\tx := New()\n\tx.Run()\n}\n"),
+        ("b/more.go", "package b\n\nfunc More() {\n\ty := New()\n\ty.Run()\n}\n"),
+    ];
+    let found = calls("sibling_results", &files);
+
+    for edge in [
+        "proj.a.use.Use -CALLS-> proj.a.new.T.Run [exact]",
+        "proj.b.use.Use -CALLS-> proj.b.new.U.Run [exact]",
+        "proj.b.more.More -CALLS-> proj.b.new.U.Run [exact]",
+    ] {
+        assert!(has(&found, edge), "{edge}: {:?}", edges(&found));
+    }
+}
+
+// A factory in a chain is its package's function of that name: not a
+// method of it, nor a subpackage's (#3950 review).
+
+#[test]
+fn a_factory_in_a_chain_is_its_package_s_function_by_name() {
+    let files = [
+        (
+            "q/f.go",
+            "package q\n\ntype T struct{}\n\nfunc (t *T) Run() {}\n\n\
+             func Factory() *T { return &T{} }\n\n\
+             type W struct{}\n\nfunc (w *W) Run() {}\n\nfunc (w *W) Factory() *W { return w }\n",
+        ),
+        (
+            "q/use.go",
+            "package q\n\nfunc Use() {\n\tFactory().Run()\n}\n",
+        ),
+        (
+            "q/sub/f.go",
+            "package sub\n\ntype V struct{}\n\nfunc (v *V) Run() {}\n\n\
+             func Factory() *V { return &V{} }\n",
+        ),
+    ];
+    let found = calls("factory_suffix", &files);
+
+    assert!(
+        has(&found, "proj.q.use.Use -CALLS-> proj.q.f.T.Run [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(!edges(&found)
+        .iter()
+        .any(|edge| edge.starts_with("proj.q.use.Use")
+            && (edge.contains("V.Run") || edge.contains("W.Run"))));
+}
+
+// Each block's `x := x.Next()` reads the enclosing block's `x`, whose type
+// is inferred once per caller (#3950 review).
+
+/// `depth` blocks nested in one function, each redeclaring `x` from the
+/// enclosing block's `x` and marking it: `x` is `T<depth>` in block `depth`.
+fn nested_redeclarations(depth: usize) -> String {
+    let mut text = String::from("package n\n\n");
+    for level in 0..=depth {
+        text.push_str(&format!(
+            "type T{level} struct{{}}\n\nfunc (T{level}) Next() T{} {{ return T{}{{}} }}\n\n\
+             func (T{level}) Mark() {{}}\n\n",
+            level + 1,
+            level + 1
+        ));
+    }
+    text.push_str("func Walk() {\n\tx := T0{}\n\tx.Mark()\n");
+    for level in 1..=depth {
+        let indent = "\t".repeat(level);
+        text.push_str(&format!(
+            "{indent}{{\n{indent}\tx := x.Next()\n{indent}\tx.Mark()\n"
+        ));
+    }
+    for level in (1..=depth).rev() {
+        text.push_str(&format!("{}}}\n", "\t".repeat(level)));
+    }
+    text.push_str("}\n");
+    text
+}
+
+#[test]
+fn each_nested_redeclaration_reads_the_enclosing_one() {
+    let depth = 40;
+    let text = nested_redeclarations(depth);
+    let found = calls("nested", &[("n/n.go", text.as_str())]);
+
+    for level in 0..=depth {
+        let edge = format!("proj.n.n.Walk -CALLS-> proj.n.n.T{level}.Mark [exact]");
+        assert!(has(&found, &edge), "{edge}: {:?}", edges(&found));
+    }
+}
+
+// Two builds' copies of one method on a shared type: the second is `T.M@3`,
+// found at its declaration, where the pass looks a body's caller up, so each
+// body's calls are its own copy's (#3951, Python's #3952).
+
+#[test]
+fn each_build_s_copy_of_a_receiver_method_calls_out_of_its_own_body() {
+    let found = calls(
+        "variant_receiver_bodies",
+        &[
+            (
+                "p/t.go",
+                "package p\n\ntype T struct{}\n\nfunc a() {}\n\nfunc b() {}\n",
+            ),
+            ("p/m_linux.go", "package p\n\nfunc (T) M() {\n\ta()\n}\n"),
+            ("p/m_windows.go", "package p\n\nfunc (T) M() {\n\tb()\n}\n"),
+        ],
+    );
+
+    let method_calls: BTreeSet<String> = edges(&found)
+        .into_iter()
+        .filter(|edge| edge.starts_with("proj.p.t.T.M"))
+        .collect();
+    assert_eq!(
+        method_calls,
+        BTreeSet::from([
+            "proj.p.t.T.M -CALLS-> proj.p.t.a [exact]".to_owned(),
+            "proj.p.t.T.M@3 -CALLS-> proj.p.t.b [exact]".to_owned(),
+        ])
+    );
+}
+
+// A Python method `Util.Helper` of `Core/__init__.py`, walked after
+// `Core/Util.go`, is `proj.Core.Util.Helper@2` beside Go's `func Helper`: a
+// namesake in another language, no variant of Go's function, so a bare
+// `Helper()` calls Go's alone, exactly (#3954).
+
+#[test]
+fn a_bare_call_takes_go_s_function_not_another_language_s_variant_of_it() {
+    let files = [
+        (
+            "Core/Util.go",
+            "package util\n\nfunc Helper() {}\n\nfunc Use() {\n\tHelper()\n}\n",
+        ),
+        (
+            "Core/x.go",
+            "package util\n\nfunc Other() {\n\tHelper()\n}\n",
+        ),
+    ];
+    let held = [("proj.Core.Util.Helper@2", "Method")];
+
+    let found = calls_holding(1, "held_variant", &files, &SiteFacts::default(), &held);
+
+    let helper_calls: BTreeSet<String> = edges(&found)
+        .into_iter()
+        .filter(|edge| edge.contains("-CALLS-> proj.Core.Util.Helper"))
+        .collect();
+    assert_eq!(
+        helper_calls,
+        BTreeSet::from([
+            "proj.Core.Util.Use -CALLS-> proj.Core.Util.Helper [exact]".to_owned(),
+            "proj.Core.x.Other -CALLS-> proj.Core.Util.Helper [exact]".to_owned(),
+        ])
+    );
+}
+
+// Python's `def M` of `Core/Util/T.py` holds `proj.Core.Util.T.M`, and each
+// build's `M` on Go's `T` takes a variant of it: a call `t.M()` bound to the
+// Python function takes Go's label and fans out over both of Go's builds, as
+// it does with no holder, and never reaches the Python function (#3954).
+
+#[test]
+fn two_builds_methods_beside_another_language_s_holder_both_take_the_call() {
+    let files = [
+        (
+            "Core/Util.go",
+            "package util\n\ntype T struct{}\n\nfunc Use(t T) {\n\tt.M()\n}\n",
+        ),
+        (
+            "Core/t_linux.go",
+            "//go:build linux\n\npackage util\n\nfunc (T) M() {}\n",
+        ),
+        (
+            "Core/t_windows.go",
+            "//go:build windows\n\npackage util\n\nfunc (T) M() {}\n",
+        ),
+    ];
+    let held = [("proj.Core.Util.T.M", "Function")];
+
+    let found = calls_holding(1, "held_builds", &files, &SiteFacts::default(), &held);
+    let alone = calls("held_builds_alone", &files);
+
+    // Each end and verdict, the target without its marker: with no holder
+    // one build keeps the plain name the Python function holds beside them.
+    let method_calls = |found: &Calls| -> Vec<(String, String, String)> {
+        let mut calls: Vec<(String, String, String)> = rows(found)
+            .into_iter()
+            .filter(|row| row.start.1 == "proj.Core.Util.Use" && row.rel_type == "CALLS")
+            .map(|row| {
+                (
+                    row.end.0.to_owned(),
+                    natural(&row.end.1).to_owned(),
+                    text(row, "resolution").unwrap_or_default(),
+                )
+            })
+            .collect();
+        calls.sort();
+        calls
+    };
+    let held_targets: BTreeSet<String> = rows(&found)
+        .into_iter()
+        .filter(|row| row.start.1 == "proj.Core.Util.Use")
+        .map(|row| row.end.1.clone())
+        .collect();
+    assert_eq!(held_targets.len(), 2, "{held_targets:?}");
+    assert!(!held_targets.contains("proj.Core.Util.T.M"));
+    assert_eq!(method_calls(&found), method_calls(&alone));
+}
+
+// A C# class `T` of `namespace Util` holds `proj.Core.Util.T`, so Go's
+// `type T` is `T@3`: a literal or a conversion builds Go's own class alone,
+// exactly, not the C# class as an overload of it (#3954).
+
+#[test]
+fn a_go_class_beside_another_language_s_class_is_built_alone() {
+    let files = [(
+        "Core/Util.go",
+        "package util\n\ntype T struct{}\n\nfunc Use() {\n\t_ = T{}\n\t_ = T(struct{}{})\n}\n",
+    )];
+    let held = [("proj.Core.Util.T", "Class")];
+
+    let found = calls_holding(1, "held_class", &files, &SiteFacts::default(), &held);
+
+    let built: BTreeSet<String> = edges(&found)
+        .into_iter()
+        .filter(|edge| edge.contains("-INSTANTIATES-> "))
+        .collect();
+    assert_eq!(
+        built,
+        BTreeSet::from([
+            "proj.Core.Util.Use -INSTANTIATES-> proj.Core.Util.T@3 [exact]".to_owned()
+        ])
+    );
+}
+
+// A Python method `Util.Helper` of `Core.py`, walked first, holds
+// `proj.Core.Util.Helper`, and Go's `func Helper(f func())` is `Helper@3`:
+// the callback a Go call passes binds Go's parameter, which Go's function
+// invokes, so the flow lands on Go's `Helper@3` (#3954).
+
+#[test]
+fn a_callback_passed_to_go_s_variant_of_a_held_name_lands_where_it_is_invoked() {
+    let files = [(
+        "Core/Util.go",
+        "package util\n\nfunc Helper(f func()) {\n\tf()\n}\n\nfunc cb() {}\n\n\
+         func Use() {\n\tHelper(cb)\n}\n",
+    )];
+    let held = [("proj.Core.Util.Helper", "Method")];
+
+    let found = calls_holding(1, "held_flow", &files, &SiteFacts::default(), &held);
+
+    let found_edges = edges(&found);
+    assert!(
+        found_edges
+            .contains(&"proj.Core.Util.Helper@3 -CALLS-> proj.Core.Util.cb [exact]".to_owned()),
+        "{found_edges:?}"
+    );
+    assert!(!found_edges
+        .iter()
+        .any(|edge| edge.starts_with("proj.Core.Util.Helper -")));
 }

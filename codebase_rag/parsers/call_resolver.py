@@ -11,7 +11,7 @@ from tree_sitter import Node
 
 from .. import constants as cs
 from .. import logs as ls
-from ..language_spec import get_language_for_extension
+from ..language_spec import get_indexed_language, get_language_for_extension
 from ..types_defs import (
     CppOperatorSignature,
     FunctionRegistryTrieProtocol,
@@ -365,14 +365,6 @@ def _binds_identifier(target: Node, name: str) -> bool:
             return True
         stack.extend(node.named_children)
     return False
-
-
-def _file_language(suffix: str) -> cs.SupportedLanguage | None:
-    # `.ipynb` maps to no grammar, but the only notebooks that become modules
-    # are Python ones, whose cells are parsed as Python (issue #2480).
-    if suffix == cs.EXT_IPYNB:
-        return cs.SupportedLanguage.PYTHON
-    return get_language_for_extension(suffix)
 
 
 class CallResolver:
@@ -6311,10 +6303,10 @@ class CallResolver:
         if (
             rehydrated := self.rehydrated_definition_paths.get(definition_qn)
         ) is not None:
-            return _file_language(PurePath(rehydrated).suffix)
+            return get_indexed_language(PurePath(rehydrated).suffix)
         modules = self.type_inference.module_qn_to_file_path
         if (path := modules.get(module_qn)) is not None:
-            return _file_language(path.suffix)
+            return get_indexed_language(path.suffix)
         return self._module_language(module_qn)
 
     def _module_language(self, qualified_name: str) -> cs.SupportedLanguage | None:
@@ -6329,13 +6321,13 @@ class CallResolver:
         language: cs.SupportedLanguage | None = None
         while probe:
             if (path := modules.get(probe)) is not None:
-                language = _file_language(path.suffix)
+                language = get_indexed_language(path.suffix)
                 break
             # An incremental run only re-parses changed files, so an
             # unchanged module is absent above; its definitions carry the
             # file path recorded on their graph nodes instead.
             if (rehydrated := self.rehydrated_definition_paths.get(probe)) is not None:
-                language = _file_language(PurePath(rehydrated).suffix)
+                language = get_indexed_language(PurePath(rehydrated).suffix)
                 break
             if cs.SEPARATOR_DOT not in probe:
                 break
@@ -8334,7 +8326,7 @@ class CallResolver:
         modules = self.type_inference.module_qn_to_file_path
         return any(
             (path := modules.get(self._parent_qn(qn))) is not None
-            and _file_language(path.suffix) == cs.SupportedLanguage.DART
+            and get_indexed_language(path.suffix) == cs.SupportedLanguage.DART
             for qn in self.function_registry.find_ending_with(name)
         )
 

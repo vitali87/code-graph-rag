@@ -1229,6 +1229,11 @@ class FunctionIngestMixin:
         is guaranteed to be in the registry.  Returns the number of
         methods that were ingested.
         """
+        # After every file's own pass: what it registers is C++'s (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.CPP):
+            return self._resolve_deferred_cpp_methods()
+
+    def _resolve_deferred_cpp_methods(self) -> int:
         deferred = getattr(self, "_deferred_cpp_methods", None)
         if not deferred:
             return 0
@@ -1341,6 +1346,11 @@ class FunctionIngestMixin:
         type recovery destroyed); otherwise it is dropped as a macro
         invocation. Returns the number registered.
         """
+        # After every file's own pass: what it registers is C++'s (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.CPP):
+            return self._resolve_deferred_cpp_artifacts()
+
+    def _resolve_deferred_cpp_artifacts(self) -> int:
         deferred = self._deferred_cpp_artifacts
         registered = sum(
             1 for entry in deferred if self._resolve_one_cpp_artifact(entry)
@@ -1358,6 +1368,11 @@ class FunctionIngestMixin:
         dropped so calls and dead-code see one node per function. Returns
         the number registered.
         """
+        # After every file's own pass: what it registers is C++'s (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.CPP):
+            return self._resolve_deferred_cpp_prototypes()
+
+    def _resolve_deferred_cpp_prototypes(self) -> int:
         deferred = self._deferred_cpp_prototypes
         registered = 0
         for entry in deferred:
@@ -1494,7 +1509,10 @@ class FunctionIngestMixin:
         # and DEFINES_METHOD parent anchored to the real type node, not a phantom
         # under the method's own module.
         same_file = f"{module_qn}{cs.SEPARATOR_DOT}{receiver_type}"
-        if self.function_registry.get(same_file) is not None:
+        if (
+            self.function_registry.get(same_file) is not None
+            and self._go_type_module(same_file) == module_qn
+        ):
             return same_file
         method_file = self.module_qn_to_file_path.get(module_qn)
         visible = sorted(
@@ -1502,7 +1520,7 @@ class FunctionIngestMixin:
             for qn in self.simple_name_lookup.get(receiver_type, set())
             if self.function_registry.get(qn) in _GO_TYPE_NODE_TYPES
             and self._go_type_visible_from(
-                qn.rsplit(cs.SEPARATOR_DOT, 1)[0], module_qn, method_file
+                self._go_type_module(qn), module_qn, method_file
             )
         )
         if len(visible) > 1:
@@ -1519,9 +1537,28 @@ class FunctionIngestMixin:
             visible = building or visible
         return visible[0] if visible else same_file
 
+    def _go_type_module(self, type_qn: str) -> str:
+        # The module whose file the visibility checks read: the type's qn's
+        # parent, as Go declares types at a package's top level, unless
+        # another language declared it. A C# class `proj.Core.Util.T` of
+        # `namespace Util` in `Core.cs` sits under Go's module
+        # `proj.Core.Util` (`Core/Util.go`) and is `Core.cs`'s all the same,
+        # so it takes no Go method there (#3944).
+        derived = type_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
+        owner = self.class_owner_module.get(type_qn)
+        if owner is None or owner == derived:
+            return derived
+        owner_file = self.module_qn_to_file_path.get(owner)
+        if (
+            owner_file is not None
+            and get_language_for_extension(owner_file.suffix) != cs.SupportedLanguage.GO
+        ):
+            return owner
+        return derived
+
     def _go_type_rel_file(self, type_qn: str) -> str:
         return go_utils.rel_file(
-            self.module_qn_to_file_path.get(type_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]),
+            self.module_qn_to_file_path.get(self._go_type_module(type_qn)),
             self.repo_path,
         )
 
@@ -1575,6 +1612,11 @@ class FunctionIngestMixin:
         to the actual node label (``Class`` for structs, ``Type`` for defined
         types, ``Interface`` for interfaces). Returns the number ingested.
         """
+        # After every file's own pass: what it registers is Go's (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.GO):
+            return self._resolve_deferred_go_methods()
+
+    def _resolve_deferred_go_methods(self) -> int:
         deferred = getattr(self, "_deferred_go_methods", None)
         if not deferred:
             return 0
@@ -1609,14 +1651,21 @@ class FunctionIngestMixin:
                 parameter_type_sink=self.pending_parameter_types,
             )
             if method_qn is not None:
+                location = FunctionLocation(
+                    label=cs.NodeLabel.METHOD.value,
+                    qualified_name=method_qn,
+                    container_qn=container_qn,
+                )
+                # Keyed at the declaration as well, as a plain function is:
+                # the call pass and a type declared in the body find their
+                # method there. Rebuilt from the receiver instead, a second
+                # build's copy (`T.M@3`) was taken for the first's `T.M`
+                # (issue #3951).
+                self.function_locations[
+                    function_span_key(entry.module_qn, entry.method_node)
+                ] = location
                 self._register_go_name_alias(
-                    entry.module_qn,
-                    entry.method_node,
-                    FunctionLocation(
-                        label=cs.NodeLabel.METHOD.value,
-                        qualified_name=method_qn,
-                        container_qn=container_qn,
-                    ),
+                    entry.module_qn, entry.method_node, location
                 )
                 rel_file = go_utils.rel_file(entry.file_path, self.repo_path)
                 self.go_methods[method_qn] = go_interfaces.GoMethodSpec(
@@ -2704,7 +2753,11 @@ class FunctionIngestMixin:
         # (module.Type.Method); identity resolution alone gives the
         # receiver-dropping module.Method, a phantom, so a local type
         # declared in the method body would fall back to the module instead
-        # of its true lexical parent.
+        # of its true lexical parent. The method registers only after every
+        # file, so the span carries the parent to the deferred link, which
+        # reads the method's own record: a second build's copy (`T.M@3`),
+        # and a receiver type in a file parsed later than this one, are
+        # beyond the name rebuilt here (issue #3951).
         if (
             language == cs.SupportedLanguage.GO
             and go_utils.is_receiver_method(current)
@@ -2716,7 +2769,7 @@ class FunctionIngestMixin:
             return (
                 cs.NodeLabel.METHOD,
                 f"{container_qn}{cs.SEPARATOR_DOT}{method_name}",
-                None,
+                function_span_key(module_qn, current),
             )
         # Reuse the enclosing function's REGISTERED identity when its span is
         # claimed: structural re-derivation produces the pre-claim qn (an

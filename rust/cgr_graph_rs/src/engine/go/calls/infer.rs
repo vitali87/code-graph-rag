@@ -4,7 +4,9 @@
 //! their written types, and the span bindings that tell two declarations of
 //! one name apart. Every walk keeps a stack of its own.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use tree_sitter::Node;
 
@@ -183,11 +185,27 @@ pub type Declared<'t> = ((usize, usize), Node<'t>);
 pub struct Bindings<'t> {
     pub map: HashMap<String, Vec<Declared<'t>>>,
     pub order: Vec<String>,
+    /// Each name's declarations (`_declarations`), worked out at its first
+    /// ask: every RHS that reads a redeclared name asks again.
+    declared: RefCell<HashMap<String, Rc<[Declared<'t>]>>>,
 }
 
 impl<'t> Bindings<'t> {
     pub fn get(&self, name: &str) -> Option<&Vec<((usize, usize), Node<'t>)>> {
         self.map.get(name)
+    }
+
+    /// `_declarations(bindings[name])`.
+    fn declarations(&self, name: &str) -> Rc<[Declared<'t>]> {
+        if let Some(found) = self.declared.borrow().get(name) {
+            return Rc::clone(found);
+        }
+        let found: Rc<[Declared<'t>]> =
+            declarations(self.get(name).map_or(&[], Vec::as_slice)).into();
+        self.declared
+            .borrow_mut()
+            .insert(name.to_owned(), Rc::clone(&found));
+        found
     }
 }
 
@@ -518,28 +536,53 @@ fn bound_types(left: Node<'_>, slots: &Slots, source: &[u8]) -> Vec<(String, Str
 fn declarations<'t>(found: &[((usize, usize), Node<'t>)]) -> Vec<((usize, usize), Node<'t>)> {
     let mut sorted: Vec<((usize, usize), Node<'t>)> = found.to_vec();
     sorted.sort_by_key(|(_, declaration)| declaration.start_byte());
-    let mut scopes: Vec<usize> = Vec::new();
+    let mut scopes: HashSet<usize> = HashSet::new();
     let mut out = Vec::new();
     for (span, declaration) in sorted {
         let Some(scope) = binding_scope(declaration) else {
             continue;
         };
-        if scopes.contains(&scope.id()) {
-            continue;
+        if scopes.insert(scope.id()) {
+            out.push((span, declaration));
         }
-        scopes.push(scope.id());
-        out.push((span, declaration));
     }
     out
 }
 
-/// What a value is built as, for a span binding (`value_type`).
+/// What a value is built as, for a span binding (`value_type`), with the
+/// types already inferred for the caller's declarations.
 pub trait ValueType {
     fn value_type(&self, value: Node<'_>) -> Option<String>;
     fn span_type(&self, type_name: &str) -> String;
+    fn declared_types(&self) -> &DeclaredTypes;
 }
 
+/// The type inferred for each declaration of a caller, by its node and the
+/// name: `x := x.Next()` in a nested block reads the enclosing block's `x`,
+/// so without it each declaration infers every one above it again.
+#[derive(Default)]
+pub struct DeclaredTypes(RefCell<HashMap<(usize, String), Option<String>>>);
+
 fn declared_type(
+    declaration: Node<'_>,
+    name: &str,
+    typer: &dyn ValueType,
+    source: &[u8],
+) -> Option<String> {
+    let key = (declaration.id(), name.to_owned());
+    if let Some(found) = typer.declared_types().0.borrow().get(&key) {
+        return found.clone();
+    }
+    let found = infer_declared_type(declaration, name, typer, source);
+    typer
+        .declared_types()
+        .0
+        .borrow_mut()
+        .insert(key, found.clone());
+    found
+}
+
+fn infer_declared_type(
     declaration: Node<'_>,
     name: &str,
     typer: &dyn ValueType,
@@ -573,12 +616,12 @@ pub fn declared_type_at(
     typer: &dyn ValueType,
     source: &[u8],
 ) -> Option<String> {
-    let found = declarations(bindings.get(name).map_or(&[], Vec::as_slice));
+    let found = bindings.declarations(name);
     if found.len() < 2 {
         return None;
     }
     let mut best: Option<(usize, Node<'_>)> = None;
-    for (span, declaration) in &found {
+    for (span, declaration) in found.iter() {
         if span.0 <= point && point < span.1 && best.is_none_or(|(start, _)| span.0 > start) {
             best = Some((span.0, *declaration));
         }
@@ -630,9 +673,13 @@ fn without(scope: (usize, usize), mut holes: Vec<(usize, usize)>) -> Vec<(usize,
 }
 
 /// `local_span_bindings`: the range variables' bindings and the
-/// redeclared names' bindings.
-pub fn span_bindings(caller: Node<'_>, typer: &dyn ValueType, source: &[u8]) -> Vec<SpanBinding> {
-    let bindings = local_bindings(caller, source);
+/// redeclared names' bindings, over the caller's `bindings`.
+pub fn span_bindings(
+    caller: Node<'_>,
+    bindings: &Bindings<'_>,
+    typer: &dyn ValueType,
+    source: &[u8],
+) -> Vec<SpanBinding> {
     let mut spans: Vec<SpanBinding> = Vec::new();
     // range_span_bindings
     if let Some(body) = field(caller, FIELD_BODY) {
@@ -643,7 +690,7 @@ pub fn span_bindings(caller: Node<'_>, typer: &dyn ValueType, source: &[u8]) -> 
             let (Some(left), Some(parent)) = (field(clause, FIELD_LEFT), clause.parent()) else {
                 continue;
             };
-            let slots = ranged_slots(clause, &bindings, source).unwrap_or((None, None));
+            let slots = ranged_slots(clause, bindings, source).unwrap_or((None, None));
             let scope = (clause.end_byte(), parent.end_byte());
             for (name, type_name) in bound_types(left, &slots, source) {
                 let shadows: Vec<((usize, usize), Node<'_>)> = bindings
@@ -669,8 +716,8 @@ pub fn span_bindings(caller: Node<'_>, typer: &dyn ValueType, source: &[u8]) -> 
         }
     }
     // redeclared_span_bindings, in the bindings' order.
-    for (name, found) in iter_in_walk_order(&bindings) {
-        let declared = declarations(found);
+    for (name, _) in iter_in_walk_order(bindings) {
+        let declared = bindings.declarations(name);
         if declared.len() < 2 {
             continue;
         }

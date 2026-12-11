@@ -3826,6 +3826,12 @@ class CallProcessor:
                 names.append(name)
         return tuple(names)
 
+    @property
+    def declares_string_calls(self) -> bool:
+        """Whether the repository declares `[[string_calls]]` dispatchers,
+        whose edges only this pass emits."""
+        return bool(self._string_call_specs)
+
     def reset_resolution_caches(self) -> None:
         self._resolver.reset_resolution_caches()
         self._resolver.type_inference.reset_semantic_join_memos()
@@ -3854,6 +3860,22 @@ class CallProcessor:
         language: cs.SupportedLanguage,
         queries: Mapping[cs.SupportedLanguage, LanguageQueries],
         func_class_captures_cache: dict[Path, dict] | None = None,
+    ) -> None:
+        # A callee fans out only over the same-named definitions of the
+        # caller's own language family: a Go `Helper()` never runs the Python
+        # method that took `Helper@2` beside it (issue #3954).
+        with self._resolver.function_registry.in_language(language):
+            self._process_calls_in_file(
+                file_path, root_node, language, queries, func_class_captures_cache
+            )
+
+    def _process_calls_in_file(
+        self,
+        file_path: Path,
+        root_node: Node,
+        language: cs.SupportedLanguage,
+        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+        func_class_captures_cache: dict[Path, dict] | None,
     ) -> None:
         relative_path = cached_relative_path(file_path, self.repo_path)
         logger.debug(ls.CALL_PROCESSING_FILE, path=relative_path)
@@ -10220,7 +10242,8 @@ class CallProcessor:
         call_name: str,
         callee_info: tuple[str, str],
     ) -> None:
-        callee_type, callee_qn = callee_info
+        callee_type, callee_qn = self._own_family_callee(callee_info)
+        defined_qn = self._defined_qn(callee_qn)
 
         if ctx.language == cs.SupportedLanguage.CSHARP:
             self._record_csharp_cross_module_use(ctx.module_qn, callee_qn)
@@ -10228,9 +10251,9 @@ class CallProcessor:
         if (
             ctx.language == cs.SupportedLanguage.DART
             and callee_type != cs.NodeLabel.CLASS
-            and callee_qn in self._resolver.type_inference.dart_constructor_qns
+            and defined_qn in self._resolver.type_inference.dart_constructor_qns
         ):
-            self._instantiate_dart_named_ctor_owner(ctx, callee_qn)
+            self._instantiate_dart_named_ctor_owner(ctx, defined_qn)
 
         if (
             ctx.language == cs.SupportedLanguage.CPP
@@ -10270,7 +10293,7 @@ class CallProcessor:
         if ctx.is_flow_lang:
             self._collect_callable_flow(
                 call_node,
-                callee_qn,
+                defined_qn,
                 ctx.caller_qn,
                 ctx.caller_params,
                 ctx.module_qn,
@@ -10300,6 +10323,30 @@ class CallProcessor:
                 caller_node=ctx.py_caller,
             )
         self._ingest_first_party_call(ctx, call_node, call_name, callee_type, callee_qn)
+
+    def _own_family_callee(self, callee: tuple[str, str]) -> tuple[str, str]:
+        # A name resolves to whatever holds it, and another language's
+        # definition can hold the natural name of the caller's own: Go's
+        # `Helper()` beside a C# class `Helper` of `namespace Util` binds the
+        # class, whose `@line` variant Go's function is (issue #3954). The
+        # call means its own family's definitions, so it takes their label,
+        # or it would be read as constructing the class. It keeps the
+        # natural name: `variants` answers it with every one of them, where
+        # the first's own name answers that one alone and drops a second
+        # build's method or a Python redefinition (PR #3956 review).
+        registry = self._resolver.function_registry
+        own = registry.variants(callee[1])
+        if callee[1] in own or (kind := registry.get(own[0])) is None:
+            return callee
+        return cs.NodeLabel(kind.value), callee[1]
+
+    def _defined_qn(self, callee_qn: str) -> str:
+        # The definition a call bound by `callee_qn` names, for what is read
+        # under one definition (its callable parameters, a flag): the callee
+        # itself, or, where `_own_family_callee` kept a natural name another
+        # language holds, its own family's first definition, as the natural
+        # name is the first with no holder (PR #3956 review).
+        return self._resolver.function_registry.variants(callee_qn)[0]
 
     def _instantiate_dart_named_ctor_owner(
         self, ctx: _CallScanContext, callee_qn: str
@@ -10386,7 +10433,9 @@ class CallProcessor:
             ctx.is_js_ts
             and ctx.class_context
             and call_name.startswith(cs.JS_THIS_CALL_PREFIX)
-            and self._resolver.function_registry.is_abstract(callee_qn)
+            and self._resolver.function_registry.is_abstract(
+                self._defined_qn(callee_qn)
+            )
             and self._js_this_is_class_instance(call_node)
         ):
             # `this.m()` bound to an `abstract m()` declaration (issue #2524)
@@ -10401,7 +10450,7 @@ class CallProcessor:
             self._ingest_callable_param_calls(
                 call_node,
                 callee_type,
-                callee_qn,
+                self._defined_qn(callee_qn),
                 ctx.module_qn,
                 ctx.local_var_types,
                 ctx.class_context,
@@ -10593,8 +10642,16 @@ class CallProcessor:
                 cs.RelationshipType.INSTANTIATES,
                 (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, class_variant),
             )
+        # Every constructor is looked up under a class variant's own name:
+        # the callee may be the natural name another language holds, with
+        # no member of the caller's class under it (PR #3956 review).
+        classes = [
+            variant
+            for variant in class_variants
+            if self._resolver.function_registry.get(variant) in (None, NodeType.CLASS)
+        ]
         if ctx.language == cs.SupportedLanguage.JULIA:
-            self._emit_julia_construction_calls(ctx, callee_qn, julia_fn_variants)
+            self._emit_julia_construction_calls(ctx, classes, julia_fn_variants)
             return None
         if ctx.language in (
             cs.SupportedLanguage.JAVA,
@@ -10621,7 +10678,14 @@ class CallProcessor:
             # A PHP `new X(...)` runs `__construct`, X's own or, when X
             # declares none, the one it inherits (issue #2466). Case folds,
             # including a `__CONSTRUCT` the trie would skip (issue #3117).
-            return self._resolver.php_constructor(callee_qn)
+            return self._each_constructor(
+                ctx,
+                [
+                    ctor
+                    for variant in classes
+                    if (ctor := self._resolver.php_constructor(variant)) is not None
+                ],
+            )
         # A JS/TS `new X(...)` runs X's `constructor` method (leaf name
         # `constructor`, not Python's `__init__`); redirect the CALLS
         # edge there so an explicitly-declared constructor is reachable.
@@ -10630,15 +10694,39 @@ class CallProcessor:
             if ctx.language in cs.JS_TS_LANGUAGES
             else cs.PY_METHOD_INIT
         )
-        init_qn = f"{callee_qn}{cs.SEPARATOR_DOT}{ctor_member}"
-        if init_qn not in self._resolver.function_registry:
-            return None
-        return (cs.NodeLabel.METHOD, init_qn)
+        return self._each_constructor(
+            ctx,
+            [
+                (cs.NodeLabel.METHOD, init_qn)
+                for variant in classes
+                if (init_qn := f"{variant}{cs.SEPARATOR_DOT}{ctor_member}")
+                in self._resolver.function_registry
+            ],
+        )
+
+    def _each_constructor(
+        self, ctx: _CallScanContext, ctors: list[tuple[str, str]]
+    ) -> tuple[str, str] | None:
+        # One constructor is the call's callee from here on, as it always
+        # was. Same-named classes each run their own, as Java's do (issue
+        # #2007): one call, several candidates, each an overload.
+        ctors = list(dict.fromkeys(ctors))
+        if len(ctors) < 2:
+            return ctors[0] if ctors else None
+        self._resolution = cs.EdgeResolution.OVERLOAD
+        for ctor_type, ctor_qn in ctors:
+            for variant in self._resolver.function_registry.variants(ctor_qn):
+                ctx.ensure_rel(
+                    ctx.caller_spec,
+                    cs.RelationshipType.CALLS,
+                    (ctor_type, cs.KEY_QUALIFIED_NAME, variant),
+                )
+        return None
 
     def _emit_julia_construction_calls(
         self,
         ctx: _CallScanContext,
-        callee_qn: str,
+        classes: list[str],
         fn_variants: list[tuple[NodeType, str]],
     ) -> None:
         # A shadowing free function wins, else the inner same-name
@@ -10659,8 +10747,9 @@ class CallProcessor:
             return
         ctor_edges = [
             (ctor_type, variant)
+            for class_qn in classes
             for ctor_type, ctor_qn in sorted(
-                self._resolver.java_constructor_targets(callee_qn)
+                self._resolver.java_constructor_targets(class_qn)
             )
             for variant in self._resolver.function_registry.variants(ctor_qn)
         ]
@@ -10861,8 +10950,9 @@ class CallProcessor:
             # sharing a natural name, not spellings of one callee, and
             # the span-gated probe already chose between them, so the
             # hedge that fans an ambiguous callee onto its twins would
-            # cross the block boundary here (issue #1061).
-            targets = [callee_qn]
+            # cross the block boundary here (issue #1061). The callee in its
+            # own family: another language may hold its name (#3954).
+            targets = [self._defined_qn(callee_qn)]
         if self._resolver.last_bound_member == callee_qn:
             # `a.go()` named a's own `go` through a's object literal; another
             # object's `go` shares its `@line` group, not its binding (#2763
@@ -14284,12 +14374,15 @@ class CallProcessor:
             if not invoked or (func_type := registry.get(func_qn)) is None:
                 continue
             source_spec = (func_type, cs.KEY_QUALIFIED_NAME, func_qn)
-            for param_name in invoked:
-                self._emit_bound_target_calls(
-                    source_spec,
-                    bindings.get((func_qn, param_name), ()),
-                    self._param_invocation_sites(invocations, func_qn, param_name),
-                )
+            # After every file's walk: the invoking function's language is
+            # the one whose variants a bound callable fans out over (#3954).
+            with registry.in_language_of(func_qn):
+                for param_name in invoked:
+                    self._emit_bound_target_calls(
+                        source_spec,
+                        bindings.get((func_qn, param_name), ()),
+                        self._param_invocation_sites(invocations, func_qn, param_name),
+                    )
 
     def _emit_bound_target_calls(
         self,

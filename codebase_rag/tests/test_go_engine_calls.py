@@ -22,22 +22,29 @@ for them.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, go_engine, index_engine
+from codebase_rag.canonical_graph import canonical
 from codebase_rag.capture import ALL_ENABLED
 from codebase_rag.config import settings
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.index_engine import parse_index_engine
+from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.go_frontend import go_frontend_available
+from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
 from codebase_rag.tests.test_engine_go import _go_snippets
-from codebase_rag.tests.test_go_engine_index import _write
+from codebase_rag.tests.test_go_engine_index import _embedded_graph, _write
 from codebase_rag.tests.test_go_engine_interfaces import (
     Indexed,
     _assert_same,
@@ -52,6 +59,25 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CHILD_TIMEOUT_SECONDS = 300
 _GO_TYPES_MODULE = "module example.com/m\n\ngo 1.22\n"
 _UNFETCHED = "yaml"
+
+
+def _nested_redeclarations(depth: int) -> str:
+    """`depth` blocks nested in one function, each redeclaring `x` from the
+    enclosing block's `x`: `x` is `T<n>` in block `n`."""
+    parts = ["package n\n\n"]
+    for n in range(depth + 1):
+        parts.append(
+            f"type T{n} struct{{}}\n\nfunc (T{n}) Next() T{n + 1} "
+            f"{{ return T{n + 1}{{}} }}\n\nfunc (T{n}) Mark() {{}}\n\n"
+        )
+    parts.append("func Walk() {\n\tx := T0{}\n\tx.Mark()\n")
+    for n in range(1, depth + 1):
+        indent = "\t" * n
+        parts.append(f"{indent}{{\n{indent}\tx := x.Next()\n{indent}\tx.Mark()\n")
+    parts.extend("\t" * n + "}\n" for n in range(depth, 0, -1))
+    parts.append("}\n")
+    return "".join(parts)
+
 
 CALL_CORNERS: dict[str, dict[str, str]] = {
     "bare_never_method": {
@@ -257,6 +283,45 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
         ),
         "Core/x.go": "package util\n\nfunc Other() {\n\tHelper()\n\tf := Helper\n\tf()\n}\n",
     },
+    # Each block's `x := x.Next()` reads the enclosing block's `x`, whose
+    # type is inferred once per caller (PR #3950 review).
+    "nested_redeclarations": {"n/n.go": _nested_redeclarations(8)},
+    # A sibling file's result types each package's local, from the one
+    # table of free functions a run builds (PR #3950 review).
+    "sibling_results": {
+        "a/new.go": (
+            "package a\n\ntype T struct{}\n\nfunc (t *T) Run() {}\n\n"
+            "func New() *T { return nil }\n"
+        ),
+        "a/use.go": "package a\n\nfunc Use() {\n\tx := New()\n\tx.Run()\n}\n",
+        "b/new.go": (
+            "package b\n\ntype U struct{}\n\nfunc (u *U) Run() {}\n\n"
+            "func New() *U { return nil }\n"
+        ),
+        "b/use.go": "package b\n\nfunc Use() {\n\tx := New()\n\tx.Run()\n}\n",
+    },
+    # A factory in a chain is its package's function of that name: not a
+    # method of it, nor a subpackage's (PR #3950 review).
+    "factory_suffix": {
+        "q/f.go": (
+            "package q\n\ntype T struct{}\n\nfunc (t *T) Run() {}\n\n"
+            "func Factory() *T { return &T{} }\n\ntype W struct{}\n\n"
+            "func (w *W) Run() {}\n\nfunc (w *W) Factory() *W { return w }\n"
+        ),
+        "q/use.go": "package q\n\nfunc Use() {\n\tFactory().Run()\n}\n",
+        "q/sub/f.go": (
+            "package sub\n\ntype V struct{}\n\nfunc (v *V) Run() {}\n\n"
+            "func Factory() *V { return &V{} }\n"
+        ),
+    },
+    # Two builds' bodies of one method on a shared type: the second is
+    # `T.M@3`, recorded at its declaration as well as its name, so each
+    # body's calls are its own copy's (#3951, #3952).
+    "variant_receiver_bodies": {
+        "p/t.go": "package p\n\ntype T struct{}\n\nfunc a() {}\n\nfunc b() {}\n",
+        "p/m_linux.go": "package p\n\nfunc (T) M() {\n\ta()\n}\n",
+        "p/m_windows.go": "package p\n\nfunc (T) M() {\n\tb()\n}\n",
+    },
     # No method hangs off `T`: Python's receiver placement names them
     # otherwise than step 4's, which is step 4's to settle.
     "held_type": {
@@ -268,6 +333,21 @@ CALL_CORNERS: dict[str, dict[str, str]] = {
         ),
         "Core/x.go": "package util\n\nfunc Other() T { return T{N: 2} }\n",
     },
+}
+
+
+# A dispatcher `.cgr.toml` declares, naming a SQL routine and a Go function
+# in its first argument.
+STRING_DISPATCH: dict[str, str] = {
+    STRING_CALL_CONFIG: '[[string_calls]]\ncallee = "callProc"\narg_index = 0\n',
+    "db/app.sql": (
+        "CREATE FUNCTION app.refresh() RETURNS void AS $$ BEGIN END; $$ "
+        "LANGUAGE plpgsql;\n"
+    ),
+    "w/w.go": (
+        "package w\n\nfunc callProc(name string) {}\n\nfunc reload() {}\n\n"
+        'func Run() {\n\tcallProc("app.refresh")\n\tcallProc("reload")\n}\n'
+    ),
 }
 
 
@@ -338,7 +418,12 @@ class TestTheEnginesCallsArePythons:
         # The comparison above would pass on two empty passes: these do not.
         files = {
             f"{name}/{rel}": text
-            for name in ("bare_never_method", "dispatch", "callable_flow")
+            for name in (
+                "bare_never_method",
+                "dispatch",
+                "callable_flow",
+                "variant_receiver_bodies",
+            )
             for rel, text in CALL_CORNERS[name].items()
         }
         repo = _write(tmp_path / "repo", files)
@@ -367,6 +452,17 @@ class TestTheEnginesCallsArePythons:
             row[1] == f"{flow}.run" and row[4] == f"{flow}.greet"
             for row in found.flow_rows
         )
+        # Each build's copy of `T.M` calls out of its own body (#3951).
+        variants = "demo.variant_receiver_bodies.p.t"
+        assert {
+            (row[1], row[4])
+            for row in rows
+            if row[1].startswith(f"{variants}.T.M")
+            and row[2] == cs.RelationshipType.CALLS
+        } == {
+            (f"{variants}.T.M", f"{variants}.a"),
+            (f"{variants}.T.M@3", f"{variants}.b"),
+        }
 
     def test_on_every_go_snippet_the_tests_write(
         self, tmp_path: Path, called: Calls
@@ -510,6 +606,168 @@ class TestTheRunTakesTheEnginesCalls:
 
         (found,) = called.of(rust)
         assert all(file.callers for file in found.files)
+
+    def test_a_declared_string_dispatch_keeps_pythons_pass(
+        self, tmp_path: Path, called: Calls
+    ) -> None:
+        # Python's pass adds an edge to what a declared dispatcher names in a
+        # string beside the edge to the dispatcher; the engine has no such
+        # edge, so such a run walks Go's calls in Python (PR #3950 review).
+        repo = _write(tmp_path / "repo", STRING_DISPATCH)
+
+        python, rust = _both(repo, tmp_path)
+
+        caller = '"demo.w.w.Run"'
+        for routine in ('"demo.db.app.app.refresh"', '"demo.w.w.reload"'):
+            assert any(
+                "\tCALLS\t" in line and caller in line and routine in line
+                for line in python.graph
+            )
+        _assert_same(python, rust)
+        assert called.of(rust) == []
+
+    def test_a_file_it_cannot_read_again_is_marked_for_the_next_sync(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls
+    ) -> None:
+        # Read by the hash pass, out of reach by stage 7: its calls are
+        # missing, so its unchanged hash must not let the next sync skip it
+        # (PR #3950 review).
+        repo = _write(tmp_path / "repo", CALL_CORNERS["passed_sibling"])
+        _out_of_reach_at_stage_7(
+            monkeypatch, repo / "p" / "b.go", as_folder=True, back=True
+        )
+
+        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        hashes = json.loads(
+            (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                encoding=cs.ENCODING_UTF8
+            )
+        )
+        assert hashes["p/b.go"] == cs.HASH_CACHE_UNREADABLE
+        assert hashes["p/a.go"] != cs.HASH_CACHE_UNREADABLE
+        (found,) = called.of(rust)
+        assert found.unreadable == ["p/b.go"]
+        assert [file.path for file in found.files] == ["p/a.go"]
+
+    def test_a_file_gone_at_stage_7_and_back_is_read_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Back with the same bytes before the run ends, its hash would say
+        # it is unchanged and the next sync would leave its calls missing
+        # (PR #3950 review).
+        repo = _write(tmp_path / "repo", _CALLER_AND_CALLEE)
+        _out_of_reach_at_stage_7(
+            monkeypatch, repo / "p" / "b.go", as_folder=False, back=True
+        )
+
+        first, second = _two_syncs(repo, tmp_path / "rust")
+
+        assert first.hashes["p/b.go"] == cs.HASH_CACHE_UNREADABLE
+        assert _USE_CALLS_HELPER not in first.calls
+        assert _USE_CALLS_HELPER in second.calls
+        assert second.hashes["p/b.go"] != cs.HASH_CACHE_UNREADABLE
+
+    def test_a_file_gone_at_stage_7_for_good_is_deleted_by_the_next_sync(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The mark does not keep a file gone for good: the next sync
+        # reconciles the cache's names whatever their hashes hold.
+        repo = _write(tmp_path / "repo", _CALLER_AND_CALLEE)
+        _out_of_reach_at_stage_7(
+            monkeypatch, repo / "p" / "b.go", as_folder=False, back=False
+        )
+
+        first, second = _two_syncs(repo, tmp_path / "rust")
+
+        assert first.hashes["p/b.go"] == cs.HASH_CACHE_UNREADABLE
+        assert "p/b.go" not in second.hashes
+        assert not any('"demo.p.b' in line for line in second.graph)
+        assert any('"demo.p.a.helper"' in line for line in second.graph)
+
+
+# A caller in one file of a package and its callee in another.
+_CALLER_AND_CALLEE: dict[str, str] = {
+    "p/a.go": "package p\n\nfunc helper() {}\n",
+    "p/b.go": "package p\n\nfunc Use() {\n\thelper()\n}\n",
+}
+_USE_CALLS_HELPER = ("demo.p.b.Use", "demo.p.a.helper")
+
+
+def _out_of_reach_at_stage_7(
+    monkeypatch: pytest.MonkeyPatch, path: Path, *, as_folder: bool, back: bool
+) -> None:
+    """The first run's stage 7 finds `path` gone, or a folder in its place
+    when `as_folder`, and it is back with its bytes once stage 7 ends when
+    `back`. Only the first run's: `--engine-mode both` indexes the
+    repository again, and a later sync reads what is there."""
+    text = path.read_bytes()
+    real = GraphUpdater._run_go_calls_on_the_engine
+    taken: list[Path] = []
+
+    def out_of_reach(updater: GraphUpdater, paths: list[Path]) -> None:
+        if taken:
+            real(updater, paths)
+            return
+        taken.append(path)
+        path.unlink()
+        if as_folder:
+            path.mkdir()
+        try:
+            real(updater, paths)
+        finally:
+            if as_folder:
+                path.rmdir()
+            if back:
+                path.write_bytes(text)
+
+    monkeypatch.setattr(GraphUpdater, "_run_go_calls_on_the_engine", out_of_reach)
+
+
+class Synced(NamedTuple):
+    """What one sync left: the hash cache it published, its graph's CALLS
+    as (caller, callee), and the graph as lines."""
+
+    hashes: dict[str, str]
+    calls: set[tuple[str, str]]
+    graph: list[str]
+
+
+def _two_syncs(repo: Path, scratch: Path) -> tuple[Synced, Synced]:
+    """`repo` indexed afresh with Go on the engine, then synced again by a
+    new updater on the same graph and state, as `cgr` syncs it."""
+    parsers, queries = load_parsers()
+    if L.GO not in parsers:
+        pytest.skip("go parser not available")
+    synced: list[Synced] = []
+    with _embedded_graph(scratch / "graph.sqlite") as ingestor:
+        for force in (True, False):
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=_PROJECT,
+                skip_embeddings=True,
+                state_dir=scratch / "state",
+                index_engine=parse_index_engine(f"{L.GO}=rust"),
+            ).run(force=force)
+            export = json.loads(
+                json.dumps(ingestor.export_graph_to_dict(), ensure_ascii=False)
+            )
+            hashes = json.loads(
+                (scratch / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+            graph = canonical(export, repo)
+            calls = {
+                (fields[3].strip('"'), fields[5].strip('"'))
+                for line in graph
+                if (fields := line.split("\t"))[1] == cs.RelationshipType.CALLS
+            }
+            synced.append(Synced(hashes, calls, graph))
+    return synced[0], synced[1]
 
 
 def _engine_calls(repo: Path, threads: int) -> GoCallParts:

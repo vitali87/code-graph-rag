@@ -10,14 +10,17 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use crate::engine::go::builds::{all_of, any_of, decide, file_constraint, holds_wherever, Expr};
 use crate::engine::go::index::{is_test_file, stem, Location, MethodSpec};
 use crate::engine::go::interfaces::Signature as LinkSignature;
-use crate::engine::go::link::{strip_dup_marker, Link, Others};
+use crate::engine::go::link::strip_dup_marker;
 use crate::engine::merge::registry::{container_of, last_part};
 use crate::engine::merge::{Label, ProjectIndex};
+
+use super::resolve::{free_functions, protocol_impls, FreeFunctions};
+use super::CallInputs;
 
 pub(crate) const DOT: char = '.';
 pub(crate) const PATH_SEPARATOR: char = '/';
@@ -55,7 +58,9 @@ pub struct View<'a> {
     pub path_to_module: HashMap<String, String>,
     /// The modules of each folder (`_package_modules`).
     folder_modules: HashMap<String, Vec<String>>,
-    /// Each natural name's duplicates, the natural first (`variants`).
+    /// Each natural name's duplicates in Go's family, in registration
+    /// order (`variants` in `in_language(GO)`): the natural first when it is
+    /// Go's own, left out when another language holds it (#3954).
     variants: HashMap<String, Vec<String>>,
     /// Every registered name and every other language's, for the prefix
     /// lookups of the trie.
@@ -78,19 +83,26 @@ pub struct View<'a> {
     pub shadows: HashMap<String, HashSet<String>>,
     /// The constraints decided so far, per set of constraints.
     decided: Mutex<HashMap<BTreeSet<Expr>, Option<bool>>>,
+    /// The resolver's tables of the whole index, built at the first file
+    /// that asks and read by every file after (`free_functions`,
+    /// `protocol_impls`).
+    free_functions: OnceLock<FreeFunctions>,
+    protocol_impls: OnceLock<HashMap<String, String>>,
 }
 
 impl<'a> View<'a> {
-    pub fn new(
-        index: &'a ProjectIndex,
-        link: &'a Link,
-        root: &'a Path,
-        project: &'a str,
-        imports: &'a HashMap<String, HashMap<String, String>>,
-        others: &Others,
-        facts: &'a SiteFacts,
-        checked_files: &'a BTreeSet<String>,
-    ) -> View<'a> {
+    pub fn new(inputs: &CallInputs<'a>) -> View<'a> {
+        let CallInputs {
+            index,
+            link,
+            root,
+            project,
+            imports,
+            others,
+            facts,
+            checked_files,
+            io: _,
+        } = *inputs;
         let mut path_to_module = HashMap::new();
         let mut folder_modules: HashMap<String, Vec<String>> = HashMap::new();
         for (qn, module) in &index.modules {
@@ -100,17 +112,7 @@ impl<'a> View<'a> {
                 .or_default()
                 .push(qn.clone());
         }
-        let mut variants: HashMap<String, Vec<String>> = HashMap::new();
-        for entry in index.registry.registered() {
-            if entry.qualified_name != entry.natural {
-                let bucket = variants
-                    .entry(entry.natural.clone())
-                    .or_insert_with(|| vec![entry.natural.clone()]);
-                if !bucket.contains(&entry.qualified_name) {
-                    bucket.push(entry.qualified_name.clone());
-                }
-            }
-        }
+        let variants = go_variants(index);
         let mut sorted_names: Vec<String> = index.registry.labels().keys().cloned().collect();
         let mut other_labels: HashMap<String, Label> = HashMap::new();
         let mut other_named: HashMap<String, Vec<String>> = HashMap::new();
@@ -178,7 +180,19 @@ impl<'a> View<'a> {
                 .map(|(scope, names)| (scope.clone(), names.iter().cloned().collect()))
                 .collect(),
             decided: Mutex::new(HashMap::new()),
+            free_functions: OnceLock::new(),
+            protocol_impls: OnceLock::new(),
         }
+    }
+
+    /// Go's free functions by package and name, with their first results.
+    pub fn free_functions(&self) -> &FreeFunctions {
+        self.free_functions.get_or_init(|| free_functions(self))
+    }
+
+    /// The protocol each class implements by name.
+    pub fn protocol_impls(&self) -> &HashMap<String, String> {
+        self.protocol_impls.get_or_init(|| protocol_impls(self))
     }
 
     // The function registry.
@@ -206,23 +220,21 @@ impl<'a> View<'a> {
     /// dotted suffix matches whole trailing parts.
     pub fn ending_with(&self, suffix: &str) -> Vec<String> {
         if suffix.contains(DOT) {
-            let tail = format!("{DOT}{suffix}");
-            return self
-                .sorted_names
-                .iter()
-                .filter(|qn| qn.ends_with(&tail))
-                .cloned()
-                .collect();
+            return self.with_prefix_and_suffix("", suffix);
         }
-        let mut found: Vec<String> = self
-            .index
-            .registry
-            .named(suffix)
-            .chain(self.other_named.get(suffix).into_iter().flatten())
-            .cloned()
-            .collect();
+        let mut found: Vec<String> = self.named(suffix).cloned().collect();
         found.sort();
         found
+    }
+
+    /// The names found by `name` (`simple_name_lookup[name]`): every
+    /// registered name and other language's whose last part is `name`,
+    /// among others, unsorted.
+    fn named(&self, name: &str) -> impl Iterator<Item = &String> {
+        self.index
+            .registry
+            .named(name)
+            .chain(self.other_named.get(name).into_iter().flatten())
     }
 
     /// `find_with_prefix`: the names at or under `prefix`, part by part.
@@ -240,13 +252,23 @@ impl<'a> View<'a> {
             .collect()
     }
 
-    /// `find_with_prefix_and_suffix`.
+    /// `find_with_prefix_and_suffix`, sorted: a name ending with `.suffix`
+    /// has the suffix's last part as its own, so only the names found by
+    /// that part are read (`_find_with_prefix_and_suffix_indexed`), never
+    /// the whole package.
     pub fn with_prefix_and_suffix(&self, prefix: &str, suffix: &str) -> Vec<String> {
         let tail = format!("{DOT}{suffix}");
-        self.with_prefix(prefix)
-            .into_iter()
-            .filter(|qn| qn.ends_with(&tail))
-            .collect()
+        let under = format!("{prefix}{DOT}");
+        let mut found: Vec<String> = self
+            .named(last(suffix))
+            .filter(|qn| {
+                qn.ends_with(&tail)
+                    && (prefix.is_empty() || qn.as_str() == prefix || qn.starts_with(&under))
+            })
+            .cloned()
+            .collect();
+        found.sort();
+        found
     }
 
     /// `has_prefix`.
@@ -458,6 +480,30 @@ impl<'a> View<'a> {
             shadowed,
         })
     }
+}
+
+/// Each natural name's Go duplicates, as `variants` answers them for a Go
+/// file (`in_language(GO)`): Go's variants in registration order, behind
+/// the natural name when Go registered it. Another language's namesake is
+/// another entity, not a duplicate: a Go call never fans out onto it, and a
+/// natural name another language holds answers Go's own alone (#3954).
+pub(crate) fn go_variants(index: &ProjectIndex) -> HashMap<String, Vec<String>> {
+    let mut variants: HashMap<String, Vec<String>> = HashMap::new();
+    for entry in index.registry.registered() {
+        if entry.qualified_name != entry.natural {
+            let bucket = variants.entry(entry.natural.clone()).or_insert_with(|| {
+                if index.registry.label(&entry.natural).is_some() {
+                    vec![entry.natural.clone()]
+                } else {
+                    Vec::new()
+                }
+            });
+            if !bucket.contains(&entry.qualified_name) {
+                bucket.push(entry.qualified_name.clone());
+            }
+        }
+    }
+    variants
 }
 
 /// `qn.rpartition(".")[0]`: "" for a name without a dot.

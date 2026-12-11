@@ -10,6 +10,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -469,6 +470,18 @@ class FunctionRegistryTrieProtocol(Protocol):
     def type_kind(self, qualified_name: QualifiedName) -> NodeType | None: ...
 
     def variants(self, qualified_name: QualifiedName) -> list[QualifiedName]: ...
+
+    def in_language(
+        self, language: SupportedLanguage
+    ) -> AbstractContextManager[None]: ...
+
+    def in_language_of(
+        self, qualified_name: QualifiedName
+    ) -> AbstractContextManager[None]: ...
+
+    def mark_language(
+        self, qualified_name: QualifiedName, language: SupportedLanguage
+    ) -> None: ...
 
     def register_overload_qn(
         self,
@@ -977,6 +990,9 @@ class GoIndexParts(NamedTuple):
     interfaces: Mapping[str, GoInterfaceDecl]
     # The names other languages held, which the engine named around.
     held: Sequence[HeldName] = ()
+    # The Go files, by their path from the root, the engine could not read:
+    # they claim nothing, so their rows are missing (PR #3959 review).
+    unreadable: Sequence[str] = ()
 
 
 # A row the Go engine's interface link writes, as the ingestor takes it: a
@@ -1055,10 +1071,12 @@ class GoFileCalls(NamedTuple):
 
 class GoCallParts(NamedTuple):
     """The Rust engine's call pass for a run: each Go file's walk, in walk
-    order, and the rows the callable flow's finalize writes after them."""
+    order, the rows the callable flow's finalize writes after them, and the
+    files it could not read again, whose calls are missing."""
 
     files: Sequence[GoFileCalls]
     flow_rows: Sequence[GoCallRow]
+    unreadable: Sequence[str]
 
 
 class GoProjectIndex(NamedTuple):

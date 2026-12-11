@@ -315,3 +315,27 @@ replaced_by = [
 ]
 reason = "Checked that get_function_source required node_id when it was the only supported identifier. Issue #2758 allows identifying a definition by either node_id or qualified_name so get_function_source works without semantic extras; the replacements verify both properties are advertised with empty required list and that omitting both returns ToolFailure."
 pull_request = 3929
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/go/calls/tests.rs::a_bare_call_finds_what_another_language_holds_under_its_module_s_name"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/calls/tests.rs::a_bare_call_beside_another_language_s_class_calls_go_s_own_variant",
+]
+reason = "Checked that a Go `Helper()` beside a C# class `Helper` of `namespace Util` instantiated the class as `overload`, as Python's one cross-language variant list made it. Issue #3954 confines a call's fan-out to its own language family; the replacement checks the same files now call Go's own `Helper@3` exactly, from both files, and that the plain name is Go's with no holder."
+pull_request = 3956
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/go/calls/tests.rs::a_bare_call_fans_out_over_another_language_s_variant_of_go_s_function"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/calls/tests.rs::a_bare_call_takes_go_s_function_not_another_language_s_variant_of_it",
+]
+reason = "Checked that a Go `Helper()` fanned out as `overload` over Go's function and a Python method `Helper@2` held under its module, as Python's cross-language variant list did. Issue #3954 confines the fan-out to the caller's language family; the replacement checks the same files give one `exact` edge from each caller to Go's function."
+pull_request = 3956
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_index.py::TestTheRunTakesTheEnginesAnswers::test_an_incremental_run_keeps_pythons_answers"
+replaced_by = [
+    "codebase_rag/tests/test_go_engine_index.py::TestTheRunTakesTheEnginesAnswers::test_an_incremental_run_takes_the_engines_answers_too",
+]
+reason = "Checked that an incremental run under the Go preview kept Python's definition answers, because before phase 3 step 8 the engine did not run Go syncs. Step 8 runs Go syncs on the engine; the replacement verifies that an incremental run takes the engine's answers and that they equal Python's."
+pull_request = 3959
