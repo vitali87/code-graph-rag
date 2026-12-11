@@ -25,10 +25,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 SLOTS_CLASSES: list[tuple[type, tuple[str, ...]]] = [
-    (FileEditor, ("project_root", "dmp", "parsers", "_write_lock")),
+    (FileEditor, ("project_root", "files", "dmp", "parsers", "_write_lock")),
     (CodeRetriever, ("project_root", "ingestor", "_project_roots")),
-    (FileReader, ("project_root",)),
-    (FileWriter, ("project_root",)),
+    (FileReader, ("project_root", "files")),
+    (FileWriter, ("project_root", "files")),
     (DirectoryLister, ("project_root",)),
     (CommandGroup, ("commands", "operator")),
     (ShellCommander, ("project_root", "timeout", "is_yolo")),

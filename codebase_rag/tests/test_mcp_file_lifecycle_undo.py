@@ -834,17 +834,22 @@ class TestFileLifecycleReviewEdgeCases:
         ingestor, registry, _project = _setup_registry(repo)
         try:
             # 1. Unreadable existing file aborts before mutating anything.
-            orig_read_bytes = Path.read_bytes
+            from codebase_rag.secure_files import ProjectFiles
 
-            def deny_app(self: Path) -> bytes:
-                if self.resolve() == target.resolve():
+            orig_read_bytes = ProjectFiles.read_bytes
+
+            def deny_app(
+                files_self: ProjectFiles, path: str | Path, *, resolve: bool = True
+            ) -> bytes:
+                resolved = files_self.resolve_path(path) if resolve else Path(path)
+                if resolved == target.resolve():
                     raise PermissionError("unreadable")
-                return orig_read_bytes(self)
+                return orig_read_bytes(files_self, path, resolve=resolve)
 
-            monkeypatch.setattr(Path, "read_bytes", deny_app)
+            monkeypatch.setattr(ProjectFiles, "read_bytes", deny_app)
             denied = await registry.write_file("app.py", "def f():\n    return 99\n")
             assert "Error" in denied or "unreadable" in denied
-            monkeypatch.setattr(Path, "read_bytes", orig_read_bytes)
+            monkeypatch.setattr(ProjectFiles, "read_bytes", orig_read_bytes)
             assert target.read_text(encoding="utf-8") == "def f():\n    return 1\n"
 
             # 2. Cancelling `surgical_replace_code` mid-worker waits for history record.

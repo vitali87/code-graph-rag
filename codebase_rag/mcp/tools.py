@@ -33,6 +33,7 @@ from codebase_rag.gloss_anchor import ParsedSource, SourceReader, parse_source
 from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
 from codebase_rag.models import ToolMetadata
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.secure_files import ProjectFiles
 from codebase_rag.services import QueryProtocol
 from codebase_rag.services.gloss_cleanup import prune_orphaned_glosses
 from codebase_rag.services.graph_service import MemgraphIngestor
@@ -115,13 +116,12 @@ def _found_nothing(result: object) -> bool:
 
 async def _read_file_body(
     reader: FileReader,
-    target_root: Path,
     file_path: str,
     offset: int | None,
     limit: int | None,
 ) -> str:
     if offset is not None or limit is not None:
-        resolved_root = target_root.resolve()
+        resolved_root = reader.files.root
         try:
             full_path = (resolved_root / file_path).resolve()
             full_path.relative_to(resolved_root)
@@ -129,7 +129,7 @@ async def _read_file_body(
             return te.failure(lg.FILE_OUTSIDE_ROOT.format(action="access"))
         start = offset if offset is not None else 0
         return await _run_in_thread(
-            _read_file_slice, full_path, start, limit, file_path
+            _read_file_slice, reader.files, full_path, start, limit, file_path
         )
     # Returned as is: a ToolFailure must stay one (issue #2650).
     # Not through the agent's tool: that one defers a credential
@@ -138,9 +138,13 @@ async def _read_file_body(
 
 
 def _read_file_slice(
-    full_path: Path, start: int, limit: int | None, file_path: str
+    files: ProjectFiles,
+    full_path: Path,
+    start: int,
+    limit: int | None,
+    file_path: str,
 ) -> str:
-    with open(full_path, encoding=cs.ENCODING_UTF8) as f:
+    with files.open_text(full_path, resolve=False) as f:
         # islice() refuses a count past sys.maxsize; no file has that many
         # lines, so the clamped skip reads to the same end.
         skipped_count = sum(1 for _ in itertools.islice(f, min(start, sys.maxsize)))
@@ -631,9 +635,10 @@ class MCPToolsRegistry:
         self.parsers, self.queries = load_parsers()
 
         self.code_retriever = CodeRetriever(project_root, ingestor)
-        self.file_editor = FileEditor(project_root=project_root)
-        self.file_reader = FileReader(project_root=project_root)
-        self.file_writer = FileWriter(project_root=project_root)
+        self.project_files = ProjectFiles(Path(project_root))
+        self.file_editor = FileEditor(files=self.project_files)
+        self.file_reader = FileReader(files=self.project_files)
+        self.file_writer = FileWriter(files=self.project_files)
         self.directory_lister = DirectoryLister(project_root=project_root)
         self.shell_commander = ShellCommander(project_root=project_root)
         self.ast_grep_service = AstGrepService(project_root=project_root)
@@ -6220,11 +6225,12 @@ class MCPToolsRegistry:
             target.relative_to(real_root)
         except (ValueError, RuntimeError, OSError):
             return {}
-        if target.is_file():
-            return {rel: target.read_bytes()}
-        if target.exists() or target.is_symlink():
-            raise OSError(cs.FILE_OP_IS_DIR.format(path=rel))
-        return {rel: None}
+        try:
+            return {rel: self.project_files.read_bytes(rel)}
+        except FileNotFoundError:
+            return {rel: None}
+        except IsADirectoryError as exc:
+            raise OSError(cs.FILE_OP_IS_DIR.format(path=rel)) from exc
 
     def _surgical_replace_and_record(
         self, file_path: str, target_code: str, replacement_code: str
@@ -6310,18 +6316,20 @@ class MCPToolsRegistry:
         target_root, root_error = self._resolve_read_root(project)
         if root_error is not None or target_root is None:
             return te.failure(root_error or "")
+        same_root = target_root.resolve() == self.project_files.root
         reader = (
-            self.file_reader
-            if target_root.resolve() == Path(self.project_root).resolve()
-            else FileReader(project_root=str(target_root))
+            self.file_reader if same_root else FileReader(project_root=str(target_root))
         )
-        if not settings.ALLOW_SENSITIVE_READS and reader.is_sensitive(file_path):
-            return te.failure(cs.MCP_READ_SENSITIVE_REFUSED.format(path=file_path))
         try:
-            return await _read_file_body(reader, target_root, file_path, offset, limit)
+            if not settings.ALLOW_SENSITIVE_READS and reader.is_sensitive(file_path):
+                return te.failure(cs.MCP_READ_SENSITIVE_REFUSED.format(path=file_path))
+            return await _read_file_body(reader, file_path, offset, limit)
         except Exception as e:
             logger.error(lg.MCP_ERROR_READ.format(error=e))
             return te.failure(e)
+        finally:
+            if not same_root:
+                reader.files.close()
 
     def _sensitive_write_refused(self, file_path: str) -> te.ToolFailure | None:
         if settings.ALLOW_SENSITIVE_WRITES or not self.file_reader.is_sensitive(
@@ -6381,9 +6389,10 @@ class MCPToolsRegistry:
             return
         target = (root / rel).resolve()
         target.relative_to(root)
-        if not target.is_file():
+        try:
+            after = self.project_files.read_bytes(rel)
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             return
-        after = target.read_bytes()
         before = bases.get(rel)
         if before == after:
             return

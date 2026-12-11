@@ -40,12 +40,14 @@ def _workspace(tmp_path: Path, *repos: tuple[str, str]) -> WorkspaceConfig:
 def _registry(
     tmp_path: Path, workspace: WorkspaceConfig | None, root: str = "root"
 ) -> MCPToolsRegistry:
+    root_dir = tmp_path / root
+    root_dir.mkdir(parents=True, exist_ok=True)
     ingestor = MagicMock()
     ingestor.list_projects.return_value = [ALPHA, BETA, "other__9999"]
     ingestor.fetch_all.return_value = []
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
         registry = MCPToolsRegistry(
-            project_root=str(tmp_path / root),
+            project_root=str(root_dir),
             ingestor=ingestor,
             cypher_gen=MagicMock(),
             workspace=workspace,

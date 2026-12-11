@@ -63,7 +63,7 @@ is a separate trust boundary between project changes and distributed artifacts.
 | Malicious input exploits a parser or corrupts analysis | Tree-sitter paths parse rather than run the analysed program; XML project files are read by cgr's own Rust reader (`rust/cgr_graph_rs/src/formats/xml.rs`), which refuses any document that declares an entity, so nothing expands or reads an external file. | Parser bugs and incorrect results remain possible. Keep dependencies updated and verify security-sensitive conclusions. |
 | Repository build logic executes during indexing | C# defaults to Tree-sitter; Roslyn-backed modes require an explicit configuration choice. | Toolchain-backed analysis and preprocessing run with host privileges. Review the modes below and isolate untrusted workloads. |
 | Prompt injection steers the agent through repository or web content | CLI web research uses a separate agent with only the search tool; its summary is marked as untrusted data. A repository's `.cgr.md` reaches the system prompt only after the user approves its current content. | The main agent still interprets repository content and research summaries. These measures do not guarantee that it ignores malicious instructions; review proposed actions. |
-| Tool use modifies unintended files or executes unwanted commands | File tools validate project paths; default CLI shell execution uses command filtering and approval checks. | Commands are not OS-sandboxed, and YOLO mode relaxes checks. Keep approvals enabled and restrict the account's privileges. |
+| Tool use modifies unintended files or executes unwanted commands | File tools confine I/O to handle-relative, no-follow opens beneath a pinned project root (POSIX `dir_fd` + `O_NOFOLLOW`, Windows NT `NtCreateFile` + `FILE_OPEN_REPARSE_POINT`); default CLI shell execution uses command filtering and approval checks. | Commands are not OS-sandboxed, and YOLO mode relaxes checks. Keep approvals enabled and restrict the account's privileges. |
 | Source code, queries or credentials reach an unintended recipient | Provider configuration controls destinations; CLI research/search checks queries against recorded repository content. Reads that need no approval refuse files that look like credentials. | Remote inference intentionally sends data, and text matching is not comprehensive data-loss prevention. Audit providers, MCP clients and tool egress; keep secrets out of inputs. |
 | Unauthorized access to graph data or privileged MCP tools | New database stacks bind loopback by default; HTTP MCP requires a bearer token for a non-loopback bind. Every MCP tool says whether it writes, and `--read-only` serves only the readers. | Old Compose files can remain exposed; loopback is not per-user isolation. Protect remote transport, tokens and host access. |
 | Large inputs, queries or tool calls exhaust resources | Shell pipelines, search requests and several toolchain calls have timeouts. | These are not global CPU, memory, disk or request quotas. Apply resource limits and avoid exposing the service to untrusted workloads. |
@@ -245,6 +245,28 @@ or a nested repository's (git is asked; where it cannot be, the root's
 the graph refresh after every write runs git, so a write there ran code on the
 user's machine. YOLO mode relaxes approval and allowlist
 checks, while destructive-path screening remains.
+
+**File-tool path containment.** `FileReader`, `FileWriter`, `FileEditor`
+(including surgical edits, patch application, and AST reads), and MCP paginated
+reads confine file I/O to the project root pinned during initialization. On
+supported POSIX platforms, every directory component and the final file are
+opened relative to retained descriptors (`dir_fd`) with `O_NOFOLLOW`, rejecting
+non-regular files before any read or truncation; directory traversal uses
+`O_PATH` (Linux) or `O_SEARCH` (macOS) when available, falling back to
+`O_RDONLY`, so accessing a known file does not require list permission on its
+parent directories. On Windows, the native NT handle-relative backend
+(`NtCreateFile` with `RootDirectory` and `FILE_OPEN_REPARSE_POINT`) verifies
+the pinned root volume/file identity and rejects reparse points (junctions and
+symlinks), non-disk devices, and alternate data streams at every component.
+Reads and edits keep a single opened handle rather than reopening the pathname.
+A pre-existing symlink or junction resolving inside the project is permitted,
+but replacing any path component after resolution cannot redirect the open to
+another file; races produce an explicit error instead. Platforms lacking both
+POSIX descriptor-relative primitives and the Windows NT handle backend fail
+closed with `ENOTSUP`. This protection is not an operating-system sandbox: the
+configured root must already exist and be trusted at initialization, and hard
+links, attacker-controlled mounts, or moving an already-open directory outside
+the tree require filesystem permissions or process isolation.
 
 Graph queries written by the model are treated as untrusted and must stay
 read-only. They are screened as text first: write keywords outside string
