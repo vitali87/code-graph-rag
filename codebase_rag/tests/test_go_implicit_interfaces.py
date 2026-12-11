@@ -5469,6 +5469,7 @@ def test_a_rename_hierarchy_of_many_members_is_collected_linearly() -> None:
     # each overriding the next.
     from codebase_rag import cypher_queries as cq
     from codebase_rag.editing.sites import hierarchy
+    from codebase_rag.tests.time_bounds import cpu_ceiling
 
     members = 50_000
 
@@ -5482,9 +5483,11 @@ def test_a_rename_hierarchy_of_many_members_is_collected_linearly() -> None:
             if 0 <= other < members
         ]
 
-    started = time.monotonic()
+    # Thread CPU time + coverage-sized ceiling (issue #3674): wall clock
+    # under SonarCloud's `-n auto --cov` run hit 13.2s on linear work alone.
+    started = time.thread_time()
     found = hierarchy(fetch_all, "proj", "proj.p.m0")
-    assert time.monotonic() - started < 10
+    assert time.thread_time() - started < cpu_ceiling(10)
     assert len(found.members) == members
     assert found.guessed == frozenset()
 

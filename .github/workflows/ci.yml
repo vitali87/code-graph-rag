@@ -369,7 +369,7 @@ jobs:
     # against its own Memgraph: the whole set took 17-24 min against this cap
     # on main and was cancelled at 99% with no test failing, on main (run for
     # 74ffaaec) and on PR #3941.
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -422,6 +422,7 @@ jobs:
         env:
           MEMGRAPH_HOST: localhost
           MEMGRAPH_PORT: 7687
+          COVERAGE_CORE: sysmon
         run: |
           uv run pytest -m "integration" -v --tb=short --shard ${{ matrix.shard }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
