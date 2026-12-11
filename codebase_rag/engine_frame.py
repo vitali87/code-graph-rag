@@ -291,6 +291,7 @@ type RawGoIndex = tuple[
     list[tuple[str, str]],
     list[tuple[str, RawGoConstraint]],
     list[RawGoInterface],
+    list[str],
     GoIndexHandle,
 ]
 # The Go type checker's facts as the engine hands them back
@@ -473,8 +474,9 @@ class Engine(Protocol):
 
     # Go's definitions (phase 3, step 4; go_engine.py), which only a run
     # under the preview asks for: the project index of a run's files with
-    # Go's part filled, read on the pool and folded in walk order, and the
-    # handle that holds it for the interface link.
+    # Go's part filled, read on the pool and folded in walk order, the Go
+    # files it could not read, and the handle that holds it for the
+    # interface link.
     def go_index(
         self,
         root: Path,
@@ -516,6 +518,17 @@ class Engine(Protocol):
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
     ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str]]: ...
+
+    # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked
+    # files a sync re-parses beside its changed Go files and the method
+    # owners of its re-parsed ones, sorted.
+    @staticmethod
+    def go_package_siblings(
+        changed: Sequence[str],
+        reparsed: Sequence[str],
+        owners: Sequence[tuple[str, str]],
+        walked: Sequence[str],
+    ) -> list[str]: ...
 
     # The Go type checker's driver (phase 3, step 5; go_type_checker.py),
     # which nothing a user runs calls yet: `run_go_frontend` once `go` is

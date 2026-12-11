@@ -331,3 +331,11 @@ replaced_by = [
 ]
 reason = "Checked that a Go `Helper()` fanned out as `overload` over Go's function and a Python method `Helper@2` held under its module, as Python's cross-language variant list did. Issue #3954 confines the fan-out to the caller's language family; the replacement checks the same files give one `exact` edge from each caller to Go's function."
 pull_request = 3956
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_index.py::TestTheRunTakesTheEnginesAnswers::test_an_incremental_run_keeps_pythons_answers"
+replaced_by = [
+    "codebase_rag/tests/test_go_engine_index.py::TestTheRunTakesTheEnginesAnswers::test_an_incremental_run_takes_the_engines_answers_too",
+]
+reason = "Checked that an incremental run under the Go preview kept Python's definition answers, because before phase 3 step 8 the engine did not run Go syncs. Step 8 runs Go syncs on the engine; the replacement verifies that an incremental run takes the engine's answers and that they equal Python's."
+pull_request = 3959

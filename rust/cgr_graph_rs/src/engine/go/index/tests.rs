@@ -442,6 +442,27 @@ fn a_file_that_cannot_be_read_claims_nothing() {
 }
 
 #[test]
+fn a_file_that_cannot_be_read_is_named_unreadable() {
+    // Parsed by the run, out of reach when the index reads it: its rows are
+    // missing, so it is named for the run to mark (#3959 review).
+    let scratch = Scratch::new("go-unread-named");
+    fs::write(scratch.0.join("go.mod"), format!("module {MODULE_PATH}\n")).unwrap();
+    fs::write(scratch.0.join("a.go"), "package a\n\nfunc F() {}\n").unwrap();
+    fs::write(scratch.0.join("b.go"), "package a\n\nfunc {\n").unwrap();
+    fs::create_dir_all(scratch.0.join("dir.go")).unwrap();
+
+    let index = indexed(
+        2,
+        &scratch.0,
+        &[("dir.go", ""), ("a.go", ""), ("gone.go", ""), ("b.go", "")],
+    );
+
+    // Walk order; a file read whatever its parse is not among them.
+    assert_eq!(index.go.unreadable, ["dir.go", "gone.go"]);
+    assert!(index.modules.contains_key("proj.b"));
+}
+
+#[test]
 fn the_index_is_the_same_on_any_number_of_threads() {
     let mut files: Vec<(String, String)> = Vec::new();
     for package in 0..6 {
