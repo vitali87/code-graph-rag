@@ -15,6 +15,7 @@ from codebase_rag.capture import ALL_ENABLED
 from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.frontends.protocol import SemanticFacts
 
 jedi = pytest.importorskip("jedi")
 
@@ -31,6 +32,7 @@ from codebase_rag.parsers.py_frontend.frontend import (  # noqa: E402
     _byte_to_char_col,
     _CallSite,
     _char_to_byte_col,
+    _record_site,
     run_python_frontend,
 )
 
@@ -170,6 +172,61 @@ def test_column_conversions_round_trip() -> None:
     for char_col in range(len(line)):
         byte_col = _char_to_byte_col(line, char_col)
         assert _byte_to_char_col(line, byte_col) == char_col
+
+
+def test_record_site_degrades_on_parso_cache_keyerror() -> None:
+    # parso evicts a module and jedi's lookup raises KeyError (issue #3290).
+    script = MagicMock()
+    script.infer.side_effect = KeyError("evicted")
+    facts = SemanticFacts()
+    _record_site(
+        script, ["x = obj.method()\n"], "a.py", ("method", 1, 8), Path("/repo"), facts
+    )
+    assert not facts.resolved_call_sites and not facts.external_sites
+
+
+def test_parso_cache_eviction_does_not_abort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Trigger 5 stands in for parso's mid-run eviction (issue #3290).
+    from parso import cache
+
+    monkeypatch.setattr(cache, "_CACHED_SIZE_TRIGGER", 5)
+    monkeypatch.setattr(py_fe, "_FILE_BUDGET_SECONDS", 60.0)
+    repo = tmp_path / "proj" / "pkg"
+    repo.mkdir(parents=True)
+    source = (
+        "import asyncio\n\n\nasync def f():\n    return None\n\n\n"
+        "def g():\n    return asyncio.iscoroutinefunction(f)\n"
+    )
+    files = []
+    for index in range(8):
+        path = repo / f"m{index}.py"
+        path.write_text(source, encoding="utf-8")
+        files.append(path)
+    assert run_python_frontend(repo.parent, files) is not None
+
+
+def test_python_frontend_failure_leaves_heuristics_in_charge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A failure past the per-site handler must not abort the sync (#3290).
+    from codebase_rag.parsers.frontends.registry import FRONTENDS
+
+    def crash(*_args, **_kwargs):
+        raise RuntimeError("parser cache")
+
+    monkeypatch.setattr(settings, "PYTHON_FRONTEND", cs.PythonFrontend.JEDI)
+    monkeypatch.setattr(FRONTENDS[cs.SupportedLanguage.PYTHON], "run", crash)
+    sites: dict = {}
+    externals: set = set()
+    updater = MagicMock()
+    updater.repo_path = tmp_path
+    updater._parsed_files = [(tmp_path / "a.py", cs.SupportedLanguage.PYTHON)]
+    updater.factory.definition_processor.python_call_sites = sites
+    updater.factory.definition_processor.python_external_sites = externals
+    GraphUpdater._run_python_frontend(updater)
+    assert sites == {} and externals == set()
 
 
 def test_column_conversions_are_absolutely_correct() -> None:
