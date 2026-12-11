@@ -28,7 +28,7 @@ from codebase_rag.tests.test_incremental_interface_skip import (
     _updater,
 )
 from codebase_rag.types_defs import NodeType
-from codebase_rag.utils.qn_markers import natural_qn
+from codebase_rag.utils.qn_markers import natural_qn, strip_all_markers
 from evals.cgr_graph import _StatefulIngestor
 
 HELPER = "proj.Core.Util.Helper"
@@ -131,6 +131,24 @@ def _go_build(tag: str) -> str:
     return f"//go:build {tag}\n\npackage util\n\nfunc (T) M() {{}}\n"
 
 
+PY_NESTED_CLASS = (
+    "class Util:\n    class Helper:\n        def __init__(self):\n"
+    "            self.x = 1\n"
+)
+PY_NESTED_CLASS_TWICE = PY_NESTED_CLASS + (
+    "\n    class Helper:\n        def __init__(self):\n            self.x = 2\n"
+)
+PY_CONSTRUCTOR = "from Core import Util\n\n\ndef run():\n    return Util.Helper()\n"
+GO_HELPER = "package util\n\nfunc Helper() {}\n"
+GO_HELPER_TAKING_FUNC = "package util\n\nfunc Helper(f func()) {\n\tf()\n}\n"
+PY_HELPER_TAKING_FUNC = (
+    "class Util:\n    @staticmethod\n    def Helper(fn):\n        return fn()\n"
+)
+PY_PASSES_CALLBACK = (
+    "from Core import Util\n\n\ndef cb():\n    return 1\n\n\n"
+    "def run():\n    return Util.Helper(cb)\n"
+)
+
 RS_BLOCK_ITEM = (
     "fn helper() {}\n\npub fn other() {\n    helper();\n}\n\n"
     "pub fn run() {\n    fn helper() {}\n    helper();\n}\n"
@@ -158,13 +176,50 @@ BESIDE_A_HOLDER: dict[str, tuple[dict[str, str], str, str, int]] = {
     # both Python definitions take variants of it.
     "two-python-definitions-beside-go": (
         {
-            "Core/Util.go": "package util\n\nfunc Helper() {}\n",
+            "Core/Util.go": GO_HELPER,
             "Core/__init__.py": PY_REDEFINED,
             "app.py": PY_CALLER,
         },
         "Core/Util.go",
         "proj.app.run",
         2,
+    ),
+    # A class constructs with the `__init__` under its own `Helper@2`, not
+    # under the natural name Go's function holds (PR #3956 review).
+    "python-class-beside-go": (
+        {
+            "Core/Util.go": GO_HELPER,
+            "Core/__init__.py": PY_NESTED_CLASS,
+            "app.py": PY_CONSTRUCTOR,
+        },
+        "Core/Util.go",
+        "proj.app.run",
+        1,
+    ),
+    # Each of two same-named classes runs its own `__init__`, as two Java
+    # classes run their constructors (issue #2007).
+    "two-python-classes-beside-go": (
+        {
+            "Core/Util.go": GO_HELPER,
+            "Core/__init__.py": PY_NESTED_CLASS_TWICE,
+            "app.py": PY_CONSTRUCTOR,
+        },
+        "Core/Util.go",
+        "proj.app.run",
+        2,
+    ),
+    # The callback a Python call passes binds Python's own parameter, which
+    # Python's method invokes, not the parameter of Go's function holding
+    # its natural name.
+    "python-callable-parameter-beside-go": (
+        {
+            "Core/Util.go": GO_HELPER_TAKING_FUNC,
+            "Core/__init__.py": PY_HELPER_TAKING_FUNC,
+            "app.py": PY_PASSES_CALLBACK,
+        },
+        "Core/Util.go",
+        HELPER,
+        1,
     ),
     # `src.py` is walked before `src/lib.rs` and holds `proj.src.lib.helper`.
     # A call outside `run` binds the module's `helper`, not the one `run`'s
@@ -212,13 +267,14 @@ def _edges_into_helper(store: _StatefulIngestor) -> set[Edge]:
 
 
 def _edges_from(store: _StatefulIngestor, caller: str) -> list[tuple[str, ...]]:
-    # Each target by its natural name: with no holder, one of the caller's
-    # definitions keeps the plain name another language holds beside it.
+    # Each end without its markers: with no holder, one of the caller's
+    # definitions keeps the plain name another language holds beside it, and
+    # a member of a class variant (`Helper@2.__init__`) is named under it.
     return sorted(
-        (rel, target_label, natural_qn(str(target)), resolution)
+        (rel, target_label, strip_all_markers(str(target)), resolution)
         for edge in store.keyed_edges
         for (_sl, source, rel, target_label, target, _site) in [edge]
-        if source == caller
+        if strip_all_markers(str(source)) == caller
         and rel in (cs.RelationshipType.CALLS, cs.RelationshipType.INSTANTIATES)
         for resolution in [str(store.props_for(edge).get(cs.KEY_RESOLUTION))]
     )
