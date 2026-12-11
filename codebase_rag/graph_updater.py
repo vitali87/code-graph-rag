@@ -57,6 +57,7 @@ from .language_spec import (
     csharp_namespaced_from_graph,
     csharp_partial_key_from_graph,
     decode_node_text,
+    get_indexed_language,
     get_language_for_extension,
     get_language_spec,
     sql_object_reference_name,
@@ -255,9 +256,10 @@ def _stored_strings(value: object) -> list[str]:
 
 
 def _stored_language(path: object) -> cs.SupportedLanguage | None:
-    # The language of a stored definition, from its file's extension.
+    # The language a stored definition was indexed as, from its file's
+    # extension: a notebook's cells are Python (PR #3956 review).
     return (
-        get_language_for_extension(PurePosixPath(path).suffix)
+        get_indexed_language(PurePosixPath(path).suffix)
         if isinstance(path, str)
         else None
     )

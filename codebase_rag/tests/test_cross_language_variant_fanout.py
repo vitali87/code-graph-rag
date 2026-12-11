@@ -12,6 +12,7 @@ overloads, redefinitions); another language's namesake is another entity.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -255,13 +256,13 @@ def _needs_parsers() -> None:
             pytest.skip(f"{language.value} parser not available")
 
 
-def _edges_into_helper(store: _StatefulIngestor) -> set[Edge]:
+def _edges_into_helper(store: _StatefulIngestor, natural: str = HELPER) -> set[Edge]:
     return {
         (str(source), rel, target_label, str(target), resolution)
         for edge in store.keyed_edges
         for (_sl, source, rel, target_label, target, _site) in [edge]
         if rel in (cs.RelationshipType.CALLS, cs.RelationshipType.INSTANTIATES)
-        and natural_qn(str(target)) == HELPER
+        and natural_qn(str(target)) == natural
         for resolution in [str(store.props_for(edge).get(cs.KEY_RESOLUTION))]
     }
 
@@ -429,3 +430,60 @@ def test_a_definition_read_back_keeps_its_language() -> None:
 
     with registry.in_language(cs.SupportedLanguage.GO):
         assert registry.variants("proj.m.f") == ["proj.m.f", "proj.m.f@7"]
+
+
+def _notebook(source: str) -> str:
+    return json.dumps(
+        {
+            "cells": [
+                {
+                    "cell_type": "code",
+                    "execution_count": None,
+                    "metadata": {},
+                    "outputs": [],
+                    "source": source.splitlines(keepends=True),
+                }
+            ],
+            "metadata": {
+                "kernelspec": {"language": "python", "name": "python3"},
+                "language_info": {"name": "python"},
+            },
+            "nbformat": 4,
+            "nbformat_minor": 5,
+        }
+    )
+
+
+# A notebook keeps its extension in its module's name, `proj.Core.ipynb`,
+# which `Core/ipynb/Util.go` extends; the notebook is walked first, so its
+# method holds the plain name and Go's function takes `@3`. Its cells are
+# Python's, though no grammar reads `.ipynb` (PR #3956 review).
+NOTEBOOK_HELPER = "proj.Core.ipynb.Util.Helper"
+NOTEBOOK_BESIDE_GO = {
+    "Core.ipynb": _notebook(PY_HOLDER),
+    "Core/ipynb/Util.go": GO_UTIL,
+    "Core/ipynb/x.go": GO_OTHER,
+}
+
+
+@pytest.mark.usefixtures("_needs_parsers")
+@pytest.mark.parametrize("edited", ["Core/ipynb/Util.go", "Core/ipynb/x.go"])
+def test_a_sync_reads_a_notebooks_definitions_back_as_python(
+    temp_repo: Path, edited: str
+) -> None:
+    root = temp_repo / "proj"
+    _materialise(root, NOTEBOOK_BESIDE_GO)
+    expected = {
+        (caller, cs.RelationshipType.CALLS, cs.NodeLabel.FUNCTION, target, "exact")
+        for caller in ("proj.Core.ipynb.Util.Use", "proj.Core.ipynb.x.Other")
+        for target in [f"{NOTEBOOK_HELPER}@3"]
+    }
+    store = _index(root)
+    assert _edges_into_helper(store, NOTEBOOK_HELPER) == expected
+
+    # A new updater reads the notebook's method back from the graph.
+    _sync_after_editing(store, root, NOTEBOOK_BESIDE_GO, edited)
+
+    assert _edges_into_helper(store, NOTEBOOK_HELPER) == expected
+    synced, clean = _snapshot(store), _snapshot(_index(root))
+    assert synced == clean, _diff(synced, clean)
