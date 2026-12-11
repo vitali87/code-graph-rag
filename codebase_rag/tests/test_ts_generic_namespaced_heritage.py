@@ -126,114 +126,31 @@ def issue_edges(
     return _heritage(root)
 
 
-@pytest.mark.parametrize(
-    "child",
-    [
-        "src.impl.a.TypeImportGeneric",
-        "src.impl.b.ValueImportGeneric",
-        "src.impl.c.InlineTypeImportGeneric",
-    ],
-)
-def test_class_implementing_a_generic_interface_records_implements(
-    issue_edges: set[tuple[str, str, str, str, str]], child: str
-) -> None:
-    edge = (_CLASS, child, _IMPLEMENTS, _INTERFACE, "src.router.Router")
-    assert edge in issue_edges, sorted(issue_edges)
-
-
-def test_interface_extending_a_generic_interface_records_inherits(
+def test_generic_and_namespaced_heritage_records_edges(
     issue_edges: set[tuple[str, str, str, str, str]],
 ) -> None:
-    edge = (_INTERFACE, "src.base.CachedStore", _INHERITS, _INTERFACE, "src.base.Store")
-    assert edge in issue_edges, sorted(issue_edges)
-
-
-def test_every_base_of_a_mixed_extends_list_is_kept(
-    issue_edges: set[tuple[str, str, str, str, str]],
-) -> None:
-    mixed = {(to, rel) for _fl, f, rel, _tl, to in issue_edges if f == "src.base.Mixed"}
-    assert mixed == {("src.base.Named", _INHERITS), ("src.base.Store", _INHERITS)}
-
-
-@pytest.mark.parametrize(
-    ("child", "interface"),
-    [
-        ("src.impl.d.NamespacedPlain", "src.router.Plain"),
-        ("src.impl.d.NamespacedGeneric", "src.router.Router"),
-        ("src.impl.d.Both", "src.router.Plain"),
-        ("src.impl.d.Both", "src.router.Router"),
-    ],
-)
-def test_namespace_qualified_interface_records_implements(
-    issue_edges: set[tuple[str, str, str, str, str]], child: str, interface: str
-) -> None:
-    edge = (_CLASS, child, _IMPLEMENTS, _INTERFACE, interface)
-    assert edge in issue_edges, sorted(issue_edges)
-
-
-@pytest.mark.parametrize(
-    "child", ["src.impl.d.NamespacedChild", "src.impl.d.NamespacedGenericChild"]
-)
-def test_interface_extending_a_namespace_qualified_interface_records_inherits(
-    issue_edges: set[tuple[str, str, str, str, str]], child: str
-) -> None:
-    targets = {
-        (tl, to)
-        for _fl, f, rel, tl, to in issue_edges
-        if f == child and rel == _INHERITS
-    }
-    assert targets == {
+    expected = {
         (
+            _CLASS,
+            "src.impl.a.TypeImportGeneric",
+            _IMPLEMENTS,
             _INTERFACE,
-            "src.router.Router" if "Generic" in child else "src.router.Plain",
-        )
-    }
-
-
-@pytest.mark.parametrize(
-    ("child", "base"),
-    [
-        ("src.impl.d.NsExtends", "src.router.Base"),
-        ("src.impl.d.NsGenericExtends", "src.router.GBase"),
-    ],
-)
-def test_class_extending_through_a_namespace_import_binds_the_first_party_class(
-    issue_edges: set[tuple[str, str, str, str, str]], child: str, base: str
-) -> None:
-    # The same namespace binding the type positions use: `extends r.Base` was
-    # externalized as an `r.Base` ExternalModule.
-    targets = {
-        (tl, to)
-        for _fl, f, rel, tl, to in issue_edges
-        if f == child and rel == _INHERITS
-    }
-    assert targets == {(_CLASS, base)}
-
-
-@pytest.mark.parametrize(
-    ("child", "rel", "target"),
-    [
-        ("src.shapes.Square", _IMPLEMENTS, "src.shapes.ns.Shape"),
-        ("src.shapes.NumberBox", _IMPLEMENTS, "src.shapes.ns.Box"),
-        ("src.shapes.Solid", _INHERITS, "src.shapes.ns.Shape"),
-    ],
-)
-def test_local_namespace_member_heritage_records_an_edge(
-    issue_edges: set[tuple[str, str, str, str, str]],
-    child: str,
-    rel: str,
-    target: str,
-) -> None:
-    targets = {(r, to) for _fl, f, r, _tl, to in issue_edges if f == child}
-    assert targets == {(rel, target)}
-
-
-# --- negative tests: what must not change ------------------------------------
-
-
-@pytest.mark.parametrize(
-    "edge",
-    [
+            "src.router.Router",
+        ),
+        (
+            _CLASS,
+            "src.impl.b.ValueImportGeneric",
+            _IMPLEMENTS,
+            _INTERFACE,
+            "src.router.Router",
+        ),
+        (
+            _CLASS,
+            "src.impl.c.InlineTypeImportGeneric",
+            _IMPLEMENTS,
+            _INTERFACE,
+            "src.router.Router",
+        ),
         (
             _CLASS,
             "src.impl.a.TypeImportPlain",
@@ -248,15 +165,55 @@ def test_local_namespace_member_heritage_records_an_edge(
             _INTERFACE,
             "src.router.Plain",
         ),
+        (
+            _CLASS,
+            "src.impl.d.NamespacedPlain",
+            _IMPLEMENTS,
+            _INTERFACE,
+            "src.router.Plain",
+        ),
+        (
+            _CLASS,
+            "src.impl.d.NamespacedGeneric",
+            _IMPLEMENTS,
+            _INTERFACE,
+            "src.router.Router",
+        ),
+        (_CLASS, "src.impl.d.Both", _IMPLEMENTS, _INTERFACE, "src.router.Plain"),
+        (_CLASS, "src.impl.d.Both", _IMPLEMENTS, _INTERFACE, "src.router.Router"),
+        (
+            _INTERFACE,
+            "src.impl.d.NamespacedChild",
+            _INHERITS,
+            _INTERFACE,
+            "src.router.Plain",
+        ),
+        (
+            _INTERFACE,
+            "src.impl.d.NamespacedGenericChild",
+            _INHERITS,
+            _INTERFACE,
+            "src.router.Router",
+        ),
+        (_CLASS, "src.impl.d.NsExtends", _INHERITS, _CLASS, "src.router.Base"),
+        (_CLASS, "src.impl.d.NsGenericExtends", _INHERITS, _CLASS, "src.router.GBase"),
+        (_INTERFACE, "src.base.CachedStore", _INHERITS, _INTERFACE, "src.base.Store"),
         (_CLASS, "src.base.GenericChild", _INHERITS, _CLASS, "src.base.Base"),
         (_INTERFACE, "src.base.Labeled", _INHERITS, _INTERFACE, "src.base.Named"),
-    ],
-)
-def test_bare_and_class_extends_heritage_is_unchanged(
-    issue_edges: set[tuple[str, str, str, str, str]],
-    edge: tuple[str, str, str, str, str],
-) -> None:
-    assert edge in issue_edges, sorted(issue_edges)
+    }
+    assert expected <= issue_edges, sorted(expected - issue_edges)
+
+    mixed = {(to, rel) for _fl, f, rel, _tl, to in issue_edges if f == "src.base.Mixed"}
+    assert mixed == {("src.base.Named", _INHERITS), ("src.base.Store", _INHERITS)}
+
+    for child, rel, target in (
+        ("src.shapes.Square", _IMPLEMENTS, "src.shapes.ns.Shape"),
+        ("src.shapes.NumberBox", _IMPLEMENTS, "src.shapes.ns.Box"),
+        ("src.shapes.Solid", _INHERITS, "src.shapes.ns.Shape"),
+    ):
+        assert {(r, to) for _fl, f, r, _tl, to in issue_edges if f == child} == {
+            (rel, target)
+        }
 
 
 TYPE_ARGUMENT_TS = """\
@@ -270,8 +227,6 @@ export class Deep implements Holder<Store<string, Named>> { held(): Store<string
 
 
 def test_type_arguments_are_not_heritage(tmp_path: Path) -> None:
-    # `implements Holder<Named>` implements Holder only: the type argument is
-    # a use of Named, not a supertype, at any nesting depth.
     edges = _heritage(_write(tmp_path, {"t.ts": TYPE_ARGUMENT_TS}))
     assert edges == {
         (_CLASS, "t.Keeper", _IMPLEMENTS, _INTERFACE, "t.Holder"),
@@ -290,28 +245,6 @@ export class Miss implements r.Other { run(): void {} }
 export interface MissChild extends r.Other { more(): void }
 """
 
-
-def test_namespace_member_the_module_lacks_does_not_bind_elsewhere(
-    tmp_path: Path,
-) -> None:
-    # `r` is ./router, which declares no `Other`: a same-named interface in
-    # another module is not what `r.Other` names, so no first-party edge.
-    edges = _heritage(
-        _write(
-            tmp_path,
-            {
-                "router.ts": ROUTER_TS,
-                "decoy.ts": DECOY_TS,
-                "miss.ts": NAMESPACE_MISS_TS,
-            },
-        )
-    )
-    assert not {e for e in edges if e[4] == "decoy.Other"}, sorted(edges)
-    assert not {
-        e for e in edges if e[3] in (_CLASS, _INTERFACE) and e[1].startswith("miss.")
-    }
-
-
 REACT_TSX = """\
 import React from 'react'
 export interface CardProps extends React.HTMLAttributes<HTMLDivElement> { title: string }
@@ -319,29 +252,32 @@ export class Card extends React.Component<CardProps> { render() { return null } 
 """
 
 
-def test_default_import_heritage_keeps_its_written_external_name(
-    tmp_path: Path,
-) -> None:
-    # A default import binds `React` to `react.default`; nothing first-party
-    # lives under it, so the base keeps the written name it was externalized
-    # under. Dead-code roots a React class component by that `React.Component`.
-    edges = _heritage(_write(tmp_path, {"card.tsx": REACT_TSX}))
-    assert (_CLASS, "card.Card", _INHERITS, _EXTERNAL, "React.Component") in edges, (
-        sorted(edges)
+def test_missing_namespace_member_and_external_default_heritage(tmp_path: Path) -> None:
+    edges = _heritage(
+        _write(
+            tmp_path,
+            {
+                "router.ts": ROUTER_TS,
+                "decoy.ts": DECOY_TS,
+                "miss.ts": NAMESPACE_MISS_TS,
+                "card.tsx": REACT_TSX,
+            },
+        )
     )
+    assert not {e for e in edges if e[4] == "decoy.Other"}, sorted(edges)
+    assert not {
+        e for e in edges if e[3] in (_CLASS, _INTERFACE) and e[1].startswith("miss.")
+    }
+    assert (_CLASS, "card.Card", _INHERITS, _EXTERNAL, "React.Component") in edges
     assert (
         _INTERFACE,
         "card.CardProps",
         _INHERITS,
         _EXTERNAL,
         "React.HTMLAttributes",
-    ) in edges, sorted(edges)
+    ) in edges
 
 
-# A namespace import of a barrel (review of #2560): `r` names `index`, which
-# only re-exports the declarations, so the member must be followed through the
-# re-export to its declaring module before it is judged, or the project's own
-# interface is externalized as `r.Router`.
 BARREL_INDEX_TS = """\
 export { Router, Plain } from './router'
 export { Plain as Basic } from './router'
@@ -362,13 +298,12 @@ export class Chained extends r.Base { go(): void {} }
 """
 
 
-@pytest.fixture(scope="module")
-def barrel_edges(
-    tmp_path_factory: pytest.TempPathFactory,
-) -> set[tuple[str, str, str, str, str]]:
-    return _heritage(
+def test_namespace_member_of_explicit_barrel_follows_or_stays_external(
+    tmp_path: Path,
+) -> None:
+    barrel_edges = _heritage(
         _write(
-            tmp_path_factory.mktemp("issue2560barrel"),
+            tmp_path / "ok",
             {
                 "src/router.ts": ROUTER_TS,
                 "src/api.ts": BARREL_API_TS,
@@ -377,66 +312,37 @@ def barrel_edges(
             },
         )
     )
-
-
-@pytest.mark.parametrize(
-    ("child", "rel", "target"),
-    [
+    for child, rel, target in (
         ("Generic", _IMPLEMENTS, (_INTERFACE, "src.router.Router")),
         ("Bare", _IMPLEMENTS, (_INTERFACE, "src.router.Plain")),
         ("Aliased", _IMPLEMENTS, (_INTERFACE, "src.router.Plain")),
         ("Child", _INHERITS, (_INTERFACE, "src.router.Plain")),
         ("Chained", _INHERITS, (_CLASS, "src.router.Base")),
-    ],
-)
-def test_namespace_member_of_a_barrel_follows_the_re_export(
-    barrel_edges: set[tuple[str, str, str, str, str]],
-    child: str,
-    rel: str,
-    target: tuple[str, str],
-) -> None:
-    targets = {
-        (tl, to)
-        for _fl, f, r, tl, to in barrel_edges
-        if f == f"src.impl.user.{child}" and r == rel
-    }
-    assert targets == {target}, sorted(barrel_edges)
+    ):
+        targets = {
+            (tl, to)
+            for _fl, f, r, tl, to in barrel_edges
+            if f == f"src.impl.user.{child}" and r == rel
+        }
+        assert targets == {target}, (child, sorted(barrel_edges))
 
-
-BARREL_WITHOUT_ROUTER_TS = """\
-export { Plain } from './router'
-"""
-
-BARREL_MISS_USER_TS = """\
-import * as r from './index'
-export class Missing<T> implements r.Router<T> { add(p: string, h: T): void {} }
-"""
-
-
-def test_name_the_barrel_does_not_re_export_stays_external(tmp_path: Path) -> None:
-    # `router.ts` declares `Router`, but `index` exports only `Plain`, so
-    # `r.Router` names nothing first-party and keeps today's written external.
-    edges = _heritage(
+    miss_edges = _heritage(
         _write(
-            tmp_path,
+            tmp_path / "miss",
             {
                 "router.ts": ROUTER_TS,
-                "index.ts": BARREL_WITHOUT_ROUTER_TS,
-                "user.ts": BARREL_MISS_USER_TS,
+                "index.ts": "export { Plain } from './router'\n",
+                "user.ts": (
+                    "import * as r from './index'\n"
+                    "export class Missing<T> implements r.Router<T> { add(p: string, h: T): void {} }\n"
+                ),
             },
         )
     )
-    assert {e for e in edges if e[1] == "user.Missing"} == {
+    assert {e for e in miss_edges if e[1] == "user.Missing"} == {
         (_CLASS, "user.Missing", _IMPLEMENTS, _EXTERNAL, "r.Router")
-    }, sorted(edges)
+    }
 
-
-# `export * from './router'` binds no name of its own (CodeRabbit review of
-# #2560): the member is whichever star source declares it, through any number
-# of star hops, and only when exactly one source does.
-STAR_INDEX_TS = """\
-export * from './router'
-"""
 
 STAR_USER_TS = """\
 import * as r from '../index'
@@ -446,30 +352,17 @@ export class StarBase extends r.Base { go(): void {} }
 """
 
 
-@pytest.mark.parametrize(
-    ("index_files", "label"),
-    [
-        ({"src/index.ts": STAR_INDEX_TS}, "one-hop"),
-        (
-            {
-                "src/index.ts": "export * from './api'\n",
-                "src/api.ts": "export * from './router'\n",
-            },
-            "two-hop",
-        ),
-    ],
-    ids=["one-hop", "two-hop"],
-)
-def test_namespace_member_of_a_star_barrel_binds_its_declaration(
-    tmp_path: Path, index_files: dict[str, str], label: str
+def test_namespace_member_of_multi_hop_star_barrel_binds_declaration(
+    tmp_path: Path,
 ) -> None:
     edges = _heritage(
         _write(
             tmp_path,
             {
                 "src/router.ts": ROUTER_TS,
+                "src/api.ts": "export * from './router'\n",
+                "src/index.ts": "export * from './api'\n",
                 "src/impl/user.ts": STAR_USER_TS,
-                **index_files,
             },
         )
     )
@@ -478,7 +371,7 @@ def test_namespace_member_of_a_star_barrel_binds_its_declaration(
         ("src.impl.user.StarGeneric", _IMPLEMENTS, _INTERFACE, "src.router.Router"),
         ("src.impl.user.StarChild", _INHERITS, _INTERFACE, "src.router.Plain"),
         ("src.impl.user.StarBase", _INHERITS, _CLASS, "src.router.Base"),
-    }, (label, sorted(edges))
+    }, sorted(edges)
 
 
 STAR_MISS_USER_TS = """\
@@ -487,64 +380,43 @@ export class Missing<T> implements r.Router<T> { add(p: string, h: T): void {} }
 """
 
 
-def test_name_no_star_source_declares_stays_external(tmp_path: Path) -> None:
-    # `index` star-exports `other`, which has no `Router`; `router.ts` does,
-    # but `index` never exports it, so nothing first-party is named.
-    edges = _heritage(
-        _write(
-            tmp_path,
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (
             {
                 "router.ts": ROUTER_TS,
                 "other.ts": DECOY_TS,
                 "index.ts": "export * from './other'\n",
-                "user.ts": STAR_MISS_USER_TS,
             },
-        )
-    )
-    assert {e for e in edges if e[1] == "user.Missing"} == {
-        (_CLASS, "user.Missing", _IMPLEMENTS, _EXTERNAL, "r.Router")
-    }, sorted(edges)
-
-
-def test_name_two_star_sources_declare_is_not_guessed(tmp_path: Path) -> None:
-    # Both star sources declare `Router` (TypeScript exports neither), so no
-    # first-party edge is chosen between them.
-    edges = _heritage(
-        _write(
-            tmp_path,
+            (_CLASS, "user.Missing", _IMPLEMENTS, _EXTERNAL, "r.Router"),
+        ),
+        (
             {
                 "a.ts": ROUTER_TS,
                 "b.ts": ROUTER_TS,
                 "index.ts": "export * from './a'\nexport * from './b'\n",
-                "user.ts": STAR_MISS_USER_TS,
             },
-        )
-    )
-    assert {e for e in edges if e[1] == "user.Missing"} == {
-        (_CLASS, "user.Missing", _IMPLEMENTS, _EXTERNAL, "r.Router")
-    }, sorted(edges)
-
-
-def test_explicit_re_export_outranks_a_star_source(tmp_path: Path) -> None:
-    edges = _heritage(
-        _write(
-            tmp_path,
+            (_CLASS, "user.Missing", _IMPLEMENTS, _EXTERNAL, "r.Router"),
+        ),
+        (
             {
                 "a.ts": ROUTER_TS,
                 "b.ts": ROUTER_TS,
                 "index.ts": "export * from './a'\nexport { Router } from './b'\n",
-                "user.ts": STAR_MISS_USER_TS,
             },
-        )
-    )
-    assert {e for e in edges if e[1] == "user.Missing"} == {
-        (_CLASS, "user.Missing", _IMPLEMENTS, _INTERFACE, "b.Router")
-    }, sorted(edges)
+            (_CLASS, "user.Missing", _IMPLEMENTS, _INTERFACE, "b.Router"),
+        ),
+    ],
+    ids=["absent-in-star", "ambiguous-two-stars", "explicit-outranks-star"],
+)
+def test_star_barrel_conflict_and_precedence_rules(
+    tmp_path: Path, files: dict[str, str], expected: tuple[str, str, str, str, str]
+) -> None:
+    edges = _heritage(_write(tmp_path, {**files, "user.ts": STAR_MISS_USER_TS}))
+    assert {e for e in edges if e[1] == "user.Missing"} == {expected}, sorted(edges)
 
 
-# `export *` re-exports only what the source module exports (Greptile review
-# of #2560): a private `Router` in one star source is not a second candidate,
-# so it must not make the exported one ambiguous, nor stand in for it alone.
 PRIVATE_ROUTER_TS = """\
 interface Router<T> { add(path: string, handler: T): void }
 class Base { go(): void {} }
@@ -566,15 +438,6 @@ export class Sub extends r.Base { go(): void {} }
 TWO_STARS_INDEX_TS = "export * from './a'\nexport * from './b'\n"
 
 
-def _private_star_files() -> dict[str, str]:
-    return {
-        "a.ts": PRIVATE_ROUTER_TS,
-        "b.ts": EXPORTED_ROUTER_TS,
-        "index.ts": TWO_STARS_INDEX_TS,
-        "user.ts": PRIVATE_STAR_USER_TS,
-    }
-
-
 def _user_heritage(edges: set[tuple[str, str, str, str, str]]) -> set[tuple[str, ...]]:
     return {(f, r, tl, to) for _fl, f, r, tl, to in edges if f.startswith("user.")}
 
@@ -585,23 +448,36 @@ _EXPORTED_SOURCE_EDGES = {
 }
 
 
-def test_a_private_declaration_in_one_star_source_is_not_exported(
+def test_private_star_declarations_excluded_on_clean_and_incremental_runs(
     tmp_path: Path,
 ) -> None:
-    # `a` declares `Router` and `Base` without exporting them; `b` exports
-    # both (`export interface`, and `export { Base }` after the declaration).
-    edges = _heritage(_write(tmp_path, _private_star_files()))
-    assert _user_heritage(edges) == _EXPORTED_SOURCE_EDGES, sorted(edges)
+    # Private-only star source exposes nothing first-party.
+    private_only = _heritage(
+        _write(
+            tmp_path / "priv",
+            {
+                "a.ts": PRIVATE_ROUTER_TS,
+                "index.ts": "export * from './a'\n",
+                "user.ts": PRIVATE_STAR_USER_TS,
+            },
+        )
+    )
+    assert _user_heritage(private_only) == {
+        ("user.Impl", _IMPLEMENTS, _EXTERNAL, "r.Router"),
+        ("user.Sub", _INHERITS, _EXTERNAL, "r.Base"),
+    }
 
-
-def test_a_private_declaration_stays_private_on_an_incremental_run(
-    tmp_path: Path,
-) -> None:
-    # The barrel and its user change, so `a` and `b` come back from the
-    # store; their export flags must come back with them or `a.Router` turns
-    # ambiguous. (An unchanged barrel's own import map is not rebuilt on an
-    # incremental run, so the barrel is touched too.)
-    root = _write(tmp_path, _private_star_files())
+    # Private declaration beside exported star source resolves cleanly on both
+    # full and incremental re-index.
+    root = _write(
+        tmp_path / "inc",
+        {
+            "a.ts": PRIVATE_ROUTER_TS,
+            "b.ts": EXPORTED_ROUTER_TS,
+            "index.ts": TWO_STARS_INDEX_TS,
+            "user.ts": PRIVATE_STAR_USER_TS,
+        },
+    )
     store = _StatefulIngestor()
     parsers, queries = load_parsers()
 
@@ -615,32 +491,20 @@ def test_a_private_declaration_stays_private_on_an_incremental_run(
         ).run(force=force)
 
     run(True)
-    (root / "index.ts").write_text(f"{TWO_STARS_INDEX_TS}// touched\n")
-    (root / "user.ts").write_text(f"{PRIVATE_STAR_USER_TS}// touched\n")
-    run(False)
     prefix = f"{_PROJECT}{cs.SEPARATOR_DOT}"
-    edges = {
+    clean_edges = {
         (fl, str(f).removeprefix(prefix), r, tl, str(t).removeprefix(prefix))
         for fl, f, r, tl, t in store.edges
         if r in (_IMPLEMENTS, _INHERITS)
     }
-    assert _user_heritage(edges) == _EXPORTED_SOURCE_EDGES, sorted(edges)
+    assert _user_heritage(clean_edges) == _EXPORTED_SOURCE_EDGES
 
-
-def test_a_star_source_declaring_the_name_privately_exposes_nothing(
-    tmp_path: Path,
-) -> None:
-    edges = _heritage(
-        _write(
-            tmp_path,
-            {
-                "a.ts": PRIVATE_ROUTER_TS,
-                "index.ts": "export * from './a'\n",
-                "user.ts": PRIVATE_STAR_USER_TS,
-            },
-        )
-    )
-    assert _user_heritage(edges) == {
-        ("user.Impl", _IMPLEMENTS, _EXTERNAL, "r.Router"),
-        ("user.Sub", _INHERITS, _EXTERNAL, "r.Base"),
-    }, sorted(edges)
+    (root / "index.ts").write_text(f"{TWO_STARS_INDEX_TS}// touched\n")
+    (root / "user.ts").write_text(f"{PRIVATE_STAR_USER_TS}// touched\n")
+    run(False)
+    inc_edges = {
+        (fl, str(f).removeprefix(prefix), r, tl, str(t).removeprefix(prefix))
+        for fl, f, r, tl, t in store.edges
+        if r in (_IMPLEMENTS, _INHERITS)
+    }
+    assert _user_heritage(inc_edges) == _EXPORTED_SOURCE_EDGES

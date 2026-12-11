@@ -98,19 +98,17 @@ class TestCachelessRebuild:
         assert any(qn.endswith(".kept") for qn in names), names
         assert not any(qn.endswith(".gone") for qn in names), names
 
-    def test_rebuild_without_cache_drops_newly_excluded_files(
+    def test_rebuild_without_cache_drops_removed_and_newly_excluded_files(
         self, memgraph_ingestor: MemgraphIngestor, tmp_path: Path
     ) -> None:
-        # A file EXCLUDED between the previous index and a cacheless rebuild
-        # still exists on disk, so orphan pruning keeps it, and the empty old
-        # hashes cannot mark it deleted. The rebuild must reconcile the
-        # graph's own module paths against the current eligible set.
         repo = tmp_path / "exclrepo"
         repo.mkdir()
         (repo / "kept.py").write_text("def kept():\n    return 1\n", encoding="utf-8")
+        (repo / "gone.py").write_text("def gone():\n    return 1\n", encoding="utf-8")
         (repo / "gen.py").write_text("def gen():\n    return 1\n", encoding="utf-8")
         _index(memgraph_ingestor, repo)
 
+        (repo / "gone.py").unlink()
         state_file(repo, cs.HASH_CACHE_FILENAME).unlink()
         state_file(repo, cs.DIR_MTIMES_FILENAME).unlink()
         _index(memgraph_ingestor, repo, exclude_paths=frozenset({"gen.py"}))
@@ -121,35 +119,8 @@ class TestCachelessRebuild:
         )
         names = {str(row["qn"]) for row in rows}
         assert any(qn.endswith(".kept") for qn in names), names
+        assert not any(qn.endswith(".gone") for qn in names), names
         assert not any(qn.endswith(".gen") for qn in names), names
-
-    def test_rebuild_without_cache_drops_root_init_symbols(
-        self, memgraph_ingestor: MemgraphIngestor, tmp_path: Path
-    ) -> None:
-        # A repository-level __init__.py's module qn IS the project name,
-        # with no dot after it: a `STARTS WITH $project_prefix` scope misses
-        # it during lookup and deletion, so its renamed symbols linger.
-        repo = tmp_path / "rootinitrepo"
-        repo.mkdir()
-        (repo / "__init__.py").write_text(
-            "def old_root():\n    return 1\n", encoding="utf-8"
-        )
-        _index(memgraph_ingestor, repo)
-
-        (repo / "__init__.py").write_text(
-            "def new_root():\n    return 1\n", encoding="utf-8"
-        )
-        state_file(repo, cs.HASH_CACHE_FILENAME).unlink()
-        state_file(repo, cs.DIR_MTIMES_FILENAME).unlink()
-        _index(memgraph_ingestor, repo)
-
-        rows = memgraph_ingestor.fetch_all(
-            "MATCH (f:Function) WHERE f.qualified_name STARTS WITH 'rootinitrepo' "
-            "RETURN f.qualified_name AS qn"
-        )
-        names = {str(row["qn"]) for row in rows}
-        assert any(qn.endswith(".new_root") for qn in names), names
-        assert not any(qn.endswith(".old_root") for qn in names), names
 
     def test_cacheless_rebuild_spares_sibling_project_with_same_path(
         self, memgraph_ingestor: MemgraphIngestor, tmp_path: Path

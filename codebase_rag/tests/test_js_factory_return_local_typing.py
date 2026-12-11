@@ -1,9 +1,5 @@
-# A static factory whose return value flows through a reassigned local
-# (`let x = cache.get(...); if (x) return x; x = new C(...); return x`)
-# defeated return-type inference, so locals typed from the factory stayed
-# untyped and downstream getter reads emitted nothing. Found dogfooding
-# fastify: `ContentType.from` (lib/content-type.js) with the `parameters`
-# getter read in lib/reply.js. Issue #992.
+# Static factory return-type inference through reassigned locals, IIFEs,
+# scoping/shadowing, and conflicting-construction vetoes (issue #992).
 from __future__ import annotations
 
 from pathlib import Path
@@ -68,14 +64,16 @@ class _Capture:
         return None
 
 
-def _run(tmp_path: Path, files: dict[str, str]) -> _Capture:
-    for name, src in files.items():
-        (tmp_path / name).write_text(src)
+def _run(tmp_path: Path, name: str, files: dict[str, str]) -> _Capture:
+    repo = tmp_path / name
+    repo.mkdir(parents=True, exist_ok=True)
+    for fname, src in files.items():
+        (repo / fname).write_text(src)
     parsers, queries = load_parsers()
     cap = _Capture()
     GraphUpdater(
         ingestor=cap,
-        repo_path=tmp_path,
+        repo_path=repo,
         parsers=parsers,
         queries=queries,
         project_name=PROJECT,
@@ -83,447 +81,213 @@ def _run(tmp_path: Path, files: dict[str, str]) -> _Capture:
     return cap
 
 
-def test_reassigned_local_factory_return_types_the_receiver(tmp_path: Path) -> None:
-    cap = _run(tmp_path, {"content-type.js": CT, "reply.js": REPLY})
-    assert any(
-        str(frm).endswith(".send")
-        and str(to) == "p.content-type.ContentType.parameters"
-        for frm, _rel, to in cap.rels
+def _send_targets(cap: _Capture) -> set[str]:
+    return {str(to) for frm, _rel, to in cap.rels if str(frm).endswith(".send")}
+
+
+def test_reassigned_local_other_class_and_iife_factory_returns(tmp_path: Path) -> None:
+    assert "p.content-type.ContentType.parameters" in _send_targets(
+        _run(tmp_path, "reassigned", {"content-type.js": CT, "reply.js": REPLY})
     )
 
-
-def test_conflicting_constructions_stay_untyped(tmp_path: Path) -> None:
-    # Two different classes assigned to the returned local: the return type
-    # is unknowable and no getter edge may be guessed.
-    files = {
-        "content-type.js": """'use strict'
-class Other {
-  get parameters () { return new Map() }
-}
-class ContentType {
-  static from (v) {
-    let x = new Other(v)
-    x = new ContentType(v)
-    return x
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
-    }
-    cap = _run(tmp_path, files)
-    # The veto means NO type at all: neither class's getter may be
-    # referenced (a no-veto implementation would emit ContentType's).
-    assert not any(
-        str(frm).endswith(".send") and str(to).endswith(".parameters")
-        for frm, _rel, to in cap.rels
+    other_cls = _send_targets(
+        _run(
+            tmp_path,
+            "diff_cls",
+            {
+                "w.js": (
+                    "'use strict'\n"
+                    "class Widget { get parameters () { return new Map() } }\n"
+                    "class Factory {\n"
+                    "  static build (h) { const w = new Widget(h); return w }\n"
+                    "  get parameters () { return new Map() }\n"
+                    "}\nmodule.exports = { Factory, Widget }\n"
+                ),
+                "reply.js": (
+                    "'use strict'\nconst { Factory } = require('./w.js')\n"
+                    "function send (h) { const o = Factory.build(h); return o.parameters.has('c') }\n"
+                    "module.exports = { send }\n"
+                ),
+            },
+        )
     )
+    assert any(t.endswith("Widget.parameters") for t in other_cls)
+    assert not any(t.endswith("Factory.parameters") for t in other_cls)
 
-
-def test_factory_building_a_different_class_types_that_class(tmp_path: Path) -> None:
-    # The constructed class types the return, never the factory's own class.
-    files = {
-        "w.js": """'use strict'
-class Widget {
-  get parameters () { return new Map() }
-}
-class Factory {
-  static build (h) { const w = new Widget(h); return w }
-  get parameters () { return new Map() }
-}
-module.exports = { Factory, Widget }
-""",
-        "reply.js": """'use strict'
-const { Factory } = require('./w.js')
-function send (header) {
-  const o = Factory.build(header)
-  return o.parameters.has('charset')
-}
-module.exports = { send }
-""",
-    }
-    cap = _run(tmp_path, files)
-    assert any(
-        str(frm).endswith(".send") and str(to).endswith("Widget.parameters")
-        for frm, _rel, to in cap.rels
-    )
-    assert not any(
-        str(frm).endswith(".send") and str(to).endswith("Factory.parameters")
-        for frm, _rel, to in cap.rels
-    )
-
-
-def test_nested_closure_local_does_not_veto(tmp_path: Path) -> None:
-    # An unrelated same-named local inside a callback is a different
-    # variable; it must not veto the outer inference.
-    files = {
-        "content-type.js": CT.replace(
-            "cache.set(headerValue, contentType)",
-            "cache.set(headerValue, contentType)\n"
-            "    setTimeout(function () { let contentType = new Map(); "
-            "return contentType }, 0)",
+    for case_id, method in (
+        (
+            "sync_iife",
+            "static from (v) { return (function () { return new ContentType(v) })() }",
         ),
-        "reply.js": REPLY,
+        (
+            "async_iife",
+            "static async from (v) { return await (async function () { return new ContentType(v) })() }",
+        ),
+    ):
+        src = (
+            f"'use strict'\nclass ContentType {{\n  {method}\n"
+            "  get parameters () { return new Map() }\n}\nmodule.exports = ContentType\n"
+        )
+        assert "p.content-type.ContentType.parameters" in _send_targets(
+            _run(tmp_path, case_id, {"content-type.js": src, "reply.js": REPLY})
+        ), case_id
+
+
+def test_conflicting_and_unextractable_constructions_veto(tmp_path: Path) -> None:
+    cases = {
+        "conflicting": (
+            "'use strict'\n"
+            "class Other { get parameters () { return new Map() } }\n"
+            "class ContentType {\n"
+            "  static from (v) { let x = new Other(v); x = new ContentType(v); return x }\n"
+            "  get parameters () { return new Map() }\n}\nmodule.exports = ContentType\n"
+        ),
+        "destructuring_conflict": (
+            "'use strict'\n"
+            "class Other { get parameters () { return new Map() } }\n"
+            "class ContentType {\n"
+            "  static from (v) {\n"
+            "    let x = new ContentType(v)\n"
+            "    if (v) { const { a = x } = v; x = new Other(v) }\n"
+            "    return x\n  }\n"
+            "  get parameters () { return new Map() }\n}\nmodule.exports = ContentType\n"
+        ),
+        "unextractable": (
+            "'use strict'\n"
+            "class ContentType {\n"
+            "  static from (v) {\n"
+            "    let x = new v.registry.Cached(v)\n"
+            "    if (!v) x = new ContentType(v)\n"
+            "    return x\n  }\n"
+            "  get parameters () { return new Map() }\n}\nmodule.exports = ContentType\n"
+        ),
     }
-    cap = _run(tmp_path, files)
-    assert any(
-        str(frm).endswith(".send")
-        and str(to) == "p.content-type.ContentType.parameters"
-        for frm, _rel, to in cap.rels
+    for case_id, src in cases.items():
+        targets = _send_targets(
+            _run(tmp_path, case_id, {"content-type.js": src, "reply.js": REPLY})
+        )
+        assert not any("parameters" in t for t in targets), (case_id, targets)
+
+
+def test_nested_closure_callback_and_generator_isolation(tmp_path: Path) -> None:
+    # Unrelated same-named local inside a callback does not veto outer inference.
+    no_veto_src = CT.replace(
+        "cache.set(headerValue, contentType)",
+        "cache.set(headerValue, contentType)\n"
+        "    setTimeout(function () { let contentType = new Map(); return contentType }, 0)",
+    )
+    assert "p.content-type.ContentType.parameters" in _send_targets(
+        _run(
+            tmp_path, "closure_ok", {"content-type.js": no_veto_src, "reply.js": REPLY}
+        )
     )
 
-
-def test_nested_closure_construction_does_not_type_outer_return(
-    tmp_path: Path,
-) -> None:
-    # A construction bound to a CALLBACK's local, with the method returning
-    # its parameter, must not type the return.
-    files = {
-        "content-type.js": """'use strict'
-function run (cb) { return cb() }
-class ContentType {
-  static from (x) {
-    run(function () { let x = new ContentType('a'); return x.toString() })
-    return x
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
+    # Constructions/returns inside callbacks or generators must not type outer return.
+    isolated_cases = {
+        "closure_ctor": (
+            "'use strict'\nfunction run (cb) { return cb() }\n"
+            "class ContentType {\n"
+            "  static from (x) {\n"
+            "    run(function () { let x = new ContentType('a'); return x.toString() })\n"
+            "    return x\n  }\n"
+            "  get parameters () { return new Map() }\n}\nmodule.exports = ContentType\n"
+        ),
+        "map_callback": (
+            "'use strict'\nclass Other { get parameters () { return new Map() } }\n"
+            "class ContentType {\n"
+            "  static from (v) {\n"
+            "    const list = v.split(',').map(function (p) { const y = new Other(p); return y })\n"
+            "    return list\n  }\n"
+            "  get parameters () { return new Map() }\n}\nmodule.exports = ContentType\n"
+        ),
+        "cb_direct_return": (
+            "'use strict'\nfunction run (cb) { return cb() }\n"
+            "class ContentType {\n"
+            "  static from (v) { run(function () { return new ContentType('a') }); return v }\n"
+            "  get parameters () { return new Map() }\n}\nmodule.exports = ContentType\n"
+        ),
+        "generator_var": (
+            "'use strict'\nclass Other { get parameters () { return new Map() } }\n"
+            "class ContentType {\n"
+            "  static from (list) {\n"
+            "    const g = function* () { var list = new Other(1); yield list }\n"
+            "    g().next(); return list\n  }\n"
+            "  get parameters () { return new Map() }\n}\nmodule.exports = ContentType\n"
+        ),
     }
-    cap = _run(tmp_path, files)
-    assert not any(
-        str(frm).endswith(".send")
-        and str(to) == "p.content-type.ContentType.parameters"
-        for frm, _rel, to in cap.rels
+    for case_id, src in isolated_cases.items():
+        targets = _send_targets(
+            _run(tmp_path, case_id, {"content-type.js": src, "reply.js": REPLY})
+        )
+        assert not any("parameters" in t for t in targets), (case_id, targets)
+
+
+def test_block_scoped_shadowing_rules(tmp_path: Path) -> None:
+    # Block-scoped shadow does not type outer parameter; non-new shadow stays untyped.
+    for case_id, body in (
+        (
+            "shadow_param",
+            "static from (x) { if (x) { let x = new Other('a'); x.warm() } return x }",
+        ),
+        (
+            "non_new_shadow",
+            "static from (v) { let x = new ContentType(v); x.toString(); if (v) { let x = v.parse(); return x } return null }",
+        ),
+    ):
+        src = (
+            "'use strict'\nclass Other { get parameters () { return new Map() } warm () { return 1 } }\n"
+            f"class ContentType {{\n  {body}\n  get parameters () {{ return new Map() }}\n}}\n"
+            "module.exports = ContentType\n"
+        )
+        assert not any(
+            "parameters" in t
+            for t in _send_targets(
+                _run(tmp_path, case_id, {"content-type.js": src, "reply.js": REPLY})
+            )
+        ), case_id
+
+    # Outer construction survives nested shadow; return inside shadow block types shadow.
+    outer_src = (
+        "'use strict'\nclass Other { get parameters () { return new Map() } warm () { return 1 } }\n"
+        "class ContentType {\n"
+        "  static from (v) { let x = new ContentType(v); if (v) { let x = new Other(v); x.warm() } return x }\n"
+        "  get parameters () { return new Map() }\n}\nmodule.exports = ContentType\n"
     )
-
-
-def test_nested_callback_return_does_not_type_the_method(tmp_path: Path) -> None:
-    # `return list` where list is an ARRAY built by a mapped callback that
-    # returns constructions: the callback's return is not the method's.
-    files = {
-        "content-type.js": """'use strict'
-class Other {
-  get parameters () { return new Map() }
-}
-class ContentType {
-  static from (v) {
-    const list = v.split(',').map(function (p) { const y = new Other(p); return y })
-    return list
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
-    }
-    cap = _run(tmp_path, files)
-    assert not any(
-        str(frm).endswith(".send") and "parameters" in str(to)
-        for frm, _rel, to in cap.rels
+    outer_targets = _send_targets(
+        _run(
+            tmp_path,
+            "outer_survives",
+            {"content-type.js": outer_src, "reply.js": REPLY},
+        )
     )
+    assert "p.content-type.ContentType.parameters" in outer_targets
+    assert not any(t.endswith("Other.parameters") for t in outer_targets)
 
-
-def test_block_scoped_shadow_does_not_type_the_parameter(tmp_path: Path) -> None:
-    # `let x` inside a nested block is a DIFFERENT variable from the
-    # returned parameter x.
-    files = {
-        "content-type.js": """'use strict'
-class Other {
-  get parameters () { return new Map() }
-  warm () { return 1 }
-}
-class ContentType {
-  static from (x) {
-    if (x) { let x = new Other('a'); x.warm() }
-    return x
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
-    }
-    cap = _run(tmp_path, files)
-    assert not any(
-        str(frm).endswith(".send") and "parameters" in str(to)
-        for frm, _rel, to in cap.rels
+    inner_src = (
+        "'use strict'\nclass Other { get parameters () { return new Map() } }\n"
+        "class ContentType {\n"
+        "  static from (v) { let x = new ContentType(v); x.toString(); if (v) { let x = new Other(v); return x } return null }\n"
+        "  get parameters () { return new Map() }\n}\nmodule.exports = ContentType\n"
     )
-
-
-def test_outer_construction_survives_nested_shadow(tmp_path: Path) -> None:
-    # A nested-block shadow is a DIFFERENT variable; it must not erase the
-    # unambiguous outer construction that the outer return actually returns.
-    files = {
-        "content-type.js": """'use strict'
-class Other {
-  get parameters () { return new Map() }
-  warm () { return 1 }
-}
-class ContentType {
-  static from (v) {
-    let x = new ContentType(v)
-    if (v) { let x = new Other(v); x.warm() }
-    return x
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
-    }
-    cap = _run(tmp_path, files)
-    assert any(
-        str(frm).endswith(".send")
-        and str(to) == "p.content-type.ContentType.parameters"
-        for frm, _rel, to in cap.rels
+    inner_targets = _send_targets(
+        _run(tmp_path, "inner_types", {"content-type.js": inner_src, "reply.js": REPLY})
     )
-    assert not any(
-        str(frm).endswith(".send") and str(to).endswith("Other.parameters")
-        for frm, _rel, to in cap.rels
-    )
-
-
-def test_return_inside_shadow_block_types_the_shadow(tmp_path: Path) -> None:
-    # A return INSIDE the shadowing block returns the SHADOW's construction,
-    # never the outer one (an unscoped outer-wins rule would fabricate a
-    # wrong-class edge here).
-    files = {
-        "content-type.js": """'use strict'
-class Other {
-  get parameters () { return new Map() }
-}
-class ContentType {
-  static from (v) {
-    let x = new ContentType(v)
-    x.toString()
-    if (v) { let x = new Other(v); return x }
-    return null
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
-    }
-    cap = _run(tmp_path, files)
-    assert any(
-        str(frm).endswith(".send") and str(to).endswith("Other.parameters")
-        for frm, _rel, to in cap.rels
-    )
-    assert not any(
-        str(frm).endswith(".send")
-        and str(to) == "p.content-type.ContentType.parameters"
-        for frm, _rel, to in cap.rels
-    )
-
-
-def test_non_new_shadow_does_not_inherit_outer_type(tmp_path: Path) -> None:
-    # A shadow initialised from a CALL is unknowable; the return inside its
-    # block must not be typed by the outer same-named construction.
-    files = {
-        "content-type.js": """'use strict'
-class ContentType {
-  static from (v) {
-    let x = new ContentType(v)
-    x.toString()
-    if (v) { let x = v.parse(); return x }
-    return null
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
-    }
-    cap = _run(tmp_path, files)
-    assert not any(
-        str(frm).endswith(".send") and "parameters" in str(to)
-        for frm, _rel, to in cap.rels
-    )
-
-
-def test_callback_direct_construction_return_not_attributed(tmp_path: Path) -> None:
-    # A callback ARGUMENT directly returning a construction is the
-    # callback's return, not the method's; attributing it types the factory
-    # with a class it never returns.
-    files = {
-        "content-type.js": """'use strict'
-function run (cb) { return cb() }
-class ContentType {
-  static from (v) {
-    run(function () { return new ContentType('a') })
-    return v
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
-    }
-    cap = _run(tmp_path, files)
-    assert not any(
-        str(frm).endswith(".send") and "parameters" in str(to)
-        for frm, _rel, to in cap.rels
-    )
-
-
-def test_iife_returning_factory_types_the_construction(tmp_path: Path) -> None:
-    # `return (function () { return new C(v) })()`: the IIFE's value IS the
-    # method's return, so the inner construction types it (a blanket
-    # nested-callable exclusion regresses this).
-    files = {
-        "content-type.js": """'use strict'
-class ContentType {
-  static from (v) {
-    return (function () { return new ContentType(v) })()
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
-    }
-    cap = _run(tmp_path, files)
-    assert any(
-        str(frm).endswith(".send")
-        and str(to) == "p.content-type.ContentType.parameters"
-        for frm, _rel, to in cap.rels
-    )
-
-
-def test_awaited_async_iife_return_types_the_construction(tmp_path: Path) -> None:
-    # tree-sitter-javascript parses `await (X)()` as a CALL to an identifier
-    # named `await` with X as its argument, invoked; the climb must treat
-    # that call as the transparent await it spells, or the .js spelling of
-    # an awaited async IIFE factory loses its type (the TS grammar has no
-    # such ambiguity).
-    files = {
-        "content-type.js": """'use strict'
-class ContentType {
-  static async from (v) {
-    return await (async function () { return new ContentType(v) })()
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
-    }
-    cap = _run(tmp_path, files)
-    assert any(
-        str(frm).endswith(".send")
-        and str(to) == "p.content-type.ContentType.parameters"
-        for frm, _rel, to in cap.rels
-    )
+    assert any(t.endswith("Other.parameters") for t in inner_targets)
+    assert "p.content-type.ContentType.parameters" not in inner_targets
 
 
 def test_destructuring_reads_do_not_shadow(tmp_path: Path) -> None:
-    # Destructuring DEFAULTS, computed keys and array defaults READ outer
-    # names; treating those reads as block-scoped declarations would shadow
-    # the real outer binding and drop its type.
-    files = {
-        "content-type.js": """'use strict'
-function use (v) { return v }
-class ContentType {
-  static from (v) {
-    let x = new ContentType(v)
-    if (v === 1) { const { a = x } = v; use(a); return x }
-    if (v === 2) { const { [x]: b } = v; use(b); return x }
-    if (v === 3) { const [ c = x ] = v; use(c); return x }
-    return null
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
-    }
-    cap = _run(tmp_path, files)
-    assert any(
-        str(frm).endswith(".send")
-        and str(to) == "p.content-type.ContentType.parameters"
-        for frm, _rel, to in cap.rels
+    src = (
+        "'use strict'\nfunction use (v) { return v }\n"
+        "class ContentType {\n"
+        "  static from (v) {\n"
+        "    let x = new ContentType(v)\n"
+        "    if (v === 1) { const { a = x } = v; use(a); return x }\n"
+        "    if (v === 2) { const { [x]: b } = v; use(b); return x }\n"
+        "    if (v === 3) { const [ c = x ] = v; use(c); return x }\n"
+        "    return null\n  }\n"
+        "  get parameters () { return new Map() }\n}\nmodule.exports = ContentType\n"
     )
-
-
-def test_destructuring_read_keeps_conflict_veto(tmp_path: Path) -> None:
-    # The spurious block declaration also mis-scoped a genuine conflicting
-    # reassignment into the block, silently disabling the veto.
-    files = {
-        "content-type.js": """'use strict'
-class Other {
-  get parameters () { return new Map() }
-  touch () { return 1 }
-}
-class ContentType {
-  static from (v) {
-    let x = new ContentType(v)
-    if (v) { const { a = x } = v; x = new Other(v) }
-    return x
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
-    }
-    cap = _run(tmp_path, files)
-    assert not any(
-        str(frm).endswith(".send") and "parameters" in str(to)
-        for frm, _rel, to in cap.rels
-    )
-
-
-def test_unextractable_constructor_keeps_veto(tmp_path: Path) -> None:
-    # `new registry.Cached(v)` has no extractable class name; a later
-    # DIFFERENT construction must veto, never silently win.
-    files = {
-        "content-type.js": """'use strict'
-class ContentType {
-  static from (v) {
-    let x = new v.registry.Cached(v)
-    if (!v) x = new ContentType(v)
-    return x
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
-    }
-    cap = _run(tmp_path, files)
-    assert not any(
-        str(frm).endswith(".send") and "parameters" in str(to)
-        for frm, _rel, to in cap.rels
-    )
-
-
-def test_generator_expression_locals_do_not_leak(tmp_path: Path) -> None:
-    # `var` inside the generator discriminates: the lexical-block rule lets
-    # var through, so only the generator exclusion blocks this leak.
-    files = {
-        "content-type.js": """'use strict'
-class Other {
-  get parameters () { return new Map() }
-}
-class ContentType {
-  static from (list) {
-    const g = function* () { var list = new Other(1); yield list }
-    g().next()
-    return list
-  }
-  get parameters () { return new Map() }
-}
-module.exports = ContentType
-""",
-        "reply.js": REPLY,
-    }
-    cap = _run(tmp_path, files)
-    assert not any(
-        str(frm).endswith(".send") and "parameters" in str(to)
-        for frm, _rel, to in cap.rels
+    assert "p.content-type.ContentType.parameters" in _send_targets(
+        _run(tmp_path, "destr", {"content-type.js": src, "reply.js": REPLY})
     )

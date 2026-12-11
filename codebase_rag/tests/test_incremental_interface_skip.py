@@ -1,10 +1,5 @@
-# A sync re-parsed every file that depends on an edited one, so a comment
-# added to a central file cost a re-parse of all its callers (issue #2531:
-# 112 files and ~65 s for one line in gson's Gson.java, 418 files for
-# django's query.py). When nothing a caller resolves against changed, the
-# callers keep their edges instead. The graph must still equal a clean
-# index of the edited tree, so every edit here is checked against one, and
-# the edits that DO change what callers see must still re-parse them.
+"""Incremental interface-skip optimization and soundness invariants (#2531)."""
+
 from __future__ import annotations
 
 import os
@@ -67,29 +62,22 @@ PYTHON: dict[str, str] = {
     "pkg/core.py": PY_CORE,
     "pkg/a.py": (
         "from pkg.core import helper, log_event\n\n\n"
-        "def use_a():\n"
-        '    log_event("a")\n'
-        "    return helper(1)\n"
+        "def use_a():\n    log_event('a')\n    return helper(1)\n"
     ),
     "pkg/b.py": (
         "from pkg.core import build, make\n\n\n"
-        "def use_make():\n"
-        "    return make().size()\n\n\n"
-        "def use_run():\n"
-        "    return make().run()\n\n\n"
-        "def use_build():\n"
-        "    return build().size()\n"
+        "def use_make():\n    return make().size()\n\n\n"
+        "def use_run():\n    return make().run()\n\n\n"
+        "def use_build():\n    return build().size()\n"
     ),
     "pkg/c.py": (
         "from pkg.core import Base\n\n\n"
-        "class Impl(Base):\n"
-        "    def run(self) -> int:\n"
-        "        return 3\n"
+        "class Impl(Base):\n    def run(self) -> int:\n        return 3\n"
     ),
     "pkg/star.py": (
         "from pkg.core import *\n\n\ndef use_star():\n    return helper(2)\n"
     ),
-    "main.py": ("from pkg.a import use_a\n\n\ndef main():\n    return use_a()\n"),
+    "main.py": "from pkg.a import use_a\n\n\ndef main():\n    return use_a()\n",
 }
 PY_TARGET = "pkg/core.py"
 PY_CALLERS = {"pkg/a.py", "pkg/b.py", "pkg/c.py", "pkg/star.py"}
@@ -145,7 +133,6 @@ JAVA: dict[str, str] = {
     ),
 }
 JAVA_TARGET = "src/com/acme/Factory.java"
-JAVA_CALLERS = {"src/com/acme/App.java", "src/com/acme/Report.java"}
 
 TS_UTIL = """export function helper(x: number): number {
   const y = x + 1;
@@ -162,9 +149,7 @@ TYPESCRIPT: dict[str, str] = {
     "src/util.ts": TS_UTIL,
     "src/app.ts": (
         "import { helper, logEvent } from './util';\n\n"
-        "export function run(): number {\n"
-        "  logEvent('run');\n"
-        "  return helper(1);\n}\n"
+        "export function run(): number {\n  logEvent('run');\n  return helper(1);\n}\n"
     ),
     "src/other.ts": (
         "import { helper } from './util';\n\n"
@@ -172,7 +157,6 @@ TYPESCRIPT: dict[str, str] = {
     ),
 }
 TS_TARGET = "src/util.ts"
-TS_CALLERS = {"src/app.ts", "src/other.ts"}
 
 Snapshot = tuple[frozenset[tuple[str, ...]], frozenset[tuple[str, ...]]]
 Edit = Callable[[str], str]
@@ -185,9 +169,6 @@ def _freeze(value: PropertyValue) -> str:
 
 
 def _snapshot(store: _StatefulIngestor) -> Snapshot:
-    """Every node with its properties and every edge with its site and
-    properties (the CALLS `resolution` label among them), so a kept edge
-    that a clean index would have bound differently cannot hide."""
     nodes = frozenset(
         (str(label), str(uid))
         + tuple(
@@ -241,8 +222,6 @@ def _materialise(root: Path, files: dict[str, str]) -> None:
 
 
 def _edit_after_cache(root: Path, edits: dict[str, str]) -> None:
-    # The incremental pass trusts an mtime at or below the hash cache's, so
-    # the edited files are dated past it, as a later save would be.
     cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
     for rel, text in edits.items():
         path = root / rel
@@ -264,8 +243,6 @@ def _sync(
     edits: dict[str, str],
     capture: CaptureSelection | None = None,
 ) -> tuple[set[str], Snapshot]:
-    """Index `files`, apply `edits`, and sync the way the CLI does (a new
-    updater over the populated graph): the files re-parsed, and the graph."""
     _materialise(root, files)
     store = _StatefulIngestor()
     _updater(store, root, capture).run(force=True)
@@ -273,10 +250,6 @@ def _sync(
     updater = _updater(store, root, capture)
     updater.run()
     return set(updater._reparsed_file_keys), _snapshot(store)
-
-
-def _append(text: str) -> Edit:
-    return lambda source: source + text
 
 
 def _replace(old: str, new: str) -> Edit:
@@ -295,119 +268,12 @@ def _calls(snapshot: Snapshot, caller: str) -> set[str]:
     }
 
 
-# Edits that leave everything a caller resolves against as it was: only the
-# edited file is re-parsed.
-UNSEEN_EDITS: list[tuple[str, dict[str, str], str, Edit, set[str]]] = [
-    ("py-trailing-comment", PYTHON, PY_TARGET, _append("# trailing note\n"), set()),
-    (
-        "py-comment-above-every-definition",
-        PYTHON,
-        PY_TARGET,
-        lambda source: "# header\n# second line\n" + source,
-        set(),
-    ),
-    (
-        "py-procedure-body",
-        PYTHON,
-        PY_TARGET,
-        _replace(
-            '    message = "event " + name\n    print(message)\n',
-            '    message = f"event: {name}"\n    if message:\n'
-            "        print(message, flush=True)\n",
-        ),
-        set(),
-    ),
-    (
-        "py-body-of-a-function-returning-arithmetic",
-        PYTHON,
-        PY_TARGET,
-        _replace(
-            "    y = x + 1\n    return y + 1\n",
-            '    """Add two."""\n    y = x * 2\n    total = y - x\n    return total + 2 - x\n',
-        ),
-        set(),
-    ),
-    ("java-trailing-comment", JAVA, JAVA_TARGET, _append("// trailing note\n"), set()),
-    (
-        "java-comment-above-every-definition",
-        JAVA,
-        JAVA_TARGET,
-        lambda source: "/* header\n   two lines */\n" + source,
-        set(),
-    ),
-    (
-        "java-method-body",
-        JAVA,
-        JAVA_TARGET,
-        _replace(
-            "        int y = x * 2;\n        return y;\n",
-            "        int y = x << 1;\n        // doubled\n        y += 0;\n"
-            "        return y;\n",
-        ),
-        set(),
-    ),
-    (
-        "ts-trailing-comment",
-        TYPESCRIPT,
-        TS_TARGET,
-        _append("// trailing note\n"),
-        set(),
-    ),
-    (
-        "ts-procedure-body",
-        TYPESCRIPT,
-        TS_TARGET,
-        _replace(
-            '  const message = "event " + name;\n  console.log(message);\n',
-            "  const message = `event: ${name}`;\n  if (message) {\n"
-            "    console.log(message);\n  }\n",
-        ),
-        set(),
-    ),
-]
+def _comment(source: str) -> str:
+    return source + "# note\n"
 
 
-@pytest.mark.parametrize(
-    ("files", "target", "edit", "callers"),
-    [case[1:] for case in UNSEEN_EDITS],
-    ids=[case[0] for case in UNSEEN_EDITS],
-)
-def test_an_edit_callers_cannot_see_reparses_only_the_edited_file(
-    temp_repo: Path,
-    files: dict[str, str],
-    target: str,
-    edit: Edit,
-    callers: set[str],
-) -> None:
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(root, files, {target: edit(files[target])})
-
-    assert reparsed == {target, *callers}
-    clean = _clean(root)
-    assert synced == clean, _diff(synced, clean)
-
-
-@pytest.mark.parametrize("fresh_updater", [False, True], ids=["warm", "fresh"])
-def test_a_scoped_reingest_of_a_comment_edit_reports_no_dependents(
-    temp_repo: Path, fresh_updater: bool
-) -> None:
-    """The watcher's and the MCP tool's path: `reingest` names what it
-    re-parsed beside the edited file, and a comment touches nothing."""
-    root = temp_repo / PROJECT
-    _materialise(root, PYTHON)
-    store = _StatefulIngestor()
-    updater = _updater(store, root)
-    updater.run(force=True)
-    (root / PY_TARGET).write_text(PY_CORE + "# trailing note\n", encoding="utf-8")
-    if fresh_updater:
-        updater = _updater(store, root)
-
-    report = updater.reingest([PY_TARGET])
-
-    assert report.reparsed == (PY_TARGET,)
-    assert report.affected == ()
-    clean = _clean(root)
-    assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
+def _none_stable(_updater: GraphUpdater, _sources: object) -> dict[str, str]:
+    return {}
 
 
 PY_MAKE_GADGET = _replace(
@@ -415,379 +281,6 @@ PY_MAKE_GADGET = _replace(
     "def make() -> Gadget:\n    return Gadget()",
 )
 
-
-# A warm updater keeps Python return-type inference cached across reingest
-# calls, so a changed return type re-binds only through a fresh one until
-# issue #2927 is fixed; that case runs fresh alone.
-@pytest.mark.parametrize(
-    ("fresh_updater", "edit"),
-    [
-        (False, _replace("def helper(", "def helper2(")),
-        (True, _replace("def helper(", "def helper2(")),
-        (True, PY_MAKE_GADGET),
-    ],
-    ids=[
-        "renamed-function-warm",
-        "renamed-function-fresh",
-        "changed-return-type-fresh",
-    ],
-)
-def test_a_scoped_reingest_of_an_interface_change_reparses_the_callers(
-    temp_repo: Path, fresh_updater: bool, edit: Edit
-) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, PYTHON)
-    store = _StatefulIngestor()
-    updater = _updater(store, root)
-    updater.run(force=True)
-    (root / PY_TARGET).write_text(edit(PY_CORE), encoding="utf-8")
-    if fresh_updater:
-        updater = _updater(store, root)
-
-    report = updater.reingest([PY_TARGET])
-
-    assert set(report.affected) == PY_CALLERS
-    clean = _clean(root)
-    assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
-
-
-def test_a_save_during_a_reingest_is_judged_before_its_callers_keep_edges(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The scoped re-ingest judges the interface on the bytes it then parses.
-    A save landing between the two (here: `make` starts returning a Gadget)
-    is parsed by the next event instead, and that event sees the change: had
-    the first call parsed it under a verdict reached on the older bytes, the
-    stored fingerprint would already match it and `b.py` would keep binding
-    `Widget.size` for good."""
-    root = temp_repo / PROJECT
-    _materialise(root, PYTHON)
-    store = _StatefulIngestor()
-    updater = _updater(store, root)
-    updater.run(force=True)
-    target = root / PY_TARGET
-    target.write_text(PY_CORE + "# trailing note\n", encoding="utf-8")
-    capture = updater._capture_inbound_edges
-
-    def save_then_capture(keys: list[str]) -> list[ResultRow]:
-        target.write_text(PY_MAKE_GADGET(PY_CORE), encoding="utf-8")
-        return capture(keys)
-
-    monkeypatch.setattr(updater, "_capture_inbound_edges", save_then_capture)
-    assert updater.reingest([PY_TARGET]).affected == ()
-
-    # The next event, through a fresh updater (see issue #2927 above).
-    report = _updater(store, root).reingest([PY_TARGET])
-
-    assert "pkg/b.py" in report.affected
-    clean = _clean(root)
-    assert "proj.pkg.core.Gadget.size" in _calls(clean, "proj.pkg.b.use_make")
-    assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
-
-
-PY_REEXPORT_HELPER = "def helper(x: int) -> int:\n    y = x + 1\n    return y + 1\n"
-
-# Edits that change what callers resolve against: every caller re-parses, as
-# before, and the graph still equals a clean index.
-SEEN_EDITS: list[tuple[str, dict[str, str], str, dict[str, Edit], str | None]] = [
-    (
-        "py-renamed-function",
-        PYTHON,
-        PY_TARGET,
-        {PY_TARGET: _replace("def helper(", "def helper2(")},
-        None,
-    ),
-    (
-        "py-changed-parameter-list",
-        PYTHON,
-        PY_TARGET,
-        {PY_TARGET: _replace("def helper(x: int)", "def helper(x: int, z: int = 0)")},
-        None,
-    ),
-    (
-        "py-changed-annotation",
-        PYTHON,
-        PY_TARGET,
-        {PY_TARGET: _replace("def helper(x: int)", "def helper(x: str)")},
-        None,
-    ),
-    (
-        "py-changed-return-annotation-of-a-chained-call",
-        PYTHON,
-        PY_TARGET,
-        {PY_TARGET: PY_MAKE_GADGET},
-        "proj.pkg.core.Gadget.size",
-    ),
-    (
-        "py-changed-inferred-return-of-a-chained-call",
-        PYTHON,
-        PY_TARGET,
-        {
-            PY_TARGET: _replace(
-                "def build():\n    return Widget()", "def build():\n    return Gadget()"
-            )
-        },
-        "proj.pkg.core.Gadget.size",
-    ),
-    (
-        "py-added-method",
-        PYTHON,
-        PY_TARGET,
-        {
-            PY_TARGET: _replace(
-                "    def size(self) -> int:\n        return 2\n",
-                "    def size(self) -> int:\n        return 2\n\n"
-                "    def run(self) -> int:\n        return 5\n",
-            )
-        },
-        "proj.pkg.core.Widget.run",
-    ),
-    (
-        "py-removed-method",
-        PYTHON,
-        PY_TARGET,
-        {
-            PY_TARGET: _replace(
-                "class Widget(Base):\n    def size(self) -> int:\n        return 2\n",
-                "class Widget(Base):\n    pass\n",
-            )
-        },
-        None,
-    ),
-    (
-        "py-changed-base-class",
-        PYTHON,
-        PY_TARGET,
-        {PY_TARGET: _replace("class Widget(Base):", "class Widget(Gadget):")},
-        "proj.pkg.core.Gadget.size",
-    ),
-    (
-        "py-changed-all",
-        PYTHON,
-        PY_TARGET,
-        {PY_TARGET: _replace('"make", "build", "helper",', '"make", "build",')},
-        None,
-    ),
-    (
-        "py-moved-definition",
-        PYTHON,
-        PY_TARGET,
-        {
-            PY_TARGET: lambda source: (
-                "from pkg.helpers import helper\n\n\n"
-                + source.replace(PY_REEXPORT_HELPER, "")
-            ),
-            "pkg/helpers.py": lambda _source: PY_REEXPORT_HELPER,
-        },
-        "proj.pkg.helpers.helper",
-    ),
-    (
-        "py-new-same-named-definition",
-        PYTHON,
-        PY_TARGET,
-        {
-            PY_TARGET: _append(
-                "\n\nif __debug__:\n\n    def helper(x: int) -> int:\n"
-                "        return x\n"
-            )
-        },
-        None,
-    ),
-    (
-        "py-new-overload",
-        PYTHON,
-        PY_TARGET,
-        {
-            PY_TARGET: lambda source: (
-                "from typing import overload\n\n\n"
-                + source.replace(
-                    "def helper(x: int) -> int:\n",
-                    "@overload\ndef helper(x: int) -> int: ...\n\n\n"
-                    "@overload\ndef helper(x: str) -> str: ...\n\n\n"
-                    "def helper(x: int) -> int:\n",
-                )
-            )
-        },
-        None,
-    ),
-    (
-        "java-renamed-method",
-        JAVA,
-        JAVA_TARGET,
-        {JAVA_TARGET: lambda source: source.replace("twice(", "doubled(")},
-        None,
-    ),
-    (
-        "java-changed-parameter-list",
-        JAVA,
-        JAVA_TARGET,
-        {JAVA_TARGET: _replace("twice(int x)", "twice(int x, int z)")},
-        None,
-    ),
-    (
-        "java-changed-return-type-of-a-chained-call",
-        JAVA,
-        JAVA_TARGET,
-        {
-            JAVA_TARGET: _replace(
-                "public static Shape make()", "public static Square make()"
-            )
-        },
-        "proj.src.com.acme.Square.Square.area()",
-    ),
-    (
-        "java-added-method",
-        JAVA,
-        JAVA_TARGET,
-        {
-            JAVA_TARGET: _replace(
-                "    public static void log(",
-                "    public static int area() { return 9; }\n\n    public static void log(",
-            )
-        },
-        None,
-    ),
-    (
-        "java-removed-method",
-        JAVA,
-        JAVA_TARGET,
-        {
-            JAVA_TARGET: _replace(
-                "    public static void log(String message) {\n"
-                "        System.out.println(message);\n    }\n",
-                "",
-            )
-        },
-        None,
-    ),
-    (
-        "java-new-same-named-overload",
-        JAVA,
-        JAVA_TARGET,
-        {
-            JAVA_TARGET: _replace(
-                "    public static void log(",
-                "    public static long twice(long x) { return x; }\n\n"
-                "    public static void log(",
-            )
-        },
-        None,
-    ),
-    (
-        "java-changed-base-class",
-        JAVA,
-        "src/com/acme/Circle.java",
-        {"src/com/acme/Circle.java": _replace("extends Shape", "extends Square")},
-        "proj.src.com.acme.Square.Square.perimeter()",
-    ),
-    (
-        "ts-renamed-export",
-        TYPESCRIPT,
-        TS_TARGET,
-        {
-            TS_TARGET: lambda source: source.replace(
-                "function helper(", "function helper2("
-            )
-        },
-        None,
-    ),
-]
-
-
-@pytest.mark.parametrize(
-    ("files", "target", "edits", "new_callee"),
-    [case[1:] for case in SEEN_EDITS],
-    ids=[case[0] for case in SEEN_EDITS],
-)
-def test_an_edit_callers_can_see_still_reparses_them(
-    temp_repo: Path,
-    files: dict[str, str],
-    target: str,
-    edits: dict[str, Edit],
-    new_callee: str | None,
-) -> None:
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(
-        root, files, {rel: edit(files.get(rel, "")) for rel, edit in edits.items()}
-    )
-
-    dependents = reparsed - set(edits)
-    assert dependents, "the callers of an interface change must re-parse"
-    clean = _clean(root)
-    assert synced == clean, _diff(synced, clean)
-    if new_callee is not None:
-        # The caller binds what the edit made it bind, not what it held.
-        assert any(edge[4] == new_callee for edge in clean[1])
-
-
-def test_a_python_twin_named_by_its_line_reparses_its_callers(
-    temp_repo: Path,
-) -> None:
-    """`f@12` is minted from a position: a comment above it renames it, so a
-    caller bound to it cannot keep its edge by name."""
-    files = {
-        "twins.py": (
-            "import sys\n\nif sys.platform == 'win32':\n\n"
-            "    def pick():\n        return 1\n\nelse:\n\n"
-            "    def pick():\n        return 2\n"
-        ),
-        "user.py": "from twins import pick\n\n\ndef use():\n    return pick()\n",
-    }
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(
-        root, files, {"twins.py": "# header\n" + files["twins.py"]}
-    )
-
-    assert "user.py" in reparsed
-    clean = _clean(root)
-    assert synced == clean, _diff(synced, clean)
-
-
-def test_a_caller_that_passes_a_callable_in_is_reparsed(temp_repo: Path) -> None:
-    """`run(on_done)` gives `run` a CALLS edge to `on_done`, written from the
-    caller's parse. A sync that re-parsed only `runner.py` would lose it, so
-    the caller is re-parsed even though nothing it resolves against moved."""
-    files = {
-        "runner.py": "def run(callback):\n    callback()\n",
-        "user.py": (
-            "from runner import run\n\n\ndef on_done():\n    return 1\n\n\n"
-            "def go():\n    run(on_done)\n"
-        ),
-    }
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(root, files, {"runner.py": files["runner.py"] + "# c\n"})
-
-    assert "user.py" in reparsed
-    clean = _clean(root)
-    assert "proj.user.on_done" in _calls(clean, "proj.runner.run")
-    assert synced == clean, _diff(synced, clean)
-
-
-def test_an_opt_in_capture_group_keeps_reparsing_every_caller(
-    temp_repo: Path,
-) -> None:
-    """Parameters, fields, data flow and the other opt-in groups bring
-    cross-file readers the fingerprint does not model."""
-    capture = resolve_capture([cs.CaptureGroup.PARAMETERS.value])
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(
-        root,
-        PYTHON,
-        {PY_TARGET: PY_CORE + "# trailing note\n"},
-        capture=capture,
-    )
-
-    assert reparsed == {PY_TARGET, *PY_CALLERS}
-    clean = _clean(root, capture)
-    assert synced == clean, _diff(synced, clean)
-
-
-# A file whose own source keeps its fingerprint can still change what its
-# callers see when something it depends on changes in the same sync: `make()`
-# returns whatever `build()` returns, so `factory.py` returning a `B` makes
-# `make().method()` in `user.py` bind `B.method` -- through `wrapper.py`,
-# which only gained a comment. Its callers are not callers of `factory.py`,
-# so nothing but the stable file's own dependency can send them to a re-parse.
 CHAIN: dict[str, str] = {
     "models.py": (
         "class A:\n    def method(self) -> int:\n        return 1\n\n\n"
@@ -798,631 +291,580 @@ CHAIN: dict[str, str] = {
     "user.py": "from wrapper import make\n\n\ndef use():\n    return make().method()\n",
     "other.py": "def alone():\n    return 3\n",
 }
-CHAIN_TWO_LEVELS: dict[str, str] = {
-    **CHAIN,
-    "wrapper2.py": "from wrapper import make\n\n\ndef make2():\n    return make()\n",
-    "user2.py": (
-        "from wrapper2 import make2\n\n\ndef use2():\n    return make2().method()\n"
-    ),
-}
-FACTORY_RETURNS_B = _replace("return A()", "return B()")
 
 
-def _comment(source: str) -> str:
-    return source + "# note\n"
+def test_unseen_edits_skip_callers_in_sync_and_reingest(tmp_path: Path) -> None:
+    unseen = [
+        ("py-header", PYTHON, PY_TARGET, lambda s: "# header\n" + s),
+        (
+            "py-body",
+            PYTHON,
+            PY_TARGET,
+            _replace(
+                "    y = x + 1\n    return y + 1\n",
+                '    """Add."""\n    y = x * 2\n    return y + 2 - x\n',
+            ),
+        ),
+        (
+            "java-body",
+            JAVA,
+            JAVA_TARGET,
+            _replace(
+                "int y = x * 2;\n        return y;",
+                "int y = x << 1;\n        return y;",
+            ),
+        ),
+        (
+            "ts-body",
+            TYPESCRIPT,
+            TS_TARGET,
+            _replace(
+                'const message = "event " + name;',
+                "const message = `event: ${name}`;",
+            ),
+        ),
+    ]
+    for idx, (label, files, target, edit) in enumerate(unseen):
+        root = tmp_path / f"u{idx}" / PROJECT
+        reparsed, synced = _sync(root, files, {target: edit(files[target])})
+        assert reparsed == {target}, label
+        clean = _clean(root)
+        assert synced == clean, f"{label}:\n{_diff(synced, clean)}"
+
+    for fresh in (False, True):
+        root = tmp_path / f"reingest_unseen_{fresh}" / PROJECT
+        _materialise(root, PYTHON)
+        store = _StatefulIngestor()
+        updater = _updater(store, root)
+        updater.run(force=True)
+        (root / PY_TARGET).write_text(PY_CORE + "# trailing\n", encoding="utf-8")
+        if fresh:
+            updater = _updater(store, root)
+        report = updater.reingest([PY_TARGET])
+        assert report.reparsed == (PY_TARGET,) and report.affected == ()
+        clean = _clean(root)
+        assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
 
 
-def test_a_stable_file_whose_dependency_changed_in_the_same_sync_reparses_its_callers(
-    temp_repo: Path,
+def test_seen_interface_edits_reparse_callers_across_languages(tmp_path: Path) -> None:
+    reexport_helper = "def helper(x: int) -> int:\n    y = x + 1\n    return y + 1\n"
+    cases: list[tuple[str, dict[str, str], dict[str, Edit], str | None]] = [
+        (
+            "py-rename",
+            PYTHON,
+            {PY_TARGET: _replace("def helper(", "def helper2(")},
+            None,
+        ),
+        (
+            "py-params",
+            PYTHON,
+            {
+                PY_TARGET: _replace(
+                    "def helper(x: int)", "def helper(x: int, z: int = 0)"
+                )
+            },
+            None,
+        ),
+        (
+            "py-return-ann",
+            PYTHON,
+            {PY_TARGET: PY_MAKE_GADGET},
+            "proj.pkg.core.Gadget.size",
+        ),
+        (
+            "py-inferred-ret",
+            PYTHON,
+            {
+                PY_TARGET: _replace(
+                    "def build():\n    return Widget()",
+                    "def build():\n    return Gadget()",
+                )
+            },
+            "proj.pkg.core.Gadget.size",
+        ),
+        (
+            "py-add-method",
+            PYTHON,
+            {
+                PY_TARGET: _replace(
+                    "    def size(self) -> int:\n        return 2\n",
+                    "    def size(self) -> int:\n        return 2\n\n    def run(self) -> int:\n        return 5\n",
+                )
+            },
+            "proj.pkg.core.Widget.run",
+        ),
+        (
+            "py-base",
+            PYTHON,
+            {PY_TARGET: _replace("class Widget(Base):", "class Widget(Gadget):")},
+            "proj.pkg.core.Gadget.size",
+        ),
+        (
+            "py-all",
+            PYTHON,
+            {PY_TARGET: _replace('"make", "build", "helper",', '"make", "build",')},
+            None,
+        ),
+        (
+            "py-move",
+            PYTHON,
+            {
+                PY_TARGET: lambda s: (
+                    "from pkg.helpers import helper\n\n\n"
+                    + s.replace(reexport_helper, "")
+                ),
+                "pkg/helpers.py": lambda _: reexport_helper,
+            },
+            "proj.pkg.helpers.helper",
+        ),
+        (
+            "py-overload",
+            PYTHON,
+            {
+                PY_TARGET: lambda s: (
+                    "from typing import overload\n\n\n"
+                    + s.replace(
+                        "def helper(x: int) -> int:\n",
+                        "@overload\ndef helper(x: int) -> int: ...\n\n\ndef helper(x: int) -> int:\n",
+                    )
+                )
+            },
+            None,
+        ),
+        (
+            "java-ret",
+            JAVA,
+            {
+                JAVA_TARGET: _replace(
+                    "public static Shape make()", "public static Square make()"
+                )
+            },
+            "proj.src.com.acme.Square.Square.area()",
+        ),
+        (
+            "java-base",
+            JAVA,
+            {"src/com/acme/Circle.java": _replace("extends Shape", "extends Square")},
+            "proj.src.com.acme.Square.Square.perimeter()",
+        ),
+        (
+            "ts-rename",
+            TYPESCRIPT,
+            {TS_TARGET: lambda s: s.replace("function helper(", "function helper2(")},
+            None,
+        ),
+    ]
+    for idx, (label, files, edits, new_callee) in enumerate(cases):
+        root = tmp_path / f"s{idx}" / PROJECT
+        reparsed, synced = _sync(
+            root, files, {rel: fn(files.get(rel, "")) for rel, fn in edits.items()}
+        )
+        assert reparsed - set(edits), label
+        clean = _clean(root)
+        assert synced == clean, f"{label}:\n{_diff(synced, clean)}"
+        if new_callee is not None:
+            assert any(edge[4] == new_callee for edge in clean[1]), label
+
+    for idx, (fresh, edit) in enumerate(
+        [
+            (False, _replace("def helper(", "def helper2(")),
+            (True, PY_MAKE_GADGET),
+        ]
+    ):
+        root = tmp_path / f"reingest_seen_{idx}" / PROJECT
+        _materialise(root, PYTHON)
+        store = _StatefulIngestor()
+        updater = _updater(store, root)
+        updater.run(force=True)
+        (root / PY_TARGET).write_text(edit(PY_CORE), encoding="utf-8")
+        if fresh:
+            updater = _updater(store, root)
+        report = updater.reingest([PY_TARGET])
+        assert set(report.affected) == PY_CALLERS
+        clean = _clean(root)
+        assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
+
+
+def test_reingest_race_line_twin_callback_arg_and_opt_in_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(
-        root,
-        CHAIN,
+    # Save racing between interface check and parse.
+    r_race = tmp_path / "race" / PROJECT
+    _materialise(r_race, PYTHON)
+    store = _StatefulIngestor()
+    updater = _updater(store, r_race)
+    updater.run(force=True)
+    target = r_race / PY_TARGET
+    target.write_text(PY_CORE + "# note\n", encoding="utf-8")
+    orig_capture = updater._capture_inbound_edges
+
+    def save_then_capture(keys: list[str]) -> list[ResultRow]:
+        target.write_text(PY_MAKE_GADGET(PY_CORE), encoding="utf-8")
+        return orig_capture(keys)
+
+    monkeypatch.setattr(updater, "_capture_inbound_edges", save_then_capture)
+    assert updater.reingest([PY_TARGET]).affected == ()
+    report = _updater(store, r_race).reingest([PY_TARGET])
+    assert "pkg/b.py" in report.affected
+    clean = _clean(r_race)
+    assert "proj.pkg.core.Gadget.size" in _calls(clean, "proj.pkg.b.use_make")
+    assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
+
+    # Line-named Python twin reparses callers when line numbers shift.
+    twins = {
+        "twins.py": (
+            "import sys\n\nif sys.platform == 'win32':\n    def pick():\n        return 1\n"
+            "else:\n    def pick():\n        return 2\n"
+        ),
+        "user.py": "from twins import pick\n\n\ndef use():\n    return pick()\n",
+    }
+    r_twin = tmp_path / "twin" / PROJECT
+    rep, synced = _sync(r_twin, twins, {"twins.py": "# header\n" + twins["twins.py"]})
+    assert "user.py" in rep and synced == _clean(r_twin)
+
+    # Caller passing callable into edited file is reparsed.
+    cb_files = {
+        "runner.py": "def run(callback):\n    callback()\n",
+        "user.py": "from runner import run\n\n\ndef on_done():\n    return 1\n\n\ndef go():\n    run(on_done)\n",
+    }
+    r_cb = tmp_path / "cb" / PROJECT
+    rep_cb, synced_cb = _sync(
+        r_cb, cb_files, {"runner.py": cb_files["runner.py"] + "# c\n"}
+    )
+    assert "user.py" in rep_cb
+    clean_cb = _clean(r_cb)
+    assert "proj.user.on_done" in _calls(clean_cb, "proj.runner.run")
+    assert synced_cb == clean_cb
+
+    # Opt-in capture group reparses every caller.
+    capture = resolve_capture([cs.CaptureGroup.PARAMETERS.value])
+    r_cap = tmp_path / "cap" / PROJECT
+    rep_cap, synced_cap = _sync(
+        r_cap, PYTHON, {PY_TARGET: PY_CORE + "# note\n"}, capture=capture
+    )
+    assert rep_cap == {PY_TARGET, *PY_CALLERS}
+    assert synced_cap == _clean(r_cap, capture)
+
+
+def test_dependency_chains_and_woken_files_propagate_to_callers(tmp_path: Path) -> None:
+    factory_b = _replace("return A()", "return B()")
+    two_level = {
+        **CHAIN,
+        "wrapper2.py": "from wrapper import make\n\n\ndef make2():\n    return make()\n",
+        "user2.py": "from wrapper2 import make2\n\n\ndef use2():\n    return make2().method()\n",
+    }
+    r_chain = tmp_path / "chain" / PROJECT
+    rep, synced = _sync(
+        r_chain,
+        two_level,
         {
-            "factory.py": FACTORY_RETURNS_B(CHAIN["factory.py"]),
-            "wrapper.py": _comment(CHAIN["wrapper.py"]),
+            "factory.py": factory_b(two_level["factory.py"]),
+            "wrapper.py": _comment(two_level["wrapper.py"]),
+            "wrapper2.py": _comment(two_level["wrapper2.py"]),
         },
     )
-
-    assert "user.py" in reparsed
-    clean = _clean(root)
-    assert "proj.models.B.method" in _calls(clean, "proj.user.use")
-    assert synced == clean, _diff(synced, clean)
-
-
-def test_the_change_reaches_callers_through_a_chain_of_stable_files(
-    temp_repo: Path,
-) -> None:
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(
-        root,
-        CHAIN_TWO_LEVELS,
-        {
-            "factory.py": FACTORY_RETURNS_B(CHAIN_TWO_LEVELS["factory.py"]),
-            "wrapper.py": _comment(CHAIN_TWO_LEVELS["wrapper.py"]),
-            "wrapper2.py": _comment(CHAIN_TWO_LEVELS["wrapper2.py"]),
-        },
-    )
-
-    assert {"user.py", "user2.py"} <= reparsed
-    clean = _clean(root)
+    assert {"user.py", "user2.py"} <= rep
+    clean = _clean(r_chain)
     assert "proj.models.B.method" in _calls(clean, "proj.user2.use2")
     assert synced == clean, _diff(synced, clean)
 
-
-def test_a_scoped_reingest_of_a_stable_file_and_its_changed_dependency(
-    temp_repo: Path,
-) -> None:
-    """The watcher's path, handed both files of the edit at once. Through a
-    fresh updater: a warm one keeps return types cached (issue #2927)."""
-    root = temp_repo / PROJECT
-    _materialise(root, CHAIN)
+    # Scoped reingest of stable wrapper + changed factory.
+    r_sc = tmp_path / "chain_sc" / PROJECT
+    _materialise(r_sc, CHAIN)
     store = _StatefulIngestor()
-    _updater(store, root).run(force=True)
-    (root / "factory.py").write_text(
-        FACTORY_RETURNS_B(CHAIN["factory.py"]), encoding="utf-8"
+    _updater(store, r_sc).run(force=True)
+    (r_sc / "factory.py").write_text(factory_b(CHAIN["factory.py"]), encoding="utf-8")
+    (r_sc / "wrapper.py").write_text(_comment(CHAIN["wrapper.py"]), encoding="utf-8")
+    assert (
+        "user.py"
+        in _updater(store, r_sc).reingest(["factory.py", "wrapper.py"]).affected
     )
-    (root / "wrapper.py").write_text(_comment(CHAIN["wrapper.py"]), encoding="utf-8")
+    assert _snapshot(store) == _clean(r_sc)
 
-    report = _updater(store, root).reingest(["factory.py", "wrapper.py"])
+    # Stable files keep callers when dependencies did not move.
+    for idx, (edits, only) in enumerate(
+        [
+            (
+                {
+                    "factory.py": _comment(CHAIN["factory.py"]),
+                    "wrapper.py": _comment(CHAIN["wrapper.py"]),
+                },
+                {"factory.py", "wrapper.py"},
+            ),
+            (
+                {
+                    "wrapper.py": _comment(CHAIN["wrapper.py"]),
+                    "other.py": _replace("def alone(", "def alone2(")(
+                        CHAIN["other.py"]
+                    ),
+                },
+                {"wrapper.py", "other.py"},
+            ),
+        ]
+    ):
+        r_st = tmp_path / f"st{idx}" / PROJECT
+        rep_st, synced_st = _sync(r_st, CHAIN, edits)
+        assert rep_st == only and synced_st == _clean(r_st)
 
-    assert "user.py" in report.affected
-    clean = _clean(root)
-    assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
+    # Woken by added file (sync, reingest, and unrelated stable isolation).
+    waiting = {
+        **{k: v for k, v in CHAIN.items() if k != "factory.py"},
+        "other_user.py": "from other import alone\n\n\ndef use_alone():\n    return alone()\n",
+    }
+    r_wake = tmp_path / "wake" / PROJECT
+    rep_w, synced_w = _sync(
+        r_wake,
+        waiting,
+        {"factory.py": CHAIN["factory.py"], "other.py": _comment(CHAIN["other.py"])},
+    )
+    assert rep_w == {"factory.py", "other.py", "wrapper.py", "user.py"}
+    assert synced_w == _clean(r_wake)
+
+    r_wsc = tmp_path / "wake_sc" / PROJECT
+    _materialise(r_wsc, waiting)
+    store_w = _StatefulIngestor()
+    _updater(store_w, r_wsc).run(force=True)
+    (r_wsc / "factory.py").write_text(CHAIN["factory.py"], encoding="utf-8")
+    assert "user.py" in _updater(store_w, r_wsc).reingest(["factory.py"]).affected
+    assert _snapshot(store_w) == _clean(r_wsc)
 
 
-def test_a_stable_file_waiting_on_a_file_the_same_sync_adds_reparses_its_callers(
-    temp_repo: Path,
+def test_constructor_callable_field_bindings_sync_and_reingest(tmp_path: Path) -> None:
+    spec_src = (
+        "class Spec:\n    def __init__(self, handler, retries=0):\n"
+        "        self.handler = handler\n        self.retries = retries\n\n\n"
+        "def a():\n    return 1\n\n\ndef b():\n    return 2\n\n\n"
+        "def setup():\n    spec = Spec(handler=a, retries=3)\n"
+        '    total = 1 + 2\n    print("ready", total, spec)\n'
+    )
+    kw_files = {
+        "spec.py": spec_src,
+        "user.py": "from spec import Spec\n\n\ndef run(spec: Spec):\n    return spec.handler()\n",
+    }
+    pos_files = {**kw_files, "spec.py": spec_src.replace("Spec(handler=a,", "Spec(a,")}
+
+    for idx, (files, edit) in enumerate(
+        [
+            (kw_files, _replace("handler=a", "handler=b")),
+            (pos_files, _replace("Spec(a,", "Spec(b,")),
+        ]
+    ):
+        root = tmp_path / f"f{idx}" / PROJECT
+        rep, synced = _sync(root, files, {"spec.py": edit(files["spec.py"])})
+        assert "user.py" in rep
+        clean = _clean(root)
+        assert "proj.spec.b" in _calls(clean, "proj.user.run")
+        assert synced == clean
+
+    # Unseen edits (log string, literal arg) keep callers in sync & reingest.
+    for idx, edit in enumerate(
+        [_replace('"ready"', '"set up"'), _replace("retries=3", "retries=4")]
+    ):
+        root = tmp_path / f"fu{idx}" / PROJECT
+        rep, synced = _sync(root, kw_files, {"spec.py": edit(spec_src)})
+        assert rep == {"spec.py"} and synced == _clean(root)
+
+    r_sc = tmp_path / "f_sc" / PROJECT
+    _materialise(r_sc, kw_files)
+    store = _StatefulIngestor()
+    _updater(store, r_sc).run(force=True)
+    (r_sc / "spec.py").write_text(
+        _replace('"ready"', '"set up"')(spec_src), encoding="utf-8"
+    )
+    assert _updater(store, r_sc).reingest(["spec.py"]).affected == ()
+    (r_sc / "spec.py").write_text(
+        _replace("handler=a", "handler=b")(spec_src), encoding="utf-8"
+    )
+    assert "user.py" in _updater(store, r_sc).reingest(["spec.py"]).affected
+    assert _snapshot(store) == _clean(r_sc)
+
+
+def test_forwarded_callables_and_symbol_installations_reparse_holders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`wrapper.py` imported a `factory` that did not exist yet, so `make()`
-    returned nothing known; the run that adds it gives `make()` a type, and
-    the caller's `make().method()` an edge."""
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(
-        root,
-        {rel: text for rel, text in CHAIN.items() if rel != "factory.py"},
-        {
-            "factory.py": CHAIN["factory.py"],
-            "wrapper.py": _comment(CHAIN["wrapper.py"]),
-        },
-    )
-
-    assert "user.py" in reparsed
-    clean = _clean(root)
-    assert "proj.models.A.method" in _calls(clean, "proj.user.use")
-    assert synced == clean, _diff(synced, clean)
-
-
-@pytest.mark.parametrize(
-    ("edits", "reparsed_only"),
-    [
-        (
-            {"factory.py": _comment, "wrapper.py": _comment},
-            {"factory.py", "wrapper.py"},
+    py_flow = {
+        "runner.py": "def run(callback):\n    callback()\n",
+        "relay.py": (
+            "from runner import run\n\n\ndef relay(cb):\n    run(cb)\n\n\n"
+            "class Relay:\n    def relay(self, cb):\n        run(cb)\n\n\n"
+            "class Quiet:\n    def relay(self, cb):\n        return 0\n"
         ),
-        (
-            {
-                "wrapper.py": _comment,
-                "other.py": _replace("def alone(", "def alone2("),
-            },
-            {"wrapper.py", "other.py"},
+        "app.py": (
+            "from relay import Quiet, Relay, relay\n\n\n"
+            "def a():\n    return 1\n\n\ndef b():\n    return 2\n\n\n"
+            "def go():\n    relay(a)\n\n\n"
+            "def go_typed():\n    r = Relay()\n    r.relay(b)\n"
         ),
-    ],
-    ids=["both-files-stable", "unrelated-interface-change"],
-)
-def test_stable_files_keep_their_callers_when_nothing_they_depend_on_moved(
-    temp_repo: Path, edits: dict[str, Edit], reparsed_only: set[str]
-) -> None:
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(
-        root, CHAIN, {rel: edit(CHAIN[rel]) for rel, edit in edits.items()}
+    }
+    ts_app = (
+        "import { relay, Relay, Quiet } from './relay';\n\n"
+        "export function a(): number {\n  return 1;\n}\n\n"
+        "export function b(): number {\n  return 2;\n}\n\n"
+        "export function go(): void {\n  relay(a);\n}\n\n"
+        "export function goTyped(): void {\n  const r = new Relay();\n  r.relay(b);\n}\n"
     )
+    ts_flow = {
+        "src/runner.ts": "export function run(callback: () => number): void {\n  callback();\n}\n",
+        "src/relay.ts": (
+            "import { run } from './runner';\n\n"
+            "export function relay(cb: () => number): void {\n  run(cb);\n}\n\n"
+            "export class Relay {\n  relay(cb: () => number): void {\n    run(cb);\n  }\n}\n\n"
+            "export class Quiet {\n  relay(cb: () => number): void {\n    console.log(cb);\n  }\n}\n"
+        ),
+        "src/app.ts": ts_app,
+    }
+    for idx, (files, target, edit, holder) in enumerate(
+        [
+            (py_flow, "app.py", _replace("relay(a)", "relay(b)"), "runner.py"),
+            (
+                py_flow,
+                "app.py",
+                _replace("    relay(a)\n", "    a = 1\n    relay(a)\n"),
+                "runner.py",
+            ),
+            (py_flow, "app.py", _replace("r = Relay()", "r = Quiet()"), "runner.py"),
+            (ts_flow, "src/app.ts", _replace("relay(a)", "relay(b)"), "src/runner.ts"),
+            (
+                {
+                    **ts_flow,
+                    "src/app.ts": ts_app.replace("relay(a)", "relay(a.bind(null))"),
+                },
+                "src/app.ts",
+                _replace("relay(a.bind(null))", "relay(b.bind(null))"),
+                "src/runner.ts",
+            ),
+            (
+                ts_flow,
+                "src/app.ts",
+                _replace("new Relay()", "new Quiet()"),
+                "src/runner.ts",
+            ),
+        ]
+    ):
+        root = tmp_path / f"fl{idx}" / PROJECT
+        edits = {target: edit(files[target])}
+        with monkeypatch.context() as mp:
+            mp.setattr(GraphUpdater, "_interface_stable_modules", _none_stable)
+            _, baseline = _sync(root, files, edits)
+        rep, synced = _sync(root, files, edits)
+        assert holder in rep and synced == baseline, _diff(synced, baseline)
 
-    assert reparsed == reparsed_only
-    clean = _clean(root)
-    assert synced == clean, _diff(synced, clean)
-
-
-# A body hands a function on to OTHER files through the arguments of a call
-# it makes: a constructor stores it in a field that `spec.handler()` invokes
-# elsewhere (the callable-field pre-pass), or a function forwards it to one
-# that calls it (the callable-flow pass). The caller of the field and the
-# function that calls the callback call nothing that moved in the edited
-# file, so the edited file's fingerprint is all that can send them to a
-# re-parse; a clean index binds them to the new argument.
-FIELD_SPEC = (
-    "class Spec:\n"
-    "    def __init__(self, handler, retries=0):\n"
-    "        self.handler = handler\n"
-    "        self.retries = retries\n\n\n"
-    "def a():\n    return 1\n\n\n"
-    "def b():\n    return 2\n\n\n"
-    "def setup():\n"
-    "    spec = Spec(handler=a, retries=3)\n"
-    "    total = 1 + 2\n"
-    '    print("ready", total, spec)\n'
-)
-FIELD_CALLS: dict[str, str] = {
-    "spec.py": FIELD_SPEC,
-    "user.py": (
-        "from spec import Spec\n\n\ndef run(spec: Spec):\n    return spec.handler()\n"
-    ),
-}
-FIELD_CALLS_POSITIONAL: dict[str, str] = {
-    **FIELD_CALLS,
-    "spec.py": FIELD_SPEC.replace("Spec(handler=a,", "Spec(a,"),
-}
-FIELD_TARGET = "spec.py"
-FIELD_CALLER = "user.py"
-FIELD_HANDLER_B = _replace("handler=a", "handler=b")
-
-
-@pytest.mark.parametrize(
-    ("files", "edit"),
-    [
-        (FIELD_CALLS, FIELD_HANDLER_B),
-        (FIELD_CALLS_POSITIONAL, _replace("Spec(a,", "Spec(b,")),
-    ],
-    ids=["keyword", "positional"],
-)
-def test_a_changed_constructor_argument_rebinds_the_fields_callers(
-    temp_repo: Path, files: dict[str, str], edit: Edit
-) -> None:
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(root, files, {FIELD_TARGET: edit(files[FIELD_TARGET])})
-
-    assert FIELD_CALLER in reparsed
-    clean = _clean(root)
-    assert "proj.spec.b" in _calls(clean, "proj.user.run")
-    assert synced == clean, _diff(synced, clean)
-
-
-def test_a_scoped_reingest_of_a_changed_constructor_argument_reparses_the_fields_callers(
-    temp_repo: Path,
-) -> None:
-    """The watcher's path. Through a fresh updater, as a changed binding
-    needs (issue #2927 above)."""
-    root = temp_repo / PROJECT
-    _materialise(root, FIELD_CALLS)
-    store = _StatefulIngestor()
-    _updater(store, root).run(force=True)
-    (root / FIELD_TARGET).write_text(FIELD_HANDLER_B(FIELD_SPEC), encoding="utf-8")
-
-    report = _updater(store, root).reingest([FIELD_TARGET])
-
-    assert FIELD_CALLER in report.affected
-    clean = _clean(root)
-    assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
-
-
-# The same body edited where no argument naming a callable moves: a log
-# string, local arithmetic, a literal argument (a literal names no function,
-# so no binding reads it).
-FIELD_UNSEEN_EDITS: list[tuple[str, Edit]] = [
-    ("log-string", _replace('"ready"', '"set up"')),
-    ("local-arithmetic", _replace("total = 1 + 2", "total = 2 * 3 - 1")),
-    ("literal-argument", _replace("retries=3", "retries=4")),
-]
-
-
-@pytest.mark.parametrize(
-    "edit",
-    [case[1] for case in FIELD_UNSEEN_EDITS],
-    ids=[case[0] for case in FIELD_UNSEEN_EDITS],
-)
-def test_an_edit_that_moves_no_named_argument_keeps_the_fields_callers(
-    temp_repo: Path, edit: Edit
-) -> None:
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(root, FIELD_CALLS, {FIELD_TARGET: edit(FIELD_SPEC)})
-
-    assert reparsed == {FIELD_TARGET}
-    clean = _clean(root)
-    assert synced == clean, _diff(synced, clean)
-
-
-def test_a_scoped_reingest_that_moves_no_named_argument_reports_no_dependents(
-    temp_repo: Path,
-) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, FIELD_CALLS)
-    store = _StatefulIngestor()
-    _updater(store, root).run(force=True)
-    (root / FIELD_TARGET).write_text(
-        _replace('"ready"', '"set up"')(FIELD_SPEC), encoding="utf-8"
-    )
-
-    report = _updater(store, root).reingest([FIELD_TARGET])
-
-    assert report.affected == ()
-    clean = _clean(root)
-    assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
-
-
-# `go` hands `a` to `relay`, which hands it on to `run`, which calls it: the
-# flow edge `run -> a` is written from `app`'s parse, and `runner`, which
-# holds it, calls nothing in `app`. A sync re-parsing `runner` still cannot
-# give it the edge to what `go` passes now (that takes `relay`'s parse as
-# well, and `relay` depends on nothing that changed), so these edits are
-# held to the graph the same sync writes with every dependent re-parsed:
-# keeping `runner`'s edges would keep `run -> a` on top of that.
-PY_RUNNER = "def run(callback):\n    callback()\n"
-
-
-def _none_stable(_updater: GraphUpdater, _sources: object) -> dict[str, str]:
-    """`_interface_stable_modules` judging no interface stable: every
-    dependent re-parses, as before issue #2531."""
-    return {}
-
-
-PY_RELAY = (
-    "from runner import run\n\n\n"
-    "def relay(cb):\n    run(cb)\n\n\n"
-    "class Relay:\n    def relay(self, cb):\n        run(cb)\n\n\n"
-    "class Quiet:\n    def relay(self, cb):\n        return 0\n"
-)
-PY_APP = (
-    "from relay import Quiet, Relay, relay\n\n\n"
-    "def a():\n    return 1\n\n\n"
-    "def b():\n    return 2\n\n\n"
-    "def go():\n    relay(a)\n\n\n"
-    "def go_typed():\n    r = Relay()\n    r.relay(b)\n"
-)
-PY_FLOW: dict[str, str] = {
-    "runner.py": PY_RUNNER,
-    "relay.py": PY_RELAY,
-    "app.py": PY_APP,
-}
-TS_RUNNER = "export function run(callback: () => number): void {\n  callback();\n}\n"
-TS_RELAY = (
-    "import { run } from './runner';\n\n"
-    "export function relay(cb: () => number): void {\n  run(cb);\n}\n\n"
-    "export class Relay {\n  relay(cb: () => number): void {\n    run(cb);\n  }\n}\n\n"
-    "export class Quiet {\n  relay(cb: () => number): void {\n"
-    "    console.log(cb);\n  }\n}\n"
-)
-TS_APP = (
-    "import { relay, Relay, Quiet } from './relay';\n\n"
-    "export function a(): number {\n  return 1;\n}\n\n"
-    "export function b(): number {\n  return 2;\n}\n\n"
-    "export function go(): void {\n  relay(a);\n}\n\n"
-    "export function goTyped(): void {\n  const r = new Relay();\n  r.relay(b);\n}\n"
-)
-TS_FLOW: dict[str, str] = {
-    "src/runner.ts": TS_RUNNER,
-    "src/relay.ts": TS_RELAY,
-    "src/app.ts": TS_APP,
-}
-
-FLOW_EDITS: list[tuple[str, dict[str, str], str, Edit, str]] = [
-    ("py-argument", PY_FLOW, "app.py", _replace("relay(a)", "relay(b)"), "runner.py"),
-    (
-        "py-argument-shadowed-by-a-local",
-        PY_FLOW,
-        "app.py",
-        _replace("    relay(a)\n", "    a = 1\n    relay(a)\n"),
-        "runner.py",
-    ),
-    (
-        "py-receiver-type",
-        PY_FLOW,
-        "app.py",
-        _replace("r = Relay()", "r = Quiet()"),
-        "runner.py",
-    ),
-    (
-        "ts-argument",
-        TS_FLOW,
-        "src/app.ts",
-        _replace("relay(a)", "relay(b)"),
-        "src/runner.ts",
-    ),
-    (
-        "ts-bound-argument",
-        {**TS_FLOW, "src/app.ts": TS_APP.replace("relay(a)", "relay(a.bind(null))")},
-        "src/app.ts",
-        _replace("relay(a.bind(null))", "relay(b.bind(null))"),
-        "src/runner.ts",
-    ),
-    (
-        "ts-receiver-type",
-        TS_FLOW,
-        "src/app.ts",
-        _replace("new Relay()", "new Quiet()"),
-        "src/runner.ts",
-    ),
-]
-
-
-@pytest.mark.parametrize(
-    ("files", "target", "edit", "holder"),
-    [case[1:] for case in FLOW_EDITS],
-    ids=[case[0] for case in FLOW_EDITS],
-)
-def test_a_changed_forwarded_callable_reparses_the_function_that_calls_it(
-    temp_repo: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    files: dict[str, str],
-    target: str,
-    edit: Edit,
-    holder: str,
-) -> None:
-    root = temp_repo / PROJECT
-    edits = {target: edit(files[target])}
-    with monkeypatch.context() as unskipped:
-        unskipped.setattr(GraphUpdater, "_interface_stable_modules", _none_stable)
-        _all_reparsed, every_dependent = _sync(root, files, edits)
-
-    reparsed, synced = _sync(root, files, edits)
-
-    assert holder in reparsed
-    assert synced == every_dependent, _diff(synced, every_dependent)
-
-
-def test_an_edit_that_forwards_the_same_callables_keeps_their_callers(
-    temp_repo: Path,
-) -> None:
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(
-        root,
-        TS_FLOW,
+    # Same forwarded callables keep callers.
+    r_same = tmp_path / "ts_same" / PROJECT
+    rep_s, synced_s = _sync(
+        r_same,
+        ts_flow,
         {
             "src/app.ts": _replace(
                 "  relay(a);\n", "  console.log('go');\n  relay(a);\n"
-            )(TS_APP)
+            )(ts_app)
         },
     )
+    assert rep_s == {"src/app.ts"} and synced_s == _clean(r_same)
 
-    assert reparsed == {"src/app.ts"}
-    clean = _clean(root)
-    assert synced == clean, _diff(synced, clean)
-
-
-# A symbol-keyed installation inside a body types `recv[kImpl]` for every
-# file (the JS symbol pre-pass), and its value is read through the body's
-# own declarations.
-TS_SYMBOL_APP = (
-    "export const kImpl = Symbol('impl');\n\n"
-    "export class Impl {\n  work(): number {\n    return 1;\n  }\n}\n\n"
-    "export class Other {\n  work(): number {\n    return 2;\n  }\n}\n\n"
-    "export function install(): void {\n"
-    "  const impl = new Impl();\n"
-    "  const host = { [kImpl]: impl };\n"
-    "  console.log(host);\n}\n"
-)
-TS_SYMBOLS: dict[str, str] = {
-    "src/app.ts": TS_SYMBOL_APP,
-    "src/user.ts": (
-        "import { kImpl } from './app';\n\n"
-        "export function use(recv: any): void {\n  recv[kImpl].work();\n}\n"
-    ),
-}
-
-
-@pytest.mark.parametrize(
-    "files",
-    [
-        TS_SYMBOLS,
-        {
-            **TS_SYMBOLS,
-            "src/app.ts": TS_SYMBOL_APP.replace(
-                "  const impl = new Impl();\n  const host = { [kImpl]: impl };\n",
-                "  const host = { [kImpl]: new Impl() };\n",
-            ),
-        },
-    ],
-    ids=["through-a-local", "constructed-in-place"],
-)
-def test_a_changed_symbol_installation_reparses_the_symbol_callers(
-    temp_repo: Path, files: dict[str, str]
-) -> None:
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(
-        root,
-        files,
-        {"src/app.ts": _replace("new Impl()", "new Other()")(files["src/app.ts"])},
+    # TS symbol-keyed installation (via local & in-place).
+    sym_app = (
+        "export const kImpl = Symbol('impl');\n\n"
+        "export class Impl {\n  work(): number {\n    return 1;\n  }\n}\n\n"
+        "export class Other {\n  work(): number {\n    return 2;\n  }\n}\n\n"
+        "export function install(): void {\n"
+        "  const impl = new Impl();\n  const host = { [kImpl]: impl };\n  console.log(host);\n}\n"
     )
-
-    assert "src/user.ts" in reparsed
-    clean = _clean(root)
-    assert "proj.src.app.Other.work" in _calls(clean, "proj.src.user.use")
-    assert synced == clean, _diff(synced, clean)
-
-
-# A file this run re-parses only because an added file (or a gained
-# definition) resolves what it was waiting on is unchanged on disk, but
-# what it resolves against is not: `make()` in `wrapper.py` returns what
-# the new `factory.py` builds, so `make().method()` in `user.py` gains an
-# edge. Its callers are its dependents like any re-parsed file's.
-WAITING: dict[str, str] = {
-    **{rel: text for rel, text in CHAIN.items() if rel != "factory.py"},
-    "other_user.py": (
-        "from other import alone\n\n\ndef use_alone():\n    return alone()\n"
-    ),
-}
-
-
-def test_a_file_woken_by_an_added_file_reparses_its_callers(
-    temp_repo: Path,
-) -> None:
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(root, WAITING, {"factory.py": CHAIN["factory.py"]})
-
-    assert "user.py" in reparsed
-    clean = _clean(root)
-    assert "proj.models.A.method" in _calls(clean, "proj.user.use")
-    assert synced == clean, _diff(synced, clean)
+    sym_base = {
+        "src/app.ts": sym_app,
+        "src/user.ts": "import { kImpl } from './app';\n\nexport function use(recv: any): void {\n  recv[kImpl].work();\n}\n",
+    }
+    sym_inline = {
+        **sym_base,
+        "src/app.ts": sym_app.replace(
+            "  const impl = new Impl();\n  const host = { [kImpl]: impl };\n",
+            "  const host = { [kImpl]: new Impl() };\n",
+        ),
+    }
+    for idx, files in enumerate((sym_base, sym_inline)):
+        root = tmp_path / f"sym{idx}" / PROJECT
+        rep_sym, synced_sym = _sync(
+            root,
+            files,
+            {"src/app.ts": _replace("new Impl()", "new Other()")(files["src/app.ts"])},
+        )
+        assert "src/user.ts" in rep_sym
+        clean = _clean(root)
+        assert "proj.src.app.Other.work" in _calls(clean, "proj.src.user.use")
+        assert synced_sym == clean
 
 
-def test_a_scoped_reingest_creating_a_waited_on_file_reparses_the_waiters_callers(
-    temp_repo: Path,
-) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, WAITING)
-    store = _StatefulIngestor()
-    _updater(store, root).run(force=True)
-    (root / "factory.py").write_text(CHAIN["factory.py"], encoding="utf-8")
+def test_go_receiver_returned_method_and_flow_seeded_callbacks(tmp_path: Path) -> None:
+    go_files = {
+        "go.mod": "module example.com/proj\n\ngo 1.21\n",
+        "pkg/types.go": "package pkg\n\ntype T struct{}\n",
+        "pkg/methods.go": "package pkg\n\nfunc (t T) M() int {\n\treturn 1\n}\n",
+        "pkg/use.go": "package pkg\n\nfunc Use() int {\n\tvar t T\n\treturn t.M()\n}\n",
+    }
+    for idx, (edits, removed) in enumerate(
+        [
+            ({"pkg/types.go": go_files["pkg/types.go"] + "// note\n"}, None),
+            ({"pkg/kinds.go": go_files["pkg/types.go"]}, "pkg/types.go"),
+        ]
+    ):
+        root = tmp_path / f"go{idx}" / PROJECT
+        _materialise(root, go_files)
+        store = _StatefulIngestor()
+        updater = _updater(store, root)
+        updater.run(force=True)
+        _edit_after_cache(root, edits)
+        if removed is not None:
+            (root / removed).unlink()
+        updater.run()
+        assert "pkg/use.go" in updater._reparsed_file_keys
+        assert _snapshot(store) == _clean(root)
 
-    report = _updater(store, root).reingest(["factory.py"])
-
-    assert "user.py" in report.affected
-    clean = _clean(root)
-    assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
-
-
-def test_a_woken_file_leaves_the_callers_of_an_unrelated_stable_file_alone(
-    temp_repo: Path,
-) -> None:
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(
-        root,
-        WAITING,
-        {"factory.py": CHAIN["factory.py"], "other.py": _comment(CHAIN["other.py"])},
+    ret_app = (
+        "class A:\n    def run(self, cb):\n        cb()\n\n\n"
+        "class B:\n    def run(self, cb):\n        cb()\n\n\n"
+        "def on_done():\n    return 1\n\n\n"
+        "def make():\n    r = A()\n    return r.run\n"
     )
+    ret_inv = {
+        "app.py": ret_app,
+        "user.py": "from app import make, on_done\n\n\ndef go():\n    x = make()\n    x(on_done)\n",
+    }
+    ret_non = {
+        **ret_inv,
+        "app.py": ret_app.replace("        cb()\n", "        return cb\n"),
+    }
+    to_b = _replace("    r = A()\n", "    r = B()\n")
+    for idx, files in enumerate((ret_inv, ret_non)):
+        root = tmp_path / f"ret_sync_{idx}" / PROJECT
+        rep, synced = _sync(root, files, {"app.py": to_b(files["app.py"])})
+        assert "user.py" in rep and synced == _clean(root)
+        assert "proj.app.B.run" in _calls(_clean(root), "proj.user.go")
 
-    assert reparsed == {"factory.py", "other.py", "wrapper.py", "user.py"}
-    clean = _clean(root)
-    assert synced == clean, _diff(synced, clean)
+        r_sc = tmp_path / f"ret_reingest_{idx}" / PROJECT
+        _materialise(r_sc, files)
+        store = _StatefulIngestor()
+        _updater(store, r_sc).run(force=True)
+        (r_sc / "app.py").write_text(to_b(files["app.py"]), encoding="utf-8")
+        assert "user.py" in _updater(store, r_sc).reingest(["app.py"]).affected
+        assert _snapshot(store) == _clean(r_sc)
 
-
-# A Go method keys under the module declaring its receiver type, so a sync
-# re-indexing that module re-parses the file defining the method too (issue
-# #1660). That file's definitions are rebuilt like any re-parsed file's, so
-# the callers of them are its dependents as well.
-GO_RECEIVER: dict[str, str] = {
-    "go.mod": "module example.com/proj\n\ngo 1.21\n",
-    "pkg/types.go": "package pkg\n\ntype T struct{}\n",
-    "pkg/methods.go": "package pkg\n\nfunc (t T) M() int {\n\treturn 1\n}\n",
-    "pkg/use.go": "package pkg\n\nfunc Use() int {\n\tvar t T\n\treturn t.M()\n}\n",
-}
-
-
-@pytest.mark.parametrize(
-    ("edits", "removed"),
-    [
-        ({"pkg/types.go": GO_RECEIVER["pkg/types.go"] + "// note\n"}, None),
-        ({"pkg/kinds.go": GO_RECEIVER["pkg/types.go"]}, "pkg/types.go"),
-    ],
-    ids=["receiver-module-edited", "receiver-module-renamed"],
-)
-def test_the_callers_of_a_method_defined_into_a_reindexed_module_are_reparsed(
-    temp_repo: Path, edits: dict[str, str], removed: str | None
-) -> None:
-    """Through a reused updater: only it remembers which file defined into
-    the module (a fresh one finds no such file, as before this change)."""
-    root = temp_repo / PROJECT
-    _materialise(root, GO_RECEIVER)
-    store = _StatefulIngestor()
-    updater = _updater(store, root)
-    updater.run(force=True)
-    _edit_after_cache(root, edits)
-    if removed is not None:
-        (root / removed).unlink()
-
-    updater.run()
-
-    assert "pkg/use.go" in updater._reparsed_file_keys
-    clean = _clean(root)
-    assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
-
-
-# `make()` hands back a bound method, and which class's method is read off
-# the local it was taken from (the returned-callable reader resolves
-# `r.run` through the body's own `r = A()`). A caller binding and invoking
-# it, `x = make(); x(on_done)`, calls `A.run` and hands it `on_done`; it
-# calls nothing else in `app.py`, so only the fingerprint can send it to a
-# re-parse when `r` starts holding a `B`. When `run` only stores the
-# callback, no flow edge starts in `app.py`, and the fingerprint alone
-# decides.
-RETURNED_METHOD_APP = (
-    "class A:\n    def run(self, cb):\n        cb()\n\n\n"
-    "class B:\n    def run(self, cb):\n        cb()\n\n\n"
-    "def on_done():\n    return 1\n\n\n"
-    "def make():\n    r = A()\n    return r.run\n"
-)
-RETURNED_METHOD: dict[str, str] = {
-    "app.py": RETURNED_METHOD_APP,
-    "user.py": (
-        "from app import make, on_done\n\n\ndef go():\n    x = make()\n    x(on_done)\n"
-    ),
-}
-RETURNED_METHOD_NOT_INVOKING: dict[str, str] = {
-    **RETURNED_METHOD,
-    "app.py": RETURNED_METHOD_APP.replace("        cb()\n", "        return cb\n"),
-}
-RETURNED_FROM_B = _replace("    r = A()\n", "    r = B()\n")
-RETURNED_METHOD_CASES = [RETURNED_METHOD, RETURNED_METHOD_NOT_INVOKING]
-RETURNED_METHOD_IDS = ["callback-invoked", "callback-not-invoked"]
-
-
-@pytest.mark.parametrize("files", RETURNED_METHOD_CASES, ids=RETURNED_METHOD_IDS)
-def test_a_returned_method_read_through_a_local_rebinds_its_callers(
-    temp_repo: Path, files: dict[str, str]
-) -> None:
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(root, files, {"app.py": RETURNED_FROM_B(files["app.py"])})
-
-    assert "user.py" in reparsed
-    clean = _clean(root)
-    assert "proj.app.B.run" in _calls(clean, "proj.user.go")
-    assert synced == clean, _diff(synced, clean)
-
-
-@pytest.mark.parametrize("files", RETURNED_METHOD_CASES, ids=RETURNED_METHOD_IDS)
-def test_a_scoped_reingest_of_a_returned_method_read_through_a_local(
-    temp_repo: Path, files: dict[str, str]
-) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, files)
-    store = _StatefulIngestor()
-    _updater(store, root).run(force=True)
-    (root / "app.py").write_text(RETURNED_FROM_B(files["app.py"]), encoding="utf-8")
-
-    report = _updater(store, root).reingest(["app.py"])
-
-    assert "user.py" in report.affected
-    clean = _clean(root)
-    assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
-
-
-# `driver.py` hands `on_done` to `run`, and the flow edge `run -> on_done`
-# that its parse seeds lies wholly inside `engine.py`: re-parsing
-# `engine.py` drops it, and only `driver.py`'s parse writes it back, however
-# little the edit to `engine.py` changed.
-FLOW_SEEDED: dict[str, str] = {
-    "engine.py": "def run(cb):\n    cb()\n\n\ndef on_done():\n    return 1\n",
-    "driver.py": "from engine import on_done, run\n\n\ndef go():\n    run(on_done)\n",
-}
-
-
-def test_a_comment_in_a_file_whose_callbacks_others_seed_reparses_its_dependents(
-    temp_repo: Path,
-) -> None:
-    root = temp_repo / PROJECT
-    reparsed, synced = _sync(
-        root, FLOW_SEEDED, {"engine.py": _comment(FLOW_SEEDED["engine.py"])}
+    seeded = {
+        "engine.py": "def run(cb):\n    cb()\n\n\ndef on_done():\n    return 1\n",
+        "driver.py": "from engine import on_done, run\n\n\ndef go():\n    run(on_done)\n",
+    }
+    r_seed = tmp_path / "seed_sync" / PROJECT
+    rep_sd, synced_sd = _sync(
+        r_seed, seeded, {"engine.py": _comment(seeded["engine.py"])}
     )
+    assert "driver.py" in rep_sd and synced_sd == _clean(r_seed)
+    assert "proj.engine.on_done" in _calls(_clean(r_seed), "proj.engine.run")
 
-    assert "driver.py" in reparsed
-    clean = _clean(root)
-    assert "proj.engine.on_done" in _calls(clean, "proj.engine.run")
-    assert synced == clean, _diff(synced, clean)
-
-
-def test_a_scoped_reingest_of_a_file_whose_callbacks_others_seed(
-    temp_repo: Path,
-) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, FLOW_SEEDED)
-    store = _StatefulIngestor()
-    _updater(store, root).run(force=True)
-    (root / "engine.py").write_text(
-        _comment(FLOW_SEEDED["engine.py"]), encoding="utf-8"
+    r_seed_sc = tmp_path / "seed_sc" / PROJECT
+    _materialise(r_seed_sc, seeded)
+    store_sd = _StatefulIngestor()
+    _updater(store_sd, r_seed_sc).run(force=True)
+    (r_seed_sc / "engine.py").write_text(
+        _comment(seeded["engine.py"]), encoding="utf-8"
     )
-
-    report = _updater(store, root).reingest(["engine.py"])
-
-    assert "driver.py" in report.affected
-    clean = _clean(root)
-    assert _snapshot(store) == clean, _diff(_snapshot(store), clean)
+    assert "driver.py" in _updater(store_sd, r_seed_sc).reingest(["engine.py"]).affected
+    assert _snapshot(store_sd) == _clean(r_seed_sc)

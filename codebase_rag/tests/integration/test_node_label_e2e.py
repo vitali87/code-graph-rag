@@ -14,8 +14,6 @@ if TYPE_CHECKING:
 
 pytestmark = [pytest.mark.integration]
 
-SKIP_SCALA = "Scala is in development status"
-
 
 PYTHON_CODE = """\
 class MyClass:
@@ -408,477 +406,145 @@ def lua_project(tmp_path: Path) -> Path:
     return project
 
 
+def _assert_label_names(
+    ingestor: MemgraphIngestor, label: NodeLabel, expected: set[str]
+) -> None:
+    labels = get_node_labels(ingestor)
+    assert label.value in labels, f"{label.value} label missing. Got labels: {labels}"
+    names = {n["name"] for n in get_nodes_by_label(ingestor, label.value)}
+    assert expected.issubset(names), f"Missing {expected - names} in {names}"
+
+
 class TestPythonNodeLabels:
-    def test_python_creates_class_nodes(
+    def test_python_node_labels_and_relationships(
         self, memgraph_ingestor: MemgraphIngestor, python_project: Path
     ) -> None:
         index_project(memgraph_ingestor, python_project)
 
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.CLASS.value in labels
-
-        classes = get_nodes_by_label(memgraph_ingestor, NodeLabel.CLASS.value)
-        class_names = {n["name"] for n in classes}
-        assert "MyClass" in class_names
-        assert "AnotherClass" in class_names
-
-    def test_python_creates_function_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, python_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, python_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.FUNCTION.value in labels
-
-        functions = get_nodes_by_label(memgraph_ingestor, NodeLabel.FUNCTION.value)
-        func_names = {n["name"] for n in functions}
-        assert "standalone_function" in func_names
-
-    def test_python_creates_method_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, python_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, python_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.METHOD.value in labels
-
-        methods = get_nodes_by_label(memgraph_ingestor, NodeLabel.METHOD.value)
-        method_names = {n["name"] for n in methods}
-        assert "method1" in method_names
-        assert "method2" in method_names
-
-    def test_python_creates_defines_relationships(
-        self, memgraph_ingestor: MemgraphIngestor, python_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, python_project)
-
+        _assert_label_names(
+            memgraph_ingestor, NodeLabel.CLASS, {"MyClass", "AnotherClass"}
+        )
+        _assert_label_names(
+            memgraph_ingestor, NodeLabel.FUNCTION, {"standalone_function"}
+        )
+        _assert_label_names(memgraph_ingestor, NodeLabel.METHOD, {"method1", "method2"})
         rel_types = get_relationship_types(memgraph_ingestor)
-        assert "DEFINES" in rel_types
-
-    def test_python_creates_inherits_relationships(
-        self, memgraph_ingestor: MemgraphIngestor, python_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, python_project)
-
-        rel_types = get_relationship_types(memgraph_ingestor)
-        assert "INHERITS" in rel_types
+        assert {"DEFINES", "INHERITS"}.issubset(rel_types)
 
 
 class TestTypeScriptNodeLabels:
-    def test_typescript_creates_interface_nodes(
+    def test_typescript_node_labels_and_defines(
         self, memgraph_ingestor: MemgraphIngestor, typescript_project: Path
     ) -> None:
         index_project(memgraph_ingestor, typescript_project)
 
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.INTERFACE.value in labels, (
-            f"Interface label missing. Got labels: {labels}"
-        )
-
-        interfaces = get_nodes_by_label(memgraph_ingestor, NodeLabel.INTERFACE.value)
-        interface_names = {n["name"] for n in interfaces}
-        assert "MyInterface" in interface_names
-
-    def test_typescript_creates_enum_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, typescript_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, typescript_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.ENUM.value in labels, (
-            f"Enum label missing. Got labels: {labels}"
-        )
-
-        enums = get_nodes_by_label(memgraph_ingestor, NodeLabel.ENUM.value)
-        enum_names = {n["name"] for n in enums}
-        assert "Status" in enum_names
-
-    def test_typescript_creates_type_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, typescript_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, typescript_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.TYPE.value in labels, (
-            f"Type label missing. Got labels: {labels}"
-        )
-
-        types = get_nodes_by_label(memgraph_ingestor, NodeLabel.TYPE.value)
-        type_names = {n["name"] for n in types}
-        assert "MyType" in type_names
-
-    def test_typescript_creates_class_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, typescript_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, typescript_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.CLASS.value in labels
-
-        classes = get_nodes_by_label(memgraph_ingestor, NodeLabel.CLASS.value)
-        class_names = {n["name"] for n in classes}
-        assert "MyTsClass" in class_names
-
-    def test_typescript_creates_function_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, typescript_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, typescript_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.FUNCTION.value in labels
-
-        functions = get_nodes_by_label(memgraph_ingestor, NodeLabel.FUNCTION.value)
-        func_names = {n["name"] for n in functions}
-        assert "createInstance" in func_names
+        _assert_label_names(memgraph_ingestor, NodeLabel.INTERFACE, {"MyInterface"})
+        _assert_label_names(memgraph_ingestor, NodeLabel.ENUM, {"Status"})
+        _assert_label_names(memgraph_ingestor, NodeLabel.TYPE, {"MyType"})
+        _assert_label_names(memgraph_ingestor, NodeLabel.CLASS, {"MyTsClass"})
+        _assert_label_names(memgraph_ingestor, NodeLabel.FUNCTION, {"createInstance"})
+        assert "DEFINES" in get_relationship_types(memgraph_ingestor)
 
 
 class TestJavaScriptNodeLabels:
-    def test_javascript_creates_class_nodes(
+    def test_javascript_node_labels_and_defines(
         self, memgraph_ingestor: MemgraphIngestor, javascript_project: Path
     ) -> None:
         index_project(memgraph_ingestor, javascript_project)
 
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.CLASS.value in labels
-
-        classes = get_nodes_by_label(memgraph_ingestor, NodeLabel.CLASS.value)
-        class_names = {n["name"] for n in classes}
-        assert "MyJsClass" in class_names
-
-    def test_javascript_creates_function_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, javascript_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, javascript_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.FUNCTION.value in labels
-
-        functions = get_nodes_by_label(memgraph_ingestor, NodeLabel.FUNCTION.value)
-        func_names = {n["name"] for n in functions}
-        assert "createInstance" in func_names
+        _assert_label_names(memgraph_ingestor, NodeLabel.CLASS, {"MyJsClass"})
+        _assert_label_names(memgraph_ingestor, NodeLabel.FUNCTION, {"createInstance"})
+        assert "DEFINES" in get_relationship_types(memgraph_ingestor)
 
 
 class TestRustNodeLabels:
-    def test_rust_creates_class_nodes_for_structs(
+    def test_rust_node_labels_and_defines(
         self, memgraph_ingestor: MemgraphIngestor, rust_project: Path
     ) -> None:
         index_project(memgraph_ingestor, rust_project)
 
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.CLASS.value in labels
-
-        classes = get_nodes_by_label(memgraph_ingestor, NodeLabel.CLASS.value)
-        class_names = {n["name"] for n in classes}
-        assert "MyStruct" in class_names
-
-    def test_rust_creates_function_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, rust_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, rust_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.FUNCTION.value in labels
-
-        functions = get_nodes_by_label(memgraph_ingestor, NodeLabel.FUNCTION.value)
-        func_names = {n["name"] for n in functions}
-        assert "standalone_fn" in func_names
-
-    def test_rust_creates_enum_nodes_for_enums(
-        self, memgraph_ingestor: MemgraphIngestor, rust_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, rust_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.ENUM.value in labels
-
-        enums = get_nodes_by_label(memgraph_ingestor, NodeLabel.ENUM.value)
-        enum_names = {n["name"] for n in enums}
-        assert "Status" in enum_names
-
-    def test_rust_creates_interface_nodes_for_traits(
-        self, memgraph_ingestor: MemgraphIngestor, rust_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, rust_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.INTERFACE.value in labels
-
-        interfaces = get_nodes_by_label(memgraph_ingestor, NodeLabel.INTERFACE.value)
-        interface_names = {n["name"] for n in interfaces}
-        assert "MyTrait" in interface_names
+        _assert_label_names(memgraph_ingestor, NodeLabel.CLASS, {"MyStruct"})
+        _assert_label_names(memgraph_ingestor, NodeLabel.FUNCTION, {"standalone_fn"})
+        _assert_label_names(memgraph_ingestor, NodeLabel.ENUM, {"Status"})
+        _assert_label_names(memgraph_ingestor, NodeLabel.INTERFACE, {"MyTrait"})
+        assert "DEFINES" in get_relationship_types(memgraph_ingestor)
 
 
 class TestGoNodeLabels:
-    def test_go_creates_class_nodes_for_structs(
+    def test_go_node_labels_and_defines(
         self, memgraph_ingestor: MemgraphIngestor, go_project: Path
     ) -> None:
         index_project(memgraph_ingestor, go_project)
 
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.CLASS.value in labels
-
-        classes = get_nodes_by_label(memgraph_ingestor, NodeLabel.CLASS.value)
-        class_names = {n["name"] for n in classes}
-        assert "MyStruct" in class_names
-
-    def test_go_creates_interface_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, go_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, go_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.INTERFACE.value in labels
-
-        interfaces = get_nodes_by_label(memgraph_ingestor, NodeLabel.INTERFACE.value)
-        interface_names = {n["name"] for n in interfaces}
-        assert "MyInterface" in interface_names
-
-    def test_go_creates_function_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, go_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, go_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.FUNCTION.value in labels
-
-        functions = get_nodes_by_label(memgraph_ingestor, NodeLabel.FUNCTION.value)
-        func_names = {n["name"] for n in functions}
-        assert "NewMyStruct" in func_names
-        assert "main" in func_names
-
-
-@pytest.mark.skip(reason=SKIP_SCALA)
-class TestScalaNodeLabels:
-    def test_scala_creates_class_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, scala_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, scala_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.CLASS.value in labels
-
-        classes = get_nodes_by_label(memgraph_ingestor, NodeLabel.CLASS.value)
-        class_names = {n["name"] for n in classes}
-        assert "MyScalaClass" in class_names
-
-    def test_scala_creates_interface_nodes_for_traits(
-        self, memgraph_ingestor: MemgraphIngestor, scala_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, scala_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.INTERFACE.value in labels
-
-        interfaces = get_nodes_by_label(memgraph_ingestor, NodeLabel.INTERFACE.value)
-        interface_names = {n["name"] for n in interfaces}
-        assert {"MyTrait", "Status"}.issubset(interface_names)
+        _assert_label_names(memgraph_ingestor, NodeLabel.CLASS, {"MyStruct"})
+        _assert_label_names(memgraph_ingestor, NodeLabel.INTERFACE, {"MyInterface"})
+        _assert_label_names(
+            memgraph_ingestor, NodeLabel.FUNCTION, {"NewMyStruct", "main"}
+        )
+        assert "DEFINES" in get_relationship_types(memgraph_ingestor)
 
 
 class TestJavaNodeLabels:
-    def test_java_creates_class_nodes(
+    def test_java_node_labels_and_defines(
         self, memgraph_ingestor: MemgraphIngestor, java_project: Path
     ) -> None:
         index_project(memgraph_ingestor, java_project)
 
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.CLASS.value in labels
-
-        classes = get_nodes_by_label(memgraph_ingestor, NodeLabel.CLASS.value)
-        class_names = {n["name"] for n in classes}
-        assert "Example" in class_names
-
-    def test_java_creates_interface_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, java_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, java_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.INTERFACE.value in labels
-
-        interfaces = get_nodes_by_label(memgraph_ingestor, NodeLabel.INTERFACE.value)
-        interface_names = {n["name"] for n in interfaces}
-        assert "MyInterface" in interface_names
-
-    def test_java_creates_enum_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, java_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, java_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.ENUM.value in labels
-
-        enums = get_nodes_by_label(memgraph_ingestor, NodeLabel.ENUM.value)
-        enum_names = {n["name"] for n in enums}
-        assert "Status" in enum_names
+        _assert_label_names(memgraph_ingestor, NodeLabel.CLASS, {"Example"})
+        _assert_label_names(memgraph_ingestor, NodeLabel.INTERFACE, {"MyInterface"})
+        _assert_label_names(memgraph_ingestor, NodeLabel.ENUM, {"Status"})
+        assert "DEFINES" in get_relationship_types(memgraph_ingestor)
 
 
 class TestCppNodeLabels:
-    def test_cpp_creates_class_nodes(
+    def test_cpp_node_labels_and_defines(
         self, memgraph_ingestor: MemgraphIngestor, cpp_project: Path
     ) -> None:
         index_project(memgraph_ingestor, cpp_project)
 
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.CLASS.value in labels
+        _assert_label_names(memgraph_ingestor, NodeLabel.CLASS, {"MyCppClass"})
+        _assert_label_names(memgraph_ingestor, NodeLabel.ENUM, {"Status"})
+        _assert_label_names(
+            memgraph_ingestor, NodeLabel.FUNCTION, {"standaloneFunction"}
+        )
+        _assert_label_names(memgraph_ingestor, NodeLabel.UNION, {"DataUnion"})
+        assert "DEFINES" in get_relationship_types(memgraph_ingestor)
 
-        classes = get_nodes_by_label(memgraph_ingestor, NodeLabel.CLASS.value)
-        class_names = {n["name"] for n in classes}
-        assert "MyCppClass" in class_names
-
-    def test_cpp_creates_enum_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, cpp_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, cpp_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.ENUM.value in labels
-
-        enums = get_nodes_by_label(memgraph_ingestor, NodeLabel.ENUM.value)
-        enum_names = {n["name"] for n in enums}
-        assert "Status" in enum_names
-
-    def test_cpp_creates_function_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, cpp_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, cpp_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.FUNCTION.value in labels
-
-        functions = get_nodes_by_label(memgraph_ingestor, NodeLabel.FUNCTION.value)
-        func_names = {n["name"] for n in functions}
-        assert "standaloneFunction" in func_names
-
-    def test_cpp_creates_union_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, cpp_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, cpp_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.UNION.value in labels
-
-        unions = get_nodes_by_label(memgraph_ingestor, NodeLabel.UNION.value)
-        union_names = {n["name"] for n in unions}
-        assert "DataUnion" in union_names
-
-    def test_cpp_creates_module_interface_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, cpp_module_interface_project: Path
+    def test_cpp_creates_module_interface_and_implementation_nodes(
+        self,
+        memgraph_ingestor: MemgraphIngestor,
+        cpp_module_interface_project: Path,
+        cpp_module_impl_project: Path,
     ) -> None:
         index_project(memgraph_ingestor, cpp_module_interface_project)
+        _assert_label_names(memgraph_ingestor, NodeLabel.MODULE_INTERFACE, {"mymodule"})
 
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.MODULE_INTERFACE.value in labels
-
-        modules = get_nodes_by_label(
-            memgraph_ingestor, NodeLabel.MODULE_INTERFACE.value
-        )
-        module_names = {n["name"] for n in modules}
-        assert "mymodule" in module_names
-
-    def test_cpp_creates_module_implementation_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, cpp_module_impl_project: Path
-    ) -> None:
         index_project(memgraph_ingestor, cpp_module_impl_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.MODULE_IMPLEMENTATION.value in labels
-
-        modules = get_nodes_by_label(
-            memgraph_ingestor, NodeLabel.MODULE_IMPLEMENTATION.value
+        _assert_label_names(
+            memgraph_ingestor, NodeLabel.MODULE_IMPLEMENTATION, {"mymodule_impl"}
         )
-        module_names = {n["name"] for n in modules}
-        assert "mymodule_impl" in module_names
 
 
 class TestPhpNodeLabels:
-    def test_php_creates_class_nodes(
+    def test_php_node_labels_and_defines(
         self, memgraph_ingestor: MemgraphIngestor, php_project: Path
     ) -> None:
         index_project(memgraph_ingestor, php_project)
 
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.CLASS.value in labels
-
-        classes = get_nodes_by_label(memgraph_ingestor, NodeLabel.CLASS.value)
-        class_names = {n["name"] for n in classes}
-        assert "MyPhpClass" in class_names
-
-    def test_php_creates_interface_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, php_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, php_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.INTERFACE.value in labels
-
-        interfaces = get_nodes_by_label(memgraph_ingestor, NodeLabel.INTERFACE.value)
-        interface_names = {n["name"] for n in interfaces}
-        assert "MyInterface" in interface_names
-
-    def test_php_creates_function_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, php_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, php_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.FUNCTION.value in labels
-
-        functions = get_nodes_by_label(memgraph_ingestor, NodeLabel.FUNCTION.value)
-        func_names = {n["name"] for n in functions}
-        assert "standaloneFunction" in func_names
-
-    def test_php_creates_enum_nodes(
-        self, memgraph_ingestor: MemgraphIngestor, php_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, php_project)
-
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.ENUM.value in labels
-
-        enums = get_nodes_by_label(memgraph_ingestor, NodeLabel.ENUM.value)
-        enum_names = {n["name"] for n in enums}
-        assert "Status" in enum_names
+        _assert_label_names(memgraph_ingestor, NodeLabel.CLASS, {"MyPhpClass"})
+        _assert_label_names(memgraph_ingestor, NodeLabel.INTERFACE, {"MyInterface"})
+        _assert_label_names(
+            memgraph_ingestor, NodeLabel.FUNCTION, {"standaloneFunction"}
+        )
+        _assert_label_names(memgraph_ingestor, NodeLabel.ENUM, {"Status"})
+        assert "DEFINES" in get_relationship_types(memgraph_ingestor)
 
 
 class TestLuaNodeLabels:
-    def test_lua_creates_function_nodes(
+    def test_lua_node_labels_and_defines(
         self, memgraph_ingestor: MemgraphIngestor, lua_project: Path
     ) -> None:
         index_project(memgraph_ingestor, lua_project)
 
-        labels = get_node_labels(memgraph_ingestor)
-        assert NodeLabel.FUNCTION.value in labels
-
-        functions = get_nodes_by_label(memgraph_ingestor, NodeLabel.FUNCTION.value)
-        func_names = {n["name"] for n in functions}
-        assert {"new", "getValue"}.issubset(func_names)
-
-
-DEFINES_TEST_PARAMS = [
-    ("python_project", None),
-    ("typescript_project", None),
-    ("javascript_project", None),
-    ("rust_project", None),
-    ("go_project", None),
-    ("scala_project", SKIP_SCALA),
-    ("java_project", None),
-    ("cpp_project", None),
-    ("php_project", None),
-    ("lua_project", None),
-]
-
-
-@pytest.mark.parametrize("project_fixture,skip_reason", DEFINES_TEST_PARAMS)
-def test_language_has_defines(
-    project_fixture: str,
-    skip_reason: str | None,
-    request: pytest.FixtureRequest,
-    memgraph_ingestor: MemgraphIngestor,
-) -> None:
-    if skip_reason:
-        pytest.skip(skip_reason)
-
-    project_path = request.getfixturevalue(project_fixture)
-    index_project(memgraph_ingestor, project_path)
-    rel_types = get_relationship_types(memgraph_ingestor)
-    assert "DEFINES" in rel_types
+        _assert_label_names(memgraph_ingestor, NodeLabel.FUNCTION, {"new", "getValue"})
+        assert "DEFINES" in get_relationship_types(memgraph_ingestor)

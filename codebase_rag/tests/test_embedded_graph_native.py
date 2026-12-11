@@ -272,21 +272,21 @@ def _assert_decoders_agree(kinds: list[EgDecode], rows: SqlRows) -> None:
 
 @needs_rust
 class TestDecoding:
-    @pytest.mark.parametrize("seed", range(4))
-    def test_random_json_decodes_as_json_loads_does(self, seed: int) -> None:
-        rng = random.Random(seed)
-        for _ in range(500):
-            _assert_decoders_agree([EgDecode.JSON], [(_random_json(rng),)])
+    def test_random_json_decodes_as_json_loads_does(self) -> None:
+        for seed in range(4):
+            rng = random.Random(seed)
+            for _ in range(500):
+                _assert_decoders_agree([EgDecode.JSON], [(_random_json(rng),)])
 
-    @pytest.mark.parametrize("text", _HANDMADE)
-    @pytest.mark.parametrize("kind", list(EgDecode))
-    def test_edge_cases_and_errors_match(self, text: str, kind: EgDecode) -> None:
-        _assert_decoders_agree([kind], [(text,)])
+    def test_edge_cases_and_errors_match(self) -> None:
+        for kind in EgDecode:
+            for text in _HANDMADE:
+                _assert_decoders_agree([kind], [(text,)])
 
-    @pytest.mark.parametrize("kind", list(EgDecode))
-    def test_values_that_are_not_text_match(self, kind: EgDecode) -> None:
-        for value in (None, 0, 1, -7, 2.5, 0.0, "", "x", "1"):
-            _assert_decoders_agree([kind], [(value,)])
+    def test_values_that_are_not_text_match(self) -> None:
+        for kind in EgDecode:
+            for value in (None, 0, 1, -7, 2.5, 0.0, "", "x", "1"):
+                _assert_decoders_agree([kind], [(value,)])
 
     def test_a_row_longer_than_its_kinds_is_cut_as_zip_cuts_it(self) -> None:
         rows: SqlRows = [(1, '{"a": 1}', 0, "extra"), (None, "[1, 2.0]", 3, None)]
@@ -400,53 +400,52 @@ def _walk_queries(arrow: str) -> list[str]:
 @needs_rust
 @pytest.mark.usefixtures("walking")
 class TestWalks:
-    @pytest.mark.parametrize("hops", _HOPS)
-    @pytest.mark.parametrize("types", _TYPES)
-    @pytest.mark.parametrize("arrow", _ARROWS)
-    @pytest.mark.parametrize("graph", ["dense", "other"])
     def test_walk_rows_are_the_ctes_rows_in_order(
-        self, graphs: dict[str, Path], graph: str, arrow: str, types: str, hops: str
+        self, graphs: dict[str, Path]
     ) -> None:
-        with EmbeddedConnection(str(graphs[graph]), read_only=True) as conn:
-            for query in _walk_queries(arrow.format(t=types, h=hops)):
-                cte = _walk_rows(conn, query, False)
-                rust = _walk_rows(conn, query, True)
-                assert rust == cte, query
+        for graph in ("dense", "other"):
+            with EmbeddedConnection(str(graphs[graph]), read_only=True) as conn:
+                for arrow in _ARROWS:
+                    for types in _TYPES:
+                        for hops in _HOPS:
+                            for query in _walk_queries(arrow.format(t=types, h=hops)):
+                                cte = _walk_rows(conn, query, False)
+                                rust = _walk_rows(conn, query, True)
+                                assert rust == cte, (graph, query)
 
-    @pytest.mark.parametrize("arrow", _ARROWS)
     def test_unbounded_walks_match_on_a_small_graph(
-        self, graphs: dict[str, Path], arrow: str
+        self, graphs: dict[str, Path]
     ) -> None:
         with EmbeddedConnection(str(graphs["small"]), read_only=True) as conn:
-            for query in _walk_queries(arrow.format(t="", h="")):
-                assert _walk_rows(conn, query, True) == _walk_rows(conn, query, False)
+            for arrow in _ARROWS:
+                for query in _walk_queries(arrow.format(t="", h="")):
+                    assert _walk_rows(conn, query, True) == _walk_rows(
+                        conn, query, False
+                    )
 
-    @pytest.mark.parametrize(
-        "query",
-        [
+    def test_queries_answer_as_with_the_cte(
+        self,
+        graphs: dict[str, Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        queries = (
             "MATCH (a:N {k: 2})-[:A|B*1..3]->(b) RETURN b.k AS k, count(*) AS n ORDER BY k",
             "MATCH (a)<-[*2]-(b) RETURN a.k AS a, b.k AS b ORDER BY a, b",
             "MATCH (a:N)-[r:A]->(b)-[:A|B*1..2]-(c) RETURN a.k AS a, c.k AS c ORDER BY a, c",
             "MATCH (a:N {k: 1})-[*1..2]->(b)-[*1..2]->(c) RETURN c.k AS c ORDER BY c",
             "MATCH (a:N {k: 0}) OPTIONAL MATCH (a)-[:C*1..2]->(b) RETURN b.k AS k ORDER BY k",
-        ],
-    )
-    def test_queries_answer_as_with_the_cte(
-        self,
-        graphs: dict[str, Path],
-        monkeypatch: pytest.MonkeyPatch,
-        query: str,
-    ) -> None:
+        )
         path = str(graphs["dense"])
         with EmbeddedConnection(path, read_only=True) as conn:
             assert conn.native is not None
             assert conn.native.walks
-            rust = conn.run(query).rows
+            rust_rows = [conn.run(q).rows for q in queries]
         monkeypatch.setattr(native, "WALKS", False)
         with EmbeddedConnection(path, read_only=True) as conn:
             assert conn.native is None or not conn.native.walks
-            python = conn.run(query).rows
-        assert _same(rust, python)
+            python_rows = [conn.run(q).rows for q in queries]
+        for query, rust, python in zip(queries, rust_rows, python_rows, strict=True):
+            assert _same(rust, python), query
 
     def test_a_seed_that_is_not_a_node_keeps_the_cte(self) -> None:
         plan = compile_read(
@@ -561,42 +560,45 @@ _PROCEDURES = [
 
 @needs_rust
 class TestProcedures:
-    @pytest.mark.parametrize("query", _PROCEDURES)
     def test_within_a_deadline_they_return_what_python_returns(
         self,
         graphs: dict[str, Path],
         monkeypatch: pytest.MonkeyPatch,
-        query: str,
     ) -> None:
-        served: list[bool] = []
         real = native.NativeGraph.run_procedure
 
-        def spy(
-            graph: native.NativeGraph, name: str, args: Sequence[SqlValue]
-        ) -> list[Record] | None:
-            records = real(graph, name, args)
-            served.append(records is not None)
-            return records
+        for query in _PROCEDURES:
+            served: list[bool] = []
 
-        monkeypatch.setattr(native.NativeGraph, "run_procedure", spy)
-        with EmbeddedConnection(str(graphs["dense"]), read_only=True) as conn:
-            rust = conn.run(query, timeout_s=600).rows
-            monkeypatch.setattr(native, "PROCEDURES", False)
-            python = conn.run(query, timeout_s=600).rows
-        assert served[0] is True
-        assert _same(rust, python)
+            def spy(
+                graph: native.NativeGraph,
+                name: str,
+                args: Sequence[SqlValue],
+                _served: list[bool] = served,
+            ) -> list[Record] | None:
+                records = real(graph, name, args)
+                _served.append(records is not None)
+                return records
 
-    @pytest.mark.parametrize("query", _PROCEDURES)
+            monkeypatch.setattr(native.NativeGraph, "run_procedure", spy)
+            monkeypatch.setattr(native, "PROCEDURES", True)
+            with EmbeddedConnection(str(graphs["dense"]), read_only=True) as conn:
+                rust = conn.run(query, timeout_s=600).rows
+                monkeypatch.setattr(native, "PROCEDURES", False)
+                python = conn.run(query, timeout_s=600).rows
+            assert served[0] is True, query
+            assert _same(rust, python), query
+
     def test_past_the_deadline_they_time_out(
         self,
         graphs: dict[str, Path],
         monkeypatch: pytest.MonkeyPatch,
-        query: str,
     ) -> None:
         monkeypatch.setattr(native, "seconds_left", lambda: -1.0)
         with EmbeddedConnection(str(graphs["dense"]), read_only=True) as conn:
-            with pytest.raises(QueryTimeout):
-                conn.run(query)
+            for query in _PROCEDURES:
+                with pytest.raises(QueryTimeout):
+                    conn.run(query)
 
     def test_the_standalone_function_keeps_its_deadline_too(
         self, graphs: dict[str, Path]
@@ -781,16 +783,19 @@ def _replay(
 
 @needs_rust
 class TestIngest:
-    @pytest.mark.parametrize("seed", range(6))
     def test_random_batches_write_the_same_file(
-        self, tmp_path: Path, seed: int, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        python, rust = tmp_path / "python.sqlite", tmp_path / "rust.sqlite"
-        assert _replay(python, seed, False, monkeypatch)[0] == 0
-        written, declined = _replay(rust, seed, True, monkeypatch)
-        assert _table_dump(rust) == _table_dump(python)
-        # Both paths ran: most batches in Rust, the odd values in Python.
-        assert written > declined > 0
+        for seed in range(6):
+            python, rust = (
+                tmp_path / f"python_{seed}.sqlite",
+                tmp_path / f"rust_{seed}.sqlite",
+            )
+            assert _replay(python, seed, False, monkeypatch)[0] == 0
+            written, declined = _replay(rust, seed, True, monkeypatch)
+            assert _table_dump(rust) == _table_dump(python), seed
+            # Both paths ran: most batches in Rust, the odd values in Python.
+            assert written > declined > 0, seed
 
     def test_a_failed_write_leaves_the_batch_to_the_engine(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -817,33 +822,38 @@ class TestIngest:
             conn._sqlite.execute("ROLLBACK")
             assert conn.native.merge_nodes("Module", "qualified_name", rows)
 
-    @pytest.mark.parametrize("seed", range(3))
-    def test_the_renderer_writes_what_json_dumps_writes(self, seed: int) -> None:
+    def test_the_renderer_writes_what_json_dumps_writes(self) -> None:
         assert RUST is not None
-        rng = random.Random(seed)
-        for _ in range(400):
-            value = _random_value(rng)
-            for compact, separators in ((False, None), (True, (",", ":"))):
-                rendered = RUST.render_json(value, compact)
-                try:
-                    expected = json.dumps(value, separators=separators, allow_nan=False)
-                except ValueError:
-                    expected = None
-                big = re.search(r"\d{19,}", expected or "")
-                if big is None:
-                    assert rendered == expected, value
-                else:
-                    assert rendered is None or rendered == expected
+        for seed in range(3):
+            rng = random.Random(seed)
+            for _ in range(400):
+                value = _random_value(rng)
+                for compact, separators in ((False, None), (True, (",", ":"))):
+                    rendered = RUST.render_json(value, compact)
+                    try:
+                        expected = json.dumps(
+                            value, separators=separators, allow_nan=False
+                        )
+                    except ValueError:
+                        expected = None
+                    big = re.search(r"\d{19,}", expected or "")
+                    if big is None:
+                        assert rendered == expected, value
+                    else:
+                        assert rendered is None or rendered == expected
 
-    @pytest.mark.parametrize(
-        "value",
-        [float("nan"), float("inf"), {1, 2}, {1: "a"}, "\ud800", 2**64, b"x"],
-    )
-    def test_the_renderer_declines_what_the_engine_writes_otherwise(
-        self, value: float | set[int] | dict[int, str] | str | int | bytes
-    ) -> None:
+    def test_the_renderer_declines_what_the_engine_writes_otherwise(self) -> None:
         assert RUST is not None
-        assert RUST.render_json([value], True) is None
+        for value in (
+            float("nan"),
+            float("inf"),
+            {1, 2},
+            {1: "a"},
+            "\ud800",
+            2**64,
+            b"x",
+        ):
+            assert RUST.render_json([value], True) is None, value
 
 
 # --------------------------------------------------------------- lifecycle

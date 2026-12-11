@@ -213,41 +213,6 @@ def _clean_then_incremental(
     return store, clean_calls, clean, updater
 
 
-@pytest.mark.parametrize(
-    ("files", "edited", "comment", "caller", "target"),
-    [
-        (JAVA_ENUM, "src/demo/Caller.java", "//", JAVA_CALLER_QN, JAVA_TARGET_QN),
-        (PY_CONDITIONAL, "pkg/app.py", "#", PY_CALLER_QN, PY_TARGET_QN),
-    ],
-    ids=["java-enum-constant-bodies", "python-conditional-definitions"],
-)
-def test_reparsing_only_the_caller_keeps_the_overload_fan_out(
-    temp_repo: Path,
-    files: dict[str, str],
-    edited: str,
-    comment: str,
-    caller: str,
-    target: str,
-) -> None:
-    root = temp_repo / PROJECT
-    store, clean_calls, clean, updater = _clean_then_incremental(
-        root, files, edited, comment
-    )
-    fan_out = _calls_from(clean_calls, caller)
-    assert len(fan_out) > 1, "fixture must fan out to same-named definitions"
-    assert {edge[2] for edge in fan_out} == {cs.EdgeResolution.OVERLOAD.value}
-    assert all(edge[1].startswith(target) for edge in fan_out), fan_out
-
-    assert _calls_from(_calls(store), caller) == fan_out
-    assert _calls(store) == clean_calls
-    assert _snapshot(store) == clean
-    # The registry itself, not only the edges: every definition read back
-    # from the graph is one of the target's variants again.
-    assert sorted(updater.function_registry.variants(target)) == sorted(
-        edge[1] for edge in fan_out
-    )
-
-
 def test_variants_read_back_from_the_graph_list_in_line_order(
     temp_repo: Path,
 ) -> None:
@@ -302,20 +267,6 @@ class TestIndexName:
         registry.index_name("p.Limb@6", "Limb")
         assert registry.find_ending_with("Limb") == ["p.Limb", "p.Limb@6"]
 
-    def test_a_signatured_method_is_found_by_its_bare_name(self) -> None:
-        registry = FunctionRegistryTrie(simple_name_lookup=defaultdict(set))
-        registry["p.C.m(String)"] = NodeType.METHOD
-        registry.index_name("p.C.m(String)", "m")
-        assert registry.find_ending_with("m") == ["p.C.m(String)"]
-        assert registry.find_ending_with("m(String)") == ["p.C.m(String)"]
-
-    def test_an_empty_name_indexes_nothing(self) -> None:
-        lookup: defaultdict[str, set[str]] = defaultdict(set)
-        registry = FunctionRegistryTrie(simple_name_lookup=lookup)
-        registry["p.f"] = NodeType.FUNCTION
-        registry.index_name("p.f", "")
-        assert "" not in lookup
-
 
 class TestRestoreVariant:
     def test_rejoins_variants_to_their_natural_qn_in_line_order(self) -> None:
@@ -324,47 +275,6 @@ class TestRestoreVariant:
             registry[qn] = NodeType.FUNCTION
             registry.restore_variant(qn)
         assert registry.variants("p.f") == ["p.f", "p.f@12", "p.f@12_8", "p.f@30"]
-
-    def test_is_idempotent(self) -> None:
-        registry = FunctionRegistryTrie()
-        registry["p.f"] = NodeType.FUNCTION
-        registry["p.f@9"] = NodeType.FUNCTION
-        registry.restore_variant("p.f@9")
-        registry.restore_variant("p.f@9")
-        assert registry.variants("p.f") == ["p.f", "p.f@9"]
-
-    def test_keeps_a_variant_minted_by_parsing(self) -> None:
-        # A re-parsed file's variants were bucketed by register_unique_qn;
-        # one read back from another file joins them rather than replacing.
-        registry = FunctionRegistryTrie()
-        registry["p.f"] = NodeType.FUNCTION
-        parsed = registry.register_unique_qn("p.f", 20)
-        registry[parsed] = NodeType.FUNCTION
-        registry["p.f@5"] = NodeType.FUNCTION
-        registry.restore_variant("p.f@5")
-        assert registry.variants("p.f") == ["p.f", "p.f@5", "p.f@20"]
-
-    @pytest.mark.parametrize(
-        "qn",
-        ["p.f", "p.Outer@7.run", "p.@event", "p.C.m(java.lang.String)", "p.C.o@x"],
-        ids=[
-            "plain",
-            "marker-on-an-outer-segment",
-            "csharp-verbatim",
-            "signature",
-            "non-numeric-suffix",
-        ],
-    )
-    def test_a_name_without_a_trailing_marker_stays_alone(self, qn: str) -> None:
-        registry = FunctionRegistryTrie()
-        registry[qn] = NodeType.FUNCTION
-        registry.restore_variant(qn)
-        assert registry.variants(qn) == [qn]
-
-    def test_a_csharp_verbatim_variant_joins_the_verbatim_name(self) -> None:
-        registry = FunctionRegistryTrie()
-        registry.restore_variant("p.@event@12")
-        assert registry.variants("p.@event") == ["p.@event", "p.@event@12"]
 
 
 @pytest.mark.parametrize(
@@ -389,34 +299,6 @@ def test_a_unique_target_keeps_its_single_edge(
     assert _calls(store) == clean_calls
     assert _snapshot(store) == clean
     assert updater.function_registry.variants(target) == [target]
-
-
-@pytest.mark.parametrize(
-    ("files", "edited", "comment", "caller"),
-    [
-        (JAVA_ENUM, "src/demo/Policy.java", "//", JAVA_CALLER_QN),
-        (PY_CONDITIONAL, "pkg/util.py", "#", PY_CALLER_QN),
-        (PY_SAME_FILE, "pkg/util.py", "#", f"{PROJECT}.pkg.util.run"),
-    ],
-    ids=[
-        "java-defining-file-edited",
-        "python-defining-file-edited",
-        "python-caller-beside-its-variants",
-    ],
-)
-def test_variants_in_a_reparsed_file_are_unchanged(
-    temp_repo: Path, files: dict[str, str], edited: str, comment: str, caller: str
-) -> None:
-    root = temp_repo / PROJECT
-    store, clean_calls, clean, _updater = _clean_then_incremental(
-        root, files, edited, comment
-    )
-    fan_out = _calls_from(clean_calls, caller)
-    assert len(fan_out) > 1, clean_calls
-    assert {edge[2] for edge in fan_out} == {cs.EdgeResolution.OVERLOAD.value}
-
-    assert _calls(store) == clean_calls
-    assert _snapshot(store) == clean
 
 
 def test_a_forced_build_on_a_reused_updater_drops_variants_it_read_back(

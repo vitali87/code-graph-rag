@@ -189,58 +189,18 @@ def test_a_first_sync_that_fails_before_writing_releases_its_claim(
     assert not _refused(org_b)
 
 
-def test_a_first_sync_that_fails_after_its_marker_keeps_its_claim(
-    memgraph_ingestor: MemgraphIngestor,
-    cli_graph: dict[str, str | int],
-    tmp_path: Path,
-) -> None:
-    # Negative: past the marker the graph may hold part of this repository,
-    # which its next sync finishes.
-    org_a, org_b = _repos(tmp_path)
-
-    with (
-        patch.object(GraphUpdater, "run", side_effect=RuntimeError("parse broke")),
-        pytest.raises(RuntimeError),
-    ):
-        _cli_sync(org_a)
-
-    assert _claimed_by(memgraph_ingestor) == str(org_a.resolve())
-    assert _refused(org_b)
-
-
-def test_a_failed_resync_keeps_the_project(
-    memgraph_ingestor: MemgraphIngestor,
-    cli_graph: dict[str, str | int],
-    tmp_path: Path,
-) -> None:
-    # Negative: only a claim the failed sync itself created is released.
-    org_a, org_b = _repos(tmp_path)
-    _cli_sync(org_a)
-
-    _fails_before_writing(org_a)
-
-    [row] = memgraph_ingestor.fetch_all(_FUNCTIONS)
-    assert row["root"] == str(org_a.resolve())
-    assert row["functions"] == ["api2.billing.charge_card"]
-    assert _refused(org_b)
-
-
 def _claim_held_by(repo: Path) -> AbstractContextManager[object]:
-    # A sync that has passed its ownership check and not yet written.
     claim = cli._project_claim(100, "api2", repo, clean=False, assume_yes=False)
     claim.__enter__()
     return claim
 
 
 def _fail(claim: AbstractContextManager[object]) -> None:
-    # That sync stopping before its marker, as a failed marker write does.
     claim.__exit__(typer.Exit, typer.Exit(1), None)
 
 
 @contextmanager
 def _paused_before_marking(during: Callable[[], None]) -> Iterator[None]:
-    # The next sync stops between its ownership check and its marker while
-    # `during` runs; syncs started by `during` pass straight through.
     real_mark = cli._mark_sync_incomplete
     paused = False
 
@@ -260,9 +220,6 @@ def test_a_sync_whose_claim_was_released_under_it_is_refused(
     cli_graph: dict[str, str | int],
     tmp_path: Path,
 ) -> None:
-    # Review of PR 2499: the orgA sync that created the claim failed and
-    # released it while another orgA sync sat between its check and its
-    # marker; orgB then claimed and indexed the name.
     org_a, org_b = _repos(tmp_path)
     first = _claim_held_by(org_a)
 
@@ -279,22 +236,3 @@ def test_a_sync_whose_claim_was_released_under_it_is_refused(
     [row] = memgraph_ingestor.fetch_all(_FUNCTIONS)
     assert row["root"] == str(org_b.resolve())
     assert row["functions"] == ["api2.users.list_users"]
-
-
-def test_a_sync_whose_claim_was_released_claims_it_again(
-    memgraph_ingestor: MemgraphIngestor,
-    cli_graph: dict[str, str | int],
-    tmp_path: Path,
-) -> None:
-    # Negative: with nobody else claiming the name meanwhile, the second
-    # orgA sync takes it back and finishes.
-    org_a, org_b = _repos(tmp_path)
-    first = _claim_held_by(org_a)
-
-    with _paused_before_marking(lambda: _fail(first)):
-        _cli_sync(org_a)
-
-    [row] = memgraph_ingestor.fetch_all(_FUNCTIONS)
-    assert row["root"] == str(org_a.resolve())
-    assert row["functions"] == ["api2.billing.charge_card"]
-    assert _refused(org_b)

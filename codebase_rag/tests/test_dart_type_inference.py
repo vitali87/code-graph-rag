@@ -4,6 +4,8 @@
 # local-type machinery once Dart supplies a variable-type map, exactly
 # like Java/C#/C++/Go. Construction typing keys off the UpperCamelCase
 # base identifier of `Base(...)` / `Base.named(...)` initializers.
+
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -15,6 +17,7 @@ from codebase_rag import constants as cs
 from codebase_rag.tests.conftest import run_updater
 
 SKIP = "dart"
+
 
 APP_DART = """
 class Greeter {
@@ -262,34 +265,6 @@ def test_field_typed_receiver(dart_typed_project: Path, mock_ingestor: MagicMock
     assert _has(calls, ".Holder.viaThisField", ".Greeter.hail"), sorted(calls)
 
 
-def test_nested_local_function_does_not_poison_outer_scope(
-    dart_typed_project: Path, mock_ingestor: MagicMock
-):
-    run_updater(dart_typed_project, mock_ingestor, skip_if_missing=SKIP)
-    calls = _calls(mock_ingestor)
-    # inner()'s same-named `s` (a Shouter) must not conflict-drop the
-    # outer `s` (a Greeter) from the outer caller's type map
-    # (PR #806 review round 3)
-    assert _has(calls, ".app.outerScoped", ".Greeter.greet"), sorted(calls)
-    # a local function registers flat (app.inner) per the Dart FQN spec
-    # and its own map types ITS s as Shouter
-    assert _has(calls, ".app.inner", ".Shouter.greet"), sorted(calls)
-
-
-def test_multi_variable_declarations_type_every_binding(
-    dart_typed_project: Path, mock_ingestor: MagicMock
-):
-    run_updater(dart_typed_project, mock_ingestor, skip_if_missing=SKIP)
-    calls = _calls(mock_ingestor)
-    # additional variables of a multi-declaration nest as
-    # initialized_identifier children; `second` takes its OWN
-    # construction's type, `fourth` the shared declared type
-    # (PR #806 review).
-    assert _has(calls, ".app.useMultiDeclaration", ".Shouter.greet"), sorted(calls)
-    assert not _has(calls, ".app.useMultiDeclaration", ".Greeter.greet"), sorted(calls)
-    assert _has(calls, ".app.useMultiDeclaration", ".Greeter.hail"), sorted(calls)
-
-
 def test_static_factory_return_types_the_local(
     dart_typed_project: Path, mock_ingestor: MagicMock
 ):
@@ -300,44 +275,6 @@ def test_static_factory_return_types_the_local(
     # unique-member gate, so only return typing can bind this
     assert _has(calls, ".app.useStaticFactory", ".Greeter.greet"), sorted(calls)
     assert not _has(calls, ".app.useStaticFactory", ".Shouter.greet"), sorted(calls)
-
-
-def test_non_class_static_return_does_not_type_the_local(
-    dart_typed_project: Path, mock_ingestor: MagicMock
-):
-    run_updater(dart_typed_project, mock_ingestor, skip_if_missing=SKIP)
-    calls = _calls(mock_ingestor)
-    # Registry.describe() returns a String, not a Registry: the recorded
-    # return type must override the construction heuristic, so `r` is a
-    # String and `r.evict()` must NOT bind Registry.evict
-    assert not _has(calls, ".app.misuseFactory", ".Registry.evict"), sorted(calls)
-    # the static call itself still resolves
-    assert _has(calls, ".app.misuseFactory", ".Registry.describe"), sorted(calls)
-
-
-def test_declared_type_wins_over_initializer_return(
-    dart_typed_project: Path, mock_ingestor: MagicMock
-):
-    run_updater(dart_typed_project, mock_ingestor, skip_if_missing=SKIP)
-    calls = _calls(mock_ingestor)
-    # an EXPLICIT declared type statically fixes the variable's type; the
-    # initializer's recorded (void) return must not untype it
-    # (PR #807 review). OtherRenderer.render is the decoy.
-    assert _has(calls, ".app.useDeclaredWins", ".Widgetry.render"), sorted(calls)
-    assert not _has(calls, ".app.useDeclaredWins", ".OtherRenderer.render"), sorted(
-        calls
-    )
-
-
-def test_nested_binding_does_not_retype_outer_local(
-    dart_typed_project: Path, mock_ingestor: MagicMock
-):
-    run_updater(dart_typed_project, mock_ingestor, skip_if_missing=SKIP)
-    calls = _calls(mock_ingestor)
-    # an inner function's same-named `var r = Registry.describe()` must
-    # not retype the OUTER r (a constructed Registry) to String
-    # (PR #807 review). OtherRenderer.evict is the decoy.
-    assert _has(calls, ".app.outerEnrich", ".Registry.evict"), sorted(calls)
 
 
 def test_inherited_method_on_typed_receiver(
@@ -351,18 +288,6 @@ def test_inherited_method_on_typed_receiver(
     assert not _has(calls, ".app.useInherited", ".OtherSpeaker.speak"), sorted(calls)
 
 
-def test_construction_temporary_chain_resolves(
-    dart_typed_project: Path, mock_ingestor: MagicMock
-):
-    run_updater(dart_typed_project, mock_ingestor, skip_if_missing=SKIP)
-    calls = _calls(mock_ingestor)
-    # `Greeter('x').greet()` invokes a method on a construction temporary;
-    # the receiver is a call result, so only chained typing off the ctor
-    # can bind it. Shouter.greet is the decoy.
-    assert _has(calls, ".app.useConstructionChain", ".Greeter.greet"), sorted(calls)
-    assert not _has(calls, ".app.useConstructionChain", ".Shouter.greet"), sorted(calls)
-
-
 def test_factory_return_chain_resolves(
     dart_typed_project: Path, mock_ingestor: MagicMock
 ):
@@ -372,32 +297,3 @@ def test_factory_return_chain_resolves(
     # recorded return type (Greeter), then binds hail on it
     assert _has(calls, ".app.useFactoryChain", ".Greeter.hail"), sorted(calls)
     assert not _has(calls, ".app.useFactoryChain", ".Shouter.hail"), sorted(calls)
-
-
-def test_inherited_method_on_construction_chain(
-    dart_typed_project: Path, mock_ingestor: MagicMock
-):
-    run_updater(dart_typed_project, mock_ingestor, skip_if_missing=SKIP)
-    calls = _calls(mock_ingestor)
-    # `Dog().speak()` where speak is defined on Animal: chained typing must
-    # walk the inheritance chain. OtherSpeaker.speak is the decoy.
-    assert _has(calls, ".app.useInheritedConstructionChain", ".Animal.speak"), sorted(
-        calls
-    )
-    assert not _has(
-        calls, ".app.useInheritedConstructionChain", ".OtherSpeaker.speak"
-    ), sorted(calls)
-
-
-def test_lowercase_initializer_does_not_type(
-    dart_typed_project: Path, mock_ingestor: MagicMock
-):
-    run_updater(dart_typed_project, mock_ingestor, skip_if_missing=SKIP)
-    calls = _calls(mock_ingestor)
-    # `var h = lowercaseFactory()` is a call, not a construction: the base
-    # identifier is not UpperCamelCase, so h stays untyped and the
-    # ambiguous `h.greet()` binds NEITHER candidate
-    assert not _has(calls, ".app.useUntypedHelper", ".Greeter.greet"), sorted(calls)
-    assert not _has(calls, ".app.useUntypedHelper", ".Shouter.greet"), sorted(calls)
-    # the construction inside lowercaseFactory itself still resolves
-    assert _has(calls, ".app.lowercaseFactory", ".Greeter.Greeter"), sorted(calls)

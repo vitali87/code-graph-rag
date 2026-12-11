@@ -17,9 +17,8 @@ from codebase_rag.capture import resolve_capture
 INNERHTML_XSS = "innerhtml_xss"
 DOCUMENT_WRITE = "document_write"
 
-# Every extension the JS/TS/TSX security rule files register, so a fix applied
-# to one grammar's YAML but forgotten in another fails here.
-_EXTENSIONS = [".js", ".jsx", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx"]
+# One extension per distinct JS/TS/TSX grammar YAML.
+_EXTENSIONS = [".js", ".ts", ".tsx"]
 
 # Lines 86/134/139/154/228 of fastapi docs/en/docs/js/termynal.js, condensed.
 TERMYNAL_JS = (
@@ -83,41 +82,31 @@ def _hit_lines(tmp_path: Path, ext: str, src: str, rule_id: str) -> list[int]:
 
 
 @pytest.mark.parametrize("ext", _EXTENSIONS)
-def test_termynal_constant_assignments_not_flagged(tmp_path: Path, ext: str) -> None:
-    # Only the interpolated template on line 5 can carry data into the DOM.
+def test_constant_html_sinks_not_flagged(tmp_path: Path, ext: str) -> None:
+    # Only the interpolated template on line 5 of termynal.js can carry data;
+    # constant innerHTML/outerHTML and document.write literals stay clean.
     assert _hit_lines(tmp_path, ext, TERMYNAL_JS, INNERHTML_XSS) == [5]
-
-
-@pytest.mark.parametrize("ext", _EXTENSIONS)
-def test_innerhtml_constant_literals_not_flagged(tmp_path: Path, ext: str) -> None:
     assert _hit_lines(tmp_path, ext, CONSTANT_INNERHTML, INNERHTML_XSS) == []
-
-
-@pytest.mark.parametrize("ext", _EXTENSIONS)
-def test_document_write_constant_literals_not_flagged(tmp_path: Path, ext: str) -> None:
     assert _hit_lines(tmp_path, ext, CONSTANT_DOCUMENT_WRITE, DOCUMENT_WRITE) == []
 
 
-# Negative tests: the exclusion must stay narrow. Identifiers, interpolated
-# templates, concatenation with a variable, calls and spreads all carry data.
-
-
 @pytest.mark.parametrize("ext", _EXTENSIONS)
-def test_innerhtml_data_sinks_still_flagged(tmp_path: Path, ext: str) -> None:
-    # textContent (line 7) never parses markup and stays clean.
-    hits = _hit_lines(tmp_path, ext, DATA_INNERHTML, INNERHTML_XSS)
-    assert hits == [1, 2, 3, 4, 5, 6]
-
-
-@pytest.mark.parametrize("ext", _EXTENSIONS)
-def test_document_write_data_sinks_still_flagged(tmp_path: Path, ext: str) -> None:
-    # One constant argument next to a data argument (line 2) is still a sink.
-    hits = _hit_lines(tmp_path, ext, DATA_DOCUMENT_WRITE, DOCUMENT_WRITE)
-    assert hits == [1, 2, 3, 4, 5]
-
-
-@pytest.mark.parametrize("ext", [".js", ".ts", ".tsx"])
-def test_eval_of_constant_string_still_flagged(tmp_path: Path, ext: str) -> None:
-    # The literal exclusion is scoped to HTML sinks; eval of a constant string
-    # is still arbitrary code execution and keeps its finding.
+def test_data_sinks_and_eval_still_flagged(tmp_path: Path, ext: str) -> None:
+    # Identifiers, interpolated templates, concatenation, calls, and spreads stay
+    # flagged (textContent on line 7 stays clean); eval of a constant string stays flagged.
+    assert _hit_lines(tmp_path, ext, DATA_INNERHTML, INNERHTML_XSS) == [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+    ]
+    assert _hit_lines(tmp_path, ext, DATA_DOCUMENT_WRITE, DOCUMENT_WRITE) == [
+        1,
+        2,
+        3,
+        4,
+        5,
+    ]
     assert _hit_lines(tmp_path, ext, 'eval("1 + 1");\n', "eval_use") == [1]

@@ -148,46 +148,33 @@ def test_each_copy_calls_out_of_its_own_body(
     assert _method_calls(store) == {(_M, _A), (_M_WINDOWS, _B)}
 
 
-@pytest.mark.parametrize(
-    "types_file",
-    [
-        # Parsed after both methods: the receiver did not resolve yet when the
-        # body's type was placed, so it fell back to the method's file.
-        "t.go",
-        # Parsed before them: the rebuilt name was the first copy's.
-        "a.go",
-    ],
-)
-def test_a_type_declared_in_each_copy_belongs_to_that_copy(
-    temp_repo: Path, types_file: str
-) -> None:
-    root = _write(
-        temp_repo / _PROJECT,
-        {
-            "go.mod": _GO_MOD,
-            f"p/{types_file}": _TYPES,
-            "p/m_linux.go": "package p\n\nfunc (T) M() {\n\ttype la struct{}\n}\n",
-            "p/m_windows.go": "package p\n\nfunc (T) M() {\n\ttype lb struct{}\n}\n",
-        },
-    )
-    store = _index(root)
-    owner = f"{_PROJECT}.p.{Path(types_file).stem}.T"
-    local_types = {
-        (parent, child)
-        for parent, child in _edges(store, cs.RelationshipType.DEFINES)
-        if child.rsplit(cs.SEPARATOR_DOT, 1)[-1] in ("la", "lb")
-    }
-    assert local_types == {
-        (f"{owner}.M", f"{_PROJECT}.p.m_linux.la"),
-        (f"{owner}.M@3", f"{_PROJECT}.p.m_windows.lb"),
-    }
+def test_a_type_declared_in_each_copy_belongs_to_that_copy(temp_repo: Path) -> None:
+    # Types declared inside each build copy attach to that copy regardless of
+    # parse order, and IO reads attribute to each copy's own method node.
+    for types_file in ("t.go", "a.go"):
+        root = _write(
+            temp_repo / f"types_{Path(types_file).stem}" / _PROJECT,
+            {
+                "go.mod": _GO_MOD,
+                f"p/{types_file}": _TYPES,
+                "p/m_linux.go": "package p\n\nfunc (T) M() {\n\ttype la struct{}\n}\n",
+                "p/m_windows.go": "package p\n\nfunc (T) M() {\n\ttype lb struct{}\n}\n",
+            },
+        )
+        store = _index(root)
+        owner = f"{_PROJECT}.p.{Path(types_file).stem}.T"
+        local_types = {
+            (parent, child)
+            for parent, child in _edges(store, cs.RelationshipType.DEFINES)
+            if child.rsplit(cs.SEPARATOR_DOT, 1)[-1] in ("la", "lb")
+        }
+        assert local_types == {
+            (f"{owner}.M", f"{_PROJECT}.p.m_linux.la"),
+            (f"{owner}.M@3", f"{_PROJECT}.p.m_windows.lb"),
+        }, types_file
 
-
-def test_each_copy_reads_from_its_own_body(temp_repo: Path) -> None:
-    # The I/O walk is handed its caller by the call pass, so each read went
-    # out of the method the body's calls did.
-    root = _write(
-        temp_repo / _PROJECT,
+    io_root = _write(
+        temp_repo / "io" / _PROJECT,
         {
             "go.mod": _GO_MOD,
             "p/t.go": "package p\n\ntype T struct{}\n",
@@ -200,7 +187,7 @@ def test_each_copy_reads_from_its_own_body(temp_repo: Path) -> None:
         },
     )
     ingestor = MagicMock()
-    _updater(ingestor, root, resolve_capture([cs.CaptureGroup.IO])).run(force=True)
+    _updater(ingestor, io_root, resolve_capture([cs.CaptureGroup.IO])).run(force=True)
     reads = {
         (str(c.args[0][2]), str(c.args[2][2]))
         for c in ingestor.ensure_relationship_batch.call_args_list
@@ -215,10 +202,10 @@ def test_each_copy_reads_from_its_own_body(temp_repo: Path) -> None:
 def test_an_incremental_sync_of_one_copy_matches_a_fresh_index(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The windows copy now calls `a`; the sync re-parses its package and must
-    # leave no edge out of either copy that a clean index would not draw.
+    # Incremental sync of one copy matches a fresh index, and a reused updater
+    # forgets both recorded positions of a renamed/reparsed copy.
     monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _layout(temp_repo / _PROJECT)
+    root = _layout(temp_repo / "sync" / _PROJECT)
     store = _StatefulIngestor()
     _updater(store, root).run(force=True)
     assert _method_calls(store) == {(_M, _A), (_M_WINDOWS, _B)}
@@ -234,30 +221,21 @@ def test_an_incremental_sync_of_one_copy_matches_a_fresh_index(
     synced, fresh = _snapshot(store), _snapshot(clean)
     assert synced == fresh, _diff(synced, fresh)
 
-
-def test_a_reused_updater_forgets_both_records_of_a_reparsed_copy(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A copy records its place twice, at its declaration and at its name.
-    # Renamed in place, the windows copy keeps both positions, so a record
-    # its module did not drop before the re-parse would still name `M@3`.
-    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _layout(temp_repo / _PROJECT)
-    store = _StatefulIngestor()
-    updater = _updater(store, root)
+    reuse_root = _layout(temp_repo / "reuse" / _PROJECT)
+    reuse_store = _StatefulIngestor()
+    updater = _updater(reuse_store, reuse_root)
     updater.run(force=True)
     module = f"{_PROJECT}.p.m_windows"
     locations = updater.factory.definition_processor.function_locations
-    # Line 3: the declaration starts at column 0 and its name at column 9.
     assert {
         key: location.qualified_name
         for key, location in locations.items()
         if key[0] == module
     } == {(module, 3, 0): _M_WINDOWS, (module, 3, 9): _M_WINDOWS}
 
-    windows = root / "p" / "m_windows.go"
-    windows.write_text(_WINDOWS.replace("M()", "N()"), encoding=cs.ENCODING_UTF8)
-    _touch_after_last_sync(root, windows)
+    reuse_windows = reuse_root / "p" / "m_windows.go"
+    reuse_windows.write_text(_WINDOWS.replace("M()", "N()"), encoding=cs.ENCODING_UTF8)
+    _touch_after_last_sync(reuse_root, reuse_windows)
     updater.run(force=False)
     renamed = f"{_PROJECT}.p.t.T.N"
     assert {
@@ -265,4 +243,4 @@ def test_a_reused_updater_forgets_both_records_of_a_reparsed_copy(
         for key, location in locations.items()
         if key[0] == module
     } == {(module, 3, 0): renamed, (module, 3, 9): renamed}
-    assert (renamed, _B) in _edges(store, cs.RelationshipType.CALLS)
+    assert (renamed, _B) in _edges(reuse_store, cs.RelationshipType.CALLS)

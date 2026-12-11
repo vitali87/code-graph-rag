@@ -95,93 +95,86 @@ EXACT = cs.EdgeResolution.EXACT.value
 
 
 def test_method_on_a_constructor_result_binds_exactly(tmp_path: Path) -> None:
+    # Single hop, fluent chain, multiline builder chain, and method-rooted chain.
     store = _project(
-        tmp_path,
-        {"m/box.go": BOX_GO + "\nfunc chained() int { return NewBox().Bump() }\n"},
+        tmp_path / "basic",
+        {
+            "m/box.go": (
+                BOX_GO + "\nfunc chained() int { return NewBox().Bump() }\n\n"
+                "func fluent() int { return NewBox().With(1).With(2).Bump() }\n\n"
+                "func multiLine() int {\n"
+                "\treturn NewBox().\n"
+                "\t\tWith(1).\n"
+                "\t\tBump()\n"
+                "}\n\n"
+                "func (b *Box) Again() int {\n"
+                "\treturn b.With(1).\n"
+                "\t\tBump()\n"
+                "}\n"
+            ),
+            "m/cmd.go": (
+                "package m\n\n"
+                "type Command struct{}\n\n"
+                "func (c *Command) Root() *Command   { return c }\n"
+                "func (c *Command) Kids() []Command { return nil }\n"
+                "func (c *Command) Run() int        { return 1 }\n\n"
+                "func (c *Command) Use() int  { return c.Root().Run() }\n"
+                "func (c *Command) Fan() int  { return c.Kids().Run() }\n"
+            ),
+        },
     )
-    calls = _calls(store, "proj.m.box.chained")
-    assert calls == {
+    assert _calls(store, "proj.m.box.chained") == {
         "proj.m.box.NewBox": EXACT,
         "proj.m.box.Box.Bump": EXACT,
-    }, calls
-
-
-def test_every_hop_of_a_fluent_chain_binds(tmp_path: Path) -> None:
-    store = _project(
-        tmp_path,
-        {
-            "m/box.go": BOX_GO
-            + "\nfunc fluent() int { return NewBox().With(1).With(2).Bump() }\n",
-        },
+    }
+    fluent = _calls(store, "proj.m.box.fluent")
+    assert fluent.get("proj.m.box.Box.With") == EXACT, fluent
+    assert fluent.get("proj.m.box.Box.Bump") == EXACT, fluent
+    assert "proj.m.box.Other.Bump" not in fluent, fluent
+    multiline = _calls(store, "proj.m.box.multiLine")
+    assert multiline.get("proj.m.box.Box.With") == EXACT, multiline
+    assert multiline.get("proj.m.box.Box.Bump") == EXACT, multiline
+    assert _calls(store, "proj.m.box.Box.Again").get("proj.m.box.Box.Bump") == EXACT
+    assert (
+        _calls(store, "proj.m.cmd.Command.Use").get("proj.m.cmd.Command.Run") == EXACT
     )
-    calls = _calls(store, "proj.m.box.fluent")
-    assert calls.get("proj.m.box.Box.With") == EXACT, calls
-    assert calls.get("proj.m.box.Box.Bump") == EXACT, calls
-    assert "proj.m.box.Other.Bump" not in calls, calls
+    assert "proj.m.cmd.Command.Run" not in _calls(store, "proj.m.cmd.Command.Fan")
 
 
-def test_a_chain_split_across_lines_binds(tmp_path: Path) -> None:
-    # gofmt puts each hop of a long builder chain on its own line; the line
-    # breaks are part of the callee's source text, never part of a name.
-    store = _project(
-        tmp_path,
-        {
-            "m/box.go": BOX_GO + "\nfunc multiLine() int {\n"
-            "\treturn NewBox().\n"
-            "\t\tWith(1).\n"
-            "\t\tBump()\n"
-            "}\n\n"
-            "func (b *Box) Again() int {\n"
-            "\treturn b.With(1).\n"
-            "\t\tBump()\n"
-            "}\n",
-        },
-    )
-    calls = _calls(store, "proj.m.box.multiLine")
-    assert calls.get("proj.m.box.Box.With") == EXACT, calls
-    assert calls.get("proj.m.box.Box.Bump") == EXACT, calls
-    # Rooted in a method on a typed receiver, which the name-based path
-    # typed on one line already.
-    method_rooted = _calls(store, "proj.m.box.Box.Again")
-    assert method_rooted.get("proj.m.box.Box.Bump") == EXACT, method_rooted
+def test_a_composite_literal_receiver_binds_to_its_type(tmp_path: Path) -> None:
+    # Pointer, parenthesised value, and bare composite literals, plus literal
+    # chains and a literal receiver lacking the called method.
+    for index, receiver in enumerate(("(&Box{})", "(Box{})", "Box{}")):
+        store = _project(
+            tmp_path / f"lit_{index}",
+            {
+                "m/box.go": BOX_GO,
+                "m/use.go": f"package m\n\nfunc literal() {{ _ = {receiver}.Bump() }}\n",
+            },
+        )
+        assert _calls(store, "proj.m.use.literal") == {"proj.m.box.Box.Bump": EXACT}
+        assert _instantiates(store, "proj.m.use.literal") == {"proj.m.box.Box"}
 
-
-@pytest.mark.parametrize("receiver", ["(&Box{})", "(Box{})", "Box{}"], ids=lambda r: r)
-def test_a_composite_literal_receiver_binds_to_its_type(
-    tmp_path: Path, receiver: str
-) -> None:
-    store = _project(
-        tmp_path,
-        {
-            "m/box.go": BOX_GO,
-            "m/use.go": f"package m\n\nfunc literal() {{ _ = {receiver}.Bump() }}\n",
-        },
-    )
-    calls = _calls(store, "proj.m.use.literal")
-    assert calls == {"proj.m.box.Box.Bump": EXACT}, calls
-    assert _instantiates(store, "proj.m.use.literal") == {"proj.m.box.Box"}
-
-
-def test_a_literal_rooted_chain_follows_each_result(tmp_path: Path) -> None:
-    store = _project(
-        tmp_path,
+    chain_store = _project(
+        tmp_path / "lit_chain",
         {
             "m/box.go": BOX_GO
             + "\nfunc literalChain() int { return (&Box{}).With(1).Bump() }\n",
+            "m/use.go": "package m\n\nfunc lacks() { (&Box{}).Lock() }\n",
         },
     )
-    calls = _calls(store, "proj.m.box.literalChain")
-    assert calls == {
+    assert _calls(chain_store, "proj.m.box.literalChain") == {
         "proj.m.box.Box.With": EXACT,
         "proj.m.box.Box.Bump": EXACT,
-    }, calls
+    }
+    assert _calls(chain_store, "proj.m.use.lacks") == {}
 
 
 def test_a_constructor_in_a_sibling_file_types_the_chain(tmp_path: Path) -> None:
-    # A package spans its directory: the constructor sits in another file of
-    # the same package, as in `b := NewBox()` from that file.
-    store = _project(
-        tmp_path,
+    # Sibling-file constructor, imported constructor/literal, and non-binding
+    # external/missing import namesakes.
+    sib_store = _project(
+        tmp_path / "sib",
         {
             "m/box.go": BOX_GO,
             "m/use.go": (
@@ -189,19 +182,13 @@ def test_a_constructor_in_a_sibling_file_types_the_chain(tmp_path: Path) -> None
             ),
         },
     )
-    calls = _calls(store, "proj.m.use.sibling")
-    assert calls.get("proj.m.box.Box.With") == EXACT, calls
-    assert calls.get("proj.m.box.Box.Bump") == EXACT, calls
-    assert "proj.m.box.Other.Bump" not in calls, calls
+    sib = _calls(sib_store, "proj.m.use.sibling")
+    assert sib.get("proj.m.box.Box.With") == EXACT, sib
+    assert sib.get("proj.m.box.Box.Bump") == EXACT, sib
+    assert "proj.m.box.Other.Bump" not in sib, sib
 
-
-def test_an_imported_constructor_types_its_result_in_its_own_package(
-    tmp_path: Path,
-) -> None:
-    # `box.New()` returns `*Box` as written in package box. The caller's own
-    # package declares a `Box` too; that one is not what New returns.
-    store = _project(
-        tmp_path,
+    imp_store = _project(
+        tmp_path / "imp",
         {
             "box/box.go": (
                 "package box\n\n"
@@ -220,130 +207,99 @@ def test_an_imported_constructor_types_its_result_in_its_own_package(
             ),
         },
     )
-    calls = _calls(store, "proj.app.main.viaImport")
+    calls = _calls(imp_store, "proj.app.main.viaImport")
     assert "proj.box.box.New" in calls, calls
     assert calls.get("proj.box.box.Box.With") == EXACT, calls
     assert calls.get("proj.box.box.Box.Bump") == EXACT, calls
     assert "proj.app.main.Box.Bump" not in calls, calls
+    assert _calls(imp_store, "proj.app.main.viaLiteral") == {
+        "proj.box.box.Box.Bump": EXACT
+    }
 
-    literal_calls = _calls(store, "proj.app.main.viaLiteral")
-    assert literal_calls == {"proj.box.box.Box.Bump": EXACT}, literal_calls
+    ns_store = _project(
+        tmp_path / "namesake",
+        {
+            "box/box.go": "package box\n\ntype Box struct{}\n",
+            "m/box.go": (
+                "package m\n\n"
+                'import (\n\t"bytes"\n\n\t"proj/box"\n)\n\n'
+                "type Local struct{}\n\n"
+                "func (l *Local) Len() int { return 0 }\n\n"
+                "func NewBuffer(b []byte) *Local { return &Local{} }\n"
+                "func Missing() *Local           { return &Local{} }\n\n"
+                "var _ = box.Box{}\n\n"
+                "func viaStdlib() int  { return bytes.NewBuffer(nil).Len() }\n"
+                "func viaMissing() int { return box.Missing().Len() }\n"
+                "func viaLocal() int   { return NewBuffer(nil).Len() }\n"
+            ),
+        },
+    )
+    for caller in ("proj.m.box.viaStdlib", "proj.m.box.viaMissing"):
+        assert "proj.m.box.Local.Len" not in _calls(ns_store, caller), caller
+    assert _calls(ns_store, "proj.m.box.viaLocal").get("proj.m.box.Local.Len") == EXACT
 
 
 # Shapes that must keep binding nothing.
 
 
 def test_a_method_the_result_struct_lacks_binds_no_namesake(tmp_path: Path) -> None:
-    # Crate declares no Bump (Go would promote Box's through the embedded
-    # field, which the tree-sitter path does not model). Other's Bump, and
-    # another package's same-named Crate, merely share the names.
+    # Missing/promoted method, multi-result, slice container, and interface
+    # result must never bind namesake methods.
     store = _project(
-        tmp_path,
+        tmp_path / "negatives",
         {
-            "m/box.go": BOX_GO
-            + "\ntype Crate struct{ Box }\n\nfunc NewCrate() *Crate { return &Crate{} }\n",
+            "m/box.go": (
+                BOX_GO + "\ntype Crate struct{ Box }\n\n"
+                "func NewCrate() *Crate { return &Crate{} }\n\n"
+                "func Pair() (*Box, error) { return &Box{}, nil }\n\n"
+                "func pairChain() int { return Pair().Bump() }\n\n"
+                "func Boxes() []Box { return nil }\n\n"
+                "func sliceChain() int { return Boxes().Bump() }\n\n"
+                "type Bumper interface{ Bump() int }\n\n"
+                "func NewBumper() Bumper { return &Box{} }\n\n"
+                "func ifaceChain() int { return NewBumper().Bump() }\n"
+            ),
             "m/use.go": "package m\n\nfunc promoted() int { return NewCrate().Bump() }\n",
             "z/crate.go": (
                 "package z\n\ntype Crate struct{}\n\nfunc (c *Crate) Bump() int { return 7 }\n"
             ),
-        },
-    )
-    calls = _calls(store, "proj.m.use.promoted")
-    assert set(calls) == {"proj.m.box.NewCrate"}, calls
-
-
-def test_a_multi_result_callee_does_not_type_a_chain(tmp_path: Path) -> None:
-    # `Pair().Bump()` does not compile: a two-result call has no single value
-    # to call a method on. Its first result must not stand in for one.
-    store = _project(
-        tmp_path,
-        {
-            "m/box.go": BOX_GO
-            + "\nfunc Pair() (*Box, error) { return &Box{}, nil }\n\n"
-            "func pairChain() int { return Pair().Bump() }\n",
-        },
-    )
-    calls = _calls(store, "proj.m.box.pairChain")
-    assert "proj.m.box.Box.Bump" not in calls, calls
-    assert "proj.m.box.Other.Bump" not in calls, calls
-
-
-def test_a_container_result_does_not_type_a_chain(tmp_path: Path) -> None:
-    # `Boxes()` returns a slice; a method on it is the slice's, never Box's.
-    store = _project(
-        tmp_path,
-        {
-            "m/box.go": BOX_GO + "\nfunc Boxes() []Box { return nil }\n\n"
-            "func sliceChain() int { return Boxes().Bump() }\n",
-        },
-    )
-    calls = _calls(store, "proj.m.box.sliceChain")
-    assert "proj.m.box.Box.Bump" not in calls, calls
-    assert "proj.m.box.Other.Bump" not in calls, calls
-
-
-def test_an_interface_result_does_not_bind_a_same_named_struct(
-    tmp_path: Path,
-) -> None:
-    # NewBumper returns the interface `Bumper`; another package's struct of
-    # that name is not it, though a project-wide name search would find it.
-    store = _project(
-        tmp_path,
-        {
-            "m/box.go": BOX_GO + "\ntype Bumper interface{ Bump() int }\n\n"
-            "func NewBumper() Bumper { return &Box{} }\n\n"
-            "func ifaceChain() int { return NewBumper().Bump() }\n",
             "z/bumper.go": (
                 "package z\n\ntype Bumper struct{}\n\nfunc (b *Bumper) Bump() int { return 9 }\n"
             ),
         },
     )
-    calls = _calls(store, "proj.m.box.ifaceChain")
-    assert "proj.z.bumper.Bumper.Bump" not in calls, calls
-    assert "proj.m.box.Other.Bump" not in calls, calls
+    assert set(_calls(store, "proj.m.use.promoted")) == {"proj.m.box.NewCrate"}
+    for caller in ("proj.m.box.pairChain", "proj.m.box.sliceChain"):
+        calls = _calls(store, caller)
+        assert "proj.m.box.Box.Bump" not in calls, (caller, calls)
+        assert "proj.m.box.Other.Bump" not in calls, (caller, calls)
+    iface = _calls(store, "proj.m.box.ifaceChain")
+    assert "proj.z.bumper.Bumper.Bump" not in iface, iface
+    assert "proj.m.box.Other.Bump" not in iface, iface
 
 
-def test_a_literal_receiver_lacking_the_method_binds_nothing(tmp_path: Path) -> None:
-    # Box has no Lock; Other's Lock merely shares the name.
-    store = _project(
-        tmp_path,
-        {
-            "m/box.go": BOX_GO,
-            "m/use.go": "package m\n\nfunc lacks() { (&Box{}).Lock() }\n",
-        },
-    )
-    assert _calls(store, "proj.m.use.lacks") == {}
-
-
-@pytest.mark.parametrize(
-    ("package", "call"),
-    [("bytes", "(&bytes.Buffer{}).Len()"), ("time", "time.Time{}.Unix()")],
-    ids=["pointer", "value"],
-)
 def test_an_external_literal_receiver_binds_no_first_party_method(
-    tmp_path: Path, package: str, call: str
+    tmp_path: Path,
 ) -> None:
-    # The receiver is a standard-library struct; Box's Len and Unix merely
-    # share the method names.
-    store = _project(
-        tmp_path,
-        {
-            "m/box.go": BOX_GO + "\nfunc (b *Box) Len() int   { return 0 }\n"
-            "func (b *Box) Unix() int64 { return 0 }\n",
-            "m/use.go": (
-                f'package m\n\nimport "{package}"\n\nfunc ext() {{ _ = {call} }}\n'
-            ),
-        },
-    )
-    assert _calls(store, "proj.m.use.ext") == {}
+    # Standard-library literal receivers (pointer and value) and untyped or
+    # external receivers must not bind first-party namesake methods.
+    for index, (package, call) in enumerate(
+        (("bytes", "(&bytes.Buffer{}).Len()"), ("time", "time.Time{}.Unix()"))
+    ):
+        store = _project(
+            tmp_path / f"ext_{index}",
+            {
+                "m/box.go": BOX_GO + "\nfunc (b *Box) Len() int   { return 0 }\n"
+                "func (b *Box) Unix() int64 { return 0 }\n",
+                "m/use.go": (
+                    f'package m\n\nimport "{package}"\n\nfunc ext() {{ _ = {call} }}\n'
+                ),
+            },
+        )
+        assert _calls(store, "proj.m.use.ext") == {}, call
 
-
-def test_an_untyped_receiver_still_types_no_chain(tmp_path: Path) -> None:
-    # Neither `r` (an external type) nor `x` (bound from an external call) has
-    # a first-party type. Getter.Get only shares the method name, so it says
-    # nothing about what `Get()` returns and Bump stays unbound.
-    store = _project(
-        tmp_path,
+    untyped_store = _project(
+        tmp_path / "untyped",
         {
             "m/box.go": BOX_GO + "\ntype Getter struct{}\n\n"
             "func (g *Getter) Get() *Box { return &Box{} }\n",
@@ -355,32 +311,9 @@ def test_an_untyped_receiver_still_types_no_chain(tmp_path: Path) -> None:
         },
     )
     for caller in ("proj.m.use.typedExternal", "proj.m.use.untyped"):
-        calls = _calls(store, caller)
+        calls = _calls(untyped_store, caller)
         assert "proj.m.box.Box.Bump" not in calls, (caller, calls)
         assert "proj.m.box.Other.Bump" not in calls, (caller, calls)
-
-
-def test_a_method_rooted_chain_still_binds(tmp_path: Path) -> None:
-    # `c.Root().Run()` typed through the receiver before this change; it
-    # must keep doing so, and a slice-returning hop must keep stopping it.
-    store = _project(
-        tmp_path,
-        {
-            "m/cmd.go": (
-                "package m\n\n"
-                "type Command struct{}\n\n"
-                "func (c *Command) Root() *Command   { return c }\n"
-                "func (c *Command) Kids() []Command { return nil }\n"
-                "func (c *Command) Run() int        { return 1 }\n\n"
-                "func (c *Command) Use() int  { return c.Root().Run() }\n"
-                "func (c *Command) Fan() int  { return c.Kids().Run() }\n"
-            ),
-        },
-    )
-    assert (
-        _calls(store, "proj.m.cmd.Command.Use").get("proj.m.cmd.Command.Run") == EXACT
-    )
-    assert "proj.m.cmd.Command.Run" not in _calls(store, "proj.m.cmd.Command.Fan")
 
 
 # A result type spelled with another package's name (`*model.Item`) is read
@@ -431,15 +364,18 @@ def _qualified_project(tmp_path: Path, app_body: str) -> _StatefulIngestor:
 
 def test_a_hop_returning_another_packages_struct_binds(tmp_path: Path) -> None:
     store = _qualified_project(
-        tmp_path,
+        tmp_path / "qual",
         "func viaMethod() string { return box.New().Item().Next().Name() }\n\n"
-        "func viaConstructor() string { return box.NewItem().Name() }\n",
+        "func viaConstructor() string { return box.NewItem().Name() }\n\n"
+        "func viaAlias() string { return box.NewAliased().Name() }\n\n"
+        "func extCtor() int { return box.NewBuf().Len() }\n\n"
+        "func extHop() int { return box.New().Buf().Len() }\n\n"
+        "func ghostHop() string { return box.New().Ghost().Name() }\n",
     )
     via_method = _calls(store, "proj.app.main.viaMethod")
     assert via_method.get("proj.box.box.Box.Item") == EXACT, via_method
     assert via_method.get("proj.model.item.Item.Next") == EXACT, via_method
     assert via_method.get("proj.model.item.Item.Name") == EXACT, via_method
-    # The caller's own Item is not what box's methods return.
     assert "proj.app.main.Item.Name" not in via_method, via_method
 
     via_constructor = _calls(store, "proj.app.main.viaConstructor")
@@ -451,26 +387,10 @@ def test_a_hop_returning_another_packages_struct_binds(tmp_path: Path) -> None:
     assert same_file.get("proj.model.item.Item.Name") == EXACT, same_file
     assert "proj.box.box.Box.Name" not in same_file, same_file
 
+    via_alias = _calls(store, "proj.app.main.viaAlias")
+    assert via_alias.get("proj.model.item.Item.Name") == EXACT, via_alias
+    assert "proj.app.main.Item.Name" not in via_alias, via_alias
 
-def test_an_aliased_import_resolves_through_its_alias(tmp_path: Path) -> None:
-    # `m "proj/model"` binds `m`, so `*m.Item` is model's Item.
-    store = _qualified_project(
-        tmp_path, "func viaAlias() string { return box.NewAliased().Name() }\n"
-    )
-    calls = _calls(store, "proj.app.main.viaAlias")
-    assert calls.get("proj.model.item.Item.Name") == EXACT, calls
-    assert "proj.app.main.Item.Name" not in calls, calls
-
-
-def test_an_external_or_unknown_qualified_result_binds_nothing(tmp_path: Path) -> None:
-    # bytes.Buffer is the standard library's and model has no Ghost: Box's
-    # own Len and Name merely share the method names.
-    store = _qualified_project(
-        tmp_path,
-        "func extCtor() int { return box.NewBuf().Len() }\n\n"
-        "func extHop() int { return box.New().Buf().Len() }\n\n"
-        "func ghostHop() string { return box.New().Ghost().Name() }\n",
-    )
     assert set(_calls(store, "proj.app.main.extCtor")) == {"proj.box.box.NewBuf"}
     assert set(_calls(store, "proj.app.main.extHop")) == {
         "proj.box.box.New",
@@ -481,13 +401,9 @@ def test_an_external_or_unknown_qualified_result_binds_nothing(tmp_path: Path) -
         "proj.box.box.Box.Ghost",
     }
 
-
-def test_a_local_bound_from_a_qualified_result_keeps_its_edge(tmp_path: Path) -> None:
-    # `y := b.Item()` stays untyped, as before: a qualified type read in the
-    # caller's file names nothing the resolver can look up, and typing `y`
-    # with it would drop the edge `y.Name()` already gets by name.
-    store = _project(
-        tmp_path,
+    # A local bound from a qualified result keeps its edge by name.
+    local_store = _project(
+        tmp_path / "local_qual",
         {
             "model/item.go": MODEL_GO,
             "box/box.go": (
@@ -500,20 +416,16 @@ def test_a_local_bound_from_a_qualified_result_keeps_its_edge(tmp_path: Path) ->
             ),
         },
     )
-    calls = _calls(store, "proj.app.main.viaLocal")
-    assert "proj.model.item.Item.Name" in calls, calls
+    assert "proj.model.item.Item.Name" in _calls(local_store, "proj.app.main.viaLocal")
 
 
 # A result type that is a type parameter names the call's type argument, not a
-# declared type; a call through an import names that package's function only.
+# declared type; an instantiated generic result binds its base type.
 
 
 def test_a_type_parameter_result_binds_no_same_named_struct(tmp_path: Path) -> None:
-    # `Identity[T any](v T) T` returns whatever it is given; the package's
-    # struct `T` only shares the parameter's name. Same for a method of a
-    # generic receiver (`Holder[T].Get() T`).
     store = _project(
-        tmp_path,
+        tmp_path / "generics",
         {
             "m/box.go": BOX_GO
             + "\ntype T struct{}\n\nfunc (t T) Bump() int { return 3 }\n\n"
@@ -527,20 +439,6 @@ def test_a_type_parameter_result_binds_no_same_named_struct(tmp_path: Path) -> N
                 "func viaMethod() int { return (&Holder[Other]{}).Get().Bump() }\n\n"
                 "func viaConcrete() int { return Wrap(Other{}).Bump() }\n"
             ),
-        },
-    )
-    for caller in ("proj.m.use.viaFunction", "proj.m.use.viaMethod"):
-        calls = _calls(store, caller)
-        assert "proj.m.box.T.Bump" not in calls, (caller, calls)
-    # A generic function whose result names a declared type still types it.
-    concrete = _calls(store, "proj.m.use.viaConcrete")
-    assert concrete.get("proj.m.box.Box.Bump") == EXACT, concrete
-
-
-def test_an_instantiated_generic_result_binds_its_base_type(tmp_path: Path) -> None:
-    store = _project(
-        tmp_path,
-        {
             "m/gen.go": (
                 "package m\n\n"
                 "type Gen[X any] struct{}\n\n"
@@ -550,40 +448,10 @@ def test_an_instantiated_generic_result_binds_its_base_type(tmp_path: Path) -> N
             ),
         },
     )
-    calls = _calls(store, "proj.m.gen.generic")
-    assert calls.get("proj.m.gen.Gen.Bump") == EXACT, calls
-
-
-def test_a_call_through_an_import_never_binds_a_local_namesake(
-    tmp_path: Path,
-) -> None:
-    # `bytes.NewBuffer` is the standard library's and `box.Missing` does not
-    # exist; the caller's own NewBuffer and Missing only share the names, so
-    # their results type nothing.
-    store = _project(
-        tmp_path,
-        {
-            "box/box.go": "package box\n\ntype Box struct{}\n",
-            "m/box.go": (
-                "package m\n\n"
-                'import (\n\t"bytes"\n\n\t"proj/box"\n)\n\n'
-                "type Local struct{}\n\n"
-                "func (l *Local) Len() int { return 0 }\n\n"
-                "func NewBuffer(b []byte) *Local { return &Local{} }\n"
-                "func Missing() *Local           { return &Local{} }\n\n"
-                "var _ = box.Box{}\n\n"
-                "func viaStdlib() int  { return bytes.NewBuffer(nil).Len() }\n"
-                "func viaMissing() int { return box.Missing().Len() }\n"
-                "func viaLocal() int   { return NewBuffer(nil).Len() }\n"
-            ),
-        },
-    )
-    for caller in ("proj.m.box.viaStdlib", "proj.m.box.viaMissing"):
-        calls = _calls(store, caller)
-        assert "proj.m.box.Local.Len" not in calls, (caller, calls)
-    # The caller's own NewBuffer, called by its bare name, is the local one.
-    local = _calls(store, "proj.m.box.viaLocal")
-    assert local.get("proj.m.box.Local.Len") == EXACT, local
+    for caller in ("proj.m.use.viaFunction", "proj.m.use.viaMethod"):
+        assert "proj.m.box.T.Bump" not in _calls(store, caller), caller
+    assert _calls(store, "proj.m.use.viaConcrete").get("proj.m.box.Box.Bump") == EXACT
+    assert _calls(store, "proj.m.gen.generic").get("proj.m.gen.Gen.Bump") == EXACT
 
 
 # A `_test.go` file is compiled only under `go test`, and a `package m_test`
@@ -600,26 +468,22 @@ TEST_SIBLING_GO = (
 def test_a_test_file_namesake_does_not_hide_the_production_function(
     tmp_path: Path,
 ) -> None:
-    # Production `NewBox() *Box` beside a `_test.go` `NewBox() *Other2`: the
-    # production caller sees only the first, so its chain still binds.
-    store = _project(
-        tmp_path,
+    # Production sees production NewBox past `_test.go` namesake.
+    prod_store = _project(
+        tmp_path / "prod",
         {
             "m/box.go": BOX_GO,
             "m/box_test.go": TEST_SIBLING_GO,
             "m/use.go": "package m\n\nfunc prod() int { return NewBox().Bump() }\n",
         },
     )
-    calls = _calls(store, "proj.m.use.prod")
-    assert calls.get("proj.m.box.Box.Bump") == EXACT, calls
-    assert "proj.m.box_test.Other2.Bump" not in calls, calls
+    prod = _calls(prod_store, "proj.m.use.prod")
+    assert prod.get("proj.m.box.Box.Bump") == EXACT, prod
+    assert "proj.m.box_test.Other2.Bump" not in prod, prod
 
-
-def test_a_test_file_caller_still_binds_its_constructor(tmp_path: Path) -> None:
-    # An internal test (`package m`) sees the production NewBox; an external
-    # test package (`package m_test`) declaring its own NewBox sees only that.
-    store = _project(
-        tmp_path,
+    # Internal test binds production NewBox; external test binds its own NewBox.
+    caller_store = _project(
+        tmp_path / "callers",
         {
             "m/box.go": BOX_GO,
             "m/box_test.go": (
@@ -634,11 +498,35 @@ def test_a_test_file_caller_still_binds_its_constructor(tmp_path: Path) -> None:
             ),
         },
     )
-    internal = _calls(store, "proj.m.box_test.TestChain")
-    assert internal.get("proj.m.box.Box.Bump") == EXACT, internal
-    external = _calls(store, "proj.m.ext_test.TestExt")
+    assert (
+        _calls(caller_store, "proj.m.box_test.TestChain").get("proj.m.box.Box.Bump")
+        == EXACT
+    )
+    external = _calls(caller_store, "proj.m.ext_test.TestExt")
     assert external.get("proj.m.ext_test.Ext.Bump") == EXACT, external
     assert "proj.m.box.Box.Bump" not in external, external
+
+    # External test importing its package (named and dot-imported).
+    imp_store = _project(
+        tmp_path / "ext_imp",
+        {
+            "m/box.go": BOX_GO,
+            "m/ext_test.go": (
+                'package m_test\n\nimport "proj/m"\n\n'
+                "func TestExt() int { return m.NewBox().Bump() }\n"
+            ),
+            "m/dot_test.go": (
+                'package m_test\n\nimport . "proj/m"\n\n'
+                "func TestDot() int { return NewBox().With(1).Bump() }\n"
+            ),
+        },
+    )
+    assert (
+        _calls(imp_store, "proj.m.ext_test.TestExt").get("proj.m.box.Box.Bump") == EXACT
+    )
+    dotted = _calls(imp_store, "proj.m.dot_test.TestDot")
+    assert dotted.get("proj.m.box.Box.With") == EXACT, dotted
+    assert dotted.get("proj.m.box.Box.Bump") == EXACT, dotted
 
 
 def test_build_variants_returning_one_struct_still_bind(tmp_path: Path) -> None:
@@ -662,73 +550,13 @@ def test_build_variants_returning_one_struct_still_bind(tmp_path: Path) -> None:
     assert calls.get("proj.m.box.Box.Bump") == EXACT, calls
 
 
-def test_an_external_test_package_sees_the_package_it_imports(
-    tmp_path: Path,
-) -> None:
-    # `package m_test` imports its own directory's `package m`, by name or
-    # with a dot. Through the import it sees m's production files, whose
-    # package clause is `m`, not its own `m_test`.
-    store = _project(
-        tmp_path,
-        {
-            "m/box.go": BOX_GO,
-            "m/ext_test.go": (
-                'package m_test\n\nimport "proj/m"\n\n'
-                "func TestExt() int { return m.NewBox().Bump() }\n"
-            ),
-            "m/dot_test.go": (
-                'package m_test\n\nimport . "proj/m"\n\n'
-                "func TestDot() int { return NewBox().With(1).Bump() }\n"
-            ),
-        },
-    )
-    named = _calls(store, "proj.m.ext_test.TestExt")
-    assert named.get("proj.m.box.Box.Bump") == EXACT, named
-    dotted = _calls(store, "proj.m.dot_test.TestDot")
-    assert dotted.get("proj.m.box.Box.With") == EXACT, dotted
-    assert dotted.get("proj.m.box.Box.Bump") == EXACT, dotted
-
-
 def test_a_locally_bound_root_types_nothing_from_the_package_function(
     tmp_path: Path,
 ) -> None:
-    # A local closure or a parameter named NewBox shadows the package's
-    # NewBox, so `NewBox()` is not the package function and its `*Box` result
-    # types nothing. A binding in a block that does not enclose the call
-    # shadows nothing.
+    # Local/parameter shadowing package function, out-of-scope block, and local
+    # shadowing an imported package name.
     store = _project(
-        tmp_path,
-        {
-            "m/box.go": BOX_GO,
-            "m/use.go": (
-                "package m\n\n"
-                "func viaClosure() int {\n"
-                "\tNewBox := func() *Other { return &Other{} }\n"
-                "\treturn NewBox().Bump()\n"
-                "}\n\n"
-                "func viaParam(NewBox func() *Other) int { return NewBox().Bump() }\n\n"
-                "func outOfScope(ok bool) int {\n"
-                "\tif ok {\n"
-                "\t\tNewBox := func() *Other { return &Other{} }\n"
-                "\t\t_ = NewBox\n"
-                "\t}\n"
-                "\treturn NewBox().Bump()\n"
-                "}\n"
-            ),
-        },
-    )
-    for caller in ("proj.m.use.viaClosure", "proj.m.use.viaParam"):
-        calls = _calls(store, caller)
-        assert "proj.m.box.Box.Bump" not in calls, (caller, calls)
-    scoped = _calls(store, "proj.m.use.outOfScope")
-    assert scoped.get("proj.m.box.Box.Bump") == EXACT, scoped
-
-
-def test_a_local_named_like_an_import_is_the_local(tmp_path: Path) -> None:
-    # The parameter `box` shadows the import `box`: `box.New()` is Maker's
-    # New, whose `*Other` result is what Bump is called on.
-    store = _project(
-        tmp_path,
+        tmp_path / "shadow",
         {
             "box/box.go": (
                 "package box\n\ntype Box struct{}\n\n"
@@ -741,10 +569,25 @@ def test_a_local_named_like_an_import_is_the_local(tmp_path: Path) -> None:
                 "type Maker struct{}\n\n"
                 "func (k *Maker) New() *Other { return &Other{} }\n\n"
                 "var _ = box.New\n\n"
+                "func viaClosure() int {\n"
+                "\tNewBox := func() *Other { return &Other{} }\n"
+                "\treturn NewBox().Bump()\n"
+                "}\n\n"
+                "func viaParam(NewBox func() *Other) int { return NewBox().Bump() }\n\n"
+                "func outOfScope(ok bool) int {\n"
+                "\tif ok {\n"
+                "\t\tNewBox := func() *Other { return &Other{} }\n"
+                "\t\t_ = NewBox\n"
+                "\t}\n"
+                "\treturn NewBox().Bump()\n"
+                "}\n\n"
                 "func viaLocal(box *Maker) int { return box.New().Bump() }\n"
             ),
         },
     )
-    calls = _calls(store, "proj.m.use.viaLocal")
-    assert "proj.box.box.Box.Bump" not in calls, calls
-    assert calls.get("proj.m.box.Other.Bump") == EXACT, calls
+    for caller in ("proj.m.use.viaClosure", "proj.m.use.viaParam"):
+        assert "proj.m.box.Box.Bump" not in _calls(store, caller), caller
+    assert _calls(store, "proj.m.use.outOfScope").get("proj.m.box.Box.Bump") == EXACT
+    via_local = _calls(store, "proj.m.use.viaLocal")
+    assert "proj.box.box.Box.Bump" not in via_local, via_local
+    assert via_local.get("proj.m.box.Other.Bump") == EXACT, via_local

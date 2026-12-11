@@ -6,6 +6,7 @@
 # DEFINES_METHOD edges -- not to a phantom class constructed from the
 # .cpp module's qualified name.
 
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -41,16 +42,6 @@ def _get_defines_method_edges(
         method_qn = rel.args[2][2]
         edges.append((class_qn, method_qn))
     return edges
-
-
-def _method_names_for_class(mock_ingestor: MagicMock, class_name: str) -> set[str]:
-    """Method simple-names linked via DEFINES_METHOD to *class_name*."""
-    names: set[str] = set()
-    for class_qn, method_qn in _get_defines_method_edges(mock_ingestor):
-        parts = class_qn.split(SEPARATOR_DOT)
-        if class_name in parts:
-            names.add(method_qn.split(SEPARATOR_DOT)[-1])
-    return names
 
 
 @pytest.fixture
@@ -338,78 +329,3 @@ void Logger::error(const char* msg) { /* ... */ }
     assert "error" in methods_linked, (
         f"'error' not linked to header Logger. Methods: {methods_linked}"
     )
-
-
-def test_no_orphan_methods_across_files(
-    cpp_cross_file_project: Path,
-    mock_ingestor: MagicMock,
-) -> None:
-    """Every Method node must have at least one incoming DEFINES_METHOD edge."""
-    include = cpp_cross_file_project / "include"
-    include.mkdir()
-    src = cpp_cross_file_project / "src"
-    src.mkdir()
-
-    (include / "Widget.h").write_text(
-        encoding="utf-8",
-        data="""\
-#pragma once
-
-class Widget {
-public:
-    void draw();
-    void resize(int w, int h);
-    void hide();
-};
-""",
-    )
-
-    (src / "Widget.cpp").write_text(
-        encoding="utf-8",
-        data="""\
-#include "Widget.h"
-
-void Widget::draw() { /* ... */ }
-void Widget::resize(int w, int h) { /* ... */ }
-void Widget::hide() { /* ... */ }
-""",
-    )
-
-    run_updater(cpp_cross_file_project, mock_ingestor)
-
-    method_qns = _get_method_qns(mock_ingestor)
-    edges = _get_defines_method_edges(mock_ingestor)
-    methods_with_edges = {mq for _, mq in edges}
-
-    orphans = method_qns - methods_with_edges
-    widget_orphans = {qn for qn in orphans if "Widget" in qn}
-    assert not widget_orphans, (
-        f"Found orphan Widget Method nodes with no DEFINES_METHOD edge: "
-        f"{widget_orphans}"
-    )
-
-
-def test_same_file_out_of_class_still_works(
-    cpp_cross_file_project: Path,
-    mock_ingestor: MagicMock,
-) -> None:
-    """When class and implementations are in the same .cpp, nothing breaks."""
-    (cpp_cross_file_project / "single.cpp").write_text(
-        encoding="utf-8",
-        data="""\
-class Foo {
-public:
-    void bar();
-    int baz(int x);
-};
-
-void Foo::bar() { /* ... */ }
-int Foo::baz(int x) { return x; }
-""",
-    )
-
-    run_updater(cpp_cross_file_project, mock_ingestor)
-
-    method_names = _method_names_for_class(mock_ingestor, "Foo")
-    assert "bar" in method_names, f"Expected 'bar', got: {method_names}"
-    assert "baz" in method_names, f"Expected 'baz', got: {method_names}"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import ctypes.util
 import errno
 import itertools
@@ -25,17 +26,10 @@ from codebase_rag.stack import constants as cs
 from codebase_rag.stack import health
 from codebase_rag.stack.manager import StackError, StackManager
 
-# What mgclient's C transport prints for each failed read or write (issue
-# #2356).
 MGCLIENT_NOISE = "mg_raw_transport"
 STDERR_FD = 2
 NEVER_READY_TIMEOUT_S = 0.2
 
-# Docker's port proxy accepts a connection on the published port while the
-# Memgraph behind it is still starting, then drops it once the proxy cannot
-# reach the container: with a reset or a plain close, both covered here. It
-# runs in its own process because mgclient holds the GIL while it waits on the
-# socket, so a server thread in the test process would never get to answer.
 _STARTING_MEMGRAPH = """
 import socket, struct, sys
 listener = socket.create_server(("127.0.0.1", 0))
@@ -49,10 +43,10 @@ while True:
 """
 
 
-@pytest.fixture(params=["reset", "close"])
-def starting_memgraph(request: pytest.FixtureRequest) -> Iterator[int]:
+@contextlib.contextmanager
+def _starting_memgraph(mode: str) -> Iterator[int]:
     proc = subprocess.Popen(
-        [sys.executable, "-c", _STARTING_MEMGRAPH, request.param],
+        [sys.executable, "-c", _STARTING_MEMGRAPH, mode],
         stdout=subprocess.PIPE,
         text=True,
         encoding=root_cs.ENCODING_UTF8,
@@ -69,22 +63,13 @@ def starting_memgraph(request: pytest.FixtureRequest) -> Iterator[int]:
 def debug_records() -> Iterator[list[tuple[str, str]]]:
     records: list[tuple[str, str]] = []
     sink_id = logger.add(
-        lambda message: records.append(
-            (message.record["level"].name, message.record["message"])
-        ),
+        lambda m: records.append((m.record["level"].name, m.record["message"])),
         level="DEBUG",
     )
     try:
         yield records
     finally:
         logger.remove(sink_id)
-
-
-@pytest.fixture
-def stack_home(tmp_path: Path) -> Path:
-    home = tmp_path / "cgr-home"
-    home.mkdir()
-    return home
 
 
 def _manager(home: Path, port: int) -> StackManager:
@@ -98,23 +83,12 @@ def _manager(home: Path, port: int) -> StackManager:
     return mgr
 
 
-@pytest.fixture
-def quick_memgraph_waits(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The real wait, polling every 10ms instead of every second.
-    monkeypatch.setattr(
-        "codebase_rag.stack.manager.wait_for_memgraph",
-        partial(health.wait_for_memgraph, interval=0.01),
-    )
-
-
 def _closed_port() -> int:
     with socket.create_server((cs.LOOPBACK_HOST, 0)) as listener:
         return listener.getsockname()[1]
 
 
 def _noisy_connect(error: Exception) -> Callable[..., MagicMock]:
-    """A connect that writes to fd 2 the way the C library does, then fails."""
-
     def connect(**_: object) -> MagicMock:
         os.write(STDERR_FD, f"{MGCLIENT_NOISE}: Connection reset by peer\n".encode())
         raise error
@@ -122,220 +96,13 @@ def _noisy_connect(error: Exception) -> Callable[..., MagicMock]:
     return connect
 
 
-# --- The issue: failed probes while Memgraph starts print to the terminal ---
-
-
-def test_waiting_for_a_starting_memgraph_prints_nothing(
-    starting_memgraph: int, capfd: pytest.CaptureFixture[str]
-) -> None:
-    assert not health.wait_for_memgraph(
-        cs.LOOPBACK_HOST, starting_memgraph, timeout=0.2, interval=0.01
-    )
-
-    assert capfd.readouterr().err == ""
-
-
-@pytest.mark.parametrize(
-    ("probe", "expected"),
-    [
-        pytest.param(
-            lambda port: health._bolt_reachable(
-                cs.LOOPBACK_HOST, port, ("cgr", "s3cret")
-            ),
-            False,
-            id="login-probe",
-        ),
-        pytest.param(
-            lambda port: health.memgraph_anonymous_access(cs.LOOPBACK_HOST, port),
-            cs.AnonymousAccess.NO_ANSWER,
-            id="anonymous-access",
-        ),
-        pytest.param(
-            lambda port: health.memgraph_rejects_credentials(
-                cs.LOOPBACK_HOST, port, ("cgr", "s3cret")
-            ),
-            False,
-            id="rejects-credentials",
-        ),
-    ],
-)
-def test_every_memgraph_probe_is_silent_while_memgraph_starts(
-    probe: Callable[[int], object],
-    expected: object,
-    starting_memgraph: int,
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    assert probe(starting_memgraph) == expected
-
-    assert capfd.readouterr().err == ""
-
-
-@pytest.mark.usefixtures("quick_memgraph_waits", "mgclient_in_this_process")
-def test_daemon_up_waits_for_a_starting_memgraph_without_noise(
-    starting_memgraph: int, stack_home: Path, capfd: pytest.CaptureFixture[str]
-) -> None:
-    # Nothing listens before `up -d`; after it the port proxy answers and
-    # drops a few probes while Memgraph starts, and then Memgraph is ready.
-    mgr = _manager(stack_home, starting_memgraph)
-    real_connect = health.mgclient.connect
-    closed_port = _closed_port()
-    probes_after_start = itertools.count()
-    started = threading.Event()
-
-    def memgraph(**kwargs: object) -> MagicMock:
-        if not started.is_set():
-            return real_connect(host=cs.LOOPBACK_HOST, port=closed_port)
-        if next(probes_after_start) < 3:
-            return real_connect(**kwargs)
-        return MagicMock()
-
-    with (
-        patch.object(stack_cli, "StackManager", return_value=mgr),
-        patch.object(mgr, "locate_published_qdrant"),
-        patch.object(mgr, "up", side_effect=started.set),
-        patch.object(mgr, "_services_accepting_anonymous", return_value=[]),
-        patch.object(mgr, "_raise_if_qdrant_rejects_key"),
-        patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
-        patch.object(health.mgclient, "connect", side_effect=memgraph),
-    ):
-        result = CliRunner().invoke(stack_cli.cli, ["up"])
-
-    assert result.exit_code == 0, result.output
-    assert f"state:    {cs.StackState.RUNNING.value}" in result.output
-    assert next(probes_after_start) > 3
-    assert capfd.readouterr().err.count(MGCLIENT_NOISE) == 0
-
-
-# --- What must not change ---
-
-
-@pytest.mark.usefixtures("quick_memgraph_waits")
-def test_daemon_up_still_reports_a_memgraph_that_never_starts(
-    starting_memgraph: int, stack_home: Path, capfd: pytest.CaptureFixture[str]
-) -> None:
-    mgr = _manager(stack_home, starting_memgraph)
-
-    with (
-        patch.object(stack_cli, "StackManager", return_value=mgr),
-        patch.object(mgr, "locate_published_qdrant"),
-        patch.object(mgr, "up"),
-        patch.object(
-            mgr,
-            "wait_healthy",
-            side_effect=lambda: StackManager.wait_healthy(
-                mgr, timeout=NEVER_READY_TIMEOUT_S
-            ),
-        ),
-        patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
-    ):
-        result = CliRunner().invoke(stack_cli.cli, ["up"])
-
-    assert result.exit_code == 1
-    assert (
-        cs.ERR_STACK_NOT_HEALTHY.format(
-            service=cs.SERVICE_MEMGRAPH, timeout=NEVER_READY_TIMEOUT_S
-        )
-        in result.output
-    )
-    assert capfd.readouterr().err.count(MGCLIENT_NOISE) == 0
-
-
-@pytest.mark.usefixtures("quick_memgraph_waits")
-def test_waiting_for_a_memgraph_that_never_starts_still_raises(
-    starting_memgraph: int, stack_home: Path
-) -> None:
-    mgr = _manager(stack_home, starting_memgraph)
-
-    with (
-        patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
-        pytest.raises(StackError, match="did not become healthy"),
-    ):
-        mgr.wait_healthy(timeout=NEVER_READY_TIMEOUT_S)
-
-
-def test_the_c_library_message_is_kept_at_debug_level(
-    starting_memgraph: int, debug_records: list[tuple[str, str]]
-) -> None:
-    # On Windows mgclient prints through a C runtime of its own, whose fd 2
-    # capfd does not watch, so there this is the test that sees where the
-    # real message goes. It prints on a reset as on a close: perror() for the
-    # failed recv, fprintf(stderr) for the stream that ended.
-    health.memgraph_anonymous_access(cs.LOOPBACK_HOST, starting_memgraph)
-
-    assert [level for level, text in debug_records if MGCLIENT_NOISE in text] == [
-        "DEBUG"
-    ]
-
-
-def test_stderr_outside_a_probe_still_reaches_the_terminal(
-    starting_memgraph: int, capfd: pytest.CaptureFixture[str]
-) -> None:
-    os.write(STDERR_FD, b"before\n")
-    health._bolt_reachable(cs.LOOPBACK_HOST, starting_memgraph)
-    os.write(STDERR_FD, b"after\n")
-
-    assert capfd.readouterr().err == "before\nafter\n"
-
-
-@pytest.mark.usefixtures("mgclient_in_this_process")
-def test_an_unexpected_probe_error_propagates_and_restores_stderr(
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    with (
-        patch.object(
-            health.mgclient, "connect", side_effect=_noisy_connect(RuntimeError("bug"))
-        ),
-        pytest.raises(RuntimeError, match="bug"),
-    ):
-        health._bolt_reachable(cs.LOOPBACK_HOST, 7687)
-    os.write(STDERR_FD, b"after\n")
-
-    assert capfd.readouterr().err == "after\n"
-
-
-@pytest.mark.usefixtures("mgclient_in_this_process")
-def test_concurrent_probes_leave_stderr_pointing_at_the_terminal(
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    # fd 2 is one per process: two probes swapping it at once without taking
-    # turns would each restore the other's capture file as stderr.
-    def slow_noisy_connect(**_: object) -> MagicMock:
-        os.write(STDERR_FD, f"{MGCLIENT_NOISE}: connection closed\n".encode())
-        time.sleep(0.01)
-        raise health.mgclient.OperationalError("failed to receive handshake")
-
-    with patch.object(health.mgclient, "connect", side_effect=slow_noisy_connect):
-        threads = [
-            threading.Thread(
-                target=health._bolt_reachable, args=(cs.LOOPBACK_HOST, 7687)
-            )
-            for _ in range(8)
-        ]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-    os.write(STDERR_FD, b"after\n")
-
-    assert capfd.readouterr().err == "after\n"
-
-
 class _SeparateCRuntime:
-    """A C runtime with descriptors of its own, as msvcrt.dll has on Windows.
-
-    pymgclient's Windows wheels print through msvcrt.dll, while Python's os
-    module works on the UCRT's descriptors, so os.dup2 onto fd 2 leaves the
-    fd 2 that mgclient writes to where it was. Each descriptor here is backed
-    by a real one but numbered apart from them.
-    """
-
     def __init__(self, stderr: int | None) -> None:
         self.fds: dict[int, int] = {}
         if stderr is not None:
             self.fds[STDERR_FD] = os.dup(stderr)
 
     def _add(self, real_fd: int) -> int:
-        # The lowest free number, so with fd 2 closed the next one is fd 2.
         fd = next(n for n in itertools.count(STDERR_FD) if n not in self.fds)
         self.fds[fd] = real_fd
         return fd
@@ -361,174 +128,243 @@ class _SeparateCRuntime:
         os.write(self.fds[STDERR_FD], f"{text}\n".encode())
 
 
-@pytest.mark.usefixtures("mgclient_in_this_process")
-def test_a_process_without_stderr_still_probes(
-    debug_records: list[tuple[str, str]],
+def test_memgraph_probes_are_silent_log_at_debug_and_preserve_stderr(
+    debug_records: list[tuple[str, str]], capfd: pytest.CaptureFixture[str]
 ) -> None:
-    # A service started with fd 2 closed: the C library's message still goes
-    # to the debug log, and fd 2 is left closed.
-    runtime = _SeparateCRuntime(stderr=None)
+    for mode in ("reset", "close"):
+        with _starting_memgraph(mode) as port:
+            assert not health.wait_for_memgraph(
+                cs.LOOPBACK_HOST, port, timeout=0.15, interval=0.01
+            )
+            assert capfd.readouterr().err == ""
 
-    def connect(**_: object) -> MagicMock:
-        runtime.perror(f"{MGCLIENT_NOISE}_recv: connection closed by server")
-        raise health.mgclient.OperationalError("failed to receive handshake")
-
-    with (
-        patch.object(health, "_PYTHON_C_RUNTIME", runtime),
-        patch.object(health, "_mgclient_own_c_runtime", return_value=None),
-        patch.object(health.mgclient, "connect", side_effect=connect),
-    ):
-        assert not health._bolt_reachable(cs.LOOPBACK_HOST, 7687)
-
-    assert runtime.fds == {}
-    assert [level for level, text in debug_records if MGCLIENT_NOISE in text] == [
-        "DEBUG"
-    ]
-
-
-@pytest.mark.usefixtures("mgclient_in_this_process")
-def test_an_unusable_fd_2_that_refuses_the_capture_is_left_as_it_was(
-    tmp_path: Path,
-) -> None:
-    # fd 2 still taken, but by a handle that can no longer be duplicated:
-    # when it will not take the capture either, the probe still runs and
-    # reports its result, and nothing is closed after.
-    with (tmp_path / "terminal").open("wb") as file:
-        runtime = _SeparateCRuntime(file.fileno())
-    failure = health.mgclient.OperationalError("failed to receive handshake")
-    try:
-        with (
-            patch.object(health, "_PYTHON_C_RUNTIME", runtime),
-            patch.object(health, "_mgclient_own_c_runtime", return_value=None),
-            patch.object(runtime, "dup", side_effect=OSError(errno.EBADF, "gone")),
-            patch.object(runtime, "dup2", side_effect=OSError(errno.EBADF, "bad")),
-            patch.object(health.mgclient, "connect", side_effect=failure),
-        ):
+            assert not health._bolt_reachable(cs.LOOPBACK_HOST, port, ("cgr", "s3cret"))
+            assert not health.memgraph_rejects_credentials(
+                cs.LOOPBACK_HOST, port, ("cgr", "s3cret")
+            )
+            debug_records.clear()
             assert (
-                health.memgraph_anonymous_access(cs.LOOPBACK_HOST, 7687)
+                health.memgraph_anonymous_access(cs.LOOPBACK_HOST, port)
                 is cs.AnonymousAccess.NO_ANSWER
             )
+            assert capfd.readouterr().err == ""
+            assert [lvl for lvl, txt in debug_records if MGCLIENT_NOISE in txt] == [
+                "DEBUG"
+            ]
 
-        assert set(runtime.fds) == {STDERR_FD}
-    finally:
-        for real_fd in runtime.fds.values():
-            os.close(real_fd)
+            os.write(STDERR_FD, b"before\n")
+            health._bolt_reachable(cs.LOOPBACK_HOST, port)
+            os.write(STDERR_FD, b"after\n")
+            assert capfd.readouterr().err == "before\nafter\n"
 
 
 @pytest.mark.usefixtures("mgclient_in_this_process")
-@pytest.mark.parametrize(
-    ("error", "access", "rejected"),
-    [
+def test_daemon_up_silent_wait_succeeds_and_reports_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        "codebase_rag.stack.manager.wait_for_memgraph",
+        partial(health.wait_for_memgraph, interval=0.01),
+    )
+    home = tmp_path / "cgr-home"
+    home.mkdir()
+
+    with _starting_memgraph("reset") as port:
+        mgr = _manager(home, port)
+        real_connect = health.mgclient.connect
+        closed = _closed_port()
+        probes_after = itertools.count()
+        started = threading.Event()
+
+        def _memgraph(**kwargs: object) -> MagicMock:
+            if not started.is_set():
+                return real_connect(host=cs.LOOPBACK_HOST, port=closed)
+            if next(probes_after) < 3:
+                return real_connect(**kwargs)
+            return MagicMock()
+
+        with (
+            patch.object(stack_cli, "StackManager", return_value=mgr),
+            patch.object(mgr, "locate_published_qdrant"),
+            patch.object(mgr, "up", side_effect=started.set),
+            patch.object(mgr, "_services_accepting_anonymous", return_value=[]),
+            patch.object(mgr, "_raise_if_qdrant_rejects_key"),
+            patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
+            patch.object(health.mgclient, "connect", side_effect=_memgraph),
+        ):
+            res = CliRunner().invoke(stack_cli.cli, ["up"])
+        assert (
+            res.exit_code == 0
+            and f"state:    {cs.StackState.RUNNING.value}" in res.output
+        )
+        assert (
+            next(probes_after) > 3 and capfd.readouterr().err.count(MGCLIENT_NOISE) == 0
+        )
+
+        # A Memgraph that never starts still fails wait_healthy and `daemon up` quietly.
+        with (
+            patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
+            pytest.raises(StackError, match="did not become healthy"),
+        ):
+            mgr.wait_healthy(timeout=NEVER_READY_TIMEOUT_S)
+
+        with (
+            patch.object(stack_cli, "StackManager", return_value=mgr),
+            patch.object(mgr, "locate_published_qdrant"),
+            patch.object(mgr, "up"),
+            patch.object(
+                mgr,
+                "wait_healthy",
+                side_effect=lambda: StackManager.wait_healthy(
+                    mgr, timeout=NEVER_READY_TIMEOUT_S
+                ),
+            ),
+            patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
+        ):
+            failed = CliRunner().invoke(stack_cli.cli, ["up"])
+        assert failed.exit_code == 1
+        assert (
+            cs.ERR_STACK_NOT_HEALTHY.format(
+                service=cs.SERVICE_MEMGRAPH, timeout=NEVER_READY_TIMEOUT_S
+            )
+            in failed.output
+        )
+        assert capfd.readouterr().err.count(MGCLIENT_NOISE) == 0
+
+
+@pytest.mark.usefixtures("mgclient_in_this_process")
+def test_stderr_redirection_errors_concurrency_and_unusable_fd2(
+    tmp_path: Path,
+    debug_records: list[tuple[str, str]],
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    # Unexpected probe error propagates and restores stderr.
+    with (
+        patch.object(
+            health.mgclient, "connect", side_effect=_noisy_connect(RuntimeError("bug"))
+        ),
+        pytest.raises(RuntimeError, match="bug"),
+    ):
+        health._bolt_reachable(cs.LOOPBACK_HOST, 7687)
+    os.write(STDERR_FD, b"after\n")
+    assert capfd.readouterr().err == "after\n"
+
+    # Concurrent probes serialize stderr redirection cleanly.
+    def _slow_noisy(**_: object) -> MagicMock:
+        os.write(STDERR_FD, f"{MGCLIENT_NOISE}: connection closed\n".encode())
+        time.sleep(0.01)
+        raise health.mgclient.OperationalError("failed to receive handshake")
+
+    with patch.object(health.mgclient, "connect", side_effect=_slow_noisy):
+        threads = [
+            threading.Thread(
+                target=health._bolt_reachable, args=(cs.LOOPBACK_HOST, 7687)
+            )
+            for _ in range(8)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    os.write(STDERR_FD, b"after\n")
+    assert capfd.readouterr().err == "after\n"
+
+    # Refused login vs connection refused stay distinct and silent; ready Memgraph closes cleanly.
+    for msg, access, rejected in [
         ("Authentication failure", cs.AnonymousAccess.REFUSED, True),
         (
             "couldn't connect to host: Connection refused",
             cs.AnonymousAccess.NO_ANSWER,
             False,
         ),
-    ],
-)
-def test_a_refused_login_is_still_told_apart_from_no_answer(
-    error: str,
-    access: cs.AnonymousAccess,
-    rejected: bool,
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    failure = health.mgclient.OperationalError(error)
-    with patch.object(health.mgclient, "connect", side_effect=_noisy_connect(failure)):
-        assert health.memgraph_anonymous_access(cs.LOOPBACK_HOST, 7687) is access
-        assert (
-            health.memgraph_rejects_credentials(
-                cs.LOOPBACK_HOST, 7687, ("cgr", "s3cret")
+    ]:
+        with patch.object(
+            health.mgclient,
+            "connect",
+            side_effect=_noisy_connect(health.mgclient.OperationalError(msg)),
+        ):
+            assert health.memgraph_anonymous_access(cs.LOOPBACK_HOST, 7687) is access
+            assert (
+                health.memgraph_rejects_credentials(
+                    cs.LOOPBACK_HOST, 7687, ("cgr", "s3cret")
+                )
+                is rejected
             )
-            is rejected
-        )
+        assert capfd.readouterr().err == ""
 
-    assert capfd.readouterr().err == ""
-
-
-@pytest.mark.usefixtures("mgclient_in_this_process")
-def test_a_ready_memgraph_is_still_reachable(
-    capfd: pytest.CaptureFixture[str],
-) -> None:
     with patch.object(health.mgclient, "connect") as connect:
         assert health.wait_for_memgraph(cs.LOOPBACK_HOST, 7687, timeout=1.0)
-
-    connect.return_value.close.assert_called_once()
+        connect.return_value.close.assert_called_once()
     assert capfd.readouterr().err == ""
 
+    # Closed fd 2 and EBADF fd 2 still probe without crashing or leaking fds.
+    rt_closed = _SeparateCRuntime(stderr=None)
+    debug_records.clear()
+    with (
+        patch.object(health, "_PYTHON_C_RUNTIME", rt_closed),
+        patch.object(health, "_mgclient_own_c_runtime", return_value=None),
+        patch.object(
+            health.mgclient,
+            "connect",
+            side_effect=lambda **_: (
+                rt_closed.perror(f"{MGCLIENT_NOISE}_recv: connection closed"),
+                (_ for _ in ()).throw(health.mgclient.OperationalError("handshake")),
+            ),
+        ),
+    ):
+        assert not health._bolt_reachable(cs.LOOPBACK_HOST, 7687)
+    assert rt_closed.fds == {} and [
+        lvl for lvl, txt in debug_records if MGCLIENT_NOISE in txt
+    ] == ["DEBUG"]
 
-# --- Windows: each probe runs mgclient in a child process of its own ---
+    with (tmp_path / "terminal").open("wb") as f:
+        rt_bad = _SeparateCRuntime(f.fileno())
+    try:
+        with (
+            patch.object(health, "_PYTHON_C_RUNTIME", rt_bad),
+            patch.object(health, "_mgclient_own_c_runtime", return_value=None),
+            patch.object(rt_bad, "dup", side_effect=OSError(errno.EBADF, "gone")),
+            patch.object(rt_bad, "dup2", side_effect=OSError(errno.EBADF, "bad")),
+            patch.object(
+                health.mgclient,
+                "connect",
+                side_effect=health.mgclient.OperationalError("handshake"),
+            ),
+        ):
+            assert (
+                health.memgraph_anonymous_access(cs.LOOPBACK_HOST, 7687)
+                is cs.AnonymousAccess.NO_ANSWER
+            )
+        assert set(rt_bad.fds) == {STDERR_FD}
+    finally:
+        for fd in rt_bad.fds.values():
+            os.close(fd)
 
 
-@pytest.fixture
-def probes_in_a_child(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The path Windows takes, here with this platform's C library standing in
-    # for msvcrt.dll: the child flushes it as it would msvcrt.dll.
+def test_probe_child_mode_silence_and_platform_runtime_detection(
+    debug_records: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    assert (health._mgclient_own_c_runtime() is not None) == (sys.platform == "win32")
+    with patch.object(sys, "platform", "win32"):
+        assert health._mgclient_own_c_runtime() == health._CRuntimeLibrary(
+            cs.MGCLIENT_WINDOWS_C_RUNTIME
+        )
+
     runtime = health._mgclient_own_c_runtime() or health._CRuntimeLibrary(
         str(ctypes.util.find_library("c"))
     )
     monkeypatch.setattr(health, "_mgclient_own_c_runtime", lambda: runtime)
-
-
-@pytest.mark.usefixtures("probes_in_a_child")
-def test_a_probe_child_keeps_the_c_library_message_at_debug_level(
-    starting_memgraph: int,
-    debug_records: list[tuple[str, str]],
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    # The real mgclient in a real child: what it prints comes back over the
-    # child's stderr, and nothing reaches this process's own.
-    assert (
-        health.memgraph_anonymous_access(cs.LOOPBACK_HOST, starting_memgraph)
-        is cs.AnonymousAccess.NO_ANSWER
-    )
-
-    assert [level for level, text in debug_records if MGCLIENT_NOISE in text] == [
-        "DEBUG"
-    ]
-    assert capfd.readouterr().err == ""
-
-
-@pytest.mark.usefixtures("probes_in_a_child")
-@pytest.mark.parametrize(
-    ("probe", "expected"),
-    [
-        pytest.param(
-            lambda port: health._bolt_reachable(
-                cs.LOOPBACK_HOST, port, ("cgr", "s3cret")
-            ),
-            False,
-            id="login-probe",
-        ),
-        pytest.param(
-            lambda port: health.memgraph_rejects_credentials(
-                cs.LOOPBACK_HOST, port, ("cgr", "s3cret")
-            ),
-            False,
-            id="rejects-credentials",
-        ),
-    ],
-)
-def test_every_probe_child_is_silent_while_memgraph_starts(
-    probe: Callable[[int], object],
-    expected: object,
-    starting_memgraph: int,
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    assert probe(starting_memgraph) == expected
-
-    assert capfd.readouterr().err == ""
-
-
-def test_mgclient_has_a_c_runtime_of_its_own_only_on_windows() -> None:
-    # Everywhere else mgclient and Python share the kernel's descriptors.
-    own_runtime = health._mgclient_own_c_runtime()
-
-    assert (own_runtime is not None) == (sys.platform == "win32")
-
-
-def test_on_windows_mgclient_prints_through_msvcrt() -> None:
-    with patch.object(sys, "platform", "win32"):
-        own_runtime = health._mgclient_own_c_runtime()
-
-    assert own_runtime == health._CRuntimeLibrary(cs.MGCLIENT_WINDOWS_C_RUNTIME)
+    with _starting_memgraph("reset") as port:
+        debug_records.clear()
+        assert (
+            health.memgraph_anonymous_access(cs.LOOPBACK_HOST, port)
+            is cs.AnonymousAccess.NO_ANSWER
+        )
+        assert [lvl for lvl, txt in debug_records if MGCLIENT_NOISE in txt] == ["DEBUG"]
+        assert not health._bolt_reachable(cs.LOOPBACK_HOST, port, ("cgr", "s3cret"))
+        assert not health.memgraph_rejects_credentials(
+            cs.LOOPBACK_HOST, port, ("cgr", "s3cret")
+        )
+        assert capfd.readouterr().err == ""

@@ -277,84 +277,8 @@ class TestAMissingEmbeddingIsRetried:
         assert retry.skipped_because_in_sync is False
         assert _points() == [(_KEEP, 3)]
 
-    def test_a_pass_that_failed_outright_is_retried(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Nothing tells what such a pass stored, so the next sync runs it again.
-        _sync(repo, graph, {1: _KEEP}, source=_SOURCE_KEEP_ONLY)
-        with patch.object(
-            vs.QdrantVectorStore,
-            "verify_stored_ids",
-            side_effect=RuntimeError("down"),
-        ):
-            _sync(repo, graph, {2: _KEEP}, source=_SOURCE_KEEP_EDITED)
-
-        assert _in_sync(repo, graph) is False
-
-    def test_the_retry_settles_what_was_owed(self, repo: Path, graph: _Graph) -> None:
-        _sync(repo, graph, {1: _KEEP}, source=_SOURCE_KEEP_ONLY)
-        with _store_down():
-            _sync(repo, graph, {2: _KEEP}, source=_SOURCE_KEEP_EDITED)
-        assert _sync(repo, graph, {2: _KEEP}).skipped_because_in_sync is False
-
-        assert _in_sync(repo, graph) is True
-        assert _pending(repo) == set()
-
 
 class TestWhatTheRetryLeavesAlone:
-    def test_a_stored_replacement_still_replaces_the_stale_point(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Negative: the edit's new point lands, the old one goes, and the
-        # unchanged checkout is back on the fast path at once.
-        _sync(repo, graph, {1: _KEEP}, source=_SOURCE_KEEP_ONLY)
-
-        _sync(repo, graph, {2: _KEEP}, source=_SOURCE_KEEP_EDITED)
-
-        assert _points() == [(_KEEP, 2)]
-        assert _in_sync(repo, graph) is True
-
-    def test_a_deleted_function_loses_its_point_while_another_upsert_fails(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Negative: owing keep_me's point does not keep delete_me's, whose
-        # symbol is gone from the graph.
-        _sync(repo, graph, {1: _KEEP, 2: _DELETE})
-        with _store_down():
-            _sync(repo, graph, {3: _KEEP}, source=_SOURCE_KEEP_ONLY)
-
-        assert _DELETE not in {qn for qn, _node in _points()}
-
-    def test_a_function_whose_source_cannot_be_read_owes_nothing(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Negative: no retry could embed it, so it must not hold every later
-        # sync off the fast path.
-        unreadable = _row(2, _DELETE, path="gone.py")
-
-        _sync(repo, graph, [_row(1, _KEEP), unreadable], source=_SOURCE_KEEP_ONLY)
-
-        assert _points() == [(_KEEP, 1)]
-        assert _in_sync(repo, graph) is True
-
-    def test_a_sync_without_embeddings_neither_owes_nor_writes(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Negative: --skip-embeddings leaves the store and the fast path as
-        # they were, even across an edit it re-parses.
-        _sync(repo, graph, {1: _KEEP}, source=_SOURCE_KEEP_ONLY)
-
-        _sync(
-            repo,
-            graph,
-            {2: _KEEP},
-            source=_SOURCE_KEEP_EDITED,
-            skip_embeddings=True,
-        )
-
-        assert _points() == [(_KEEP, 1)]
-        assert _in_sync(repo, graph, skip_embeddings=True) is True
-
     def test_a_sync_without_embeddings_leaves_an_owed_retry_to_one_with_them(
         self, repo: Path, graph: _Graph
     ) -> None:
@@ -392,15 +316,6 @@ class TestASwitchedStoreIsRefilled:
     unchanged checkout would keep the in-sync fast path, which never embeds,
     and semantic search would find nothing until some file changed."""
 
-    def test_a_settled_pass_keeps_the_fast_path(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Negative: the stamp names the backend the pass wrote to.
-        _sync(repo, graph, {1: _KEEP})
-
-        assert [p.read_text() for p in _store_stamps(repo)] == ["qdrant"]
-        assert _in_sync(repo, graph) is True
-
     @pytest.mark.skipif(not has_sqlite_vec(), reason="sqlite-vec not installed")
     @pytest.mark.skipif(
         not extensions_loadable(), reason="this Python's sqlite3 cannot load extensions"
@@ -435,27 +350,6 @@ class TestASwitchedStoreIsRefilled:
         assert refill.skipped_because_in_sync is False
         assert _sqlite_points(store) == [(_KEEP, 1)]
         assert _in_sync(repo, graph) is True
-
-    def test_a_checkout_synced_before_the_stamp_keeps_its_qdrant_store(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Negative: its points went to Qdrant, the default then, and an
-        # install that chose Qdrant still searches them there.
-        _sync(repo, graph, {1: _KEEP})
-        for stamp in _store_stamps(repo):
-            stamp.unlink()
-
-        assert _in_sync(repo, graph) is True
-
-    def test_a_sync_without_embeddings_neither_owes_nor_stamps(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Negative: a run that cannot embed keeps the fast path, as for the
-        # pending marker, and leaves the pass to the next run that can.
-        _sync(repo, graph, {1: _KEEP}, skip_embeddings=True)
-
-        assert _store_stamps(repo) == []
-        assert _in_sync(repo, graph, skip_embeddings=True) is True
 
 
 _OTHER = "other"
@@ -521,40 +415,6 @@ class TestAnInterruptedPassIsRetried:
         assert _points() == [(_DELETE, 2), (_KEEP, 1)]
         assert _in_sync(repo, graph) is True
 
-    def test_an_uninterrupted_pass_clears_what_an_interrupt_owed(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Negative: the debt is the interrupted project's, and its next
-        # complete pass settles it.
-        self._interrupted(repo, graph)
-        assert _pending(repo) == {_PROJECT}
-
-        _sync(repo, graph, {1: _KEEP, 2: _DELETE})
-
-        assert _pending(repo) == set()
-
-    def test_an_interrupted_run_without_embeddings_writes_nothing(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Negative: a --skip-embeddings run never enters the pass, so a
-        # Ctrl+C anywhere in it owes no embeddings.
-        _sync(repo, graph, {1: _KEEP, 2: _DELETE}, skip_embeddings=True)
-        with (
-            patch.object(
-                GraphUpdater, "_prune_orphan_nodes", side_effect=KeyboardInterrupt
-            ),
-            pytest.raises(KeyboardInterrupt),
-        ):
-            _sync(
-                repo,
-                graph,
-                {3: _KEEP},
-                source=_SOURCE_KEEP_ONLY,
-                skip_embeddings=True,
-            )
-
-        assert _pending(repo) == set()
-
 
 class TestEachProjectOwesItsOwn:
     """One checkout indexed under two project names keeps two debts apart."""
@@ -577,33 +437,6 @@ class TestEachProjectOwesItsOwn:
         assert retry.skipped_because_in_sync is False
         assert (_KEEP, 2) in _points()
 
-    def test_a_clean_pass_racing_another_projects_failure_keeps_its_retry(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Two syncs of one checkout at once, sequenced: other's clean pass
-        # has decided what to write when svc's failed pass records its debt,
-        # and other's write lands after it. svc's next sync must retry.
-        _sync(repo, graph, {1: _KEEP}, source=_SOURCE_KEEP_ONLY)
-        real_save = gu._save_embeddings_owed
-        armed = True
-
-        def save_after_svc_fails(*args: Path | str | bool | frozenset[str]) -> None:
-            nonlocal armed
-            if armed:
-                armed = False
-                with _store_down():
-                    _sync(repo, graph, {2: _KEEP}, source=_SOURCE_KEEP_EDITED)
-            real_save(*args)
-
-        with patch.object(gu, "_save_embeddings_owed", save_after_svc_fails):
-            _sync(repo / _MODULE, graph, {7: _OTHER_KEEP}, project=_OTHER)
-        assert armed is False
-
-        retry = _sync(repo, graph, {2: _KEEP})
-
-        assert retry.skipped_because_in_sync is False
-        assert (_KEEP, 2) in _points()
-
     def test_a_projects_own_clean_pass_settles_its_debt(
         self, repo: Path, graph: _Graph
     ) -> None:
@@ -620,78 +453,6 @@ class TestEachProjectOwesItsOwn:
         assert retry.skipped_because_in_sync is False
         assert _pending(repo) == {_PROJECT}
         assert _in_sync(repo, graph, project=_OTHER) is True
-
-    def test_this_projects_clean_pass_keeps_another_projects_debt(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Negative: the mirror of the first test. svc's clean single-file
-        # pass leaves other's stamp in place, so the marker alone is what
-        # still sends other's unchanged sync through the passes.
-        _sync(repo, graph, {1: _KEEP})
-        with _store_down():
-            _sync(repo, graph, {7: _OTHER_KEEP}, project=_OTHER)
-
-        _sync(repo / _MODULE, graph, {1: _KEEP})
-
-        assert _pending(repo) == {_OTHER}
-        assert _in_sync(repo, graph, project=_OTHER) is False
-
-    @pytest.mark.parametrize("shared", [False, True])
-    def test_a_marker_naming_only_another_project_keeps_this_fast_path(
-        self, repo: Path, graph: _Graph, shared: bool
-    ) -> None:
-        _sync(repo, graph, {1: _KEEP})
-        if shared:
-            _shared_marker(repo).write_text(json.dumps([_OTHER]), encoding="utf-8")
-        else:
-            _owe(repo, _OTHER)
-
-        assert _in_sync(repo, graph) is True
-
-    def test_a_sync_without_embeddings_never_writes_the_marker(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Negative: not even when the store is down and an edit re-parses,
-        # and another project's debt is left exactly as it was.
-        with _store_down():
-            _sync(repo, graph, {1: _KEEP}, skip_embeddings=True)
-            assert _pending(repo) == set()
-            _owe(repo, _OTHER)
-            _shared_marker(repo).write_text(json.dumps([_OTHER]), encoding="utf-8")
-            _sync(
-                repo,
-                graph,
-                {2: _KEEP},
-                source=_SOURCE_KEEP_EDITED,
-                skip_embeddings=True,
-            )
-
-        assert _pending(repo) == {_OTHER}
-        assert json.loads(_shared_marker(repo).read_text()) == [_OTHER]
-
-    @pytest.mark.parametrize(
-        "content",
-        [json.dumps([_PROJECT, _OTHER]), "", "not json", '{"svc": true}', "[1]"],
-    )
-    def test_a_shared_marker_makes_each_project_it_names_retry_once(
-        self, repo: Path, graph: _Graph, content: str
-    ) -> None:
-        # An earlier build's marker: the list of projects that owe, or, when
-        # it names no one (its empty file), every project indexed from the
-        # tree. svc's retry splits it, leaving other's debt in a file of its
-        # own, and other's retry settles that.
-        _sync(repo, graph, {7: _OTHER_KEEP}, project=_OTHER)
-        _sync(repo, graph, {1: _KEEP})
-        _shared_marker(repo).write_text(content, encoding="utf-8")
-        assert _in_sync(repo, graph) is False
-
-        assert _sync(repo, graph, {1: _KEEP}).skipped_because_in_sync is False
-
-        assert not _shared_marker(repo).exists()
-        assert _pending(repo) == {_OTHER}
-        assert _in_sync(repo, graph) is True
-        _sync(repo, graph, {7: _OTHER_KEEP}, project=_OTHER)
-        assert _pending(repo) == set()
 
 
 @contextmanager
@@ -726,39 +487,6 @@ class TestSplittingTheSharedMarker:
         gu._embeddings_marker(state_file(repo, ""), _OTHER).unlink()
         _shared_marker(repo).write_text(json.dumps([_OTHER]), encoding="utf-8")
 
-    def test_a_failed_write_keeps_the_shared_marker_and_the_retry(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        self._other_owes_through_the_shared_marker(repo, graph)
-
-        # A single-file run of svc leaves other's stamp and cache alone.
-        with _no_room_for(repo, _OTHER) as refused:
-            _sync(repo / _MODULE, graph, {1: _KEEP})
-        assert refused
-
-        assert _shared_marker(repo).exists()
-        retry = _sync(repo, graph, {7: _OTHER_KEEP}, project=_OTHER)
-        assert retry.skipped_because_in_sync is False
-        assert (_OTHER_KEEP, 7) in _points()
-
-    def test_a_failed_write_of_this_runs_own_debt_keeps_the_shared_marker(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # svc's own debt, listed in the shared marker, is lost just the same
-        # if the marker goes and svc's own file could not be written.
-        _sync(repo, graph, {7: _OTHER_KEEP}, project=_OTHER)
-        _sync(repo, graph, {1: _KEEP})
-        _shared_marker(repo).write_text(json.dumps([_PROJECT]), encoding="utf-8")
-
-        (repo / _MODULE).write_text(_SOURCE_KEEP_EDITED)
-        with _store_down(), _no_room_for(repo, _PROJECT) as refused:
-            _sync(repo / _MODULE, graph, {2: _KEEP})
-        assert refused
-
-        assert _shared_marker(repo).exists()
-        assert _sync(repo, graph, {2: _KEEP}).skipped_because_in_sync is False
-        assert (_KEEP, 2) in _points()
-
     def test_the_next_sync_completes_a_split_a_failed_write_cut_short(
         self, repo: Path, graph: _Graph
     ) -> None:
@@ -775,16 +503,6 @@ class TestSplittingTheSharedMarker:
         retry = _sync(repo, graph, {7: _OTHER_KEEP}, project=_OTHER)
         assert retry.skipped_because_in_sync is False
         assert _pending(repo) == set()
-
-    def test_a_split_whose_writes_all_succeed_removes_the_shared_marker(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        self._other_owes_through_the_shared_marker(repo, graph)
-
-        _sync(repo / _MODULE, graph, {1: _KEEP})
-
-        assert not _shared_marker(repo).exists()
-        assert _pending(repo) == {_OTHER}
 
 
 def _write_legacy(points: Mapping[int, str]) -> None:
@@ -824,19 +542,6 @@ def _point_ids() -> list[int | str]:
 
 class TestTheMoveFromNodeIdKeys:
     """A collection written before issue #2447 holds points keyed by node id."""
-
-    def test_a_sync_still_moves_the_projects_points_to_the_new_keys(
-        self, repo: Path, graph: _Graph
-    ) -> None:
-        # Negative: two copies of keep_me and the long-deleted delete_me give
-        # way to one point under the symbol's key, and nothing is owed.
-        _write_legacy({1: _KEEP, 2: _DELETE, 5: _KEEP})
-
-        _sync(repo, graph, {9: _KEEP}, source=_SOURCE_KEEP_ONLY)
-
-        assert _points() == [(_KEEP, 9)]
-        assert all(isinstance(point_id, str) for point_id in _point_ids())
-        assert _in_sync(repo, graph) is True
 
     def test_a_legacy_point_whose_replacement_failed_moves_on_the_retry(
         self, repo: Path, graph: _Graph

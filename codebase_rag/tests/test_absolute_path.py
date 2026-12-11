@@ -57,260 +57,87 @@ def python_project(temp_repo: Path) -> Path:
     return project_path
 
 
-class TestAbsolutePathOnNodes:
-    def test_file_nodes_have_absolute_path(
-        self,
-        python_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.PYTHON not in parsers_and_queries[0]:
-            pytest.skip("Python parser not available")
-        run_updater(python_project, mock_ingestor)
-        file_nodes = get_nodes(mock_ingestor, cs.NodeLabel.FILE)
-        assert len(file_nodes) > 0
-        for node_call in file_nodes:
+def test_python_nodes_have_resolved_posix_absolute_path_and_project_has_none(
+    python_project: Path,
+    mock_ingestor: MagicMock,
+    parsers_and_queries: tuple,
+) -> None:
+    if cs.SupportedLanguage.PYTHON not in parsers_and_queries[0]:
+        pytest.skip("Python parser not available")
+    run_updater(python_project, mock_ingestor)
+
+    for label, needs_rel in (
+        (cs.NodeLabel.FILE, False),
+        (cs.NodeLabel.MODULE, False),
+        (cs.NodeLabel.PACKAGE, False),
+        (cs.NodeLabel.FUNCTION, True),
+        (cs.NodeLabel.CLASS, True),
+        (cs.NodeLabel.METHOD, True),
+        (cs.NodeLabel.FOLDER, False),
+    ):
+        nodes = get_nodes(mock_ingestor, label)
+        assert len(nodes) > 0, label
+        for node_call in nodes:
             props = node_call[0][1]
-            assert cs.KEY_ABSOLUTE_PATH in props
             abs_path = props[cs.KEY_ABSOLUTE_PATH]
-            assert Path(abs_path).is_absolute()
-            assert abs_path == Path(abs_path).resolve().as_posix()
+            assert Path(abs_path).is_absolute() and "\\" not in abs_path
+            if label == cs.NodeLabel.FILE:
+                assert abs_path == Path(abs_path).resolve().as_posix()
+            if needs_rel:
+                assert cs.KEY_PATH in props
 
-    def test_module_nodes_have_absolute_path(
-        self,
-        python_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.PYTHON not in parsers_and_queries[0]:
-            pytest.skip("Python parser not available")
-        run_updater(python_project, mock_ingestor)
-        internal_modules = get_nodes(mock_ingestor, cs.NodeLabel.MODULE)
-        assert len(internal_modules) > 0
-        for node_call in internal_modules:
-            props = node_call[0][1]
-            assert cs.KEY_ABSOLUTE_PATH in props
-            abs_path = props[cs.KEY_ABSOLUTE_PATH]
-            assert Path(abs_path).is_absolute()
+    mymodule_nodes = [
+        c
+        for c in get_nodes(mock_ingestor, cs.NodeLabel.MODULE)
+        if c[0][1].get(cs.KEY_NAME) == "mymodule.py"
+    ]
+    assert len(mymodule_nodes) == 1
+    assert (
+        mymodule_nodes[0][0][1][cs.KEY_ABSOLUTE_PATH]
+        == (python_project / "mypkg" / "mymodule.py").resolve().as_posix()
+    )
 
-    def test_package_nodes_have_absolute_path(
-        self,
-        python_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.PYTHON not in parsers_and_queries[0]:
-            pytest.skip("Python parser not available")
-        run_updater(python_project, mock_ingestor)
-        package_nodes = get_nodes(mock_ingestor, cs.NodeLabel.PACKAGE)
-        assert len(package_nodes) > 0
-        for node_call in package_nodes:
-            props = node_call[0][1]
-            assert cs.KEY_ABSOLUTE_PATH in props
-            abs_path = props[cs.KEY_ABSOLUTE_PATH]
-            assert Path(abs_path).is_absolute()
-
-    def test_function_nodes_have_absolute_path(
-        self,
-        python_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.PYTHON not in parsers_and_queries[0]:
-            pytest.skip("Python parser not available")
-        run_updater(python_project, mock_ingestor)
-        func_nodes = get_nodes(mock_ingestor, cs.NodeLabel.FUNCTION)
-        assert len(func_nodes) > 0
-        for node_call in func_nodes:
-            props = node_call[0][1]
-            assert cs.KEY_ABSOLUTE_PATH in props
-            assert cs.KEY_PATH in props
-            abs_path = props[cs.KEY_ABSOLUTE_PATH]
-            assert Path(abs_path).is_absolute()
-
-    def test_class_nodes_have_absolute_path(
-        self,
-        python_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.PYTHON not in parsers_and_queries[0]:
-            pytest.skip("Python parser not available")
-        run_updater(python_project, mock_ingestor)
-        class_nodes = get_nodes(mock_ingestor, cs.NodeLabel.CLASS)
-        assert len(class_nodes) > 0
-        for node_call in class_nodes:
-            props = node_call[0][1]
-            assert cs.KEY_ABSOLUTE_PATH in props
-            assert cs.KEY_PATH in props
-            abs_path = props[cs.KEY_ABSOLUTE_PATH]
-            assert Path(abs_path).is_absolute()
-
-    def test_method_nodes_have_absolute_path(
-        self,
-        python_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.PYTHON not in parsers_and_queries[0]:
-            pytest.skip("Python parser not available")
-        run_updater(python_project, mock_ingestor)
-        method_nodes = get_nodes(mock_ingestor, cs.NodeLabel.METHOD)
-        assert len(method_nodes) > 0
-        for node_call in method_nodes:
-            props = node_call[0][1]
-            assert cs.KEY_ABSOLUTE_PATH in props
-            assert cs.KEY_PATH in props
-            abs_path = props[cs.KEY_ABSOLUTE_PATH]
-            assert Path(abs_path).is_absolute()
-
-    def test_folder_nodes_have_absolute_path(
-        self,
-        python_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.PYTHON not in parsers_and_queries[0]:
-            pytest.skip("Python parser not available")
-        run_updater(python_project, mock_ingestor)
-        folder_nodes = get_nodes(mock_ingestor, cs.NodeLabel.FOLDER)
-        assert len(folder_nodes) > 0
-        for node_call in folder_nodes:
-            props = node_call[0][1]
-            assert cs.KEY_ABSOLUTE_PATH in props
-            abs_path = props[cs.KEY_ABSOLUTE_PATH]
-            assert Path(abs_path).is_absolute()
-
-    def test_absolute_path_matches_resolved_file(
-        self,
-        python_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.PYTHON not in parsers_and_queries[0]:
-            pytest.skip("Python parser not available")
-        run_updater(python_project, mock_ingestor)
-        module_nodes = get_nodes(mock_ingestor, cs.NodeLabel.MODULE)
-        mymodule_nodes = [
-            c for c in module_nodes if c[0][1].get(cs.KEY_NAME) == "mymodule.py"
-        ]
-        assert len(mymodule_nodes) == 1
-        props = mymodule_nodes[0][0][1]
-        expected = (python_project / "mypkg" / "mymodule.py").resolve().as_posix()
-        assert props[cs.KEY_ABSOLUTE_PATH] == expected
-
-    def test_absolute_path_is_posix_format(
-        self,
-        python_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.PYTHON not in parsers_and_queries[0]:
-            pytest.skip("Python parser not available")
-        run_updater(python_project, mock_ingestor)
-        file_nodes = get_nodes(mock_ingestor, cs.NodeLabel.FILE)
-        for node_call in file_nodes:
-            abs_path = node_call[0][1][cs.KEY_ABSOLUTE_PATH]
-            assert "\\" not in abs_path
-
-    def test_project_node_has_no_absolute_path(
-        self,
-        python_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.PYTHON not in parsers_and_queries[0]:
-            pytest.skip("Python parser not available")
-        run_updater(python_project, mock_ingestor)
-        project_nodes = get_nodes(mock_ingestor, cs.NodeLabel.PROJECT)
-        assert len(project_nodes) > 0
-        for node_call in project_nodes:
-            props = node_call[0][1]
-            assert cs.KEY_ABSOLUTE_PATH not in props
+    project_nodes = get_nodes(mock_ingestor, cs.NodeLabel.PROJECT)
+    assert project_nodes and all(
+        cs.KEY_ABSOLUTE_PATH not in c[0][1] for c in project_nodes
+    )
 
 
-@pytest.fixture
-def ts_project(temp_repo: Path) -> Path:
+def test_typescript_interface_and_enum_nodes_have_absolute_path(
+    temp_repo: Path,
+    mock_ingestor: MagicMock,
+    parsers_and_queries: tuple,
+) -> None:
+    if cs.SupportedLanguage.TS not in parsers_and_queries[0]:
+        pytest.skip("TypeScript parser not available")
     project_path = temp_repo / "ts_abs_test"
     project_path.mkdir()
     (project_path / "types.ts").write_text(TS_CODE)
-    return project_path
+    run_updater(project_path, mock_ingestor)
+
+    for label in (cs.NodeLabel.INTERFACE, cs.NodeLabel.ENUM):
+        nodes = get_nodes(mock_ingestor, label)
+        assert nodes and all(
+            Path(c[0][1][cs.KEY_ABSOLUTE_PATH]).is_absolute() for c in nodes
+        )
 
 
-class TestTypeScriptAbsolutePath:
-    def test_interface_nodes_have_absolute_path(
-        self,
-        ts_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.TS not in parsers_and_queries[0]:
-            pytest.skip("TypeScript parser not available")
-        run_updater(ts_project, mock_ingestor)
-        interface_nodes = get_nodes(mock_ingestor, cs.NodeLabel.INTERFACE)
-        assert len(interface_nodes) > 0
-        for node_call in interface_nodes:
-            props = node_call[0][1]
-            assert cs.KEY_ABSOLUTE_PATH in props
-            assert Path(props[cs.KEY_ABSOLUTE_PATH]).is_absolute()
-
-    def test_enum_nodes_have_absolute_path(
-        self,
-        ts_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.TS not in parsers_and_queries[0]:
-            pytest.skip("TypeScript parser not available")
-        run_updater(ts_project, mock_ingestor)
-        enum_nodes = get_nodes(mock_ingestor, cs.NodeLabel.ENUM)
-        assert len(enum_nodes) > 0
-        for node_call in enum_nodes:
-            props = node_call[0][1]
-            assert cs.KEY_ABSOLUTE_PATH in props
-            assert Path(props[cs.KEY_ABSOLUTE_PATH]).is_absolute()
-
-
-@pytest.fixture
-def cpp_module_project(temp_repo: Path) -> Path:
+def test_cpp_module_interface_and_implementation_have_absolute_path(
+    temp_repo: Path,
+    mock_ingestor: MagicMock,
+    parsers_and_queries: tuple,
+) -> None:
+    if cs.SupportedLanguage.CPP not in parsers_and_queries[0]:
+        pytest.skip("C++ parser not available")
     project_path = temp_repo / "cpp_abs_test"
     project_path.mkdir()
     (project_path / "mymod.cppm").write_text(CPP_MODULE_INTERFACE)
     (project_path / "mymod_impl.cpp").write_text(CPP_MODULE_IMPL)
-    return project_path
+    run_updater(project_path, mock_ingestor)
 
-
-class TestCppModuleAbsolutePath:
-    def test_module_interface_nodes_have_absolute_path(
-        self,
-        cpp_module_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.CPP not in parsers_and_queries[0]:
-            pytest.skip("C++ parser not available")
-        run_updater(cpp_module_project, mock_ingestor)
-        mi_nodes = get_nodes(mock_ingestor, cs.NodeLabel.MODULE_INTERFACE)
-        if len(mi_nodes) == 0:
-            pytest.skip("No ModuleInterface nodes produced")
-        for node_call in mi_nodes:
-            props = node_call[0][1]
-            assert cs.KEY_ABSOLUTE_PATH in props
-            assert Path(props[cs.KEY_ABSOLUTE_PATH]).is_absolute()
-
-    def test_module_implementation_nodes_have_absolute_path(
-        self,
-        cpp_module_project: Path,
-        mock_ingestor: MagicMock,
-        parsers_and_queries: tuple,
-    ) -> None:
-        if cs.SupportedLanguage.CPP not in parsers_and_queries[0]:
-            pytest.skip("C++ parser not available")
-        run_updater(cpp_module_project, mock_ingestor)
-        mi_nodes = get_nodes(mock_ingestor, cs.NodeLabel.MODULE_IMPLEMENTATION)
-        if len(mi_nodes) == 0:
-            pytest.skip("No ModuleImplementation nodes produced")
-        for node_call in mi_nodes:
-            props = node_call[0][1]
-            assert cs.KEY_ABSOLUTE_PATH in props
-            assert Path(props[cs.KEY_ABSOLUTE_PATH]).is_absolute()
+    for label in (
+        cs.NodeLabel.MODULE_INTERFACE,
+        cs.NodeLabel.MODULE_IMPLEMENTATION,
+    ):
+        for node_call in get_nodes(mock_ingestor, label):
+            assert Path(node_call[0][1][cs.KEY_ABSOLUTE_PATH]).is_absolute()

@@ -10,7 +10,6 @@ constructed classes live in another package than their callers.
 
 from __future__ import annotations
 
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -81,14 +80,16 @@ def _short(qn: str) -> str:
     return qn.split("java.", 1)[1] if "java." in qn else qn
 
 
-@pytest.fixture
-def calls(temp_repo: Path, mock_ingestor: MagicMock) -> dict[str, set[tuple[str, str]]]:
+@pytest.fixture(scope="module")
+def calls(tmp_path_factory: pytest.TempPathFactory) -> dict[str, set[tuple[str, str]]]:
+    root = tmp_path_factory.mktemp("jctorchain")
     for rel, text in _FILES.items():
-        (temp_repo / rel).parent.mkdir(parents=True, exist_ok=True)
-        (temp_repo / rel).write_text(text, encoding="utf-8")
-    create_and_run_updater(temp_repo, mock_ingestor)
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    mock = MagicMock()
+    create_and_run_updater(root, mock)
     out: dict[str, set[tuple[str, str]]] = {}
-    for c in get_relationships(mock_ingestor, cs.RelationshipType.CALLS.value):
+    for c in get_relationships(mock, cs.RelationshipType.CALLS.value):
         props = (
             c.kwargs.get("properties") or (c.args[3] if len(c.args) > 3 else {}) or {}
         )
@@ -101,9 +102,10 @@ def calls(temp_repo: Path, mock_ingestor: MagicMock) -> dict[str, set[tuple[str,
 _EXACT = cs.EdgeResolution.EXACT
 
 
-@pytest.mark.parametrize(
-    ("caller", "expected"),
-    [
+def test_construction_receiver_chains_and_outside_type_negative(
+    calls: dict[str, set[tuple[str, str]]],
+) -> None:
+    for caller, expected in (
         ("app.Own.Own.run()", {("other.Maker.Maker.make()", _EXACT)}),
         (
             "app.Chain.Chain.run()",
@@ -117,45 +119,25 @@ _EXACT = cs.EdgeResolution.EXACT
                 ("other.Printer.Printer.write()", _EXACT),
             },
         ),
-    ],
-    ids=["own-same-named-method", "chain-across-files", "builder-in-an-initializer"],
-)
-def test_a_call_on_a_construction_resolves_on_the_constructed_type(
-    calls: dict[str, set[tuple[str, str]]],
-    caller: str,
-    expected: set[tuple[str, str]],
-) -> None:
-    assert calls.get(caller, set()) == expected, calls.get(caller)
+    ):
+        assert calls.get(caller, set()) == expected, (caller, calls.get(caller))
 
-
-def test_a_construction_of_an_outside_type_binds_no_own_method(
-    calls: dict[str, set[tuple[str, str]]],
-) -> None:
-    # Negative: `new ArrayList<>().size()` is the JDK's; it must not fall to
-    # the unqualified path and bind a first-party method by name.
+    # Negative: JDK construction never binds an own same-named method.
     assert not {
         callee for callee, _ in calls.get("app.Outside.Outside.run()", set())
     } & {"app.Outside.Outside.make()"}
 
 
-@pytest.mark.parametrize(
-    "caller",
-    ["app.Qualified.Qualified.run(Outer)", "app.Outer.Outer.self()"],
-    ids=["through-a-variable", "through-this"],
-)
-def test_a_qualified_construction_creates_the_enclosing_instances_member(
-    calls: dict[str, set[tuple[str, str]]], caller: str
-) -> None:
-    assert calls.get(caller, set()) == {("app.Outer.Outer.Inner.m()", _EXACT)}, (
-        calls.get(caller)
-    )
-
-
-def test_a_qualified_construction_on_an_untyped_instance_binds_nothing(
+def test_qualified_construction_receiver_and_untyped_negative(
     calls: dict[str, set[tuple[str, str]]],
 ) -> None:
-    # Negative: with `make()`'s result untyped, the imported `other.Inner` is
-    # still not the type created, so `m()` gets no edge.
+    for caller in ("app.Qualified.Qualified.run(Outer)", "app.Outer.Outer.self()"):
+        assert calls.get(caller, set()) == {("app.Outer.Outer.Inner.m()", _EXACT)}, (
+            caller,
+            calls.get(caller),
+        )
+
+    # Negative: untyped enclosing receiver never binds imported other.Inner.
     assert "other.Inner.Inner.m()" not in {
         callee for callee, _ in calls.get("app.Qualified.Qualified.untyped()", set())
     }

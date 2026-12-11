@@ -88,64 +88,15 @@ def _env_to_stdout(edges: list[FlowEdge], key: str = "API_TOKEN") -> bool:
     )
 
 
-# The issue's repro 1: a secret read from the environment reaches `emit` (a
-# `print` wrapper) plainly, through a method on the value, and through an
-# f-string.
-_REPRO_PREAMBLE = (
-    "import os\n\n"
-    "def secret():\n"
-    "    return os.getenv('API_TOKEN')\n\n"
-    "def emit(v):\n"
-    "    print(v)\n\n"
-)
-_REPRO_BODIES = {
-    "handler_plain": "    emit(t)\n",
-    "handler_strip": "    emit(t.strip())\n",
-    "handler_fmt": "    emit(f'token={t}')\n",
-}
-
-
-def _repro(*handlers: str) -> dict[str, str]:
-    defs = "".join(
-        f"def {name}():\n    t = secret()\n{_REPRO_BODIES[name]}\n" for name in handlers
+def _handler_src(body: str, key: str = "API_TOKEN") -> str:
+    return (
+        "import hashlib\nimport os\n\n"
+        "def emit(v):\n"
+        "    print(v)\n\n"
+        "def handler():\n"
+        f"    t = os.getenv('{key}')\n"
+        f"{body}"
     )
-    return {"app.py": _REPRO_PREAMBLE + defs}
-
-
-_REPRO_HANDLERS = _repro(*_REPRO_BODIES)
-
-
-def _handler(body: str) -> dict[str, str]:
-    # One handler that reads the secret into `t`, then runs `body`.
-    return {
-        "app.py": (
-            "import hashlib\nimport os\n\n"
-            "def emit(v):\n"
-            "    print(v)\n\n"
-            "def handler():\n"
-            "    t = os.getenv('API_TOKEN')\n"
-            f"{body}"
-        )
-    }
-
-
-def test_method_on_tainted_value_reaches_callee(tmp_path: Path) -> None:
-    edges = _run_flow(tmp_path, _REPRO_HANDLERS)
-    assert _arg_edge(edges, "app.handler_strip", "app.emit")
-
-
-def test_fstring_of_tainted_value_reaches_callee(tmp_path: Path) -> None:
-    edges = _run_flow(tmp_path, _REPRO_HANDLERS)
-    assert _arg_edge(edges, "app.handler_fmt", "app.emit")
-
-
-@pytest.mark.parametrize("handler", ["handler_strip", "handler_fmt"])
-def test_transformed_secret_reaches_the_sink_inside_the_callee(
-    tmp_path: Path, handler: str
-) -> None:
-    # The resource flow composes through emit's parameter-to-sink summary,
-    # so the ENV -> STDOUT leak is visible, not only the call edge.
-    assert _env_to_stdout(_run_flow(tmp_path, _repro(handler)))
 
 
 def _verdict_fetch(edges: list[FlowEdge]):
@@ -161,255 +112,6 @@ def _verdict_fetch(edges: list[FlowEdge]):
     return fetch_all
 
 
-@pytest.mark.parametrize("handler", ["handler_strip", "handler_fmt"])
-def test_flow_verdict_finds_the_transformed_flow(tmp_path: Path, handler: str) -> None:
-    # Before the fix this answered NO_FLOW with no gaps: a "verified absence"
-    # for a real source -> sink flow.
-    edges = _run_flow(tmp_path, _REPRO_HANDLERS)
-    emit_qn = next(b for _a, b, _p in edges if b.endswith("app.emit"))
-    project = emit_qn.removesuffix(".app.emit")
-    result = flow_reachability_verdict(
-        _verdict_fetch(edges),
-        project,
-        f"{project}.app.{handler}",
-        emit_qn,
-    )
-    assert result.verdict == FLOW_VERDICT_FOUND
-    assert result.path == (f"{project}.app.{handler}", emit_qn)
-
-
-# The issue's repro 2: a function returning a transformed env value hands
-# that taint back to its caller.
-_REPRO_RETURNS = (
-    "import os\n\n"
-    "def via_builtin():\n"
-    "    raw = os.getenv('K')\n"
-    "    return float(raw)\n\n"
-    "def via_method():\n"
-    "    raw = os.getenv('K')\n"
-    "    return raw.strip()\n\n"
-    "def via_fstring():\n"
-    "    raw = os.getenv('K')\n"
-    "    return f'k={raw}'\n\n"
-    "def use():\n"
-    "    return via_builtin(), via_method(), via_fstring()\n"
-)
-
-
-@pytest.mark.parametrize("fn", ["via_builtin", "via_method", "via_fstring"])
-def test_returned_transform_emits_return_edge(tmp_path: Path, fn: str) -> None:
-    edges = _run_flow(tmp_path, {"flow.py": _REPRO_RETURNS})
-    assert _return_edge(edges, f"flow.{fn}", "flow.use")
-
-
-def test_crash_shape_inline_conversion_of_env_read_emits_return_edge(
-    tmp_path: Path,
-) -> None:
-    # The traceback shape from the issue: the env read is converted inline in
-    # the returned expression, so rank_root_causes had no flow to rank with.
-    files = {
-        "pricing.py": (
-            "import os\n\n"
-            "def load_rate():\n"
-            "    return float(os.environ.get('TAX_RATE', ''))\n\n"
-            "def apply_tax(amount):\n"
-            "    rate = load_rate()\n"
-            "    return amount * rate\n"
-        )
-    }
-    edges = _run_flow(tmp_path, files)
-    assert _return_edge(edges, "pricing.load_rate", "pricing.apply_tax")
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        pytest.param("    emit('token=%s' % t)\n", id="percent"),
-        pytest.param("    emit('%s:%s' % ('k', t))\n", id="percent-tuple"),
-        pytest.param("    emit('token={}'.format(t))\n", id="format"),
-        pytest.param("    emit('token=' + t)\n", id="concat"),
-        pytest.param("    emit(', '.join(['a', t]))\n", id="join-list"),
-        pytest.param("    emit(''.join(c for c in t))\n", id="join-generator"),
-        pytest.param("    emit(c for c in t)\n", id="generator-argument"),
-        pytest.param("    emit(f\"{'':{t}>10}\")\n", id="fstring-format-spec"),
-        pytest.param(
-            "    emit(f\"{'':{'*':{t}}>10}\")\n", id="fstring-nested-format-spec"
-        ),
-        pytest.param("    emit(t.strip().lower().encode())\n", id="method-chain"),
-        pytest.param("    emit(str(t))\n", id="builtin-str"),
-        pytest.param("    emit(int(t))\n", id="builtin-int"),
-        pytest.param("    emit(t[:4])\n", id="slice"),
-        pytest.param("    emit({'token': t})\n", id="dict-value"),
-        pytest.param("    t = t.strip()\n    emit(t)\n", id="rebind-to-transform"),
-        pytest.param("    s = 'token='\n    s += t\n    emit(s)\n", id="aug-assign"),
-    ],
-)
-def test_string_building_and_conversions_keep_taint(tmp_path: Path, body: str) -> None:
-    edges = _run_flow(tmp_path, _handler(body))
-    assert _arg_edge(edges, "app.handler", "app.emit")
-    assert _env_to_stdout(edges)
-
-
-def test_transform_inside_a_direct_sink_call(tmp_path: Path) -> None:
-    files = {
-        "app.py": (
-            "import os\n\n"
-            "def leak():\n"
-            "    t = os.getenv('API_TOKEN')\n"
-            "    print(f'token={t.strip()}')\n"
-        )
-    }
-    assert _env_to_stdout(_run_flow(tmp_path, files))
-
-
-def test_awaited_library_call_on_a_secret_keeps_taint(tmp_path: Path) -> None:
-    files = {
-        "app.py": (
-            "import os\n\n"
-            "def emit(v):\n"
-            "    print(v)\n\n"
-            "async def handler(client):\n"
-            "    t = os.getenv('API_TOKEN')\n"
-            "    r = await client.sign(t)\n"
-            "    emit(r)\n"
-        )
-    }
-    edges = _run_flow(tmp_path, files)
-    assert _arg_edge(edges, "app.handler", "app.emit")
-
-
-def test_generated_long_concatenation_does_not_abort_the_file(
-    tmp_path: Path,
-) -> None:
-    # A generated `t + t + ...` is as deep as it is long; evaluating it one
-    # stack frame per operand would overflow and drop the file's call
-    # processing, so the flow (and every other edge of the file) would vanish.
-    chain = " + ".join(["t"] * 600)
-    files = {
-        "app.py": (
-            "import os\n\n"
-            "def leak():\n"
-            "    t = os.getenv('API_TOKEN')\n"
-            f"    x = {chain}\n"
-            "    print(x)\n"
-        )
-    }
-    assert _env_to_stdout(_run_flow(tmp_path, files))
-
-
-def test_parameter_reaches_sink_through_a_transform(tmp_path: Path) -> None:
-    # The wrapper transforms its parameter before the sink; the call site
-    # passing a secret still composes into ENV -> STDOUT.
-    files = {
-        "app.py": (
-            "import os\n\n"
-            "def log_it(m):\n"
-            "    print(m.upper())\n\n"
-            "def caller():\n"
-            "    log_it(os.getenv('API_TOKEN'))\n"
-        )
-    }
-    assert _env_to_stdout(_run_flow(tmp_path, files))
-
-
-def test_parameter_returned_through_a_transform_is_a_pass_through(
-    tmp_path: Path,
-) -> None:
-    files = {
-        "app.py": (
-            "import os\n\n"
-            "def clean(v):\n"
-            "    return v.strip()\n\n"
-            "def caller():\n"
-            "    y = clean(os.getenv('API_TOKEN'))\n"
-            "    print(y)\n"
-        )
-    }
-    assert _env_to_stdout(_run_flow(tmp_path, files))
-
-
-@pytest.mark.parametrize(
-    "arg",
-    [
-        pytest.param("[c for c in p]", id="list-comprehension"),
-        pytest.param("{k: v for k, v in p}", id="dict-comprehension"),
-        pytest.param("c for c in p", id="bare-generator"),
-    ],
-)
-def test_parameter_returned_through_a_comprehension_is_a_pass_through(
-    tmp_path: Path, arg: str
-) -> None:
-    # `wrap` hands its parameter to a first-party callee inside a
-    # comprehension; the returned call must still record `p` as reaching
-    # `redact`, or the caller's secret stops at `wrap`.
-    files = {
-        "app.py": (
-            "import os\n\n"
-            "def redact(v):\n"
-            "    return ''.join(v)\n\n"
-            "def wrap(p):\n"
-            f"    return redact({arg})\n\n"
-            "def caller():\n"
-            "    y = wrap(os.getenv('API_TOKEN'))\n"
-            "    print(y)\n"
-        )
-    }
-    assert _env_to_stdout(_run_flow(tmp_path, files))
-
-
-# Negative controls.
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        pytest.param(
-            "    t = t.strip()\n    t = 'fixed'\n    emit(t)\n", id="constant"
-        ),
-        pytest.param(
-            "    t = f'{t}'\n    t = 'x' + 'y'\n    emit(t)\n", id="clean-concat"
-        ),
-        pytest.param("    emit(f'static')\n", id="static-fstring"),
-        pytest.param(
-            "    emit(f\"{'':>{len(t)}}\")\n", id="format-spec-of-cleared-value"
-        ),
-        pytest.param("    emit(str(42))\n", id="clean-builtin"),
-        pytest.param("    emit(t == 'x')\n", id="comparison"),
-        pytest.param("    emit(not t)\n", id="not"),
-    ],
-)
-def test_value_replaced_or_unrelated_does_not_flow(tmp_path: Path, body: str) -> None:
-    edges = _run_flow(tmp_path, _handler(body))
-    assert not _arg_edge(edges, "app.handler", "app.emit")
-    assert not _env_to_stdout(edges)
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        pytest.param("    emit(len(t))\n", id="len"),
-        pytest.param("    emit(isinstance(t, str))\n", id="isinstance"),
-        pytest.param("    emit(t.startswith('sk-'))\n", id="predicate-method"),
-        pytest.param("    emit(t.count('-'))\n", id="count-method"),
-        pytest.param(
-            "    emit(hashlib.sha256(t.encode()).hexdigest())\n", id="sha256-digest"
-        ),
-        pytest.param(
-            "    d = hashlib.sha256(t.encode())\n    emit(d.hexdigest())\n",
-            id="digest-object",
-        ),
-    ],
-)
-def test_sanitizer_clears_the_taint(tmp_path: Path, body: str) -> None:
-    edges = _run_flow(tmp_path, _handler(body))
-    assert not _arg_edge(edges, "app.handler", "app.emit")
-    assert not _env_to_stdout(edges)
-
-
-# A str lookup name (`find`, `index`, `count`, ...) clears its receiver and
-# its arguments only on a receiver known to be a string. On any other object
-# it is that object's own method, and its result may carry the object's data
-# or the argument it was given.
 _LOOKUPS_WITH_AN_ARGUMENT = (
     "find",
     "rfind",
@@ -421,442 +123,527 @@ _LOOKUPS_WITH_AN_ARGUMENT = (
 )
 
 
-def _client_handler(call: str) -> dict[str, str]:
-    return {
-        "app.py": (
-            "import os\n"
-            "import external_client\n\n"
-            "def handler():\n"
-            "    secret = os.getenv('API_TOKEN')\n"
-            "    client = external_client.Client()\n"
-            f"    print({call})\n"
-        )
+def test_transformed_calls_returns_verdicts_and_capture_opt_in(tmp_path: Path) -> None:
+    repro_preamble = (
+        "import os\n\n"
+        "def secret():\n"
+        "    return os.getenv('API_TOKEN')\n\n"
+        "def emit(v):\n"
+        "    print(v)\n\n"
+    )
+    bodies = {
+        "handler_plain": "    emit(t)\n",
+        "handler_strip": "    emit(t.strip())\n",
+        "handler_fmt": "    emit(f'token={t}')\n",
+        "handler_len": "    emit(len(t))\n",
     }
+    repro_src = repro_preamble + "".join(
+        f"def {name}():\n    t = secret()\n{body}\n" for name, body in bodies.items()
+    )
 
+    # Without IO capture, no flow work happens.
+    sub_off = tmp_path / "off"
+    sub_off.mkdir()
+    assert _run_flow(sub_off, {"app.py": repro_src}, capture=resolve_capture([])) == []
 
-@pytest.mark.parametrize("method", _LOOKUPS_WITH_AN_ARGUMENT)
-def test_lookup_on_an_object_keeps_its_argument_taint(
-    tmp_path: Path, method: str
-) -> None:
-    edges = _run_flow(tmp_path, _client_handler(f"client.{method}(secret)"))
-    assert _env_to_stdout(edges)
-
-
-@pytest.mark.parametrize(
-    "call",
-    [f"client.{m}()" for m in sorted(cs.PY_TAINT_CLEARING_METHODS)]
-    + ["client.startswith('x')", "client.count('-')"],
-)
-def test_lookup_on_a_secret_bearing_object_keeps_the_receiver_taint(
-    tmp_path: Path, call: str
-) -> None:
+    # Repro 1 + verdicts + return transforms + inline conversion + direct sink + await + deep concat.
+    chain = " + ".join(["t"] * 600)
     files = {
-        "app.py": (
-            "import os\n"
-            "import external_client\n\n"
+        "app.py": repro_src,
+        "sink_strip.py": (
+            repro_preamble.replace("API_TOKEN", "K_STRIP")
+            + "def handler_strip():\n    t = secret()\n    emit(t.strip())\n"
+        ),
+        "sink_fmt.py": (
+            repro_preamble.replace("API_TOKEN", "K_FMT")
+            + "def handler_fmt():\n    t = secret()\n    emit(f'token={t}')\n"
+        ),
+        "flow.py": (
+            "import os\n\n"
+            "def via_builtin():\n    raw = os.getenv('K')\n    return float(raw)\n\n"
+            "def via_method():\n    raw = os.getenv('K')\n    return raw.strip()\n\n"
+            "def via_fstring():\n    raw = os.getenv('K')\n    return f'k={raw}'\n\n"
+            "def use():\n    return via_builtin(), via_method(), via_fstring()\n"
+        ),
+        "pricing.py": (
+            "import os\n\n"
+            "def load_rate():\n    return float(os.environ.get('TAX_RATE', ''))\n\n"
+            "def apply_tax(amount):\n    rate = load_rate()\n    return amount * rate\n"
+        ),
+        "direct.py": (
+            "import os\n\n"
+            "def leak():\n"
+            "    t = os.getenv('K_DIRECT')\n"
+            "    print(f'token={t.strip()}')\n"
+        ),
+        "awaited.py": (
+            "import os\n\n"
+            "def emit(v):\n    print(v)\n\n"
+            "async def handler(client):\n"
+            "    t = os.getenv('K_AWAIT')\n"
+            "    r = await client.sign(t)\n"
+            "    emit(r)\n"
+        ),
+        "deep.py": (
+            "import os\n\n"
+            "def leak():\n"
+            "    t = os.getenv('K_DEEP')\n"
+            f"    x = {chain}\n"
+            "    print(x)\n"
+        ),
+    }
+    sub_on = tmp_path / "on"
+    sub_on.mkdir()
+    edges = _run_flow(sub_on, files)
+
+    for h in ("handler_plain", "handler_strip", "handler_fmt"):
+        assert _arg_edge(edges, f"app.{h}", "app.emit"), h
+        assert _return_edge(edges, "app.secret", f"app.{h}"), h
+    assert _env_to_stdout(edges, "K_STRIP")
+    assert _env_to_stdout(edges, "K_FMT")
+    assert _env_to_stdout(edges, "K_DIRECT")
+    assert _env_to_stdout(edges, "K_DEEP")
+    assert _arg_edge(edges, "awaited.handler", "awaited.emit")
+
+    emit_qn = next(b for _a, b, _p in edges if b.endswith("app.emit"))
+    project = emit_qn.removesuffix(".app.emit")
+    fetch = _verdict_fetch(edges)
+    for h in ("handler_strip", "handler_fmt"):
+        res = flow_reachability_verdict(fetch, project, f"{project}.app.{h}", emit_qn)
+        assert res.verdict == FLOW_VERDICT_FOUND
+        assert res.path == (f"{project}.app.{h}", emit_qn)
+    res_len = flow_reachability_verdict(
+        fetch, project, f"{project}.app.handler_len", emit_qn
+    )
+    assert res_len.verdict == FLOW_VERDICT_NO_FLOW
+
+    for fn in ("via_builtin", "via_method", "via_fstring"):
+        assert _return_edge(edges, f"flow.{fn}", "flow.use"), fn
+    assert _return_edge(edges, "pricing.load_rate", "pricing.apply_tax")
+
+
+def test_string_building_conversions_and_param_transforms_keep_taint(
+    tmp_path: Path,
+) -> None:
+    bodies = {
+        "percent": "    emit('token=%s' % t)\n",
+        "percent_tuple": "    emit('%s:%s' % ('k', t))\n",
+        "format": "    emit('token={}'.format(t))\n",
+        "concat": "    emit('token=' + t)\n",
+        "join_list": "    emit(', '.join(['a', t]))\n",
+        "join_gen": "    emit(''.join(c for c in t))\n",
+        "gen_arg": "    emit(c for c in t)\n",
+        "fstring_spec": "    emit(f\"{'':{t}>10}\")\n",
+        "fstring_nested": "    emit(f\"{'':{'*':{t}}>10}\")\n",
+        "method_chain": "    emit(t.strip().lower().encode())\n",
+        "builtin_str": "    emit(str(t))\n",
+        "builtin_int": "    emit(int(t))\n",
+        "slice": "    emit(t[:4])\n",
+        "dict_val": "    emit({'token': t})\n",
+        "rebind": "    t = t.strip()\n    emit(t)\n",
+        "aug_assign": "    s = 'token='\n    s += t\n    emit(s)\n",
+    }
+    files = {
+        f"c_{name}.py": _handler_src(body, key=f"K_{name}")
+        for name, body in bodies.items()
+    }
+    files["p_sink.py"] = (
+        "import os\n\n"
+        "def log_it(m):\n    print(m.upper())\n\n"
+        "def caller():\n    log_it(os.getenv('K_PSINK'))\n"
+    )
+    files["p_ret.py"] = (
+        "import os\n\n"
+        "def clean(v):\n    return v.strip()\n\n"
+        "def caller():\n    y = clean(os.getenv('K_PRET'))\n    print(y)\n"
+    )
+    for cname, arg in (
+        ("list", "[c for c in p]"),
+        ("dict", "{k: v for k, v in p}"),
+        ("gen", "c for c in p"),
+    ):
+        files[f"comp_{cname}.py"] = (
+            "import os\n\n"
+            "def redact(v):\n    return ''.join(v)\n\n"
+            f"def wrap(p):\n    return redact({arg})\n\n"
+            f"def caller():\n    y = wrap(os.getenv('K_COMP_{cname}'))\n    print(y)\n"
+        )
+
+    edges = _run_flow(tmp_path, files)
+    for name in bodies:
+        assert _arg_edge(edges, f"c_{name}.handler", f"c_{name}.emit"), name
+        assert _env_to_stdout(edges, f"K_{name}"), name
+    for key in ("K_PSINK", "K_PRET", "K_COMP_list", "K_COMP_dict", "K_COMP_gen"):
+        assert _env_to_stdout(edges, key), key
+
+
+def test_negative_controls_sanitizers_first_party_and_rust(tmp_path: Path) -> None:
+    negative_bodies = {
+        "constant": "    t = t.strip()\n    t = 'fixed'\n    emit(t)\n",
+        "clean_concat": "    t = f'{t}'\n    t = 'x' + 'y'\n    emit(t)\n",
+        "static_fstring": "    emit(f'static')\n",
+        "spec_cleared": "    emit(f\"{'':>{len(t)}}\")\n",
+        "clean_builtin": "    emit(str(42))\n",
+        "comparison": "    emit(t == 'x')\n",
+        "not_op": "    emit(not t)\n",
+        "len": "    emit(len(t))\n",
+        "isinstance": "    emit(isinstance(t, str))\n",
+        "pred_method": "    emit(t.startswith('sk-'))\n",
+        "count_method": "    emit(t.count('-'))\n",
+        "sha256": "    emit(hashlib.sha256(t.encode()).hexdigest())\n",
+        "digest_obj": "    d = hashlib.sha256(t.encode())\n    emit(d.hexdigest())\n",
+        "no_resurrect": "    n = len(t)\n    emit(f'len={n}')\n",
+    }
+    files = {
+        f"n_{name}.py": _handler_src(body, key=f"K_{name}")
+        for name, body in negative_bodies.items()
+    }
+    files["fp_fresh.py"] = (
+        "import os\n\n"
+        "def fresh(v):\n    return 'clean'\n\n"
+        "def emit(v):\n    print(v)\n\n"
+        "def handler():\n    t = os.getenv('K_FRESH')\n    emit(fresh(t))\n"
+    )
+    files["fp_strip.py"] = (
+        "import os\n\n"
+        "def strip(v):\n    return ''\n\n"
+        "def emit(v):\n    print(v)\n\n"
+        "def handler():\n    t = os.getenv('K_STRIP_FP')\n    emit(strip(t))\n"
+    )
+    files["main.rs"] = (
+        "fn leak() {\n"
+        '    let s = std::env::var("K_RUST").unwrap();\n'
+        "    let n = s.len();\n"
+        '    println!("{}", n);\n'
+        "}\n"
+    )
+    edges = _run_flow(tmp_path, files)
+    for name in negative_bodies:
+        assert not _arg_edge(edges, f"n_{name}.handler", f"n_{name}.emit"), name
+        assert not _env_to_stdout(edges, f"K_{name}"), name
+    assert not _arg_edge(edges, "fp_fresh.handler", "fp_fresh.emit")
+    assert not _env_to_stdout(edges, "K_FRESH")
+    assert not _arg_edge(edges, "fp_strip.handler", "fp_strip.emit")
+    assert not _env_to_stdout(edges, "K_RUST")
+
+
+def test_lookup_on_non_string_and_secret_objects_keeps_taint(tmp_path: Path) -> None:
+    files: dict[str, str] = {}
+    for method in _LOOKUPS_WITH_AN_ARGUMENT:
+        files[f"arg_{method}.py"] = (
+            "import os\nimport external_client\n\n"
             "def handler():\n"
-            "    secret = os.getenv('API_TOKEN')\n"
+            f"    secret = os.getenv('KA_{method}')\n"
+            "    client = external_client.Client()\n"
+            f"    print(client.{method}(secret))\n"
+        )
+    recv_calls = [f"client.{m}()" for m in sorted(cs.PY_TAINT_CLEARING_METHODS)] + [
+        "client.startswith('x')",
+        "client.count('-')",
+    ]
+    for i, call in enumerate(recv_calls):
+        files[f"recv_{i}.py"] = (
+            "import os\nimport external_client\n\n"
+            "def handler():\n"
+            f"    secret = os.getenv('KR_{i}')\n"
             "    client = external_client.connect(secret)\n"
             f"    print({call})\n"
         )
-    }
-    assert _env_to_stdout(_run_flow(tmp_path, files))
+    files["untyped_param.py"] = (
+        "import os\n\n"
+        "def emit(v):\n    print(v)\n\n"
+        "def handler(store):\n"
+        "    t = os.getenv('K_UNTYPED')\n"
+        "    emit(store.find(t))\n"
+    )
+
+    edges = _run_flow(tmp_path, files)
+    for method in _LOOKUPS_WITH_AN_ARGUMENT:
+        assert _env_to_stdout(edges, f"KA_{method}"), method
+    for i, call in enumerate(recv_calls):
+        assert _env_to_stdout(edges, f"KR_{i}"), call
+    assert _arg_edge(edges, "untyped_param.handler", "untyped_param.emit")
+    assert _env_to_stdout(edges, "K_UNTYPED")
 
 
-@pytest.mark.parametrize(
-    "rebind",
-    [
-        pytest.param("    label = external_client.Client()\n", id="assignment"),
-        pytest.param(
-            "    for label in external_client.clients():\n        pass\n",
-            id="for-target",
-        ),
-        pytest.param(
-            "    if label := external_client.Client():\n        pass\n", id="walrus"
-        ),
-    ],
-)
-def test_lookup_on_a_rebound_str_parameter_keeps_its_argument_taint(
-    tmp_path: Path, rebind: str
-) -> None:
-    files = {
-        "app.py": (
-            "import os\n"
-            "import external_client\n\n"
-            "def handler(label: str):\n"
-            "    t = os.getenv('API_TOKEN')\n"
-            f"{rebind}"
-            "    print(label.find(t))\n"
-        )
-    }
-    assert _env_to_stdout(_run_flow(tmp_path, files))
-
-
-def test_lookup_on_a_comprehension_variable_keeps_its_argument_taint(
+def test_lookup_on_rebound_scoped_or_self_cycled_names_keeps_taint(
     tmp_path: Path,
 ) -> None:
-    # The comprehension's own `s` shadows the string bound outside it.
-    files = {
-        "app.py": (
-            "import os\n"
-            "import external_client\n\n"
-            "def handler():\n"
-            "    t = os.getenv('API_TOKEN')\n"
-            "    s = 'sk-live-abc'\n"
-            "    print([s.find(t) for s in external_client.clients()])\n"
-        )
-    }
-    assert _env_to_stdout(_run_flow(tmp_path, files))
-
-
-@pytest.mark.parametrize("declaration", ["global", "nonlocal"])
-def test_lookup_on_a_name_bound_in_another_scope_keeps_its_argument_taint(
-    tmp_path: Path, declaration: str
-) -> None:
-    # Another scope can rebind the name to any object, so the local string
-    # assignment does not make it a string receiver.
-    files = {
-        "app.py": (
-            "import os\n\n"
-            "label = None\n\n"
-            "def outer():\n"
-            "    label = None\n"
-            "    def handler():\n"
-            f"        {declaration} label\n"
-            "        t = os.getenv('API_TOKEN')\n"
-            "        label = 'sk-live-abc'\n"
-            "        print(label.find(t))\n"
-            "    return handler\n"
-        )
-    }
-    assert _env_to_stdout(_run_flow(tmp_path, files))
-
-
-_PRINT_LABEL = "    print(label.find(t))\n"
-_MATCH = "    match external_client.Client():\n"
-
-
-def _rebinding_handler(form: str, *, is_async: bool = False) -> dict[str, str]:
-    # `label` starts as a string; `form` then binds it some other way.
-    keyword = "async def" if is_async else "def"
-    return {
-        "app.py": (
-            "import os\n"
-            "import external_client\n\n"
-            f"{keyword} handler():\n"
-            "    t = os.getenv('API_TOKEN')\n"
-            "    label = 'sk-live-abc'\n"
-            f"{form}"
-        )
-    }
-
-
-@pytest.mark.parametrize(
-    ("form", "is_async"),
-    [
-        pytest.param(
-            "    _, label = 1, external_client.Client()\n" + _PRINT_LABEL,
-            False,
-            id="tuple-unpacking",
-        ),
-        pytest.param(
-            "    [label] = [external_client.Client()]\n" + _PRINT_LABEL,
-            False,
-            id="list-unpacking",
-        ),
-        pytest.param(
-            "    *label, = external_client.clients()\n" + _PRINT_LABEL,
-            False,
-            id="starred-unpacking",
-        ),
-        pytest.param(
-            "    label += external_client.Client()\n" + _PRINT_LABEL,
-            False,
-            id="augmented",
-        ),
-        pytest.param(
-            "    label: object = external_client.Client()\n" + _PRINT_LABEL,
-            False,
-            id="annotated",
-        ),
-        pytest.param(
-            "    if label := external_client.Client():\n        pass\n" + _PRINT_LABEL,
-            False,
-            id="walrus",
-        ),
-        pytest.param(
-            "    [(label := c) for c in external_client.clients()]\n" + _PRINT_LABEL,
-            False,
-            id="walrus-in-comprehension",
-        ),
-        pytest.param(
-            "    def wrap(x=(label := external_client.Client())):\n"
-            "        pass\n" + _PRINT_LABEL,
-            False,
-            id="walrus-in-default",
-        ),
-        pytest.param(
-            "    for label in external_client.clients():\n        pass\n"
-            + _PRINT_LABEL,
-            False,
-            id="for",
-        ),
-        pytest.param(
-            "    async for label in external_client.clients():\n        pass\n"
-            + _PRINT_LABEL,
-            True,
-            id="async-for",
-        ),
-        pytest.param(
-            "    with external_client.session() as label:\n        pass\n"
-            + _PRINT_LABEL,
-            False,
-            id="with",
-        ),
-        pytest.param(
-            "    with external_client.session() as (_, label):\n        pass\n"
-            + _PRINT_LABEL,
-            False,
-            id="with-tuple",
-        ),
-        pytest.param(
-            "    async with external_client.session() as label:\n        pass\n"
-            + _PRINT_LABEL,
-            True,
-            id="async-with",
-        ),
-        pytest.param(
-            "    try:\n        pass\n    except external_client.Error as label:\n"
-            "    " + _PRINT_LABEL,
-            False,
-            id="except",
-        ),
-        pytest.param(
-            "    try:\n        pass\n    except* external_client.Error as label:\n"
-            "    " + _PRINT_LABEL,
-            False,
-            id="except-star",
-        ),
-        pytest.param(
-            _MATCH + "        case label:\n            pass\n" + _PRINT_LABEL,
-            False,
-            id="match-capture",
-        ),
-        pytest.param(
-            _MATCH
-            + "        case object() as label:\n            pass\n"
-            + _PRINT_LABEL,
-            False,
-            id="match-as",
-        ),
-        pytest.param(
-            _MATCH + "        case [*label]:\n            pass\n" + _PRINT_LABEL,
-            False,
-            id="match-star",
-        ),
-        pytest.param(
-            _MATCH + "        case {**label}:\n            pass\n" + _PRINT_LABEL,
-            False,
-            id="match-mapping-rest",
-        ),
-        pytest.param(
-            _MATCH
-            + "        case external_client.Box(item=label):\n            pass\n"
-            + _PRINT_LABEL,
-            False,
-            id="match-class-keyword",
-        ),
-        pytest.param(
-            _MATCH
-            + "        case external_client.Pair(label, _):\n            pass\n"
-            + _PRINT_LABEL,
-            False,
-            id="match-class-positional",
-        ),
-        pytest.param(
-            _MATCH + "        case [label, _]:\n            pass\n" + _PRINT_LABEL,
-            False,
-            id="match-sequence",
-        ),
-        pytest.param("    import label\n" + _PRINT_LABEL, False, id="import"),
-        pytest.param(
-            "    import external_client.sub as label\n" + _PRINT_LABEL,
-            False,
-            id="import-as",
-        ),
-        pytest.param(
-            "    from external_client import label\n" + _PRINT_LABEL,
-            False,
-            id="from-import",
-        ),
-        pytest.param(
-            "    def label():\n        pass\n" + _PRINT_LABEL, False, id="def"
-        ),
-        pytest.param(
-            "    class label:\n        pass\n" + _PRINT_LABEL, False, id="class"
-        ),
-        pytest.param(
-            "    @external_client.wrap\n    def label():\n        pass\n"
-            + _PRINT_LABEL,
-            False,
-            id="decorated-def",
-        ),
-        pytest.param("    del label\n" + _PRINT_LABEL, False, id="del"),
-        pytest.param(
-            "    type label = external_client.Client\n" + _PRINT_LABEL,
-            False,
-            id="type-alias",
-        ),
-        pytest.param(
-            "    def rebind():\n        nonlocal label\n"
-            "        label = external_client.Client()\n    rebind()\n" + _PRINT_LABEL,
-            False,
-            id="nested-nonlocal",
-        ),
-    ],
-)
-def test_lookup_after_any_other_binding_form_keeps_its_argument_taint(
-    tmp_path: Path, form: str, is_async: bool
-) -> None:
-    # A form the binding scan cannot judge leaves the name unknown, never a
-    # string, so the secret argument keeps its taint.
-    edges = _run_flow(tmp_path, _rebinding_handler(form, is_async=is_async))
-    assert _env_to_stdout(edges)
-
-
-def test_type_parameter_of_the_scope_makes_the_name_unknown() -> None:
     parsers, _ = load_parsers()
     tree = parsers[cs.SupportedLanguage.PYTHON].parse(
         b"def handler[label]():\n    label = 'x'\n"
     )
-    handler = tree.root_node.children[0]
-    assert python_name_binding_sites(handler, "label") is None
+    assert python_name_binding_sites(tree.root_node.children[0], "label") is None
 
-
-def test_lookup_on_a_self_rebound_name_keeps_its_argument_taint(
-    tmp_path: Path,
-) -> None:
-    # A name is unknown while its own bindings are checked, so a cycle
-    # (`t = t.strip()`) never proves itself a string.
-    edges = _run_flow(
-        tmp_path, _handler("    t = t.strip()\n    emit(t.startswith(t))\n")
+    rebinds = {
+        "assign": "    label = external_client.Client()\n",
+        "for_t": "    for label in external_client.clients():\n        pass\n",
+        "walrus": "    if label := external_client.Client():\n        pass\n",
+    }
+    files: dict[str, str] = {}
+    for name, rebind in rebinds.items():
+        files[f"rb_{name}.py"] = (
+            "import os\nimport external_client\n\n"
+            "def handler(label: str):\n"
+            f"    t = os.getenv('KRB_{name}')\n"
+            f"{rebind}"
+            "    print(label.find(t))\n"
+        )
+    files["comp_shadow.py"] = (
+        "import os\nimport external_client\n\n"
+        "def handler():\n"
+        "    t = os.getenv('K_COMP')\n"
+        "    s = 'sk-live-abc'\n"
+        "    print([s.find(t) for s in external_client.clients()])\n"
     )
-    assert _arg_edge(edges, "app.handler", "app.emit")
+    for decl in ("global", "nonlocal"):
+        files[f"sc_{decl}.py"] = (
+            "import os\n\nlabel = None\n\n"
+            "def outer():\n"
+            "    label = None\n"
+            "    def handler():\n"
+            f"        {decl} label\n"
+            f"        t = os.getenv('KSC_{decl}')\n"
+            "        label = 'sk-live-abc'\n"
+            "        print(label.find(t))\n"
+            "    return handler\n"
+        )
+    files["self_cycle.py"] = _handler_src(
+        "    t = t.strip()\n    emit(t.startswith(t))\n", key="K_CYCLE"
+    )
+
+    edges = _run_flow(tmp_path, files)
+    for name in rebinds:
+        assert _env_to_stdout(edges, f"KRB_{name}"), name
+    assert _env_to_stdout(edges, "K_COMP")
+    for decl in ("global", "nonlocal"):
+        assert _env_to_stdout(edges, f"KSC_{decl}"), decl
+    assert _arg_edge(edges, "self_cycle.handler", "self_cycle.emit")
 
 
-def _builtin_call_handler(preamble: str, local: str, call: str) -> dict[str, str]:
-    return {
-        "app.py": (
-            "import os\n"
-            "import external_client\n"
+def test_lookup_after_any_other_binding_form_keeps_taint(tmp_path: Path) -> None:
+    p = "    print(label.find(t))\n"
+    m = "    match external_client.Client():\n"
+    forms = [
+        ("tuple_unpack", "    _, label = 1, external_client.Client()\n" + p, False),
+        ("list_unpack", "    [label] = [external_client.Client()]\n" + p, False),
+        ("star_unpack", "    *label, = external_client.clients()\n" + p, False),
+        ("aug", "    label += external_client.Client()\n" + p, False),
+        ("ann", "    label: object = external_client.Client()\n" + p, False),
+        (
+            "walrus",
+            "    if label := external_client.Client():\n        pass\n" + p,
+            False,
+        ),
+        (
+            "walrus_comp",
+            "    [(label := c) for c in external_client.clients()]\n" + p,
+            False,
+        ),
+        (
+            "walrus_def",
+            "    def wrap(x=(label := external_client.Client())):\n        pass\n" + p,
+            False,
+        ),
+        (
+            "for",
+            "    for label in external_client.clients():\n        pass\n" + p,
+            False,
+        ),
+        (
+            "afor",
+            "    async for label in external_client.clients():\n        pass\n" + p,
+            True,
+        ),
+        (
+            "with",
+            "    with external_client.session() as label:\n        pass\n" + p,
+            False,
+        ),
+        (
+            "with_tup",
+            "    with external_client.session() as (_, label):\n        pass\n" + p,
+            False,
+        ),
+        (
+            "awith",
+            "    async with external_client.session() as label:\n        pass\n" + p,
+            True,
+        ),
+        (
+            "except",
+            "    try:\n        pass\n    except external_client.Error as label:\n    "
+            + p,
+            False,
+        ),
+        (
+            "except_star",
+            "    try:\n        pass\n    except* external_client.Error as label:\n    "
+            + p,
+            False,
+        ),
+        ("m_cap", m + "        case label:\n            pass\n" + p, False),
+        ("m_as", m + "        case object() as label:\n            pass\n" + p, False),
+        ("m_star", m + "        case [*label]:\n            pass\n" + p, False),
+        ("m_map", m + "        case {**label}:\n            pass\n" + p, False),
+        (
+            "m_ckw",
+            m + "        case external_client.Box(item=label):\n            pass\n" + p,
+            False,
+        ),
+        (
+            "m_cpos",
+            m + "        case external_client.Pair(label, _):\n            pass\n" + p,
+            False,
+        ),
+        ("m_seq", m + "        case [label, _]:\n            pass\n" + p, False),
+        ("imp", "    import label\n" + p, False),
+        ("imp_as", "    import external_client.sub as label\n" + p, False),
+        ("from_imp", "    from external_client import label\n" + p, False),
+        ("def", "    def label():\n        pass\n" + p, False),
+        ("cls", "    class label:\n        pass\n" + p, False),
+        (
+            "dec_def",
+            "    @external_client.wrap\n    def label():\n        pass\n" + p,
+            False,
+        ),
+        ("del", "    del label\n" + p, False),
+        ("type_alias", "    type label = external_client.Client\n" + p, False),
+        (
+            "nested_nonlocal",
+            "    def rebind():\n        nonlocal label\n"
+            "        label = external_client.Client()\n    rebind()\n" + p,
+            False,
+        ),
+    ]
+    files = {}
+    for name, form, is_async in forms:
+        kw = "async def" if is_async else "def"
+        files[f"b_{name}.py"] = (
+            "import os\nimport external_client\n\n"
+            f"{kw} handler():\n"
+            f"    t = os.getenv('KB_{name}')\n"
+            "    label = 'sk-live-abc'\n"
+            f"{form}"
+        )
+    edges = _run_flow(tmp_path, files)
+    for name, _, _ in forms:
+        assert _env_to_stdout(edges, f"KB_{name}"), name
+
+
+def test_shadowed_vs_unshadowed_str_builtins(tmp_path: Path) -> None:
+    def _src(preamble: str, local: str, call: str, key: str) -> str:
+        return (
+            "import os\nimport external_client\n"
             f"{preamble}\n"
-            "def emit(v):\n"
-            "    print(v)\n\n"
+            "def emit(v):\n    print(v)\n\n"
             "def handler():\n"
-            "    t = os.getenv('API_TOKEN')\n"
+            f"    t = os.getenv('{key}')\n"
             f"{local}"
             f"    receiver = {call}(t)\n"
             "    emit(receiver.find(t))\n"
         )
-    }
 
-
-@pytest.mark.parametrize(
-    ("preamble", "local", "call"),
-    [
-        pytest.param(
-            "", "    str = lambda x: external_client.Client()\n", "str", id="local-str"
-        ),
-        pytest.param(
-            "str = lambda x: external_client.Client()\n", "", "str", id="module-str"
-        ),
-        pytest.param(
-            "def repr(x):\n    return external_client.Client()\n",
-            "",
-            "repr",
-            id="module-def-repr",
-        ),
-        pytest.param("from mylib import str\n", "", "str", id="import-str"),
-        pytest.param("from mylib import input\n", "", "input", id="import-input"),
-        pytest.param(
-            "", "    from mylib import repr\n", "repr", id="local-import-repr"
-        ),
-        pytest.param("from mylib import *\n", "", "str", id="star-import"),
-        pytest.param(
-            "import mylib as builtins\n", "", "builtins.str", id="fake-builtins"
-        ),
-    ],
-)
-def test_shadowed_str_builtin_does_not_make_a_string(
-    tmp_path: Path, preamble: str, local: str, call: str
-) -> None:
-    edges = _run_flow(tmp_path, _builtin_call_handler(preamble, local, call))
-    assert _arg_edge(edges, "app.handler", "app.emit")
-    assert _env_to_stdout(edges)
-
-
-@pytest.mark.parametrize(
-    ("preamble", "call"),
-    [
-        pytest.param("", "str", id="str"),
-        pytest.param("", "repr", id="repr"),
-        pytest.param("import builtins\n", "builtins.str", id="builtins-str"),
-        pytest.param(
-            "def typed(v: str, w: list[str]) -> str:\n"
-            "    return isinstance(v, str) and str(v)\n",
+    shadowed = [
+        ("local_str", "", "    str = lambda x: external_client.Client()\n", "str"),
+        ("mod_str", "str = lambda x: external_client.Client()\n", "", "str"),
+        ("mod_repr", "def repr(x):\n    return external_client.Client()\n", "", "repr"),
+        ("imp_str", "from mylib import str\n", "", "str"),
+        ("imp_input", "from mylib import input\n", "", "input"),
+        ("loc_repr", "", "    from mylib import repr\n", "repr"),
+        ("star", "from mylib import *\n", "", "str"),
+        ("fake_b", "import mylib as builtins\n", "", "builtins.str"),
+    ]
+    unshadowed = [
+        ("str", "", "str"),
+        ("repr", "", "repr"),
+        ("b_str", "import builtins\n", "builtins.str"),
+        (
+            "str_read",
+            "def typed(v: str, w: list[str]) -> str:\n    return isinstance(v, str) and str(v)\n",
             "str",
-            id="str-read-elsewhere",
         ),
-    ],
-)
-def test_unshadowed_str_builtin_makes_a_string(
-    tmp_path: Path, preamble: str, call: str
-) -> None:
-    edges = _run_flow(tmp_path, _builtin_call_handler(preamble, "", call))
-    assert not _arg_edge(edges, "app.handler", "app.emit")
-    assert not _env_to_stdout(edges)
-
-
-def _env_label_handler(read: str) -> dict[str, str]:
-    return {
-        "app.py": (
-            "import os\n"
-            "import external_client\n\n"
-            "def handler():\n"
-            "    t = os.getenv('API_TOKEN')\n"
-            f"    label = {read}\n"
-            "    print(label.find(t))\n"
-        )
+    ]
+    files = {
+        f"sh_{n}.py": _src(pre, loc, call, f"KSH_{n}") for n, pre, loc, call in shadowed
     }
+    for n, pre, call in unshadowed:
+        files[f"un_{n}.py"] = _src(pre, "", call, f"KUN_{n}")
+
+    edges = _run_flow(tmp_path, files)
+    for n, _, _, _ in shadowed:
+        assert _arg_edge(edges, f"sh_{n}.handler", f"sh_{n}.emit"), n
+        assert _env_to_stdout(edges, f"KSH_{n}"), n
+    for n, _, _ in unshadowed:
+        assert not _arg_edge(edges, f"un_{n}.handler", f"un_{n}.emit"), n
+        assert not _env_to_stdout(edges, f"KUN_{n}"), n
 
 
-@pytest.mark.parametrize(
-    "read",
-    [
+def test_env_read_string_proof_and_known_string_receivers(tmp_path: Path) -> None:
+    files: dict[str, str] = {}
+    non_str_env = [
         "os.getenv('LABEL', external_client.Client())",
         "os.getenv('LABEL', default=external_client.Client())",
         "os.environ.get('LABEL', external_client.Client())",
-    ],
-)
-def test_env_read_with_a_non_string_default_is_not_a_string(
-    tmp_path: Path, read: str
-) -> None:
-    assert _env_to_stdout(_run_flow(tmp_path, _env_label_handler(read)))
-
-
-@pytest.mark.parametrize(
-    "read",
-    [
+    ]
+    str_env = [
         "os.getenv('LABEL')",
         "os.getenv('LABEL', 'fallback')",
         "os.environ.get('LABEL', 'fallback')",
         "os.environ['LABEL']",
-    ],
-)
-def test_env_read_without_a_non_string_default_is_a_string(
-    tmp_path: Path, read: str
-) -> None:
-    assert not _env_to_stdout(_run_flow(tmp_path, _env_label_handler(read)))
+    ]
+    for i, read in enumerate(non_str_env):
+        files[f"en_{i}.py"] = (
+            "import os\nimport external_client\n\n"
+            f"def handler():\n    t = os.getenv('KEN_{i}')\n"
+            f"    label = {read}\n    print(label.find(t))\n"
+        )
+    for i, read in enumerate(str_env):
+        files[f"es_{i}.py"] = (
+            "import os\nimport external_client\n\n"
+            f"def handler():\n    t = os.getenv('KES_{i}')\n"
+            f"    label = {read}\n    print(label.find(t))\n"
+        )
+    for r_idx, receiver in enumerate(("'sk-live-abc'", "f'sk-{1}'", "label")):
+        for method in _LOOKUPS_WITH_AN_ARGUMENT:
+            key = f"KKS_{r_idx}_{method}"
+            files[f"ks_{r_idx}_{method}.py"] = (
+                "import external_client\n"
+                + _handler_src(
+                    f"    label: str = external_client.name()\n    emit({receiver}.{method}(t))\n",
+                    key=key,
+                )
+            )
+    files["param_str.py"] = (
+        "import os\n\ndef handler(label: str):\n"
+        "    t = os.getenv('K_PSTR')\n    print(label.find(t))\n"
+    )
+    bound_str_cases = {
+        "env_sub": "    s = os.environ['KBS_env_sub']\n    emit(s.startswith('sk-'))\n",
+        "env_get": "    s = os.environ.get('KBS_env_get')\n    emit(s.count('-'))\n",
+        "chain": "    u = t.strip().lower()\n    emit(u.startswith('sk-'))\n",
+        "lit": "    s = 'sk-live-abc'\n    emit(s.find(t))\n",
+        "str_b": "    s = str(42)\n    emit(s.find(t))\n",
+        "input_b": "    s = input()\n    emit(s.find(t))\n",
+    }
+    for name, body in bound_str_cases.items():
+        files[f"bs_{name}.py"] = _handler_src(body, key=f"KBS_{name}")
+
+    edges = _run_flow(tmp_path, files)
+    for i in range(len(non_str_env)):
+        assert _env_to_stdout(edges, f"KEN_{i}"), i
+    for i in range(len(str_env)):
+        assert not _env_to_stdout(edges, f"KES_{i}"), i
+    for r_idx in range(3):
+        for method in _LOOKUPS_WITH_AN_ARGUMENT:
+            assert not _arg_edge(
+                edges, f"ks_{r_idx}_{method}.handler", f"ks_{r_idx}_{method}.emit"
+            ), (r_idx, method)
+            assert not _env_to_stdout(edges, f"KKS_{r_idx}_{method}"), (r_idx, method)
+    assert not _env_to_stdout(edges, "K_PSTR")
+    for name in bound_str_cases:
+        assert not _arg_edge(edges, f"bs_{name}.handler", f"bs_{name}.emit"), name
+        assert not _env_to_stdout(edges, f"KBS_{name}"), name
 
 
 class _ProofBudgetExceededError(Exception):
@@ -885,181 +672,6 @@ def test_alias_chain_is_classified_in_linear_work(
         return original(self, *args)
 
     monkeypatch.setattr(FlowProcessor, "_py_binds_str", counting)
-    edges = _run_flow(tmp_path, _handler(body))
+    edges = _run_flow(tmp_path, {"app.py": _handler_src(body)})
     assert calls <= budget
     assert not _arg_edge(edges, "app.handler", "app.emit")
-
-
-def test_lookup_on_an_untyped_parameter_reaches_the_callee(tmp_path: Path) -> None:
-    files = {
-        "app.py": (
-            "import os\n\n"
-            "def emit(v):\n"
-            "    print(v)\n\n"
-            "def handler(store):\n"
-            "    t = os.getenv('API_TOKEN')\n"
-            "    emit(store.find(t))\n"
-        )
-    }
-    edges = _run_flow(tmp_path, files)
-    assert _arg_edge(edges, "app.handler", "app.emit")
-    assert _env_to_stdout(edges)
-
-
-@pytest.mark.parametrize("method", _LOOKUPS_WITH_AN_ARGUMENT)
-@pytest.mark.parametrize(
-    "receiver",
-    [
-        pytest.param("'sk-live-abc'", id="str-literal"),
-        pytest.param("f'sk-{1}'", id="fstring"),
-        pytest.param("label", id="annotated-str-local"),
-    ],
-)
-def test_lookup_on_a_known_string_clears_its_argument(
-    tmp_path: Path, receiver: str, method: str
-) -> None:
-    files = _handler(
-        f"    label: str = external_client.name()\n    emit({receiver}.{method}(t))\n"
-    )
-    files["app.py"] = "import external_client\n" + files["app.py"]
-    edges = _run_flow(tmp_path, files)
-    assert not _arg_edge(edges, "app.handler", "app.emit")
-    assert not _env_to_stdout(edges)
-
-
-def test_lookup_on_a_parameter_annotated_str_clears_its_argument(
-    tmp_path: Path,
-) -> None:
-    files = {
-        "app.py": (
-            "import os\n\n"
-            "def handler(label: str):\n"
-            "    t = os.getenv('API_TOKEN')\n"
-            "    print(label.find(t))\n"
-        )
-    }
-    assert not _env_to_stdout(_run_flow(tmp_path, files))
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        pytest.param(
-            "    s = os.environ['API_TOKEN']\n    emit(s.startswith('sk-'))\n",
-            id="environ-subscript",
-        ),
-        pytest.param(
-            "    s = os.environ.get('API_TOKEN')\n    emit(s.count('-'))\n",
-            id="environ-get",
-        ),
-        pytest.param(
-            "    u = t.strip().lower()\n    emit(u.startswith('sk-'))\n",
-            id="str-method-chain",
-        ),
-        pytest.param(
-            "    s = 'sk-live-abc'\n    emit(s.find(t))\n", id="literal-local"
-        ),
-        pytest.param("    s = str(42)\n    emit(s.find(t))\n", id="str-builtin"),
-        pytest.param("    s = input()\n    emit(s.find(t))\n", id="input-builtin"),
-    ],
-)
-def test_lookup_on_a_name_bound_to_a_string_clears_the_taint(
-    tmp_path: Path, body: str
-) -> None:
-    edges = _run_flow(tmp_path, _handler(body))
-    assert not _arg_edge(edges, "app.handler", "app.emit")
-    assert not _env_to_stdout(edges)
-
-
-def test_sanitizer_result_is_not_resurrected_by_a_later_transform(
-    tmp_path: Path,
-) -> None:
-    edges = _run_flow(tmp_path, _handler("    n = len(t)\n    emit(f'len={n}')\n"))
-    assert not _arg_edge(edges, "app.handler", "app.emit")
-
-
-def test_first_party_callee_is_not_a_pass_through(tmp_path: Path) -> None:
-    # A resolved first-party function keeps its summary: one that returns a
-    # fresh value does not carry its argument's taint, even though an
-    # unresolved callee in the same position would.
-    files = {
-        "app.py": (
-            "import os\n\n"
-            "def fresh(v):\n"
-            "    return 'clean'\n\n"
-            "def emit(v):\n"
-            "    print(v)\n\n"
-            "def handler():\n"
-            "    t = os.getenv('API_TOKEN')\n"
-            "    emit(fresh(t))\n"
-        )
-    }
-    edges = _run_flow(tmp_path, files)
-    assert not _arg_edge(edges, "app.handler", "app.emit")
-    assert not _env_to_stdout(edges)
-
-
-def test_first_party_method_named_like_a_builtin_keeps_its_summary(
-    tmp_path: Path,
-) -> None:
-    # `strip` resolves to the project's own function, which drops its
-    # argument, so the call is analysed as that function, not as str.strip.
-    files = {
-        "app.py": (
-            "import os\n\n"
-            "def strip(v):\n"
-            "    return ''\n\n"
-            "def emit(v):\n"
-            "    print(v)\n\n"
-            "def handler():\n"
-            "    t = os.getenv('API_TOKEN')\n"
-            "    emit(strip(t))\n"
-        )
-    }
-    edges = _run_flow(tmp_path, files)
-    assert not _arg_edge(edges, "app.handler", "app.emit")
-
-
-def test_plain_first_party_flow_is_unchanged(tmp_path: Path) -> None:
-    edges = _run_flow(tmp_path, _REPRO_HANDLERS)
-    assert _arg_edge(edges, "app.handler_plain", "app.emit")
-    assert _return_edge(edges, "app.secret", "app.handler_plain")
-    assert _return_edge(edges, "app.secret", "app.handler_strip")
-    assert _return_edge(edges, "app.secret", "app.handler_fmt")
-
-
-def test_verdict_between_unconnected_functions_is_still_no_flow(
-    tmp_path: Path,
-) -> None:
-    files = {
-        "app.py": _REPRO_HANDLERS["app.py"]
-        + "def handler_len():\n    t = secret()\n    emit(len(t))\n"
-    }
-    edges = _run_flow(tmp_path, files)
-    emit_qn = next(b for _a, b, _p in edges if b.endswith("app.emit"))
-    project = emit_qn.removesuffix(".app.emit")
-    result = flow_reachability_verdict(
-        _verdict_fetch(edges), project, f"{project}.app.handler_len", emit_qn
-    )
-    assert result.verdict == FLOW_VERDICT_NO_FLOW
-
-
-def test_without_io_capture_no_flow_edges_are_emitted(tmp_path: Path) -> None:
-    # FLOWS_TO stays opt-in: the default capture set does no flow work.
-    edges = _run_flow(tmp_path, _REPRO_HANDLERS, capture=resolve_capture([]))
-    assert edges == []
-
-
-def test_rust_terminal_len_still_does_not_propagate(tmp_path: Path) -> None:
-    # The lean walks keep their own allow-listed transparent methods; the
-    # Python default does not leak into them.
-    files = {
-        "main.rs": (
-            "fn leak() {\n"
-            '    let s = std::env::var("API_TOKEN").unwrap();\n'
-            "    let n = s.len();\n"
-            '    println!("{}", n);\n'
-            "}\n"
-        )
-    }
-    assert not _env_to_stdout(_run_flow(tmp_path, files))

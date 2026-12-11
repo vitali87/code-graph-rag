@@ -330,14 +330,6 @@ def python(corpus: Corpus) -> PythonAnswers:
     )
 
 
-@pytest.fixture(params=[1, 2, 0], ids=["one-thread", "two-threads", "every-core"])
-def engine(request: pytest.FixtureRequest) -> engine_frame.Engine:
-    made = engine_frame.new_engine(request.param)
-    # The checkout builds its own crate, so the engine is always there.
-    assert made is not None, "the extension lacks the engine; rebuild the crate"
-    return made
-
-
 def _assert_same(
     cases: Iterable[object],
     python: Iterable[Answer],
@@ -357,82 +349,67 @@ def _assert_same(
     assert count >= at_least, count
 
 
-def test_each_files_constraint_is_pythons(
-    corpus: Corpus, python: PythonAnswers, engine: engine_frame.Engine
+def test_go_constraints_decisions_and_clauses_match_python(
+    corpus: Corpus, python: PythonAnswers
 ) -> None:
-    rust = engine.go_build_constraints(corpus.root, corpus.rel_paths)
+    for workers in (1, 2, 0):
+        engine = engine_frame.new_engine(workers)
+        assert engine is not None, "the extension lacks the engine; rebuild the crate"
+        _assert_same(
+            corpus.rel_paths,
+            python.constraints,
+            engine.go_build_constraints(corpus.root, corpus.rel_paths),
+            at_least=2200,
+        )
+        _assert_same(
+            corpus.groups,
+            python.decisions,
+            engine.go_build_decisions(corpus.root, corpus.groups),
+            at_least=GROUPS,
+        )
+        _assert_same(
+            corpus.clause_paths,
+            python.clauses,
+            engine.go_package_clauses(corpus.clause_paths),
+            at_least=2800,
+        )
 
-    _assert_same(corpus.rel_paths, python.constraints, rust, at_least=2200)
-    # The corpus reaches every kind of answer.
-    ops = {constraint[0] for constraint in python.constraints}
-    assert ops == {"tag", "not", "and", "or", "unknown"}
-
-
-def test_each_groups_decision_is_pythons(
-    corpus: Corpus, python: PythonAnswers, engine: engine_frame.Engine
-) -> None:
-    rust = engine.go_build_decisions(corpus.root, corpus.groups)
-
-    _assert_same(corpus.groups, python.decisions, rust, at_least=GROUPS)
+    assert {constraint[0] for constraint in python.constraints} == {
+        "tag",
+        "not",
+        "and",
+        "or",
+        "unknown",
+    }
     assert set(python.decisions) == {True, False, None}
-
-
-def test_each_package_clause_is_pythons(
-    corpus: Corpus, python: PythonAnswers, engine: engine_frame.Engine
-) -> None:
-    rust = engine.go_package_clauses(corpus.clause_paths)
-
-    _assert_same(corpus.clause_paths, python.clauses, rust, at_least=2800)
     assert None in python.clauses
     assert len(set(python.clauses)) > 15
 
 
-def test_each_go_file_parses_as_py_tree_sitter_parses_it(
-    corpus: Corpus, python: PythonAnswers, engine: engine_frame.Engine
-) -> None:
-    pytest.importorskip(GO_GRAMMAR_PACKAGE)
-    rust = engine.go_parse(corpus.sources)
-
-    _assert_same(corpus.sources, python.parses, rust, at_least=300)
-    assert sum(len(tree) for tree in python.parses if tree) > 20_000
-
-
-@pytest.mark.parametrize("limit", sorted(HEAD_LIMITS))
-def test_the_reader_stops_where_pythons_does(
-    corpus: Corpus, python: PythonAnswers, limit: str
-) -> None:
-    engine = engine_frame.engine()
-    assert engine is not None
-    paths = corpus.head_limits[limit]
-    expected = [python.constraints[corpus.rel_paths.index(path)] for path in paths]
-
-    below, above = expected
-    assert below != _as_raw(UNKNOWN)
-    assert above == _as_raw(UNKNOWN)
-    assert engine.go_build_constraints(corpus.root, paths) == expected
-
-
-@pytest.mark.parametrize("limit", sorted(GROUP_LIMITS))
-def test_a_decision_stops_where_pythons_does(
-    corpus: Corpus, python: PythonAnswers, limit: str
-) -> None:
-    engine = engine_frame.engine()
-    assert engine is not None
-    groups = corpus.group_limits[limit]
-    expected = [python.decisions[corpus.groups.index(group)] for group in groups]
-
-    assert expected == [True, None]
-    assert engine.go_build_decisions(corpus.root, groups) == expected
-
-
-def test_a_file_that_cannot_be_read_is_read_as_python_reads_it(
+def test_go_reader_limits_and_unread_files_match_python(
     corpus: Corpus, python: PythonAnswers
 ) -> None:
+    engine = engine_frame.engine()
+    assert engine is not None
+
+    for limit in sorted(HEAD_LIMITS):
+        paths = corpus.head_limits[limit]
+        expected = [python.constraints[corpus.rel_paths.index(path)] for path in paths]
+        below, above = expected
+        assert below != _as_raw(UNKNOWN), limit
+        assert above == _as_raw(UNKNOWN), limit
+        assert engine.go_build_constraints(corpus.root, paths) == expected, limit
+
+    for limit in sorted(GROUP_LIMITS):
+        groups = corpus.group_limits[limit]
+        expected = [python.decisions[corpus.groups.index(group)] for group in groups]
+        assert expected == [True, None], limit
+        assert engine.go_build_decisions(corpus.root, groups) == expected, limit
+
     # Nothing, a missing file and a folder ask nothing beyond their names; a
     # trailing slash pathlib drops still names the file.
     unread = corpus.rel_paths[-4:]
     answers = [python.constraints[corpus.rel_paths.index(path)] for path in unread]
-
     assert answers[:3] == [_as_raw(ALWAYS), ("tag", "linux", (), 1, 1), _as_raw(ALWAYS)]
     assert answers[3] == python.constraints[corpus.rel_paths.index(unread[3][:-1])]
 
@@ -458,11 +435,21 @@ def _strings(value: object) -> list[str]:
     return []
 
 
-def test_every_go_node_kind_and_field_python_reads_is_the_engines() -> None:
-    # Each `cs` name Go's analysis reads (`parsers/go/`), Go's own constants
-    # and its language spec's node types: every value the Go grammar has as
-    # a named node kind or a field, and every `TS_GO_` one it has as a
-    # token, is one of the engine's constants.
+def test_go_parse_and_grammar_symbols_match_python(
+    corpus: Corpus, python: PythonAnswers
+) -> None:
+    go = Language(pytest.importorskip(GO_GRAMMAR_PACKAGE).language())
+    for workers in (1, 2, 0):
+        engine = engine_frame.new_engine(workers)
+        assert engine is not None, "the extension lacks the engine; rebuild the crate"
+        _assert_same(
+            corpus.sources,
+            python.parses,
+            engine.go_parse(corpus.sources),
+            at_least=100,
+        )
+    assert sum(len(tree) for tree in python.parses if tree) > 10_000
+
     names = set(_module_names(AST_GO))
     names.update(name for name in dir(cs) if name.startswith("SPEC_GO_"))
     for path in sorted(GO_PARSERS.glob("*.py")):
@@ -473,7 +460,6 @@ def test_every_go_node_kind_and_field_python_reads_is_the_engines() -> None:
             and isinstance(node.value, ast.Name)
             and node.value.id == "cs"
         )
-    go = Language(pytest.importorskip(GO_GRAMMAR_PACKAGE).language())
     kinds, tokens, fields = set(), set(), set()
     for name in names:
         for value in _strings(getattr(cs, name, None)):

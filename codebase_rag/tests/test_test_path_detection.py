@@ -7,8 +7,6 @@
 # structural delta, endpoint emission) goes through it.
 from __future__ import annotations
 
-import pytest
-
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 from codebase_rag import graph_query
@@ -93,59 +91,34 @@ _UNRECOGNISED_TEST_LAYOUTS = (
 )
 
 
-@pytest.mark.parametrize("path", _PRODUCTION_WITH_TEST_INSIDE_A_WORD)
-def test_word_containing_test_is_not_test_code(path: str) -> None:
-    assert not matches_test_path(path)
-
-
-@pytest.mark.parametrize("path", _ESTABLISHED_TEST_LAYOUTS)
-def test_established_test_layouts_are_still_test_code(path: str) -> None:
-    assert matches_test_path(path)
-
-
-@pytest.mark.parametrize("path", _UNRECOGNISED_TEST_LAYOUTS)
-def test_issue_test_layouts_are_test_code(path: str) -> None:
-    assert matches_test_path(path)
-
-
-@pytest.mark.parametrize(
-    "path",
-    ("Tests/helpers.py", "TESTS/helpers.py", "Test/helpers.js", "pkg/Foo_Test.cpp"),
-)
-def test_directory_and_word_case_does_not_matter(path: str) -> None:
-    assert matches_test_path(path)
-
-
-@pytest.mark.parametrize(
-    "path",
-    (
-        # A nested spec/ is as often a domain package as a suite: the JDK's
-        # java/security/spec, swagger-ui's plugins/spec. Only the top-level
-        # spec/ (RSpec, Jasmine) marks tests.
+def test_production_paths_are_not_classified_as_tests() -> None:
+    for path in _PRODUCTION_WITH_TEST_INSIDE_A_WORD:
+        assert not matches_test_path(path), path
+    for path in (
         "src/java.base/share/classes/java/security/spec/KeySpec.java",
         "src/core/plugins/spec/actions.js",
-        # `_spec` is a production suffix (TensorFlow's type_spec, tensor_spec).
         "tensorflow/python/framework/type_spec.py",
-        # CamelCase Spec is a production suffix too (PodSpec, SecretKeySpec).
         "src/main/java/io/k8s/PodSpec.java",
-        # A Test word INSIDE a CamelCase name is not a test marker:
-        # FluentValidation ships TestHelper to users as production API.
         "src/FluentValidation/TestHelper/ValidatorTestExtensions.cs",
-        # Go keeps fixtures in testdata/, never compiled as tests.
         "pkg/parser/testdata/input.go",
         "src/app.py",
         "",
-    ),
-)
-def test_neighbouring_production_paths_stay_production(path: str) -> None:
-    assert not matches_test_path(path)
+        "/src/spec/user.rb",
+    ):
+        assert not matches_test_path(path), path
 
 
-def test_leading_slash_is_the_repo_root() -> None:
-    # A root spec/ keeps its meaning with or without the leading slash
-    # callers used to add.
-    assert matches_test_path("/spec/models/user_spec.rb")
-    assert not matches_test_path("/src/spec/user.rb")
+def test_established_issue_and_case_insensitive_test_layouts() -> None:
+    for path in (
+        *_ESTABLISHED_TEST_LAYOUTS,
+        *_UNRECOGNISED_TEST_LAYOUTS,
+        "Tests/helpers.py",
+        "TESTS/helpers.py",
+        "Test/helpers.js",
+        "pkg/Foo_Test.cpp",
+        "/spec/models/user_spec.rb",
+    ):
+        assert matches_test_path(path), path
 
 
 # --- dead-code (issue reproduction) -------------------------------------------
@@ -195,42 +168,37 @@ _HELPERS = (
 )
 
 
-@pytest.mark.parametrize("include_tests", (True, False))
-def test_identical_unused_helpers_are_all_reported(include_tests: bool) -> None:
-    rows = collect_dead_code(
-        _FakeIngestor(list(_HELPERS), []),
-        P,
-        default_dead_code_config(include_tests=include_tests, include_classes=False),
-    )
-    assert {row["qualified_name"] for row in rows} == {
-        str(helper["qualified_name"]) for helper in _HELPERS
-    }
-
-
 _COMPRESS = _node(_FUNCTION, f"{P}.snappy.Compress", "snappy.cc")
 _UNITTEST = _node(_FUNCTION, f"{P}.snappy_unittest.TestCompress", "snappy_unittest.cc")
 
 
-def test_unittest_file_roots_what_it_exercises() -> None:
-    # With tests included, the *_unittest.cc caller is a root: neither it
-    # nor the production function it alone calls is dead.
-    rows = collect_dead_code(
-        _FakeIngestor([_COMPRESS, _UNITTEST], [_calls(_UNITTEST, _COMPRESS)]),
-        P,
-        default_dead_code_config(include_tests=True, include_classes=False),
+def test_dead_code_respects_test_path_classification() -> None:
+    for include_tests in (True, False):
+        rows = collect_dead_code(
+            _FakeIngestor(list(_HELPERS), []),
+            P,
+            default_dead_code_config(
+                include_tests=include_tests, include_classes=False
+            ),
+        )
+        assert {row["qualified_name"] for row in rows} == {
+            str(helper["qualified_name"]) for helper in _HELPERS
+        }
+
+    assert (
+        collect_dead_code(
+            _FakeIngestor([_COMPRESS, _UNITTEST], [_calls(_UNITTEST, _COMPRESS)]),
+            P,
+            default_dead_code_config(include_tests=True, include_classes=False),
+        )
+        == []
     )
-    assert rows == []
-
-
-def test_unittest_file_is_excluded_without_tests() -> None:
-    # --no-include-tests: the test is not reported, the production function
-    # only a test calls is.
-    rows = collect_dead_code(
+    rows_no_tests = collect_dead_code(
         _FakeIngestor([_COMPRESS, _UNITTEST], [_calls(_UNITTEST, _COMPRESS)]),
         P,
         default_dead_code_config(include_tests=False, include_classes=False),
     )
-    assert [row["qualified_name"] for row in rows] == [f"{P}.snappy.Compress"]
+    assert [row["qualified_name"] for row in rows_no_tests] == [f"{P}.snappy.Compress"]
 
 
 # --- tests-reaching: graph query and structural delta -------------------------
@@ -336,29 +304,15 @@ def _delta_reaching(target: ResultRow) -> list[tuple[int, str]]:
     return [(r["depth"], r["qualified_name"]) for r in rows]
 
 
-# The same expectations hold for `cgr graph tests-reaching` / MCP
-# tests_reaching and for the structural delta `cgr check` reports.
 _REACHING_CASES = (
-    # Production code under shortest_paths/ and a benchmark are not tests.
     (_WEIGHT_FN, [(2, str(_NX_TEST["qualified_name"]))]),
-    # A *_unittest.cc caller is a test; the benchmark caller is not.
     (_COMPRESS, [(1, str(_UNITTEST["qualified_name"]))]),
-    # A .NET *.Tests project is a test; the shipped TestHelper is not.
     (_VALIDATE, [(1, str(_PARITY_TEST["qualified_name"]))]),
-    # SwiftPM's capital-T Tests/.
     (_SWIFT_REQUEST, [(1, str(_SWIFT_TEST["qualified_name"]))]),
 )
 
 
-@pytest.mark.parametrize(("target", "expected"), _REACHING_CASES)
-def test_graph_tests_reaching_lists_exactly_the_tests(
-    target: ResultRow, expected: list[tuple[int, str]]
-) -> None:
-    assert _reaching(target) == expected
-
-
-@pytest.mark.parametrize(("target", "expected"), _REACHING_CASES)
-def test_delta_tests_reaching_lists_exactly_the_tests(
-    target: ResultRow, expected: list[tuple[int, str]]
-) -> None:
-    assert _delta_reaching(target) == expected
+def test_graph_and_delta_tests_reaching_list_exact_tests() -> None:
+    for target, expected in _REACHING_CASES:
+        assert _reaching(target) == expected, target["qualified_name"]
+        assert _delta_reaching(target) == expected, target["qualified_name"]

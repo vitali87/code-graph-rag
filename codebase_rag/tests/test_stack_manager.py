@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 import typer
+import yaml
 from click.testing import CliRunner, Result
 from loguru import logger
 
@@ -15,6 +16,11 @@ from codebase_rag.config import settings
 from codebase_rag.stack import cli as stack_cli
 from codebase_rag.stack import constants as stack_cs
 from codebase_rag.stack.manager import StackError, StackManager, StackStatus
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+COMPOSE_PATH = REPO_ROOT / "codebase_rag" / "docker-compose.yaml"
+PUBLIC_COMPOSE = 'services:\n  memgraph:\n    ports:\n      - "7687:7687"\n'
+LOOPBACK_COMPOSE = 'services:\n  memgraph:\n    ports:\n      - "127.0.0.1:7687:7687"\n'
 
 
 def _fake_subprocess_result(
@@ -31,6 +37,16 @@ def _make_compose_source(tmp_path: Path) -> Path:
     return src
 
 
+def _warnings_from(action: Callable[[], object]) -> list[str]:
+    messages: list[str] = []
+    sink_id = logger.add(messages.append, level="WARNING")
+    try:
+        action()
+    finally:
+        logger.remove(sink_id)
+    return messages
+
+
 @pytest.fixture
 def stack_home(tmp_path: Path) -> Path:
     home = tmp_path / "cgr-home"
@@ -38,407 +54,258 @@ def stack_home(tmp_path: Path) -> Path:
     return home
 
 
-def test_ensure_compose_file_copies_when_missing(
+def test_compose_file_rendering_loopback_and_telemetry_defaults(
     stack_home: Path, tmp_path: Path
 ) -> None:
+    # Copy when missing, preserve existing, error when source missing.
     src = _make_compose_source(tmp_path)
     mgr = StackManager(home=stack_home, package_compose=src)
     target = mgr.ensure_compose_file()
     assert target == stack_home / stack_cs.COMPOSE_FILENAME
     assert target.read_text(encoding="utf-8") == src.read_text(encoding="utf-8")
 
+    target.write_text("custom: yes\n", encoding="utf-8")
+    assert mgr.ensure_compose_file().read_text(encoding="utf-8") == "custom: yes\n"
 
-def test_ensure_compose_file_preserves_existing(
+    with pytest.raises(StackError):
+        StackManager(
+            home=tmp_path / "missing-home", package_compose=tmp_path / "nope.yaml"
+        ).ensure_compose_file()
+
+    # Packaged docker-compose.yaml defaults every port to loopback, covers all services, and disables vendor telemetry.
+    rendered = StackManager(
+        home=tmp_path / "pkg-home", package_compose=COMPOSE_PATH
+    ).ensure_compose_file()
+    compose = yaml.safe_load(rendered.read_text(encoding="utf-8"))
+    services = compose["services"]
+    published = [
+        (svc, mapping)
+        for svc, spec in services.items()
+        for mapping in spec.get("ports", [])
+    ]
+    assert {"memgraph", "lab", "qdrant"} <= {svc for svc, _ in published}
+    for svc, mapping in published:
+        assert mapping.count(":") >= 2, f"{svc}: {mapping!r} binds 0.0.0.0"
+        assert mapping.startswith(f"${{{stack_cs.COMPOSE_BIND_HOST_VAR}:-127.0.0.1}}:")
+    assert {m.rsplit(":", 1)[-1] for _, m in published} == {
+        "7687",
+        "7444",
+        "3000",
+        "6333",
+        "6334",
+    }
+
+    assert "--telemetry-enabled=false" in services[stack_cs.SERVICE_MEMGRAPH]["command"]
+    qdrant_env = services[stack_cs.SERVICE_QDRANT]["environment"]
+    qdrant_pairs = (
+        {str(k): str(v) for k, v in qdrant_env.items()}
+        if isinstance(qdrant_env, dict)
+        else {str(e).partition("=")[0]: str(e).partition("=")[2] for e in qdrant_env}
+    )
+    assert qdrant_pairs.get("QDRANT__TELEMETRY_DISABLED") == "true"
+    assert qdrant_pairs["QDRANT__SERVICE__API_KEY"] == ""
+
+
+def test_docker_checks_status_compose_cmd_and_ensure_running(
     stack_home: Path, tmp_path: Path
 ) -> None:
     src = _make_compose_source(tmp_path)
-    target = stack_home / stack_cs.COMPOSE_FILENAME
-    target.write_text("custom: yes\n", encoding="utf-8")
-    mgr = StackManager(home=stack_home, package_compose=src)
-    result = mgr.ensure_compose_file()
-    assert result.read_text(encoding="utf-8") == "custom: yes\n"
+    mgr = StackManager(home=stack_home, package_compose=src, project_name="cgr-test")
 
+    cmd = mgr._compose_cmd("up", "-d")
+    assert cmd[:2] == ["docker", "compose"] and "-p" in cmd and "cgr-test" in cmd
+    assert "-f" in cmd and str(mgr.compose_file) in cmd and cmd[-2:] == ["up", "-d"]
 
-def test_ensure_compose_file_raises_when_source_missing(
-    stack_home: Path, tmp_path: Path
-) -> None:
-    missing = tmp_path / "nope.yaml"
-    mgr = StackManager(home=stack_home, package_compose=missing)
-    with pytest.raises(StackError):
-        mgr.ensure_compose_file()
-
-
-def test_check_docker_raises_when_docker_not_on_path(stack_home: Path) -> None:
-    mgr = StackManager(home=stack_home, package_compose=Path("/dev/null"))
     with patch("codebase_rag.stack.manager.shutil.which", return_value=None):
-        with pytest.raises(StackError) as exc:
+        with pytest.raises(StackError, match="(?i)docker not found"):
             mgr.check_docker()
-    assert "docker not found" in str(exc.value).lower()
 
-
-def test_check_docker_raises_when_daemon_down(stack_home: Path) -> None:
-    mgr = StackManager(home=stack_home, package_compose=Path("/dev/null"))
     with (
         patch(
             "codebase_rag.stack.manager.shutil.which", return_value="/usr/bin/docker"
         ),
         patch(
             "codebase_rag.stack.manager.subprocess.run",
-            return_value=_fake_subprocess_result(returncode=1, stderr="daemon down"),
+            return_value=_fake_subprocess_result(1, stderr="daemon down"),
         ),
+        pytest.raises(StackError, match="(?i)daemon"),
     ):
-        with pytest.raises(StackError) as exc:
-            mgr.check_docker()
-    assert "daemon" in str(exc.value).lower()
-
-
-def test_check_docker_raises_when_compose_missing(stack_home: Path) -> None:
-    mgr = StackManager(home=stack_home, package_compose=Path("/dev/null"))
-
-    def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
-        if cmd[:2] == ["docker", "info"]:
-            return _fake_subprocess_result(returncode=0)
-        return _fake_subprocess_result(returncode=1)
+        mgr.check_docker()
 
     with (
         patch(
             "codebase_rag.stack.manager.shutil.which", return_value="/usr/bin/docker"
         ),
-        patch("codebase_rag.stack.manager.subprocess.run", side_effect=fake_run),
+        patch(
+            "codebase_rag.stack.manager.subprocess.run",
+            side_effect=lambda c, **_: _fake_subprocess_result(
+                0 if c[:2] == ["docker", "info"] else 1
+            ),
+        ),
+        pytest.raises(StackError, match="(?i)compose"),
     ):
-        with pytest.raises(StackError) as exc:
-            mgr.check_docker()
-    assert "compose" in str(exc.value).lower()
+        mgr.check_docker()
 
+    for mg, qd, expected in [
+        (False, False, stack_cs.StackState.STOPPED),
+        (True, True, stack_cs.StackState.RUNNING),
+        (True, False, stack_cs.StackState.PARTIAL),
+    ]:
+        with (
+            patch("codebase_rag.stack.manager.wait_for_memgraph", return_value=mg),
+            patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=qd),
+        ):
+            assert mgr.status().state == expected
 
-def test_status_returns_stopped_when_nothing_reachable(stack_home: Path) -> None:
-    mgr = StackManager(home=stack_home, package_compose=Path("/dev/null"))
-    with (
-        patch("codebase_rag.stack.manager.wait_for_memgraph", return_value=False),
-        patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=False),
-    ):
-        status = mgr.status()
-    assert status.state == stack_cs.StackState.STOPPED
-
-
-def test_status_returns_running_when_both_reachable(stack_home: Path) -> None:
-    mgr = StackManager(home=stack_home, package_compose=Path("/dev/null"))
-    with (
-        patch("codebase_rag.stack.manager.wait_for_memgraph", return_value=True),
-        patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
-    ):
-        status = mgr.status()
-    assert status.state == stack_cs.StackState.RUNNING
-    assert status.memgraph_reachable
-    assert status.qdrant_reachable
-
-
-def test_status_returns_partial_when_only_memgraph_reachable(stack_home: Path) -> None:
-    mgr = StackManager(home=stack_home, package_compose=Path("/dev/null"))
-    with (
-        patch("codebase_rag.stack.manager.wait_for_memgraph", return_value=True),
-        patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=False),
-    ):
-        status = mgr.status()
-    assert status.state == stack_cs.StackState.PARTIAL
-
-
-def test_compose_cmd_uses_project_and_file(stack_home: Path, tmp_path: Path) -> None:
-    src = _make_compose_source(tmp_path)
-    mgr = StackManager(home=stack_home, package_compose=src, project_name="cgr-test")
-    cmd = mgr._compose_cmd("up", "-d")
-    assert cmd[0] == "docker"
-    assert cmd[1] == "compose"
-    assert "-p" in cmd
-    assert "cgr-test" in cmd
-    assert "-f" in cmd
-    assert str(mgr.compose_file) in cmd
-    assert cmd[-2:] == ["up", "-d"]
-
-
-def test_ensure_running_skips_docker_when_already_up(
-    stack_home: Path, tmp_path: Path
-) -> None:
-    src = _make_compose_source(tmp_path)
-    mgr = StackManager(home=stack_home, package_compose=src)
+    # ensure_running skips docker when already up, starts when stopped.
     with (
         patch("codebase_rag.stack.manager.wait_for_memgraph", return_value=True),
         patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
         patch.object(mgr, "up") as mock_up,
         patch.object(mgr, "wait_healthy") as mock_wait,
     ):
-        status = mgr.ensure_running()
-    assert status.state == stack_cs.StackState.RUNNING
+        assert mgr.ensure_running().state == stack_cs.StackState.RUNNING
     mock_up.assert_not_called()
     mock_wait.assert_not_called()
 
-
-def test_ensure_running_starts_when_stopped(stack_home: Path, tmp_path: Path) -> None:
-    src = _make_compose_source(tmp_path)
-    mgr = StackManager(home=stack_home, package_compose=src)
-    reachable_state = {"memgraph": False, "qdrant": False}
-
-    def memgraph_check(*_: object, **__: object) -> bool:
-        return reachable_state["memgraph"]
-
-    def qdrant_check(*_: object, **__: object) -> bool:
-        return reachable_state["qdrant"]
-
-    def fake_up(timeout: float = 0.0) -> None:
-        reachable_state["memgraph"] = True
-        reachable_state["qdrant"] = True
-
+    state = {"up": False}
     with (
         patch(
-            "codebase_rag.stack.manager.wait_for_memgraph", side_effect=memgraph_check
+            "codebase_rag.stack.manager.wait_for_memgraph",
+            side_effect=lambda *_, **__: state["up"],
         ),
-        patch("codebase_rag.stack.manager.wait_for_qdrant", side_effect=qdrant_check),
+        patch(
+            "codebase_rag.stack.manager.wait_for_qdrant",
+            side_effect=lambda *_, **__: state["up"],
+        ),
         patch.object(mgr, "_raise_if_memgraph_runs_elsewhere"),
-        patch.object(mgr, "up", side_effect=fake_up) as mock_up,
+        patch.object(
+            mgr, "up", side_effect=lambda *_, **__: state.__setitem__("up", True)
+        ) as mock_up,
         patch.object(mgr, "wait_healthy") as mock_wait,
     ):
-        status = mgr.ensure_running()
-    assert status.state == stack_cs.StackState.RUNNING
+        assert mgr.ensure_running().state == stack_cs.StackState.RUNNING
     mock_up.assert_called_once()
     mock_wait.assert_called_once()
 
-
-def test_up_propagates_failure(stack_home: Path, tmp_path: Path) -> None:
-    src = _make_compose_source(tmp_path)
-    mgr = StackManager(home=stack_home, package_compose=src)
     with (
         patch.object(mgr, "check_docker"),
         patch(
             "codebase_rag.stack.manager.subprocess.run",
-            return_value=_fake_subprocess_result(returncode=1, stderr="boom"),
+            return_value=_fake_subprocess_result(1, stderr="boom"),
         ),
+        pytest.raises(StackError, match="boom|Failed"),
     ):
-        with pytest.raises(StackError) as exc:
-            mgr.up()
-    assert "boom" in str(exc.value) or "Failed" in str(exc.value)
+        mgr.up()
 
 
-PUBLIC_COMPOSE = 'services:\n  memgraph:\n    ports:\n      - "7687:7687"\n'
-LOOPBACK_COMPOSE = 'services:\n  memgraph:\n    ports:\n      - "127.0.0.1:7687:7687"\n'
+class TestPublicPortWarnings:
+    @pytest.fixture
+    def _disable_stack_autostart(self) -> None:
+        return
 
+    def test_malformed_and_public_port_detection_across_entry_points(
+        self, stack_home: Path, tmp_path: Path
+    ) -> None:
+        from codebase_rag.cli import _maybe_start_stack
 
-def _warnings_from(action: object) -> list[str]:
-    messages: list[str] = []
-    sink_id = logger.add(messages.append, level="WARNING")
-    try:
-        action()  # type: ignore[operator]
-    finally:
-        logger.remove(sink_id)
-    return messages
-
-
-class TestMalformedPortsDeclarations:
-    """A user-owned compose file can hold any YAML; the warning scan must not
-    crash the start or status paths over an invalid `ports` value."""
-
-    def _mappings(self, stack_home: Path, rendered: str) -> list[str]:
         target = stack_home / stack_cs.COMPOSE_FILENAME
-        target.write_text(rendered, encoding="utf-8")
-        return StackManager._public_port_mappings(target)
-
-    def test_scalar_ports_value_is_ignored(self, stack_home: Path) -> None:
-        # `ports: 8080` parses as an int; iterating it raised TypeError and
-        # aborted `up()` and `daemon status` before any real work.
-        assert (
-            self._mappings(stack_home, "services:\n  memgraph:\n    ports: 8080\n")
-            == []
-        )
-
-    def test_string_ports_value_is_ignored(self, stack_home: Path) -> None:
-        # A bare string iterates per character, which is never a mapping list.
-        assert (
-            self._mappings(
-                stack_home, 'services:\n  memgraph:\n    ports: "8080:8080"\n'
-            )
-            == []
-        )
-
-    def test_valid_list_still_reports(self, stack_home: Path) -> None:
-        assert self._mappings(stack_home, PUBLIC_COMPOSE) == ["memgraph: 7687:7687"]
-
-    def test_invalid_utf8_file_is_ignored(self, stack_home: Path) -> None:
-        # UnicodeDecodeError is a ValueError, not an OSError, so it escaped
-        # the unreadable-file handling and crashed `daemon status` and the
-        # already-running start path with a traceback.
-        target = stack_home / stack_cs.COMPOSE_FILENAME
+        # Malformed YAML / ports / invalid UTF-8 never crash.
+        for bad in (
+            "services:\n  memgraph:\n    ports: 8080\n",
+            'services:\n  memgraph:\n    ports: "8080:8080"\n',
+        ):
+            target.write_text(bad, encoding="utf-8")
+            assert StackManager._public_port_mappings(target) == []
         target.write_bytes(b"services:\n  \xff\xfe broken\n")
         assert StackManager._public_port_mappings(target) == []
 
-
-class TestAlreadyRunningStackWarns:
-    """A stack that is already up must still warn about public ports (#1380).
-
-    `ensure_running` returns before `up()` when the stack is healthy, so the
-    only warning path never ran for exactly the long-lived installs that still
-    carry a pre-#1012 compose file.
-    """
-
-    def _running_manager(self, stack_home: Path, tmp_path: Path) -> StackManager:
-        return StackManager(
-            home=stack_home, package_compose=_make_compose_source(tmp_path)
-        )
-
-    def test_warns_when_already_up_with_public_ports(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        (stack_home / stack_cs.COMPOSE_FILENAME).write_text(
-            PUBLIC_COMPOSE, encoding="utf-8"
-        )
-        mgr = self._running_manager(stack_home, tmp_path)
-        with (
-            patch("codebase_rag.stack.manager.wait_for_memgraph", return_value=True),
-            patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
-            patch.object(mgr, "up") as mock_up,
+        # Public port variants warn; loopback/IPv6-loopback/long-form-loopback stay quiet.
+        for idx, (yaml_text, expect_warn, expect_substr) in enumerate(
+            [
+                (PUBLIC_COMPOSE, True, "ALL interfaces"),
+                (COMPOSE_PATH.read_text(encoding="utf-8"), False, ""),
+                (LOOPBACK_COMPOSE, False, ""),
+                (
+                    'services:\n  qdrant:\n    ports:\n      - "0.0.0.0:6333:6333"\n',
+                    True,
+                    "ALL interfaces",
+                ),
+                (
+                    'services:\n  qdrant:\n    ports:\n      - "[::]:6333:6333"\n',
+                    True,
+                    "ALL interfaces",
+                ),
+                (
+                    'services:\n  qdrant:\n    ports:\n      - "[::1]:6333:6333"\n',
+                    False,
+                    "",
+                ),
+                (
+                    'services:\n  qdrant:\n    ports:\n      - target: 6333\n        published: 6333\n        host_ip: "127.0.0.1"\n',
+                    False,
+                    "",
+                ),
+                (
+                    "services:\n  qdrant:\n    ports:\n      - target: 6333\n        published: 6333\n        host_ip: null\n",
+                    True,
+                    "ALL interfaces",
+                ),
+                (
+                    'services:\n  memgraph:\n    ports:\n      - "${CGR_STACK_BIND_HOST:-127.0.0.1}:7687:7687"\n'
+                    '  qdrant:\n    ports:\n      - "6333:6333"\n',
+                    True,
+                    "qdrant",
+                ),
+                (
+                    '# CGR_STACK_BIND_HOST comment\nservices:\n  qdrant:\n    ports:\n      - "6333:6333"\n',
+                    True,
+                    "ALL interfaces",
+                ),
+            ]
         ):
-            messages = _warnings_from(mgr.ensure_running)
-        mock_up.assert_not_called()
-        assert any("ALL interfaces" in message for message in messages), messages
+            home = tmp_path / f"h_{idx}"
+            home.mkdir()
+            (home / stack_cs.COMPOSE_FILENAME).write_text(yaml_text, encoding="utf-8")
+            mgr = StackManager(home=home, package_compose=COMPOSE_PATH)
+            msgs = _warnings_from(mgr.ensure_compose_file)
+            assert (
+                any(expect_substr in m for m in msgs) if expect_warn else msgs == []
+            ), (idx, msgs)
+            assert mgr.compose_file.read_text(encoding="utf-8") == yaml_text
 
-    def test_quiet_when_already_up_with_loopback_ports(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        (stack_home / stack_cs.COMPOSE_FILENAME).write_text(
-            LOOPBACK_COMPOSE, encoding="utf-8"
-        )
-        mgr = self._running_manager(stack_home, tmp_path)
-        with (
-            patch("codebase_rag.stack.manager.wait_for_memgraph", return_value=True),
-            patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
-        ):
-            assert _warnings_from(mgr.ensure_running) == []
-
-    def test_quiet_when_already_up_without_compose_file(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        # A stack can be reachable while the file is absent (deleted by the
-        # user, or containers started by other means); there is nothing to
-        # inspect and nothing to warn about.
-        mgr = self._running_manager(stack_home, tmp_path)
-        with (
-            patch("codebase_rag.stack.manager.wait_for_memgraph", return_value=True),
-            patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
-        ):
-            assert _warnings_from(mgr.ensure_running) == []
-
-
-class TestDaemonStatusWarns:
-    """`cgr daemon status` is what a user runs against an already-up stack, so
-    it must surface the public-port exposure too (#1380)."""
-
-    def _invoke_status(self, stack_home: Path, tmp_path: Path) -> list[str]:
-        mgr = StackManager(
-            home=stack_home, package_compose=_make_compose_source(tmp_path)
-        )
-        with (
-            patch("codebase_rag.stack.cli.StackManager", return_value=mgr),
-            patch("codebase_rag.stack.manager.wait_for_memgraph", return_value=True),
-            patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
-        ):
-            return _warnings_from(lambda: CliRunner().invoke(stack_cli.status_cmd, []))
-
-    def test_status_reports_public_ports(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        (stack_home / stack_cs.COMPOSE_FILENAME).write_text(
-            PUBLIC_COMPOSE, encoding="utf-8"
-        )
-        messages = self._invoke_status(stack_home, tmp_path)
-        assert any("ALL interfaces" in message for message in messages), messages
-
-    def test_status_is_quiet_for_loopback_file(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        (stack_home / stack_cs.COMPOSE_FILENAME).write_text(
-            LOOPBACK_COMPOSE, encoding="utf-8"
-        )
-        assert self._invoke_status(stack_home, tmp_path) == []
-
-    def test_status_is_quiet_without_compose_file(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        assert self._invoke_status(stack_home, tmp_path) == []
-
-
-class TestMaybeStartStackWarns:
-    """`_maybe_start_stack` in the main CLI short-circuits on a running stack
-    without going through `ensure_running`, so it needs its own warning call
-    (#1380)."""
-
-    @pytest.fixture
-    def _disable_stack_autostart(self) -> None:
-        # Override the conftest autouse mock of `_maybe_start_stack`: this
-        # class exercises the real function. Docker stays untouched because
-        # the manager and health checks are patched in `_invoke`.
-        return
-
-    def _invoke(self, stack_home: Path, tmp_path: Path) -> list[str]:
-        from codebase_rag.cli import _maybe_start_stack
-
-        mgr = StackManager(
-            home=stack_home, package_compose=_make_compose_source(tmp_path)
-        )
-        with (
-            patch("codebase_rag.cli.StackManager", return_value=mgr),
-            patch("codebase_rag.stack.manager.wait_for_memgraph", return_value=True),
-            patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
-        ):
-            return _warnings_from(_maybe_start_stack)
-
-    def test_warns_when_stack_already_running(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        (stack_home / stack_cs.COMPOSE_FILENAME).write_text(
-            PUBLIC_COMPOSE, encoding="utf-8"
-        )
-        messages = self._invoke(stack_home, tmp_path)
-        assert any("ALL interfaces" in message for message in messages), messages
-
-    def test_quiet_when_stack_already_running_with_loopback_file(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        (stack_home / stack_cs.COMPOSE_FILENAME).write_text(
-            LOOPBACK_COMPOSE, encoding="utf-8"
-        )
-        assert self._invoke(stack_home, tmp_path) == []
-
-
-def _memgraph_publishing(port: int, one_off: bool = False) -> str:
-    """`docker compose ps --format json` for a Memgraph publishing Bolt on `port`.
-
-    Compose prints a container's labels as one string; `docker compose run`
-    marks the containers it makes as one-off.
-    """
-    return json.dumps(
-        {
-            "Service": stack_cs.SERVICE_MEMGRAPH,
-            "Labels": (
-                f"com.docker.compose.oneoff={one_off},"
-                "com.docker.compose.project=cgr,"
-                f"com.docker.compose.service={stack_cs.SERVICE_MEMGRAPH}"
-            ),
-            "Publishers": [
-                {
-                    "URL": stack_cs.LOOPBACK_HOST,
-                    "TargetPort": stack_cs.MEMGRAPH_CONTAINER_BOLT_PORT,
-                    "PublishedPort": port,
-                    "Protocol": "tcp",
-                }
-            ],
-        }
-    )
+        # Already-running ensure_running, daemon status, and _maybe_start_stack all warn on public ports & stay quiet on loopback/absent.
+        src = _make_compose_source(tmp_path)
+        for content, should_warn in [
+            (PUBLIC_COMPOSE, True),
+            (LOOPBACK_COMPOSE, False),
+            (None, False),
+        ]:
+            home = tmp_path / f"entry_{should_warn}_{content is None}"
+            home.mkdir()
+            if content is not None:
+                (home / stack_cs.COMPOSE_FILENAME).write_text(content, encoding="utf-8")
+            mgr = StackManager(home=home, package_compose=src)
+            with (
+                patch(
+                    "codebase_rag.stack.manager.wait_for_memgraph", return_value=True
+                ),
+                patch("codebase_rag.stack.manager.wait_for_qdrant", return_value=True),
+                patch("codebase_rag.stack.cli.StackManager", return_value=mgr),
+                patch("codebase_rag.cli.StackManager", return_value=mgr),
+                patch.object(mgr, "up") as mock_up,
+            ):
+                m1 = _warnings_from(mgr.ensure_running)
+                m2 = _warnings_from(
+                    lambda: CliRunner().invoke(stack_cli.status_cmd, [])
+                )
+                m3 = _warnings_from(_maybe_start_stack)
+            mock_up.assert_not_called()
+            for msgs in (m1, m2, m3):
+                assert any("ALL interfaces" in m for m in msgs) is should_warn, msgs
 
 
 class TestImplicitStartKeepsRunningMemgraph:
-    """A start with another MEMGRAPH_PORT, such as one a repository's own .env
-    sets, ran `up -d`, and Compose recreated the shared Memgraph on that port,
-    taking it from every client of the old one (#3001). Only `cgr daemon up`
-    and `cgr daemon restart` may move it."""
-
     RUNNING_PORT = 7687
     REQUESTED_PORT = 7690
 
@@ -449,19 +316,7 @@ class TestImplicitStartKeepsRunningMemgraph:
 
     @pytest.fixture
     def _disable_stack_autostart(self) -> None:
-        # Override the conftest autouse mock of `_maybe_start_stack`, which
-        # one test here runs for real against a patched Compose.
         return
-
-    def _manager(self, stack_home: Path, tmp_path: Path) -> StackManager:
-        (stack_home / stack_cs.COMPOSE_FILENAME).write_text(
-            LOOPBACK_COMPOSE, encoding="utf-8"
-        )
-        return StackManager(
-            home=stack_home,
-            package_compose=_make_compose_source(tmp_path),
-            memgraph_port=self.REQUESTED_PORT,
-        )
 
     def _start(
         self,
@@ -470,10 +325,6 @@ class TestImplicitStartKeepsRunningMemgraph:
         action: Callable[[], StackStatus | None],
         published: int = REQUESTED_PORT,
     ) -> tuple[list[list[str]], Exception | None]:
-        """The `up` commands Compose was given while `action` ran, and its error.
-
-        Compose resolves the Memgraph port mapping to `published`.
-        """
         commands: list[list[str]] = []
         config = json.dumps(
             {
@@ -492,9 +343,7 @@ class TestImplicitStartKeepsRunningMemgraph:
             }
         )
 
-        def compose(
-            cmd: list[str], **_: bool | str | float | dict[str, str]
-        ) -> subprocess.CompletedProcess[str]:
+        def compose(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
             commands.append(cmd)
             if "ps" in cmd:
                 return _fake_subprocess_result(stdout=running_memgraph)
@@ -520,127 +369,99 @@ class TestImplicitStartKeepsRunningMemgraph:
                 error = e
         return [cmd for cmd in commands if "up" in cmd], error
 
-    def test_refuses_to_move_memgraph_running_on_another_port(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        mgr = self._manager(stack_home, tmp_path)
-
-        ups, error = self._start(
-            mgr, _memgraph_publishing(self.RUNNING_PORT), mgr.ensure_running
-        )
-
-        assert ups == []
-        assert isinstance(error, StackError)
-        assert str(self.RUNNING_PORT) in str(error)
-        assert str(self.REQUESTED_PORT) in str(error)
-        assert "MEMGRAPH_PORT" in str(error)
-        assert "cgr daemon restart" in str(error)
-
-    def test_refuses_when_compose_would_publish_another_port(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        # The app's own setting matches the running port, but MEMGRAPH_PORT
-        # is not in the environment Compose runs in, so Compose takes it from
-        # the .env beside the compose file, which moved on.
-        mgr = self._manager(stack_home, tmp_path)
-        mgr.memgraph_port = self.RUNNING_PORT
-
-        ups, error = self._start(
-            mgr,
-            _memgraph_publishing(self.RUNNING_PORT),
-            mgr.ensure_running,
-            published=self.REQUESTED_PORT,
-        )
-
-        assert ups == []
-        assert isinstance(error, StackError)
-        assert str(self.REQUESTED_PORT) in str(error)
-
-    def test_refuses_without_the_saved_compose_file(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        # A deleted file or a new CGR_HOME leaves the project's containers
-        # running, and `up` renders the file again for the same project.
-        mgr = self._manager(stack_home, tmp_path)
-        mgr.compose_file.unlink()
-
-        ups, error = self._start(
-            mgr, _memgraph_publishing(self.RUNNING_PORT), mgr.ensure_running
-        )
-
-        assert ups == []
-        assert isinstance(error, StackError)
-
-    def test_one_off_container_does_not_decide_the_port(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        # `docker compose run --service-ports memgraph` is not the stack's
-        # Memgraph, and `up -d` leaves it alone.
-        mgr = self._manager(stack_home, tmp_path)
-
-        ups, error = self._start(
-            mgr,
-            _memgraph_publishing(self.RUNNING_PORT, one_off=True),
-            mgr.ensure_running,
-        )
-
-        assert error is None
-        assert len(ups) == 1
-
-    def test_cgr_start_refuses_without_starting_compose(
+    def test_implicit_start_protects_running_memgraph_port_while_daemon_moves_it(
         self, stack_home: Path, tmp_path: Path
     ) -> None:
         from codebase_rag.cli import _maybe_start_stack
 
-        mgr = self._manager(stack_home, tmp_path)
-
-        with patch("codebase_rag.cli.StackManager", return_value=mgr):
-            ups, error = self._start(
-                mgr, _memgraph_publishing(self.RUNNING_PORT), _maybe_start_stack
+        def _ps(port: int, one_off: bool = False) -> str:
+            return json.dumps(
+                {
+                    "Service": stack_cs.SERVICE_MEMGRAPH,
+                    "Labels": f"com.docker.compose.oneoff={one_off},com.docker.compose.project=cgr",
+                    "Publishers": [
+                        {
+                            "URL": stack_cs.LOOPBACK_HOST,
+                            "TargetPort": stack_cs.MEMGRAPH_CONTAINER_BOLT_PORT,
+                            "PublishedPort": port,
+                            "Protocol": "tcp",
+                        }
+                    ],
+                }
             )
 
-        assert ups == []
-        assert isinstance(error, typer.Exit)
-        assert error.exit_code == 1
+        def _mgr(
+            port: int = self.REQUESTED_PORT, keep_file: bool = True
+        ) -> StackManager:
+            if keep_file:
+                (stack_home / stack_cs.COMPOSE_FILENAME).write_text(
+                    LOOPBACK_COMPOSE, encoding="utf-8"
+                )
+            elif (stack_home / stack_cs.COMPOSE_FILENAME).exists():
+                (stack_home / stack_cs.COMPOSE_FILENAME).unlink()
+            return StackManager(
+                home=stack_home,
+                package_compose=_make_compose_source(tmp_path),
+                memgraph_port=port,
+            )
 
-    def test_starts_when_memgraph_runs_on_the_configured_port(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        # Its container runs where the settings say, as while it starts or
-        # with Qdrant down, so `up -d` leaves it as it is.
-        mgr = self._manager(stack_home, tmp_path)
-
-        ups, error = self._start(
-            mgr, _memgraph_publishing(self.REQUESTED_PORT), mgr.ensure_running
+        # Refuses moving a Memgraph running on another port (including compose-published drift, missing file, and _maybe_start_stack).
+        ups, err = self._start(_mgr(), _ps(self.RUNNING_PORT), _mgr().ensure_running)
+        assert ups == [] and isinstance(err, StackError)
+        assert all(
+            tok in str(err)
+            for tok in (
+                str(self.RUNNING_PORT),
+                str(self.REQUESTED_PORT),
+                "MEMGRAPH_PORT",
+                "cgr daemon restart",
+            )
         )
 
-        assert error is None
-        assert len(ups) == 1
+        m_same = _mgr(port=self.RUNNING_PORT)
+        ups, err = self._start(
+            m_same,
+            _ps(self.RUNNING_PORT),
+            m_same.ensure_running,
+            published=self.REQUESTED_PORT,
+        )
+        assert (
+            ups == []
+            and isinstance(err, StackError)
+            and str(self.REQUESTED_PORT) in str(err)
+        )
 
-    def test_starts_when_memgraph_is_not_running(
-        self, stack_home: Path, tmp_path: Path
-    ) -> None:
-        mgr = self._manager(stack_home, tmp_path)
+        m_nofile = _mgr(keep_file=False)
+        ups, err = self._start(
+            m_nofile, _ps(self.RUNNING_PORT), m_nofile.ensure_running
+        )
+        assert ups == [] and isinstance(err, StackError)
 
-        ups, error = self._start(mgr, "", mgr.ensure_running)
+        m_cli = _mgr()
+        with patch("codebase_rag.cli.StackManager", return_value=m_cli):
+            ups, err = self._start(m_cli, _ps(self.RUNNING_PORT), _maybe_start_stack)
+        assert ups == [] and isinstance(err, typer.Exit) and err.exit_code == 1
 
-        assert error is None
-        assert len(ups) == 1
+        # Allows starting when one-off container, same port, or no container running.
+        for ps_out in (
+            _ps(self.RUNNING_PORT, one_off=True),
+            _ps(self.REQUESTED_PORT),
+            "",
+        ):
+            m = _mgr()
+            ups, err = self._start(m, ps_out, m.ensure_running)
+            assert err is None and len(ups) == 1
 
-    @pytest.mark.parametrize("command", ["up", "restart"])
-    def test_daemon_command_moves_it_deliberately(
-        self, stack_home: Path, tmp_path: Path, command: str
-    ) -> None:
-        mgr = self._manager(stack_home, tmp_path)
-        results: list[Result] = []
-
-        with patch.object(stack_cli, "StackManager", return_value=mgr):
-            ups, _ = self._start(
-                mgr,
-                _memgraph_publishing(self.RUNNING_PORT),
-                lambda: results.append(CliRunner().invoke(stack_cli.cli, [command])),
-            )
-
-        (result,) = results
-        assert result.exit_code == 0, result.output
-        assert len(ups) == 1
+        # Explicit `cgr daemon up` and `cgr daemon restart` move Memgraph deliberately.
+        for command in ("up", "restart"):
+            m = _mgr()
+            results: list[Result] = []
+            with patch.object(stack_cli, "StackManager", return_value=m):
+                ups, _ = self._start(
+                    m,
+                    _ps(self.RUNNING_PORT),
+                    lambda cmd=command: results.append(
+                        CliRunner().invoke(stack_cli.cli, [cmd])
+                    ),
+                )
+            assert results[0].exit_code == 0 and len(ups) == 1

@@ -1,10 +1,6 @@
-# TypeScript 5's `compilerOptions.customConditions` is how a library points
-# its own imports at SOURCE rather than build output (the "live types" setup):
-# the manifest lists a private condition first (`"@zod/source":
-# "./src/v4/index.ts"`) and the package's tsconfig names it. Only `import` /
-# `module` / `default` were selectable, so a self-import (`import * as z from
-# "zod/v4"`) took the `import` build artefact, which the repo does not hold,
-# and became an ExternalModule with no CALLS (issue #2935).
+# TypeScript 5's `compilerOptions.customConditions` resolves live-types self-imports
+# to source, honours `extends` and manifest key order, and scopes strictly to
+# governed directories (issue #2935).
 from __future__ import annotations
 
 import json
@@ -23,6 +19,7 @@ _CALLER = (
     "export function testObject() {\n\treturn z.object({});\n}\n"
 )
 _CONDITION = "@mylib/source"
+_TEST_MODULE = "repo.packages.mylib.src.v4.tests.object.test"
 
 
 def _exports(*keys: tuple[str, str]) -> str:
@@ -51,19 +48,21 @@ def _tsconfig(**options: object) -> str:
     )
 
 
-def _run(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str, str, str]]:
+def _run(
+    tmp_path: Path, name: str, files: dict[str, str]
+) -> set[tuple[str, str, str, str]]:
     parsers, queries = load_parsers()
     if "typescript" not in parsers:
         pytest.skip("typescript parser not available")
-    root = tmp_path / "repo"
-    root.mkdir()
-    files = {
+    root = tmp_path / name / "repo"
+    root.mkdir(parents=True)
+    all_files = {
         "package.json": json.dumps(
             {"name": "root", "private": True, "workspaces": ["packages/*"]}
         ),
         **files,
     }
-    for rel, content in files.items():
+    for rel, content in all_files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
@@ -89,12 +88,10 @@ def _imports(rels: set[tuple[str, str, str, str]], src: str) -> set[tuple[str, s
     }
 
 
-_TEST_MODULE = "repo.packages.mylib.src.v4.tests.object.test"
-
-
-def test_custom_condition_resolves_a_self_import_to_source(tmp_path: Path) -> None:
-    rels = _run(
+def test_custom_condition_direct_extends_and_manifest_order(tmp_path: Path) -> None:
+    direct = _run(
         tmp_path,
+        "direct",
         {
             "packages/mylib/package.json": _SOURCE_FIRST,
             "packages/mylib/tsconfig.json": _tsconfig(customConditions=[_CONDITION]),
@@ -102,18 +99,16 @@ def test_custom_condition_resolves_a_self_import_to_source(tmp_path: Path) -> No
             "packages/mylib/src/v4/tests/object.test.ts": _CALLER,
         },
     )
-    calls = _calls(rels, "object.test.testObject")
-    assert "repo.packages.mylib.src.v4.index.object" in calls, calls
-    imports = _imports(rels, _TEST_MODULE)
-    assert ("Module", "repo.packages.mylib.src.v4.index") in imports, imports
-    assert not any(label == "ExternalModule" for label, _ in imports), imports
+    assert "repo.packages.mylib.src.v4.index.object" in _calls(
+        direct, "object.test.testObject"
+    )
+    imports = _imports(direct, _TEST_MODULE)
+    assert ("Module", "repo.packages.mylib.src.v4.index") in imports
+    assert not any(label == "ExternalModule" for label, _ in imports)
 
-
-def test_custom_condition_inherited_through_extends(tmp_path: Path) -> None:
-    # The condition is declared once in a shared base config the package
-    # config extends, as zod's packages do.
-    rels = _run(
+    extended = _run(
         tmp_path,
+        "extends",
         {
             "tsconfig.base.json": _tsconfig(customConditions=[_CONDITION]),
             "packages/mylib/package.json": _SOURCE_FIRST,
@@ -124,34 +119,13 @@ def test_custom_condition_inherited_through_extends(tmp_path: Path) -> None:
             "packages/mylib/src/v4/tests/object.test.ts": _CALLER,
         },
     )
-    calls = _calls(rels, "object.test.testObject")
-    assert "repo.packages.mylib.src.v4.index.object" in calls, calls
-
-
-def test_condition_applies_only_where_its_tsconfig_governs(tmp_path: Path) -> None:
-    # `app` has its own tsconfig without the condition: tsc resolves its
-    # import to the build output, which this repo does not hold.
-    rels = _run(
-        tmp_path,
-        {
-            "packages/mylib/package.json": _SOURCE_FIRST,
-            "packages/mylib/tsconfig.json": _tsconfig(customConditions=[_CONDITION]),
-            "packages/mylib/src/v4/index.ts": _INDEX,
-            "packages/app/package.json": json.dumps({"name": "app"}),
-            "packages/app/tsconfig.json": _tsconfig(),
-            "packages/app/src/main.ts": _CALLER,
-        },
+    assert "repo.packages.mylib.src.v4.index.object" in _calls(
+        extended, "object.test.testObject"
     )
-    calls = _calls(rels, "main.testObject")
-    assert "repo.packages.mylib.src.v4.index.object" not in calls, calls
 
-
-def test_manifest_order_still_decides_between_selectable_keys(
-    tmp_path: Path,
-) -> None:
-    # `import` precedes the custom condition here, so it wins, as in tsc.
-    rels = _run(
+    ordered = _run(
         tmp_path,
+        "order",
         {
             "packages/mylib/package.json": _exports(
                 ("import", "./src/v4/legacy.ts"),
@@ -163,44 +137,29 @@ def test_manifest_order_still_decides_between_selectable_keys(
             "packages/mylib/src/v4/tests/object.test.ts": _CALLER,
         },
     )
-    calls = _calls(rels, "object.test.testObject")
-    assert "repo.packages.mylib.src.v4.legacy.object" in calls, calls
-    assert "repo.packages.mylib.src.v4.index.object" not in calls, calls
+    ord_calls = _calls(ordered, "object.test.testObject")
+    assert "repo.packages.mylib.src.v4.legacy.object" in ord_calls
+    assert "repo.packages.mylib.src.v4.index.object" not in ord_calls
 
 
-def test_dotted_sibling_file_is_not_governed_by_the_package_config(
+def test_custom_condition_scoping_excludes_sibling_packages_files_and_dirs(
     tmp_path: Path,
 ) -> None:
-    # `packages/mylib.test.ts` sits beside `packages/mylib/`, not inside it.
-    # Its qualified name (`packages.mylib.test`) still starts with the
-    # config's `packages.mylib.` key, so the match must be on directories.
     rels = _run(
         tmp_path,
+        "scoping",
         {
             "packages/mylib/package.json": _SOURCE_FIRST,
             "packages/mylib/tsconfig.json": _tsconfig(customConditions=[_CONDITION]),
             "packages/mylib/src/v4/index.ts": _INDEX,
+            "packages/app/package.json": json.dumps({"name": "app"}),
+            "packages/app/tsconfig.json": _tsconfig(),
+            "packages/app/src/main.ts": _CALLER,
             "packages/mylib.test.ts": _CALLER,
+            "packages/mylib.extra/extra.ts": _CALLER,
         },
     )
-    calls = _calls(rels, "mylib.test.testObject")
-    assert "repo.packages.mylib.src.v4.index.object" not in calls, calls
-
-
-def test_dotted_sibling_directory_is_not_governed_by_the_package_config(
-    tmp_path: Path,
-) -> None:
-    # `packages/mylib.extra/` is a sibling of `packages/mylib/` with no config
-    # of its own. Joined with dots the two directories share a prefix, so the
-    # match must be on whole path segments.
-    rels = _run(
-        tmp_path,
-        {
-            "packages/mylib/package.json": _SOURCE_FIRST,
-            "packages/mylib/tsconfig.json": _tsconfig(customConditions=[_CONDITION]),
-            "packages/mylib/src/v4/index.ts": _INDEX,
-            "packages/mylib.extra/main.ts": _CALLER,
-        },
-    )
-    calls = _calls(rels, "main.testObject")
-    assert "repo.packages.mylib.src.v4.index.object" not in calls, calls
+    for caller in ("main.testObject", "mylib.test.testObject", "extra.testObject"):
+        assert "repo.packages.mylib.src.v4.index.object" not in _calls(rels, caller), (
+            caller
+        )

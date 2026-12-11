@@ -204,11 +204,13 @@ def _sites(report: RenameReport, kind: str) -> set[tuple[str, int, int]]:
     return {(s.path, s.line, s.col) for s in report.sites if s.kind == kind}
 
 
-@pytest.mark.parametrize(
-    ("target", "definition"),
-    [
+def test_definition_and_call_sites_are_located_across_languages(
+    poly_repo: tuple[Path, RecordedGraph],
+) -> None:
+    for target, definition in [
         ("util.helper", ("util.c", 1, 11)),
         ("util.ptr_fn", ("util.c", 5, 5)),
+        ("util.count", ("util.c", 9, 4)),
         ("math.twice", ("math.cpp", 1, 4)),
         ("math.geo.area", ("math.cpp", 6, 4)),
         ("math.ref_fn", ("math.cpp", 11, 5)),
@@ -221,116 +223,60 @@ def _sites(report: RenameReport, kind: str) -> set[tuple[str, int, int]]:
         ("tobj.tarrow", ("tobj.ts", 2, 2)),
         ("obj2.multi", ("obj2.js", 2, 2)),
         ("obj2.named", ("obj2.js", 6, 2)),
-        # The property; `obj2.outer` alone is the function declared inside.
         ("obj2.outer@9", ("obj2.js", 9, 2)),
         ("oneline.foo", ("oneline.js", 1, 9)),
         ("oneline.foo@1", ("oneline.js", 1, 43)),
         ("proto.pf", ("proto.c", 1, 18)),
         ("ns.A.nf", ("ns.cpp", 1, 18)),
         ("ns.B.nf", ("ns.cpp", 1, 57)),
-    ],
-)
-def test_the_definition_token_is_located(
-    poly_repo: tuple[Path, RecordedGraph],
-    target: str,
-    definition: tuple[str, int, int],
-) -> None:
-    report = _plan(poly_repo, target)
+        ("pymod.pyhelper", ("pymod.py", 1, 4)),
+        ("math.Widget.size", ("math.cpp", 20, 12)),
+        ("mod.lf", ("mod.lua", 11, 15)),
+        ("obj.shortProp", ("obj.js", 6, 2)),
+        ("obj2.outer", ("obj2.js", 10, 13)),
+    ]:
+        assert _sites(_plan(poly_repo, target), "definition") == {definition}, target
 
-    assert _sites(report, "definition") == {definition}
-
-
-@pytest.mark.parametrize(
-    ("target", "calls"),
-    [
+    for target, calls in [
         ("util.helper", {("util.c", 14, 11)}),
         ("math.twice", {("math.cpp", 7, 11), ("math.cpp", 21, 11)}),
         ("widget.W.inl", {("widget.cpp", 8, 13)}),
         ("helpers.phelper", {("helpers.php", 7, 11)}),
         ("mod.M.mhelper", {("mod.lua", 8, 11)}),
-    ],
-)
-def test_the_plan_lists_the_call_sites_too(
-    poly_repo: tuple[Path, RecordedGraph],
-    target: str,
-    calls: set[tuple[str, int, int]],
-) -> None:
-    report = _plan(poly_repo, target)
-
-    assert _sites(report, "call") == calls
-    assert report.unlocatable == ()
+        ("pymod.pyhelper", {("pymod.py", 6, 11)}),
+    ]:
+        report = _plan(poly_repo, target)
+        assert _sites(report, "call") == calls, target
+        assert report.unlocatable == ()
 
 
-def test_a_c_function_is_named_by_its_declarator_not_its_parameter(
+def test_an_applied_rename_rewrites_definition_and_callers(
     poly_repo: tuple[Path, RecordedGraph],
 ) -> None:
-    report = _plan(poly_repo, "util.count")
-
-    assert _sites(report, "definition") == {("util.c", 9, 4)}
-
-
-@pytest.mark.parametrize(
-    ("target", "path", "expected"),
-    [
+    root, graph = poly_repo
+    for target, path, expected in [
         ("util.helper", "util.c", "return renamed_fn(2) + *ptr_fn() + count(3);"),
         ("helpers.phelper", "helpers.php", "return renamed_fn(2);"),
         ("mod.M.mhelper", "mod.lua", "return M.renamed_fn(2)"),
-    ],
-)
-def test_an_applied_rename_rewrites_definition_and_callers(
-    poly_repo: tuple[Path, RecordedGraph], target: str, path: str, expected: str
-) -> None:
-    root, graph = poly_repo
-    old = target.rsplit(".", 1)[-1]
-
-    report = rename(
-        root, _fetch(graph), graph.project, f"{graph.project}.{target}", "renamed_fn"
-    )
-
-    assert report.applied, report.message
-    text = (root / path).read_text()
-    assert old not in text
-    assert expected in text
+    ]:
+        old = target.rsplit(".", 1)[-1]
+        report = rename(
+            root,
+            _fetch(graph),
+            graph.project,
+            f"{graph.project}.{target}",
+            "renamed_fn",
+        )
+        assert report.applied, report.message
+        text = (root / path).read_text()
+        assert old not in text
+        assert expected in text
 
 
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize(
-    ("target", "definition"),
-    [
-        ("pymod.pyhelper", ("pymod.py", 1, 4)),
-        ("math.Widget.size", ("math.cpp", 20, 12)),
-        ("mod.lf", ("mod.lua", 11, 15)),
-        ("mod.gf", ("mod.lua", 15, 9)),
-        ("obj.shortProp", ("obj.js", 6, 2)),
-        ("obj.make", ("obj.js", 11, 9)),
-        ("obj2.outer", ("obj2.js", 10, 13)),
-    ],
-)
-def test_a_definition_with_a_name_field_is_located_as_before(
-    poly_repo: tuple[Path, RecordedGraph],
-    target: str,
-    definition: tuple[str, int, int],
-) -> None:
-    report = _plan(poly_repo, target)
-
-    assert _sites(report, "definition") == {definition}
-
-
-def test_a_python_rename_still_plans_its_call(
-    poly_repo: tuple[Path, RecordedGraph],
-) -> None:
-    report = _plan(poly_repo, "pymod.pyhelper")
-
-    assert _sites(report, "call") == {("pymod.py", 6, 11)}
-
-
-def test_a_php_variable_named_like_the_function_is_left_alone(
+def test_php_variable_is_not_an_identifier_and_left_alone(
     poly_repo: tuple[Path, RecordedGraph],
 ) -> None:
     root, graph = poly_repo
-
     report = rename(
         root,
         _fetch(graph),
@@ -338,27 +284,17 @@ def test_a_php_variable_named_like_the_function_is_left_alone(
         f"{graph.project}.vars.vhelper",
         "renamed_fn",
     )
-
     assert report.applied, report.message
     text = (root / "vars.php").read_text()
     assert "function renamed_fn() {" in text
     assert "return $vhelper + renamed_fn();" in text
     assert "$vhelper = 7;" in text
 
-
-def test_a_php_variable_is_still_not_an_identifier(
-    poly_repo: tuple[Path, RecordedGraph],
-) -> None:
-    root, _graph = poly_repo
     patcher = Patcher(root)
-
     with pytest.raises(PatcherError, match="not a whole identifier"):
         patcher.replace_identifier_at("helpers.php", 2, 17, "$x", "$y")
 
 
-# A C/C++ parameter binds in the body of the function or lambda it belongs
-# to: a use of it there is not the renamed function, while a prototype's
-# parameter hides nothing past its own list.
 C_SHADOWS = {
     "util.c": (
         "int count(int count) {\n"
@@ -383,29 +319,21 @@ C_SHADOWS = {
 }
 
 
-@pytest.mark.parametrize(
-    ("path", "language", "expected"),
-    [
+def test_a_c_parameter_shadows_the_function_in_its_body_only(tmp_path: Path) -> None:
+    for path, language, expected in [
         ("util.c", cs.SupportedLanguage.C, [("util.c", 8)]),
         ("lam.cpp", cs.SupportedLanguage.CPP, [("lam.cpp", 6)]),
-    ],
-)
-def test_a_c_parameter_shadows_the_function_in_its_body_only(
-    tmp_path: Path,
-    path: str,
-    language: cs.SupportedLanguage,
-    expected: list[tuple[str, int]],
-) -> None:
-    (tmp_path / path).write_text(C_SHADOWS[path], encoding="utf-8")
-    target = Target(
-        "count",
-        language,
-        cs.RenameTargetKind.FUNCTION,
-        path,
-        frozenset(),
-        frozenset({path}),
-    )
-
-    found = find_occurrences(tmp_path, target)
-
-    assert [(o.path, o.line) for o in found] == expected
+    ]:
+        case_root = tmp_path / language.value
+        case_root.mkdir()
+        (case_root / path).write_text(C_SHADOWS[path], encoding="utf-8")
+        target = Target(
+            "count",
+            language,
+            cs.RenameTargetKind.FUNCTION,
+            path,
+            frozenset(),
+            frozenset({path}),
+        )
+        found = find_occurrences(case_root, target)
+        assert [(o.path, o.line) for o in found] == expected

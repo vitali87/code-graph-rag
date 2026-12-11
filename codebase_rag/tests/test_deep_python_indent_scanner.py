@@ -121,19 +121,12 @@ def _calls(tmp_path: Path, depth: int) -> list[list[str]]:
     return calls
 
 
-def test_indexing_python_nested_past_the_scanner_buffer_completes(
-    tmp_path: Path,
-) -> None:
+def test_deep_python_indexing_and_direct_parsing_survive(tmp_path: Path) -> None:
     shallow = _calls(tmp_path, SHALLOW)
     assert shallow == [["a.after", "a.other"], ["a.before", "a.helper"]]
-
     assert _calls(tmp_path, DEEP) == shallow
 
-
-def test_the_loaders_python_parser_survives_the_deep_source() -> None:
-    # The editing tools parse with `load_parsers()`'s parser directly.
     result = _run(_PARSE, stdin=_nested(DEEP, 'print("deep")').encode())
-
     assert result.returncode == 0, result.stderr.decode(errors="replace")[-3000:]
     assert result.stdout.decode().split() == ["parsed"]
 
@@ -144,79 +137,47 @@ def _package_language() -> Language:
     return Language(tree_sitter_python.language())
 
 
-@pytest.mark.parametrize(
-    "source",
-    [
+def test_bounded_scanner_parity_and_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tree_sitter_python
+
+    # Below buffer limit, bounded grammar matches upstream package grammar exactly.
+    parser = load_parsers()[0][cs.SupportedLanguage.PYTHON]
+    pkg_lang = _package_language()
+    pkg_parser = Parser(pkg_lang)
+    for source in (
         _module(SHALLOW),
-        # Just short of the levels the runtime can keep with a string open:
-        # nothing to cut, so nothing may change.
         _nested(509, 'print("deep")'),
         'x = f"{y!r:>{w}}" + """a\n  b""" + rb"\\d"\n',
         "class A:\n\tdef f(self):\n\t\treturn [\n  1]\n",
-    ],
-    ids=["module", "509-levels", "strings", "tabs-and-brackets"],
-)
-def test_the_bounded_grammar_parses_as_the_package_does(source: str) -> None:
-    # Negative: below the buffer's end the copy is the grammar itself.
-    parser = load_parsers()[0][cs.SupportedLanguage.PYTHON]
-    bounded = parser.parse(source.encode()).root_node
-    package = Parser(_package_language()).parse(source.encode()).root_node
+    ):
+        bounded = parser.parse(source.encode()).root_node
+        package = pkg_parser.parse(source.encode()).root_node
+        assert str(bounded) == str(package)
+        assert bounded.has_error == package.has_error
 
-    assert str(bounded) == str(package)
-    assert bounded.has_error == package.has_error
+    # Loader uses bounded copy with identical grammar fingerprint.
+    language = parser.language
+    assert language is not None and language != pkg_lang
+    assert crate_grammars.grammar_fingerprint(
+        language
+    ) == crate_grammars.grammar_fingerprint(pkg_lang)
 
-
-def test_the_loader_parses_python_with_the_bounded_copy() -> None:
-    language = load_parsers()[0][cs.SupportedLanguage.PYTHON].language
-
-    assert language is not None
-    assert language != _package_language()
-    assert crate_grammars.grammar_fingerprint(language) == (
-        crate_grammars.grammar_fingerprint(_package_language())
-    )
-
-
-def test_an_extension_without_the_bound_keeps_the_package_grammar(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import tree_sitter_python
-
+    # Extension without bounded_scanner or declining returns package grammar untouched.
     class _OldExtension:
         pass
-
-    monkeypatch.setattr(crate_grammars, "rust_extension", _OldExtension)
-    loader = crate_grammars.bounded_scanner_loader(tree_sitter_python.language)
-
-    assert loader is not None
-    assert Language(loader()) == _package_language()
-
-
-def test_a_grammar_the_extension_cannot_bound_is_kept(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Negative: the extension declines (another ABI, no scanner), so the
-    # package's grammar is used as it is.
-    import tree_sitter_python
 
     class _DecliningExtension:
         @staticmethod
         def bounded_scanner(_language: Language) -> None:
             return None
 
-    monkeypatch.setattr(crate_grammars, "rust_extension", _DecliningExtension)
-    loader = crate_grammars.bounded_scanner_loader(tree_sitter_python.language)
+    for ext in (_OldExtension, _DecliningExtension):
+        with monkeypatch.context() as mp:
+            mp.setattr(crate_grammars, "rust_extension", ext)
+            loader = crate_grammars.bounded_scanner_loader(tree_sitter_python.language)
+            assert loader is not None and Language(loader()) == pkg_lang
 
-    assert loader is not None
-    assert Language(loader()) == _package_language()
-
-
-def test_the_extension_declines_a_language_handed_out_as_an_int() -> None:
-    # Old bindings returned the language's address; there is no capsule to
-    # read a grammar from, so the loader must keep what it was given.
+    # Integer address (non-capsule) and None loader fallbacks.
     bound = getattr(rust_extension(), cs.EG_RUST_BOUNDED_SCANNER)
-
     assert bound(42) is None
-
-
-def test_no_loader_stays_no_loader() -> None:
     assert crate_grammars.bounded_scanner_loader(None) is None

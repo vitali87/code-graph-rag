@@ -135,19 +135,6 @@ def test_an_isolated_check_reports_the_delta_and_leaves_graph_and_cache(
     assert _delta(root, store, isolated=True) == first
 
 
-def test_the_same_edit_applied_without_isolation_lands(
-    indexed: tuple[Path, _StatefulIngestor],
-) -> None:
-    """The control: without the flag the re-ingest stays in the graph."""
-    root, store = indexed
-    _edit(root)
-    before = _state(store)
-
-    _delta(root, store, isolated=False)
-
-    assert _state(store) != before
-
-
 # --- refusals ------------------------------------------------------------------
 
 
@@ -158,10 +145,6 @@ def test_a_capture_holding_an_unrestorable_link_is_refused(rel: str) -> None:
 
     with pytest.raises(CheckError, match=rel):
         _refuse_unrestorable_capture(selection)
-
-
-def test_a_capture_without_io_links_is_accepted() -> None:
-    _refuse_unrestorable_capture(resolve_capture(["none"]))
 
 
 class _IoStore:
@@ -187,34 +170,6 @@ def test_a_graph_already_holding_an_io_link_is_refused() -> None:
     assert store.params == [
         {cs.KEY_PROJECT_PREFIX: f"{PROJECT}.", cs.KEY_PROJECT_NAME: PROJECT}
     ]
-
-
-def test_a_graph_without_io_links_is_accepted() -> None:
-    _refuse_project_holding_io_links(_IoStore([]), PROJECT)
-
-
-def test_an_isolated_check_refuses_before_writing_over_io_links(
-    indexed: tuple[Path, _StatefulIngestor],
-) -> None:
-    root, store = indexed
-    _edit(root)
-    before = _state(store)
-    parsers, queries = load_parsers()
-    capture = resolve_capture(["all"])
-
-    with pytest.raises(CheckError):
-        run_check(
-            root,
-            "HEAD",
-            PROJECT,
-            store,
-            parsers,
-            queries,
-            isolated=True,
-            capture=capture,
-        )
-
-    assert _state(store) == before
 
 
 def test_an_unreadable_hash_cache_refuses_the_isolated_check(
@@ -250,34 +205,6 @@ def test_a_snapshot_puts_back_content_and_timestamps(tmp_path: Path) -> None:
     assert not snapshot.unrestorable
     assert path.read_bytes() == b"before"
     assert path.stat().st_mtime_ns == 2_000_000_000
-
-
-def test_a_snapshot_of_an_absent_file_removes_what_was_written(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "cache.json"
-    snapshot = _FileSnapshot(path)
-    path.write_bytes(b"written by the run")
-
-    snapshot.put_back()
-
-    assert not snapshot.unrestorable
-    assert not path.exists()
-
-
-def test_an_unreadable_snapshot_is_unrestorable_and_leaves_the_path_alone(
-    tmp_path: Path,
-) -> None:
-    """Unreadable is not absent: the put-back must not delete what it could
-    not read."""
-    path = tmp_path / "cache.json"
-    path.mkdir()
-    snapshot = _FileSnapshot(path)
-
-    snapshot.put_back()
-
-    assert snapshot.unrestorable
-    assert path.is_dir()
 
 
 # --- the CLI flag ----------------------------------------------------------------

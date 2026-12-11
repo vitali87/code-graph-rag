@@ -104,58 +104,35 @@ def test_parse_payload_reads_call_and_external_sections() -> None:
     assert facts.checked_files == {"a.go", "b.go"}
     assert facts.compared_types == {("a.go", 9, 5)}
 
-
-def test_parse_payload_without_sections_yields_empty_facts() -> None:
-    # An older tool build (stale cached binary) may emit no section; all three
-    # families must default to empty instead of raising.
-    facts = _parse_payload(json.dumps({}))
-    assert facts is not None
-    assert facts.call_sites == {}
-    assert facts.external_sites == set()
-    assert facts.implements == []
-    # No file listed is no file type-checked: every pair keeps the fallback.
-    assert facts.checked_files == frozenset()
-    assert facts.compared_types == frozenset()
-
-
-def test_parse_payload_with_a_malformed_checked_file_signals_failure() -> None:
+    # Empty object defaults all families to empty; malformed or non-JSON
+    # payloads signal failure with None (#1462).
+    empty = _parse_payload(json.dumps({}))
+    assert empty is not None
+    assert empty.call_sites == {}
+    assert empty.external_sites == set()
+    assert empty.implements == []
+    assert empty.checked_files == frozenset()
+    assert empty.compared_types == frozenset()
     assert _parse_payload(json.dumps({"checked": ["a.go", 7]})) is None
-
-
-def test_parse_payload_with_a_malformed_compared_type_signals_failure() -> None:
     assert _parse_payload(json.dumps({"compared": [{"file": "a.go"}]})) is None
-
-
-def test_parse_payload_non_json_signals_failure() -> None:
-    # None, not empty facts: empty is the answer for a module the tool
-    # analysed and found nothing in, so reusing it for a contract violation
-    # made the two indistinguishable and the degradation invisible (#1462).
-    # The behaviour this originally guarded -- degrade rather than crash --
-    # is unchanged; only the signal is now distinguishable.
     assert _parse_payload("panic: boom\n") is None
 
 
-def test_go_frontend_is_registered() -> None:
+def test_go_frontend_is_registered(tmp_path: Path) -> None:
     frontend = FRONTENDS.get(cs.SupportedLanguage.GO)
     assert frontend is not None
     assert frontend.language == cs.SupportedLanguage.GO
     assert isinstance(frontend, LanguageFrontend)
     assert isinstance(frontend.available(), bool)
 
-
-def test_find_go_module_discovers_gomod(tmp_path: Path) -> None:
+    instance = GoFrontend()
     assert find_go_module(tmp_path) is None
+    assert instance.applies(tmp_path) is False
     (tmp_path / "go.mod").write_text("module example.com/x\n\ngo 1.23\n")
     found = find_go_module(tmp_path)
     assert found is not None
     assert found.name == "go.mod"
-
-
-def test_applies_requires_a_go_module(tmp_path: Path) -> None:
-    frontend = GoFrontend()
-    assert frontend.applies(tmp_path) is False
-    (tmp_path / "go.mod").write_text("module example.com/x\n\ngo 1.23\n")
-    assert frontend.applies(tmp_path) is True
+    assert instance.applies(tmp_path) is True
 
 
 def test_adapter_maps_go_facts_to_semantic_facts() -> None:
@@ -172,17 +149,12 @@ def test_adapter_maps_go_facts_to_semantic_facts() -> None:
         "Handle", "b.go", 3, 4
     )
     assert adapted.external_sites == {("a.go", 11, 8, "Println")}
-    # GoImplements maps 1:1 onto the generic implements_pairs family.
     assert adapted.implements_pairs == [ImplementsPair("a.go", 9, 5, "b.go", 5, 5)]
     assert adapted.checked_files == {"a.go", "b.go"}
     assert adapted.compared_types == {("a.go", 9, 5)}
-    # The Go frontend leaves the C#-specific families empty.
     assert adapted.base_kinds == {}
     assert adapted.partial_groups == []
     assert adapted.query_calls == []
-
-
-def test_adapter_of_empty_facts_is_empty() -> None:
     assert _adapt_go_semantic_facts(GoSemanticFacts({}, set(), [])).is_empty()
 
 
@@ -198,9 +170,6 @@ def test_gotypes_tool_emits_call_and_external_facts(tmp_path: Path) -> None:
     go = shutil.which("go")
     if go is None:
         pytest.skip("go toolchain not available")
-    # Probe the build explicitly: an offline/deps-missing failure is a legitimate
-    # environment skip, but once the tool builds the fixture ALWAYS contains
-    # Hello and Println, so empty facts below are a real regression, not a skip.
     if _build_tool(go) is None:
         pytest.skip("gotypes tool could not build in this environment")
     (tmp_path / "go.mod").write_text("module example.com/fix\n\ngo 1.23\n")
@@ -208,8 +177,6 @@ def test_gotypes_tool_emits_call_and_external_facts(tmp_path: Path) -> None:
 
     facts = run_go_frontend(tmp_path)
 
-    # The call site is on the unique multibyte ("café") line; the target is the
-    # method declaration ("Hello() string" appears only there).
     call_line = next(
         i for i, line in enumerate(_FIXTURE.splitlines(), 1) if "café" in line
     )
@@ -248,12 +215,6 @@ func main() {
     "one_go_helper_per_session", "fingerprint_inputs_once_per_session"
 )
 def test_gotypes_tool_emits_implements_and_skips_generics(tmp_path: Path) -> None:
-    # End-to-end: the tool must emit the Dog -> Speaker pair proven by
-    # types.Implements, keyed on both declaring NAME tokens, AND must SKIP the
-    # generic Box[T] even though it structurally satisfies Speaker --
-    # types.Implements is not contractually specified for uninstantiated
-    # generics, so the frontend degrades to tree-sitter there rather than emit a
-    # version-dependent edge (must not crash on the generic, either).
     go = shutil.which("go")
     if go is None:
         pytest.skip("go toolchain not available")
@@ -266,8 +227,6 @@ def test_gotypes_tool_emits_implements_and_skips_generics(tmp_path: Path) -> Non
 
     dog_line, dog_col = _byte_loc(_IMPLEMENTS_FIXTURE, "Dog struct")
     iface_line, iface_col = _byte_loc(_IMPLEMENTS_FIXTURE, "Speaker interface")
-    # Exactly one pair: Dog -> Speaker. The generic Box[T] structurally
-    # satisfies Speaker too, so its absence here proves the generic skip.
     assert facts.implements == [
         GoImplements("main.go", dog_line, dog_col, "main.go", iface_line, iface_col)
     ]
@@ -295,14 +254,17 @@ class _FakeToolRun:
 def test_nested_modules_each_get_a_tool_run_with_reanchored_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Issue #1227: `./...` never descends into a nested go.mod, so the tool
-    # must run once per module root; each run emits module-relative paths
-    # that re-anchor to the repo root before merging.
+    # Nested modules each run with re-anchored paths; ignored directories
+    # (`vendor/`) never get a tool run.
     repo = tmp_path / "repo"
     (repo / "sub" / "tool").mkdir(parents=True)
+    (repo / "vendor" / "dep").mkdir(parents=True)
     (repo / "go.mod").write_text("module example.com/root\n\ngo 1.22\n")
     (repo / "sub" / "tool" / "go.mod").write_text(
         "module example.com/tool\n\ngo 1.22\n"
+    )
+    (repo / "vendor" / "dep" / "go.mod").write_text(
+        "module example.com/dep\n\ngo 1.22\n"
     )
     import codebase_rag.parsers.go_frontend.frontend as fe
 
@@ -380,32 +342,11 @@ def test_nested_modules_each_get_a_tool_run_with_reanchored_paths(
     assert facts.compared_types == {("sub/tool/cmd.go", 12, 5)}
 
 
-def test_ignored_directories_never_get_a_tool_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = tmp_path / "repo"
-    (repo / "vendor" / "dep").mkdir(parents=True)
-    (repo / "go.mod").write_text("module example.com/root\n\ngo 1.22\n")
-    (repo / "vendor" / "dep" / "go.mod").write_text(
-        "module example.com/dep\n\ngo 1.22\n"
-    )
-    import codebase_rag.parsers.go_frontend.frontend as fe
-
-    monkeypatch.setattr(fe.shutil, "which", lambda _name: "/usr/bin/go")
-    monkeypatch.setattr(fe, "_build_tool", lambda _go: Path("/fake/gotypes"))
-    fake = _FakeToolRun(repo, {})
-    monkeypatch.setattr(fe.subprocess, "run", fake)
-
-    run_go_frontend(repo)
-
-    assert fake.invoked == [""]
-
-
 def test_one_failing_module_degrades_only_itself(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A per-module tool failure (timeout, crash) must drop only that
-    # module's facts to tree-sitter; the sibling module's facts survive.
+    # A per-module tool failure drops only that module's facts, and helper
+    # builds always target the host regardless of GOOS/GOARCH (#3360 review).
     repo = tmp_path / "repo"
     (repo / "sub").mkdir(parents=True)
     (repo / "go.mod").write_text("module example.com/root\n\ngo 1.22\n")
@@ -455,17 +396,9 @@ def test_one_failing_module_degrades_only_itself(
     assert facts.implements == []
     assert invoked == [repo, repo / "sub"]
 
-
-def test_the_helper_is_built_for_the_host_whatever_goos_the_analysis_reads(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # GOOS=windows on Linux picks the build go/types reads; built under it,
-    # the helper was a Windows binary this host cannot run (#3360 review).
-    from codebase_rag.parsers.go_frontend import frontend
-
     monkeypatch.setenv("GOOS", "windows")
     monkeypatch.setenv("GOARCH", "arm64")
-    env = frontend._host_build_env()
+    env = fe._host_build_env()
     assert "GOOS" not in env
     assert "GOARCH" not in env
     assert env["CGO_ENABLED"] == "0"

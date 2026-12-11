@@ -1,12 +1,4 @@
-"""A call through the name an object literal is bound to reaches its member.
-
-An object literal's function registers under its scope without the object's
-name (`const api = { fetchUser() {} }` gives `<module>.fetchUser`, issue
-#2435), and nothing linked `api` to its members. `api.fetchUser()` therefore
-got no CALLS edge in the same module or through any import, `callers` was
-empty, and `cgr rename` rewrote only the definition, leaving `view.ts`
-calling a name that no longer existed (issue #2763).
-"""
+"""A call through the name an object literal is bound to reaches its member (issue #2763)."""
 
 from __future__ import annotations
 
@@ -93,8 +85,6 @@ _FILES = {
         "export function useA() { return a.go(); }\n"
         "export function useB() { return b.go(); }\n"
     ),
-    # Bot review on PR #3118: sibling blocks binding one name, and a module
-    # exporting another binding under a private local's name.
     "blocks.mjs": (
         "export function both(flag) {\n"
         "  if (flag) {\n"
@@ -107,9 +97,6 @@ _FILES = {
         "  }\n"
         "}\n"
     ),
-    # CodeRabbit, PR #3118: sibling blocks with different keys share the
-    # binding too; a local `function api` and a callback's `api` parameter
-    # shadow the module's `api`.
     "keys.mjs": (
         "export function differentKeys(flag) {\n"
         "  if (flag) {\n"
@@ -134,15 +121,11 @@ _FILES = {
         "}\n"
         "export function stillModule() { return api.run(); }\n"
     ),
-    # Bot review on PR #3118: a later spread may replace a member, and a
-    # callback's own `const api` shadows the module's `api` inside it.
     "spread.mjs": (
         "const base = { run() { return 2; } };\n"
         "const api = { run() { return 1; }, ...base };\n"
         "export function use() { return api.run(); }\n"
     ),
-    # Bot review on PR #3118: a later shorthand, quoted key or computed
-    # key may replace a member as a spread does.
     "shorthand.mjs": (
         "const api = { run() { return 1; }, run };\n"
         "function run() { return 2; }\n"
@@ -181,8 +164,6 @@ _FILES = {
         'import { api } from "./exported.mjs";\n'
         "export function viaExport() { return api.run(); }\n"
     ),
-    # Greptile, PR #3118: the block's `api` has expired at the call, which
-    # reads `outer`'s.
     "expired.mjs": (
         "export function outer() {\n"
         "  const api = { run() { return 1; } };\n"
@@ -195,7 +176,6 @@ _FILES = {
         "  return inner;\n"
         "}\n"
     ),
-    # Greptile, PR #3118: a later write replaces the object a `let` holds.
     "reassigned.mjs": (
         "export let api = { run() { return 1; } };\n"
         "function replacement() { return 2; }\n"
@@ -210,9 +190,6 @@ _FILES = {
         "let api = { run() { return 1; } };\n"
         "export function use() { return api.run(); }\n"
     ),
-    # Greptile, PR #3118: `inner`'s own `api` binds no literal (rewritten, or
-    # its only member replaced by a spread), so the call reads neither
-    # `inner`'s literal nor `outer`'s.
     "rewritteninner.mjs": (
         "export function outer() {\n"
         "  const api = { run() { return 1; } };\n"
@@ -254,9 +231,14 @@ def calls(tmp_path_factory: pytest.TempPathFactory) -> dict[tuple[str, str], str
     return edges
 
 
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
+def _targets(calls: dict[tuple[str, str], str], caller: str) -> dict[str, str]:
+    return {callee: res for (src, callee), res in calls.items() if src == caller}
+
+
+def test_bound_object_member_calls_resolve_exact(
+    calls: dict[tuple[str, str], str],
+) -> None:
+    for caller, callee in (
         ("view.show", "api.fetchUser"),
         ("same.useShared", "same.go"),
         ("same.local", "same.local.build"),
@@ -265,66 +247,83 @@ def calls(tmp_path_factory: pytest.TempPathFactory) -> dict[tuple[str, str], str
         ("other.viaNs", "same.go"),
         ("cjs_use.viaCjs", "cjs_obj.go2"),
         ("defuse.viaDefault", "defapi.run"),
-    ],
-    ids=[
-        "ts-named-import",
-        "same-module",
-        "function-local-arrow",
-        "function-local-method",
-        "esm-named-import",
-        "namespace-import",
-        "commonjs-destructure",
-        "default-export",
-    ],
-)
-def test_a_bound_object_member_call_resolves_exact(
-    calls: dict[tuple[str, str], str], caller: str, callee: str
-) -> None:
-    assert calls.get((caller, callee)) == cs.EdgeResolution.EXACT, calls
+        ("letkept.use", "letkept.run"),
+        ("rewritteninner.outer", "rewritteninner.outer.run"),
+    ):
+        assert calls.get((caller, callee)) == cs.EdgeResolution.EXACT, (
+            caller,
+            callee,
+            calls,
+        )
 
-
-def test_other_objects_and_keys_are_not_bound(
-    calls: dict[tuple[str, str], str],
-) -> None:
-    # Negatives: a nested object's member is not its parent's
-    # (`cfg.delay()` names no member of `cfg`), a key the object does not
-    # have is no edge, and a literal passed to a call binds no name.
-    assert not [c for (src, c) in calls if src == "neg.nested"], calls
-    assert not [c for (src, c) in calls if src == "neg.missing"], calls
-    assert ("neg.passed", "neg.go") not in calls, calls
-
-
-def _targets(calls: dict[tuple[str, str], str], caller: str) -> dict[str, str]:
-    return {callee: res for (src, callee), res in calls.items() if src == caller}
-
-
-@pytest.mark.parametrize(
-    "caller", ["shadow.viaParam", "shadow.viaLocal", "shadow.viaParamLater"]
-)
-def test_a_local_of_the_bindings_name_shadows_it(
-    calls: dict[tuple[str, str], str], caller: str
-) -> None:
-    # `api` there is the parameter or the local, not the module's object, so
-    # its `run` is no exact target (a shared calls cache must not make it one).
-    targets = _targets(calls, caller)
-    assert targets.get("shadow.run") != cs.EdgeResolution.EXACT, targets
-
-
-def test_a_bound_call_reaches_only_its_own_objects_member(
-    calls: dict[tuple[str, str], str],
-) -> None:
-    # Same-key members of other objects share the `@line` group (`dup.go`,
-    # `dup.go@2`) or look like a prototype twin (`make`'s literal `run`):
-    # neither is what the binding holds.
     assert _targets(calls, "shadow.viaModule") == {
         "shadow.run": cs.EdgeResolution.EXACT
     }
     assert _targets(calls, "dup.useA") == {"dup.go": cs.EdgeResolution.EXACT}
-    use_b = _targets(calls, "dup.useB")
-    assert len(use_b) == 1, use_b
-    ((callee, resolution),) = use_b.items()
-    assert callee.startswith("dup.go@"), use_b
-    assert resolution == cs.EdgeResolution.EXACT, use_b
+    ((b_callee, b_res),) = _targets(calls, "dup.useB").items()
+    assert b_callee.startswith("dup.go@") and b_res == cs.EdgeResolution.EXACT
+
+    # Aliased export reaches `publicApi`, not the unexported `const api`.
+    exported_exact = [
+        callee
+        for callee, res in _targets(calls, "exporteduse.viaExport").items()
+        if res == cs.EdgeResolution.EXACT
+    ]
+    assert len(exported_exact) == 1 and exported_exact[0].startswith("exported.run@")
+
+
+def test_unbound_keys_nested_objects_and_sibling_blocks(
+    calls: dict[tuple[str, str], str],
+) -> None:
+    assert not [c for (src, c) in calls if src == "neg.nested"], calls
+    assert not [c for (src, c) in calls if src == "neg.missing"], calls
+    assert ("neg.passed", "neg.go") not in calls, calls
+    assert cs.EdgeResolution.EXACT not in _targets(calls, "blocks.both").values()
+    assert cs.EdgeResolution.EXACT not in _targets(calls, "keys.differentKeys").values()
+
+
+def test_shadowing_overwritten_keys_and_reassigned_bindings(
+    calls: dict[tuple[str, str], str],
+) -> None:
+    for caller in ("shadow.viaParam", "shadow.viaLocal", "shadow.viaParamLater"):
+        assert _targets(calls, caller).get("shadow.run") != cs.EdgeResolution.EXACT
+
+    for caller in ("fnshadow.viaDeclaration", "fnshadow.viaCallback"):
+        assert not {
+            callee
+            for (src, callee), res in calls.items()
+            if src.startswith(caller)
+            and callee == "fnshadow.run"
+            and res == cs.EdgeResolution.EXACT
+        }
+    assert _targets(calls, "fnshadow.stillModule") == {
+        "fnshadow.run": cs.EdgeResolution.EXACT
+    }
+
+    assert not {
+        src
+        for (src, callee), res in calls.items()
+        if src.startswith("cbdecl.use")
+        and callee == "cbdecl.run"
+        and res == cs.EdgeResolution.EXACT
+    }
+    assert (
+        _targets(calls, "expired.outer.inner").get("expired.outer.inner.run")
+        != cs.EdgeResolution.EXACT
+    )
+    assert _targets(calls, "spread.use").get("spread.run@2") != cs.EdgeResolution.EXACT
+    for module in ("shorthand", "quoted", "computed"):
+        assert (
+            _targets(calls, f"{module}.use").get(f"{module}.run")
+            != cs.EdgeResolution.EXACT
+        )
+    for caller in ("reassigned.use", "reassigneduse.viaImport"):
+        assert _targets(calls, caller).get("reassigned.run") != cs.EdgeResolution.EXACT
+    for module in ("rewritteninner", "spreadinner"):
+        assert (
+            _targets(calls, f"{module}.outer.inner").get(f"{module}.outer.run")
+            != cs.EdgeResolution.EXACT
+        )
 
 
 def test_rename_rewrites_the_importing_call_site(temp_repo: Path) -> None:
@@ -345,8 +344,6 @@ def test_rename_rewrites_the_importing_call_site(temp_repo: Path) -> None:
 
 
 def test_an_incremental_sync_of_the_caller_keeps_the_edge(temp_repo: Path) -> None:
-    # Re-parsing only view.ts leaves api.ts to rehydration from the graph,
-    # so the member's binding has to survive the round trip.
     parsers, queries = load_parsers()
     if "typescript" not in parsers:
         pytest.skip("typescript parser not available")
@@ -370,57 +367,7 @@ def test_an_incremental_sync_of_the_caller_keeps_the_edge(temp_repo: Path) -> No
     assert any(t.endswith(".api.fetchUser") for t in sync(force=False))
 
 
-def test_sibling_blocks_binding_one_name_pick_no_member(
-    calls: dict[tuple[str, str], str],
-) -> None:
-    # Both literals bind `both.api`; which one a call means is not known, so
-    # neither block's `run` is an exact target.
-    targets = _targets(calls, "blocks.both")
-    assert cs.EdgeResolution.EXACT not in targets.values(), targets
-
-
-def test_an_import_reaches_the_binding_the_module_exports(
-    calls: dict[tuple[str, str], str],
-) -> None:
-    # `export { publicApi as api }`: the importer's `api` is `publicApi`,
-    # never the private `const api` (the first `run`, `exported.run`).
-    targets = _targets(calls, "exporteduse.viaExport")
-    exact = [
-        callee for callee, res in targets.items() if res == cs.EdgeResolution.EXACT
-    ]
-    assert len(exact) == 1, targets
-    assert exact[0].startswith("exported.run@"), targets
-
-
-def test_sibling_blocks_with_different_keys_pick_no_member(
-    calls: dict[tuple[str, str], str],
-) -> None:
-    # The second block's `api` has no `run`; the first block's must not be
-    # what its `api.run()` calls.
-    targets = _targets(calls, "keys.differentKeys")
-    assert cs.EdgeResolution.EXACT not in targets.values(), targets
-
-
-@pytest.mark.parametrize("caller", ["fnshadow.viaDeclaration", "fnshadow.viaCallback"])
-def test_a_local_function_or_callback_parameter_shadows_the_module_object(
-    calls: dict[tuple[str, str], str], caller: str
-) -> None:
-    exact = {
-        callee
-        for (src, callee), res in calls.items()
-        if src.startswith(caller)
-        and callee == "fnshadow.run"
-        and res == cs.EdgeResolution.EXACT
-    }
-    assert not exact, calls
-    assert _targets(calls, "fnshadow.stillModule") == {
-        "fnshadow.run": cs.EdgeResolution.EXACT
-    }
-
-
 def test_a_member_marked_under_a_new_binding_leaves_the_old_one() -> None:
-    # CodeRabbit, PR #3118: an object renamed from `api` to `service` keeps
-    # its member under the new binding only.
     registry = FunctionRegistryTrie()
     registry["m.run"] = NodeType.FUNCTION
     registry.mark_object_binding("m.run", "m.api", "run")
@@ -428,77 +375,3 @@ def test_a_member_marked_under_a_new_binding_leaves_the_old_one() -> None:
 
     assert registry.object_binding_member("m.api", "run") is None
     assert registry.object_binding_member("m.service", "run") == "m.run"
-
-
-def test_a_member_a_later_spread_may_replace_gets_no_exact_caller(
-    calls: dict[tuple[str, str], str],
-) -> None:
-    # `...base` after `run` replaces it, so `api.run()` is not `api`'s own
-    # `run` (`spread.run@2`; `spread.run` is `base`'s).
-    targets = _targets(calls, "spread.use")
-    assert targets.get("spread.run@2") != cs.EdgeResolution.EXACT, targets
-
-
-@pytest.mark.parametrize("module", ["shorthand", "quoted", "computed"])
-def test_a_member_a_later_key_may_replace_gets_no_exact_caller(
-    calls: dict[tuple[str, str], str], module: str
-) -> None:
-    # `<module>.run` is `api`'s own `run`; the later `run` shorthand,
-    # `"run"` key or `[k]` key replaces it, so `api.run()` is not it.
-    targets = _targets(calls, f"{module}.use")
-    assert targets.get(f"{module}.run") != cs.EdgeResolution.EXACT, targets
-
-
-def test_a_callback_declaration_shadows_the_module_object(
-    calls: dict[tuple[str, str], str],
-) -> None:
-    exact = {
-        src
-        for (src, callee), res in calls.items()
-        if src.startswith("cbdecl.use")
-        and callee == "cbdecl.run"
-        and res == cs.EdgeResolution.EXACT
-    }
-    assert not exact, calls
-
-
-def test_a_block_binding_the_call_is_past_does_not_take_it(
-    calls: dict[tuple[str, str], str],
-) -> None:
-    # `api.run()` reads `outer`'s `api`; `inner`'s block one has expired.
-    targets = _targets(calls, "expired.outer.inner")
-    assert targets.get("expired.outer.inner.run") != cs.EdgeResolution.EXACT, targets
-
-
-@pytest.mark.parametrize("caller", ["reassigned.use", "reassigneduse.viaImport"])
-def test_a_reassigned_let_binding_gets_no_exact_member(
-    calls: dict[tuple[str, str], str], caller: str
-) -> None:
-    # `api = { run: replacement }` runs `replacement`, not the first `run`.
-    targets = _targets(calls, caller)
-    assert targets.get("reassigned.run") != cs.EdgeResolution.EXACT, targets
-
-
-def test_a_let_binding_nothing_writes_stays_exact(
-    calls: dict[tuple[str, str], str],
-) -> None:
-    assert _targets(calls, "letkept.use").get("letkept.run") == (
-        cs.EdgeResolution.EXACT
-    ), calls
-
-
-@pytest.mark.parametrize("module", ["rewritteninner", "spreadinner"])
-def test_an_inner_name_binding_no_literal_reaches_no_outer_member(
-    calls: dict[tuple[str, str], str], module: str
-) -> None:
-    # `outer.run` is `outer`'s own `api.run`; `inner`'s `api` shadows it.
-    targets = _targets(calls, f"{module}.outer.inner")
-    assert targets.get(f"{module}.outer.run") != cs.EdgeResolution.EXACT, targets
-
-
-def test_the_outer_call_through_its_own_literal_stays_exact(
-    calls: dict[tuple[str, str], str],
-) -> None:
-    # `inner`'s rewritten `api` costs `outer` nothing.
-    targets = _targets(calls, "rewritteninner.outer")
-    assert targets.get("rewritteninner.outer.run") == cs.EdgeResolution.EXACT, targets

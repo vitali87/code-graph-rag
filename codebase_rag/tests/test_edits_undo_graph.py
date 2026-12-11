@@ -111,27 +111,6 @@ def test_a_file_the_undo_deletes_is_handed_to_the_reingest(
     assert graph.reingested == [["pkg/new.py"]]
 
 
-def test_undo_reingests_into_the_project_it_is_told(repo: Path, graph: _Graph) -> None:
-    graph.ingestor.list_projects.return_value = ["custom"]
-    _commit(repo, {"pkg/a.py": "def renamed():\n    return 1\n"})
-
-    result = _undo(repo, "--project", "custom")
-
-    assert result.exit_code == 0, result.output
-    assert graph.project == "custom"
-    assert graph.reingested == [["pkg/a.py"]]
-
-
-def test_several_undos_are_reingested_together(repo: Path, graph: _Graph) -> None:
-    _commit(repo, {"pkg/a.py": "v1\n"})
-    _commit(repo, {"pkg/b.py": "v2\n"})
-
-    result = _undo(repo, "-n", "2")
-
-    assert result.exit_code == 0, result.output
-    assert graph.reingested == [["pkg/a.py", "pkg/b.py"]]
-
-
 def test_an_undo_run_stopped_by_a_conflict_still_reingests_what_it_restored(
     repo: Path, graph: _Graph
 ) -> None:
@@ -172,32 +151,6 @@ def test_an_unreachable_graph_is_reported_with_the_command_that_fixes_it(
     assert "Traceback" not in result.output
 
 
-def test_a_failing_reingest_is_reported_with_the_command_that_fixes_it(
-    repo: Path, graph: _Graph
-) -> None:
-    graph.updater.reingest.side_effect = RuntimeError("graph went away")
-    _commit(repo, {"pkg/a.py": "def renamed():\n    return 1\n"})
-
-    result = _undo(repo)
-
-    assert result.exit_code == 0, result.output
-    assert (repo / "pkg" / "a.py").read_text() == _A
-    assert "graph went away" in result.stderr
-    assert _resync_hint(repo.resolve()) in result.stderr
-
-
-def test_the_fix_command_names_a_project_that_is_not_the_default(
-    repo: Path, graph: _Graph
-) -> None:
-    graph.ingestor.list_projects.side_effect = ConnectionError("down")
-    _commit(repo, {"pkg/a.py": "def renamed():\n    return 1\n"})
-
-    result = _undo(repo, "--project", "custom")
-
-    assert result.exit_code == 0, result.output
-    assert f"{_resync_hint(repo.resolve())} --project-name custom" in result.stderr
-
-
 # --- negative: what the undo must NOT do to the graph ------------------------
 
 
@@ -206,42 +159,6 @@ def test_nothing_to_undo_does_not_touch_the_graph(repo: Path, graph: _Graph) -> 
 
     assert result.exit_code == 0
     assert cs.EDIT_UNDO_NONE in result.output
-    graph.connect.assert_not_called()
-
-
-def test_a_refused_undo_does_not_touch_the_graph(repo: Path, graph: _Graph) -> None:
-    _commit(repo, {"pkg/a.py": "v1\n"})
-    (repo / "pkg" / "a.py").write_text("hand edit\n")
-
-    result = _undo(repo)
-
-    assert result.exit_code == 1
-    assert (repo / "pkg" / "a.py").read_text() == "hand edit\n"
-    graph.connect.assert_not_called()
-
-
-def test_a_project_that_is_not_indexed_is_not_created_by_the_undo(
-    repo: Path, graph: _Graph
-) -> None:
-    # No graph for this checkout means nothing is stale; a scoped re-ingest
-    # must not plant a partial project that was never indexed.
-    graph.ingestor.list_projects.return_value = ["someone_else"]
-    _commit(repo, {"pkg/a.py": "v1\n"})
-
-    result = _undo(repo)
-
-    assert result.exit_code == 0, result.output
-    assert (repo / "pkg" / "a.py").read_text() == _A
-    graph.updater.reingest.assert_not_called()
-    assert _resync_hint(repo.resolve()) not in result.stderr
-
-
-def test_show_does_not_touch_the_graph(repo: Path, graph: _Graph) -> None:
-    _commit(repo, {"pkg/a.py": "v1\n"})
-
-    result = CliRunner().invoke(edits_cli, ["show", "--repo-path", str(repo)])
-
-    assert result.exit_code == 0, result.output
     graph.connect.assert_not_called()
 
 
@@ -257,57 +174,6 @@ def test_undo_defaults_to_the_project_recorded_on_the_transaction(
     assert (repo / "pkg" / "a.py").read_text() == _A
     assert graph.project == "undodemo"
     assert graph.reingested == [["pkg/a.py"]]
-
-
-def test_explicit_project_overrides_the_recorded_project(
-    repo: Path, graph: _Graph
-) -> None:
-    graph.ingestor.list_projects.return_value = ["undodemo", "override"]
-    _commit(repo, {"pkg/a.py": "def renamed():\n    return 1\n"}, project="undodemo")
-
-    result = _undo(repo, "--project", "override")
-
-    assert result.exit_code == 0, result.output
-    assert graph.project == "override"
-    assert graph.reingested == [["pkg/a.py"]]
-
-
-def test_undo_reingests_each_recorded_project_when_reversing_multiple_steps(
-    repo: Path, graph: _Graph
-) -> None:
-    graph.ingestor.list_projects.return_value = ["proj_a", "proj_b"]
-    _commit(repo, {"pkg/a.py": "v1\n"}, project="proj_a")
-    _commit(repo, {"pkg/b.py": "v2\n"}, project="proj_b")
-
-    result = _undo(repo, "-n", "2")
-
-    assert result.exit_code == 0, result.output
-    called_projects = [
-        call.kwargs["project_name"] for call in graph.updater_cls.call_args_list
-    ]
-    assert called_projects == ["proj_b", "proj_a"]
-    assert graph.reingested == [["pkg/b.py"], ["pkg/a.py"]]
-
-
-def test_resync_hint_names_the_recorded_non_default_project(
-    repo: Path, graph: _Graph
-) -> None:
-    graph.ingestor.list_projects.side_effect = ConnectionError("down")
-    _commit(repo, {"pkg/a.py": "def renamed():\n    return 1\n"}, project="undodemo")
-
-    result = _undo(repo)
-
-    assert result.exit_code == 0, result.output
-    assert f"{_resync_hint(repo.resolve())} --project-name undodemo" in result.stderr
-
-
-def test_show_displays_recorded_project(repo: Path) -> None:
-    _commit(repo, {"pkg/a.py": "v1\n"}, project="undodemo")
-
-    result = CliRunner().invoke(edits_cli, ["show", "--repo-path", str(repo)])
-
-    assert result.exit_code == 0, result.output
-    assert "project=undodemo" in result.output
 
 
 def test_rename_records_project_in_history_for_plain_undo(

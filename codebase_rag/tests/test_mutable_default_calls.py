@@ -36,49 +36,51 @@ def _by_rule(tmp_path: Path, src: str) -> dict[str, list[int]]:
     return {rule: _hits(tmp_path, rule, src) for rule in _RULES}
 
 
-def test_the_issue_flags_every_mutable_default(tmp_path: Path) -> None:
+def test_mutable_default_calls_positive_and_negative_cases(tmp_path: Path) -> None:
     assert _by_rule(tmp_path, _ISSUE) == {LIST: [1, 2], DICT: [3, 4], SET: [5]}
 
+    for idx, (rule, param) in enumerate(
+        (
+            (LIST, "items=list(seed)"),
+            (LIST, "items: list[int] = list()"),
+            (DICT, "opts=dict(a=1)"),
+            (DICT, "opts: dict = dict()"),
+            (DICT, "counts=defaultdict(int)"),
+            (DICT, "counts=collections.defaultdict(list)"),
+            (DICT, "order=OrderedDict()"),
+            (DICT, "order=collections.OrderedDict()"),
+            (SET, "seen={1, 2}"),
+            (SET, "seen: set[str] = set()"),
+        )
+    ):
+        sub = tmp_path / f"pos_{idx}"
+        sub.mkdir()
+        assert _by_rule(sub, f"def f({param}):\n    return 1\n") == {
+            r: [1] if r == rule else [] for r in _RULES
+        }, param
 
-@pytest.mark.parametrize(
-    ("rule", "param"),
-    [
-        (LIST, "items=list(seed)"),
-        (LIST, "items: list[int] = list()"),
-        (DICT, "opts=dict(a=1)"),
-        (DICT, "opts: dict = dict()"),
-        (DICT, "counts=defaultdict(int)"),
-        (DICT, "counts=collections.defaultdict(list)"),
-        (DICT, "order=OrderedDict()"),
-        (DICT, "order=collections.OrderedDict()"),
-        (SET, "seen={1, 2}"),
-        (SET, "seen: set[str] = set()"),
-    ],
-)
-def test_every_spelling_is_flagged_once(tmp_path: Path, rule: str, param: str) -> None:
-    src = f"def f({param}):\n    return 1\n"
-    assert _by_rule(tmp_path, src) == {r: [1] if r == rule else [] for r in _RULES}
+    empty = {r: [] for r in _RULES}
+    for idx, param in enumerate(
+        (
+            "x=tuple()",
+            "x=frozenset()",
+            "x=str()",
+            "x=make_list()",
+            "x=factory.list()",
+            "x=sorted(items)",
+            "x=None",
+        )
+    ):
+        sub = tmp_path / f"neg_{idx}"
+        sub.mkdir()
+        assert _by_rule(sub, f"def f({param}):\n    return 1\n") == empty, param
 
-
-@pytest.mark.parametrize(
-    "param",
-    [
-        "x=tuple()",
-        "x=frozenset()",
-        "x=str()",
-        "x=make_list()",
-        "x=factory.list()",
-        "x=sorted(items)",
-        "x=None",
-    ],
-)
-def test_an_immutable_or_unknown_call_is_no_smell(tmp_path: Path, param: str) -> None:
-    # Negatives: only the mutable builtins' constructors are the trap.
-    src = f"def f({param}):\n    return 1\n"
-    assert _by_rule(tmp_path, src) == {r: [] for r in _RULES}
-
-
-def test_a_call_in_the_body_is_no_default(tmp_path: Path) -> None:
-    # Negative: `x = list()` inside the function makes a fresh list per call.
-    src = "def f(x=None):\n    x = list() if x is None else x\n    return x\n"
-    assert _by_rule(tmp_path, src) == {r: [] for r in _RULES}
+    body_sub = tmp_path / "body"
+    body_sub.mkdir()
+    assert (
+        _by_rule(
+            body_sub,
+            "def f(x=None):\n    x = list() if x is None else x\n    return x\n",
+        )
+        == empty
+    )

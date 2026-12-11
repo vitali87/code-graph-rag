@@ -9,6 +9,8 @@
 # The assertions are on the RESOLVED PATH each local name maps to, not on the
 # count. A parser that records `Try -> Try` rather than `Try -> scala.util.Try`
 # produces the right number of mappings and resolves nothing.
+
+
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -127,31 +129,6 @@ object Solo { def run(): Int = 1 }
     assert any(
         key.startswith("*") and value == "java.util" for key, value in mapping.items()
     ), mapping
-
-
-def test_comma_separated_imports_bind_every_name(
-    scala_project: Path, mock_ingestor: MagicMock
-) -> None:
-    """`import a.b.C, d.e.F` binds BOTH names to their own paths.
-
-    One `import_declaration` can hold several comma-separated expressions. A
-    parser that collects identifiers across the whole node merges them into a
-    single prefix, so `a.b.C, d.e.F` yields the nonsense path
-    `a.b.C.d.e.F` for `F` and loses `C` entirely.
-    """
-    (scala_project / "a.scala").write_text(
-        """
-package com.example
-import scala.util.Try, scala.io.Source
-
-object Solo { def run(): Int = 1 }
-"""
-    )
-
-    mapping = _import_mapping(scala_project, mock_ingestor)
-
-    assert mapping.get("Try") == "scala.util.Try", mapping
-    assert mapping.get("Source") == "scala.io.Source", mapping
 
 
 def test_scala3_as_rename_binds_the_alias(

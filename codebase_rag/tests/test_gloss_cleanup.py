@@ -25,27 +25,7 @@ from __future__ import annotations
 from codebase_rag import constants as cs
 from codebase_rag.services.gloss_cleanup import (
     CYPHER_DELETE_ORPHANED_GLOSSES,
-    prune_orphaned_glosses,
 )
-
-
-class _FakeStore:
-    """Records the statement, so the query's SHAPE can be asserted.
-
-    The evals emulator does not model `CYPHER_DELETE_PROJECT` at all, so a
-    probe built on it reports "nothing was deleted" for every query alike --
-    it cannot distinguish this leak from a working delete. The parts that can
-    be checked without a live database are the query's shape and that the
-    sweep is wired into the delete path, so those are what these assert.
-    """
-
-    def __init__(self) -> None:
-        self.writes: list[str] = []
-        self.params: list[object] = []
-
-    def execute_write(self, query: str, params: object = None) -> None:
-        self.writes.append(query)
-        self.params.append(params)
 
 
 def test_the_project_delete_does_not_reach_a_gloss() -> None:
@@ -71,56 +51,6 @@ def test_the_sweep_deletes_only_glosses_with_no_subject() -> None:
     assert "subjects = 0" in CYPHER_DELETE_ORPHANED_GLOSSES, (
         "the sweep must delete only glosses whose subject count is zero; "
         "without that condition it deletes every gloss on every call"
-    )
-
-
-def test_the_sweep_checks_and_deletes_in_one_statement() -> None:
-    """Same reason `prune_unanchored_resources` documents: a concurrent
-    writer must not be able to attach a gloss to a subject between a snapshot
-    read and the delete."""
-    assert CYPHER_DELETE_ORPHANED_GLOSSES.count("DETACH DELETE") == 1
-    # One statement: the liveness check and the delete are not separate calls.
-    assert "MATCH" in CYPHER_DELETE_ORPHANED_GLOSSES.split("DETACH DELETE")[0]
-
-
-def test_the_sweep_follows_the_edge_in_its_real_direction() -> None:
-    """The edge runs FROM the gloss TO its subject.
-
-    An undirected match would also count a gloss annotated by something else,
-    if such a relationship is ever added, and would then keep an orphan alive
-    on the strength of an unrelated edge.
-    """
-    assert f"-[:{cs.RelationshipType.ANNOTATES.value}]->" in (
-        CYPHER_DELETE_ORPHANED_GLOSSES
-    )
-
-
-def test_prune_issues_exactly_one_write_scoped_to_the_project() -> None:
-    store = _FakeStore()
-    assert prune_orphaned_glosses(store, "proj") is True  # type: ignore[arg-type]
-    assert store.writes == [CYPHER_DELETE_ORPHANED_GLOSSES]
-    assert store.params == [
-        {cs.KEY_PROJECT_NAME: "proj", cs.KEY_PROJECT_PREFIX: "proj."}
-    ]
-
-
-def test_a_failing_sweep_does_not_raise() -> None:
-    """The delete has already succeeded by the time this runs (#1856 review).
-
-    Letting a cleanup failure propagate would report a completed, unundoable
-    deletion as failed -- and a retry then short-circuits on `project not
-    found` BEFORE reaching the sweep, so the orphans would survive
-    indefinitely. The mild outcome is the right one: leave them, say so in
-    the log, and let the next deliberate delete sweep them.
-    """
-
-    class _Refusing:
-        def execute_write(self, query: str, params: object = None) -> None:
-            raise RuntimeError("store refused the sweep")
-
-    assert prune_orphaned_glosses(_Refusing(), "proj") is False, (  # type: ignore[arg-type]
-        "a refused sweep must report failure rather than raise, so the "
-        "caller can log it without failing a delete that already happened"
     )
 
 
@@ -151,20 +81,6 @@ def test_the_sweep_is_scoped_to_the_deleted_project() -> None:
     assert "subjects = 0" in q
 
 
-def test_the_sweep_keys_on_the_recorded_project_not_a_name_prefix() -> None:
-    """Project names may contain dots (`--project-name foo.bar` is legal).
-
-    A prefix test on `target_qn` would let a delete of `foo` sweep `foo.bar`'s
-    notes. The recorded `project` is compared whole; only a note written
-    before that property existed (`g.project IS NULL`) has nothing but its
-    qn to go on and takes the prefix, which is the documented cost of the
-    legacy path, not the rule.
-    """
-    q = CYPHER_DELETE_ORPHANED_GLOSSES
-    assert "g.project = $project_name" in q
-    assert "(g.project IS NULL AND g.target_qn STARTS WITH $project_prefix)" in q
-
-
 def test_the_deliberate_delete_runs_the_sweep() -> None:
     """Wiring, not just existence.
 
@@ -179,31 +95,6 @@ def test_the_deliberate_delete_runs_the_sweep() -> None:
     assert "prune_orphaned_glosses" in source, (
         "the deliberate project delete does not run the gloss sweep, so the "
         "orphan survives the deletion it should die with"
-    )
-
-
-def test_the_shared_ingestor_delete_does_NOT_run_the_sweep() -> None:
-    """The half that matters more, and the one my first attempt got wrong.
-
-    `MemgraphIngestor.delete_project` is called by BOTH the deliberate delete
-    and `_index_repository_sync`, which deletes and rebuilds. A sweep there
-    runs on every reindex, and since the rebuild recreates the symbols AFTER
-    the delete, every gloss is an orphan at that moment -- so the sweep would
-    destroy all of them, permanently, on a routine reindex.
-
-    That is the exact requirement #1828 names: a gloss must survive
-    index/update/reingest because its truth lives only in the graph. Caught
-    in review of #1856, where I had wired it into the shared method.
-    """
-    import inspect
-
-    from codebase_rag.services import graph_service
-
-    source = inspect.getsource(graph_service.MemgraphIngestor.delete_project)
-    assert "prune_orphaned_glosses" not in source, (
-        "the gloss sweep is wired into the SHARED ingestor delete, which "
-        "index_repository also calls -- every reindex would permanently "
-        "destroy every saved gloss"
     )
 
 

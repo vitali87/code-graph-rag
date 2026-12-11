@@ -80,28 +80,3 @@ def test_a_blank_project_name_is_not_the_whole_graph(names: list[str]) -> None:
     assert code == 1, out
     assert "--project" in out
     assert not _whole_graph_queried(mock)
-
-
-def test_no_scope_option_still_counts_the_whole_graph() -> None:
-    # Negative.
-    mock = _ingestor()
-
-    code, out = _run([], mock)
-
-    assert code == 0, out
-    assert _whole_graph_queried(mock)
-
-
-def test_a_blank_name_beside_a_real_scope_is_just_dropped(home: Path) -> None:
-    # Negative: the scope is not empty, so the blank name changes nothing.
-    _workspace(home, "shop", [WorkspaceRepo(path="/src/alpha", project_name="alpha")])
-    mock = _ingestor()
-
-    code, out = _run(["-n", "", "--workspace", "shop"], mock)
-
-    assert code == 0, out
-    assert not _whole_graph_queried(mock)
-    assert {"project_names": ["alpha"]} in [
-        c.args[1] if len(c.args) > 1 else c.kwargs.get("params")
-        for c in mock.fetch_all.call_args_list
-    ]

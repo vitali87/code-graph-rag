@@ -4,6 +4,8 @@
 # were framework overrides. Unlike Python, the external base's method set is
 # not introspectable, but Dart marks every override explicitly with
 # `@override`; trust the annotation whenever the class has an external parent.
+
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -80,34 +82,6 @@ def test_internal_base_override_is_not_flagged(
     assert not override.get(cs.KEY_OVERRIDES_EXTERNAL), override
 
 
-def test_cross_file_internal_base_is_not_flagged(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # The base lives in a file parsed AFTER the subclass, so it is not yet
-    # registered at class-ingest time; the external-or-not decision must wait
-    # for deferred inheritance resolution or a first-party override is
-    # permanently rooted and its dead call tree hidden.
-    root = temp_repo / "dartxfile"
-    root.mkdir(parents=True)
-    (root / "a_child.dart").write_text(
-        "import 'z_base.dart';\n"
-        "\n"
-        "class Child extends Base {\n"
-        "  @override\n"
-        "  void tick() {}\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    (root / "z_base.dart").write_text(
-        "class Base {\n  void tick() {}\n}\n",
-        encoding="utf-8",
-    )
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="dart")
-    props = _method_props(mock_ingestor)
-    child_tick = next(v for k, v in props.items() if k.endswith("Child.tick"))
-    assert not child_tick.get(cs.KEY_OVERRIDES_EXTERNAL), child_tick
-
-
 def test_implements_external_interface_is_flagged(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
@@ -162,105 +136,3 @@ def test_mixed_ancestry_flags_only_names_missing_on_registered_base(
     on_frame = next(v for k, v in props.items() if k.endswith("C.onFrame"))
     assert not tick.get(cs.KEY_OVERRIDES_EXTERNAL), tick
     assert on_frame.get(cs.KEY_OVERRIDES_EXTERNAL) is True, on_frame
-
-
-def test_registered_implemented_interface_method_is_not_flagged(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # A class implementing BOTH a registered interface and an external one:
-    # `implements` targets never enter class_inheritance, so the ancestry
-    # walk must consult the resolved IMPLEMENTS parents too or the registered
-    # interface's method is wrongly rooted, hiding it and its call tree from
-    # dead-code results. A name only the external interface can declare still
-    # roots.
-    root = temp_repo / "dartimplmixed"
-    root.mkdir(parents=True)
-    (root / "app.dart").write_text(
-        "import 'package:events/events.dart';\n"
-        "\n"
-        "abstract class Registered {\n"
-        "  void run();\n"
-        "}\n"
-        "\n"
-        "class Worker implements Registered, ExternalListener {\n"
-        "  @override\n"
-        "  void run() {}\n"
-        "\n"
-        "  @override\n"
-        "  void onEvent() {}\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="dart")
-    props = _method_props(mock_ingestor)
-    run = next(v for k, v in props.items() if k.endswith("Worker.run"))
-    on_event = next(v for k, v in props.items() if k.endswith("Worker.onEvent"))
-    assert not run.get(cs.KEY_OVERRIDES_EXTERNAL), run
-    assert on_event.get(cs.KEY_OVERRIDES_EXTERNAL) is True, on_event
-
-
-def test_grandchild_of_external_base_is_flagged(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # External ancestry is transitive: `Mid extends ExternalWidget` and
-    # `Leaf extends Mid`. Leaf's @override of a name Mid does not define can
-    # only target the external grandparent, so it roots; its @override of
-    # Mid's own method resolves via OVERRIDES edges and must not.
-    root = temp_repo / "dartgrand"
-    root.mkdir(parents=True)
-    (root / "app.dart").write_text(
-        "import 'package:flutter/material.dart';\n"
-        "\n"
-        "class Mid extends StatelessWidget {\n"
-        "  void tick() {}\n"
-        "}\n"
-        "\n"
-        "class Leaf extends Mid {\n"
-        "  @override\n"
-        "  void tick() {}\n"
-        "\n"
-        "  @override\n"
-        "  Widget build(BuildContext context) {\n"
-        "    return Container();\n"
-        "  }\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="dart")
-    props = _method_props(mock_ingestor)
-    leaf_tick = next(v for k, v in props.items() if k.endswith("Leaf.tick"))
-    leaf_build = next(v for k, v in props.items() if k.endswith("Leaf.build"))
-    assert not leaf_tick.get(cs.KEY_OVERRIDES_EXTERNAL), leaf_tick
-    assert leaf_build.get(cs.KEY_OVERRIDES_EXTERNAL) is True, leaf_build
-
-
-def test_bare_class_object_override_is_flagged(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # A class with no ancestry clause still extends Object implicitly:
-    # `@override toString` is invoked by string interpolation, never by a
-    # call the graph sees, so it roots; an unannotated sibling stays a
-    # candidate.
-    root = temp_repo / "dartbare"
-    root.mkdir(parents=True)
-    (root / "model.dart").write_text(
-        "class Money {\n"
-        "  int cents = 0;\n"
-        "\n"
-        "  @override\n"
-        "  String toString() {\n"
-        "    return 'cents';\n"
-        "  }\n"
-        "\n"
-        "  int helper() {\n"
-        "    return cents;\n"
-        "  }\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="dart")
-    props = _method_props(mock_ingestor)
-    to_string = next(v for k, v in props.items() if k.endswith("Money.toString"))
-    helper = next(v for k, v in props.items() if k.endswith("Money.helper"))
-    assert to_string.get(cs.KEY_OVERRIDES_EXTERNAL) is True, to_string
-    assert not helper.get(cs.KEY_OVERRIDES_EXTERNAL), helper

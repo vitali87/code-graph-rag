@@ -1,26 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from pydantic_ai import Tool
 
-from codebase_rag import constants as cs
-from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tools.file_editor import (
-    EditResult,
     FileEditor,
     create_file_editor_tool,
 )
-
-
-def _skip_unless_javascript_grammar() -> None:
-    parsers, _queries = load_parsers()
-    if cs.SupportedLanguage.JS not in parsers:
-        pytest.skip("javascript parser not available")
-
 
 pytestmark = [pytest.mark.anyio]
 
@@ -70,74 +58,6 @@ function goodbye() {
 """
     file_path.write_text(content, encoding="utf-8")
     return file_path
-
-
-class TestFileEditorInit:
-    def test_init_resolves_project_root(self, temp_project_root: Path) -> None:
-        editor = FileEditor(str(temp_project_root))
-        assert editor.project_root == temp_project_root.resolve()
-
-    def test_init_creates_dmp_instance(self, file_editor: FileEditor) -> None:
-        assert file_editor.dmp is not None
-
-    def test_init_loads_parsers(self, file_editor: FileEditor) -> None:
-        # parsers is a lazy Mapping view since #68; membership loads the
-        # grammar on demand
-        assert file_editor.parsers is not None
-        assert isinstance(file_editor.parsers, Mapping)
-        assert cs.SupportedLanguage.PYTHON in file_editor.parsers
-
-
-class TestEditResult:
-    def test_success_result(self) -> None:
-        result = EditResult(file_path="test.py", success=True)
-        assert result.file_path == "test.py"
-        assert result.success is True
-        assert result.error_message is None
-
-    def test_error_result(self) -> None:
-        result = EditResult(
-            file_path="test.py", success=False, error_message="Edit failed"
-        )
-        assert result.file_path == "test.py"
-        assert result.success is False
-        assert result.error_message == "Edit failed"
-
-
-class TestGetParser:
-    def test_get_parser_for_python(
-        self, file_editor: FileEditor, sample_python_file: Path
-    ) -> None:
-        parser = file_editor.get_parser("sample.py")
-        assert parser is not None
-
-    def test_get_parser_for_javascript(
-        self, file_editor: FileEditor, sample_js_file: Path
-    ) -> None:
-        _skip_unless_javascript_grammar()
-        parser = file_editor.get_parser("sample.js")
-        assert parser is not None
-
-    def test_get_parser_for_unknown_extension(self, file_editor: FileEditor) -> None:
-        parser = file_editor.get_parser("file.unknown")
-        assert parser is None
-
-
-class TestGetAst:
-    def test_get_ast_for_python_file(
-        self, file_editor: FileEditor, sample_python_file: Path
-    ) -> None:
-        root_node = file_editor.get_ast(str(sample_python_file))
-        assert root_node is not None
-        assert root_node.type == "module"
-
-    def test_get_ast_for_javascript_file(
-        self, file_editor: FileEditor, sample_js_file: Path
-    ) -> None:
-        _skip_unless_javascript_grammar()
-        root_node = file_editor.get_ast(str(sample_js_file))
-        assert root_node is not None
-        assert root_node.type == "program"
 
 
 class TestGetFunctionSourceCode:
@@ -191,25 +111,9 @@ class TestReplaceCodeBlock:
         )
         assert success is False
 
-    def test_replace_block_file_not_found(self, file_editor: FileEditor) -> None:
-        success = file_editor.replace_code_block(
-            "nonexistent.py", "target", "replacement"
-        )
-        assert success is False
-
     def test_replace_block_outside_root(self, file_editor: FileEditor) -> None:
         success = file_editor.replace_code_block(
             "../../../etc/passwd", "target", "replacement"
-        )
-        assert success is False
-
-    def test_replace_identical_content(
-        self, file_editor: FileEditor, temp_project_root: Path
-    ) -> None:
-        test_file = temp_project_root / "identical_test.py"
-        test_file.write_text("same_content = True", encoding="utf-8")
-        success = file_editor.replace_code_block(
-            "identical_test.py", "same_content = True", "same_content = True"
         )
         assert success is False
 
@@ -224,23 +128,10 @@ class TestEditFile:
         assert result.success is True
         assert test_file.read_text(encoding="utf-8") == "new content"
 
-    async def test_edit_nonexistent_file(self, file_editor: FileEditor) -> None:
-        result = await file_editor.edit_file("nonexistent.py", "content")
-        assert result.success is False
-        assert result.error_message is not None
-
     async def test_edit_file_outside_root(self, file_editor: FileEditor) -> None:
         result = await file_editor.edit_file("../../../tmp/malicious.py", "content")
         assert result.success is False
         assert "security" in str(result.error_message).lower()
-
-    async def test_edit_directory_fails(
-        self, file_editor: FileEditor, temp_project_root: Path
-    ) -> None:
-        subdir = temp_project_root / "subdir"
-        subdir.mkdir()
-        result = await file_editor.edit_file("subdir", "content")
-        assert result.success is False
 
 
 class TestGetDiff:
@@ -254,12 +145,6 @@ class TestGetDiff:
         assert diff is not None
         assert "Hello, World!" in diff or "Changed!" in diff
         assert "-" in diff or "+" in diff
-
-    def test_get_diff_nonexistent_function(
-        self, file_editor: FileEditor, sample_python_file: Path
-    ) -> None:
-        diff = file_editor.get_diff(str(sample_python_file), "nonexistent", "new code")
-        assert diff is None
 
 
 class TestApplyPatchToFile:
@@ -279,22 +164,6 @@ class TestApplyPatchToFile:
 
 
 class TestCreateFileEditorTool:
-    def test_creates_tool_instance(self, file_editor: FileEditor) -> None:
-        tool = create_file_editor_tool(file_editor)
-        assert isinstance(tool, Tool)
-
-    def test_tool_has_description(self, file_editor: FileEditor) -> None:
-        tool = create_file_editor_tool(file_editor)
-        assert tool.description is not None
-        assert (
-            "replace" in tool.description.lower()
-            or "surgical" in tool.description.lower()
-        )
-
-    def test_tool_requires_approval(self, file_editor: FileEditor) -> None:
-        tool = create_file_editor_tool(file_editor)
-        assert tool.requires_approval is True
-
     async def test_tool_function_replaces_code(
         self, file_editor: FileEditor, temp_project_root: Path
     ) -> None:

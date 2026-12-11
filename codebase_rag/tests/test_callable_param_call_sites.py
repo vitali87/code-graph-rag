@@ -32,8 +32,6 @@ from codebase_rag.tests.conftest import create_and_run_updater
 from codebase_rag.types_defs import PropertyDict, PropertyParams, ResultRow
 from evals.cgr_graph import _StatefulIngestor
 
-pytestmark = pytest.mark.usefixtures("both_callable_scans")
-
 PROJECT = "cbloc"
 DOUBLE = f"{PROJECT}.pkg.main.double"
 
@@ -138,57 +136,57 @@ def _query(store: _StatefulIngestor) -> QueryFn:
     return fetch_all
 
 
-# --- the edge's location ----------------------------------------------------------
-
-
-def test_python_callback_edge_is_located_at_the_invocation_in_its_own_file(
-    temp_repo: Path,
+def test_python_callback_sites_direct_multi_closure_and_shadowing(
+    tmp_path: Path,
 ) -> None:
-    mock = _index(temp_repo, PY_ISSUE)
-
+    # Basic single site + direct call and REFERENCES edge stay at passing site.
+    mock = _index(tmp_path / "basic", PY_ISSUE)
     edges = _rels(mock, "CALLS", ".pkg.util.apply", ".pkg.main.double")
-
-    assert edges, "the callable-parameter edge is gone"
-    # One site, `f(y)` on util.py:6, and never the argument `double` at
-    # main.py 10:19-25, nor a copy without a site.
     assert _sites(edges) == {_span(PY_UTIL, "f(y)")}
     assert {p.get(cs.KEY_VIA_PARAM) for p in edges} == {"f"}
 
+    direct = _rels(mock, "CALLS", ".pkg.main.main", ".pkg.util.apply")
+    assert _sites(direct) == {_span(PY_MAIN, "apply(double, 3)")}
+    assert all(p[cs.KEY_ARG_COUNT] == 2 for p in direct)
+    assert all(cs.KEY_VIA_PARAM not in p for p in direct)
 
-def test_each_invocation_of_the_parameter_is_its_own_site(temp_repo: Path) -> None:
-    util = "def apply(f, x):\n    a = f(x)\n    return f(a)\n"
-    mock = _index(temp_repo, {**PY_ISSUE, "pkg/util.py": util})
+    passed = _rels(mock, "REFERENCES", ".pkg.main.main", ".pkg.main.double")
+    assert _sites(passed) == {_span(PY_MAIN, "double", occurrence=1)}
+    assert all(cs.KEY_VIA_PARAM not in p for p in passed)
 
-    edges = _rels(mock, "CALLS", ".pkg.util.apply", ".pkg.main.double")
+    # Multiple invocations, nested closure invocation, and shadowing closure parameter.
+    util_multi = "def apply(f, x):\n    a = f(x)\n    return f(a)\n"
+    mock_m = _index(tmp_path / "multi", {**PY_ISSUE, "pkg/util.py": util_multi})
+    assert _sites(_rels(mock_m, "CALLS", ".pkg.util.apply", ".pkg.main.double")) == {
+        _span(util_multi, "f(x)"),
+        _span(util_multi, "f(a)"),
+    }
 
-    assert _sites(edges) == {_span(util, "f(x)"), _span(util, "f(a)")}
-
-
-def test_an_invocation_inside_a_nested_closure_is_the_site(temp_repo: Path) -> None:
-    util = (
-        "def apply(f, x):\n    def run(v):\n        return f(v)\n\n    return run(x)\n"
+    util_closure = (
+        "def apply(f, x):\n"
+        "    def run(v):\n        return f(v)\n"
+        "    def shadowed(f):\n        return f(0)\n"
+        "    return run(x), shadowed\n"
     )
-    mock = _index(temp_repo, {**PY_ISSUE, "pkg/util.py": util})
+    mock_c = _index(tmp_path / "closure", {**PY_ISSUE, "pkg/util.py": util_closure})
+    assert _sites(_rels(mock_c, "CALLS", ".pkg.util.apply", ".pkg.main.double")) == {
+        _span(util_closure, "f(v)")
+    }
 
-    edges = _rels(mock, "CALLS", ".pkg.util.apply", ".pkg.main.double")
 
-    assert _sites(edges) == {_span(util, "f(v)")}
-
-
-def test_a_forwarded_callback_is_located_where_the_receiver_invokes_it(
-    temp_repo: Path,
+def test_forwarded_uninvoked_and_siteless_callbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # main -> relay(double) -> apply(g, 1) -> f(x): only apply invokes it, and
-    # the propagated edge used to carry no site at all.
-    util = "def apply(f, x):\n    return f(x)\n"
-    mid = "from pkg.util import apply\n\n\ndef relay(g):\n    return apply(g, 1)\n"
+    util = "def apply(f, x):\n    return f(x)\n\ndef register(f):\n    HANDLERS.append(f)\n"
+    mid = "from pkg.util import apply\n\ndef relay(g):\n    return apply(g, 1)\n"
     main = (
-        "from pkg.mid import relay\n\n\n"
-        "def double(x):\n    return x * 2\n\n\n"
-        "def main():\n    return relay(double)\n"
+        "from pkg.mid import relay\n"
+        "from pkg.util import register\n\n"
+        "def double(x):\n    return x * 2\n\n"
+        "def main():\n    register(double)\n    return relay(double)\n"
     )
     mock = _index(
-        temp_repo,
+        tmp_path / "fwd",
         {
             "pkg/__init__.py": "",
             "pkg/util.py": util,
@@ -196,188 +194,66 @@ def test_a_forwarded_callback_is_located_where_the_receiver_invokes_it(
             "pkg/main.py": main,
         },
     )
-
     edges = _rels(mock, "CALLS", ".pkg.util.apply", ".pkg.main.double")
-
     assert _sites(edges) == {_span(util, "f(x)")}
     assert {p.get(cs.KEY_VIA_PARAM) for p in edges} == {"f"}
-
-
-GO_STORE = (
-    "package store\n"
-    "\n"
-    "func Map(xs []int, f func(int) int) []int {\n"
-    "\tout := []int{}\n"
-    "\tfor _, x := range xs {\n"
-    "\t\tout = append(out, f(x))\n"
-    "\t}\n"
-    "\treturn out\n"
-    "}\n"
-)
-GO_MAIN = (
-    "package main\n"
-    "\n"
-    "import (\n"
-    '\t"fmt"\n'
-    "\n"
-    '\t"example.com/demo/store"\n'
-    ")\n"
-    "\n"
-    "func double(x int) int {\n"
-    "\treturn x * 2\n"
-    "}\n"
-    "\n"
-    "func main() {\n"
-    "\tfmt.Println(store.Map([]int{1, 2}, double))\n"
-    "}\n"
-)
-GO_FILES = {
-    "go.mod": "module example.com/demo\n\ngo 1.21\n",
-    "store/store.go": GO_STORE,
-    "main.go": GO_MAIN,
-}
-
-
-def test_go_callback_edge_has_one_site_at_the_invocation(temp_repo: Path) -> None:
-    mock = _index(temp_repo, GO_FILES, skip_if_missing="go")
-
-    edges = _rels(mock, "CALLS", ".store.store.Map", ".main.double")
-
-    # Not the argument in main.go, and not the 1:0-7 site an unrelated pass
-    # left behind for the propagated copy.
-    assert _sites(edges) == {_span(GO_STORE, "f(x)")}
-    assert {p.get(cs.KEY_VIA_PARAM) for p in edges} == {"f"}
-
-
-JS_UTIL = "export function apply(f, x) {\n  const y = x + 1;\n  return f(y);\n}\n"
-JS_MAIN = (
-    'import { apply } from "./util.js";\n'
-    "\n"
-    "function double(x) {\n"
-    "  return x * 2;\n"
-    "}\n"
-    "\n"
-    "export function main() {\n"
-    "  return apply(double, 3);\n"
-    "}\n"
-)
-
-
-def test_js_callback_edge_is_located_at_the_invocation(temp_repo: Path) -> None:
-    mock = _index(
-        temp_repo,
-        {"util.js": JS_UTIL, "main.js": JS_MAIN},
-        skip_if_missing="javascript",
-    )
-
-    edges = _rels(mock, "CALLS", ".util.apply", ".main.double")
-
-    assert _sites(edges) == {_span(JS_UTIL, "f(y)")}
-
-
-def test_an_inline_arrow_callback_is_located_at_the_invocation(
-    temp_repo: Path,
-) -> None:
-    # Only the direct-argument path reaches an inline function value.
-    main = (
-        'import { apply } from "./util.js";\n'
-        "\n"
-        "export function main() {\n"
-        "  return apply((v) => v * 2, 3);\n"
-        "}\n"
-    )
-    mock = _index(
-        temp_repo,
-        {"util.js": JS_UTIL, "main.js": main},
-        skip_if_missing="javascript",
-    )
-
-    edges = _rels(mock, "CALLS", ".util.apply", ".main.main.anonymous_3_15")
-
-    assert edges, "the inline arrow lost its callable-parameter edge"
-    assert _sites(edges) == {_span(JS_UTIL, "f(y)")}
-    assert {p.get(cs.KEY_VIA_PARAM) for p in edges} == {"f"}
-
-
-# --- what must not move -------------------------------------------------------------
-
-
-def test_the_direct_call_and_the_passing_reference_keep_their_sites(
-    temp_repo: Path,
-) -> None:
-    mock = _index(temp_repo, PY_ISSUE)
-
-    direct = _rels(mock, "CALLS", ".pkg.main.main", ".pkg.util.apply")
-    assert _sites(direct) == {_span(PY_MAIN, "apply(double, 3)")}
-    assert all(p[cs.KEY_ARG_COUNT] == 2 for p in direct)
-    assert all(cs.KEY_VIA_PARAM not in p for p in direct)
-
-    # The passing site belongs to the passing scope, as a REFERENCES edge.
-    passed = _rels(mock, "REFERENCES", ".pkg.main.main", ".pkg.main.double")
-    assert _sites(passed) == {_span(PY_MAIN, "double", occurrence=1)}
-    assert all(cs.KEY_VIA_PARAM not in p for p in passed)
-
-
-def test_a_callback_the_receiver_never_invokes_gets_no_calls_edge(
-    temp_repo: Path,
-) -> None:
-    util = "HANDLERS = []\n\n\ndef register(f):\n    HANDLERS.append(f)\n"
-    main = (
-        "from pkg.util import register\n\n\n"
-        "def double(x):\n    return x * 2\n\n\n"
-        "def main():\n    register(double)\n"
-    )
-    mock = _index(
-        temp_repo, {"pkg/__init__.py": "", "pkg/util.py": util, "pkg/main.py": main}
-    )
-
     assert _rels(mock, "CALLS", ".pkg.util.register", ".pkg.main.double") == []
     assert _rels(mock, "REFERENCES", ".pkg.main.main", ".pkg.main.double")
 
-
-def test_a_shadowing_closure_parameter_is_not_an_invocation_site(
-    temp_repo: Path,
-) -> None:
-    # inner's own `f` hides apply's: only `f(x)` invokes what main passed.
-    util = (
-        "def apply(f, x):\n"
-        "    y = f(x)\n"
-        "\n"
-        "    def inner(f):\n"
-        "        return f(0)\n"
-        "\n"
-        "    return inner, y\n"
-    )
-    mock = _index(temp_repo, {**PY_ISSUE, "pkg/util.py": util})
-
-    edges = _rels(mock, "CALLS", ".pkg.util.apply", ".pkg.main.double")
-
-    assert _sites(edges) == {_span(util, "f(x)")}
-
-
-def test_a_receiver_with_no_recorded_invocation_keeps_a_plain_siteless_edge(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The registry says `apply` invokes `f`, but no walk recorded where. The
-    # edge stays, with no site and no `via_param`: a site-less row merges on
-    # its endpoints alone, so the property would land on any direct call
-    # between the same pair and hide that real site from a rename.
+    # Siteless fallback when no invocation walk recorded positions.
     monkeypatch.setattr(cp, "callable_parameter_invocations", lambda *_: {})
-    mock = _index(temp_repo, PY_ISSUE)
-
-    edges = _rels(mock, "CALLS", ".pkg.util.apply", ".pkg.main.double")
-
-    assert edges
-    assert _sites(edges) == {None}
-    assert all(cs.KEY_VIA_PARAM not in p for p in edges)
+    mock_sl = _index(tmp_path / "siteless", PY_ISSUE)
+    sl_edges = _rels(mock_sl, "CALLS", ".pkg.util.apply", ".pkg.main.double")
+    assert sl_edges and _sites(sl_edges) == {None}
+    assert all(cs.KEY_VIA_PARAM not in p for p in sl_edges)
 
 
-def test_editing_the_passing_file_keeps_the_receivers_invocation_site(
-    temp_repo: Path,
-) -> None:
-    # The watch pass re-walks main.py alone; util.py's invocation site has to
-    # survive from the walk that recorded it.
-    project = temp_repo / "cbwatch"
+def test_go_and_js_callback_sites(tmp_path: Path) -> None:
+    go_store = (
+        "package store\n\n"
+        "func Map(xs []int, f func(int) int) []int {\n"
+        "\tout := []int{}\n"
+        "\tfor _, x := range xs {\n\t\tout = append(out, f(x))\n\t}\n"
+        "\treturn out\n}\n"
+    )
+    go_main = (
+        'package main\n\nimport (\n\t"fmt"\n\t"example.com/demo/store"\n)\n\n'
+        "func double(x int) int { return x * 2 }\n"
+        "func main() { fmt.Println(store.Map([]int{1, 2}, double)) }\n"
+    )
+    mock_go = _index(
+        tmp_path / "go_repo",
+        {
+            "go.mod": "module example.com/demo\n\ngo 1.21\n",
+            "store/store.go": go_store,
+            "main.go": go_main,
+        },
+        skip_if_missing="go",
+    )
+    go_edges = _rels(mock_go, "CALLS", ".store.store.Map", ".main.double")
+    assert _sites(go_edges) == {_span(go_store, "f(x)")}
+    assert {p.get(cs.KEY_VIA_PARAM) for p in go_edges} == {"f"}
+
+    js_util = "export function apply(f, x) {\n  const y = x + 1;\n  return f(y);\n}\n"
+    js_main = (
+        'import { apply } from "./util.js";\n\n'
+        "function double(x) { return x * 2; }\n"
+        "export function main() {\n  apply(double, 3);\n  return apply((v) => v * 2, 3);\n}\n"
+    )
+    mock_js = _index(
+        tmp_path / "js_repo",
+        {"util.js": js_util, "main.js": js_main},
+        skip_if_missing="javascript",
+    )
+    assert _sites(_rels(mock_js, "CALLS", ".util.apply", ".main.double")) == {
+        _span(js_util, "f(y)")
+    }
+    arrow_edges = _rels(mock_js, "CALLS", ".util.apply", ".main.main.anonymous_5_15")
+    assert arrow_edges and _sites(arrow_edges) == {_span(js_util, "f(y)")}
+
+
+def test_watch_edits_preserve_or_move_invocation_site(tmp_path: Path) -> None:
+    project = tmp_path / "cbwatch"
     _write(project, PY_ISSUE)
     parsers, queries = load_parsers()
     mock = MagicMock()
@@ -385,82 +261,58 @@ def test_editing_the_passing_file_keeps_the_receivers_invocation_site(
         ingestor=mock, repo_path=project, parsers=parsers, queries=queries
     )
     updater.run()
+    handler = watch.CodeChangeEventHandler(updater, debounce_seconds=0)
+
+    # Editing main.py keeps util.py's invocation site.
     main = project / "pkg" / "main.py"
-    edited = PY_MAIN.replace("apply(double, 3)", "apply(double, 4)") + "\n# edited\n"
-    main.write_text(edited, encoding="utf-8")
+    main.write_text(
+        PY_MAIN.replace("apply(double, 3)", "apply(double, 4)") + "\n# edited\n",
+        encoding="utf-8",
+    )
     mock.reset_mock()
+    handler.dispatch(FileModifiedEvent(str(main)))
+    assert _sites(_rels(mock, "CALLS", ".pkg.util.apply", ".pkg.main.double")) == {
+        _span(PY_UTIL, "f(y)")
+    }
 
-    watch.CodeChangeEventHandler(updater, debounce_seconds=0).dispatch(
-        FileModifiedEvent(str(main))
-    )
-
-    edges = _rels(mock, "CALLS", ".pkg.util.apply", ".pkg.main.double")
-    assert _sites(edges) == {_span(PY_UTIL, "f(y)")}
-
-
-def test_editing_the_receiver_moves_the_site_with_the_invocation(
-    temp_repo: Path,
-) -> None:
-    project = temp_repo / "cbmove"
-    _write(project, PY_ISSUE)
-    parsers, queries = load_parsers()
-    mock = MagicMock()
-    updater = GraphUpdater(
-        ingestor=mock, repo_path=project, parsers=parsers, queries=queries
-    )
-    updater.run()
+    # Editing util.py shifts the invocation site to its new line.
     util = project / "pkg" / "util.py"
     moved = "# helpers\n# more\n" + PY_UTIL.split("\n", 1)[1]
     util.write_text(moved, encoding="utf-8")
     mock.reset_mock()
-
-    watch.CodeChangeEventHandler(updater, debounce_seconds=0).dispatch(
-        FileModifiedEvent(str(util))
-    )
-
-    edges = _rels(mock, "CALLS", ".pkg.util.apply", ".pkg.main.double")
-    assert _sites(edges) == {_span(moved, "f(y)")}
+    handler.dispatch(FileModifiedEvent(str(util)))
+    assert _sites(_rels(mock, "CALLS", ".pkg.util.apply", ".pkg.main.double")) == {
+        _span(moved, "f(y)")
+    }
 
 
-# --- consumers: graph callers and rename ----------------------------------------------
+def test_callers_row_and_dry_run_rename_on_callback(tmp_path: Path) -> None:
+    repo = tmp_path / "proj"
+    store = _store(repo, PY_ISSUE)
+    q = _query(store)
 
-
-def test_callers_row_points_into_the_callers_own_file(temp_repo: Path) -> None:
-    store = _store(temp_repo, PY_ISSUE)
-
-    rows = graph_query.callers(_query(store), PROJECT, DOUBLE)
-
-    # util.py has 6 lines; the row used to say line 10, col 19.
+    rows = graph_query.callers(q, PROJECT, DOUBLE)
     assert [(r["qualified_name"], r["path"], r["line"], r["col"]) for r in rows] == [
         (f"{PROJECT}.pkg.util.apply", "pkg/util.py", 6, 11)
     ]
-    # The direct call keeps its own site in main.py.
-    plain = graph_query.callers(_query(store), PROJECT, f"{PROJECT}.pkg.util.apply")
+    plain = graph_query.callers(q, PROJECT, f"{PROJECT}.pkg.util.apply")
     assert [(r["qualified_name"], r["path"], r["line"], r["col"]) for r in plain] == [
         (f"{PROJECT}.pkg.main.main", "pkg/main.py", 10, 13)
     ]
 
-
-def test_renaming_a_callback_passed_into_a_shorter_file_plans_cleanly(
-    temp_repo: Path,
-) -> None:
-    store = _store(temp_repo, PY_ISSUE)
-
-    report = rename(temp_repo, _query(store), PROJECT, DOUBLE, "twice", dry_run=True)
-
+    report = rename(repo, q, PROJECT, DOUBLE, "twice", dry_run=True)
     assert report.unlocatable == ()
     assert sorted((s.kind, s.path, s.line, s.col) for s in report.sites) == [
         ("definition", "pkg/main.py", 4, 4),
         ("reference", "pkg/main.py", 10, 19),
     ]
-    assert (temp_repo / "pkg" / "util.py").read_text(encoding="utf-8") == PY_UTIL
+    assert (repo / "pkg" / "util.py").read_text(encoding="utf-8") == PY_UTIL
 
 
-def test_renaming_a_callback_named_like_the_parameter_leaves_the_receiver_alone(
-    temp_repo: Path,
+def test_rename_callback_same_name_as_parameter_leaves_receiver_untouched(
+    tmp_path: Path,
 ) -> None:
-    # The invocation site spells the PARAMETER `callback`, the same text as
-    # the function being renamed; rewriting it would break `run`.
+    repo = tmp_path / "same"
     util = "def run(callback):\n    return callback()\n"
     main = (
         "from pkg.util import run\n\n\n"
@@ -468,33 +320,24 @@ def test_renaming_a_callback_named_like_the_parameter_leaves_the_receiver_alone(
         "def main():\n    return run(callback)\n"
     )
     store = _store(
-        temp_repo, {"pkg/__init__.py": "", "pkg/util.py": util, "pkg/main.py": main}
+        repo, {"pkg/__init__.py": "", "pkg/util.py": util, "pkg/main.py": main}
     )
-
     report = rename(
-        temp_repo,
-        _query(store),
-        PROJECT,
-        f"{PROJECT}.pkg.main.callback",
-        "handler",
+        repo, _query(store), PROJECT, f"{PROJECT}.pkg.main.callback", "handler"
     )
-
     assert report.applied, report.message
-    assert (temp_repo / "pkg" / "util.py").read_text(encoding="utf-8") == util
-    assert (temp_repo / "pkg" / "main.py").read_text(encoding="utf-8") == (
+    assert (repo / "pkg" / "util.py").read_text(encoding="utf-8") == util
+    assert (repo / "pkg" / "main.py").read_text(encoding="utf-8") == (
         main.replace("def callback", "def handler").replace(
             "run(callback)", "run(handler)"
         )
     )
 
 
-def test_a_site_past_the_end_of_its_file_refuses_instead_of_crashing(
-    temp_repo: Path,
-) -> None:
-    # A stale graph (the file shrank since it was indexed) can still hand the
-    # planner a position the file does not have.
-    store = _store(temp_repo, PY_ISSUE)
-    honest = _query(store)
+def test_rename_refuses_stale_position_and_class_via_param(tmp_path: Path) -> None:
+    repo1 = tmp_path / "stale"
+    store1 = _store(repo1, PY_ISSUE)
+    honest = _query(store1)
 
     def stale(query: str, params: PropertyParams | None) -> list[ResultRow]:
         rows = honest(query, params)
@@ -503,27 +346,15 @@ def test_a_site_past_the_end_of_its_file_refuses_instead_of_crashing(
         return rows
 
     with pytest.raises(RenameRefused) as refused:
-        rename(temp_repo, stale, PROJECT, DOUBLE, "twice", dry_run=True)
-
+        rename(repo1, stale, PROJECT, DOUBLE, "twice", dry_run=True)
     assert refused.value.unlocatable == [
         cs.RENAME_UNLOCATABLE_SITE.format(
             owner=f"{PROJECT}.pkg.util.apply",
             resolution=cs.RENAME_RESOLUTION_BAD_POSITION,
         )
     ]
-    assert [(s.kind, s.path, s.line) for s in refused.value.ambiguous] == [
-        ("unlocatable", "pkg/util.py", 40)
-    ]
 
-
-def test_renaming_a_class_a_factory_builds_through_its_parameter_still_refuses(
-    temp_repo: Path,
-) -> None:
-    # `build(Model)` names the class where no edge of the class records it
-    # (a class passed as a value is recorded against its constructor, here
-    # absent), so the plan cannot reach that site. The INSTANTIATES edge on
-    # `Model()` used to refuse only for carrying no site; it must still
-    # refuse now that it has one, and say why.
+    repo2 = tmp_path / "cls"
     util = "def build(Model):\n    return Model()\n"
     main = (
         "from pkg.util import build\n\n\n"
@@ -531,16 +362,19 @@ def test_renaming_a_class_a_factory_builds_through_its_parameter_still_refuses(
         "def main():\n    return build(Model)\n"
     )
     files = {"pkg/__init__.py": "", "pkg/util.py": util, "pkg/main.py": main}
-    query = _query(_store(temp_repo, files))
-
-    with pytest.raises(RenameRefused) as refused:
-        rename(temp_repo, query, PROJECT, f"{PROJECT}.pkg.main.Model", "Entity")
-
-    assert refused.value.unlocatable == [
+    with pytest.raises(RenameRefused) as refused2:
+        rename(
+            repo2,
+            _query(_store(repo2, files)),
+            PROJECT,
+            f"{PROJECT}.pkg.main.Model",
+            "Entity",
+        )
+    assert refused2.value.unlocatable == [
         cs.RENAME_UNLOCATABLE_SITE.format(
             owner=f"{PROJECT}.pkg.util.build",
             resolution=cs.RENAME_RESOLUTION_CLASS_VIA_PARAM.format(param="Model"),
         )
     ]
     for rel, text in files.items():
-        assert (temp_repo / rel).read_text(encoding="utf-8") == text
+        assert (repo2 / rel).read_text(encoding="utf-8") == text

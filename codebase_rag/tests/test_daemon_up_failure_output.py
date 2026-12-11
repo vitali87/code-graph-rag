@@ -97,118 +97,92 @@ def _up(mgr: StackManager, output: str, running: set[str]) -> list[str]:
     return records
 
 
-def test_a_lab_that_cannot_start_does_not_fail_a_usable_stack(
-    mgr: StackManager,
+def test_optional_lab_failure_rules_across_project_names(
+    mgr: StackManager, tmp_path: Path
 ) -> None:
+    # Default project: Lab bind failure warns when Memgraph + Qdrant are running.
     records = _up(
         mgr,
         _bind_failure(stack_cs.SERVICE_LAB, 3000),
         {stack_cs.SERVICE_MEMGRAPH, stack_cs.SERVICE_QDRANT},
     )
-
     warnings = [r for r in records if r.startswith("WARNING|")]
     assert any("127.0.0.1:3000" in w and "LAB_PORT" in w for w in warnings), records
 
-
-@pytest.mark.parametrize("project", ["demo", "my.stack"])
-def test_a_lab_failure_under_another_project_name_is_still_optional(
-    tmp_path: Path, project: str
-) -> None:
-    # Review of PR 2493: Compose names containers after the manager's project
-    # (`demo-lab-1`), and a pattern fixed to `cgr` missed them, so a Lab
-    # failure failed a usable stack again.
-    src = tmp_path / "compose.yaml"
+    # Custom project names (including regex metacharacters like '.') also treat Lab as optional.
+    src = tmp_path / "compose_custom.yaml"
     src.write_text("services: {}\n", encoding="utf-8")
-    mgr = StackManager(home=tmp_path, package_compose=src, project_name=project)
+    for project in ("demo", "my.stack"):
+        custom_home = tmp_path / f"home_{project}"
+        custom_home.mkdir()
+        custom_mgr = StackManager(
+            home=custom_home, package_compose=src, project_name=project
+        )
+        custom_records = _up(
+            custom_mgr,
+            _bind_failure(stack_cs.SERVICE_LAB, 3000, project),
+            {stack_cs.SERVICE_MEMGRAPH, stack_cs.SERVICE_QDRANT},
+        )
+        custom_warnings = [r for r in custom_records if r.startswith("WARNING|")]
+        assert any(
+            "127.0.0.1:3000" in w and "LAB_PORT" in w for w in custom_warnings
+        ), custom_records
 
-    records = _up(
-        mgr,
-        _bind_failure(stack_cs.SERVICE_LAB, 3000, project),
-        {stack_cs.SERVICE_MEMGRAPH, stack_cs.SERVICE_QDRANT},
-    )
-
-    warnings = [r for r in records if r.startswith("WARNING|")]
-    assert any("127.0.0.1:3000" in w and "LAB_PORT" in w for w in warnings), records
-
-
-def test_another_projects_container_is_not_this_stacks_lab(tmp_path: Path) -> None:
-    # Negative: under project `my.stack`, a name like `myxstack-lab-1` (the dot
-    # read as a regex wildcard) or plain `cgr-lab-1` is not this stack's Lab.
-    src = tmp_path / "compose.yaml"
-    src.write_text("services: {}\n", encoding="utf-8")
-    mgr = StackManager(home=tmp_path, package_compose=src, project_name="my.stack")
-
+    # Another project's container is not treated as this stack's Lab.
+    dot_home = tmp_path / "home_dot"
+    dot_home.mkdir()
+    dot_mgr = StackManager(home=dot_home, package_compose=src, project_name="my.stack")
     for other in ("myxstack", "cgr"):
-        output = _bind_failure(stack_cs.SERVICE_LAB, 3000, other)
         with pytest.raises(StackError):
-            _up(mgr, output, {stack_cs.SERVICE_MEMGRAPH, stack_cs.SERVICE_QDRANT})
+            _up(
+                dot_mgr,
+                _bind_failure(stack_cs.SERVICE_LAB, 3000, other),
+                {stack_cs.SERVICE_MEMGRAPH, stack_cs.SERVICE_QDRANT},
+            )
 
-
-def test_a_lab_failure_with_memgraph_down_still_fails(mgr: StackManager) -> None:
-    # Negative: Lab is optional, Memgraph is not.
-    output = _bind_failure(stack_cs.SERVICE_LAB, 3000)
+    # Lab failure with Memgraph down still raises StackError.
     with pytest.raises(StackError) as exc:
-        _up(mgr, output, {stack_cs.SERVICE_QDRANT})
-
+        _up(mgr, _bind_failure(stack_cs.SERVICE_LAB, 3000), {stack_cs.SERVICE_QDRANT})
     assert "127.0.0.1:3000" in str(exc.value)
 
 
-def test_the_error_names_the_cause_not_the_progress(mgr: StackManager) -> None:
-    output = _bind_failure(stack_cs.SERVICE_MEMGRAPH, 7687)
-    with pytest.raises(StackError) as exc:
-        _up(mgr, output, set())
+def test_daemon_up_error_formatting_debug_log_and_cli_once(mgr: StackManager) -> None:
+    # Bind failure names cause without compose progress noise.
+    with pytest.raises(StackError) as bind_exc:
+        _up(mgr, _bind_failure(stack_cs.SERVICE_MEMGRAPH, 7687), set())
+    bind_msg = str(bind_exc.value)
+    assert "127.0.0.1:7687" in bind_msg and "MEMGRAPH_PORT" in bind_msg
+    assert "Creating" not in bind_msg and "Started" not in bind_msg
 
-    message = str(exc.value)
-    assert "127.0.0.1:7687" in message
-    assert "MEMGRAPH_PORT" in message
-    assert "Creating" not in message
-    assert "Started" not in message
-
-
-def test_a_pull_failure_keeps_its_error_line_and_drops_the_progress(
-    mgr: StackManager,
-) -> None:
-    with pytest.raises(StackError) as exc:
-        _up(mgr, PULL_FAILURE, set())
-
-    message = str(exc.value)
-    assert "toomanyrequests" in message
-    assert "Extracting" not in message
-
-
-def test_the_raw_compose_output_is_kept_at_debug(mgr: StackManager) -> None:
-    records: list[str] = []
-    sink = logger.add(records.append, level="DEBUG", format="{level}|{message}")
+    # Pull failure keeps error line, drops progress, and logs raw output at DEBUG.
+    debug_records: list[str] = []
+    sink = logger.add(debug_records.append, level="DEBUG", format="{level}|{message}")
     try:
-        with pytest.raises(StackError):
+        with pytest.raises(StackError) as pull_exc:
             _up(mgr, PULL_FAILURE, set())
     finally:
         logger.remove(sink)
+    pull_msg = str(pull_exc.value)
+    assert "toomanyrequests" in pull_msg and "Extracting" not in pull_msg
+    assert any(r.startswith("DEBUG|") and "Extracting 1B" in r for r in debug_records)
 
-    assert any(r.startswith("DEBUG|") and "Extracting 1B" in r for r in records)
-
-
-def test_an_unrecognised_failure_is_still_reported(mgr: StackManager) -> None:
-    # Negative: output with no recognisable error line is not swallowed.
-    with pytest.raises(StackError) as exc:
+    # Unrecognised failure is reported verbatim.
+    with pytest.raises(StackError) as odd_exc:
         _up(mgr, "something odd happened\n", set())
+    assert "something odd happened" in str(odd_exc.value)
 
-    assert "something odd happened" in str(exc.value)
-
-
-def test_up_prints_its_failure_once() -> None:
-    records: list[str] = []
-    sink = logger.add(records.append, level="DEBUG", format="{message}")
+    # CLI `up` prints failure exactly once.
+    cli_records: list[str] = []
+    cli_sink = logger.add(cli_records.append, level="DEBUG", format="{message}")
     try:
         with patch.object(
             StackManager, "ensure_running", side_effect=StackError("port clash")
         ):
             result = CliRunner().invoke(stack_cli.cli, ["up"])
     finally:
-        logger.remove(sink)
-
+        logger.remove(cli_sink)
     assert result.exit_code == 1
     shown = result.output.count("port clash") + sum(
-        r.count("port clash") for r in records
+        r.count("port clash") for r in cli_records
     )
     assert shown == 1

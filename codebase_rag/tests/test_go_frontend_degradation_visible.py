@@ -87,192 +87,118 @@ def _patch_toolchain(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_failed_anchor_is_recorded_in_the_facts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The surviving module's facts must carry the fact that one module did not.
-
-    Without this, a consumer cannot tell a repository where every module was
-    analysed from one where half the tool runs timed out, and a query that
-    returns fewer results looks like a correct answer about a smaller
-    codebase.
-    """
-    repo = _two_module_repo(tmp_path)
+    """Timeout and non-zero exit degrade visibly; clean and empty runs do not."""
     _patch_toolchain(monkeypatch)
 
-    def _run(cmd, **_kwargs):
-        if Path(cmd[1]) == repo:
+    # Control: fully successful run and genuinely empty module record no degradation.
+    for label, payload in (
+        ("success", _PAYLOAD),
+        ("empty", json.dumps({"calls": [], "external": [], "implements": []})),
+    ):
+        repo = _two_module_repo(tmp_path / label)
+        monkeypatch.setattr(
+            fe.subprocess,
+            "run",
+            lambda cmd, _p=payload, **_k: subprocess.CompletedProcess(
+                cmd, 0, stdout=_p, stderr=""
+            ),
+        )
+        facts = run_go_frontend(repo)
+        assert not facts.degraded_modules, (label, facts.degraded_modules)
+
+    # Timeout degrades only the timed-out anchor and records it.
+    timeout_repo = _two_module_repo(tmp_path / "timeout")
+
+    def _run_timeout(cmd, **_kwargs):
+        if Path(cmd[1]) == timeout_repo:
             raise subprocess.TimeoutExpired(cmd, 1)
         return subprocess.CompletedProcess(cmd, 0, stdout=_PAYLOAD, stderr="")
 
-    monkeypatch.setattr(fe.subprocess, "run", _run)
+    monkeypatch.setattr(fe.subprocess, "run", _run_timeout)
+    timeout_facts = run_go_frontend(timeout_repo)
+    assert timeout_facts.degraded_modules, "a failed anchor left no record"
+    assert timeout_facts.call_sites, "the surviving module's facts were discarded"
 
-    facts = run_go_frontend(repo)
+    # Non-zero exit is a failure, not an empty result.
+    crash_repo = _two_module_repo(tmp_path / "crash")
 
-    assert facts.degraded_modules, "a failed anchor left no record"
-    assert facts.call_sites, "the surviving module's facts were discarded"
-
-
-def test_a_fully_successful_run_records_no_degradation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The paired control, and the one that gives the field meaning.
-
-    A field that is always populated says nothing. Asserting only that it is
-    non-empty on failure would pass against an implementation that marked
-    every run degraded.
-    """
-    repo = _two_module_repo(tmp_path)
-    _patch_toolchain(monkeypatch)
-
-    monkeypatch.setattr(
-        fe.subprocess,
-        "run",
-        lambda cmd, **_k: subprocess.CompletedProcess(
-            cmd, 0, stdout=_PAYLOAD, stderr=""
-        ),
-    )
-
-    facts = run_go_frontend(repo)
-
-    assert not facts.degraded_modules, facts.degraded_modules
-
-
-def test_a_module_with_no_facts_is_not_recorded_as_degraded(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Empty is not failure -- the distinction the bug erased.
-
-    A module the tool analysed successfully and found nothing in must not be
-    reported as degraded, or the field becomes noise and stops being read.
-    """
-    repo = _two_module_repo(tmp_path)
-    _patch_toolchain(monkeypatch)
-
-    empty = json.dumps({"calls": [], "external": [], "implements": []})
-    monkeypatch.setattr(
-        fe.subprocess,
-        "run",
-        lambda cmd, **_k: subprocess.CompletedProcess(cmd, 0, stdout=empty, stderr=""),
-    )
-
-    facts = run_go_frontend(repo)
-
-    assert not facts.degraded_modules, facts.degraded_modules
-
-
-def test_a_crashed_tool_is_recorded_as_degraded(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A non-zero exit is a failure, not an empty result.
-
-    The tool's own exit code was never checked, so a crashed run whose stdout
-    happened to parse -- or was simply empty -- looked exactly like a module
-    with nothing to report.
-    """
-    repo = _two_module_repo(tmp_path)
-    _patch_toolchain(monkeypatch)
-
-    def _run(cmd, **_kwargs):
-        if Path(cmd[1]) == repo:
+    def _run_crash(cmd, **_kwargs):
+        if Path(cmd[1]) == crash_repo:
             return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="boom")
         return subprocess.CompletedProcess(cmd, 0, stdout=_PAYLOAD, stderr="")
 
-    monkeypatch.setattr(fe.subprocess, "run", _run)
-
-    facts = run_go_frontend(repo)
-
-    assert facts.degraded_modules, "a crashed tool left no record"
-    assert facts.call_sites, "the surviving module's facts were discarded"
+    monkeypatch.setattr(fe.subprocess, "run", _run_crash)
+    crash_facts = run_go_frontend(crash_repo)
+    assert crash_facts.degraded_modules, "a crashed tool left no record"
+    assert crash_facts.call_sites, "the surviving module's facts were discarded"
 
 
-@pytest.mark.parametrize(
-    ("stdout", "why"),
-    [
+def test_every_parse_failure_is_recorded_as_degraded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each parse-failure path must degrade visibly, not silently."""
+    cases = [
         ("", "no output at all"),
         ("not json at all", "unparseable JSON"),
         ("[1, 2, 3]", "well-formed JSON of the wrong shape"),
         ('{"calls": [{"file": "s.go"}]}', "a malformed fact entry"),
-        # Each of the next three is JSON `json.loads` reads or refuses with
-        # an error other than JSONDecodeError, which ended the index (#3792).
-        pytest.param(
-            _call_payload("Infinity"), "a position of Infinity", id="infinity"
-        ),
-        pytest.param(
+        (_call_payload("Infinity"), "a position of Infinity"),
+        (
             _call_payload("9" * (sys.get_int_max_str_digits() + 1)),
             "an integer past the int-string limit",
-            id="huge-integer",
         ),
-        pytest.param(
+        (
             '{"calls": ' + "[" * _DEPTH + "]" * _DEPTH + "}",
             "nesting past the recursion limit",
-            id="deep-nesting",
         ),
-    ],
-)
-def test_every_parse_failure_is_recorded_as_degraded(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stdout: str, why: str
-) -> None:
-    """Each parse-failure path must degrade visibly, not silently.
-
-    All four returned empty facts, which is the answer for a module that was
-    analysed and had nothing -- so a tool contract violation was indingishable
-    from a quiet success. Parametrised because they are separate returns and
-    fixing one would otherwise leave the rest silent.
-    """
+    ]
     repo = _two_module_repo(tmp_path)
     _patch_toolchain(monkeypatch)
+    for stdout, why in cases:
 
-    def _run(cmd, **_kwargs):
-        if Path(cmd[1]) == repo:
-            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
-        return subprocess.CompletedProcess(cmd, 0, stdout=_PAYLOAD, stderr="")
+        def _run(cmd, _out=stdout, **_kwargs):
+            if Path(cmd[1]) == repo:
+                return subprocess.CompletedProcess(cmd, 0, stdout=_out, stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout=_PAYLOAD, stderr="")
 
-    monkeypatch.setattr(fe.subprocess, "run", _run)
-
-    facts = run_go_frontend(repo)
-
-    assert facts.degraded_modules, f"{why} left no record"
+        monkeypatch.setattr(fe.subprocess, "run", _run)
+        facts = run_go_frontend(repo)
+        assert facts.degraded_modules, f"{why} left no record"
 
 
-@pytest.mark.parametrize(
-    ("stdout", "stderr"),
-    [
-        pytest.param(_call_payload("3").encode() + b"\n", b"caf\xe9\n", id="stderr"),
-        pytest.param(
+def test_output_that_is_not_utf8_is_a_failed_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A helper whose stdout or stderr is not UTF-8 failed, like one that crashed."""
+    cases = [
+        ("stderr", _call_payload("3").encode() + b"\n", b"caf\xe9\n"),
+        (
+            "stdout",
             _call_payload("3").replace("s.go", "caf\xe9.go").encode("latin-1"),
             b"",
-            id="stdout",
         ),
-    ],
-)
-def test_output_that_is_not_utf8_is_a_failed_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stdout: bytes, stderr: bytes
-) -> None:
-    """A helper whose output is not UTF-8 failed, like one that crashed.
-
-    The strict decode raised out of `subprocess.run` and ended the index
-    (#3792). Read leniently instead, the byte in a payload's file name would
-    have read as U+FFFD and joined nothing, so the module's facts must go,
-    with one warning, and the other module's stay.
-    """
-    repo = _two_module_repo(tmp_path)
-    _patch_toolchain(monkeypatch)
-
-    def _run(cmd, **kwargs):
-        if Path(cmd[1]) == repo:
-            return _REAL_RUN(_printing(stdout, stderr), **kwargs)
-        return subprocess.CompletedProcess(cmd, 0, stdout=_PAYLOAD, stderr="")
-
-    monkeypatch.setattr(fe.subprocess, "run", _run)
-    warnings: list[str] = []
-    sink = logger.add(warnings.append, level="WARNING", format="{message}")
-    try:
-        facts = run_go_frontend(repo)
-    finally:
-        logger.remove(sink)
-
-    assert facts.degraded_modules == (".",)
-    assert facts.analysed_modules == ("sub",)
-    assert set(facts.call_sites) == {("sub/s.go", 3, 1, "Helper")}
-    assert [w.rstrip("\n") for w in warnings] == [
-        ls.GO_FRONTEND_RUN_NOT_UTF8,
-        ls.GO_FRONTEND_ANCHOR_DEGRADED.format(anchor=repo),
     ]
+    _patch_toolchain(monkeypatch)
+    for label, stdout, stderr in cases:
+        repo = _two_module_repo(tmp_path / label)
+
+        def _run(cmd, _repo=repo, _out=stdout, _err=stderr, **kwargs):
+            if Path(cmd[1]) == _repo:
+                return _REAL_RUN(_printing(_out, _err), **kwargs)
+            return subprocess.CompletedProcess(cmd, 0, stdout=_PAYLOAD, stderr="")
+
+        monkeypatch.setattr(fe.subprocess, "run", _run)
+        warnings: list[str] = []
+        sink = logger.add(warnings.append, level="WARNING", format="{message}")
+        try:
+            facts = run_go_frontend(repo)
+        finally:
+            logger.remove(sink)
+
+        assert facts.degraded_modules == (".",), label
+        assert facts.analysed_modules == ("sub",), label
+        assert set(facts.call_sites) == {("sub/s.go", 3, 1, "Helper")}, label
+        assert [w.rstrip("\n") for w in warnings] == [
+            ls.GO_FRONTEND_RUN_NOT_UTF8,
+            ls.GO_FRONTEND_ANCHOR_DEGRADED.format(anchor=repo),
+        ], label

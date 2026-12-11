@@ -79,26 +79,23 @@ def _rows(
 
 
 class TestParser:
-    @pytest.mark.parametrize("name", _QUERY_NAMES)
-    def test_every_query_constant_parses(self, name: str) -> None:
-        parse(getattr(cq, name))
+    def test_every_query_constant_parses(self) -> None:
+        for name in _QUERY_NAMES:
+            parse(getattr(cq, name))
 
-    @pytest.mark.parametrize(
-        "statement",
-        [
+    def test_both_engines_ddl_names_label_and_property(self) -> None:
+        # The store derives its own schema from the label and property, so
+        # whichever engine's spelling arrives must reduce to the same pair.
+        for statement in (
             MemgraphDialect().create_index("Function", "name"),
             Neo4jDialect().create_index("Function", "name"),
             MemgraphDialect().create_constraint("Module", "qualified_name"),
             Neo4jDialect().create_constraint("Module", "qualified_name"),
-        ],
-    )
-    def test_both_engines_ddl_names_label_and_property(self, statement: str) -> None:
-        # The store derives its own schema from the label and property, so
-        # whichever engine's spelling arrives must reduce to the same pair.
-        command = parse(statement)
-        assert isinstance(command, a.SchemaCommand)
-        assert command.label in ("Function", "Module")
-        assert command.props in (("name",), ("qualified_name",))
+        ):
+            command = parse(statement)
+            assert isinstance(command, a.SchemaCommand)
+            assert command.label in ("Function", "Module")
+            assert command.props in (("name",), ("qualified_name",))
 
     def test_a_syntax_error_names_its_offset(self) -> None:
         with pytest.raises(CypherSyntaxError):

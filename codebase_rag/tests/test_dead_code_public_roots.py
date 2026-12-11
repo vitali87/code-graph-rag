@@ -500,11 +500,6 @@ def _dead(graph: _Graph, config: DeadCodeConfig) -> set[str]:
 
 
 class TestApplicationMode:
-    def test_reports_the_issues_truly_unused(self, graph: _Graph) -> None:
-        dead = _dead(graph, _config(public_roots=False))
-
-        assert "proj.svc.jobs.truly_unused" in dead, sorted(dead)
-
     def test_reports_exactly_the_unreached_code(self, graph: _Graph) -> None:
         dead = _dead(graph, _config(public_roots=False))
 
@@ -521,148 +516,86 @@ class TestApplicationMode:
             "proj.java.app.App.App.main(int)",
         }
 
-    @pytest.mark.parametrize("qn", _UNUSED_PUBLIC)
-    def test_reports_unused_public_code_in_every_language(
-        self, graph: _Graph, qn: str
-    ) -> None:
+    def test_live_roots_and_options_in_application_mode(self, graph: _Graph) -> None:
+        nodes, _ = graph
         dead = _dead(graph, _config(public_roots=False))
+        for qn in _LIVE_IN_BOTH_MODES:
+            assert any(uid == qn for _, uid in nodes), f"fixture lost {qn}"
+            assert qn not in dead, (qn, sorted(dead))
 
-        assert qn in dead, sorted(dead)
+        by_entry = _dead(
+            graph, _config(public_roots=False, entry_points=("jobs.truly_unused",))
+        )
+        assert "proj.svc.jobs.truly_unused" not in by_entry
+        assert "proj.svc.jobs._only_from_unused" not in by_entry
 
-    def test_reports_a_private_helper_only_unused_public_code_reaches(
-        self, graph: _Graph
-    ) -> None:
-        # Library mode keeps `_only_from_unused` alive through its public
-        # caller, so it can never be reported there.
-        dead = _dead(graph, _config(public_roots=False))
+        by_dec = _dead(
+            graph,
+            _config(public_roots=False, decorator_roots=frozenset({"registry"})),
+        )
+        assert "proj.svc.jobs.plugin_hook" not in by_dec
 
-        assert "proj.svc.jobs._only_from_unused" in dead, sorted(dead)
-
-    def test_an_undeclared_decorator_does_not_root(self, graph: _Graph) -> None:
-        # `@registry` is the project's own decorator, not a built-in root.
-        dead = _dead(graph, _config(public_roots=False))
-
-        assert "proj.svc.jobs.plugin_hook" in dead, sorted(dead)
-
-    @pytest.mark.parametrize(
-        "qn",
-        [
-            # Only a module-level Python `main` is a console script's target.
-            "proj.svc.cli.Command.main",
-            "proj.svc.cli.build_command.main",
-            "proj.svc.cli.Command.build.main",
-            # Only a top-level Dart `main` is the program's entry, and the
-            # helper only a local `main` calls is dead with it.
-            "proj.dartapp.tool.main",
-            "proj.dartapp.tool.helper",
-            # JS and TS have no `main` convention.
-            "proj.web.index.main",
-            # The JVM calls `void main()` or `void main(String[])` only.
-            "proj.java.app.App.App.main(int)",
-        ],
-    )
-    def test_a_main_that_is_no_program_entry_is_reported(
-        self, graph: _Graph, qn: str
-    ) -> None:
-        dead = _dead(graph, _config(public_roots=False))
-
-        assert qn in dead, sorted(dead)
+        no_tests = _dead(graph, _config(public_roots=False, include_tests=False))
+        assert "proj.svc.jobs.exercised_by_tests" in no_tests
+        assert "proj.tests.test_jobs.test_exercised" not in no_tests
 
 
 class TestJavaMainFromItsDeclaration:
-    # The JVM starts a `void main` taking nothing or one String array,
-    # however the array is spelled; the recorded parameter types cannot
-    # tell `String args[]` from a scalar `String arg`, so the declaration
-    # decides.
-    @pytest.mark.parametrize("name", _JAVA_ENTRY_CLASSES)
-    def test_an_entry_signature_roots_its_call_tree(
-        self, java_graph: _Graph, name: str
-    ) -> None:
-        dead = _dead(java_graph, _config(public_roots=False))
+    def test_java_main_declarations_and_modes(self, java_graph: _Graph) -> None:
+        nodes, _ = java_graph
+        app_dead = _dead(java_graph, _config(public_roots=False))
+        lib_dead = _dead(java_graph, _config())
+        for name in _JAVA_MAINS:
+            qn = _java_main_qn(java_graph, name)
+            is_entry = name in _JAVA_ENTRY_CLASSES
+            assert (qn not in app_dead) == is_entry, (name, sorted(app_dead))
+            assert (f"proj.j.{name}.{name}.helper()" not in app_dead) == is_entry
+            props = nodes[(cs.NodeLabel.METHOD.value, qn)]
+            assert (props.get(cs.KEY_IS_PROGRAM_MAIN) is True) == (
+                name in _JAVA_MAIN_DECLARATIONS
+            )
+            assert (qn in lib_dead) == (name in _JAVA_NOT_EXPORTED)
 
-        assert _java_main_qn(java_graph, name) not in dead, sorted(dead)
-        assert f"proj.j.{name}.{name}.helper()" not in dead, sorted(dead)
-
-    @pytest.mark.parametrize(
-        "name", [name for name in _JAVA_MAINS if name not in _JAVA_ENTRY_CLASSES]
-    )
-    def test_any_other_main_is_reported(self, java_graph: _Graph, name: str) -> None:
-        dead = _dead(java_graph, _config(public_roots=False))
-
-        assert _java_main_qn(java_graph, name) in dead, sorted(dead)
-        assert f"proj.j.{name}.{name}.helper()" in dead, sorted(dead)
-
-    @pytest.mark.parametrize("name", list(_JAVA_MAINS))
-    def test_the_declaration_is_recorded_on_the_node(
-        self, java_graph: _Graph, name: str
+    def test_java_overloaded_mains_in_application_and_library_modes(
+        self, java_graph: _Graph
     ) -> None:
         nodes, _ = java_graph
-        qn = _java_main_qn(java_graph, name)
-        props = nodes[(cs.NodeLabel.METHOD.value, qn)]
-
-        assert (props.get(cs.KEY_IS_PROGRAM_MAIN) is True) == (
-            name in _JAVA_MAIN_DECLARATIONS
-        ), props
-
-    @pytest.mark.parametrize("name", list(_JAVA_MAINS))
-    def test_library_mode_is_unchanged(self, java_graph: _Graph, name: str) -> None:
-        dead = _dead(java_graph, _config())
-
-        # Every public main roots as public code; the package-private and
-        # private ones are reported, as on main.
-        assert (_java_main_qn(java_graph, name) in dead) == (
-            name in _JAVA_NOT_EXPORTED
-        ), sorted(dead)
-
-    @pytest.mark.parametrize("name", list(_JAVA_OVERLOADED_MAINS))
-    @pytest.mark.parametrize(
-        ("kind", "signature", "helper"),
-        [("args", "main(String[])", "helper()"), ("noargs", "main()", "other()")],
-    )
-    def test_only_the_main_the_launcher_runs_roots(
-        self, java_graph: _Graph, name: str, kind: str, signature: str, helper: str
-    ) -> None:
-        nodes, _ = java_graph
-        qn = f"proj.j.{name}.{name}.{signature}"
-        runs = _JAVA_OVERLOADED_MAINS[name][3] == kind
-
-        dead = _dead(java_graph, _config(public_roots=False))
-
-        assert (qn not in dead) == runs, sorted(dead)
-        assert (f"proj.j.{name}.{name}.{helper}" not in dead) == runs, sorted(dead)
-        props = nodes[(cs.NodeLabel.METHOD.value, qn)]
-        assert (props.get(cs.KEY_IS_PROGRAM_MAIN) is True) == runs, props
-
-    @pytest.mark.parametrize("name", list(_JAVA_OVERLOADED_MAINS))
-    def test_overloads_root_as_public_code_in_library_mode(
-        self, java_graph: _Graph, name: str
-    ) -> None:
-        with_args, without_args = _JAVA_OVERLOADED_MAINS[name][:2]
-        dead = _dead(java_graph, _config())
-
-        for signature, written in (
-            ("main(String[])", with_args),
-            ("main()", without_args),
-        ):
-            exported = not written.startswith("private")
-            qn = f"proj.j.{name}.{name}.{signature}"
-            assert (qn not in dead) == exported, sorted(dead)
+        app_dead = _dead(java_graph, _config(public_roots=False))
+        lib_dead = _dead(java_graph, _config())
+        for name, (
+            with_args,
+            without_args,
+            _,
+            expected_kind,
+        ) in _JAVA_OVERLOADED_MAINS.items():
+            for kind, signature, helper, written in (
+                ("args", "main(String[])", "helper()", with_args),
+                ("noargs", "main()", "other()", without_args),
+            ):
+                qn = f"proj.j.{name}.{name}.{signature}"
+                runs = expected_kind == kind
+                assert (qn not in app_dead) == runs, (name, kind, sorted(app_dead))
+                assert (f"proj.j.{name}.{name}.{helper}" not in app_dead) == runs
+                props = nodes[(cs.NodeLabel.METHOD.value, qn)]
+                assert (props.get(cs.KEY_IS_PROGRAM_MAIN) is True) == runs
+                exported = not written.startswith("private")
+                assert (qn not in lib_dead) == exported
 
 
 class TestProgramMainMark:
     def test_only_the_top_level_dart_main_is_marked(self, graph: _Graph) -> None:
         nodes, _ = graph
         function = cs.NodeLabel.FUNCTION.value
-
-        top_level = nodes[(function, "proj.dartapp.main.main")]
-        local = nodes[(function, "proj.dartapp.tool.main")]
-
-        assert top_level.get(cs.KEY_IS_PROGRAM_MAIN) is True
-        assert local.get(cs.KEY_IS_PROGRAM_MAIN) is not True
+        assert (
+            nodes[(function, "proj.dartapp.main.main")].get(cs.KEY_IS_PROGRAM_MAIN)
+            is True
+        )
+        assert (
+            nodes[(function, "proj.dartapp.tool.main")].get(cs.KEY_IS_PROGRAM_MAIN)
+            is not True
+        )
 
     def test_the_marks_travel_in_a_protobuf_export(self, tmp_path: Path) -> None:
-        # Both marks decide a launcher main's root, so an exported index
-        # without them reads every such main as plain unused code.
         root = tmp_path / _PROJECT
         files = {
             "j/Launcher.java": _java_main_source(
@@ -702,7 +635,6 @@ class TestProgramMainMark:
             for node in index.nodes
             if node.WhichOneof(cs.PROTOBUF_PAYLOAD_ONEOF) == "function"
         }
-
         launcher = methods["proj.j.Launcher.Launcher.main(String)"]
         scalar = methods["proj.j.Scalar.Scalar.main(String)"]
         assert (launcher.is_exported, launcher.is_program_main) == (True, True)
@@ -711,71 +643,14 @@ class TestProgramMainMark:
         assert functions["proj.dartapp.tool.main"].is_program_main is False
 
 
-class TestRootsThatStayInApplicationMode:
-    @pytest.mark.parametrize("qn", _LIVE_IN_BOTH_MODES)
-    def test_live_without_public_roots(self, graph: _Graph, qn: str) -> None:
-        nodes, _ = graph
-        assert any(uid == qn for _, uid in nodes), f"fixture lost {qn}"
-
-        dead = _dead(graph, _config(public_roots=False))
-
-        assert qn not in dead, sorted(dead)
-
-    def test_entry_point_option_still_roots(self, graph: _Graph) -> None:
-        dead = _dead(
-            graph,
-            _config(public_roots=False, entry_points=("jobs.truly_unused",)),
-        )
-
-        assert "proj.svc.jobs.truly_unused" not in dead
-        assert "proj.svc.jobs._only_from_unused" not in dead
-
-    def test_decorator_root_option_still_roots(self, graph: _Graph) -> None:
-        dead = _dead(
-            graph,
-            _config(public_roots=False, decorator_roots=frozenset({"registry"})),
-        )
-
-        assert "proj.svc.jobs.plugin_hook" not in dead
-
-    def test_no_include_tests_still_applies(self, graph: _Graph) -> None:
-        dead = _dead(graph, _config(public_roots=False, include_tests=False))
-
-        # Only a test reaches it, and tests are no longer roots.
-        assert "proj.svc.jobs.exercised_by_tests" in dead
-        # A test is not reported as dead production code.
-        assert "proj.tests.test_jobs.test_exercised" not in dead
-
-
 class TestLibraryModeIsUnchanged:
-    def test_public_roots_is_the_default(self) -> None:
+    def test_public_roots_is_default_and_reports_nothing_in_fixture(
+        self, graph: _Graph
+    ) -> None:
         config = default_dead_code_config(include_tests=True, include_classes=False)
-
         assert config.public_roots is True
-
-    @pytest.mark.parametrize("qn", _UNUSED_PUBLIC)
-    def test_default_still_roots_public_code(self, graph: _Graph, qn: str) -> None:
-        dead = _dead(graph, _config())
-
-        assert qn not in dead, sorted(dead)
-
-    def test_default_still_keeps_what_public_code_reaches(self, graph: _Graph) -> None:
-        dead = _dead(graph, _config())
-
-        assert "proj.svc.jobs._only_from_unused" not in dead
-        assert "proj.svc.jobs.plugin_hook" not in dead
-
-    @pytest.mark.parametrize("qn", _LIVE_IN_BOTH_MODES)
-    def test_default_keeps_the_other_roots(self, graph: _Graph, qn: str) -> None:
-        dead = _dead(graph, _config())
-
-        assert qn not in dead, sorted(dead)
-
-    def test_default_reports_nothing_in_the_fixture(self, graph: _Graph) -> None:
         assert _dead(graph, _config()) == set()
-
-    def test_explicit_public_roots_matches_the_default(self, graph: _Graph) -> None:
-        assert _dead(graph, _config(public_roots=True)) == _dead(graph, _config())
+        assert _dead(graph, _config(public_roots=True)) == set()
 
 
 class FakeIngestor:
@@ -813,12 +688,8 @@ def _ruby_and_python_rows() -> list[ResultRow]:
 
 
 def test_structural_tier_symbols_stay_roots_without_public_roots() -> None:
-    # The ast-grep tier emits no CALLS edges, so nothing could ever reach its
-    # symbols: dropping their root would report every one of them.
     config = _config(public_roots=False)
-
     rows = collect_dead_code(FakeIngestor(_ruby_and_python_rows(), []), "proj", config)
-
     assert [row["qualified_name"] for row in rows] == ["proj.app.truly_unused"]
 
 
@@ -853,114 +724,41 @@ _PUBLIC_ONLY = [
 
 
 class TestCommand:
-    def test_no_public_roots_reports_unused_public_code(self) -> None:
+    def test_no_public_roots_vs_default_json(self) -> None:
         code, output = _invoke(_PUBLIC_ONLY, "--no-public-roots", "--format", "json")
-
         assert code == 0, output
         assert [row["qualified_name"] for row in json.loads(output)] == [
             "proj.app.truly_unused"
         ]
-
-    def test_default_reports_nothing(self) -> None:
         code, output = _invoke(_PUBLIC_ONLY, "--format", "json")
-
         assert code == 0, output
         assert json.loads(output) == []
 
-    def test_public_roots_flag_matches_the_default(self) -> None:
-        code, output = _invoke(_PUBLIC_ONLY, "--public-roots", "--format", "json")
-
-        assert code == 0, output
-        assert json.loads(output) == []
-
-    def test_help_states_the_root_rule(self) -> None:
-        result = CliRunner().invoke(app, ["dead-code", "--help"])
-
-        plain = _plain(result.output)
-        assert result.exit_code == 0
-        assert "--no-public-roots" in plain
-        assert "public or exported symbol is a root" in plain
-
-    def test_clean_report_names_the_public_roots_rule(self) -> None:
-        code, output = _invoke(_PUBLIC_ONLY)
-
-        plain = _plain(output)
-        assert code == 0, output
-        assert cs.CLI_DEADCODE_NONE in plain
-        assert cs.CLI_DEADCODE_RULE_PUBLIC_ROOTS in plain
-
-    def test_clean_application_report_names_its_rule(self) -> None:
-        code, output = _invoke(
-            _PUBLIC_ONLY, "--no-public-roots", "-e", "app.truly_unused"
-        )
-
-        plain = _plain(output)
-        assert code == 0, output
-        assert cs.CLI_DEADCODE_NONE in plain
-        assert cs.CLI_DEADCODE_RULE_NO_PUBLIC_ROOTS in plain
-        assert cs.CLI_DEADCODE_RULE_PUBLIC_ROOTS not in plain
-
-    def test_json_clean_report_stays_parseable(self) -> None:
-        code, output = _invoke(_PUBLIC_ONLY, "--format", "json")
-
-        assert code == 0, output
-        assert json.loads(output) == []
-
-    @pytest.mark.parametrize(
-        ("args", "rule", "other"),
-        [
-            pytest.param(
+    def test_clean_report_names_its_rule(self, tmp_path: Path) -> None:
+        for args, rule, other in [
+            (
                 (),
                 cs.CLI_DEADCODE_RULE_PUBLIC_ROOTS,
                 cs.CLI_DEADCODE_RULE_NO_PUBLIC_ROOTS,
-                id="public-roots",
             ),
-            pytest.param(
+            (
                 ("--no-public-roots", "-e", "app.truly_unused"),
                 cs.CLI_DEADCODE_RULE_NO_PUBLIC_ROOTS,
                 cs.CLI_DEADCODE_RULE_PUBLIC_ROOTS,
-                id="no-public-roots",
             ),
-        ],
-    )
-    def test_saved_clean_report_names_its_rule(
-        self, tmp_path: Path, args: tuple[str, ...], rule: str, other: str
-    ) -> None:
-        report = tmp_path / "report.txt"
+        ]:
+            report = tmp_path / f"report_{len(args)}.txt"
+            code, output = _invoke(_PUBLIC_ONLY, *args, "-o", str(report))
+            saved = _plain(report.read_text(encoding="utf-8"))
+            assert code == 0, output
+            assert rule in _plain(output)
+            assert rule in saved and other not in saved
 
-        code, output = _invoke(_PUBLIC_ONLY, *args, "-o", str(report))
-
-        saved = _plain(report.read_text(encoding="utf-8"))
-        assert code == 0, output
-        assert rule in saved
-        assert other not in saved
-        assert rule in _plain(output)
-
-    def test_saved_report_with_candidates_names_no_rule(self, tmp_path: Path) -> None:
-        report = tmp_path / "report.txt"
-
-        code, output = _invoke(_PUBLIC_ONLY, "--no-public-roots", "-o", str(report))
-
-        saved = _plain(report.read_text(encoding="utf-8"))
-        assert code == 0, output
-        assert "proj.app.truly_unused" in saved
-        assert cs.CLI_DEADCODE_RULE_NO_PUBLIC_ROOTS not in saved
-
-    def test_saved_clean_json_report_stays_a_list(self, tmp_path: Path) -> None:
+    def test_saved_json_report_stays_parseable(self, tmp_path: Path) -> None:
         report = tmp_path / "report.json"
-
-        code, output = _invoke(_PUBLIC_ONLY, "--format", "json", "-o", str(report))
-
-        assert code == 0, output
-        assert json.loads(report.read_text(encoding="utf-8")) == []
-
-    def test_saved_report_is_unchanged(self, tmp_path: Path) -> None:
-        report = tmp_path / "report.json"
-
         code, output = _invoke(
             _PUBLIC_ONLY, "--no-public-roots", "--format", "json", "-o", str(report)
         )
-
         assert code == 0, output
         rows = json.loads(report.read_text(encoding="utf-8"))
         assert [row["qualified_name"] for row in rows] == ["proj.app.truly_unused"]

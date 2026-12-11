@@ -68,180 +68,115 @@ def _read(root: Path, rel: str) -> str:
     return (root / rel).read_text(encoding="utf-8")
 
 
-def test_a_new_parameter_is_added_to_the_header_and_every_site(
-    temp_repo: Path,
-) -> None:
-    root = _indexed(temp_repo)
+def test_js_signature_edits_add_reorder_override_and_void_0(temp_repo: Path) -> None:
+    # Add parameter to function and method.
+    r1 = _indexed(temp_repo / "add")
+    rep1 = _change(r1, HELPER, ["a", "n", "b"], {"n": "=1"})
+    assert rep1.applied and "function helper(a, n, b = 'x') {" in _read(r1, UTIL)
+    assert "return helper(2, 1);" in _read(r1, APP)
+    assert "return helper(3, 1, 'z')" in _read(r1, APP)
 
-    report = _change(root, HELPER, ["a", "n", "b"], {"n": "=1"})
+    r2 = _indexed(temp_repo / "method")
+    rep2 = _change(r2, AREA, ["scale", "pad = 0", "unit = 'px'"], {"unit": "='em'"})
+    assert rep2.applied and "  area(scale, pad = 0, unit = 'px') {" in _read(r2, UTIL)
+    assert "new Shape().area(1, 2, 'em')" in _read(r2, APP)
 
-    assert report.applied, report.message
-    assert "function helper(a, n, b = 'x') {" in _read(root, UTIL)
-    app = _read(root, APP)
-    assert "return helper(2, 1);" in app
-    assert "return helper(3, 1, 'z')" in app
-
-
-def test_a_method_takes_a_new_trailing_parameter(temp_repo: Path) -> None:
-    root = _indexed(temp_repo)
-
-    report = _change(root, AREA, ["scale", "pad = 0", "unit = 'px'"], {"unit": "='em'"})
-
-    assert report.applied, report.message
-    assert "  area(scale, pad = 0, unit = 'px') {" in _read(root, UTIL)
-    assert "new Shape().area(1, 2, 'em')" in _read(root, APP)
-
-
-def test_an_override_keeps_its_own_default_for_a_dollar_name(temp_repo: Path) -> None:
-    # `$a` is a JavaScript name but not a Python identifier; carried by its
-    # bare name, each override keeps the default it wrote.
-    util = (
-        "class Base {\n  f($a = 1) {\n    return $a;\n  }\n}\n\n"
-        "class Sub extends Base {\n  f($a = 2) {\n    return $a * 2;\n  }\n}\n\n"
-        "module.exports = { Base, Sub };\n"
+    # Override hierarchy keeps per-override default for `$a`.
+    r3 = _indexed(
+        temp_repo / "override",
+        util=(
+            "class Base {\n  f($a = 1) {\n    return $a;\n  }\n}\n\n"
+            "class Sub extends Base {\n  f($a = 2) {\n    return $a * 2;\n  }\n}\n\n"
+            "module.exports = { Base, Sub };\n"
+        ),
+        app=(
+            "const { Base, Sub } = require('./util');\n\n"
+            "function run() {\n  return new Base().f() + new Sub().f();\n}\n"
+        ),
     )
-    app = (
-        "const { Base, Sub } = require('./util');\n\n"
-        "function run() {\n  return new Base().f() + new Sub().f();\n}\n"
-    )
-    root = _indexed(temp_repo, util=util, app=app)
+    rep3 = _change(r3, f"{PROJECT}.lib.util.Base.f", ["$a", "n = 0"])
+    assert rep3.applied and len(rep3.hierarchy) == 2
+    assert "  f($a = 1, n = 0) {\n    return $a;" in _read(r3, UTIL)
+    assert "  f($a = 2, n = 0) {\n    return $a * 2;" in _read(r3, UTIL)
 
-    report = _change(root, f"{PROJECT}.lib.util.Base.f", ["$a", "n = 0"])
-
-    assert report.applied, report.message
-    assert len(report.hierarchy) == 2
-    text = _read(root, UTIL)
-    assert "  f($a = 1, n = 0) {\n    return $a;" in text
-    assert "  f($a = 2, n = 0) {\n    return $a * 2;" in text
-
-
-def test_reordered_names_swap_places_at_every_site(temp_repo: Path) -> None:
-    root = _indexed(
-        temp_repo,
+    # Reorder swaps arguments; skipped default uses `void 0`; required after defaulted works.
+    r4 = _indexed(
+        temp_repo / "swap",
         util="function helper(a, b) {\n  return a - b;\n}\nmodule.exports = { helper };\n",
         app="const { helper } = require('./util');\nconst x = 1;\nconst y = 2;\n"
         "function run() {\n  return helper(x, y);\n}\n",
     )
+    assert _change(r4, HELPER, ["b", "a"]).applied
+    assert "function helper(b, a) {" in _read(r4, UTIL)
+    assert "return helper(y, x);" in _read(r4, APP)
 
-    report = _change(root, HELPER, ["b", "a"])
+    r5 = _indexed(temp_repo / "void0")
+    assert _change(r5, HELPER, ["a", "b = 'x'", "c = 0"], {"c": "=5"}).applied
+    assert "return helper(2, void 0, 5);" in _read(r5, APP)
 
-    assert report.applied, report.message
-    assert "function helper(b, a) {" in _read(root, UTIL)
-    assert "return helper(y, x);" in _read(root, APP)
-
-
-def test_a_skipped_default_is_passed_as_void_0(temp_repo: Path) -> None:
-    # JavaScript has no keywords to skip a slot with; the undefined value is
-    # what an omitted argument is, and it still selects the default. `void 0`
-    # spells it where a caller's own `undefined` binding cannot shadow it.
-    root = _indexed(temp_repo)
-
-    report = _change(root, HELPER, ["a", "b = 'x'", "c = 0"], {"c": "=5"})
-
-    assert report.applied, report.message
-    assert "return helper(2, void 0, 5);" in _read(root, APP)
+    r6 = _indexed(
+        temp_repo / "req_after_def",
+        util="function helper(a = 1, b) {\n  return a + b;\n}\nmodule.exports = { helper };\n",
+        app="const { helper } = require('./util');\nfunction run() {\n  return helper(2, 3);\n}\n",
+    )
+    assert _change(r6, HELPER, ["a = 1", "b", "c"], {"c": "=4"}).applied
+    assert "function helper(a = 1, b, c) {" in _read(r6, UTIL)
+    assert "return helper(2, 3, 4);" in _read(r6, APP)
 
 
-def test_a_required_parameter_may_follow_a_defaulted_one(temp_repo: Path) -> None:
-    # Valid JavaScript, unlike Python; a site that leaves `b` out would stay
-    # unmapped, since there is no value to carry.
-    util = "function helper(a = 1, b) {\n  return a + b;\n}\nmodule.exports = { helper };\n"
-    app = "const { helper } = require('./util');\nfunction run() {\n  return helper(2, 3);\n}\n"
-    root = _indexed(temp_repo, util=util, app=app)
-
-    report = _change(root, HELPER, ["a = 1", "b", "c"], {"c": "=4"})
-
-    assert report.applied, report.message
-    assert "function helper(a = 1, b, c) {" in _read(root, UTIL)
-    assert "return helper(2, 3, 4);" in _read(root, APP)
-
-
-def test_a_mapped_value_that_is_not_one_argument_refuses(temp_repo: Path) -> None:
-    root = _indexed(temp_repo)
-
+def test_js_signature_refusals(temp_repo: Path) -> None:
+    root = _indexed(temp_repo / "basic")
     with pytest.raises(SignatureRefused, match="not one JavaScript expression"):
         _change(root, HELPER, ["a", "n", "b"], {"n": "=1, 2"})
-    assert _read(root, UTIL) == UTIL_SOURCE
-    assert _read(root, APP) == APP_SOURCE
-
-
-def test_a_dropped_parameter_the_body_still_reads_refuses(temp_repo: Path) -> None:
-    root = _indexed(temp_repo)
-
     with pytest.raises(SignatureRefused, match="still uses `b`"):
         _change(root, HELPER, ["a"])
-    assert _read(root, UTIL) == UTIL_SOURCE
+    assert _read(root, UTIL) == UTIL_SOURCE and _read(root, APP) == APP_SOURCE
 
-
-def test_a_default_beside_use_strict_refuses(temp_repo: Path) -> None:
-    # `function helper(a, n = 0) { 'use strict'; ... }` is a SyntaxError.
-    util = (
+    strict_util = (
         "function helper(a) {\n  'use strict';\n  return a;\n}\n"
         "module.exports = { helper };\n"
     )
-    app = "const { helper } = require('./util');\nfunction run() {\n  return helper(1);\n}\n"
-    root = _indexed(temp_repo, util=util, app=app)
-
+    strict_app = "const { helper } = require('./util');\nfunction run() {\n  return helper(1);\n}\n"
+    r_strict = _indexed(temp_repo / "strict", util=strict_util, app=strict_app)
     with pytest.raises(SignatureRefused, match="'use strict' directive"):
-        _change(root, HELPER, ["a", "n = 0"])
-    assert _read(root, UTIL) == util
-    assert _read(root, APP) == app
+        _change(r_strict, HELPER, ["a", "n = 0"])
+    assert _read(r_strict, UTIL) == strict_util
+
+    for idx, (params, reason) in enumerate(
+        (
+            ("(a = 1, b = a)", "the default of b reads `a`"),
+            ("(a = f(), b = g())", "would run in the other order"),
+        )
+    ):
+        util = (
+            "function f() { return 1; }\nfunction g() { return 2; }\n"
+            f"function helper{params} {{\n  return b;\n}}\nmodule.exports = {{ helper }};\n"
+        )
+        app = "const { helper } = require('./util');\nfunction run() {\n  return helper();\n}\n"
+        r = _indexed(temp_repo / f"def_{idx}", util=util, app=app)
+        with pytest.raises(SignatureRefused, match=reason):
+            _change(r, HELPER, ["b", "a"])
+        assert _read(r, UTIL) == util and _read(r, APP) == app
 
 
-@pytest.mark.parametrize(
-    ("params", "reason"),
-    [
-        # `(b = a, a = 1)` would throw ReferenceError on `helper()`: `a` is
-        # not bound yet when `b`'s default runs.
-        ("(a = 1, b = a)", "the default of b reads `a`"),
-        # `(b = g(), a = f())` would call `g` before `f` on `helper()`.
-        ("(a = f(), b = g())", "would run in the other order"),
-    ],
-    ids=["reads-later", "runs-code"],
-)
-def test_a_reorder_that_changes_how_defaults_run_refuses(
-    temp_repo: Path, params: str, reason: str
-) -> None:
-    util = (
-        "function f() { return 1; }\nfunction g() { return 2; }\n"
-        f"function helper{params} {{\n  return b;\n}}\n"
-        "module.exports = { helper };\n"
-    )
-    app = "const { helper } = require('./util');\nfunction run() {\n  return helper();\n}\n"
-    root = _indexed(temp_repo, util=util, app=app)
-
-    with pytest.raises(SignatureRefused, match=reason):
-        _change(root, HELPER, ["b", "a"])
-    assert _read(root, UTIL) == util
-    assert _read(root, APP) == app
-
-
-@pytest.mark.parametrize(
-    ("call", "reason"),
-    [
-        ("helper(...xs)", "cannot be read positionally"),
-        ("helper(1, 2, 3)", "passes 3"),
-        ("helper(first(), second())", "in another order"),
-    ],
-    ids=["spread", "too-many", "effects-reordered"],
-)
-def test_a_site_positional_rewriting_cannot_keep_is_left_unmapped(
-    temp_repo: Path, call: str, reason: str
-) -> None:
-    app = (
-        "const { helper } = require('./util');\nconst xs = [1];\n"
-        "function first() { return 1; }\nfunction second() { return 2; }\n"
-        f"function run() {{\n  return {call};\n}}\n"
-    )
-    root = _indexed(
-        temp_repo,
-        util="function helper(a, b) {\n  return a - b;\n}\nmodule.exports = { helper };\n",
-        app=app,
-    )
-
-    report = _change(root, HELPER, ["b", "a"])
-
-    assert [site.reason for site in report.unmapped if reason in site.reason], (
-        report.unmapped
-    )
-    assert f"return {call};" in _read(root, APP)
+def test_js_unmapped_positional_sites(temp_repo: Path) -> None:
+    for idx, (call, reason) in enumerate(
+        (
+            ("helper(...xs)", "cannot be read positionally"),
+            ("helper(1, 2, 3)", "passes 3"),
+            ("helper(first(), second())", "in another order"),
+        )
+    ):
+        app = (
+            "const { helper } = require('./util');\nconst xs = [1];\n"
+            "function first() { return 1; }\nfunction second() { return 2; }\n"
+            f"function run() {{\n  return {call};\n}}\n"
+        )
+        root = _indexed(
+            temp_repo / f"unmapped_{idx}",
+            util="function helper(a, b) {\n  return a - b;\n}\nmodule.exports = { helper };\n",
+            app=app,
+        )
+        report = _change(root, HELPER, ["b", "a"])
+        assert [site.reason for site in report.unmapped if reason in site.reason], call
+        assert f"return {call};" in _read(root, APP)

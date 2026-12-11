@@ -200,9 +200,10 @@ def calls(tmp_path_factory: pytest.TempPathFactory) -> dict[str, set[str]]:
     return out
 
 
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
+def test_enum_constant_and_new_expression_receivers_type_calls(
+    calls: dict[str, set[str]],
+) -> None:
+    for caller, callee in (
         ("Main.enumConstant()", "Level.weight()"),
         ("Main.newExpression()", "Box.value()"),
         ("Main.parenthesized()", "Box.value()"),
@@ -210,24 +211,13 @@ def calls(tmp_path_factory: pytest.TempPathFactory) -> dict[str, set[str]]:
         ("Main.diamond()", "Pair.first()"),
         ("Main.memberType()", "Request.Builder.url(String)"),
         ("Main.constantBody()", "Op.apply(int,int)"),
-        # A fully qualified type, and a member type a supertype declares
-        # (#2700 review).
         ("Main.fullyQualified()", "Box.value()"),
         ("Main.inheritedMemberType()", "Base.Builder.build()"),
-        # Type arguments on the enclosing type keep the member path: javac
-        # accepts `new Holder<T>.Slot()` inside Holder (#2700 review).
         ("Holder.parameterizedOuter()", "Holder.Slot.size()"),
-    ],
-)
-def test_the_receiver_types_the_call(
-    calls: dict[str, set[str]], caller: str, callee: str
-) -> None:
-    assert callee in calls.get(caller, set()), calls
+    ):
+        assert callee in calls.get(caller, set()), (caller, calls)
 
-
-def test_every_constant_body_is_reached(calls: dict[str, set[str]]) -> None:
-    # `Op.ADD.apply(...)` runs the constant-specific body; the bodies register
-    # as variants of `Op.apply`, all of which the call reaches.
+    # Constant-specific body variants of Op.apply are all reached.
     reached = {c for c in calls.get("Main.constantBody()", set()) if "apply" in c}
     assert len(reached) == 3, reached
 

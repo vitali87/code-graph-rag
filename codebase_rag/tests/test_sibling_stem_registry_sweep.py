@@ -21,8 +21,6 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
-
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 
@@ -54,124 +52,56 @@ def _qns(updater: GraphUpdater) -> set[str]:
     return set(updater.function_registry.keys())
 
 
-def test_deleting_a_file_keeps_its_stem_sharing_directorys_definitions(
-    tmp_path: Path,
-) -> None:
-    updater = _build(
-        tmp_path,
-        {"a.py": _A_PY, "a/__init__.py": "", "a/b.py": _B_PY},
-    )
-    project = tmp_path.name
-    before = _qns(updater)
-    survivors = {qn for qn in before if f"{project}.a.b" in qn}
-    assert survivors, "fixture registered nothing for a/b.py"
-
-    (tmp_path / "a.py").unlink()
-    updater.remove_file_from_state(tmp_path / "a.py")
-
+def test_python_sibling_stem_and_depth_deletions(tmp_path: Path) -> None:
+    # 1. Deleting a.py keeps a/b.py's class & method while removing a.py's own entries.
+    r1 = tmp_path / "stem_del"
+    updater = _build(r1, {"a.py": _A_PY, "a/__init__.py": "", "a/b.py": _B_PY})
+    p1 = r1.name
+    survivors = {qn for qn in _qns(updater) if f"{p1}.a.b" in qn}
+    assert survivors and f"{p1}.a.top" in _qns(updater)
+    (r1 / "a.py").unlink()
+    updater.remove_file_from_state(r1 / "a.py")
     after = _qns(updater)
-    lost = sorted(survivors - after)
-    assert not lost, f"a/b.py still exists but lost registry entries: {lost}"
+    assert not (survivors - after)
+    assert f"{p1}.a.b.Nested" in after and f"{p1}.a.b.Nested.deep" in after
+    assert f"{p1}.a.top" not in after
 
-    # The CLASS is the one the old sweep dropped: `foreign_qns` is built from
-    # function span records, so it protected the method and not the class.
-    # Naming it explicitly means a fix that only rescues methods fails here.
-    assert f"{project}.a.b.Nested" in after
-    assert f"{project}.a.b.Nested.deep" in after
+    # 2. Plain deletion with no stem collision removes everything under solo.
+    r2 = tmp_path / "plain_del"
+    u2 = _build(r2, {"solo.py": "class Gone:\n    def m(self):\n        return 1\n"})
+    p2 = r2.name
+    assert f"{p2}.solo.Gone" in _qns(u2)
+    (r2 / "solo.py").unlink()
+    u2.remove_file_from_state(r2 / "solo.py")
+    assert not {qn for qn in _qns(u2) if qn.startswith(f"{p2}.solo")}
 
+    # 3. Deleting nested a/b.py preserves shorter module a.py.
+    r3 = tmp_path / "nested_del"
+    u3 = _build(r3, {"a.py": _A_PY, "a/__init__.py": "", "a/b.py": _B_PY})
+    p3 = r3.name
+    (r3 / "a" / "b.py").unlink()
+    u3.remove_file_from_state(r3 / "a" / "b.py")
+    after3 = _qns(u3)
+    assert f"{p3}.a.top" in after3
+    assert f"{p3}.a.b.Nested" not in after3 and f"{p3}.a.b.sibling" not in after3
 
-def test_the_deleted_files_own_definitions_are_still_removed(tmp_path: Path) -> None:
-    """The control, and the one that matters most.
-
-    Keeping the surviving file's entries must not be achieved by weakening
-    the sweep: the deleted file's own rows still have to go, or a stale
-    definition steers resolution at something that no longer exists. A test
-    asserting only the survivors would pass with the sweep deleted entirely.
-    """
-    updater = _build(
-        tmp_path,
-        {"a.py": _A_PY, "a/__init__.py": "", "a/b.py": _B_PY},
-    )
-    project = tmp_path.name
-    assert f"{project}.a.top" in _qns(updater)
-
-    (tmp_path / "a.py").unlink()
-    updater.remove_file_from_state(tmp_path / "a.py")
-
-    assert f"{project}.a.top" not in _qns(updater)
-
-
-def test_a_plain_deletion_with_no_stem_collision_is_unaffected(tmp_path: Path) -> None:
-    """The ordinary case must keep behaving ordinarily: with no directory
-    sharing the stem, everything under the deleted module still goes."""
-    updater = _build(
-        tmp_path,
-        {"solo.py": "class Gone:\n    def m(self):\n        return 1\n"},
-    )
-    project = tmp_path.name
-    assert f"{project}.solo.Gone" in _qns(updater)
-
-    (tmp_path / "solo.py").unlink()
-    updater.remove_file_from_state(tmp_path / "solo.py")
-
-    remaining = {qn for qn in _qns(updater) if qn.startswith(f"{project}.solo")}
-    assert not remaining, f"deleted module left entries behind: {sorted(remaining)}"
-
-
-def test_deleting_the_nested_file_does_not_disturb_the_shorter_module(
-    tmp_path: Path,
-) -> None:
-    """The other direction: deleting `a/b.py` must leave `a.py` alone.
-
-    `proj.a` is a PREFIX of `proj.a.b`, not the reverse, so this direction
-    was never broken -- which is exactly why it belongs here. If a fix
-    rescued survivors by keeping anything a longer module also matches, this
-    would start failing.
-    """
-    updater = _build(
-        tmp_path,
-        {"a.py": _A_PY, "a/__init__.py": "", "a/b.py": _B_PY},
-    )
-    project = tmp_path.name
-
-    (tmp_path / "a" / "b.py").unlink()
-    updater.remove_file_from_state(tmp_path / "a" / "b.py")
-
-    after = _qns(updater)
-    assert f"{project}.a.top" in after, "deleting a/b.py wrongly removed a.py's entry"
-    assert f"{project}.a.b.Nested" not in after
-    assert f"{project}.a.b.sibling" not in after
-
-
-@pytest.mark.parametrize("depth", [2, 3])
-def test_deeper_stem_collisions_are_kept_too(tmp_path: Path, depth: int) -> None:
-    """`a/b.py` beside `a/b/c.py` is the same shape one level down."""
-    files = {"a/__init__.py": "", "a/b.py": _A_PY}
-    nested = "a/" + "/".join(["b"] * (depth - 1)) + "/c.py"
-    files["a/b/__init__.py"] = ""
-    files[nested] = _B_PY
-    updater = _build(tmp_path, files)
-    project = tmp_path.name
-
-    target = tmp_path / "a" / "b.py"
-    # Anchor on the nested MODULE qn, not on a substring: the temp directory
-    # name can itself contain "c", which made an earlier version of this
-    # filter pick up `a.b.top` -- a definition from the file being DELETED --
-    # and report it as a lost survivor.
-    nested_module = f"{project}." + nested[: -len(".py")].replace("/", ".")
-    survivors = {
-        qn
-        for qn in _qns(updater)
-        if qn == nested_module or qn.startswith(f"{nested_module}.")
-    }
-    if not survivors:
-        pytest.skip("fixture produced no nested entries at this depth")
-
-    target.unlink()
-    updater.remove_file_from_state(target)
-
-    lost = sorted(survivors - _qns(updater))
-    assert not lost, f"nested surviving file lost entries: {lost}"
+    # 4. Deeper stem collisions (depth 2 and 3) also preserve nested survivors.
+    for depth in (2, 3):
+        rd = tmp_path / f"depth_{depth}"
+        files = {"a/__init__.py": "", "a/b.py": _A_PY, "a/b/__init__.py": ""}
+        nested = "a/" + "/".join(["b"] * (depth - 1)) + "/c.py"
+        files[nested] = _B_PY
+        ud = _build(rd, files)
+        pd = rd.name
+        nested_mod = f"{pd}." + nested[: -len(".py")].replace("/", ".")
+        deep_survivors = {
+            qn for qn in _qns(ud) if qn == nested_mod or qn.startswith(f"{nested_mod}.")
+        }
+        assert deep_survivors
+        target = rd / "a" / "b.py"
+        target.unlink()
+        ud.remove_file_from_state(target)
+        assert not (deep_survivors - _qns(ud))
 
 
 _CS_CORE = (
@@ -184,137 +114,54 @@ _CS_SIBLING = (
 )
 
 
-def test_a_deleted_csharp_class_goes_even_when_its_namespace_mimics_a_sibling(
-    tmp_path: Path,
-) -> None:
-    """Ownership comes from a RECORD, never from the qn's shape.
-
-    Raised by Greptile in review of #1844, and confirmed: a C# class qn
-    embeds its namespace, so `proj/Core.cs` declaring `namespace Util`
-    yields `proj.Core.Util.Helper`, which sits under the SIBLING module
-    `proj.Core.Util` from `proj/Core/Util.cs`. The obvious version of this
-    fix -- keep a qn that also sits under a longer surviving module -- kept
-    `Helper` after deleting the file that declares it, leaving a stale class
-    steering resolution at a definition that is gone.
-
-    #1769 hit the same trap in `csharp_class_generic_arity` and answered it
-    the same way, with an explicit owner record. `class_owner_module` is the
-    cross-language one (#1772).
-    """
-    updater = _build(
-        tmp_path,
-        {"Core.cs": _CS_CORE, "Core/Util.cs": _CS_SIBLING},
-    )
+def test_csharp_sibling_stem_deletion_uses_owner_record(tmp_path: Path) -> None:
+    updater = _build(tmp_path, {"Core.cs": _CS_CORE, "Core/Util.cs": _CS_SIBLING})
     project = tmp_path.name
-    assert f"{project}.Core.Util.Helper" in _qns(updater), (
-        "fixture guard: the namespace-embedding qn was not produced, so this "
-        "test cannot exercise the shape it exists for"
-    )
+    deleted_cls = f"{project}.Core.Util.Helper"
+    surviving_cls = f"{project}.Core.Util.Other.Sibling"
+    assert deleted_cls in _qns(updater) and surviving_cls in _qns(updater)
 
     (tmp_path / "Core.cs").unlink()
     updater.remove_file_from_state(tmp_path / "Core.cs")
 
     after = _qns(updater)
-    assert f"{project}.Core.Util.Helper" not in after, (
-        "a class from the DELETED file survived because its namespace put "
-        "its qn under a surviving sibling module"
-    )
+    assert deleted_cls not in after
+    assert surviving_cls in after
 
 
-def test_a_surviving_csharp_siblings_class_is_kept(tmp_path: Path) -> None:
-    """The #1773 defect itself, in C# -- the shape the issue measured.
+def test_rehydrated_sibling_stem_deletion(tmp_path: Path) -> None:
+    # Surviving rehydrated sibling class is kept while deleted file's own defs go.
+    r1 = tmp_path / "rehyd_keep"
+    u1 = _build(r1, {"a.py": _A_PY, "a/__init__.py": "", "a/b.py": _B_PY})
+    p1 = r1.name
+    proc1 = u1.factory.definition_processor
+    survivor = f"{p1}.a.b.Nested"
+    proc1.class_owner_module.pop(survivor, None)
+    proc1.rehydrated_definition_paths[survivor] = "a/b.py"
+    assert survivor not in proc1.class_owner_module
 
-    Pairs with the test above: one requires the deleted file's class to go,
-    this one requires the surviving file's class to stay. A fix satisfying
-    only one of them is the bug in the other direction, and `main` fails
-    this one.
-    """
-    updater = _build(
-        tmp_path,
-        {"Core.cs": _CS_CORE, "Core/Util.cs": _CS_SIBLING},
-    )
-    project = tmp_path.name
-    survivor = f"{project}.Core.Util.Other.Sibling"
-    assert survivor in _qns(updater), "fixture guard: sibling class not registered"
+    (r1 / "a.py").unlink()
+    u1.remove_file_from_state(r1 / "a.py")
+    after1 = _qns(u1)
+    assert survivor in after1 and f"{p1}.a.top" not in after1
 
-    (tmp_path / "Core.cs").unlink()
-    updater.remove_file_from_state(tmp_path / "Core.cs")
-
-    assert survivor in _qns(updater), (
-        "Core/Util.cs still exists but lost its class to Core.cs's deletion"
-    )
-
-
-def test_a_rehydrated_siblings_class_is_kept(tmp_path: Path) -> None:
-    """Ownership has TWO records, and both must be consulted.
-
-    `class_owner_module` is written at ingest, so a definition carried over
-    by a REHYDRATE (an incremental run that reads unchanged files back from
-    the graph instead of re-parsing them) has no entry there. Consulting only
-    that map left the rehydrated case falling through to the prefix rule, so
-    an unchanged sibling still lost its class on an incremental run -- the
-    defect fixed here, just one run later. Raised in review of #1844.
-
-    `rehydrated_definition_paths` is the record for exactly those, written
-    when the row is read back, and `_prune_class_keyed_maps` already treats
-    it as ownership evidence.
-    """
-    updater = _build(tmp_path, {"a.py": _A_PY, "a/__init__.py": "", "a/b.py": _B_PY})
-    project = tmp_path.name
-    processor = updater.factory.definition_processor
-
-    # The rehydrated shape: the class is registered and its defining file is
-    # recorded, but the ingest-time owner map does not know about it.
-    survivor = f"{project}.a.b.Nested"
-    processor.class_owner_module.pop(survivor, None)
-    processor.rehydrated_definition_paths[survivor] = "a/b.py"
-    assert survivor not in processor.class_owner_module, (
-        "fixture guard: the ingest-time owner entry must be absent, or this "
-        "test passes through the other branch and proves nothing"
-    )
-
-    (tmp_path / "a.py").unlink()
-    updater.remove_file_from_state(tmp_path / "a.py")
-
-    after = _qns(updater)
-    assert survivor in after, (
-        "a rehydrated class from the surviving a/b.py was swept with a.py"
-    )
-    # ...and the deleted file's own definitions still go.
-    assert f"{project}.a.top" not in after
-
-
-def test_a_rehydrated_class_from_the_deleted_file_still_goes(tmp_path: Path) -> None:
-    """The control for the rehydrated branch.
-
-    Keeping rehydrated definitions must not become "keep everything
-    rehydrated": a definition whose recorded path IS the deleted file has to
-    be removed, or the sweep stops working on incremental runs.
-    """
-    # A CLASS, not a function: a function's span puts its qn in `owned_qns`,
-    # and the `qn not in owned_qns` guard then bypasses the rehydrated branch
-    # entirely -- so a function-based fixture passes even if a rehydrated
-    # class from the deleted file is wrongly preserved (raised by CodeRabbit
-    # on #1844). A class records no span, so it reaches the branch under test.
-    updater = _build(
-        tmp_path,
+    # Rehydrated class belonging to the deleted file still gets removed.
+    r2 = tmp_path / "rehyd_drop"
+    u2 = _build(
+        r2,
         {
             "a.py": _A_PY + "\n\nclass Doomed:\n    pass\n",
             "a/__init__.py": "",
             "a/b.py": _B_PY,
         },
     )
-    project = tmp_path.name
-    processor = updater.factory.definition_processor
+    p2 = r2.name
+    proc2 = u2.factory.definition_processor
+    doomed = f"{p2}.a.Doomed"
+    assert doomed in _qns(u2)
+    proc2.class_owner_module.pop(doomed, None)
+    proc2.rehydrated_definition_paths[doomed] = "a.py"
 
-    doomed = f"{project}.a.Doomed"
-    assert doomed in _qns(updater), "fixture guard: the class was not registered"
-    processor.class_owner_module.pop(doomed, None)
-    processor.rehydrated_definition_paths[doomed] = "a.py"
-
-    (tmp_path / "a.py").unlink()
-    updater.remove_file_from_state(tmp_path / "a.py")
-
-    assert doomed not in _qns(updater), (
-        "a rehydrated definition from the DELETED file survived"
-    )
+    (r2 / "a.py").unlink()
+    u2.remove_file_from_state(r2 / "a.py")
+    assert doomed not in _qns(u2)

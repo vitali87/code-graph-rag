@@ -207,11 +207,11 @@ def _assert_agree(doc: bytes) -> None:
         assert got == expected, (doc, name)
 
 
-@pytest.mark.parametrize("seed", list(_SEEDS))
-def test_the_seeds_read_as_expat_reads_them(seed: str) -> None:
-    doc = _SEEDS[seed].encode()
-    assert _oracle(doc, "r")[0] == "parsed"
-    _assert_agree(doc)
+def test_the_seeds_read_as_expat_reads_them() -> None:
+    for name, text in _SEEDS.items():
+        doc = text.encode()
+        assert _oracle(doc, "r")[0] == "parsed", name
+        _assert_agree(doc)
 
 
 def test_package_references_come_back_in_document_order() -> None:
@@ -256,18 +256,17 @@ _UTF16_SEEDS = {
 }
 
 
-@pytest.mark.parametrize("seed", list(_UTF16_SEEDS))
-def test_utf16_documents_read_as_expat_reads_them(seed: str) -> None:
-    doc = _UTF16_SEEDS[seed]
-    assert _oracle(doc, "Project")[0] == "parsed"
-    for name in ("PackageReference", "Project"):
-        assert _rust(doc, name) == _oracle(doc, name), name
-    rng = random.Random(_FUZZ_SEED)
-    for _ in range(_MUTATIONS_PER_SEED // 3):
-        mutant = doc
-        for _ in range(rng.randint(1, 3)):
-            mutant = _mutate(rng, mutant)
-        _assert_agree(mutant)
+def test_utf16_documents_read_as_expat_reads_them() -> None:
+    for seed, doc in _UTF16_SEEDS.items():
+        assert _oracle(doc, "Project")[0] == "parsed", seed
+        for name in ("PackageReference", "Project"):
+            assert _rust(doc, name) == _oracle(doc, name), (seed, name)
+        rng = random.Random(_FUZZ_SEED)
+        for _ in range(_MUTATIONS_PER_SEED // 3):
+            mutant = doc
+            for _ in range(rng.randint(1, 3)):
+                mutant = _mutate(rng, mutant)
+            _assert_agree(mutant)
 
 
 def test_mutated_documents_read_as_expat_reads_them() -> None:
@@ -280,9 +279,8 @@ def test_mutated_documents_read_as_expat_reads_them() -> None:
             _assert_agree(doc)
 
 
-@pytest.mark.parametrize(
-    "doc",
-    [
+def test_dtds_and_encodings_read_as_expat_reads_them() -> None:
+    for doc in (
         '<!DOCTYPE r [<!ATTLIST r a CDATA "d" b NMTOKEN "  x  y ">]><r b=" p  q "/>',
         '<!DOCTYPE r [<!ATTLIST r xmlns CDATA "urn:d" xmlns:p CDATA "urn:p" p:a CDATA "v">]><r><s/></r>',
         '<!DOCTYPE r [<!ELEMENT r (s|t)*><!NOTATION n PUBLIC "-//n//EN">]><r/>',
@@ -291,61 +289,31 @@ def test_mutated_documents_read_as_expat_reads_them() -> None:
         "<?xml version='1.0' encoding='windows-1251'?><r v='\xcf\xf0\xe8'/>",
         "<?xml version='1.0' encoding='ISO-8859-1'?><r\xba/>",
         "\ufeff<?xml version='1.0' encoding='UTF-16'?><r v='\xe9'/>",
-    ],
-    ids=[
-        "attribute-defaults",
-        "defaulted-namespaces",
-        "element-and-notation",
-        "external-subset",
-        "parameter-entity",
-        "windows-1251",
-        "latin-1-letter",
-        "utf-16",
-    ],
-)
-def test_dtds_and_encodings_read_as_expat_reads_them(doc: str) -> None:
-    if doc.startswith("\ufeff"):
-        data = doc.encode("utf-16-le")
-    elif "windows-1251" in doc or "ISO-8859-1" in doc:
-        data = doc.encode("latin-1")
-    else:
-        data = doc.encode()
-    assert _rust(data, "r") == _oracle(data, "r")
-    assert _rust(data, "s") == _oracle(data, "s")
+    ):
+        if doc.startswith("\ufeff"):
+            data = doc.encode("utf-16-le")
+        elif "windows-1251" in doc or "ISO-8859-1" in doc:
+            data = doc.encode("latin-1")
+        else:
+            data = doc.encode()
+        assert _rust(data, "r") == _oracle(data, "r"), doc
+        assert _rust(data, "s") == _oracle(data, "s"), doc
 
 
-@pytest.mark.parametrize(
-    "doc",
-    [
-        pytest.param(
-            '<!DOCTYPE r [<!ENTITY e "x">]><r a="&e;"/>', id="internal-entity"
-        ),
-        pytest.param(
-            '<!DOCTYPE r [<!ENTITY e SYSTEM "file:///etc/passwd">]><r>&e;</r>',
-            id="external-entity",
-        ),
-        pytest.param(
-            '<!DOCTYPE r [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;">'
-            '<!ENTITY c "&b;&b;&b;&b;&b;">]><r>&c;</r>',
-            id="expansion-bomb",
-        ),
-        pytest.param(
-            '<!DOCTYPE r [<!ENTITY % p SYSTEM "http://example.invalid/x">]><r/>',
-            id="parameter-entity",
-        ),
-        pytest.param(
-            '<!DOCTYPE r [<!ENTITY e SYSTEM "u" NDATA n>]><r/>', id="unparsed-entity"
-        ),
-    ],
-)
-def test_entity_declarations_are_refused_however_declared(
-    doc: str, tmp_path: Path
-) -> None:
+def test_entity_declarations_are_refused_however_declared(tmp_path: Path) -> None:
     path = tmp_path / "Repo.csproj"
-    path.write_text(doc, encoding="utf-8")
-    assert _oracle(doc.encode(), "r")[0] == "refused"
-    with pytest.raises(XmlEntityError):
-        find_all(path, "r")
+    for doc in (
+        '<!DOCTYPE r [<!ENTITY e "x">]><r a="&e;"/>',
+        '<!DOCTYPE r [<!ENTITY e SYSTEM "file:///etc/passwd">]><r>&e;</r>',
+        '<!DOCTYPE r [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;">'
+        '<!ENTITY c "&b;&b;&b;&b;&b;">]><r>&c;</r>',
+        '<!DOCTYPE r [<!ENTITY % p SYSTEM "http://example.invalid/x">]><r/>',
+        '<!DOCTYPE r [<!ENTITY e SYSTEM "u" NDATA n>]><r/>',
+    ):
+        path.write_text(doc, encoding="utf-8")
+        assert _oracle(doc.encode(), "r")[0] == "refused", doc
+        with pytest.raises(XmlEntityError):
+            find_all(path, "r")
 
 
 def test_both_errors_are_content_errors_callers_catch(tmp_path: Path) -> None:

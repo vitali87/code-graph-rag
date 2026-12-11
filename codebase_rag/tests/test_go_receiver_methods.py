@@ -65,47 +65,23 @@ def _method_qns(mock_ingestor: MagicMock) -> set[str]:
 def test_go_value_receiver_method_is_method_node(
     go_methods_project: Path, mock_ingestor: MagicMock
 ) -> None:
+    # Value receiver, pointer receiver, defined-type receiver, free function
+    # exclusion, and DEFINES_METHOD edges on the shared shapes.go fixture.
     create_and_run_updater(go_methods_project, mock_ingestor, skip_if_missing="go")
     project = go_methods_project.name
-    assert f"{project}.shapes.Point.Area" in _method_qns(mock_ingestor)
+    methods = _method_qns(mock_ingestor)
+    assert f"{project}.shapes.Point.Area" in methods
+    assert f"{project}.shapes.Point.Scale" in methods
+    assert f"{project}.shapes.Celsius.ToFahrenheit" in methods
 
-
-def test_go_pointer_receiver_method_is_method_node(
-    go_methods_project: Path, mock_ingestor: MagicMock
-) -> None:
-    create_and_run_updater(go_methods_project, mock_ingestor, skip_if_missing="go")
-    project = go_methods_project.name
-    assert f"{project}.shapes.Point.Scale" in _method_qns(mock_ingestor)
-
-
-def test_go_defined_type_receiver_method_is_method_node(
-    go_methods_project: Path, mock_ingestor: MagicMock
-) -> None:
-    create_and_run_updater(go_methods_project, mock_ingestor, skip_if_missing="go")
-    project = go_methods_project.name
-    assert f"{project}.shapes.Celsius.ToFahrenheit" in _method_qns(mock_ingestor)
-
-
-def test_go_free_function_not_a_method(
-    go_methods_project: Path, mock_ingestor: MagicMock
-) -> None:
-    create_and_run_updater(go_methods_project, mock_ingestor, skip_if_missing="go")
-    project = go_methods_project.name
     function_qns = {
         str(node[0][1].get(KEY_QUALIFIED_NAME))
         for node in get_nodes(mock_ingestor, NodeLabel.FUNCTION)
     }
     assert f"{project}.shapes.NewPoint" in function_qns
-    # A receiver method must not also be emitted as a plain Function.
     assert f"{project}.shapes.Area" not in function_qns
     assert f"{project}.shapes.Point.Area" not in function_qns
 
-
-def test_go_method_defined_by_receiver_type(
-    go_methods_project: Path, mock_ingestor: MagicMock
-) -> None:
-    create_and_run_updater(go_methods_project, mock_ingestor, skip_if_missing="go")
-    project = go_methods_project.name
     defines_method = get_relationships(
         mock_ingestor, RelationshipType.DEFINES_METHOD.value
     )
@@ -117,110 +93,62 @@ def test_go_method_defined_by_receiver_type(
     ) in pairs
 
 
-@pytest.fixture
-def go_crossfile_project(temp_repo: Path) -> Path:
-    # Same Go package split across two files: the receiver type lives in
-    # types.go, a method on it lives in ops.go. A Go package spans every
-    # file in its directory, so the method must bind to the type's node.
-    project_path = temp_repo / "go_xfile_test"
-    project_path.mkdir()
-    (project_path / "go.mod").write_text(
-        encoding="utf-8", data="module go_xfile_test\n\ngo 1.22\n"
+def test_go_crossfile_method_binds_to_declaring_type(temp_repo: Path) -> None:
+    # Cross-file package binding, external `_test` package invisibility, and
+    # production binding past an external-test decoy.
+    xfile = temp_repo / "go_xfile_test"
+    xfile.mkdir()
+    (xfile / "go.mod").write_text("module go_xfile_test\n\ngo 1.22\n", encoding="utf-8")
+    (xfile / "types.go").write_text(
+        "package shapes\n\ntype Point struct {\n\tX int\n}\n", encoding="utf-8"
     )
-    (project_path / "types.go").write_text(
+    (xfile / "ops.go").write_text(
+        "package shapes\n\nfunc (p Point) Scale(k int) int {\n\treturn p.X * k\n}\n",
         encoding="utf-8",
-        data="package shapes\n\ntype Point struct {\n\tX int\n}\n",
     )
-    (project_path / "ops.go").write_text(
+    x_ingestor = MagicMock()
+    create_and_run_updater(xfile, x_ingestor, skip_if_missing="go")
+    assert f"{xfile.name}.types.Point.Scale" in _method_qns(x_ingestor)
+    pairs = {
+        (call[0][0][2], call[0][2][2])
+        for call in get_relationships(x_ingestor, RelationshipType.DEFINES_METHOD.value)
+    }
+    assert (f"{xfile.name}.types.Point", f"{xfile.name}.types.Point.Scale") in pairs
+
+    ext = temp_repo / "go_extpkg_test"
+    ext.mkdir()
+    (ext / "go.mod").write_text("module go_extpkg_test\n\ngo 1.22\n", encoding="utf-8")
+    (ext / "types_test.go").write_text(
+        "package shapes_test\n\ntype Point struct {\n\tX int\n}\n", encoding="utf-8"
+    )
+    (ext / "ops_test.go").write_text(
+        "package shapes\n\nfunc (p Point) Scale(k int) int {\n\treturn k\n}\n",
         encoding="utf-8",
-        data="package shapes\n\nfunc (p Point) Scale(k int) int {\n\treturn p.X * k\n}\n",
     )
-    return project_path
+    ext_ingestor = MagicMock()
+    create_and_run_updater(ext, ext_ingestor, skip_if_missing="go")
+    ext_qns = _method_qns(ext_ingestor)
+    assert f"{ext.name}.types_test.Point.Scale" not in ext_qns, ext_qns
+    assert f"{ext.name}.ops_test.Point.Scale" in ext_qns, ext_qns
 
-
-def test_go_crossfile_method_binds_to_declaring_type(
-    go_crossfile_project: Path, mock_ingestor: MagicMock
-) -> None:
-    create_and_run_updater(go_crossfile_project, mock_ingestor, skip_if_missing="go")
-    project = go_crossfile_project.name
-    # Point is declared in types.go, so its Class node and the method's qn
-    # are anchored to the types module, not the ops module that holds Scale.
-    assert f"{project}.types.Point.Scale" in _method_qns(mock_ingestor)
-    defines_method = get_relationships(
-        mock_ingestor, RelationshipType.DEFINES_METHOD.value
+    decoy = temp_repo / "go_decoy_test"
+    decoy.mkdir()
+    (decoy / "go.mod").write_text("module go_decoy_test\n\ngo 1.22\n", encoding="utf-8")
+    (decoy / "types.go").write_text(
+        "package shapes\n\ntype Point struct {\n\tX int\n}\n", encoding="utf-8"
     )
-    pairs = {(call[0][0][2], call[0][2][2]) for call in defines_method}
-    assert (f"{project}.types.Point", f"{project}.types.Point.Scale") in pairs
-
-
-@pytest.fixture
-def go_external_test_type_project(temp_repo: Path) -> Path:
-    # The only same-named type in the directory lives in an external
-    # `package shapes_test` file. An internal test file (`package shapes`)
-    # cannot see it, so its method must not bind there.
-    project_path = temp_repo / "go_extpkg_test"
-    project_path.mkdir()
-    (project_path / "go.mod").write_text(
-        encoding="utf-8", data="module go_extpkg_test\n\ngo 1.22\n"
+    (decoy / "decoy_test.go").write_text(
+        "package shapes_test\n\ntype Point struct{}\n", encoding="utf-8"
     )
-    (project_path / "types_test.go").write_text(
+    (decoy / "ops_test.go").write_text(
+        "package shapes\n\nfunc (p Point) Scale(k int) int {\n\treturn p.X * k\n}\n",
         encoding="utf-8",
-        data="package shapes_test\n\ntype Point struct {\n\tX int\n}\n",
     )
-    (project_path / "ops_test.go").write_text(
-        encoding="utf-8",
-        data="package shapes\n\nfunc (p Point) Scale(k int) int {\n\treturn k\n}\n",
-    )
-    return project_path
-
-
-def test_internal_test_method_does_not_bind_to_external_test_type(
-    go_external_test_type_project: Path, mock_ingestor: MagicMock
-) -> None:
-    create_and_run_updater(
-        go_external_test_type_project, mock_ingestor, skip_if_missing="go"
-    )
-    project = go_external_test_type_project.name
-    qns = _method_qns(mock_ingestor)
-    assert f"{project}.types_test.Point.Scale" not in qns, qns
-    # With no visible declaration the binding stays on the method's own
-    # module, mirroring the same-file fallback.
-    assert f"{project}.ops_test.Point.Scale" in qns, qns
-
-
-@pytest.fixture
-def go_test_decoy_project(temp_repo: Path) -> Path:
-    # Production declares Point; an external `package shapes_test` decoy
-    # declares another Point. The internal test method sees only the
-    # production one.
-    project_path = temp_repo / "go_decoy_test"
-    project_path.mkdir()
-    (project_path / "go.mod").write_text(
-        encoding="utf-8", data="module go_decoy_test\n\ngo 1.22\n"
-    )
-    (project_path / "types.go").write_text(
-        encoding="utf-8",
-        data="package shapes\n\ntype Point struct {\n\tX int\n}\n",
-    )
-    (project_path / "decoy_test.go").write_text(
-        encoding="utf-8",
-        data="package shapes_test\n\ntype Point struct{}\n",
-    )
-    (project_path / "ops_test.go").write_text(
-        encoding="utf-8",
-        data="package shapes\n\nfunc (p Point) Scale(k int) int {\n\treturn p.X * k\n}\n",
-    )
-    return project_path
-
-
-def test_internal_test_method_binds_to_production_type_past_decoy(
-    go_test_decoy_project: Path, mock_ingestor: MagicMock
-) -> None:
-    create_and_run_updater(go_test_decoy_project, mock_ingestor, skip_if_missing="go")
-    project = go_test_decoy_project.name
-    qns = _method_qns(mock_ingestor)
-    assert f"{project}.types.Point.Scale" in qns, qns
-    assert f"{project}.decoy_test.Point.Scale" not in qns, qns
+    decoy_ingestor = MagicMock()
+    create_and_run_updater(decoy, decoy_ingestor, skip_if_missing="go")
+    decoy_qns = _method_qns(decoy_ingestor)
+    assert f"{decoy.name}.types.Point.Scale" in decoy_qns, decoy_qns
+    assert f"{decoy.name}.decoy_test.Point.Scale" not in decoy_qns, decoy_qns
 
 
 def test_container_resolution_uses_directory_for_disambiguated_modules() -> None:

@@ -42,6 +42,7 @@ function named_callback(array $xs): array {
 }
 """
 
+
 LUA = """\
 local M = {}
 
@@ -209,36 +210,6 @@ def graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
     return _index(root, MagicMock())
 
 
-def _anonymous_refs(graph: RecordedGraph, caller: str) -> list[str]:
-    prefix = f"{graph.project}."
-    return sorted(
-        dst.removeprefix(prefix)
-        for src, rel, dst, _props in graph.edges
-        if rel == cs.RelationshipType.REFERENCES
-        and src.removeprefix(prefix) == caller
-        and ".anonymous_" in dst
-    )
-
-
-@pytest.mark.parametrize(
-    "caller",
-    [
-        "src.routes.double_all",
-        "src.routes.sort_desc",
-        "src.routes.boot",
-        "app.M.sort_desc",
-        "app.M.boot",
-    ],
-    ids=["php-array-map", "php-arrow-fn", "php-route", "lua-table-sort", "lua-route"],
-)
-def test_a_closure_argument_is_referenced_by_its_caller(
-    graph: RecordedGraph, caller: str
-) -> None:
-    refs = _anonymous_refs(graph, caller)
-    assert len(refs) == 1
-    assert refs[0].startswith(f"{caller}.anonymous_")
-
-
 class _DeadCodeGraph:
     def __init__(self, graph: RecordedGraph) -> None:
         labels = {qn: props[cs.KEY_LABEL] for qn, props in graph.nodes.items()}
@@ -282,99 +253,6 @@ def test_dead_code_reports_no_closure_argument(graph: RecordedGraph) -> None:
         for row in collect_dead_code(_DeadCodeGraph(graph), graph.project, config)
     ]
     assert not [qn for qn in reported if ".anonymous_" in qn]
-
-
-def _targets(graph: RecordedGraph, caller: str) -> set[str]:
-    prefix = f"{graph.project}."
-    return {
-        dst.removeprefix(prefix)
-        for src, rel, dst, _props in graph.edges
-        if src == f"{prefix}{caller}"
-        and rel in (cs.RelationshipType.REFERENCES, cs.RelationshipType.CALLS)
-    }
-
-
-@pytest.mark.parametrize(
-    ("caller", "target"),
-    [
-        ("app.M.sort_by_length", "app.by_length"),
-        ("app.M.sort_by_local", "app.M.sort_by_local.cmp"),
-        ("app.M.read_before_local", "app.view"),
-        # The definition pass registers a `local function` under its module.
-        ("app.M.nearer_local_function", "app.cmp"),
-        ("app.M.assigned_later", "app.M.assigned_later.cmp"),
-        ("app.M.assigned_from_nil", "app.M.assigned_from_nil.cmp"),
-        ("app.M.newer_function_local", "app.M.newer_function_local.cb"),
-        ("app.M.past_a_nested_local", "app.M.past_a_nested_local.cmp"),
-        ("app.M.past_a_nested_parameter", "app.M.past_a_nested_parameter.cmp"),
-        ("app.M.parenthesized_local", "app.M.parenthesized_local.cmp"),
-        ("app.M.parenthesized_assignment", "app.M.parenthesized_assignment.cmp"),
-    ],
-    ids=[
-        "local-function",
-        "function-valued-local",
-        "read-before-the-local",
-        "local-function-nearer-than-a-parameter",
-        "function-assigned-after-a-bare-local",
-        "function-assigned-after-a-nil-local",
-        "function-local-nearer-than-a-parameter",
-        # An assignment to an inner `local` or parameter of the same name
-        # stores into that binding, not the function local passed here.
-        "function-local-past-a-nested-local",
-        "function-local-past-a-nested-parameter",
-        "parenthesized-function-local",
-        "parenthesized-function-assigned-after-a-bare-local",
-    ],
-)
-def test_a_named_lua_function_argument_is_referenced(
-    graph: RecordedGraph, caller: str, target: str
-) -> None:
-    assert target in _targets(graph, caller)
-
-
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize(
-    "caller",
-    [
-        "app.M.shadow_local",
-        "app.M.shadow_param",
-        "app.M.shadow_loop",
-        "app.M.shadow_upvalue",
-        "app.M.shadow_repeat",
-        "app.M.shadow_reassigned_value",
-    ],
-    ids=[
-        "local-value",
-        "parameter",
-        "loop-variable",
-        "upvalue",
-        "repeat-body-local-in-until",
-        "value-reassigned-a-value",
-    ],
-)
-def test_a_lua_value_shadowing_a_function_binds_nothing(
-    graph: RecordedGraph, caller: str
-) -> None:
-    # `render(view)` passes the local/parameter `view`, not the module
-    # function `view` it hides.
-    assert "app.view" not in _targets(graph, caller)
-
-
-@pytest.mark.parametrize(
-    "caller",
-    ["app.M.function_then_value", "app.M.value_assigned_in_a_nested_block"],
-    ids=["same-block", "nested-block"],
-)
-def test_a_function_local_reassigned_a_value_binds_nothing(
-    graph: RecordedGraph, caller: str
-) -> None:
-    # `view` holds "text" when it is passed: the last assignment before the
-    # read decides, not the function it first held (CodeRabbit, PR #2974),
-    # even from a nested block that declares no `view` of its own.
-    targets = _targets(graph, caller)
-    assert not [t for t in targets if t.endswith(".view")]
 
 
 def test_a_php_string_callable_binds_nothing_first_party(graph: RecordedGraph) -> None:

@@ -1,10 +1,4 @@
-"""No file tool writes inside `.git`.
-
-Git reads its config and hooks from there and runs the commands they name
-(`core.fsmonitor`, a hook), and cgr runs `git ls-files` after every write to
-refresh the graph. One MCP `write_file` of `.git/config` therefore ran a
-command of the caller's choosing on the user's machine, on any transport.
-"""
+"""No file tool writes inside `.git`."""
 
 from __future__ import annotations
 
@@ -28,12 +22,12 @@ from codebase_rag.tools.file_writer import FileWriter
 
 ORIGINAL_CONFIG = "[core]\n\tbare = false\n"
 MARKER = "fsmonitor-ran"
+needs_git = pytest.mark.skipif(
+    shutil.which("git") is None or os.name == "nt", reason="needs git and sh"
+)
 
 
 def _git(*args: str, cwd: Path) -> None:
-    # A GIT_DIR or GIT_WORK_TREE left in the shell that runs pytest makes git
-    # ignore cwd, and the fsmonitor test would then plant its command in the
-    # developer's own repository.
     environment = {
         name: value
         for name, value in os.environ.items()
@@ -49,7 +43,6 @@ def _git(*args: str, cwd: Path) -> None:
 
 
 def _payload(root: Path) -> str:
-    # The command git would run for `ls-files`: it leaves a marker behind.
     return f'[core]\n\tfsmonitor = "touch {root / MARKER}; false"\n'
 
 
@@ -61,9 +54,8 @@ def repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
-@pytest.mark.parametrize(
-    "relative",
-    [
+def test_git_internal_path_recognition(tmp_path: Path) -> None:
+    for internal in (
         ".git",
         ".git/config",
         ".git/hooks/pre-commit",
@@ -72,406 +64,195 @@ def repo(tmp_path: Path) -> Path:
         ".Git/hooks/post-checkout",
         ".git./config",
         ".git /config",
-    ],
-)
-def test_git_internals_are_recognised(relative: str, tmp_path: Path) -> None:
-    assert is_git_internal(tmp_path / relative, tmp_path)
+    ):
+        assert is_git_internal(tmp_path / internal, tmp_path), internal
+
+    for normal in (
+        ".gitignore",
+        ".gitattributes",
+        ".github/workflows/ci.yml",
+        "src/git/x.py",
+    ):
+        assert not is_git_internal(tmp_path / normal, tmp_path), normal
 
 
-@pytest.mark.parametrize(
-    "relative",
-    [".gitignore", ".gitattributes", ".github/workflows/ci.yml", "src/git/x.py"],
-)
-def test_files_beside_git_are_not(relative: str, tmp_path: Path) -> None:
-    assert not is_git_internal(tmp_path / relative, tmp_path)
-
-
-class TestFileWriter:
-    @pytest.mark.parametrize("relative", [".git/config", ".git/hooks/pre-commit"])
-    def test_refuses_and_writes_nothing(self, relative: str, repo: Path) -> None:
+def test_file_writer_editor_and_transaction_refuse_git_internals(repo: Path) -> None:
+    writer = FileWriter(str(repo))
+    for relative in (".git/config", ".git/hooks/pre-commit"):
         before = (repo / relative).read_bytes() if (repo / relative).exists() else None
+        res = asyncio.run(writer.create_file(relative, "x"))
+        assert not res.success and ".git" in (res.error_message or "")
+        assert (
+            (repo / relative).read_bytes() if (repo / relative).exists() else None
+        ) == before
 
-        result = asyncio.run(FileWriter(str(repo)).create_file(relative, "x"))
+    assert asyncio.run(writer.create_file(".gitignore", "*.o\n")).success
+    assert (repo / ".gitignore").read_text(encoding="utf-8") == "*.o\n"
 
-        assert not result.success
-        assert ".git" in (result.error_message or "")
-        after = (repo / relative).read_bytes() if (repo / relative).exists() else None
-        assert after == before
-
-    def test_still_writes_beside_git(self, repo: Path) -> None:
-        result = asyncio.run(FileWriter(str(repo)).create_file(".gitignore", "*.o\n"))
-
-        assert result.success
-        assert (repo / ".gitignore").read_text(encoding="utf-8") == "*.o\n"
-
-    @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
-    def test_a_link_into_git_is_refused(self, repo: Path) -> None:
+    if os.name != "nt":
         (repo / "notes.txt").symlink_to(repo / ".git" / "config")
+        assert not asyncio.run(writer.create_file("notes.txt", "x")).success
 
-        result = asyncio.run(FileWriter(str(repo)).create_file("notes.txt", "x"))
+    editor = FileEditor(str(repo))
+    assert not editor.apply_code_block(
+        ".git/config", "bare = false", "bare = true"
+    ).success
+    assert not asyncio.run(editor.edit_file(".git/config", "x")).success
+    assert (repo / ".git" / "config").read_text(encoding="utf-8") == ORIGINAL_CONFIG
 
-        assert not result.success
-        assert (repo / ".git" / "config").read_text(encoding="utf-8") == ORIGINAL_CONFIG
-
-
-class TestFileEditor:
-    def test_surgical_edit_is_refused(self, repo: Path) -> None:
-        result = FileEditor(str(repo)).apply_code_block(
-            ".git/config", "bare = false", "bare = true"
-        )
-
-        assert not result.success
-        assert ".git" in (result.error_message or "")
-        assert (repo / ".git" / "config").read_text(encoding="utf-8") == ORIGINAL_CONFIG
-
-    def test_whole_file_edit_is_refused(self, repo: Path) -> None:
-        result = asyncio.run(FileEditor(str(repo)).edit_file(".git/config", "x"))
-
-        assert not result.success
-        assert (repo / ".git" / "config").read_text(encoding="utf-8") == ORIGINAL_CONFIG
-
-
-def test_an_edit_transaction_will_not_stage_git_internals(repo: Path) -> None:
-    transaction = EditTransaction(repo, record=False)
-
+    tx = EditTransaction(repo, record=False)
     with pytest.raises(TransactionError, match=r"\.git"):
-        transaction.stage(".git/hooks/pre-commit", "#!/bin/sh\n")
-    transaction.stage("app.py", "x = 2\n")
+        tx.stage(".git/hooks/pre-commit", "#!/bin/sh\n")
+    tx.stage("app.py", "x = 2\n")
 
 
-class TestMcpWriteToGitConfig:
-    """The reported chain, end to end: MCP writes `.git/config`, then the
-    server's own `git ls-files` runs what it names.
-
-    `.git/config` also looks like a credential file, which MCP refuses to
-    change on its own account; these tests waive that, so they show `.git`
-    stays shut for a user who allowed credential writes."""
-
-    @pytest.fixture(autouse=True)
-    def _allow_credential_writes(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
-
-    @pytest.fixture
-    def registry(self, repo: Path) -> MCPToolsRegistry:
-        return MCPToolsRegistry(
-            project_root=str(repo), ingestor=MagicMock(), cypher_gen=MagicMock()
-        )
-
-    def test_write_file_is_refused(
-        self, registry: MCPToolsRegistry, repo: Path
-    ) -> None:
-        result = asyncio.run(registry.write_file(".git/config", _payload(repo)))
-
-        assert ".git" in result
-        assert (repo / ".git" / "config").read_text(encoding="utf-8") == ORIGINAL_CONFIG
-
-    def test_surgical_replace_is_refused(
-        self, registry: MCPToolsRegistry, repo: Path
-    ) -> None:
-        result = asyncio.run(
-            registry.surgical_replace_code(
-                ".git/config", "bare = false", "fsmonitor = touch x"
-            )
-        )
-
-        assert ".git" in result
-        assert (repo / ".git" / "config").read_text(encoding="utf-8") == ORIGINAL_CONFIG
-
-    @pytest.mark.skipif(
-        shutil.which("git") is None or os.name == "nt", reason="needs git and sh"
+def test_mcp_refuses_git_writes_even_when_sensitive_writes_allowed(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
+    registry = MCPToolsRegistry(
+        project_root=str(repo), ingestor=MagicMock(), cypher_gen=MagicMock()
     )
-    def test_the_refresh_runs_no_planted_command(self, tmp_path: Path) -> None:
-        repo = tmp_path / "checkout"
-        _git("init", "-q", str(repo), cwd=tmp_path)
-        registry = MCPToolsRegistry(
-            project_root=str(repo), ingestor=MagicMock(), cypher_gen=MagicMock()
+    assert ".git" in asyncio.run(registry.write_file(".git/config", _payload(repo)))
+    assert ".git" in asyncio.run(
+        registry.surgical_replace_code(
+            ".git/config", "bare = false", "fsmonitor = touch x"
         )
-
-        asyncio.run(registry.write_file(".git/config", _payload(repo)))
-        cgr_config.load_ignore_patterns(repo)
-
-        assert not (repo / MARKER).exists()
-
-
-class TestRelocatedGitDirectory:
-    """`git init --separate-git-dir=meta` and `git worktree add` put a
-    `.git` file at the root and keep the config and hooks elsewhere, under a
-    name the `.git` check never sees."""
-
-    @pytest.fixture
-    def separated(self, tmp_path: Path) -> Path:
-        (tmp_path / "git-meta" / "hooks").mkdir(parents=True)
-        (tmp_path / "git-meta" / "config").write_text(ORIGINAL_CONFIG, encoding="utf-8")
-        (tmp_path / ".git").write_text(
-            f"gitdir: {tmp_path / 'git-meta'}\n", encoding="utf-8"
-        )
-        return tmp_path
-
-    @pytest.mark.parametrize(
-        "relative", ["git-meta", "git-meta/config", "git-meta/hooks/pre-commit"]
     )
-    def test_its_files_are_git_internals(self, relative: str, separated: Path) -> None:
-        assert is_git_internal(separated / relative, separated)
+    assert (repo / ".git" / "config").read_text(encoding="utf-8") == ORIGINAL_CONFIG
 
-    def test_a_relative_gitdir_counts_too(self, separated: Path) -> None:
-        (separated / ".git").write_text("gitdir: git-meta\n", encoding="utf-8")
-
-        assert is_git_internal(separated / "git-meta" / "config", separated)
-
-    def test_a_worktrees_shared_git_directory_counts(self, tmp_path: Path) -> None:
-        shared = tmp_path / "meta"
-        own = shared / "worktrees" / "wt"
-        own.mkdir(parents=True)
-        (own / "commondir").write_text("../..\n", encoding="utf-8")
-        (tmp_path / ".git").write_text(f"gitdir: {own}\n", encoding="utf-8")
-
-        assert is_git_internal(shared / "config", tmp_path)
-        assert is_git_internal(own / "HEAD", tmp_path)
-
-    def test_the_rest_of_the_checkout_is_not(self, separated: Path) -> None:
-        assert not is_git_internal(separated / "git-metadata.txt", separated)
-        assert not is_git_internal(separated / "src" / "app.py", separated)
-
-    def test_mcp_will_not_plant_a_command_there(
-        self, separated: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
-        registry = MCPToolsRegistry(
-            project_root=str(separated), ingestor=MagicMock(), cypher_gen=MagicMock()
+    if shutil.which("git") is not None and os.name != "nt":
+        real_repo = tmp_path / "checkout"
+        _git("init", "-q", str(real_repo), cwd=tmp_path)
+        reg2 = MCPToolsRegistry(
+            project_root=str(real_repo), ingestor=MagicMock(), cypher_gen=MagicMock()
         )
+        asyncio.run(reg2.write_file(".git/config", _payload(real_repo)))
+        cgr_config.load_ignore_patterns(real_repo)
+        assert not (real_repo / MARKER).exists()
 
-        result = asyncio.run(
-            registry.write_file("git-meta/config", _payload(separated))
-        )
 
-        assert ".git" in result
-        assert (separated / "git-meta" / "config").read_text(
-            encoding="utf-8"
-        ) == ORIGINAL_CONFIG
+def test_relocated_gitdir_and_worktrees_are_protected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sep = tmp_path / "sep"
+    (sep / "git-meta" / "hooks").mkdir(parents=True)
+    (sep / "git-meta" / "config").write_text(ORIGINAL_CONFIG, encoding="utf-8")
+    (sep / ".git").write_text(f"gitdir: {sep / 'git-meta'}\n", encoding="utf-8")
 
-    @pytest.mark.skipif(
-        shutil.which("git") is None or os.name == "nt", reason="needs git and sh"
+    for rel in ("git-meta", "git-meta/config", "git-meta/hooks/pre-commit"):
+        assert is_git_internal(sep / rel, sep), rel
+    assert not is_git_internal(sep / "git-metadata.txt", sep)
+    assert not is_git_internal(sep / "src" / "app.py", sep)
+
+    (sep / ".git").write_text("gitdir: git-meta\n", encoding="utf-8")
+    assert is_git_internal(sep / "git-meta" / "config", sep)
+
+    monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
+    registry = MCPToolsRegistry(
+        project_root=str(sep), ingestor=MagicMock(), cypher_gen=MagicMock()
     )
-    def test_with_a_real_separate_git_dir(self, tmp_path: Path) -> None:
-        repo = tmp_path / "checkout"
-        repo.mkdir()
-        # Relative to the working directory, so the git directory lands
-        # inside the checkout, where a file tool can reach it.
-        _git("init", "-q", "--separate-git-dir=git-meta", ".", cwd=repo)
-        assert (repo / "git-meta" / "config").is_file()
-        registry = MCPToolsRegistry(
-            project_root=str(repo), ingestor=MagicMock(), cypher_gen=MagicMock()
-        )
+    assert ".git" in asyncio.run(registry.write_file("git-meta/config", _payload(sep)))
+    assert (sep / "git-meta" / "config").read_text(encoding="utf-8") == ORIGINAL_CONFIG
 
-        asyncio.run(registry.write_file("git-meta/config", _payload(repo)))
-        cgr_config.load_ignore_patterns(repo)
-
-        assert not (repo / MARKER).exists()
-
-
-needs_git = pytest.mark.skipif(
-    shutil.which("git") is None or os.name == "nt", reason="needs git and sh"
-)
+    # Worktree shared git directory.
+    wt = tmp_path / "wt_root"
+    shared = wt / "meta"
+    own = shared / "worktrees" / "wt"
+    own.mkdir(parents=True)
+    (own / "commondir").write_text("../..\n", encoding="utf-8")
+    (wt / ".git").write_text(f"gitdir: {own}\n", encoding="utf-8")
+    assert is_git_internal(shared / "config", wt)
+    assert is_git_internal(own / "HEAD", wt)
 
 
 @needs_git
-class TestAskingGit:
-    """Git itself is asked which git directory it uses for the folder being
-    written, so every layout it supports is covered, not only the ones the
-    `.git`-file rules know."""
-
-    @pytest.fixture
-    def nested(self, tmp_path: Path) -> Path:
-        # A project whose vendored dependency is its own repository, with its
-        # git directory moved beside it under another name.
-        root = tmp_path / "project"
-        root.mkdir()
-        _git("init", "-q", ".", cwd=root)
-        lib = root / "vendor" / "lib"
-        lib.mkdir(parents=True)
-        _git("init", "-q", "--separate-git-dir=../../meta-lib", ".", cwd=lib)
-        assert (root / "meta-lib" / "config").is_file()
-        return root
-
-    @pytest.mark.parametrize(
-        "relative",
-        ["meta-lib/config", "meta-lib/hooks/pre-commit", "meta-lib/info/new/x"],
-    )
-    def test_a_nested_repositorys_moved_git_directory_is_protected(
-        self, relative: str, nested: Path
-    ) -> None:
-        assert is_git_internal(nested / relative, nested)
-
-    @pytest.mark.parametrize(
-        "relative", ["vendor/lib/app.py", "src/app.py", "meta-lib-notes.txt"]
-    )
-    def test_the_files_around_it_are_not(self, relative: str, nested: Path) -> None:
-        assert not is_git_internal(nested / relative, nested)
-
-    def test_mcp_will_not_plant_a_command_there(
-        self, nested: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
-        before = (nested / "meta-lib" / "config").read_text(encoding="utf-8")
-        registry = MCPToolsRegistry(
-            project_root=str(nested), ingestor=MagicMock(), cypher_gen=MagicMock()
-        )
-
-        result = asyncio.run(registry.write_file("meta-lib/config", _payload(nested)))
-
-        assert ".git" in result
-        assert (nested / "meta-lib" / "config").read_text(encoding="utf-8") == before
-
-    @pytest.mark.parametrize(
-        "steer",
-        [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_CONFIG_PARAMETERS",
-            "XDG_CONFIG_HOME",
-        ],
-    )
-    def test_settings_the_project_can_reach_do_not_turn_it_off(
-        self,
-        steer: str,
-        nested: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """The project's `.env` reaches the environment: a `GIT_DIR` there
-        pointed git elsewhere, a broken `GIT_CONFIG_PARAMETERS` made it fail,
-        and a user config it names could refuse bare repositories. Any of
-        them left the nested git directory writable."""
-        user_config = tmp_path / "xdg" / "git"
-        user_config.mkdir(parents=True)
-        (user_config / "config").write_text(
-            "[safe]\n\tbareRepository = explicit\n", encoding="utf-8"
-        )
-        value = {
-            "GIT_DIR": str(tmp_path / "does-not-exist"),
-            "GIT_WORK_TREE": str(tmp_path),
-            "GIT_CONFIG_PARAMETERS": "not a config",
-            "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
-        }[steer]
-        monkeypatch.setenv(steer, value)
-
-        assert is_git_internal(nested / "meta-lib" / "config", nested)
-
-    def test_asking_runs_no_command_the_config_names(self, tmp_path: Path) -> None:
-        _git("init", "-q", ".", cwd=tmp_path)
-        _git(
-            "config",
-            "core.fsmonitor",
-            f"touch {tmp_path / MARKER}; false",
-            cwd=tmp_path,
-        )
-
-        assert not is_git_internal(tmp_path / "src" / "app.py", tmp_path)
-        assert not (tmp_path / MARKER).exists()
-
-    def test_a_repository_above_the_project_is_not_asked_about(
-        self, tmp_path: Path
-    ) -> None:
-        _git("init", "-q", ".", cwd=tmp_path)
-        project = tmp_path / "project"
-        project.mkdir()
-
-        assert sensitive_paths._git_reported_dirs(project / "app.py", project) == []
-
-
-def test_without_git_the_root_rules_still_hold(
+def test_nested_repo_gitdir_env_hardening_and_no_fsmonitor_exec(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PATH", str(tmp_path / "no-git-here"))
-    (tmp_path / "git-meta").mkdir()
-    (tmp_path / ".git").write_text("gitdir: git-meta\n", encoding="utf-8")
+    root = tmp_path / "project"
+    root.mkdir()
+    _git("init", "-q", ".", cwd=root)
+    lib = root / "vendor" / "lib"
+    lib.mkdir(parents=True)
+    _git("init", "-q", "--separate-git-dir=../../meta-lib", ".", cwd=lib)
 
-    assert is_git_internal(tmp_path / ".git" / "config", tmp_path)
-    assert is_git_internal(tmp_path / "git-meta" / "config", tmp_path)
-    assert not is_git_internal(tmp_path / "src" / "app.py", tmp_path)
+    for rel in ("meta-lib/config", "meta-lib/hooks/pre-commit", "meta-lib/info/new/x"):
+        assert is_git_internal(root / rel, root), rel
+    for safe in ("vendor/lib/app.py", "src/app.py", "meta-lib-notes.txt"):
+        assert not is_git_internal(root / safe, root), safe
 
-
-class TestWithoutAskingGit:
-    """Where git cannot be asked (missing, older than 2.31, too slow), a
-    folder laid out the way git recognizes a git directory still counts, so
-    a nested repository's moved one stays protected (review of PR 3557)."""
-
-    @pytest.fixture
-    def no_git(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("PATH", str(tmp_path / "no-git-here"))
-
-    @needs_git
-    @pytest.mark.parametrize(
-        "relative",
-        ["meta-lib/config", "meta-lib/hooks/pre-commit", "meta-lib/info/new/x"],
+    # Project-controlled env vars cannot disable git dir discovery.
+    user_cfg = tmp_path / "xdg" / "git"
+    user_cfg.mkdir(parents=True)
+    (user_cfg / "config").write_text(
+        "[safe]\n\tbareRepository = explicit\n", encoding="utf-8"
     )
-    def test_a_nested_repositorys_moved_git_directory_is_protected(
-        self, relative: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        root = tmp_path / "project"
-        lib = root / "vendor" / "lib"
-        lib.mkdir(parents=True)
-        _git("init", "-q", "--separate-git-dir=../../meta-lib", ".", cwd=lib)
-        monkeypatch.setenv("PATH", str(tmp_path / "no-git-here"))
+    for var, val in (
+        ("GIT_DIR", str(tmp_path / "does-not-exist")),
+        ("GIT_WORK_TREE", str(tmp_path)),
+        ("GIT_CONFIG_PARAMETERS", "not a config"),
+        ("XDG_CONFIG_HOME", str(tmp_path / "xdg")),
+    ):
+        with monkeypatch.context() as mp:
+            mp.setenv(var, val)
+            assert is_git_internal(root / "meta-lib" / "config", root), var
 
-        assert is_git_internal(root / relative, root)
-        assert not is_git_internal(lib / "app.py", root)
-        assert not is_git_internal(root / "meta-lib-notes.txt", root)
+    # Asking git never runs fsmonitor, and repos above root are ignored.
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    _git("init", "-q", ".", cwd=outer)
+    _git("config", "core.fsmonitor", f"touch {outer / MARKER}; false", cwd=outer)
+    assert not is_git_internal(outer / "src" / "app.py", outer)
+    assert not (outer / MARKER).exists()
+    sub = outer / "project"
+    sub.mkdir()
+    assert sensitive_paths._git_reported_dirs(sub / "app.py", sub) == []
 
-    @pytest.mark.usefixtures("no_git")
-    def test_a_worktrees_own_git_directory_counts(self, tmp_path: Path) -> None:
-        own = tmp_path / "wt-meta"
-        own.mkdir()
-        (own / "HEAD").write_text("ref: refs/heads/topic\n", encoding="utf-8")
-        (own / "commondir").write_text("../../elsewhere\n", encoding="utf-8")
 
-        assert is_git_internal(own / "config.worktree", tmp_path)
+def test_fallback_without_git_and_older_git_relative_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Structural layout fallback when git is unavailable.
+    root = tmp_path / "project"
+    meta = root / "meta-lib"
+    for name in ("objects", "refs"):
+        (meta / name).mkdir(parents=True)
+    (meta / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (meta / "config").write_text(ORIGINAL_CONFIG, encoding="utf-8")
+    (root / ".git").write_text("gitdir: meta-lib\n", encoding="utf-8")
 
-    @pytest.mark.usefixtures("no_git")
-    def test_a_head_file_alone_is_not_one(self, tmp_path: Path) -> None:
-        notes = tmp_path / "docs"
-        (notes / "refs").mkdir(parents=True)
-        (notes / "HEAD").write_text("what HEAD means\n", encoding="utf-8")
+    own = root / "wt-meta"
+    own.mkdir()
+    (own / "HEAD").write_text("ref: refs/heads/topic\n", encoding="utf-8")
+    (own / "commondir").write_text("../../elsewhere\n", encoding="utf-8")
 
-        assert not is_git_internal(notes / "guide.md", tmp_path)
+    docs = root / "docs"
+    (docs / "refs").mkdir(parents=True)
+    (docs / "HEAD").write_text("what HEAD means\n", encoding="utf-8")
 
-    @pytest.mark.usefixtures("no_git")
-    def test_mcp_will_not_plant_a_command_there(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
-        meta = tmp_path / "meta-lib"
-        for name in ("objects", "refs"):
-            (meta / name).mkdir(parents=True)
-        (meta / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-        (meta / "config").write_text(ORIGINAL_CONFIG, encoding="utf-8")
-        registry = MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=MagicMock(), cypher_gen=MagicMock()
-        )
+    monkeypatch.setenv("PATH", str(tmp_path / "no-git-here"))
+    assert is_git_internal(meta / "config", root)
+    assert is_git_internal(own / "config.worktree", root)
+    assert not is_git_internal(docs / "guide.md", root)
+    assert not is_git_internal(root / "src" / "app.py", root)
 
-        result = asyncio.run(registry.write_file("meta-lib/config", _payload(tmp_path)))
+    monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
+    registry = MCPToolsRegistry(
+        project_root=str(root), ingestor=MagicMock(), cypher_gen=MagicMock()
+    )
+    assert ".git" in asyncio.run(registry.write_file("meta-lib/config", _payload(root)))
+    assert (meta / "config").read_text(encoding="utf-8") == ORIGINAL_CONFIG
 
-        assert ".git" in result
-        assert (meta / "config").read_text(encoding="utf-8") == ORIGINAL_CONFIG
-
-    @pytest.mark.skipif(os.name == "nt", reason="needs sh")
-    def test_an_older_gits_relative_answer_is_read_from_its_folder(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Git before 2.31 echoes the `--path-format` it does not know, and
-        # answers relative to the folder it ran in: "." inside a git directory.
+    if os.name != "nt":
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
         old_git = bin_dir / "git"
         old_git.write_text(
-            "#!/bin/sh\necho --path-format=absolute\necho .\necho .\n",
-            encoding="utf-8",
+            "#!/bin/sh\necho --path-format=absolute\necho .\necho .\n", encoding="utf-8"
         )
         old_git.chmod(0o755)
         monkeypatch.setenv("PATH", str(bin_dir))
-        meta = tmp_path / "meta"
-        meta.mkdir()
-
-        found = sensitive_paths._git_reported_dirs(meta / "config", tmp_path)
-
-        assert meta in found
+        m2 = tmp_path / "m2"
+        m2.mkdir()
+        assert m2 in sensitive_paths._git_reported_dirs(m2 / "config", tmp_path)

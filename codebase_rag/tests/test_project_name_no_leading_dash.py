@@ -13,7 +13,6 @@ import hashlib
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 from typer.testing import CliRunner
 
 from codebase_rag import constants as cs
@@ -27,9 +26,10 @@ def _base(name: str) -> str:
     return name.split(cs.PROJECT_NAME_DIGEST_MARKER, 1)[0]
 
 
-@pytest.mark.parametrize(
-    ("directory", "base"),
-    [
+def test_derived_project_name_strips_dashes_preserves_digest_and_cli_accepts_it(
+    tmp_path: Path,
+) -> None:
+    for directory, base in (
         ("мой-repo", "repo"),
         ("日本語-tool", "tool"),
         ("-leading", "leading"),
@@ -37,30 +37,27 @@ def _base(name: str) -> str:
         ("trailing-", "trailing"),
         ("--both--", "both"),
         ("_-mixed-_", "mixed"),
-    ],
-)
-def test_a_derived_name_never_starts_or_ends_with_a_dash(
-    tmp_path: Path, directory: str, base: str
-) -> None:
-    repo = tmp_path / directory
-    repo.mkdir()
+        ("my-repo", "my-repo"),
+        ("code-graph-rag", "code-graph-rag"),
+        ("a_b", "a_b"),
+        ("under_", "under"),
+        ("café", "caf"),
+        ("проект", "repo"),
+    ):
+        repo = tmp_path / directory
+        repo.mkdir()
+        name = derive_project_name(repo)
+        assert not name.startswith("-") and _base(name) == base, directory
 
-    name = derive_project_name(repo)
-
-    assert not name.startswith("-")
-    assert _base(name) == base
-
-
-def test_a_qualified_name_of_such_a_project_is_accepted_as_an_argument(
-    tmp_path: Path,
-) -> None:
     repo = tmp_path / "мой-repo"
-    repo.mkdir()
+    digest = hashlib.sha256(str(repo.resolve()).encode("utf-8")).hexdigest()[
+        : cs.PROJECT_NAME_DIGEST_LEN
+    ]
     project = derive_project_name(repo)
+    assert project == f"repo{cs.PROJECT_NAME_DIGEST_MARKER}{digest}"
+
     qn = f"{project}.app.helper"
 
-    # Indexed, and holding the name: an empty graph is refused as one that
-    # never indexed the repo (issue #2461), before the name is looked at.
     def fetch_all(query: str, _params: object = None) -> list[ResultRow]:
         if query == cq.CYPHER_LIST_PROJECTS:
             return [{cs.KEY_NAME: project, cs.KEY_ROOT_PATH: str(repo)}]
@@ -77,39 +74,6 @@ def test_a_qualified_name_of_such_a_project_is_accepted_as_an_argument(
         result = CliRunner().invoke(
             app, ["graph", "callers", qn, "--repo-path", str(repo)]
         )
-
-    assert "No such option" not in result.output
-    assert result.exit_code == 0, result.output
-
-
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize(
-    ("directory", "base"),
-    [
-        ("my-repo", "my-repo"),
-        ("code-graph-rag", "code-graph-rag"),
-        ("a_b", "a_b"),
-        ("under_", "under"),
-        ("café", "caf"),
-        ("проект", "repo"),
-    ],
-)
-def test_other_names_derive_as_before(
-    tmp_path: Path, directory: str, base: str
-) -> None:
-    repo = tmp_path / directory
-    repo.mkdir()
-
-    assert _base(derive_project_name(repo)) == base
-
-
-def test_the_digest_still_names_the_resolved_path(tmp_path: Path) -> None:
-    repo = tmp_path / "мой-repo"
-    repo.mkdir()
-    digest = hashlib.sha256(str(repo.resolve()).encode("utf-8")).hexdigest()[
-        : cs.PROJECT_NAME_DIGEST_LEN
-    ]
-
-    assert derive_project_name(repo) == f"repo{cs.PROJECT_NAME_DIGEST_MARKER}{digest}"
+    assert "No such option" not in result.output and result.exit_code == 0, (
+        result.output
+    )

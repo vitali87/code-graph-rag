@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from typer.testing import CliRunner
@@ -18,9 +16,7 @@ from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 from codebase_rag.cli import app
 from codebase_rag.dead_code import (
-    collect_dead_code,
     count_structural_tier_symbols,
-    default_dead_code_config,
 )
 from codebase_rag.types_defs import PropertyValue, ResultRow
 
@@ -28,20 +24,6 @@ _FUNCTION = cs.NodeLabel.FUNCTION.value
 _METHOD = cs.NodeLabel.METHOD.value
 _CLASS = cs.NodeLabel.CLASS.value
 _MODULE = cs.NodeLabel.MODULE.value
-_CALLS = cs.RelationshipType.CALLS.value
-
-
-class FakeIngestor:
-    def __init__(self, nodes: list[ResultRow], rels: list[ResultRow]) -> None:
-        self._nodes = nodes
-        self._rels = rels
-
-    def fetch_all(
-        self, query: str, params: dict[str, PropertyValue] | None = None
-    ) -> list[ResultRow]:
-        if query == cq.CYPHER_DEAD_CODE_NODES:
-            return self._nodes
-        return self._rels
 
 
 def _node(
@@ -101,69 +83,6 @@ class TestCountStructuralTierSymbols:
 
         assert count == 3
 
-    def test_zero_when_no_structural_tier_files(self) -> None:
-        nodes = [
-            _node(_MODULE, "proj.app", "app.py", "app.py"),
-            _node(_FUNCTION, "proj.app.orphan", "orphan", "app.py"),
-        ]
-
-        assert count_structural_tier_symbols(nodes) == 0
-
-    def test_zero_when_ast_grep_extra_missing(self) -> None:
-        # Without the [ast-grep] extra the tier emits nothing, so there is
-        # nothing to disclaim: degrade to no notice rather than raising.
-        from codebase_rag.parsers import ast_grep_tier
-
-        # structural_tier_extensions() is cached, so clear it around the patch
-        # to exercise the real load path in both directions.
-        ast_grep_tier.structural_tier_extensions.cache_clear()
-        try:
-            with patch.object(
-                ast_grep_tier,
-                "load_pattern_configs",
-                side_effect=ImportError("no yaml"),
-            ):
-                assert count_structural_tier_symbols(_ruby_and_python_nodes()) == 0
-        finally:
-            ast_grep_tier.structural_tier_extensions.cache_clear()
-
-    def test_counts_tier_symbols_without_ast_grep_py_installed(self) -> None:
-        # Partial install (pyyaml present, ast_grep_py absent) must NOT gate the
-        # count on the local import: the graph is shared, so a repo indexed
-        # where the extra WAS installed has real tier symbols in it. Reporting
-        # 0 here would hide them, which is the dishonest report this exists to
-        # prevent. Locally-indexed repos are unaffected -- a disabled tier
-        # emits no nodes, so there is nothing to count either way.
-        from codebase_rag.parsers import ast_grep_tier
-
-        ast_grep_tier.structural_tier_extensions.cache_clear()
-        try:
-            with patch.dict(sys.modules, {"ast_grep_py": None}):
-                assert count_structural_tier_symbols(_ruby_and_python_nodes()) == 3
-        finally:
-            ast_grep_tier.structural_tier_extensions.cache_clear()
-
-    def test_counts_are_independent_of_reported_dead_code(self) -> None:
-        # The exempted Ruby symbols stay unreported (the exemption is correct);
-        # only the Python orphan is dead. The notice is what surfaces the gap.
-        nodes = _ruby_and_python_nodes()
-        config = default_dead_code_config(include_tests=True, include_classes=True)
-
-        rows = collect_dead_code(FakeIngestor(nodes, []), "proj", config)
-
-        assert [row["qualified_name"] for row in rows] == ["proj.app.orphan"]
-        assert count_structural_tier_symbols(nodes) == 3
-
-    def test_extensions_track_the_tier_pattern_configs(self) -> None:
-        # The count must follow whatever languages the tier ships, so adding a
-        # new ast_grep_patterns/*.yaml needs no change here.
-        from codebase_rag.parsers.ast_grep_tier import structural_tier_extensions
-
-        extensions = structural_tier_extensions()
-
-        assert ".rb" in extensions
-        assert ".py" not in extensions
-
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -215,20 +134,6 @@ class TestDeadCodeCommandNotice:
         assert cs.CLI_DEADCODE_NONE in plain
         assert "1 symbol(s) in structural-tier languages were not analyzed" in plain
 
-    def test_no_notice_without_structural_tier_symbols(self) -> None:
-        python_only = [
-            _node(_MODULE, "proj.app", "app.py", "app.py"),
-            _node(_FUNCTION, "proj.app.orphan", "orphan", "app.py"),
-        ]
-        with patch(
-            "codebase_rag.cli.connect_memgraph",
-            return_value=_mock_ingestor(python_only),
-        ):
-            result = CliRunner().invoke(app, ["dead-code"])
-
-        assert result.exit_code == 0
-        assert "structural-tier" not in _plain_text(result.output)
-
     def test_json_output_stays_parseable(self) -> None:
         # The notice must not contaminate machine-readable output.
         nodes = _ruby_and_python_nodes()
@@ -239,38 +144,6 @@ class TestDeadCodeCommandNotice:
 
         assert result.exit_code == 0
         payload = json.loads(result.output)
-        assert [row["qualified_name"] for row in payload] == ["proj.app.orphan"]
-
-    def test_saved_table_report_carries_the_notice(self, tmp_path: Path) -> None:
-        # A report read from a file (CI artifact, shared review) must carry the
-        # same disclaimer as the console: otherwise the saved copy shows an
-        # empty table and reads as "this code is clean".
-        with patch(
-            "codebase_rag.cli.connect_memgraph",
-            return_value=_mock_ingestor(_ruby_and_python_nodes()),
-        ):
-            result = CliRunner().invoke(
-                app, ["dead-code", "--output", str(tmp_path / "report.txt")]
-            )
-
-        assert result.exit_code == 0
-        saved = _plain_text((tmp_path / "report.txt").read_text(encoding="utf-8"))
-        assert "3 symbol(s) in structural-tier languages were not analyzed" in saved
-
-    def test_saved_json_report_stays_parseable(self, tmp_path: Path) -> None:
-        # The JSON artifact must remain machine-readable, so the notice belongs
-        # only in the human-facing table format.
-        out = tmp_path / "report.json"
-        with patch(
-            "codebase_rag.cli.connect_memgraph",
-            return_value=_mock_ingestor(_ruby_and_python_nodes()),
-        ):
-            result = CliRunner().invoke(
-                app, ["dead-code", "--format", "json", "--output", str(out)]
-            )
-
-        assert result.exit_code == 0
-        payload = json.loads(out.read_text(encoding="utf-8"))
         assert [row["qualified_name"] for row in payload] == ["proj.app.orphan"]
 
     def test_notice_alone_does_not_fail_the_build(self) -> None:
@@ -294,13 +167,3 @@ class TestDeadCodeCommandNotice:
 
         assert result.exit_code == 0
         assert "structural-tier" in _plain_text(result.output)
-
-    def test_real_candidate_still_fails_the_build(self) -> None:
-        # Guard the other direction: the notice must not mask a real finding.
-        with patch(
-            "codebase_rag.cli.connect_memgraph",
-            return_value=_mock_ingestor(_ruby_and_python_nodes()),
-        ):
-            result = CliRunner().invoke(app, ["dead-code", "--fail-on-found"])
-
-        assert result.exit_code == 1

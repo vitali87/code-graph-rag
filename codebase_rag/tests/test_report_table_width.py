@@ -136,53 +136,6 @@ def _emit_duplicates(output: Path | None) -> None:
     )
 
 
-@pytest.mark.usefixtures("app_console")
-class TestAFileOrPipeGetsWholeNames:
-    def test_dead_code_output_file_keeps_each_name_whole_on_one_line(
-        self, tmp_path: Path
-    ) -> None:
-        report = tmp_path / "dead.txt"
-
-        _emit_dead_code(report)
-
-        text = report.read_text(encoding=cs.ENCODING_UTF8)
-        assert ELLIPSIS not in text
-        for value in [*DEAD_NAMES, SPACED_NAME, *DEAD_PATHS]:
-            assert _on_one_line(value, text), value
-
-    def test_piped_dead_code_keeps_each_name_whole_on_one_line(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        _emit_dead_code(None)
-
-        out = capsys.readouterr().out
-        assert ELLIPSIS not in out
-        for value in [*DEAD_NAMES, SPACED_NAME, *DEAD_PATHS]:
-            assert _on_one_line(value, out), value
-
-    def test_duplicates_output_file_keeps_members_and_locations_whole(
-        self, tmp_path: Path
-    ) -> None:
-        report = tmp_path / "dups.txt"
-
-        _emit_duplicates(report)
-
-        text = report.read_text(encoding=cs.ENCODING_UTF8)
-        assert ELLIPSIS not in text
-        for value in [*MEMBER_NAMES, *LOCATIONS]:
-            assert _on_one_line(value, text), value
-
-    def test_piped_duplicates_keep_members_and_locations_whole(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        _emit_duplicates(None)
-
-        out = capsys.readouterr().out
-        assert ELLIPSIS not in out
-        for value in [*MEMBER_NAMES, *LOCATIONS]:
-            assert _on_one_line(value, out), value
-
-
 class _FakeTTY(io.StringIO):
     def isatty(self) -> bool:
         return True
@@ -223,20 +176,6 @@ def _assert_names_and_paths_fold_whole(out: str, rows: list[DeadCodeRow]) -> Non
         assert row["path"] in paths, row["path"]
 
 
-def test_a_narrow_terminal_folds_dead_code_names_and_paths_instead_of_cutting(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    console = _terminal(60)
-    monkeypatch.setattr(cli.app_context, "console", console)
-    rows = [_dead(qn, 7) for qn in DEAD_NAMES]
-
-    _emit_dead_code(None, rows)
-
-    out = _terminal_output(console)
-    assert ELLIPSIS not in out
-    _assert_names_and_paths_fold_whole(out, rows)
-
-
 # A route directory such as Next.js's `app/[slug]/` is a path and a module qn
 # in square brackets, which Rich would read as a markup tag: `[slug]` vanished
 # from the row and `[/slug]` raised before the report was written.
@@ -246,101 +185,54 @@ BRACKETED_ROWS = [
 ]
 
 
-def test_a_terminal_shows_bracketed_names_and_paths_as_written(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    console = _terminal(120)
-    monkeypatch.setattr(cli.app_context, "console", console)
-
-    _emit_dead_code(None, BRACKETED_ROWS)
-
-    _assert_names_and_paths_fold_whole(_terminal_output(console), BRACKETED_ROWS)
-
-
 @pytest.mark.usefixtures("app_console")
-def test_a_saved_report_keeps_bracketed_names_and_paths_as_written(
-    tmp_path: Path,
+def test_file_and_piped_reports_keep_names_whole_and_formats_stable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    report = tmp_path / "dead.txt"
+    # Dead-code file and pipe keep long names whole on one line.
+    dead_file = tmp_path / "dead.txt"
+    _emit_dead_code(dead_file)
+    _emit_dead_code(None)
+    dead_pipe = capsys.readouterr().out
+    for text in (dead_file.read_text(encoding=cs.ENCODING_UTF8), dead_pipe):
+        assert ELLIPSIS not in text
+        for value in [*DEAD_NAMES, SPACED_NAME, *DEAD_PATHS]:
+            assert _on_one_line(value, text), value
 
-    _emit_dead_code(report, BRACKETED_ROWS)
+    # Duplicates file and pipe keep members and locations whole.
+    dups_file = tmp_path / "dups.txt"
+    _emit_duplicates(dups_file)
+    _emit_duplicates(None)
+    dups_pipe = capsys.readouterr().out
+    for text in (dups_file.read_text(encoding=cs.ENCODING_UTF8), dups_pipe):
+        assert ELLIPSIS not in text
+        for value in [*MEMBER_NAMES, *LOCATIONS]:
+            assert _on_one_line(value, text), value
 
+    # Bracketed paths/names survive Rich markup in saved reports.
+    bracket_file = tmp_path / "bracket.txt"
+    _emit_dead_code(bracket_file, BRACKETED_ROWS)
     _assert_names_and_paths_fold_whole(
-        report.read_text(encoding=cs.ENCODING_UTF8), BRACKETED_ROWS
+        bracket_file.read_text(encoding=cs.ENCODING_UTF8), BRACKETED_ROWS
     )
 
-
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize("width", [60, 100])
-def test_a_terminal_table_still_fits_the_terminal_width(
-    monkeypatch: pytest.MonkeyPatch, width: int
-) -> None:
-    # Only a destination with no screen gets the content's width; an
-    # interactive terminal keeps its own, so nothing scrolls sideways.
-    console = _terminal(width)
-    monkeypatch.setattr(cli.app_context, "console", console)
-
-    _emit_dead_code(None)
-    _emit_duplicates(None)
-
-    assert _widest(_terminal_output(console)) <= width
-
-
-def test_an_explicit_columns_still_sets_a_file_report_width(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    # $COLUMNS is the one width a user sets on purpose, so it still wins in a
-    # file; the names fold inside it rather than losing their ends.
-    monkeypatch.setenv(cs.ENV_COLUMNS, "70")
-    report = tmp_path / "dead.txt"
-    rows = [_dead(qn, 7) for qn in DEAD_NAMES]
-
-    _emit_dead_code(report, rows)
-
-    text = report.read_text(encoding=cs.ENCODING_UTF8)
-    assert _widest(text) <= 70
-    _assert_names_and_paths_fold_whole(text, rows)
-
-
-def test_an_explicit_columns_still_sets_the_piped_table_width(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setenv(cs.ENV_COLUMNS, "70")
-    monkeypatch.setattr(cli.app_context, "console", AppContext().console)
-
-    _emit_dead_code(None, [_dead(qn, 7) for qn in DEAD_NAMES])
-
-    out = capsys.readouterr().out
-    assert _widest(Text.from_ansi(out).plain) <= 70
-
-
-def test_a_report_that_already_fits_is_written_as_before(tmp_path: Path) -> None:
-    # A narrow table is not stretched, re-laid out or padded: the file holds
-    # exactly what Rich renders for it at its old 80 columns.
-    rows = [
+    # A narrow table that already fits at 80 columns is rendered identically.
+    narrow_rows = [
         _dead("proj.mod.orphan", 5, "mod.py"),
         _dead("proj.mod.Thing.stale", 20, "mod.py"),
     ]
-    report = tmp_path / "dead.txt"
+    narrow_file = tmp_path / "narrow.txt"
     expected = io.StringIO()
-    Console(file=expected, width=80).print(cli._build_dead_code_table(rows, "proj"))
+    Console(file=expected, width=80).print(
+        cli._build_dead_code_table(narrow_rows, "proj")
+    )
+    cli._emit_dead_code(narrow_rows, cs.DeadCodeFormat.TABLE, narrow_file, "proj")
+    assert narrow_file.read_text(encoding=cs.ENCODING_UTF8) == expected.getvalue()
 
-    cli._emit_dead_code(rows, cs.DeadCodeFormat.TABLE, report, "proj")
-
-    assert report.read_text(encoding=cs.ENCODING_UTF8) == expected.getvalue()
-
-
-@pytest.mark.usefixtures("app_console")
-def test_duplicates_json_file_is_unchanged(tmp_path: Path) -> None:
-    # The dead-code JSON gains `path` (test_dead_code_json_path.py); the
-    # duplicates envelope, which already had it, is written exactly as before.
-    report = tmp_path / "dups.json"
-
-    cli._emit_duplicates(GROUPS, cs.DuplicatesFormat.JSON, report, PROJECT)
-
-    assert report.read_text(encoding=cs.ENCODING_UTF8) == json.dumps(
+    # Duplicates JSON envelope is unchanged.
+    json_file = tmp_path / "dups.json"
+    cli._emit_duplicates(GROUPS, cs.DuplicatesFormat.JSON, json_file, PROJECT)
+    assert json_file.read_text(encoding=cs.ENCODING_UTF8) == json.dumps(
         {
             cs.KEY_DUPLICATE_GROUPS: GROUPS,
             cs.KEY_SKIPPED_SYMBOLS: 0,
@@ -348,3 +240,51 @@ def test_duplicates_json_file_is_unchanged(tmp_path: Path) -> None:
         },
         indent=2,
     )
+
+
+def test_terminal_tables_fold_names_bracketed_paths_and_fit_width(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Narrow terminal folds long names without ellipsis.
+    narrow = _terminal(60)
+    monkeypatch.setattr(cli.app_context, "console", narrow)
+    rows = [_dead(qn, 7) for qn in DEAD_NAMES]
+    _emit_dead_code(None, rows)
+    out = _terminal_output(narrow)
+    assert ELLIPSIS not in out
+    _assert_names_and_paths_fold_whole(out, rows)
+
+    # Terminal renders bracketed names/paths literally.
+    wide = _terminal(120)
+    monkeypatch.setattr(cli.app_context, "console", wide)
+    _emit_dead_code(None, BRACKETED_ROWS)
+    _assert_names_and_paths_fold_whole(_terminal_output(wide), BRACKETED_ROWS)
+
+    # Interactive terminal always keeps its own width.
+    for width in (60, 100):
+        console = _terminal(width)
+        monkeypatch.setattr(cli.app_context, "console", console)
+        _emit_dead_code(None)
+        _emit_duplicates(None)
+        assert _widest(_terminal_output(console)) <= width
+
+
+def test_explicit_columns_controls_file_and_piped_report_width(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv(cs.ENV_COLUMNS, "70")
+    rows = [_dead(qn, 7) for qn in DEAD_NAMES]
+
+    report = tmp_path / "dead.txt"
+    _emit_dead_code(report, rows)
+    text = report.read_text(encoding=cs.ENCODING_UTF8)
+    assert _widest(text) <= 70
+    _assert_names_and_paths_fold_whole(text, rows)
+
+    capsys.readouterr()
+    monkeypatch.setattr(cli.app_context, "console", AppContext().console)
+    _emit_dead_code(None, rows)
+    out = capsys.readouterr().out
+    assert _widest(Text.from_ansi(out).plain) <= 70

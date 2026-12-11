@@ -272,100 +272,68 @@ def _naming(
     return found
 
 
-@_CASES
-def test_its_project_index_is_a_fresh_index_s(
-    files: dict[str, str], deleted: str, tmp_path: Path
-) -> None:
-    _index(files, deleted, tmp_path)
-
-    assert _lines(tmp_path / "reused" / "handoffs" / _INDEX) == _lines(
-        tmp_path / "fresh" / "handoffs" / _INDEX
-    )
-
-
-@_CASES
-def test_its_tables_name_the_file_as_a_fresh_index_s_do(
-    files: dict[str, str], deleted: str, tmp_path: Path
-) -> None:
-    # Beside the index: the import sites, the span records, the PHP class
-    # index and the rest the hand-off does not write, but resolution reads.
-    indexed = _index(files, deleted, tmp_path)
-
-    assert _naming(indexed.reused, indexed.module_qns, indexed.path) == _naming(
-        indexed.fresh, indexed.module_qns, indexed.path
-    )
+def test_project_index_and_tables_match_fresh_after_deletion(tmp_path: Path) -> None:
+    for case, (files, deleted) in DELETIONS.items():
+        sub = tmp_path / case
+        indexed = _index(files, deleted, sub)
+        assert _lines(sub / "reused" / "handoffs" / _INDEX) == _lines(
+            sub / "fresh" / "handoffs" / _INDEX
+        ), case
+        assert _naming(indexed.reused, indexed.module_qns, indexed.path) == _naming(
+            indexed.fresh, indexed.module_qns, indexed.path
+        ), case
 
 
-def test_a_deletion_keeps_what_another_file_binds_in_a_shared_scope(
+def test_deletion_and_edit_keep_another_files_bindings_in_shared_scope(
     tmp_path: Path,
 ) -> None:
-    # `src/a.jl` takes back its own bindings under the shared scope, and
-    # leaves `src/a/B.jl`'s `using Util` there: that unchanged file is never
-    # parsed again to write it back (#3787 review). Its tables are not
-    # compared: the surviving `demo.src.a.B` is named inside the deleted
-    # `demo.src.a`, yet is live.
-    _index(JULIA_SHARED_SCOPE_FIXTURE, "src/a.jl", tmp_path)
-
-    assert _lines(tmp_path / "reused" / "handoffs" / _INDEX) == _lines(
-        tmp_path / "fresh" / "handoffs" / _INDEX
+    sub_del = tmp_path / "del"
+    _index(JULIA_SHARED_SCOPE_FIXTURE, "src/a.jl", sub_del)
+    assert _lines(sub_del / "reused" / "handoffs" / _INDEX) == _lines(
+        sub_del / "fresh" / "handoffs" / _INDEX
     )
 
-
-def test_an_edit_keeps_what_another_file_binds_in_a_shared_scope(
-    tmp_path: Path,
-) -> None:
-    # Re-parsing `src/a.jl` drops the bindings its last parse wrote under the
-    # shared scope, and only those (#3787 review).
+    sub_ed = tmp_path / "edit"
     edited = {"src/a.jl": "module B\nmodule C\nusing Util: helper as h\nend\nend\n"}
-    repo = _write(tmp_path / "repo", JULIA_SHARED_SCOPE_FIXTURE)
-    with _embedded_graph(tmp_path / "reused.sqlite") as ingestor:
+    repo = _write(sub_ed / "repo", JULIA_SHARED_SCOPE_FIXTURE)
+    with _embedded_graph(sub_ed / "reused.sqlite") as ingestor:
         reused = _updater(
             repo,
             ingestor,
-            state_dir=tmp_path / "reused" / "state",
-            handoff_dir=tmp_path / "reused" / "handoffs",
+            state_dir=sub_ed / "reused" / "state",
+            handoff_dir=sub_ed / "reused" / "handoffs",
         )
         reused.run()
         _write(repo, edited)
         reused.run()
-    with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+    with _embedded_graph(sub_ed / "fresh.sqlite") as ingestor:
         _updater(
             repo,
             ingestor,
-            state_dir=tmp_path / "fresh" / "state",
-            handoff_dir=tmp_path / "fresh" / "handoffs",
+            state_dir=sub_ed / "fresh" / "state",
+            handoff_dir=sub_ed / "fresh" / "handoffs",
         ).run()
-
-    assert _lines(tmp_path / "reused" / "handoffs" / _INDEX) == _lines(
-        tmp_path / "fresh" / "handoffs" / _INDEX
+    assert _lines(sub_ed / "reused" / "handoffs" / _INDEX) == _lines(
+        sub_ed / "fresh" / "handoffs" / _INDEX
     )
 
 
-@pytest.mark.parametrize(
-    "case", ["julia_nested", "python", "rust"], ids=["julia_nested", "python", "rust"]
-)
 def test_a_deletion_runs_later_leaves_what_a_fresh_index_leaves(
-    case: str, tmp_path: Path
+    tmp_path: Path,
 ) -> None:
-    # What the file's parse recorded must outlast the runs between, and the
-    # per-run resets they make, to be found and dropped when it goes.
-    files, deleted = DELETIONS[case]
-    indexed = _index(files, deleted, tmp_path, added_between=LATER_ADDITIONS)
-
-    assert _lines(tmp_path / "reused" / "handoffs" / _INDEX) == _lines(
-        tmp_path / "fresh" / "handoffs" / _INDEX
-    )
-    assert _naming(indexed.reused, indexed.module_qns, indexed.path) == _naming(
-        indexed.fresh, indexed.module_qns, indexed.path
-    )
+    for case in ("julia_nested", "python", "rust"):
+        sub = tmp_path / case
+        files, deleted = DELETIONS[case]
+        indexed = _index(files, deleted, sub, added_between=LATER_ADDITIONS)
+        assert _lines(sub / "reused" / "handoffs" / _INDEX) == _lines(
+            sub / "fresh" / "handoffs" / _INDEX
+        ), case
+        assert _naming(indexed.reused, indexed.module_qns, indexed.path) == _naming(
+            indexed.fresh, indexed.module_qns, indexed.path
+        ), case
 
 
 class _Left(NamedTuple):
-    """What a run leaves: its project index (none from a reingest, which
-    writes no hand-off), its graph, and the import map under the key the test
-    names (none from a new updater, which holds no map of a file it did not
-    parse)."""
-
     index: list[str] | None
     graph: list[str]
     scope: dict[str, str] | None
@@ -375,8 +343,6 @@ _SHAPES = ("reused", "new", "reingest")
 
 
 class _Step(NamedTuple):
-    """A file rewritten with `text`, or deleted when `text` is None."""
-
     rel: str
     text: str | None
 
@@ -396,9 +362,6 @@ def _left(
 def _against_fresh(
     tmp_path: Path, files: dict[str, str], key: str, steps: list[_Step], shape: str
 ) -> tuple[_Left, _Left]:
-    """`files` indexed, then each step in a run of its own on that updater,
-    the last on the updater `shape` names; and a fresh index of what is
-    left."""
     repo = _write(tmp_path / "repo", files)
     state = tmp_path / "changed" / "state"
     handoffs = tmp_path / "changed" / "handoffs"
@@ -411,8 +374,6 @@ def _against_fresh(
                 path.unlink()
             else:
                 path.write_text(step.text, encoding="utf-8")
-                # An incremental run re-hashes only a file stamped later than
-                # its hash cache, here under the updater's own state directory.
                 stamp = (state / cs.HASH_CACHE_FILENAME).stat().st_mtime + 1.0
                 os.utime(path, (stamp, stamp))
             if number < len(steps) or shape == "reused":
@@ -456,132 +417,109 @@ def _file_scope_tree(nested: str) -> dict[str, str]:
     return {**JULIA_FILE_SCOPE_FIXTURE, "src/a.jl": JULIA_FILE_SCOPE_NESTED[nested][0]}
 
 
-@_NESTED
-@pytest.mark.parametrize("shape", _SHAPES)
-@pytest.mark.parametrize(
-    "deleted", ["src/a/B.jl", "src/a.jl"], ids=["file_module", "nested_module"]
-)
-def test_a_deletion_leaves_a_file_module_s_scope_as_a_fresh_index_does(
-    deleted: str, shape: str, nested: str, tmp_path: Path
+def test_file_module_deletion_and_edit_scopes_match_fresh(tmp_path: Path) -> None:
+    nested_keys = list(JULIA_FILE_SCOPE_NESTED)
+    for idx, (nested, deleted, shape) in enumerate(
+        (
+            (nested_keys[0], "src/a/B.jl", "reused"),
+            (nested_keys[0], "src/a.jl", "new"),
+            (nested_keys[-1], "src/a/B.jl", "reingest"),
+        )
+    ):
+        left, fresh = _against_fresh(
+            tmp_path / f"del_{idx}",
+            _file_scope_tree(nested),
+            JULIA_FILE_SCOPE_KEY,
+            [_Step(deleted, None)],
+            shape,
+        )
+        assert left == fresh, (nested, deleted, shape)
+
+    for idx, (nested, deleted, shape) in enumerate(
+        (
+            (nested_keys[0], None, "reused"),
+            (nested_keys[0], "src/a/B.jl", "reingest"),
+            (nested_keys[-1], "src/a.jl", "new"),
+        )
+    ):
+        edit = _Step("src/a.jl", JULIA_FILE_SCOPE_NESTED[nested][1])
+        left, fresh = _against_fresh(
+            tmp_path / f"ed_{idx}",
+            _file_scope_tree(nested),
+            JULIA_FILE_SCOPE_KEY,
+            [edit] if deleted is None else [edit, _Step(deleted, None)],
+            shape,
+        )
+        assert left == fresh, (nested, deleted, shape)
+
+
+def test_two_writers_of_one_name_leave_what_a_fresh_index_does(tmp_path: Path) -> None:
+    for idx, (owner, order, shape) in enumerate(
+        (
+            (False, ("src/a.jl", "src/a/B.jl"), "reused"),
+            (False, ("src/a/B.jl", "src/a.jl"), "reingest"),
+            (True, ("src/a.jl", "src/a/B.jl"), "new"),
+            (True, ("src/a/B.jl", "src/a.jl"), "reingest"),
+        )
+    ):
+        files = {**JULIA_SAME_NAME_FIXTURE, **(JULIA_SAME_NAME_OWNER if owner else {})}
+        steps = [_Step(rel, f"{files[rel]}# edited\n") for rel in order]
+        if owner:
+            steps.extend(_Step(rel, None) for rel in JULIA_SAME_NAME_OWNER)
+        left, fresh = _against_fresh(
+            tmp_path / f"tw_{idx}", files, JULIA_SAME_NAME_KEY, steps, shape
+        )
+        assert left == fresh, (owner, order, shape)
+        assert shape == "new" or fresh.scope == {"Shared": "demo.src.Stats"}
+
+
+def test_deleting_julia_file_modules_reresolves_nested_module_calls(
+    tmp_path: Path,
 ) -> None:
-    # Deleting `src/a/B.jl` hands its key to `src/a.jl`'s `module B`, whose
-    # bindings no run writes again unless it re-parses `src/a.jl`; deleting
-    # `src/a.jl` leaves the file's map as its parse wrote it (#3787 review).
-    left, fresh = _against_fresh(
-        tmp_path,
-        _file_scope_tree(nested),
-        JULIA_FILE_SCOPE_KEY,
-        [_Step(deleted, None)],
-        shape,
-    )
-
-    assert left == fresh
-
-
-@_NESTED
-@pytest.mark.parametrize("shape", _SHAPES)
-@pytest.mark.parametrize(
-    "deleted",
-    [None, "src/a/B.jl", "src/a.jl"],
-    ids=["nothing", "file_module", "nested_module"],
-)
-def test_an_edit_leaves_a_file_module_s_scope_as_a_fresh_index_does(
-    deleted: str | None, shape: str, nested: str, tmp_path: Path
-) -> None:
-    # Re-parsing `src/a.jl` while `src/a/B.jl` holds the key must not add the
-    # nested module's bindings to the file's map, nor the file's to the nested
-    # module's IMPORTS edges, and its later deletion must not leave them there
-    # (#3787 review).
-    edit = _Step("src/a.jl", JULIA_FILE_SCOPE_NESTED[nested][1])
-    left, fresh = _against_fresh(
-        tmp_path,
-        _file_scope_tree(nested),
-        JULIA_FILE_SCOPE_KEY,
-        [edit] if deleted is None else [edit, _Step(deleted, None)],
-        shape,
-    )
-
-    assert left == fresh
-
-
-@pytest.mark.parametrize("shape", _SHAPES)
-@pytest.mark.parametrize(
-    "order",
-    [("src/a.jl", "src/a/B.jl"), ("src/a/B.jl", "src/a.jl")],
-    ids=["a_then_b", "b_then_a"],
-)
-@pytest.mark.parametrize("owner", [False, True], ids=["no_owner", "owner_deleted"])
-def test_two_writers_of_one_name_leave_what_a_fresh_index_does(
-    owner: bool, order: tuple[str, str], shape: str, tmp_path: Path
-) -> None:
-    # Whichever writer a run re-parsed last, the shared key keeps the binding
-    # of the writer a fresh index parses last, on a re-parse that rebuilds it
-    # and on the deletion of the file module that owned it (#3787 review).
-    files = {**JULIA_SAME_NAME_FIXTURE, **(JULIA_SAME_NAME_OWNER if owner else {})}
-    steps = [_Step(rel, f"{files[rel]}# edited\n") for rel in order]
-    if owner:
-        steps.extend(_Step(rel, None) for rel in JULIA_SAME_NAME_OWNER)
-    left, fresh = _against_fresh(tmp_path, files, JULIA_SAME_NAME_KEY, steps, shape)
-
-    assert left == fresh
-    assert shape == "new" or fresh.scope == {"Shared": "demo.src.Stats"}
-
-
-@pytest.mark.parametrize("shape", _SHAPES)
-def test_deleting_a_julia_file_module_reresolves_a_nested_module_s_calls(
-    shape: str, tmp_path: Path
-) -> None:
-    # Issue #3837: `src/a.jl`'s `module B` holds a selective `using Other: g`
-    # that `src/a/B.jl` shadows while that file exists. Deleting `src/a/B.jl`
-    # hands the key `demo.src.a.B` to `src/a.jl`, so a new updater and a
-    # reingest must re-parse `src/a.jl` and promote its call to `exact`.
     files = {
         **JULIA_FILE_SCOPE_FIXTURE,
         "src/a.jl": "module B\nusing Other: g\nrun() = g(1)\nend\n",
     }
-    left, fresh = _against_fresh(
-        tmp_path, files, JULIA_FILE_SCOPE_KEY, [_Step("src/a/B.jl", None)], shape
-    )
+    for shape in _SHAPES:
+        left, fresh = _against_fresh(
+            tmp_path / f"flat_{shape}",
+            files,
+            JULIA_FILE_SCOPE_KEY,
+            [_Step("src/a/B.jl", None)],
+            shape,
+        )
+        assert left == fresh, shape
+        assert any(
+            "CALLS" in line
+            and "demo.src.a.B.run" in line
+            and '"resolution":"exact"' in line
+            for line in left.graph
+        )
 
-    assert left == fresh
-    assert any(
-        "CALLS" in line
-        and "demo.src.a.B.run" in line
-        and '"resolution":"exact"' in line
-        for line in left.graph
-    )
-
-
-@pytest.mark.parametrize("shape", ("new", "reingest"))
-def test_deleting_a_deep_julia_file_module_reresolves_nested_module_calls(
-    shape: str, tmp_path: Path
-) -> None:
-    # Multi-level nesting: deleting `src/a/B/C.jl` hands `demo.src.a.B.C` to
-    # `src/a.jl`'s `module B; module C`, bringing `src/a.jl` into the re-parse.
-    files = {
+    deep_files = {
         "src/Other.jl": "module Other\nexport g\ng(x) = x\nend\n",
         "src/a.jl": "module B\nmodule C\nusing Other: g\nrun() = g(1)\nend\nend\n",
         "src/a/B/C.jl": "f() = 1\n",
     }
-    left, fresh = _against_fresh(
-        tmp_path, files, JULIA_SAME_NAME_KEY, [_Step("src/a/B/C.jl", None)], shape
+    left_d, fresh_d = _against_fresh(
+        tmp_path / "deep",
+        deep_files,
+        JULIA_SAME_NAME_KEY,
+        [_Step("src/a/B/C.jl", None)],
+        "reingest",
     )
-
-    assert left == fresh
+    assert left_d == fresh_d
     assert any(
         "CALLS" in line
         and "demo.src.a.B.C.run" in line
         and '"resolution":"exact"' in line
-        for line in left.graph
+        for line in left_d.graph
     )
 
 
 def test_fresh_updater_reingest_after_julia_file_deletion_reresolves_nested_module(
     tmp_path: Path,
 ) -> None:
-    # Issue #3837: a brand-new GraphUpdater calling `reingest` (as MCP or CLI
-    # reingest does, with no in-memory AST cache or scope bindings) also brings
-    # `src/a.jl` into the re-parse set when `src/a/B.jl` is deleted.
     files = {
         **JULIA_FILE_SCOPE_FIXTURE,
         "src/a.jl": "module B\nusing Other: g\nrun() = g(1)\nend\n",

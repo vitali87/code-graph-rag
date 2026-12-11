@@ -96,21 +96,20 @@ def _callees(graph: RecordedGraph, caller: str) -> set[str]:
     }
 
 
-@pytest.mark.parametrize(
-    ("caller", "package"),
-    [
+def test_star_and_explicit_reexport_receivers_and_private_names(
+    graph: RecordedGraph,
+) -> None:
+    for caller, package in (
         ("via_star", "star._client"),
         ("via_star_with", "star._client"),
         ("via_star_chain", "chain.sub._impl"),
-    ],
-    ids=["assignment", "with", "two-level-chain"],
-)
-def test_a_star_re_exported_receiver_binds_its_methods(
-    graph: RecordedGraph, caller: str, package: str
-) -> None:
-    callees = _callees(graph, caller)
-    assert f"{package}.Client.send" in callees
-    assert f"{package}.BaseClient.build_request" in callees
+        ("via_explicit", "explicit._client"),
+    ):
+        callees = _callees(graph, caller)
+        assert f"{package}.Client.send" in callees, caller
+        assert f"{package}.BaseClient.build_request" in callees, caller
+
+    assert "star._client._Hidden.send" not in _callees(graph, "via_private_name")
 
 
 # Binding order and `__all__` (bot review on PR #2989): Python keeps a name's
@@ -248,9 +247,10 @@ def order_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
     return _index(root, MagicMock())
 
 
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
+def test_the_binding_python_keeps_types_the_receiver(
+    order_graph: RecordedGraph,
+) -> None:
+    for caller, callee in (
         ("via_later_star", "later_star._b.Client.send"),
         ("via_star_after_named", "star_after_named._b.Client.send"),
         ("via_named_after_star", "named_after_star._a.Client.send"),
@@ -260,66 +260,20 @@ def order_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
         ("via_named_rebound_past_a_star", "named_rebound_past_a_star._c.Client.send"),
         ("via_star_repeated_past_a_named", "star_repeated_past_a_named._a.Client.send"),
         ("via_later_star_without_it", "later_star_without_it._a.Client.send"),
-    ],
-    ids=[
-        "the-later-star-wins",
-        "a-star-after-a-named-import-wins",
-        "a-named-import-after-a-star-wins",
-        "a-star-whose-all-leaves-it-out-binds-nothing",
-        "a-star-whose-all-lists-it-binds-it",
-        "a-star-repeated-after-another-wins-again",
-        "a-named-import-rebound-after-a-star-wins",
-        "a-star-repeated-after-a-named-import-wins",
-        "a-later-star-whose-module-lacks-it-keeps-the-earlier",
-    ],
-)
-def test_the_binding_python_keeps_types_the_receiver(
-    order_graph: RecordedGraph, caller: str, callee: str
-) -> None:
-    callees = _callees(order_graph, caller)
-    assert callees == {callee}, callees
+    ):
+        callees = _callees(order_graph, caller)
+        assert callees == {callee}, (caller, callees)
 
 
-def test_a_star_whose_all_leaves_the_name_out_binds_nothing(
+def test_excluded_and_external_later_bindings_leave_receiver_untyped(
     order_graph: RecordedGraph,
 ) -> None:
-    # `excluded_only/__init__.py` stars `_a`, whose `__all__` is ["Other"],
-    # so `excluded_only.Client` is unbound and the receiver stays untyped.
     assert "excluded_only._a.Client.send" not in _callees(
         order_graph, "via_excluded_only"
     )
-
-
-@pytest.mark.parametrize(
-    "package",
-    ["plain_import_after_star", "external_later_star"],
-    ids=[
-        "a-plain-import-after-a-star-wins",
-        "a-later-star-binding-it-outside-the-project-wins",
-    ],
-)
-def test_a_later_binding_outside_the_project_leaves_the_receiver_untyped(
-    order_graph: RecordedGraph, package: str
-) -> None:
-    # `Client` is last bound to httpx's, which the project does not hold,
-    # so no edge may reach the earlier star's `_a.Client`.
-    callees = _callees(order_graph, f"via_{package}")
-    assert f"{package}._a.Client.send" not in callees, callees
-
-
-# Negative: what must not change.
-
-
-def test_a_by_name_re_export_still_binds(graph: RecordedGraph) -> None:
-    callees = _callees(graph, "via_explicit")
-    assert "explicit._client.Client.send" in callees
-    assert "explicit._client.BaseClient.build_request" in callees
-
-
-def test_a_private_name_is_not_taken_through_a_star(graph: RecordedGraph) -> None:
-    # `from ._client import *` binds no `_Hidden`, so `star._Hidden` names
-    # nothing and its receiver stays untyped.
-    assert "star._client._Hidden.send" not in _callees(graph, "via_private_name")
+    for package in ("plain_import_after_star", "external_later_star"):
+        callees = _callees(order_graph, f"via_{package}")
+        assert f"{package}._a.Client.send" not in callees, (package, callees)
 
 
 # How `__all__` is read. Each package below stars `_b` and then `_a`, both
@@ -699,9 +653,10 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
     return _index(root, MagicMock())
 
 
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
+def test_the_all_a_module_builds_decides_what_its_star_binds(
+    all_graph: RecordedGraph,
+) -> None:
+    cases: tuple[tuple[str, str | frozenset[str]], ...] = (
         ("via_appended", "appended._a.Client.send"),
         ("via_extended", "extended._a.Client.send"),
         ("via_augmented", "augmented._a.Client.send"),
@@ -833,96 +788,17 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
                 }
             ),
         ),
-    ],
-    ids=[
-        "append-lists-it",
-        "extend-lists-it",
-        "plus-equals-lists-it",
-        "append-of-another-name-leaves-it-out",
-        "extend-of-other-names-leaves-it-out",
-        "a-comment-in-the-list-is-no-entry",
-        "a-comment-in-an-extend-is-no-entry",
-        "a-comment-in-an-append-is-no-entry",
-        "another-list-method-falls-back-to-every-public-name",
-        "append-of-a-non-literal-falls-back-to-every-public-name",
-        "a-computed-all-falls-back-to-every-public-name",
-        "a-reassignment-replaces-the-earlier-list",
-        "a-literal-reassignment-replaces-a-computed-all",
-        "unrelated-statements-keep-all-readable",
-        "an-append-in-an-if-falls-back",
-        "an-extend-in-a-try-falls-back",
-        "an-append-in-a-with-falls-back",
-        "an-append-in-a-for-falls-back",
-        "a-plus-equals-in-a-while-falls-back",
-        "an-append-in-a-match-falls-back",
-        "a-reassignment-in-nested-blocks-falls-back",
-        "an-append-by-a-function-defined-first-falls-back",
-        "an-append-in-a-comprehension-falls-back",
-        "an-item-assignment-falls-back",
-        "a-tuple-assignment-falls-back",
-        "a-walrus-falls-back",
-        "a-del-falls-back",
-        "an-imported-all-falls-back",
-        "reads-in-blocks-keep-all-readable",
-        "a-later-reassignment-replaces-a-block-change",
-        "another-objects-all-is-not-the-modules",
-        "a-functions-local-is-not-the-modules",
-        "a-parameter-is-not-the-modules",
-        "a-typed-default-parameter-is-not-the-modules",
-        "a-star-parameter-is-not-the-modules",
-        "a-class-attribute-is-not-the-modules",
-        "a-comprehension-target-is-not-the-modules",
-        "a-lambda-parameter-is-not-the-modules",
-        "a-lambdas-walrus-is-not-the-modules",
-        "a-nonlocal-is-the-enclosing-defs",
-        "a-closure-reads-its-enclosing-defs-local",
-        "a-method-skips-its-class-body-and-falls-back",
-        "a-global-in-a-def-falls-back",
-        "a-global-in-a-class-body-falls-back",
-        "an-item-assignment-in-a-def-falls-back",
-        "a-walrus-in-a-comprehension-falls-back",
-        "a-defaults-append-is-the-modules",
-        "a-defaults-extend-is-the-modules",
-        "a-lambda-defaults-append-is-the-modules",
-        "two-defaults-both-append",
-        "a-defaults-append-of-a-non-literal-falls-back",
-        "a-walrus-in-a-default-falls-back",
-        "a-default-that-only-reads-it-keeps-it-readable",
-        "a-nested-defs-default-falls-back",
-        "a-default-in-a-skipped-branch-falls-back",
-        "a-class-body-default-falls-back",
-        "a-class-body-append-after-its-own-binding-keeps-it-readable",
-        "a-class-body-append-after-a-parenthesized-binding-keeps-it-readable",
-        "a-class-body-append-after-a-list-call-binding-keeps-it-readable",
-        "a-class-body-append-after-a-branch-binding-falls-back",
-        "a-class-body-append-after-an-alias-binding-falls-back",
-        "a-class-body-append-inside-its-assigned-list-falls-back",
-        "a-class-body-append-as-its-assigned-value-falls-back",
-        "a-class-body-append-after-its-binding-is-deleted-falls-back",
-        "a-class-body-append-after-a-skipped-delete-keeps-it-readable",
-        "a-class-body-append-after-a-module-rebound-list-call-falls-back",
-        "a-class-body-append-after-a-class-rebound-list-call-falls-back",
-        "a-class-body-append-before-a-later-list-rebinding-keeps-it-readable",
-        "a-class-body-append-before-a-loop-list-rebinding-falls-back",
-        "a-later-by-name-import-of-another-name-keeps-the-star",
-        "with-on-a-bare-name-imported-through-a-star",
-    ],
-)
-def test_the_all_a_module_builds_decides_what_its_star_binds(
-    all_graph: RecordedGraph, caller: str, callee: str | frozenset[str]
-) -> None:
-    # A `with` statement also calls its manager's `__enter__` and `__exit__`.
-    expected = {callee} if isinstance(callee, str) else set(callee)
-    callees = _callees(all_graph, caller)
-    assert callees == expected, callees
+    )
+    for caller, callee in cases:
+        expected = {callee} if isinstance(callee, str) else set(callee)
+        callees = _callees(all_graph, caller)
+        assert callees == expected, (caller, callees)
 
 
-@pytest.mark.parametrize("package", list(SPARE_BOUND))
 def test_a_default_that_changes_all_binds_exactly_what_it_lists(
-    all_graph: RecordedGraph, package: str
+    all_graph: RecordedGraph,
 ) -> None:
-    # `Spare` is public but listed only where a default appends it, so a
-    # star binds it only then or when it falls back to every public name.
-    expected = {f"{package}._a.Spare.send"} if SPARE_BOUND[package] else set()
-    callees = _callees(all_graph, f"via_{package}_spare")
-    assert callees == expected, callees
+    for package, bound in SPARE_BOUND.items():
+        expected = {f"{package}._a.Spare.send"} if bound else set()
+        callees = _callees(all_graph, f"via_{package}_spare")
+        assert callees == expected, (package, callees)

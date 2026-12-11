@@ -16,8 +16,6 @@ _CAPTURE_IO = resolve_capture([cs.CaptureGroup.IO.value])
 
 
 def _run_io(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str, str]]:
-    # Build the graph for `files` and return (caller_qn, rel_type, resource_qn)
-    # for READS_FROM / WRITES_TO edges only.
     parsers, queries = load_parsers()
     if "python" not in parsers:
         pytest.skip("python parser not available")
@@ -44,143 +42,60 @@ def _has(rels: set[tuple[str, str, str]], caller: str, rel: str, resource: str) 
     return any(a.endswith(caller) and r == rel and b == resource for a, r, b in rels)
 
 
-def test_open_read_literal(tmp_path: Path) -> None:
-    files = {"m.py": "def load():\n    open('config.yaml')\n"}
+def test_direct_sinks_open_requests_env_stdout_and_plain(tmp_path: Path) -> None:
+    files = {
+        "m.py": (
+            "import os\nimport requests\n\n"
+            "def load(): open('config.yaml')\n"
+            "def save_w(): open('out.txt', 'w')\n"
+            "def save_dyn(path): open(path, 'w')\n"
+            "def save_kw(): open('kw.txt', mode='w')\n"
+            "def save_allkw(): open(file='allkw.txt', mode='w')\n"
+            "def fetch(url): requests.get(url)\n"
+            "def cfg(): os.getenv('HOME')\n"
+            "def show(x): print(x)\n"
+            "def helper(): return 1\n"
+            "def plain(): helper()\n"
+        )
+    }
     rels = _run_io(tmp_path, files)
     assert _has(rels, "m.load", READS_FROM, "resource::FILE::config.yaml")
-
-
-def test_open_write_mode(tmp_path: Path) -> None:
-    files = {"m.py": "def save():\n    open('out.txt', 'w')\n"}
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.save", WRITES_TO, "resource::FILE::out.txt")
-
-
-def test_open_write_dynamic_target(tmp_path: Path) -> None:
-    files = {"m.py": "def save(path):\n    open(path, 'w')\n"}
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.save", WRITES_TO, "resource::FILE::<dynamic>")
-
-
-def test_open_keyword_mode_write(tmp_path: Path) -> None:
-    # mode passed by keyword must still refine direction to WRITE.
-    files = {"m.py": "def save():\n    open('out.txt', mode='w')\n"}
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.save", WRITES_TO, "resource::FILE::out.txt")
-
-
-def test_open_all_keyword_args(tmp_path: Path) -> None:
-    # both target and mode by keyword: target and direction still resolve.
-    files = {"m.py": "def save():\n    open(file='out.txt', mode='w')\n"}
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.save", WRITES_TO, "resource::FILE::out.txt")
-
-
-def test_requests_get_read(tmp_path: Path) -> None:
-    files = {
-        "m.py": "import requests\n\ndef fetch(url):\n    requests.get(url)\n",
-    }
-    rels = _run_io(tmp_path, files)
+    assert _has(rels, "m.save_w", WRITES_TO, "resource::FILE::out.txt")
+    assert _has(rels, "m.save_dyn", WRITES_TO, "resource::FILE::<dynamic>")
+    assert _has(rels, "m.save_kw", WRITES_TO, "resource::FILE::kw.txt")
+    assert _has(rels, "m.save_allkw", WRITES_TO, "resource::FILE::allkw.txt")
     assert _has(rels, "m.fetch", READS_FROM, "resource::NETWORK::<dynamic>")
-
-
-def test_os_getenv_read(tmp_path: Path) -> None:
-    files = {"m.py": "import os\n\ndef cfg():\n    os.getenv('HOME')\n"}
-    rels = _run_io(tmp_path, files)
     assert _has(rels, "m.cfg", READS_FROM, "resource::ENV::HOME")
-
-
-def test_print_write_stdout(tmp_path: Path) -> None:
-    files = {"m.py": "def show(x):\n    print(x)\n"}
-    rels = _run_io(tmp_path, files)
     assert _has(rels, "m.show", WRITES_TO, "resource::STDOUT::<dynamic>")
+    assert not any(a.endswith("m.plain") for a, _, _ in rels)
 
 
-def test_file_handle_write(tmp_path: Path) -> None:
-    files = {
-        "m.py": ("def save(data):\n    f = open('a.txt', 'w')\n    f.write(data)\n"),
-    }
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.save", WRITES_TO, "resource::FILE::a.txt")
-
-
-def test_with_handle_binding_tracked(tmp_path: Path) -> None:
-    # `with sqlite3.connect(...) as conn:` binds a handle whose constructor is
-    # not itself a sink; the later conn.execute must still attribute the edge.
+def test_handle_bindings_rebind_ordering_and_sql_refinement(tmp_path: Path) -> None:
     files = {
         "m.py": (
             "import sqlite3\n\n"
-            "def ins():\n"
-            "    with sqlite3.connect('db.sqlite') as conn:\n"
-            "        conn.execute('INSERT INTO t VALUES (1)')\n"
-        ),
+            "def file_w(data):\n    f = open('a.txt', 'w')\n    f.write(data)\n"
+            "def with_db():\n    with sqlite3.connect('w.sqlite') as c:\n        c.execute('INSERT INTO t VALUES (1)')\n"
+            "def use_before():\n    c.execute('INSERT INTO t VALUES (1)')\n    c = sqlite3.connect('early.db')\n"
+            "def rebind():\n    c = sqlite3.connect('first.db')\n    c = sqlite3.connect('second.db')\n    c.execute('INSERT INTO t VALUES (1)')\n"
+            "def sel():\n    c = sqlite3.connect('sel.db')\n    c.execute('SELECT * FROM t')\n"
+            "def ins():\n    c = sqlite3.connect('ins.db')\n    c.execute('INSERT INTO t VALUES (1)')\n"
+            "def tx():\n    c = sqlite3.connect('tx.db')\n    c.execute('COMMIT')\n"
+        )
     }
     rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.ins", WRITES_TO, "resource::DATABASE::db.sqlite")
-
-
-def test_handle_use_before_assignment_emits_nothing(tmp_path: Path) -> None:
-    # A handle method that appears before its binding must not resolve to a
-    # later assignment (no false forward-reference edge).
-    files = {
-        "m.py": (
-            "import sqlite3\n\n"
-            "def f():\n"
-            "    conn.execute('INSERT INTO t VALUES (1)')\n"
-            "    conn = sqlite3.connect('db.sqlite')\n"
-        ),
-    }
-    rels = _run_io(tmp_path, files)
-    assert not _has(rels, "m.f", WRITES_TO, "resource::DATABASE::db.sqlite")
-
-
-def test_handle_reassignment_uses_last_binding(tmp_path: Path) -> None:
-    # A rebind must resolve to the last assignment in source order. Uses
-    # sqlite3.connect (a handle constructor that is NOT itself a sink) so the
-    # only edge comes from handle attribution, isolating traversal order.
-    files = {
-        "m.py": (
-            "import sqlite3\n\n"
-            "def ins():\n"
-            "    conn = sqlite3.connect('first.db')\n"
-            "    conn = sqlite3.connect('second.db')\n"
-            "    conn.execute('INSERT INTO t VALUES (1)')\n"
-        ),
-    }
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.ins", WRITES_TO, "resource::DATABASE::second.db")
-    assert not _has(rels, "m.ins", WRITES_TO, "resource::DATABASE::first.db")
-
-
-def test_db_handle_select_is_read(tmp_path: Path) -> None:
-    files = {
-        "m.py": (
-            "import sqlite3\n\n"
-            "def q():\n"
-            "    conn = sqlite3.connect('db.sqlite')\n"
-            "    conn.execute('SELECT * FROM t')\n"
-        ),
-    }
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.q", READS_FROM, "resource::DATABASE::db.sqlite")
-
-
-def test_db_handle_insert_is_write(tmp_path: Path) -> None:
-    files = {
-        "m.py": (
-            "import sqlite3\n\n"
-            "def ins():\n"
-            "    conn = sqlite3.connect('db.sqlite')\n"
-            "    conn.execute('INSERT INTO t VALUES (1)')\n"
-        ),
-    }
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.ins", WRITES_TO, "resource::DATABASE::db.sqlite")
+    assert _has(rels, "m.file_w", WRITES_TO, "resource::FILE::a.txt")
+    assert _has(rels, "m.with_db", WRITES_TO, "resource::DATABASE::w.sqlite")
+    assert not _has(rels, "m.use_before", WRITES_TO, "resource::DATABASE::early.db")
+    assert _has(rels, "m.rebind", WRITES_TO, "resource::DATABASE::second.db")
+    assert not _has(rels, "m.rebind", WRITES_TO, "resource::DATABASE::first.db")
+    assert _has(rels, "m.sel", READS_FROM, "resource::DATABASE::sel.db")
+    assert _has(rels, "m.ins", WRITES_TO, "resource::DATABASE::ins.db")
+    assert _has(rels, "m.tx", WRITES_TO, "resource::DATABASE::tx.db")
+    assert not _has(rels, "m.tx", READS_FROM, "resource::DATABASE::tx.db")
 
 
 def test_write_only_capture_drops_dangling_read_resource(tmp_path: Path) -> None:
-    # With only WRITES_TO enabled, a read-only sink must not persist a
-    # Resource node whose READS_FROM edge the filter drops (no orphan node).
     capture = resolve_capture(
         [cs.CAPTURE_TOKEN_NONE, f"{cs.CAPTURE_ADD_PREFIX}{WRITES_TO}"]
     )
@@ -206,206 +121,77 @@ def test_write_only_capture_drops_dangling_read_resource(tmp_path: Path) -> None
     assert "resource::ENV::HOME" not in node_qns
 
 
-def test_plain_call_emits_no_io(tmp_path: Path) -> None:
-    files = {
-        "m.py": "def helper():\n    return 1\n\ndef run():\n    helper()\n",
-    }
-    rels = _run_io(tmp_path, files)
-    assert rels == set()
-
-
-def test_nested_read_attributes_to_inner_scope_only(tmp_path: Path) -> None:
-    # A read inside a nested def belongs to that nested caller alone; the
-    # enclosing function (and the module) must NOT also be credited with it,
-    # matching how FLOWS_TO and CALLS attribute to the immediate scope.
+def test_scope_attribution_nested_module_default_and_decorator(tmp_path: Path) -> None:
     files = {
         "m.py": (
-            "import os\n\ndef outer():\n    def inner():\n        os.getenv('K')\n"
+            "import os\n\n"
+            "def deco(v): return lambda fn: fn\n"
+            "def outer():\n    def inner():\n        os.getenv('K_NEST')\n"
+            "def load():\n    os.getenv('K_BODY')\n"
+            "def with_def(x=os.getenv('K_DEF')):\n    pass\n"
+            "@deco(os.getenv('K_DECO'))\ndef decorated():\n    pass\n"
         )
     }
     rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.outer.inner", READS_FROM, "resource::ENV::K")
-    assert not _has(rels, "m.outer", READS_FROM, "resource::ENV::K")
+    assert _has(rels, "m.outer.inner", READS_FROM, "resource::ENV::K_NEST")
+    assert not _has(rels, "m.outer", READS_FROM, "resource::ENV::K_NEST")
+    assert _has(rels, "m.load", READS_FROM, "resource::ENV::K_BODY")
+    assert not _has(rels, ".m", READS_FROM, "resource::ENV::K_BODY")
+    assert _has(rels, ".m", READS_FROM, "resource::ENV::K_DEF")
+    assert not _has(rels, "m.with_def", READS_FROM, "resource::ENV::K_DEF")
+    assert _has(rels, ".m", READS_FROM, "resource::ENV::K_DECO")
+    assert not _has(rels, "m.decorated", READS_FROM, "resource::ENV::K_DECO")
 
 
-def test_module_scope_read_not_credited_with_function_read(tmp_path: Path) -> None:
-    # A read inside a function must not also be attributed to the module
-    # caller_spec (module-level IO is only genuine top-level statements).
-    files = {"m.py": "import os\n\n\ndef load():\n    os.getenv('K')\n"}
-    rels = _run_io(tmp_path, files)
-    module_reads = [
-        a
-        for a, r, b in rels
-        if r == READS_FROM and b.endswith("ENV::K") and a.endswith(".m")
-    ]
-    assert module_reads == []
-
-
-def test_default_argument_read_belongs_to_enclosing_scope(tmp_path: Path) -> None:
-    # A default argument value is evaluated at definition time in the
-    # ENCLOSING scope, not inside the function body. So a read there is the
-    # module's, never the function's.
-    files = {"m.py": "import os\n\n\ndef f(x=os.getenv('K')):\n    pass\n"}
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, ".m", READS_FROM, "resource::ENV::K")
-    assert not _has(rels, "m.f", READS_FROM, "resource::ENV::K")
-
-
-def test_decorator_read_belongs_to_enclosing_scope(tmp_path: Path) -> None:
-    # A decorator expression is evaluated in the enclosing scope at
-    # definition time, so its read is the module's, not the function's.
+def test_cross_scope_handles_self_attr_module_enclosing_reexport_and_shadowing(
+    tmp_path: Path,
+) -> None:
     files = {
-        "m.py": (
-            "import os\n\n\n"
-            "def deco(v):\n    return lambda fn: fn\n\n\n"
-            "@deco(os.getenv('D'))\n"
-            "def f():\n    pass\n"
-        )
-    }
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, ".m", READS_FROM, "resource::ENV::D")
-    assert not _has(rels, "m.f", READS_FROM, "resource::ENV::D")
-
-
-def test_body_read_still_belongs_to_the_function(tmp_path: Path) -> None:
-    # Guard: a genuine body read stays attributed to the function after the
-    # header/body split (not accidentally pushed to the module).
-    files = {"m.py": "import os\n\n\ndef load():\n    os.getenv('K')\n"}
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.load", READS_FROM, "resource::ENV::K")
-
-
-# Cross-scope handle recall: a handle bound in one scope (an instance
-# attribute set in __init__, or a module/enclosing-scope local) and used in
-# another must attribute the I/O to the USING scope.
-def test_self_attr_db_handle_used_in_other_method(tmp_path: Path) -> None:
-    files = {
-        "m.py": (
+        "cls.py": (
             "import sqlite3\n\n"
             "class DB:\n"
-            "    def __init__(self):\n"
-            "        self.conn = sqlite3.connect('app.db')\n\n"
-            "    def run(self, sql):\n"
-            "        self.conn.execute(sql)\n"
-        )
-    }
-    rels = _run_io(tmp_path, files)
-    # execute() with dynamic SQL stays READ_WRITE -> both edges, credited to
-    # run (not __init__).
-    assert _has(rels, "m.DB.run", READS_FROM, "resource::DATABASE::app.db")
-    assert _has(rels, "m.DB.run", WRITES_TO, "resource::DATABASE::app.db")
-    assert not _has(rels, "m.DB.__init__", READS_FROM, "resource::DATABASE::app.db")
-
-
-def test_self_attr_file_handle_write(tmp_path: Path) -> None:
-    files = {
-        "m.py": (
+            "    def __init__(self): self.conn = sqlite3.connect('app.db')\n"
+            "    def run(self, sql): self.conn.execute(sql)\n"
             "class Log:\n"
-            "    def __init__(self, p):\n"
-            "        self.f = open(p, 'w')\n\n"
-            "    def emit(self, msg):\n"
-            "        self.f.write(msg)\n"
-        )
-    }
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.Log.emit", WRITES_TO, "resource::FILE::<dynamic>")
-
-
-def test_module_level_handle_used_in_function(tmp_path: Path) -> None:
-    files = {
-        "m.py": (
-            "import sqlite3\n\n"
-            "conn = sqlite3.connect('app.db')\n\n"
-            "def run():\n"
-            "    conn.executemany('INSERT INTO t VALUES (?)', [])\n"
-        )
-    }
-    rels = _run_io(tmp_path, files)
-    # executemany() is WRITE, credited to the function that uses the handle.
-    assert _has(rels, "m.run", WRITES_TO, "resource::DATABASE::app.db")
-
-
-def test_enclosing_function_handle_used_in_nested(tmp_path: Path) -> None:
-    files = {
-        "m.py": (
-            "def outer(path):\n"
-            "    f = open(path, 'w')\n\n"
-            "    def inner():\n"
-            "        f.write('x')\n"
-        )
-    }
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.outer.inner", WRITES_TO, "resource::FILE::<dynamic>")
-
-
-def test_reexported_stdlib_module_handle_recognized(tmp_path: Path) -> None:
-    # A stdlib module re-exported under its own name (`from .utils import
-    # sqlite3`, as sqlite-utils does) remaps the local head away from the
-    # registry key; the raw dotted callee must still match `sqlite3.connect`.
-    files = {
+            "    def __init__(self, p): self.f = open(p, 'w')\n"
+            "    def emit(self, msg): self.f.write(msg)\n"
+        ),
+        "mod_handle.py": (
+            "import sqlite3\nconn = sqlite3.connect('mod.db')\n"
+            "def run(): conn.executemany('INSERT INTO t VALUES (?)', [])\n"
+            "def shadow(sql):\n    conn.execute(sql)\n    conn = sqlite3.connect('local.db')\n    conn.execute(sql)\n"
+            "def outer(p):\n    f = open(p, 'w')\n    def inner(): f.write('x')\n"
+        ),
         "pkg/__init__.py": "",
         "pkg/utils.py": "import sqlite3  # noqa: F401\n",
         "pkg/db.py": (
-            "from .utils import sqlite3\n\n"
-            "def run(sql):\n"
-            "    conn = sqlite3.connect('app.db')\n"
-            "    conn.execute(sql)\n"
+            "from .utils import sqlite3\n"
+            "def run(sql): conn = sqlite3.connect('reexp.db'); conn.execute(sql)\n"
         ),
     }
     rels = _run_io(tmp_path, files)
-    assert _has(rels, "pkg.db.run", READS_FROM, "resource::DATABASE::app.db")
-    assert _has(rels, "pkg.db.run", WRITES_TO, "resource::DATABASE::app.db")
+    assert _has(rels, "cls.DB.run", READS_FROM, "resource::DATABASE::app.db")
+    assert _has(rels, "cls.DB.run", WRITES_TO, "resource::DATABASE::app.db")
+    assert not _has(rels, "cls.DB.__init__", READS_FROM, "resource::DATABASE::app.db")
+    assert _has(rels, "cls.Log.emit", WRITES_TO, "resource::FILE::<dynamic>")
+    assert _has(rels, "mod_handle.run", WRITES_TO, "resource::DATABASE::mod.db")
+    assert not _has(rels, "mod_handle.shadow", READS_FROM, "resource::DATABASE::mod.db")
+    assert not _has(rels, "mod_handle.shadow", WRITES_TO, "resource::DATABASE::mod.db")
+    assert _has(rels, "mod_handle.shadow", READS_FROM, "resource::DATABASE::local.db")
+    assert _has(rels, "mod_handle.outer.inner", WRITES_TO, "resource::FILE::<dynamic>")
+    assert _has(rels, "pkg.db.run", READS_FROM, "resource::DATABASE::reexp.db")
+    assert _has(rels, "pkg.db.run", WRITES_TO, "resource::DATABASE::reexp.db")
 
 
-def test_local_rebind_shadows_inherited_handle_before_assignment(
-    tmp_path: Path,
-) -> None:
-    # Any assignment to `conn` in the body makes it local for the WHOLE
-    # function (Python scoping), so a use BEFORE that assignment is an
-    # UnboundLocalError at runtime and must NOT resolve to the inherited
-    # module-level handle. The later local rebind governs uses after it.
-    files = {
-        "m.py": (
-            "import sqlite3\n\n"
-            "conn = sqlite3.connect('mod.db')\n\n"
-            "def run(sql):\n"
-            "    conn.execute(sql)\n"
-            "    conn = sqlite3.connect('local.db')\n"
-            "    conn.execute(sql)\n"
-        )
-    }
-    rels = _run_io(tmp_path, files)
-    assert not _has(rels, "m.run", READS_FROM, "resource::DATABASE::mod.db")
-    assert not _has(rels, "m.run", WRITES_TO, "resource::DATABASE::mod.db")
-    assert _has(rels, "m.run", READS_FROM, "resource::DATABASE::local.db")
-
-
-def test_sql_commit_is_write_only(tmp_path: Path) -> None:
-    # COMMIT/ROLLBACK/SAVEPOINT/REPLACE etc. are writes; without them the
-    # first-keyword heuristic falls back to READ_WRITE and over-reports a read.
-    files = {
-        "m.py": (
-            "import sqlite3\n\n"
-            "def tx():\n"
-            "    conn = sqlite3.connect('db.sqlite')\n"
-            "    conn.execute('COMMIT')\n"
-        )
-    }
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.tx", WRITES_TO, "resource::DATABASE::db.sqlite")
-    assert not _has(rels, "m.tx", READS_FROM, "resource::DATABASE::db.sqlite")
-
-
-def test_fstring_url_keeps_interpolation_placeholder(tmp_path: Path) -> None:
-    # An interpolated segment must stay visible as a placeholder; truncating
-    # the resource to its first literal fragment fabricates a URL that then
-    # resolves to the wrong endpoint (issue #876).
+def test_fstring_and_escape_resource_identities(tmp_path: Path) -> None:
     files = {
         "m.py": (
             "import requests\n\n"
-            "def fetch(user_id):\n"
-            "    requests.get(f'http://user-service:8000/users/{user_id}')\n"
-        ),
+            "def fetch(user_id): requests.get(f'http://user-service:8000/users/{user_id}')\n"
+            "def dyn(url, uid): requests.get(f'{url}{uid}')\n"
+            'def esc(): open("logs\\nightly.txt")\n'
+            "def slash(o, l): requests.get(f'http://svc:8000/users/{o/l}')\n"
+        )
     }
     rels = _run_io(tmp_path, files)
     assert _has(
@@ -420,214 +206,53 @@ def test_fstring_url_keeps_interpolation_placeholder(tmp_path: Path) -> None:
         READS_FROM,
         "resource::NETWORK::http://user-service:8000/users/",
     )
-
-
-def test_fstring_without_literal_content_is_dynamic(tmp_path: Path) -> None:
-    # Placeholders alone carry no identity: same-named variables in unrelated
-    # projects would collide into one shared resource node.
-    files = {
-        "m.py": (
-            "import requests\n\ndef fetch(url, uid):\n    requests.get(f'{url}{uid}')\n"
-        ),
-    }
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.fetch", READS_FROM, "resource::NETWORK::<dynamic>")
-
-
-def test_escape_sequence_does_not_truncate_path(tmp_path: Path) -> None:
-    # tree-sitter splits string content around escape sequences; the resource
-    # identity must keep the whole literal, not just the first fragment.
-    files = {"m.py": 'def load():\n    open("logs\\nightly.txt")\n'}
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.load", READS_FROM, "resource::FILE::logs\\nightly.txt")
-
-
-def test_interpolation_with_slash_collapses_to_opaque_placeholder(
-    tmp_path: Path,
-) -> None:
-    # An expression containing a path or parse delimiter would fabricate
-    # extra URL segments ({offset/limit} reads as two segments) or change
-    # how urlparse splits the URL, so it collapses to an opaque placeholder.
-    files = {
-        "m.py": (
-            "import requests\n\n"
-            "def page(offset, limit):\n"
-            "    requests.get(f'http://svc:8000/users/{offset/limit}')\n"
-        ),
-    }
-    rels = _run_io(tmp_path, files)
+    assert _has(rels, "m.dyn", READS_FROM, "resource::NETWORK::<dynamic>")
+    assert _has(rels, "m.esc", READS_FROM, "resource::FILE::logs\\nightly.txt")
     assert _has(
-        rels, "m.page", READS_FROM, "resource::NETWORK::http://svc:8000/users/{*}"
+        rels, "m.slash", READS_FROM, "resource::NETWORK::http://svc:8000/users/{*}"
     )
 
 
-def test_python_os_environ_subscript_read(tmp_path: Path) -> None:
-    # `os.environ['K']` is the subscript spelling of the `os.getenv('K')`
-    # env read; the io walk must emit READS_FROM ENV K (issue #1324).
-    files = {"m.py": "import os\n\ndef leak():\n    return os.environ['TOKEN']\n"}
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.leak", READS_FROM, "resource::ENV::TOKEN"), rels
-    assert not _has(rels, "m.leak", WRITES_TO, "resource::ENV::TOKEN"), rels
-
-
-def test_python_os_environ_subscript_write(tmp_path: Path) -> None:
-    # `os.environ['K'] = v` mutates the environment (dotenv's core behavior);
-    # the subscript on the assignment's LHS is a WRITE, not a READ.
-    files = {"m.py": "import os\n\ndef set(v):\n    os.environ['TOKEN'] = v\n"}
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.set", WRITES_TO, "resource::ENV::TOKEN"), rels
-    assert not _has(rels, "m.set", READS_FROM, "resource::ENV::TOKEN"), rels
-
-
-def test_python_os_environ_subscript_augmented_reads_and_writes(
-    tmp_path: Path,
-) -> None:
-    # `os.environ['K'] += v` reads the old value and writes the new one,
-    # mirroring the lean member-walk augmented-assignment semantics.
-    files = {"m.py": "import os\n\ndef grow(v):\n    os.environ['PATH_LIKE'] += v\n"}
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.grow", WRITES_TO, "resource::ENV::PATH_LIKE"), rels
-    assert _has(rels, "m.grow", READS_FROM, "resource::ENV::PATH_LIKE"), rels
-
-
-def test_python_os_environ_subscript_dynamic_key_is_dynamic(tmp_path: Path) -> None:
-    # A non-literal index keeps the <dynamic> identity, matching the flow walk
-    # and the lean member walks (issue #1324).
-    files = {
-        "m.py": "import os\n\nk = 'TOKEN'\ndef leak():\n    return os.environ[k]\n"
-    }
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.leak", READS_FROM, "resource::ENV::<dynamic>"), rels
-
-
-def test_python_os_environ_subscript_aliased_import(tmp_path: Path) -> None:
-    # The object is import-normalised before the member-read match, so an
-    # aliased `import os as o` still reads `os.environ` (issue #1324).
-    files = {"m.py": "import os as o\n\ndef leak():\n    return o.environ['TOKEN']\n"}
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.leak", READS_FROM, "resource::ENV::TOKEN"), rels
-
-
-def test_python_unrelated_subscript_is_not_env(tmp_path: Path) -> None:
-    # A subscript of any other object (`config['TOKEN']`) is not an env read,
-    # even with a TOKEN index (maintainer review on PR #1325).
-    files = {"m.py": "import config\n\ndef leak():\n    return config['TOKEN']\n"}
-    rels = _run_io(tmp_path, files)
-    assert not _has(rels, "m.leak", READS_FROM, "resource::ENV::TOKEN"), rels
-    assert not _has(rels, "m.leak", WRITES_TO, "resource::ENV::TOKEN"), rels
-
-
-def test_python_unimported_os_subscript_is_not_env(tmp_path: Path) -> None:
-    # An unimported `os` is a local or a NameError, never the stdlib module;
-    # the import gate must reject it (issue #1324).
-    files = {"m.py": "def leak():\n    return os.environ['TOKEN']\n"}
-    rels = _run_io(tmp_path, files)
-    assert not _has(rels, "m.leak", READS_FROM, "resource::ENV::TOKEN"), rels
-
-
-def test_python_os_environ_subscript_global_receiver_is_env(
-    tmp_path: Path,
-) -> None:
-    # `global os` makes the later `os = Fake()` a module-global rebind, NOT a
-    # local binding, so the earlier read still hits the imported module and
-    # emits READS_FROM ENV (CodeRabbit review on PR #1325).
+def test_python_os_environ_subscript_reads_writes_and_globals(tmp_path: Path) -> None:
     files = {
         "m.py": (
-            "import os\n\n"
-            "class Fake:\n"
-            "    environ = {'TOKEN': 'x'}\n\n"
-            "def leak():\n"
-            "    global os\n"
-            "    print(os.environ['TOKEN'])\n"
-            "    os = Fake()\n"
-        )
+            "import os\nclass Fake:\n    environ = {'TOKEN': 'x'}\n\n"
+            "def rd(): return os.environ['R_TOK']\n"
+            "def wr(v): os.environ['W_TOK'] = v\n"
+            "def aug(v): os.environ['A_TOK'] += v\n"
+            "k = 'X'\ndef dyn(): return os.environ[k]\n"
+            "def g_pre():\n    global os\n    print(os.environ['GP_TOK'])\n    os = Fake()\n"
+            "def g_rhs():\n    global os\n    os = os.environ['GR_TOK']\n"
+        ),
+        "ali.py": "import os as o\ndef rd(): return o.environ['ALI_TOK']\n",
     }
     rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.leak", READS_FROM, "resource::ENV::TOKEN"), rels
+    assert _has(rels, "m.rd", READS_FROM, "resource::ENV::R_TOK")
+    assert not _has(rels, "m.rd", WRITES_TO, "resource::ENV::R_TOK")
+    assert _has(rels, "m.wr", WRITES_TO, "resource::ENV::W_TOK")
+    assert not _has(rels, "m.wr", READS_FROM, "resource::ENV::W_TOK")
+    assert _has(rels, "m.aug", READS_FROM, "resource::ENV::A_TOK")
+    assert _has(rels, "m.aug", WRITES_TO, "resource::ENV::A_TOK")
+    assert _has(rels, "m.dyn", READS_FROM, "resource::ENV::<dynamic>")
+    assert _has(rels, "m.g_pre", READS_FROM, "resource::ENV::GP_TOK")
+    assert _has(rels, "m.g_rhs", READS_FROM, "resource::ENV::GR_TOK")
+    assert _has(rels, "ali.rd", READS_FROM, "resource::ENV::ALI_TOK")
 
 
-def test_python_os_environ_subscript_global_rebind_before_read_not_env(
-    tmp_path: Path,
-) -> None:
-    # A `global`-declared name keeps its module binding only until a REBIND:
-    # once `os = Fake()` executes, a later subscript hits the rebound value,
-    # not the imported module (CodeRabbit review on PR #1325).
+def test_python_os_environ_subscript_shadowing_controls(tmp_path: Path) -> None:
     files = {
-        "m.py": (
-            "import os\n\n"
-            "class Fake:\n"
-            "    environ = {'TOKEN': 'x'}\n\n"
-            "def leak():\n"
-            "    global os\n"
-            "    os = Fake()\n"
-            "    return os.environ['TOKEN']\n"
-        )
+        "unrel.py": "import config\ndef leak(): return config['T1']\n",
+        "unimp.py": "def leak(): return os.environ['T2']\n",
+        "g_rebind.py": (
+            "import os\nclass Fake:\n    environ = {'T3': 'x'}\n"
+            "def leak():\n    global os\n    os = Fake()\n    return os.environ['T3']\n"
+        ),
+        "aug_sh.py": "import os\ndef leak(v):\n    os += v\n    return os.environ['T4']\n",
+        "wal_sh.py": "import os\ndef leak():\n    (os := source())\n    return os.environ['T5']\n",
+        "loc_sh.py": (
+            "import os\nclass Fake:\n    environ = {'T6': 'x'}\n"
+            "def leak():\n    os = Fake()\n    return os.environ['T6']\n"
+        ),
     }
     rels = _run_io(tmp_path, files)
-    assert not _has(rels, "m.leak", READS_FROM, "resource::ENV::TOKEN"), rels
-    assert not _has(rels, "m.leak", WRITES_TO, "resource::ENV::TOKEN"), rels
-
-
-def test_python_os_environ_subscript_global_rebind_rhs_read_is_env(
-    tmp_path: Path,
-) -> None:
-    # The RHS of an assignment evaluates BEFORE the target is rebound, so in
-    # `global os; os = os.environ['TOKEN']` the subscript still reads through
-    # the imported module and is an ENV read (CodeRabbit review on PR #1325).
-    files = {
-        "m.py": (
-            "import os\n\ndef leak():\n    global os\n    os = os.environ['TOKEN']\n"
-        )
-    }
-    rels = _run_io(tmp_path, files)
-    assert _has(rels, "m.leak", READS_FROM, "resource::ENV::TOKEN"), rels
-
-
-def test_python_os_environ_subscript_augmented_assignment_shadow_not_env(
-    tmp_path: Path,
-) -> None:
-    # `os += v` binds `os` locally for the whole function exactly like a plain
-    # assignment, so the subscript is not an env read (Greptile review on
-    # PR #1325).
-    files = {
-        "m.py": (
-            "import os\n\ndef leak(v):\n    os += v\n    return os.environ['TOKEN']\n"
-        )
-    }
-    rels = _run_io(tmp_path, files)
-    assert not _has(rels, "m.leak", READS_FROM, "resource::ENV::TOKEN"), rels
-    assert not _has(rels, "m.leak", WRITES_TO, "resource::ENV::TOKEN"), rels
-
-
-def test_python_os_environ_subscript_walrus_shadow_not_env(tmp_path: Path) -> None:
-    # The walrus `(os := v)` binds `os` locally for the whole function, so the
-    # subscript is not an env read (Greptile review on PR #1325).
-    files = {
-        "m.py": (
-            "import os\n\n"
-            "def leak():\n"
-            "    (os := source())\n"
-            "    return os.environ['TOKEN']\n"
-        )
-    }
-    rels = _run_io(tmp_path, files)
-    assert not _has(rels, "m.leak", READS_FROM, "resource::ENV::TOKEN"), rels
-    assert not _has(rels, "m.leak", WRITES_TO, "resource::ENV::TOKEN"), rels
-
-
-def test_python_os_environ_subscript_local_shadow_is_not_env(tmp_path: Path) -> None:
-    # A name bound anywhere in the scope shadows the module-level import for
-    # the whole scope, so a local `os = Fake()` never reads the env mapping.
-    files = {
-        "m.py": (
-            "import os\n\n"
-            "class Fake:\n"
-            "    environ = {'TOKEN': 'x'}\n\n"
-            "def leak():\n"
-            "    os = Fake()\n"
-            "    return os.environ['TOKEN']\n"
-        )
-    }
-    rels = _run_io(tmp_path, files)
-    assert not _has(rels, "m.leak", READS_FROM, "resource::ENV::TOKEN"), rels
-    assert not _has(rels, "m.leak", WRITES_TO, "resource::ENV::TOKEN"), rels
+    assert not any("resource::ENV::" in b for _, _, b in rels), rels

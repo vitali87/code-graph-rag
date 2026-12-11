@@ -224,117 +224,84 @@ TARGET_COMMANDS = [
 
 
 class TestUnknownProject:
-    def test_a_typo_in_the_hash_is_refused_with_the_close_match(
+    def test_unknown_project_refusal_suggestions_and_subcommands(
         self, connected: FakeGraph, tmp_path: Path
     ) -> None:
+        # Hash typo suggests close match only and issues no target queries.
         code, out, err = _graph(
             "callers", TOTAL, "--project", "gq__e7a07870", "--repo-path", str(tmp_path)
         )
-
-        assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT
-        assert out == ""
+        assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT and out == ""
         assert "'gq__e7a07870' is not indexed" in err
-        assert f"Did you mean: {P}" in err
-        # A close match is named instead of every indexed project.
-        assert UNRELATED not in err
-
-    def test_no_query_runs_against_an_unknown_project(
-        self, connected: FakeGraph, tmp_path: Path
-    ) -> None:
-        _graph("callers", TOTAL, "--project", "nope", "--repo-path", str(tmp_path))
-
+        assert f"Did you mean: {P}" in err and UNRELATED not in err
         assert connected.queries == [cq.CYPHER_LIST_PROJECTS]
 
-    def test_a_bare_directory_name_suggests_every_checkout_of_it(
-        self, connected: FakeGraph, tmp_path: Path
-    ) -> None:
-        # `<dir>__<hash>` is not guessable; `gq` alone should still lead there.
+        # Bare directory name suggests all checkouts of it.
         code, _, err = _graph(
             "resolve", "total", "--project", "gq", "--repo-path", str(tmp_path)
         )
-
         assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT
-        assert P in err
-        assert TWIN in err
-        assert UNRELATED not in err
+        assert P in err and TWIN in err and UNRELATED not in err
 
-    def test_without_a_close_match_the_indexed_projects_are_listed(
-        self, connected: FakeGraph, tmp_path: Path
-    ) -> None:
+        # Unrelated name lists every indexed project without "Did you mean".
         code, _, err = _graph(
-            "resolve", "x", "--project", "unrelated_name", "--repo-path", str(tmp_path)
+            "resolve",
+            "x",
+            "--project",
+            "unrelated_name",
+            "--repo-path",
+            str(tmp_path),
         )
-
         assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT
-        assert "Did you mean" not in err
-        assert all(name in err for name in ROOTS)
+        assert "Did you mean" not in err and all(name in err for name in ROOTS)
 
-    @pytest.mark.parametrize("command", ["resolve", "definition", *TARGET_COMMANDS])
-    def test_every_subcommand_refuses_it(
-        self, connected: FakeGraph, tmp_path: Path, command: str
-    ) -> None:
-        code, out, _ = _graph(
-            command, TOTAL, "--project", "gq__e7a07870", "--repo-path", str(tmp_path)
-        )
-
-        assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT
-        assert out == ""
+        # Every graph subcommand refuses an unknown project cleanly.
+        for command in ("resolve", "definition", *TARGET_COMMANDS):
+            code, out, _ = _graph(
+                command,
+                TOTAL,
+                "--project",
+                "gq__e7a07870",
+                "--repo-path",
+                str(tmp_path),
+            )
+            assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT and out == "", command
 
 
 class TestNeverIndexedDirectory:
-    def test_the_derived_project_is_refused_naming_the_directory(
-        self, connected: FakeGraph, tmp_path: Path
+    def test_unindexed_custom_named_and_indexed_directories(
+        self, graph: FakeGraph, connected: FakeGraph, tmp_path: Path
     ) -> None:
         code, out, err = _graph("resolve", "f", "--repo-path", str(tmp_path))
-
-        assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT
-        assert out == ""
+        assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT and out == ""
         assert f"No project is indexed for {tmp_path.resolve()}" in err
         assert "cgr start --update-graph" in err
 
-    def test_a_repository_indexed_under_its_own_name_is_suggested(
-        self, graph: FakeGraph, connected: FakeGraph, tmp_path: Path
-    ) -> None:
-        # `cgr start --project-name custom` from this directory: the derived
-        # `<dir>__<hash>` is not in the graph, the repository still is.
+        # Custom-named checkout is suggested.
         graph.roots["custom"] = str(tmp_path)
-
         code, _, err = _graph("resolve", "f", "--repo-path", str(tmp_path))
+        assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT and "Did you mean: custom" in err
 
-        assert code == cs.GRAPH_EXIT_UNKNOWN_PROJECT
-        assert "Did you mean: custom" in err
-
-    def test_an_indexed_directory_still_answers(
-        self, graph: FakeGraph, connected: FakeGraph, tmp_path: Path
-    ) -> None:
-        # Negative: the derived name is the one the graph holds.
+        # Derived project name answers normally.
         graph.roots[derive_project_name(tmp_path)] = str(tmp_path)
-
         code, out, err = _graph("resolve", "f", "--repo-path", str(tmp_path))
-
         assert code == 0, err
         assert json.loads(out) == []
 
 
-# --- cgr graph: an unknown qualified name -----------------------------------------
-
-
 class TestUnknownTarget:
-    def test_a_typo_in_the_name_is_refused_with_the_close_match(
+    def test_unknown_target_refusal_suggestions_and_commands(
         self, connected: FakeGraph, tmp_path: Path
     ) -> None:
+        # Typo suggests close match.
         code, out, err = _graph(
             "callers", f"{SHAPES}.tota", "--project", P, "--repo-path", str(tmp_path)
         )
-
-        assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET
-        assert out == ""
+        assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET and out == ""
         assert f"'{SHAPES}.tota' is not in the graph" in err
         assert f"Did you mean: {TOTAL}" in err
 
-    def test_a_name_in_the_wrong_module_suggests_the_same_name_elsewhere(
-        self, connected: FakeGraph, tmp_path: Path
-    ) -> None:
+        # Wrong module suggests same short name across modules.
         code, _, err = _graph(
             "tests-reaching",
             f"{P}.app.total",
@@ -343,163 +310,110 @@ class TestUnknownTarget:
             "--repo-path",
             str(tmp_path),
         )
+        assert (
+            code == cs.GRAPH_EXIT_UNKNOWN_TARGET
+            and TOTAL in err
+            and REPORT_TOTAL in err
+        )
 
-        assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET
-        assert TOTAL in err
-        assert REPORT_TOTAL in err
-
-    def test_with_nothing_close_it_points_at_resolve(
-        self, connected: FakeGraph, tmp_path: Path
-    ) -> None:
+        # Nothing close points at `cgr graph resolve`.
         code, _, err = _graph(
             "callers", f"{P}.zzz.qqq", "--project", P, "--repo-path", str(tmp_path)
         )
-
         assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET
-        assert "Did you mean" not in err
-        assert "cgr graph resolve" in err
+        assert "Did you mean" not in err and "cgr graph resolve" in err
 
-    @pytest.mark.parametrize("command", TARGET_COMMANDS)
-    def test_every_target_command_refuses_it(
-        self, connected: FakeGraph, tmp_path: Path, command: str
-    ) -> None:
-        code, out, _ = _graph(
-            command, f"{SHAPES}.tota", "--project", P, "--repo-path", str(tmp_path)
-        )
-
-        assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET
-        assert out == ""
+        # Every target command refuses an unknown target.
+        for command in TARGET_COMMANDS:
+            code, out, _ = _graph(
+                command, f"{SHAPES}.tota", "--project", P, "--repo-path", str(tmp_path)
+            )
+            assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET and out == "", command
 
 
 class TestWhatStillAnswers:
     """Negative: an empty answer about a name the graph holds is an answer."""
 
-    def test_the_real_query_returns_its_rows(
+    def test_existing_targets_empty_answers_and_envelopes(
         self, connected: FakeGraph, tmp_path: Path
     ) -> None:
+        # Non-empty query skips existence check and returns rows.
         code, out, err = _graph(
             "callers", TOTAL, "--project", P, "--repo-path", str(tmp_path)
         )
-
         assert code == 0, err
-        assert [r["qualified_name"] for r in json.loads(out)] == [
-            AVERAGE,
-            TEST_TOTAL,
-        ]
+        assert [r["qualified_name"] for r in json.loads(out)] == [AVERAGE, TEST_TOTAL]
+        assert cq.CYPHER_GRAPH_NODE_EXISTS not in connected.queries
 
-    @pytest.mark.parametrize("command", TARGET_COMMANDS)
-    def test_a_name_with_nothing_to_report_is_an_empty_list(
-        self, connected: FakeGraph, tmp_path: Path, command: str
-    ) -> None:
-        code, out, err = _graph(
-            command, UNUSED, "--project", P, "--repo-path", str(tmp_path)
-        )
+        # Existing node with nothing to report returns [] for every target command.
+        for command in TARGET_COMMANDS:
+            code, out, err = _graph(
+                command, UNUSED, "--project", P, "--repo-path", str(tmp_path)
+            )
+            assert code == 0, err
+            assert json.loads(out) == [] and err == ""
 
-        assert code == 0, err
-        assert json.loads(out) == []
-        assert err == ""
+        # Nodes outside the project (ExternalModule / foreign project) still exist.
+        for target in (EXTERNAL, FOREIGN):
+            code, out, err = _graph(
+                "importers", target, "--project", P, "--repo-path", str(tmp_path)
+            )
+            assert code == 0, err
+            assert json.loads(out) == []
 
-    @pytest.mark.parametrize("target", [EXTERNAL, FOREIGN])
-    def test_a_node_outside_the_project_still_exists(
-        self, connected: FakeGraph, tmp_path: Path, target: str
-    ) -> None:
-        # Importers of `os` (an ExternalModule), callers of another project's
-        # function: neither is under this project's prefix, both are real.
-        code, out, err = _graph(
-            "importers", target, "--project", P, "--repo-path", str(tmp_path)
-        )
-
-        assert code == 0, err
-        assert json.loads(out) == []
-
-    def test_resolve_with_no_match_is_still_an_empty_list(
-        self, connected: FakeGraph, tmp_path: Path
-    ) -> None:
-        # `resolve` searches; finding nothing is its answer, not a mistake.
+        # `resolve` returns [] and `definition` preserves found=False envelope.
         code, out, err = _graph(
             "resolve", "no_such_name", "--project", P, "--repo-path", str(tmp_path)
         )
-
-        assert code == 0, err
-        assert json.loads(out) == []
-
-    def test_definition_keeps_its_found_false_envelope(
-        self, connected: FakeGraph, tmp_path: Path
-    ) -> None:
+        assert code == 0 and json.loads(out) == [], err
         code, out, err = _graph(
             "definition", f"{SHAPES}.tota", "--project", P, "--repo-path", str(tmp_path)
         )
-
-        assert code == 0, err
-        assert json.loads(out)["found"] is False
-
-    def test_the_existence_check_runs_only_for_an_empty_answer(
-        self, connected: FakeGraph, tmp_path: Path
-    ) -> None:
-        _graph("callers", TOTAL, "--project", P, "--repo-path", str(tmp_path))
-
-        assert cq.CYPHER_GRAPH_NODE_EXISTS not in connected.queries
+        assert code == 0 and json.loads(out)["found"] is False, err
 
 
-def test_through_cgr_the_exit_statuses_reach_the_shell(
-    connected: FakeGraph, tmp_path: Path
-) -> None:
-    # `graph` runs as a delegated click group inside typer; its status must
-    # survive that boundary rather than end as 0.
-    runner = TyperRunner()
-    project = runner.invoke(
-        app,
-        ["graph", "callers", TOTAL, "--project", "x", "--repo-path", str(tmp_path)],
-    )
-    target = runner.invoke(
-        app,
-        ["graph", "callers", f"{TOTAL}x", "--project", P, "--repo-path", str(tmp_path)],
-    )
-
-    assert project.exit_code == cs.GRAPH_EXIT_UNKNOWN_PROJECT, project.output
-    assert target.exit_code == cs.GRAPH_EXIT_UNKNOWN_TARGET, target.output
-
-
-def test_the_refusal_is_printed_outside_the_graph_connection(
+def test_cli_exit_statuses_and_clean_connection_exit(
     graph: FakeGraph, tmp_path: Path
 ) -> None:
-    # Raising the exit inside `with ingestor:` would log it as a failed write
-    # with a traceback on every refusal.
     ingestor = MagicMock()
     ingestor.fetch_all = MagicMock(side_effect=graph)
     ingestor.__enter__ = MagicMock(return_value=ingestor)
     ingestor.__exit__ = MagicMock(return_value=False)
     with patch("codebase_rag.cli_runtime.connect_memgraph", return_value=ingestor):
         _graph("callers", TOTAL, "--project", "x", "--repo-path", str(tmp_path))
+        ingestor.__exit__.assert_called_once_with(None, None, None)
 
-    ingestor.__exit__.assert_called_once_with(None, None, None)
-
-
-# --- suggestions -----------------------------------------------------------------
-
-
-class TestCloseProjectNames:
-    def test_a_hash_typo_matches(self) -> None:
-        assert graph_query.close_project_names("gq__e7a07870", ROOTS) == [P, TWIN]
-
-    def test_a_bare_directory_name_matches_its_checkouts(self) -> None:
-        assert set(graph_query.close_project_names("gq", ROOTS)) == {P, TWIN}
-
-    def test_an_unrelated_name_matches_nothing(self) -> None:
-        assert graph_query.close_project_names("unrelated_name", ROOTS) == []
-
-    def test_the_list_is_bounded(self) -> None:
-        many = [f"gq__{i:08x}" for i in range(50)]
-        assert (
-            len(graph_query.close_project_names("gq__00000000", many))
-            == cs.GRAPH_SUGGESTION_LIMIT
+        runner = TyperRunner()
+        project = runner.invoke(
+            app,
+            ["graph", "callers", TOTAL, "--project", "x", "--repo-path", str(tmp_path)],
         )
+        target = runner.invoke(
+            app,
+            [
+                "graph",
+                "callers",
+                f"{TOTAL}x",
+                "--project",
+                P,
+                "--repo-path",
+                str(tmp_path),
+            ],
+        )
+    assert project.exit_code == cs.GRAPH_EXIT_UNKNOWN_PROJECT, project.output
+    assert target.exit_code == cs.GRAPH_EXIT_UNKNOWN_TARGET, target.output
 
 
-def test_similar_targets_are_the_projects_own(graph: FakeGraph) -> None:
+def test_close_project_names_and_similar_targets(graph: FakeGraph) -> None:
+    assert graph_query.close_project_names("gq__e7a07870", ROOTS) == [P, TWIN]
+    assert set(graph_query.close_project_names("gq", ROOTS)) == {P, TWIN}
+    assert graph_query.close_project_names("unrelated_name", ROOTS) == []
+    many = [f"gq__{i:08x}" for i in range(50)]
+    assert (
+        len(graph_query.close_project_names("gq__00000000", many))
+        == cs.GRAPH_SUGGESTION_LIMIT
+    )
     assert graph_query.similar_targets(graph, P, f"{SHAPES}.averag") == [AVERAGE]
-    # Negative: TWIN holds `lib.helper`, P does not; a suggestion is a name
-    # this project's queries can answer.
     assert graph_query.similar_targets(graph, P, f"{P}.lib.helper") == []
 
 
@@ -519,59 +433,38 @@ def registry(graph: FakeGraph, tmp_path: Path) -> MCPToolsRegistry:
 
 
 class TestMcp:
-    @pytest.mark.parametrize("tool", ["callers", "tests_reaching"])
-    async def test_an_unknown_name_is_an_error_with_the_close_match(
-        self, registry: MCPToolsRegistry, tool: str
+    async def test_mcp_unknown_targets_and_projects(
+        self, graph: FakeGraph, registry: MCPToolsRegistry, tmp_path: Path
     ) -> None:
-        handler: MCPHandlerType = getattr(registry, tool)
-        result = await handler(f"{SHAPES}.tota", project=P)
+        # Unknown target returns error dict naming close match.
+        for tool in ("callers", "tests_reaching"):
+            handler: MCPHandlerType = getattr(registry, tool)
+            result = await handler(f"{SHAPES}.tota", project=P)
+            assert isinstance(result, dict) and set(result) == {cs.DICT_KEY_ERROR}
+            assert f"'{SHAPES}.tota' is not in the graph" in result[cs.DICT_KEY_ERROR]
+            assert TOTAL in result[cs.DICT_KEY_ERROR]
 
-        assert isinstance(result, dict)
-        assert set(result) == {cs.DICT_KEY_ERROR}
-        assert f"'{SHAPES}.tota' is not in the graph" in result[cs.DICT_KEY_ERROR]
-        assert TOTAL in result[cs.DICT_KEY_ERROR]
+        # Unknown project suggests close match only, or lists all if unrelated.
+        close = await registry.resolve("total", project="gq__e7a07870")
+        assert isinstance(close, dict)
+        assert f"Did you mean: {P}" in close[cs.DICT_KEY_ERROR]
+        assert UNRELATED not in close[cs.DICT_KEY_ERROR]
 
-    async def test_an_unknown_project_names_the_close_match_only(
-        self, registry: MCPToolsRegistry
-    ) -> None:
-        result = await registry.resolve("total", project="gq__e7a07870")
+        unrelated = await registry.resolve("total", project="unrelated_name")
+        assert isinstance(unrelated, dict)
+        assert all(name in unrelated[cs.DICT_KEY_ERROR] for name in ROOTS)
 
-        assert isinstance(result, dict)
-        assert f"Did you mean: {P}" in result[cs.DICT_KEY_ERROR]
-        assert UNRELATED not in result[cs.DICT_KEY_ERROR]
-
-    async def test_an_unindexed_server_root_is_refused(
-        self, registry: MCPToolsRegistry, tmp_path: Path
-    ) -> None:
-        result = await registry.callers(TOTAL)
-
-        assert isinstance(result, dict)
-        assert str(tmp_path.resolve()) in result[cs.DICT_KEY_ERROR]
-        assert "index_repository" in result[cs.DICT_KEY_ERROR]
-
-    async def test_a_name_with_no_callers_is_still_an_empty_list(
-        self, registry: MCPToolsRegistry
-    ) -> None:
-        # Negative.
+        # Unindexed server root refused; existing empty target returns [].
+        unindexed = await registry.callers(TOTAL)
+        assert isinstance(unindexed, dict)
+        assert str(tmp_path.resolve()) in unindexed[cs.DICT_KEY_ERROR]
+        assert "index_repository" in unindexed[cs.DICT_KEY_ERROR]
         assert await registry.callers(UNUSED, project=P) == []
         assert await registry.tests_reaching(UNUSED, project=P) == []
 
-    async def test_an_indexed_server_root_still_answers(
-        self, graph: FakeGraph, registry: MCPToolsRegistry, tmp_path: Path
-    ) -> None:
-        # Negative: the derived project is indexed, so the bare call runs.
+        # Indexed server root answers normally.
         graph.roots[derive_project_name(tmp_path)] = str(tmp_path)
-
         assert await registry.resolve("total") == []
-
-    async def test_without_a_close_match_every_project_is_listed(
-        self, registry: MCPToolsRegistry
-    ) -> None:
-        # Negative: with nothing close, the list is the only lead left.
-        result = await registry.resolve("total", project="unrelated_name")
-
-        assert isinstance(result, dict)
-        assert all(name in result[cs.DICT_KEY_ERROR] for name in ROOTS)
 
 
 def _server_with(
@@ -610,57 +503,35 @@ def _text(result: types.CallToolResult) -> str:
 
 
 class TestMcpIsError:
-    async def test_a_refusal_is_an_error_result(
+    async def test_mcp_is_error_semantics(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         async def refuse() -> dict[str, str]:
             return {cs.DICT_KEY_ERROR: "Unknown project 'gq__e7a07870'."}
 
-        result = await _server_with(refuse, tmp_path, monkeypatch)("resolve")
-
-        assert result.is_error is True
-        assert json.loads(_text(result)) == {
+        res = await _server_with(refuse, tmp_path, monkeypatch)("resolve")
+        assert res.is_error is True
+        assert json.loads(_text(res)) == {
             cs.DICT_KEY_ERROR: "Unknown project 'gq__e7a07870'."
         }
 
-    async def test_a_failing_tool_is_an_error_result(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
         async def boom() -> list[str]:
             raise RuntimeError("down")
 
-        result = await _server_with(boom, tmp_path, monkeypatch)("callers")
+        err_res = await _server_with(boom, tmp_path, monkeypatch)("callers")
+        assert err_res.is_error is True and "down" in _text(err_res)
 
-        assert result.is_error is True
-        assert "down" in _text(result)
+        unk = await _server_with(None, tmp_path, monkeypatch)("no_such_tool")
+        assert unk.is_error is True
 
-    async def test_an_unknown_tool_is_an_error_result(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        result = await _server_with(None, tmp_path, monkeypatch)("no_such_tool")
-
-        assert result.is_error is True
-
-    async def test_an_empty_answer_is_not_an_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Negative: "exists, nothing calls it" stays a successful [].
         async def empty() -> list[str]:
             return []
 
-        result = await _server_with(empty, tmp_path, monkeypatch)("callers")
+        ok_empty = await _server_with(empty, tmp_path, monkeypatch)("callers")
+        assert ok_empty.is_error is False and json.loads(_text(ok_empty)) == []
 
-        assert result.is_error is False
-        assert json.loads(_text(result)) == []
-
-    async def test_a_payload_that_carries_an_error_field_is_not_an_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Negative: an applied rename reports a marker it could not clear
-        # beside its result; the work happened, so the call succeeded.
         async def applied() -> dict[str, str | bool]:
             return {"applied": True, cs.DICT_KEY_ERROR: "marker stuck"}
 
-        result = await _server_with(applied, tmp_path, monkeypatch)("rename")
-
-        assert result.is_error is False
+        ok_payload = await _server_with(applied, tmp_path, monkeypatch)("rename")
+        assert ok_payload.is_error is False

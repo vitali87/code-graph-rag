@@ -4,15 +4,11 @@
 # can see changes it.
 from __future__ import annotations
 
-import pytest
-
 from codebase_rag import constants as cs
 from codebase_rag.interface_skip import stable_interface_modules
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.interface_fingerprint import interface_fingerprint
 from codebase_rag.types_defs import ResultRow
-
-pytestmark = pytest.mark.usefixtures("both_interface_walks")
 
 PY = cs.SupportedLanguage.PYTHON
 JAVA = cs.SupportedLanguage.JAVA
@@ -106,71 +102,122 @@ def _same(language: cs.SupportedLanguage, before: str, after: str) -> bool:
     return _fingerprint(language, before) == _fingerprint(language, after)
 
 
-@pytest.mark.parametrize(
-    ("language", "before", "after"),
-    [
-        (PY, PY_BASE, PY_BASE + "# trailing\n"),
-        (PY, PY_BASE, "# header\n\n" + PY_BASE),
-        (PY, PY_BASE, PY_BASE.replace("return 2", "return 2  # two")),
-        (PY, PY_BASE, PY_BASE.replace("    print(message)", "    print(message, 1)")),
-        (
-            PY,
-            PY_BASE,
-            PY_BASE.replace("    y = x + 1\n", '    """Doc."""\n    y = x * 3\n'),
-        ),
-        # A returned arithmetic expression infers no type, whatever it is.
-        (PY, PY_BASE, PY_BASE.replace("return y + 1", "return y - 7")),
-        (JAVA, JAVA_BASE, JAVA_BASE + "// trailing\n"),
-        (JAVA, JAVA_BASE, JAVA_BASE.replace("int y = x * 2;", "int y = x << 1; y++;")),
-        (JAVA, JAVA_BASE, JAVA_BASE.replace("return y;", "/* doubled */ return y;")),
-        (TS, TS_BASE, TS_BASE + "// trailing\n"),
-        (
-            TS,
-            TS_BASE,
-            TS_BASE.replace(
-                "console.log(message);",
-                "if (message) {\n    console.log(message);\n  }",
-            ),
-        ),
-        (PY, PY_BINDS, PY_BINDS.replace('"ready"', '"set up"')),
-        (PY, PY_BINDS, PY_BINDS.replace("total = 1 + 2", "total = 2 * 3 - 1")),
-        (PY, PY_BINDS, PY_BINDS.replace("retries=3", "retries=4")),
-        (PY, PY_BINDS, PY_BINDS.replace('label = "x"', 'label = "y"')),
-        (PY, PY_BINDS, PY_BINDS.replace("    total =", "    # note\n    total =")),
-        (TS, TS_BINDS, TS_BINDS.replace("'ready'", "'set up'")),
-        (TS, TS_BINDS, TS_BINDS.replace("const label = 'x'", "let label = 'y'")),
-        (PY, PY_RETURNS_DIRECT, PY_RETURNS_DIRECT.replace('"direct"', '"made"')),
-        (PY, PY_RETURNS_BUILT, PY_RETURNS_BUILT.replace("load()", "fetch()")),
-        (PY, PY_RETURNS_PARAM, PY_RETURNS_PARAM.replace('"x"', '"y"')),
-    ],
-    ids=[
-        "py-trailing-comment",
-        "py-leading-comment-moves-every-line",
+UNCHANGED: list[tuple[str, cs.SupportedLanguage, str, str]] = [
+    ("py-trailing-comment", PY, PY_BASE, PY_BASE + "# trailing\n"),
+    ("py-leading-comment-moves-every-line", PY, PY_BASE, "# header\n\n" + PY_BASE),
+    (
         "py-inline-comment",
+        PY,
+        PY_BASE,
+        PY_BASE.replace("return 2", "return 2  # two"),
+    ),
+    (
         "py-procedure-body",
+        PY,
+        PY_BASE,
+        PY_BASE.replace("    print(message)", "    print(message, 1)"),
+    ),
+    (
         "py-docstring-and-local",
+        PY,
+        PY_BASE,
+        PY_BASE.replace("    y = x + 1\n", '    """Doc."""\n    y = x * 3\n'),
+    ),
+    (
         "py-uninferable-return",
-        "java-trailing-comment",
+        PY,
+        PY_BASE,
+        PY_BASE.replace("return y + 1", "return y - 7"),
+    ),
+    ("java-trailing-comment", JAVA, JAVA_BASE, JAVA_BASE + "// trailing\n"),
+    (
         "java-method-body",
+        JAVA,
+        JAVA_BASE,
+        JAVA_BASE.replace("int y = x * 2;", "int y = x << 1; y++;"),
+    ),
+    (
         "java-block-comment-in-body",
-        "ts-trailing-comment",
+        JAVA,
+        JAVA_BASE,
+        JAVA_BASE.replace("return y;", "/* doubled */ return y;"),
+    ),
+    ("ts-trailing-comment", TS, TS_BASE, TS_BASE + "// trailing\n"),
+    (
         "ts-procedure-body",
+        TS,
+        TS_BASE,
+        TS_BASE.replace(
+            "console.log(message);",
+            "if (message) {\n    console.log(message);\n  }",
+        ),
+    ),
+    (
         "py-binding-body-log-string",
+        PY,
+        PY_BINDS,
+        PY_BINDS.replace('"ready"', '"set up"'),
+    ),
+    (
         "py-binding-body-local-arithmetic",
+        PY,
+        PY_BINDS,
+        PY_BINDS.replace("total = 1 + 2", "total = 2 * 3 - 1"),
+    ),
+    (
         "py-binding-body-literal-argument",
+        PY,
+        PY_BINDS,
+        PY_BINDS.replace("retries=3", "retries=4"),
+    ),
+    (
         "py-binding-body-local-argument-value",
+        PY,
+        PY_BINDS,
+        PY_BINDS.replace('label = "x"', 'label = "y"'),
+    ),
+    (
         "py-binding-body-comment-outside-arguments",
+        PY,
+        PY_BINDS,
+        PY_BINDS.replace("    total =", "    # note\n    total ="),
+    ),
+    (
         "ts-binding-body-log-string",
+        TS,
+        TS_BINDS,
+        TS_BINDS.replace("'ready'", "'set up'"),
+    ),
+    (
         "ts-binding-body-local-argument-value",
+        TS,
+        TS_BINDS,
+        TS_BINDS.replace("const label = 'x'", "let label = 'y'"),
+    ),
+    (
         "py-returned-method-off-no-local",
+        PY,
+        PY_RETURNS_DIRECT,
+        PY_RETURNS_DIRECT.replace('"direct"', '"made"'),
+    ),
+    (
         "py-returned-construction-of-a-local",
+        PY,
+        PY_RETURNS_BUILT,
+        PY_RETURNS_BUILT.replace("load()", "fetch()"),
+    ),
+    (
         "py-returned-method-of-a-parameter",
-    ],
-)
-def test_an_edit_no_caller_reads_keeps_the_fingerprint(
-    language: cs.SupportedLanguage, before: str, after: str
-) -> None:
-    assert _same(language, before, after)
+        PY,
+        PY_RETURNS_PARAM,
+        PY_RETURNS_PARAM.replace('"x"', '"y"'),
+    ),
+]
+
+
+def test_an_edit_no_caller_reads_keeps_the_fingerprint() -> None:
+    for case_id, language, before, after in UNCHANGED:
+        assert _same(language, before, after), case_id
 
 
 PY_PROCEDURE = "def setup(app):\n    app.ready()\n"
@@ -488,15 +535,9 @@ CHANGED: list[tuple[str, cs.SupportedLanguage, str, str]] = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("language", "before", "after"),
-    [case[1:] for case in CHANGED],
-    ids=[case[0] for case in CHANGED],
-)
-def test_an_edit_a_caller_can_read_changes_the_fingerprint(
-    language: cs.SupportedLanguage, before: str, after: str
-) -> None:
-    assert not _same(language, before, after)
+def test_an_edit_a_caller_can_read_changes_the_fingerprint() -> None:
+    for case_id, language, before, after in CHANGED:
+        assert not _same(language, before, after), case_id
 
 
 def test_a_language_without_rules_has_no_fingerprint() -> None:

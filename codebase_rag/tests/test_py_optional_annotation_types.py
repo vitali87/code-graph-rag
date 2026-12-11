@@ -32,7 +32,7 @@ class Repo:
 
 SERVICE = """import typing
 from collections.abc import Sequence
-from typing import Optional, Union
+from typing import Literal, Optional, Union
 from pathlib import Path
 
 from models import Cache, Repo
@@ -143,6 +143,15 @@ def quoted_opt(s: "Optional[Repo]" = None):
     return s.find(1)
 
 
+def quoted_list(rs: list["Repo"]):
+    for r in rs:
+        r.find(1)
+
+
+def literal_string(s: Literal["Repo"]):
+    return s.find(1)
+
+
 def plain(s: Repo):
     return s.find(1)
 
@@ -193,9 +202,10 @@ def _find_calls(calls: dict[str, dict[str, str]], caller: str) -> dict[str, str]
     }
 
 
-@pytest.mark.parametrize(
-    "owner",
-    [
+def test_optional_and_quoted_attributes_bind_exactly(
+    calls: dict[str, dict[str, str]],
+) -> None:
+    for owner in (
         "ByAnnotation",
         "ByPipe",
         "ByInit",
@@ -205,29 +215,37 @@ def _find_calls(calls: dict[str, dict[str, str]], caller: str) -> dict[str, str]
         "ByQuotedInit",
         "Holder",
         "SeqHolder",
-    ],
-)
-def test_an_optional_attribute_binds_to_its_own_class(
-    calls: dict[str, dict[str, str]], owner: str
+        "Bare",
+    ):
+        assert _find_calls(calls, f"{owner}.lookup") == {
+            REPO_FIND: cs.EdgeResolution.EXACT.value
+        }, owner
+
+
+def test_optional_and_quoted_parameters_bind_exactly(
+    calls: dict[str, dict[str, str]],
 ) -> None:
-    assert _find_calls(calls, f"{owner}.lookup") == {
-        REPO_FIND: cs.EdgeResolution.EXACT.value
-    }
+    for function in (
+        "opt",
+        "typing_opt",
+        "union",
+        "union_none_first",
+        "quoted",
+        "quoted_opt",
+        "quoted_list",
+        "plain",
+        "pipe",
+    ):
+        assert _find_calls(calls, function) == {
+            REPO_FIND: cs.EdgeResolution.EXACT.value
+        }, function
 
 
-@pytest.mark.parametrize(
-    "function",
-    ["opt", "typing_opt", "union", "union_none_first", "quoted", "quoted_opt"],
-)
-def test_an_optional_parameter_binds_to_its_own_class(
-    calls: dict[str, dict[str, str]], function: str
-) -> None:
-    assert _find_calls(calls, function) == {REPO_FIND: cs.EdgeResolution.EXACT.value}
+def test_optional_and_forward_ref_reduction_rules() -> None:
+    from codebase_rag.parsers.py.forward_refs import unquote_forward_refs
+    from codebase_rag.parsers.py.utils import reduce_optional_annotation
 
-
-@pytest.mark.parametrize(
-    ("annotation", "reduced"),
-    [
+    for annotation, reduced in (
         ("Optional[Repo]", "Repo"),
         ("typing.Optional[Repo]", "Repo"),
         ("Union[Repo, None]", "Repo"),
@@ -235,22 +253,10 @@ def test_an_optional_parameter_binds_to_its_own_class(
         ('"Optional[Repo]"', "Repo"),
         ('Optional["Repo"]', "Repo"),
         ("Optional[list[Repo]]", "list[Repo]"),
-    ],
-)
-def test_an_optional_annotation_reduces_to_its_class(
-    annotation: str, reduced: str
-) -> None:
-    from codebase_rag.parsers.py.utils import reduce_optional_annotation
+    ):
+        assert reduce_optional_annotation(annotation) == reduced, annotation
 
-    assert reduce_optional_annotation(annotation) == reduced
-
-
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize(
-    "annotation",
-    [
+    for unchanged in (
         "Repo",
         "list[Repo]",
         "Union[Repo, Cache]",
@@ -258,29 +264,21 @@ def test_an_optional_annotation_reduces_to_its_class(
         "dict[str, int | None]",
         "Callable[[Repo], None]",
         "None",
-    ],
-)
-def test_other_annotations_keep_their_text(annotation: str) -> None:
-    from codebase_rag.parsers.py.utils import reduce_optional_annotation
+    ):
+        assert reduce_optional_annotation(unchanged) == unchanged, unchanged
 
-    assert reduce_optional_annotation(annotation) == annotation
+    assert unquote_forward_refs('Dict[str, "Node"]') == "Dict[str, Node]"
+    assert unquote_forward_refs('Literal["Node"]') == 'Literal["Node"]'
+    assert unquote_forward_refs('"a node"') == '"a node"'
 
 
-@pytest.mark.parametrize("caller", ["Bare.lookup", "plain", "pipe"])
-def test_a_plain_or_pipe_annotation_still_binds_exactly(
-    calls: dict[str, dict[str, str]], caller: str
+def test_unions_and_literal_strings_do_not_bind_exactly(
+    calls: dict[str, dict[str, str]],
 ) -> None:
-    assert _find_calls(calls, caller) == {REPO_FIND: cs.EdgeResolution.EXACT.value}
-
-
-@pytest.mark.parametrize("caller", ["Either.lookup", "either"])
-def test_a_union_of_two_classes_is_not_reduced_to_either(
-    calls: dict[str, dict[str, str]], caller: str
-) -> None:
-    exact = {
-        qn
-        for qn, res in _find_calls(calls, caller).items()
-        if res == cs.EdgeResolution.EXACT.value
-    }
-
-    assert exact == set()
+    for caller in ("Either.lookup", "either", "literal_string"):
+        exact = {
+            qn
+            for qn, res in _find_calls(calls, caller).items()
+            if res == cs.EdgeResolution.EXACT.value
+        }
+        assert exact == set(), (caller, exact)

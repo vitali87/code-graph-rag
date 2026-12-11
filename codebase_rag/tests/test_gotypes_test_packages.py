@@ -191,19 +191,23 @@ def _target(file: str, source: str, needle: str, name: str) -> GoCallSite:
 # --- red ------------------------------------------------------------------------
 
 
-def test_test_files_get_compiler_facts(tmp_path: Path) -> None:
+def test_test_files_get_compiler_facts(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Test files get compiler facts, log counts match, and updater binds CALLS
+    # edges (including promoted embedded methods) through those facts.
     _helper()
-    root = _issue_repo(tmp_path)
+    root = _issue_repo(temp_repo)
 
     facts = run_go_frontend(root)
-
     new_router = _target("gotest/router.go", ROUTER, "NewRouter()", "NewRouter")
     get = _target("gotest/router.go", ROUTER, "Get(p string)", "Get")
     do = _target("gotest/router.go", ROUTER, "Do() string", "Do")
     sites = facts.call_sites
-    assert sites[
-        _site("gotest/router_test.go", ROUTER_TEST, "NewRouter()", "NewRouter")
-    ] == (new_router)
+    assert (
+        sites[_site("gotest/router_test.go", ROUTER_TEST, "NewRouter()", "NewRouter")]
+        == new_router
+    )
     assert sites[_site("gotest/router_test.go", ROUTER_TEST, "r.Get(", "Get")] == get
     assert sites[_site("gotest/router_test.go", ROUTER_TEST, "o.Do()", "Do")] == do
     assert (
@@ -220,37 +224,21 @@ def test_test_files_get_compiler_facts(tmp_path: Path) -> None:
     assert (
         sites[_site("gotest/external_test.go", EXTERNAL_TEST, "r.Get(", "Get")] == get
     )
-    assert _site("gotest/router_test.go", ROUTER_TEST, "t.Fatal(", "Fatal") in (
-        facts.external_sites
+    assert (
+        _site("gotest/router_test.go", ROUTER_TEST, "t.Fatal(", "Fatal")
+        in facts.external_sites
     )
 
-
-def test_the_facts_log_counts_the_test_files(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _helper()
-    root = _issue_repo(temp_repo)
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     messages: list[str] = []
     sink = logger.add(lambda m: messages.append(m.record["message"]), level="INFO")
+    ingestor = MagicMock()
     try:
-        run_updater(root, MagicMock())
+        run_updater(root, ingestor)
     finally:
         logger.remove(sink)
 
-    # app.go 2 + router_test.go 3 + external_test.go 2; t.Fatal is external.
     assert ls.GO_FRONTEND_FACTS.format(calls=7, externals=1) in messages
-
-
-def test_test_file_calls_bind_through_the_facts(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _helper()
-    root = _issue_repo(temp_repo)
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
-    ingestor = MagicMock()
-    run_updater(root, ingestor)
-
     calls: dict[tuple[str, str], set[str]] = {}
     for c in get_relationships(ingestor, cs.RelationshipType.CALLS):
         props = c.kwargs.get("properties") or {}
@@ -261,10 +249,10 @@ def test_test_file_calls_bind_through_the_facts(
         calls[("proj.gotest.router_test.TestRouter", "proj.gotest.router.NewRouter")]
         == exact
     )
-    assert calls[
-        ("proj.gotest.external_test.TestExternal", "proj.gotest.router.Mux.Get")
-    ] == (exact)
-    # Promotion through the embedded Base: the name trie cannot make this bind.
+    assert (
+        calls[("proj.gotest.external_test.TestExternal", "proj.gotest.router.Mux.Get")]
+        == exact
+    )
     assert (
         calls[("proj.gotest.router_test.TestRouter", "proj.gotest.router.Base.Do")]
         == exact
@@ -275,23 +263,19 @@ def test_test_file_calls_bind_through_the_facts(
 
 
 def test_each_file_is_answered_once(tmp_path: Path) -> None:
-    # `p`, `p [p.test]` and `p_test [p.test]` all hold router.go or app.go
-    # through their imports, and the variants re-declare every type: nothing
-    # may come out twice.
+    # Variants never duplicate facts, and a test type implements once alongside
+    # production pairs.
     binary = _helper()
-    for root in (
-        _issue_repo(tmp_path),
-        _write(
-            tmp_path / "impl",
-            {
-                "go.mod": "module example.com/impl\n\ngo 1.24\n",
-                "speak.go": IMPL,
-                "speak_test.go": IMPL_TEST,
-            },
-        ),
-    ):
+    impl_root = _write(
+        tmp_path / "impl",
+        {
+            "go.mod": "module example.com/impl\n\ngo 1.24\n",
+            "speak.go": IMPL,
+            "speak_test.go": IMPL_TEST,
+        },
+    )
+    for root in (_issue_repo(tmp_path), impl_root):
         payload = _raw_payload(binary, root)
-
         for section in ("calls", "externals"):
             keys = [
                 (fact["file"], fact["line"], fact["col"], fact["name"])
@@ -303,6 +287,11 @@ def test_each_file_is_answered_once(tmp_path: Path) -> None:
             for p in payload["implements"]
         ]
         assert len(pairs) == len(set(pairs)), pairs
+        if root == impl_root:
+            assert sorted((p["name"], p["iname"]) for p in payload["implements"]) == [
+                ("Dog", "Speaker"),
+                ("loud", "Speaker"),
+            ]
 
 
 def test_non_test_files_answer_as_they_did_without_tests(tmp_path: Path) -> None:
@@ -321,16 +310,12 @@ def test_non_test_files_answer_as_they_did_without_tests(tmp_path: Path) -> None
     assert production("externals") == without["externals"]
     assert with_tests["implements"] == without["implements"]
 
-
-def test_a_package_without_tests_is_unchanged(tmp_path: Path) -> None:
-    binary = _helper()
+    # A package without tests emits exact unchanged payload sections.
     root = _write(
-        tmp_path / "impl",
+        tmp_path / "impl_only",
         {"go.mod": "module example.com/impl\n\ngo 1.24\n", "speak.go": IMPL},
     )
-
     payload = _raw_payload(binary, root)
-
     speak_call_line, speak_call_col = _loc(IMPL, "s.Speak()")
     speak_line, speak_col = _loc(IMPL, "Speak() string }")
     dog_line, dog_col = _loc(IMPL, "Dog struct")
@@ -361,8 +346,6 @@ def test_a_package_without_tests_is_unchanged(tmp_path: Path) -> None:
             }
         ],
         "checked": ["speak.go"],
-        # Every type the implements pass compared, ordered as the helper
-        # orders them, by "file:line:col".
         "compared": sorted(
             (
                 {"file": "speak.go", "line": line, "col": col}
@@ -371,27 +354,6 @@ def test_a_package_without_tests_is_unchanged(tmp_path: Path) -> None:
             key=lambda fact: f"{fact['file']}:{fact['line']}:{fact['col']}",
         ),
     }
-
-
-def test_a_test_type_implements_once_and_production_pairs_stay(
-    tmp_path: Path,
-) -> None:
-    binary = _helper()
-    root = _write(
-        tmp_path / "impl",
-        {
-            "go.mod": "module example.com/impl\n\ngo 1.24\n",
-            "speak.go": IMPL,
-            "speak_test.go": IMPL_TEST,
-        },
-    )
-
-    payload = _raw_payload(binary, root)
-
-    assert sorted((p["name"], p["iname"]) for p in payload["implements"]) == [
-        ("Dog", "Speaker"),
-        ("loud", "Speaker"),
-    ]
 
 
 def test_a_broken_test_file_costs_only_the_test_files(tmp_path: Path) -> None:
@@ -474,38 +436,13 @@ def _msg_repo(parent: Path) -> Path:
     )
 
 
-def test_a_test_type_implements_an_interface_over_a_package_type(
-    tmp_path: Path,
-) -> None:
-    binary = _helper()
-
-    payload = _raw_payload(binary, _msg_repo(tmp_path))
-
-    pairs = sorted((p["name"], p["iname"]) for p in payload["implements"])
-    assert ("loud", "Speaker") in pairs
-    assert ("quiet", "Speaker") in pairs
-
-
-def test_a_production_type_implements_a_test_interface_over_a_package_type(
-    tmp_path: Path,
-) -> None:
-    binary = _helper()
-
-    payload = _raw_payload(binary, _msg_repo(tmp_path))
-
-    pairs = sorted((p["name"], p["iname"]) for p in payload["implements"])
-    assert ("Dog", "echoer") in pairs
-    assert ("loud", "echoer") in pairs
-
-
 def test_cross_variant_pairs_come_out_once_and_production_pairs_stay(
-    tmp_path: Path,
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Negative: the production pair is still there, every pair once, and the
-    # interfaces are never paired with themselves.
+    # Cross-variant implements pairs (test->prod, prod->test, external test)
+    # come out once and reach the graph as IMPLEMENTS edges.
     binary = _helper()
-
-    payload = _raw_payload(binary, _msg_repo(tmp_path))
+    payload = _raw_payload(binary, _msg_repo(temp_repo / "raw"))
 
     pairs = [
         (p["file"], p["line"], p["col"], p["ifile"], p["iline"], p["icol"])
@@ -521,12 +458,6 @@ def test_cross_variant_pairs_come_out_once_and_production_pairs_stay(
         ("quiet", "echoer"),
     ]
 
-
-def test_a_test_type_implements_edge_reaches_the_graph(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The package sits below the module root, as in `_issue_repo`.
-    _helper()
     root = _write(
         temp_repo / "proj",
         {

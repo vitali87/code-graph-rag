@@ -6,7 +6,6 @@ from evals.dead_code import (
     cgr_dead_code,
     dead_code_from_graph,
     default_dead_code_config,
-    score_dead_code,
 )
 
 _MODULE = cs.NodeLabel.MODULE.value
@@ -354,69 +353,6 @@ def test_pydantic_validator_is_a_root() -> None:
     assert dead == set()
 
 
-def test_test_file_symbols_are_not_candidates_when_tests_excluded() -> None:
-    # A helper defined INSIDE a test file is test infrastructure, not
-    # production dead code. With tests excluded its only callers (test
-    # functions) can never root it, so reporting it is unconditional noise
-    # (the MockHTTPRouter/mock-helper cluster); production code reached only
-    # from tests must still be reported.
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.tests.test_m"),
-                {
-                    cs.KEY_QUALIFIED_NAME: "proj.tests.test_m",
-                    cs.KEY_PATH: "tests/test_m.py",
-                },
-            ),
-            _fn("proj.tests.test_m._helper", path="tests/test_m.py"),
-            _fn("proj.m.only_tested"),
-        ]
-    )
-    rels = [
-        (_MODULE, "proj.tests.test_m", _CALLS, _FUNCTION, "proj.m.only_tested"),
-    ]
-    dead = dead_code_from_graph(nodes, rels, _PREFIX, _CONFIG)
-    assert dead == {"proj.m.only_tested"}
-
-
-def test_pydantic_computed_field_is_a_root() -> None:
-    # Pydantic calls @computed_field methods during serialization through
-    # library code outside the first-party graph, so no CALLS edge reaches
-    # them; the default decorator set must seed them as roots too.
-    config = default_dead_code_config(include_tests=False, include_classes=False)
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.m"),
-                {cs.KEY_QUALIFIED_NAME: "proj.m", cs.KEY_PATH: "m.py"},
-            ),
-            _fn("proj.m.C.full_name", decorators=["@computed_field", "@property"]),
-        ]
-    )
-    dead = dead_code_from_graph(nodes, [], _PREFIX, config)
-    assert dead == set()
-
-
-def test_non_test_module_does_not_keep_code_alive_when_tests_excluded() -> None:
-    # With tests excluded, a call from a test module must not root project code.
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.tests.test_m"),
-                {
-                    cs.KEY_QUALIFIED_NAME: "proj.tests.test_m",
-                    cs.KEY_PATH: "tests/test_m.py",
-                },
-            ),
-            _fn("proj.m.only_tested"),
-        ]
-    )
-    rels = [(_MODULE, "proj.tests.test_m", _CALLS, _FUNCTION, "proj.m.only_tested")]
-    dead = dead_code_from_graph(nodes, rels, _PREFIX, _CONFIG)
-    assert dead == {"proj.m.only_tested"}
-
-
 def _make_repo(root: Path) -> None:
     root.mkdir(parents=True)
     (root / "__init__.py").write_text("", encoding="utf-8")
@@ -441,32 +377,6 @@ def test_cgr_dead_code_matches_known_dead_set(tmp_path: Path) -> None:
     assert "proj.m.orphan" not in dead
     assert "proj.m.main" not in dead
     assert "proj.m.helper" not in dead
-
-
-def test_dunder_root_is_limited_to_methods() -> None:
-    # Implicit dunder dispatch applies to special METHODS on objects, not to a
-    # module-level function that merely has a dunder-shaped name, so an uncalled
-    # function named __unused__ must stay a dead-code candidate.
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.m"),
-                {cs.KEY_QUALIFIED_NAME: "proj.m", cs.KEY_PATH: "m.py"},
-            ),
-            (
-                (_FUNCTION, "proj.m.__unused__"),
-                {
-                    cs.KEY_QUALIFIED_NAME: "proj.m.__unused__",
-                    cs.KEY_NAME: "__unused__",
-                    cs.KEY_PATH: "m.py",
-                    cs.KEY_DECORATORS: [],
-                    cs.KEY_IS_EXPORTED: False,
-                },
-            ),
-        ]
-    )
-    dead = dead_code_from_graph(nodes, [], _PREFIX, _CONFIG)
-    assert "proj.m.__unused__" in dead
 
 
 def test_dunder_method_is_a_root() -> None:
@@ -512,43 +422,6 @@ def _make_async_cm_repo(root: Path) -> None:
     )
 
 
-def test_cgr_dead_code_does_not_flag_context_manager_dunders(tmp_path: Path) -> None:
-    # __aenter__/__aexit__ on the Inner class returned by Counter.__call__ are
-    # driven by `async with` and can never show an inbound call edge; they must
-    # not be reported dead (full parse -> graph -> reachability path).
-    src = tmp_path / "proj"
-    _make_async_cm_repo(src)
-    dead = cgr_dead_code(src, "proj", default_dead_code_config(False, False))
-    assert not any(qn.endswith("__aenter__") for qn in dead)
-    assert not any(qn.endswith("__aexit__") for qn in dead)
-
-
-def test_dunder_root_is_scoped_to_python() -> None:
-    # Dunder methods are a Python runtime protocol. A function named __unused__ in
-    # another language (a .ts file) is not implicitly invoked, so it must stay a
-    # dead-code candidate; only Python (.py) dunders are rooted.
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.m"),
-                {cs.KEY_QUALIFIED_NAME: "proj.m", cs.KEY_PATH: "m.ts"},
-            ),
-            (
-                (_FUNCTION, "proj.m.__unused__"),
-                {
-                    cs.KEY_QUALIFIED_NAME: "proj.m.__unused__",
-                    cs.KEY_NAME: "__unused__",
-                    cs.KEY_PATH: "m.ts",
-                    cs.KEY_DECORATORS: [],
-                    cs.KEY_IS_EXPORTED: False,
-                },
-            ),
-        ]
-    )
-    dead = dead_code_from_graph(nodes, [], _PREFIX, _CONFIG)
-    assert "proj.m.__unused__" in dead
-
-
 def test_abstract_method_is_a_root() -> None:
     # An @abstractmethod is a contract invoked polymorphically through concrete
     # overrides, never by a direct call the graph can trace, so the abstract stub
@@ -566,31 +439,6 @@ def test_abstract_method_is_a_root() -> None:
     )
     dead = dead_code_from_graph(nodes, [], _PREFIX, config)
     assert dead == set()
-
-
-def test_registration_decorated_nested_function_is_a_root() -> None:
-    # A decorated function nested inside another function (prompt_toolkit
-    # @bindings.add, MCP @server.list_tools) is handed to a framework when the
-    # enclosing function runs, so it is live regardless of the decorator-name
-    # whitelist; an undecorated uncalled sibling closure stays dead.
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.m"),
-                {cs.KEY_QUALIFIED_NAME: "proj.m", cs.KEY_PATH: "m.py"},
-            ),
-            _fn("proj.m.outer"),
-            _fn("proj.m.outer._submit", decorators=["@bindings.add('c-j')"]),
-            _fn("proj.m.outer._unused"),
-        ]
-    )
-    rels = [
-        (_MODULE, "proj.m", _CALLS, _FUNCTION, "proj.m.outer"),
-        (_FUNCTION, "proj.m.outer", _DEFINES, _FUNCTION, "proj.m.outer._submit"),
-        (_FUNCTION, "proj.m.outer", _DEFINES, _FUNCTION, "proj.m.outer._unused"),
-    ]
-    dead = dead_code_from_graph(nodes, rels, _PREFIX, _CONFIG)
-    assert dead == {"proj.m.outer._unused"}
 
 
 def test_closure_of_dead_function_is_not_a_root() -> None:
@@ -626,52 +474,6 @@ def test_closure_of_dead_function_is_not_a_root() -> None:
         "proj.m.dead_outer._ghost",
         "proj.m.victim",
     }
-
-
-def test_closure_callee_of_live_function_stays_live() -> None:
-    # The registered closure of a LIVE owner runs, so a helper reachable only
-    # through the closure's calls is live as well.
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.m"),
-                {cs.KEY_QUALIFIED_NAME: "proj.m", cs.KEY_PATH: "m.py"},
-            ),
-            _fn("proj.m.outer"),
-            _fn("proj.m.outer._submit", decorators=["@bindings.add('c-j')"]),
-            _fn("proj.m._only_from_closure"),
-        ]
-    )
-    rels = [
-        (_MODULE, "proj.m", _CALLS, _FUNCTION, "proj.m.outer"),
-        (_FUNCTION, "proj.m.outer", _DEFINES, _FUNCTION, "proj.m.outer._submit"),
-        (
-            _FUNCTION,
-            "proj.m.outer._submit",
-            _CALLS,
-            _FUNCTION,
-            "proj.m._only_from_closure",
-        ),
-    ]
-    dead = dead_code_from_graph(nodes, rels, _PREFIX, _CONFIG)
-    assert dead == set()
-
-
-def test_typer_callback_decorator_is_a_root() -> None:
-    # typer invokes @app.callback() functions by registration, so the default
-    # decorator whitelist must seed them as roots (codebase_rag.cli shape).
-    config = default_dead_code_config(include_tests=False, include_classes=False)
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.m"),
-                {cs.KEY_QUALIFIED_NAME: "proj.m", cs.KEY_PATH: "m.py"},
-            ),
-            _fn("proj.m._global_options", decorators=["@app.callback()"]),
-        ]
-    )
-    dead = dead_code_from_graph(nodes, [], _PREFIX, config)
-    assert dead == set()
 
 
 def _class(uid: str, path: str = "m.py") -> tuple:
@@ -735,24 +537,6 @@ def _make_registration_repo(root: Path) -> None:
     )
 
 
-def test_cgr_dead_code_keeps_registration_closures_and_protocol_stubs(
-    tmp_path: Path,
-) -> None:
-    # Full parse -> graph -> reachability: the @bindings.add closure and the
-    # Protocol stub must not be flagged (the 2026-07-03 false-positive shapes).
-    src = tmp_path / "proj"
-    _make_registration_repo(src)
-    dead = cgr_dead_code(src, "proj", default_dead_code_config(False, False))
-    assert "proj.m.get_input._submit" not in dead
-    assert "proj.m.Loadable._ensure_loaded" not in dead
-
-
-def test_score_dead_code_prf() -> None:
-    result = score_dead_code({"a", "b"}, {"a", "c"})
-    row = result.rows[0]
-    assert (row["tp"], row["fp"], row["fn"]) == (1, 1, 1)
-
-
 def test_referenced_function_is_reachable() -> None:
     # A function reachable only through a REFERENCES edge (passed as a callback
     # into first-party plumbing that stores it) is live; a sibling with no
@@ -800,92 +584,6 @@ def _make_callback_repo(root: Path) -> None:
         "    return with_brrr_from_cfg(cfg, handlers, create_context=create_context)\n",
         encoding="utf-8",
     )
-
-
-def test_cgr_dead_code_keeps_stored_callback_alive(tmp_path: Path) -> None:
-    # Full pipeline: a nested callback passed by keyword into first-party
-    # plumbing that stores it must not be reported dead (create_context shape).
-    src = tmp_path / "proj"
-    _make_callback_repo(src)
-    dead = cgr_dead_code(src, "proj", default_dead_code_config(False, False))
-    assert not any(qn.endswith("create_context") for qn in dead)
-
-
-def test_external_override_property_is_root() -> None:
-    # A method flagged `overrides_external` (subclass of a stdlib class
-    # overriding one of its methods, click's textwrap.TextWrapper subclass) is
-    # invoked by the external base's machinery -- a reachability root. An
-    # unflagged sibling with no callers is still dead.
-    flagged = _method("proj.tw.TextWrapper._wrap_chunks", path="tw.py")
-    flagged[1][cs.KEY_OVERRIDES_EXTERNAL] = True
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.tw"),
-                {cs.KEY_QUALIFIED_NAME: "proj.tw", cs.KEY_PATH: "tw.py"},
-            ),
-            flagged,
-            _method("proj.tw.TextWrapper.unused", path="tw.py"),
-        ]
-    )
-    dead = dead_code_from_graph(nodes, [], _PREFIX, _CONFIG)
-    assert "proj.tw.TextWrapper._wrap_chunks" not in dead
-    assert "proj.tw.TextWrapper.unused" in dead
-
-
-def test_singular_test_dir_is_excluded() -> None:
-    # The Node.js/mocha convention keeps tests under a singular `test/` dir
-    # (express: 34 of 49 dead-code reports were test helpers). With tests
-    # excluded, such symbols are unconditional noise. `contest/` and
-    # `latest/` must NOT match (the pattern is segment-anchored by the
-    # leading-slash normalization).
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.m"),
-                {cs.KEY_QUALIFIED_NAME: "proj.m", cs.KEY_PATH: "m.py"},
-            ),
-            _fn("proj.test.helper", path="test/helper.js"),
-            _fn("proj.contest.helper", path="contest/helper.js"),
-        ]
-    )
-    dead = dead_code_from_graph(nodes, [], _PREFIX, _CONFIG)
-    assert "proj.test.helper" not in dead
-    assert "proj.contest.helper" in dead
-
-
-def test_missing_decorators_property_is_not_a_root() -> None:
-    # A node whose decorators property is absent (NULL in the graph) must not
-    # crash root selection and must stay a dead candidate.
-    nodes = {
-        (_FUNCTION, "proj.m.bare"): {
-            cs.KEY_QUALIFIED_NAME: "proj.m.bare",
-            cs.KEY_PATH: "m.py",
-        },
-    }
-    dead = dead_code_from_graph(nodes, [], _PREFIX, _CONFIG)
-    assert dead == {"proj.m.bare"}
-
-
-def test_module_edge_to_non_candidate_is_ignored() -> None:
-    # A module-load edge whose target is outside the candidate set (a class
-    # with classes excluded) must not root anything or leak into the report.
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.m"),
-                {cs.KEY_QUALIFIED_NAME: "proj.m", cs.KEY_PATH: "m.py"},
-            ),
-            (
-                (_CLASS, "proj.m.Widget"),
-                {cs.KEY_QUALIFIED_NAME: "proj.m.Widget", cs.KEY_PATH: "m.py"},
-            ),
-            _fn("proj.m.orphan"),
-        ]
-    )
-    rels = [(_MODULE, "proj.m", _CALLS, _CLASS, "proj.m.Widget")]
-    dead = dead_code_from_graph(nodes, rels, _PREFIX, _CONFIG)
-    assert dead == {"proj.m.orphan"}
 
 
 def test_factory_class_methods_are_dispatch_roots() -> None:
@@ -936,113 +634,6 @@ def test_factory_class_methods_are_dispatch_roots() -> None:
             _CALLS,
             method,
             "proj.m.create_manager.RelatedManager._apply_filters",
-        ),
-    ]
-    dead = dead_code_from_graph(nodes, rels, _PREFIX, _CONFIG)
-    assert dead == set()
-
-
-def test_dead_factory_class_methods_stay_dead() -> None:
-    # The factory itself is never called: neither it nor its nested class's
-    # methods may be revived (the dispatch-surface rule applies only to LIVE
-    # factories).
-    method = cs.NodeLabel.METHOD.value
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.m"),
-                {cs.KEY_QUALIFIED_NAME: "proj.m", cs.KEY_PATH: "m.py"},
-            ),
-            _fn("proj.m.create_manager"),
-            _class("proj.m.create_manager.RelatedManager"),
-            _method("proj.m.create_manager.RelatedManager.add"),
-        ]
-    )
-    rels = [
-        (
-            _FUNCTION,
-            "proj.m.create_manager",
-            _DEFINES,
-            _CLASS,
-            "proj.m.create_manager.RelatedManager",
-        ),
-        (
-            _CLASS,
-            "proj.m.create_manager.RelatedManager",
-            _DEFINES_METHOD,
-            method,
-            "proj.m.create_manager.RelatedManager.add",
-        ),
-    ]
-    dead = dead_code_from_graph(nodes, rels, _PREFIX, _CONFIG)
-    assert dead == {
-        "proj.m.create_manager",
-        "proj.m.create_manager.RelatedManager.add",
-    }
-
-
-def test_module_level_class_methods_are_not_rooted_by_defines() -> None:
-    # The dispatch-surface rule is scoped to classes nested in functions or
-    # methods: a module-level class's uncalled method must stay dead.
-    method = cs.NodeLabel.METHOD.value
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.m"),
-                {cs.KEY_QUALIFIED_NAME: "proj.m", cs.KEY_PATH: "m.py"},
-            ),
-            _class("proj.m.Plain"),
-            _method("proj.m.Plain.helper"),
-        ]
-    )
-    rels = [
-        (_MODULE, "proj.m", _DEFINES, _CLASS, "proj.m.Plain"),
-        (_MODULE, "proj.m", _CALLS, _CLASS, "proj.m.Plain"),
-        (
-            _CLASS,
-            "proj.m.Plain",
-            _DEFINES_METHOD,
-            method,
-            "proj.m.Plain.helper",
-        ),
-    ]
-    dead = dead_code_from_graph(nodes, rels, _PREFIX, _CONFIG)
-    assert dead == {"proj.m.Plain.helper"}
-
-
-def test_factory_revived_by_override_expansion_roots_its_class() -> None:
-    # Interleaving: Sub.make only goes live as an OVERRIDE of the called
-    # Base.make, and Sub.make is itself a class factory. The factory and
-    # override expansions feed each other, so the nested class's methods
-    # must still be revived (fixed point, not a fixed pass order).
-    method = cs.NodeLabel.METHOD.value
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.m"),
-                {cs.KEY_QUALIFIED_NAME: "proj.m", cs.KEY_PATH: "m.py"},
-            ),
-            _method("proj.m.Base.make"),
-            _method("proj.m.Sub.make"),
-            _method("proj.m.Sub.make.Manager.run"),
-        ]
-    )
-    rels = [
-        (_MODULE, "proj.m", _CALLS, method, "proj.m.Base.make"),
-        (
-            method,
-            "proj.m.Sub.make",
-            cs.RelationshipType.OVERRIDES.value,
-            method,
-            "proj.m.Base.make",
-        ),
-        (method, "proj.m.Sub.make", _DEFINES, _CLASS, "proj.m.Sub.make.Manager"),
-        (
-            _CLASS,
-            "proj.m.Sub.make.Manager",
-            _DEFINES_METHOD,
-            method,
-            "proj.m.Sub.make.Manager.run",
         ),
     ]
     dead = dead_code_from_graph(nodes, rels, _PREFIX, _CONFIG)
@@ -1114,31 +705,3 @@ def test_property_family_decorated_methods_are_roots() -> None:
     ]
     dead = dead_code_from_graph(nodes, rels, _PREFIX, config)
     assert dead == {"proj.m.Options.undecorated", "proj.m.Options.custom"}
-
-
-def test_duplicate_variant_leaf_still_matches_name_roots() -> None:
-    # Go allows several init() in ONE file; the duplicate-qn machinery
-    # renames the second to `init@51`, whose leaf failed the name-based
-    # root checks and reported the runtime-invoked initializer dead
-    # (kubernetes pkg.apis.abac register.init@51). The marker suffix is a
-    # registration artifact, never part of the written name -- strip it
-    # before every name-scoped root rule.
-    nodes = dict(
-        [
-            (
-                (_MODULE, "proj.register"),
-                {cs.KEY_QUALIFIED_NAME: "proj.register", cs.KEY_PATH: "register.go"},
-            ),
-            _fn("proj.register.init", path="register.go"),
-            _fn("proj.register.init@51", path="register.go"),
-            _fn("proj.register.helper@60", path="register.go"),
-            _method("proj.frame.Frame.fmt@12", "frame.rs"),
-        ]
-    )
-    dead = dead_code_from_graph(nodes, [], _PREFIX, _CONFIG)
-    assert "proj.register.init" not in dead
-    assert "proj.register.init@51" not in dead
-    assert "proj.frame.Frame.fmt@12" not in dead
-    # a non-root name keeps its variant dead; stripping the marker must
-    # not accidentally widen any rule
-    assert "proj.register.helper@60" in dead

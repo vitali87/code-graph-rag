@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Generator
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import pytest
 
@@ -11,7 +9,7 @@ from codebase_rag.graph_loader import GraphLoader, load_graph
 from codebase_rag.types_defs import GraphData
 
 
-def create_test_graph() -> GraphData:
+def _create_test_graph() -> GraphData:
     return {
         "nodes": [
             {
@@ -49,147 +47,74 @@ def create_test_graph() -> GraphData:
     }
 
 
-@pytest.fixture
-def graph_file() -> Generator[str, None, None]:
-    data = create_test_graph()
-    with NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-        json.dump(data, f)
-        f.flush()
-        yield f.name
-    Path(f.name).unlink()
+def _write_graph(
+    tmp_path: Path, data: GraphData | None = None, name: str = "g.json"
+) -> Path:
+    path = tmp_path / name
+    path.write_text(json.dumps(data or _create_test_graph()), encoding="utf-8")
+    return path
 
 
-@pytest.fixture
-def loader(graph_file: str) -> GraphLoader:
-    return load_graph(graph_file)
+def test_load_graph_lazy_loading_and_missing_file(tmp_path: Path) -> None:
+    path = _write_graph(tmp_path)
+    lazy = GraphLoader(str(path))
+    assert lazy._data is None
+    assert len(lazy.nodes) == 4 and lazy._data is not None
+    assert len(lazy.relationships) == 4
+    assert lazy.metadata["exported_at"] == "2025-01-01T00:00:00Z"
+
+    eager = load_graph(str(path))
+    assert eager._data is not None and len(eager.nodes) == 4
+
+    with pytest.raises(FileNotFoundError):
+        GraphLoader("/nonexistent/path.json").load()
 
 
-class TestGraphLoaderLoad:
-    def test_load_parses_nodes(self, loader: GraphLoader) -> None:
-        assert len(loader.nodes) == 4
+def test_node_lookups_by_label_id_and_property(tmp_path: Path) -> None:
+    loader = load_graph(str(_write_graph(tmp_path)))
+    funcs = loader.find_nodes_by_label("Function")
+    assert {n.properties["name"] for n in funcs} == {"foo", "bar"}
+    assert loader.find_nodes_by_label("NonexistentLabel") == []
 
-    def test_load_parses_relationships(self, loader: GraphLoader) -> None:
-        assert len(loader.relationships) == 4
+    node1 = loader.get_node_by_id(1)
+    assert node1 is not None and node1.properties["name"] == "foo"
+    assert loader.get_node_by_id(999) is None
 
-    def test_load_parses_metadata(self, loader: GraphLoader) -> None:
-        assert loader.metadata["exported_at"] == "2025-01-01T00:00:00Z"
+    by_prop = loader.find_node_by_property("name", "foo")
+    assert len(by_prop) == 1 and by_prop[0].node_id == 1
+    assert loader.find_node_by_property("name", "nonexistent") == []
 
-    def test_load_file_not_found_raises(self) -> None:
-        loader = GraphLoader("/nonexistent/path.json")
-        with pytest.raises(FileNotFoundError):
-            loader.load()
-
-    def test_lazy_loading(self, graph_file: str) -> None:
-        loader = GraphLoader(graph_file)
-        assert loader._data is None
-        _ = loader.nodes
-        assert loader._data is not None
-
-
-class TestGraphLoaderNodeLookup:
-    def test_find_nodes_by_label(self, loader: GraphLoader) -> None:
-        functions = loader.find_nodes_by_label("Function")
-        assert len(functions) == 2
-        names = {n.properties["name"] for n in functions}
-        assert names == {"foo", "bar"}
-
-    def test_find_nodes_by_label_empty(self, loader: GraphLoader) -> None:
-        result = loader.find_nodes_by_label("NonexistentLabel")
-        assert result == []
-
-    def test_get_node_by_id(self, loader: GraphLoader) -> None:
-        node = loader.get_node_by_id(1)
-        assert node is not None
-        assert node.properties["name"] == "foo"
-
-    def test_get_node_by_id_not_found(self, loader: GraphLoader) -> None:
-        node = loader.get_node_by_id(999)
-        assert node is None
-
-    def test_find_node_by_property(self, loader: GraphLoader) -> None:
-        nodes = loader.find_node_by_property("name", "foo")
-        assert len(nodes) == 1
-        assert nodes[0].node_id == 1
-
-    def test_find_node_by_property_multiple_matches(self, graph_file: str) -> None:
-        data = create_test_graph()
-        data["nodes"].append(
-            {
-                "node_id": 5,
-                "labels": ["Function"],
-                "properties": {"name": "foo", "qualified_name": "other.foo"},
-            }
-        )
-        with NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-            json.dump(data, f)
-            f.flush()
-            loader = load_graph(f.name)
-        Path(f.name).unlink()
-
-        nodes = loader.find_node_by_property("name", "foo")
-        assert len(nodes) == 2
-
-    def test_find_node_by_property_not_found(self, loader: GraphLoader) -> None:
-        nodes = loader.find_node_by_property("name", "nonexistent")
-        assert nodes == []
+    data = _create_test_graph()
+    data["nodes"].append(
+        {
+            "node_id": 5,
+            "labels": ["Function"],
+            "properties": {"name": "foo", "qualified_name": "other.foo"},
+        }
+    )
+    multi = load_graph(str(_write_graph(tmp_path, data, "multi.json")))
+    assert len(multi.find_node_by_property("name", "foo")) == 2
 
 
-class TestGraphLoaderRelationshipLookup:
-    def test_get_outgoing_relationships(self, loader: GraphLoader) -> None:
-        rels = loader.get_outgoing_relationships(4)
-        assert len(rels) == 3
-        assert all(r.type == "DEFINES" for r in rels)
+def test_relationship_lookups_and_properties(tmp_path: Path) -> None:
+    loader = load_graph(str(_write_graph(tmp_path)))
+    out4 = loader.get_outgoing_relationships(4)
+    assert len(out4) == 3 and all(r.type == "DEFINES" for r in out4)
+    assert loader.get_outgoing_relationships(999) == []
 
-    def test_get_outgoing_relationships_empty(self, loader: GraphLoader) -> None:
-        rels = loader.get_outgoing_relationships(999)
-        assert rels == []
+    inc1 = loader.get_incoming_relationships(1)
+    assert len(inc1) == 1 and inc1[0].type == "DEFINES"
+    assert loader.get_incoming_relationships(999) == []
 
-    def test_get_incoming_relationships(self, loader: GraphLoader) -> None:
-        rels = loader.get_incoming_relationships(1)
-        assert len(rels) == 1
-        assert rels[0].type == "DEFINES"
-
-    def test_get_incoming_relationships_empty(self, loader: GraphLoader) -> None:
-        rels = loader.get_incoming_relationships(999)
-        assert rels == []
-
-    def test_get_relationships_for_node(self, loader: GraphLoader) -> None:
-        rels = loader.get_relationships_for_node(1)
-        assert len(rels) == 2
-
-    def test_relationship_properties(self, loader: GraphLoader) -> None:
-        rels = loader.get_outgoing_relationships(1)
-        assert len(rels) == 1
-        assert rels[0].properties.get("line") == 10
+    assert len(loader.get_relationships_for_node(1)) == 2
+    out1 = loader.get_outgoing_relationships(1)
+    assert len(out1) == 1 and out1[0].properties.get("line") == 10
 
 
-class TestGraphLoaderSummary:
-    def test_summary_total_nodes(self, loader: GraphLoader) -> None:
-        summary = loader.summary()
-        assert summary["total_nodes"] == 4
-
-    def test_summary_total_relationships(self, loader: GraphLoader) -> None:
-        summary = loader.summary()
-        assert summary["total_relationships"] == 4
-
-    def test_summary_node_labels(self, loader: GraphLoader) -> None:
-        summary = loader.summary()
-        assert summary["node_labels"]["Function"] == 2
-        assert summary["node_labels"]["Class"] == 1
-        assert summary["node_labels"]["Module"] == 1
-
-    def test_summary_relationship_types(self, loader: GraphLoader) -> None:
-        summary = loader.summary()
-        assert summary["relationship_types"]["DEFINES"] == 3
-        assert summary["relationship_types"]["CALLS"] == 1
-
-    def test_summary_includes_metadata(self, loader: GraphLoader) -> None:
-        summary = loader.summary()
-        assert summary["metadata"]["exported_at"] == "2025-01-01T00:00:00Z"
-
-
-class TestLoadGraphFunction:
-    def test_load_graph_returns_loaded_loader(self, graph_file: str) -> None:
-        loader = load_graph(graph_file)
-        assert loader._data is not None
-        assert len(loader.nodes) == 4
+def test_summary_counts_and_metadata(tmp_path: Path) -> None:
+    summary = load_graph(str(_write_graph(tmp_path))).summary()
+    assert summary["total_nodes"] == 4
+    assert summary["total_relationships"] == 4
+    assert summary["node_labels"] == {"Function": 2, "Class": 1, "Module": 1}
+    assert summary["relationship_types"] == {"DEFINES": 3, "CALLS": 1}
+    assert summary["metadata"]["exported_at"] == "2025-01-01T00:00:00Z"

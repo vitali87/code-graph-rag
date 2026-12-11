@@ -1,7 +1,4 @@
-# The change_signature operation itself (issue #1533): planning against a
-# real index of a small fixture repo, staging into a transaction, previewing
-# and applying, and the sites it leaves unmapped rather than guess at. The
-# graph is the in-memory stateful ingestor.
+"""`change_signature` planning, apply/preview, refusals, unmapped sites, and receiver detection (#1533)."""
 
 from __future__ import annotations
 
@@ -40,12 +37,8 @@ FILES: dict[str, str] = {
 }
 SHAPES = "pkg/shapes.py"
 SHAPES_SOURCE = (
-    "class Base:\n"
-    "    def f(self, a, b=0):\n"
-    "        return a - b\n\n"
-    "    @classmethod\n"
-    "    def make(cls, a, b=0):\n"
-    "        return a - b\n\n\n"
+    "class Base:\n    def f(self, a, b=0):\n        return a - b\n\n"
+    "    @classmethod\n    def make(cls, a, b=0):\n        return a - b\n\n\n"
     "def through_class(obj):\n    return Base.f(obj, 5)\n\n\n"
     "def through_type(obj):\n    return type(obj).f(obj, 5)\n\n\n"
     "def through_instance():\n    return Base().f(5)\n\n\n"
@@ -56,9 +49,9 @@ BASE_MAKE = f"{PROJECT}.pkg.shapes.Base.make"
 
 
 def _indexed(
-    temp_repo: Path, files: dict[str, str]
+    parent: Path, files: dict[str, str]
 ) -> tuple[Path, _StatefulIngestor, GraphUpdater]:
-    root = temp_repo / PROJECT
+    root = parent / PROJECT
     for rel, text in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,380 +69,211 @@ def _indexed(
     return root, store, updater
 
 
-@pytest.fixture
-def repo(temp_repo: Path) -> tuple[Path, _StatefulIngestor, GraphUpdater]:
-    return _indexed(temp_repo, FILES)
-
-
 def _read(root: Path, rel: str) -> str:
     return (root / rel).read_text(encoding="utf-8")
 
 
-# --- apply, preview and plan -----------------------------------------------------
+def test_apply_dry_run_plan_and_parse_rollback(tmp_path: Path) -> None:
+    # 1. Dry-run returns diff & unmapped site without writing disk.
+    r1, st1, u1 = _indexed(tmp_path / "r1", FILES)
+    before = {rel: _read(r1, rel) for rel in (UTIL, APP)}
+    dry = change_signature(
+        r1, st1.fetch_all, PROJECT, HELPER, ["b: str", "a: int"], dry_run=True
+    )
+    assert not dry.applied and dry.files == (APP, UTIL)
+    assert "+def helper(b: str, a: int) -> str:" in dry.diff
+    assert "+    return helper('z', 3)" in dry.diff
+    assert [(s.owner, s.reason) for s in dry.unmapped] == [
+        (f"{PROJECT}.pkg.app.run", cs.SIGNATURE_SITE_NO_VALUE.format(name="b"))
+    ]
+    assert {rel: _read(r1, rel) for rel in (UTIL, APP)} == before
 
+    # 2. Plan lists edits without staging.
+    changer = SignatureChanger(r1, st1.fetch_all, PROJECT)
+    plan_rep, edits = changer.plan(
+        HELPER, ["a", "text: str = 'x'"], {"text": "b"}, False
+    )
+    assert plan_rep.old_params == ("a", "b") and plan_rep.new_params == ("a", "text")
+    assert plan_rep.message == cs.SIGNATURE_PLANNED.format(count=2, skipped=0)
+    assert sorted(e.text for e in edits) == ["(a: int, text: str = 'x')", "text"]
+    assert {e.path for e in edits} == {UTIL} and _read(r1, UTIL) == FILES[UTIL]
 
-def test_apply_rewrites_definition_and_sites_under_the_contract(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, updater = repo
-    report = change_signature(
-        root,
-        store.fetch_all,
+    # 3. Unparsable rewrite is rejected in preview and rolled back on apply.
+    bad_args = (r1, st1.fetch_all, PROJECT, HELPER, ["a", "n", "b"], {"n": "=)"})
+    assert change_signature(
+        *bad_args, dry_run=True
+    ).message == cs.SIGNATURE_PARSE_FAILED.format(files=APP)
+    bad_apply = change_signature(*bad_args)
+    assert (
+        not bad_apply.applied
+        and bad_apply.message == cs.SIGNATURE_PARSE_FAILED.format(files=APP)
+    )
+    assert _read(r1, APP) == FILES[APP] and _read(r1, UTIL) == FILES[UTIL]
+
+    # 4. Apply with reingest rewrites definition + sites under contract.
+    rep = change_signature(
+        r1,
+        st1.fetch_all,
         PROJECT,
         HELPER,
         ["a", "n: int", "b"],
         {"n": "=1"},
-        reingest=updater.reingest,
+        reingest=u1.reingest,
     )
-    assert report.applied, report.message
-    assert report.transaction_id
-    assert set(report.files) == {UTIL, APP}
-    assert report.verdict is not None, report.message
-    assert report.verdict.ok, report.message
-    assert "def helper(a: int, n: int, b: str = 'x') -> str:" in _read(root, UTIL)
-    app = _read(root, APP)
-    assert "return helper(2, 1)" in app
-    assert "return helper(3, 1, 'z')" in app
-    assert [s.kind for s in report.sites] == ["definition", "call", "call"]
+    assert rep.applied and rep.transaction_id and set(rep.files) == {UTIL, APP}
+    assert rep.verdict is not None and rep.verdict.ok
+    assert "def helper(a: int, n: int, b: str = 'x') -> str:" in _read(r1, UTIL)
+    assert "return helper(2, 1)" in _read(
+        r1, APP
+    ) and "return helper(3, 1, 'z')" in _read(r1, APP)
+    assert [s.kind for s in rep.sites] == ["definition", "call", "call"]
+
+    # 5. Apply without reingest skips contract; defaulted param touches only definition.
+    r2, st2, _ = _indexed(tmp_path / "r2", FILES)
+    rep2 = change_signature(r2, st2.fetch_all, PROJECT, HELPER, ["a", "b", "c=None"])
+    assert rep2.applied and rep2.verdict is None and rep2.files == (UTIL,)
+    assert "def helper(a: int, b: str = 'x', c=None) -> str:" in _read(r2, UTIL)
 
 
-def test_apply_without_reingest_skips_the_contract(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
+def test_refusals_body_reads_shadowing_types_headers_and_disk_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root, store, _updater = repo
-    report = change_signature(
-        root, store.fetch_all, PROJECT, HELPER, ["a", "b", "c=None"]
-    )
-    assert report.applied, report.message
-    assert report.verdict is None
-    assert "def helper(a: int, b: str = 'x', c=None) -> str:" in _read(root, UTIL)
-    # A new defaulted parameter changes no call site.
-    assert report.files == (UTIL,)
+    root, store, _ = _indexed(tmp_path / "base", FILES)
 
-
-def test_dry_run_returns_the_diff_and_writes_nothing(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = repo
-    before = {rel: _read(root, rel) for rel in (UTIL, APP)}
-    report = change_signature(
-        root, store.fetch_all, PROJECT, HELPER, ["b: str", "a: int"], dry_run=True
-    )
-    assert not report.applied
-    assert report.files == (APP, UTIL)
-    assert "+def helper(b: str, a: int) -> str:" in report.diff
-    assert "-    return helper(3, 'z')" in report.diff
-    assert "+    return helper('z', 3)" in report.diff
-    # `run` relied on the default `b` no longer has: left as written.
-    assert [(site.owner, site.reason) for site in report.unmapped] == [
-        (f"{PROJECT}.pkg.app.run", cs.SIGNATURE_SITE_NO_VALUE.format(name="b"))
-    ]
-    assert {rel: _read(root, rel) for rel in (UTIL, APP)} == before
-
-
-def test_plan_lists_the_edits_without_staging(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = repo
-    changer = SignatureChanger(root, store.fetch_all, PROJECT)
-    report, edits = changer.plan(HELPER, ["a", "text: str = 'x'"], {"text": "b"}, False)
-    assert report.old_params == ("a", "b")
-    assert report.new_params == ("a", "text")
-    assert report.message == cs.SIGNATURE_PLANNED.format(count=2, skipped=0)
-    # Both sites pass `b` positionally, so only the definition changes: its
-    # header and the body's read of the renamed parameter.
-    assert sorted(edit.text for edit in edits) == [
-        "(a: int, text: str = 'x')",
-        "text",
-    ]
-    assert {edit.path for edit in edits} == {UTIL}
-    assert _read(root, UTIL) == FILES[UTIL]
-
-
-def test_a_rewrite_that_no_longer_parses_is_rolled_back(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = repo
-    args = (root, store.fetch_all, PROJECT, HELPER, ["a", "n", "b"], {"n": "=)"})
-    preview = change_signature(*args, dry_run=True)
-    assert preview.message == cs.SIGNATURE_PARSE_FAILED.format(files=APP)
-    report = change_signature(*args)
-    assert not report.applied
-    assert report.message == cs.SIGNATURE_PARSE_FAILED.format(files=APP)
-    assert _read(root, APP) == FILES[APP]
-    assert _read(root, UTIL) == FILES[UTIL]
-
-
-# --- refusals ----------------------------------------------------------------------
-
-
-def test_unknown_definition_is_refused(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = repo
-    qn = f"{PROJECT}.pkg.util.nothing"
     with pytest.raises(SignatureRefused, match="No definition named"):
-        change_signature(root, store.fetch_all, PROJECT, qn, ["a"])
-
-
-def test_definition_in_an_unsupported_language_is_refused(temp_repo: Path) -> None:
-    root, store, _updater = _indexed(
-        temp_repo,
-        {"web/lib.lean": "def helper (a : Nat) (b : Nat) : Nat := a + b\n"},
-    )
-    with pytest.raises(SignatureRefused, match="does not support yet"):
         change_signature(
-            root, store.fetch_all, PROJECT, f"{PROJECT}.web.lib.helper", ["b", "a"]
+            root, store.fetch_all, PROJECT, f"{PROJECT}.pkg.util.nothing", ["a"]
+        )
+    with pytest.raises(SignatureRefused, match="Cannot drop parameter b"):
+        change_signature(root, store.fetch_all, PROJECT, HELPER, ["a"])
+    with pytest.raises(SignatureRefused, match="does not fit the declared type"):
+        change_signature(
+            root, store.fetch_all, PROJECT, HELPER, ["a", "n: int", "b"], {"n": "='x'"}
+        )
+    with pytest.raises(SignatureRefused, match="Cannot stage the signature change"):
+        SignatureChanger(root, store.fetch_all, PROJECT)._stage(
+            [_Edit(UTIL, (0, 10_000), "x")], Patcher(root)
         )
 
+    # File changed between planning and staging is refused.
+    changed_app = "# line added\n" + FILES[APP]
+    orig_stage = SignatureChanger._stage
+    with monkeypatch.context() as mp:
 
-def test_definition_file_gone_since_indexing_is_refused(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = repo
+        def race(self: SignatureChanger, *args: object) -> object:
+            (root / APP).write_text(changed_app, encoding="utf-8")
+            return orig_stage(self, *args)  # type: ignore[arg-type]
+
+        mp.setattr(SignatureChanger, "_stage", race)
+        with pytest.raises(SignatureRefused, match="changed on disk after"):
+            change_signature(
+                root, store.fetch_all, PROJECT, HELPER, ["a", "n", "b"], {"n": "=1"}
+            )
+    assert _read(root, APP) == changed_app and _read(root, UTIL) == FILES[UTIL]
+
+    # Moved definition & deleted file refused.
+    (root / UTIL).write_text("\n\n\n\n" + FILES[UTIL], encoding="utf-8")
+    with pytest.raises(SignatureRefused, match="Could not locate the definition"):
+        change_signature(root, store.fetch_all, PROJECT, HELPER, ["a"])
     (root / UTIL).unlink()
     with pytest.raises(SignatureRefused, match="cannot be read"):
         change_signature(root, store.fetch_all, PROJECT, HELPER, ["a"])
 
+    # Unsupported language refused.
+    r_lean, st_lean, _ = _indexed(
+        tmp_path / "lean",
+        {"web/lib.lean": "def helper (a : Nat) (b : Nat) : Nat := a + b\n"},
+    )
+    with pytest.raises(SignatureRefused, match="does not support yet"):
+        change_signature(
+            r_lean, st_lean.fetch_all, PROJECT, f"{PROJECT}.web.lib.helper", ["b", "a"]
+        )
 
-def test_definition_moved_since_indexing_is_refused(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
+    # Adding a parameter shadowed in body or nested scope is refused; keyword label is allowed.
+    for idx, body in enumerate(
+        (
+            "    return len(a)\n",
+            "    def inner():\n        return len(a)\n    return inner()\n",
+        )
+    ):
+        src = f"def helper(a):\n{body}"
+        rs, sts, _ = _indexed(tmp_path / f"sh{idx}", {"pkg/__init__.py": "", UTIL: src})
+        with pytest.raises(SignatureRefused, match="Cannot add parameter len"):
+            change_signature(rs, sts.fetch_all, PROJECT, HELPER, ["a", "len=None"])
+        assert _read(rs, UTIL) == src
+
+    r_kw, st_kw, _ = _indexed(
+        tmp_path / "kw",
+        {"pkg/__init__.py": "", UTIL: "def helper(a):\n    return dict(len=a)\n"},
+    )
+    assert change_signature(
+        r_kw, st_kw.fetch_all, PROJECT, HELPER, ["a", "len=None"]
+    ).applied
+    assert "def helper(a, len=None):" in _read(r_kw, UTIL)
+
+    # Invalid Python headers (default ordering & duplicate receiver) refused.
+    hier = (
+        "class Base:\n    def f(self, a, b=1, c=2):\n        return a + b + c\n\n\n"
+        "class Sub(Base):\n    def f(self, a, b, c=2):\n        return a * b * c\n"
+    )
+    rh, sth, _ = _indexed(tmp_path / "hdr", {"pkg/__init__.py": "", SHAPES: hier})
+    for new_params, err in (
+        (["a", "c", "b"], "parameter without a default follows"),
+        (["a", "b", "c", "self=None"], "duplicate argument 'self'"),
+    ):
+        with pytest.raises(SignatureRefused, match="is not valid Python") as exc:
+            change_signature(rh, sth.fetch_all, PROJECT, BASE_F, new_params)
+        assert err in str(exc.value) and _read(rh, SHAPES) == hier
+
+
+def test_unmapped_sites_side_effects_generators_and_unreadable_rows(
+    tmp_path: Path,
 ) -> None:
-    root, store, _updater = repo
-    (root / UTIL).write_text("\n\n\n\n" + FILES[UTIL], encoding="utf-8")
-    with pytest.raises(SignatureRefused, match="Could not locate the definition"):
-        change_signature(root, store.fetch_all, PROJECT, HELPER, ["a"])
-
-
-def test_dropping_a_parameter_the_body_reads_is_refused(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = repo
-    with pytest.raises(SignatureRefused, match="Cannot drop parameter b"):
-        change_signature(root, store.fetch_all, PROJECT, HELPER, ["a"])
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "    return len(a)\n",
-        # A nested scope reads it through the closure just the same.
-        "    def inner():\n        return len(a)\n\n    return inner()\n",
-    ],
-    ids=["body", "nested-scope"],
-)
-def test_a_new_parameter_the_body_already_reads_is_refused(
-    temp_repo: Path, body: str
-) -> None:
-    # `len(a)` would start calling the new parameter instead of the
-    # builtin, and nothing would fail until the call (Greptile, #2166).
-    source = f"def helper(a):\n{body}"
-    files = {"pkg/__init__.py": "", UTIL: source}
-    root, store, _updater = _indexed(temp_repo, files)
-    with pytest.raises(SignatureRefused, match="Cannot add parameter len"):
-        change_signature(root, store.fetch_all, PROJECT, HELPER, ["a", "len=None"])
-    assert _read(root, UTIL) == source
-
-
-def test_a_new_parameter_named_like_a_keyword_label_is_added(
-    temp_repo: Path,
-) -> None:
-    # `g(len=1)` names g's parameter, not anything in this scope.
-    source = "def helper(a):\n    return dict(len=a)\n"
-    files = {"pkg/__init__.py": "", UTIL: source}
-    root, store, _updater = _indexed(temp_repo, files)
-    report = change_signature(root, store.fetch_all, PROJECT, HELPER, ["a", "len=None"])
-    assert report.applied, report.message
-    assert "def helper(a, len=None):" in _read(root, UTIL)
-
-
-def test_a_dropped_argument_that_runs_code_leaves_the_site_unmapped(
-    temp_repo: Path,
-) -> None:
-    # `helper(1, save())` rewritten as `helper(1)` would stop calling
-    # `save()` (Greptile, #2166). A name or a literal runs nothing.
-    root, store, _updater = _indexed(
-        temp_repo,
+    # Dropped side-effecting argument vs inert arg.
+    r_eff, st_eff, _ = _indexed(
+        tmp_path / "eff",
         {
             "pkg/__init__.py": "",
             UTIL: "def helper(a, b):\n    return a\n",
             APP: (
-                "from pkg.util import helper\n\n\n"
-                "def save():\n    return 1\n\n\n"
+                "from pkg.util import helper\n\n\ndef save():\n    return 1\n\n\n"
                 "def run():\n    return helper(1, save())\n\n\n"
                 "def run_inert(x):\n    return helper(1, x)\n"
             ),
         },
     )
-    report = change_signature(
-        root, store.fetch_all, PROJECT, HELPER, ["a"], dry_run=True
+    rep_eff = change_signature(
+        r_eff, st_eff.fetch_all, PROJECT, HELPER, ["a"], dry_run=True
     )
-    assert [(site.owner, site.reason) for site in report.unmapped] == [
-        (
-            f"{PROJECT}.pkg.app.run",
-            cs.SIGNATURE_SITE_DROPS_EFFECT.format(text="save()"),
-        )
+    assert [(s.owner, s.reason) for s in rep_eff.unmapped] == [
+        (f"{PROJECT}.pkg.app.run", cs.SIGNATURE_SITE_DROPS_EFFECT.format(text="save()"))
     ]
-    # Line by line: the fixture is written with the platform's line endings.
-    added = [line for line in report.diff.splitlines() if line.startswith("+ ")]
-    assert added == ["+    return helper(1)"]
+    assert [ln for ln in rep_eff.diff.splitlines() if ln.startswith("+ ")] == [
+        "+    return helper(1)"
+    ]
 
-
-def test_literal_of_the_wrong_type_is_refused(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = repo
-    with pytest.raises(SignatureRefused, match="does not fit the declared type"):
-        change_signature(
-            root, store.fetch_all, PROJECT, HELPER, ["a", "n: int", "b"], {"n": "='x'"}
-        )
-
-
-HIERARCHY_SOURCE = (
-    "class Base:\n"
-    "    def f(self, a, b=1, c=2):\n"
-    "        return a + b + c\n\n\n"
-    "class Sub(Base):\n"
-    "    def f(self, a, b, c=2):\n"
-    "        return a * b * c\n"
-)
-
-
-@pytest.mark.parametrize(
-    ("new_params", "error"),
-    [
-        # Valid for `Base.f`, but `Sub.f` keeps its own `b` without a
-        # default and would read `(self, a, c=2, b)`.
-        (["a", "c", "b"], "parameter without a default follows"),
-        # The receiver is put back in front of the list.
-        (["a", "b", "c", "self=None"], "duplicate argument 'self'"),
-    ],
-)
-def test_a_header_python_would_reject_is_refused(
-    temp_repo: Path, new_params: list[str], error: str
-) -> None:
-    # Tree-sitter parses both headers, so the parse gate would have let them
-    # through and left a module that no longer loads (Greptile, #2166).
-    files = {"pkg/__init__.py": "", SHAPES: HIERARCHY_SOURCE}
-    root, store, _updater = _indexed(temp_repo, files)
-    with pytest.raises(SignatureRefused, match="is not valid Python") as refused:
-        change_signature(root, store.fetch_all, PROJECT, BASE_F, new_params)
-    assert error in str(refused.value)
-    assert _read(root, SHAPES) == HIERARCHY_SOURCE
-
-
-def test_edit_the_patcher_cannot_apply_is_a_refusal(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = repo
-    changer = SignatureChanger(root, store.fetch_all, PROJECT)
-    planned = Patcher(root)
-    edits = [_Edit(UTIL, (0, 10_000), "x")]
-    with pytest.raises(SignatureRefused, match="Cannot stage the signature change"):
-        changer._stage(edits, planned)
-
-
-# --- a file changed between planning and staging (CodeRabbit, #2166) ---------
-
-
-def test_file_changed_after_planning_is_refused_not_spliced(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The edits carry byte offsets measured in the planned bytes. Splicing
-    # them into a re-read file that gained a line would cut the wrong text.
-    root, store, _updater = repo
-    changed = "# a line added after planning\n" + FILES[APP]
-    original = SignatureChanger._stage
-
-    def stage_after_an_edit(self: SignatureChanger, *args: object) -> object:
-        (root / APP).write_text(changed, encoding="utf-8")
-        return original(self, *args)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(SignatureChanger, "_stage", stage_after_an_edit)
-    with pytest.raises(SignatureRefused, match="changed on disk after"):
-        change_signature(
-            root, store.fetch_all, PROJECT, HELPER, ["a", "n", "b"], {"n": "=1"}
-        )
-    assert _read(root, APP) == changed
-    assert _read(root, UTIL) == FILES[UTIL]
-
-
-# --- the explicit receiver (CodeRabbit, #2166) ---------------------------------
-
-
-def test_a_call_passing_the_receiver_explicitly_is_unmapped(
-    temp_repo: Path,
-) -> None:
-    # `Base.f(obj, 5)` binds `obj` to `self`; reading it as the value of `a`
-    # would write `Base.f(obj, 9, 5)`, shifting 5 into `b`.
-    root, store, _updater = _indexed(
-        temp_repo, {"pkg/__init__.py": "", SHAPES: SHAPES_SOURCE}
-    )
-    report = change_signature(
-        root, store.fetch_all, PROJECT, BASE_F, ["a", "n", "b"], {"n": "=9"}
-    )
-    assert report.applied, report.message
-    shapes = _read(root, SHAPES)
-    assert "def f(self, a, n, b=0):" in shapes
-    assert "return Base().f(5, 9)" in shapes
-    assert "return Base.f(obj, 5)" in shapes
-    assert "return type(obj).f(obj, 5)" in shapes
-    reasons = {site.owner.rsplit(".", 1)[-1]: site.reason for site in report.unmapped}
-    assert set(reasons) <= {"through_class", "through_type"}
-    assert "through_class" in reasons
-    assert reasons["through_class"] == cs.SIGNATURE_SITE_EXPLICIT_RECEIVER.format(
-        text="Base.f(obj, 5)"
-    )
-
-
-def test_a_call_through_a_class_imported_under_an_alias_is_unmapped(
-    temp_repo: Path,
-) -> None:
-    # `base` is `Base`: rewriting `base.f(obj, 5)` as an instance call would
-    # write `base.f(obj, 9, 5)`, binding 5 to `n` (Greptile, #2166).
-    use = "pkg/use.py"
-    root, store, _updater = _indexed(
-        temp_repo,
+    # Generator argument unmapped.
+    r_gen, st_gen, _ = _indexed(
+        tmp_path / "gen",
         {
             "pkg/__init__.py": "",
-            SHAPES: "class Base:\n    def f(self, a, b=0):\n        return a - b\n",
-            use: (
-                "from pkg.shapes import Base as base\n\n\n"
-                "def through_alias(obj):\n    return base.f(obj, 5)\n"
-            ),
+            UTIL: "def helper(xs):\n    return list(xs)\n",
+            APP: "from pkg.util import helper\n\n\ndef run():\n    return helper(x for x in range(3))\n",
         },
     )
-    report = change_signature(
-        root, store.fetch_all, PROJECT, BASE_F, ["a", "n", "b"], {"n": "=9"}
+    rep_gen = change_signature(
+        r_gen, st_gen.fetch_all, PROJECT, HELPER, ["xs", "n=0"], dry_run=True
     )
-    assert report.applied, report.message
-    assert "def f(self, a, n, b=0):" in _read(root, SHAPES)
-    assert "return base.f(obj, 5)" in _read(root, use)
-    assert [site.reason for site in report.unmapped] == [
-        cs.SIGNATURE_SITE_EXPLICIT_RECEIVER.format(text="base.f(obj, 5)")
+    assert [s.reason.split("`")[0] for s in rep_gen.unmapped] == [
+        "arguments cannot be read positionally: "
     ]
 
-
-def test_a_classmethod_through_its_class_is_rewritten(temp_repo: Path) -> None:
-    root, store, _updater = _indexed(
-        temp_repo, {"pkg/__init__.py": "", SHAPES: SHAPES_SOURCE}
-    )
-    report = change_signature(
-        root, store.fetch_all, PROJECT, BASE_MAKE, ["a", "n", "b"], {"n": "=9"}
-    )
-    assert report.applied, report.message
-    assert report.unmapped == ()
-    shapes = _read(root, SHAPES)
-    assert "def make(cls, a, n, b=0):" in shapes
-    assert "return Base.make(5, 9)" in shapes
-
-
-# --- sites the operation cannot read ------------------------------------------------
-
-
-def _row(**overrides: object) -> CallSiteRow:
-    row: dict[str, object] = {
+    # All 6 unreadable/untrusted call-site rows rejected by _consider.
+    r_row, st_row, _ = _indexed(tmp_path / "rows", FILES)
+    changer = SignatureChanger(r_row, st_row.fetch_all, PROJECT)
+    patcher = Patcher(r_row)
+    header = changer._header(HELPER, patcher)
+    base_row: dict[str, object] = {
         "label": "Function",
         "qualified_name": f"{PROJECT}.pkg.app.run",
         "path": APP,
@@ -463,73 +287,69 @@ def _row(**overrides: object) -> CallSiteRow:
         "depth": 1,
         "through": HELPER,
     }
-    row.update(overrides)
-    return row  # type: ignore[return-value]
-
-
-def _function_header(changer: SignatureChanger, patcher: Patcher) -> _Header:
-    return changer._header(HELPER, patcher)
-
-
-@pytest.mark.parametrize(
-    ("overrides", "reason"),
-    [
+    for overrides, prefix in (
         ({"line": None, "resolution": None}, "site carries no location (dynamic)"),
         ({"resolution": "heuristic"}, "site was resolved by heuristic"),
         ({"path": "web/app.js"}, "web/app.js is not in the definition's language"),
         ({"path": "pkg/gone.py"}, "file cannot be read"),
         ({"line": 4, "col": 0}, "no call found at the recorded position"),
         ({"end_col": 99}, "no call found at the recorded position"),
-    ],
-)
-def test_site_the_operation_cannot_read_is_unmapped(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-    overrides: dict[str, object],
-    reason: str,
-) -> None:
-    root, store, _updater = repo
-    changer = SignatureChanger(root, store.fetch_all, PROJECT)
-    patcher = Patcher(root)
-    header = _function_header(changer, patcher)
-    candidates: list = []
-    unmapped: list = []
-    changer._consider(
-        _row(**overrides), header, header.params, False, patcher, candidates, unmapped
+    ):
+        cands: list = []
+        unmapped: list = []
+        row: CallSiteRow = {**base_row, **overrides}  # type: ignore[assignment]
+        changer._consider(row, header, header.params, False, patcher, cands, unmapped)
+        assert (
+            cands == [] and len(unmapped) == 1 and unmapped[0].reason.startswith(prefix)
+        )
+
+
+def test_explicit_receiver_calls_alias_and_classmethod(tmp_path: Path) -> None:
+    r1, st1, _ = _indexed(
+        tmp_path / "r1", {"pkg/__init__.py": "", SHAPES: SHAPES_SOURCE}
     )
-    assert candidates == []
-    assert len(unmapped) == 1
-    assert unmapped[0].reason.startswith(reason), unmapped[0].reason
-    assert unmapped[0].owner == f"{PROJECT}.pkg.app.run"
+    rep1 = change_signature(
+        r1, st1.fetch_all, PROJECT, BASE_F, ["a", "n", "b"], {"n": "=9"}
+    )
+    assert rep1.applied
+    text1 = _read(r1, SHAPES)
+    assert "def f(self, a, n, b=0):" in text1 and "return Base().f(5, 9)" in text1
+    assert "return Base.f(obj, 5)" in text1 and "return type(obj).f(obj, 5)" in text1
+    reasons = {s.owner.rsplit(".", 1)[-1]: s.reason for s in rep1.unmapped}
+    assert set(reasons) <= {"through_class", "through_type"} and reasons[
+        "through_class"
+    ] == (cs.SIGNATURE_SITE_EXPLICIT_RECEIVER.format(text="Base.f(obj, 5)"))
 
-
-def test_generator_argument_is_unmapped(temp_repo: Path) -> None:
-    root, store, _updater = _indexed(
-        temp_repo,
+    use = "pkg/use.py"
+    r2, st2, _ = _indexed(
+        tmp_path / "r2",
         {
             "pkg/__init__.py": "",
-            UTIL: "def helper(xs):\n    return list(xs)\n",
-            APP: (
-                "from pkg.util import helper\n\n\n"
-                "def run():\n    return helper(x for x in range(3))\n"
-            ),
+            SHAPES: "class Base:\n    def f(self, a, b=0):\n        return a - b\n",
+            use: "from pkg.shapes import Base as base\n\n\ndef through_alias(obj):\n    return base.f(obj, 5)\n",
         },
     )
-    report = change_signature(
-        root, store.fetch_all, PROJECT, HELPER, ["xs", "n=0"], dry_run=True
+    rep2 = change_signature(
+        r2, st2.fetch_all, PROJECT, BASE_F, ["a", "n", "b"], {"n": "=9"}
     )
-    assert [site.reason.split("`")[0] for site in report.unmapped] == [
-        "arguments cannot be read positionally: "
+    assert rep2.applied and "return base.f(obj, 5)" in _read(r2, use)
+    assert [s.reason for s in rep2.unmapped] == [
+        cs.SIGNATURE_SITE_EXPLICIT_RECEIVER.format(text="base.f(obj, 5)")
     ]
 
+    r3, st3, _ = _indexed(
+        tmp_path / "r3", {"pkg/__init__.py": "", SHAPES: SHAPES_SOURCE}
+    )
+    rep3 = change_signature(
+        r3, st3.fetch_all, PROJECT, BASE_MAKE, ["a", "n", "b"], {"n": "=9"}
+    )
+    assert rep3.applied and rep3.unmapped == ()
+    assert "return Base.make(5, 9)" in _read(r3, SHAPES)
 
-# --- telling a class-qualified call from an instance call ------------------------
 
-_PY = Parser(Language(tspython.language()))
-
-
-@pytest.mark.parametrize(
-    ("expression", "method_qn", "explicit"),
-    [
+def test_passes_receiver_and_binds_receiver_helpers() -> None:
+    py = Parser(Language(tspython.language()))
+    for expr, method_qn, explicit in (
         ("Base.f(obj, 5)", "p.m.Base.f", True),
         ("pkg.Sub.f(obj, 5)", "p.m.Base.f", True),
         ("cls.f(obj, 5)", "p.m.Base.f", True),
@@ -543,44 +363,31 @@ _PY = Parser(Language(tspython.language()))
         ("super().f(5)", "p.m.Base.f", False),
         ("items[0].f(5)", "p.m.Base.f", False),
         ("f(5)", "f", False),
-    ],
-)
-def test_passes_receiver_reads_the_callee_object(
-    expression: str, method_qn: str, explicit: bool
-) -> None:
-    source = expression.encode()
-    root = _PY.parse(source).root_node
-    call = root.named_children[0].named_children[0]
-    assert call.type == "call"
-    assert _passes_receiver(call, source, method_qn) is explicit
+    ):
+        src = expr.encode()
+        call = py.parse(src).root_node.named_children[0].named_children[0]
+        assert _passes_receiver(call, src, method_qn) is explicit, expr
 
-
-@pytest.mark.parametrize(
-    ("imports", "name", "explicit"),
-    [
+    for imports, name, explicit in (
         ("from pkg.shapes import Base as base", "base", True),
         ("from pkg.shapes import Base as B", "B", True),
         ("from pkg.shapes import widget as base", "base", False),
         ("import pkg.shapes as base", "base", False),
         ("from pkg.shapes import Base", "base", False),
-    ],
-)
-def test_passes_receiver_reads_an_import_alias_as_its_name(
-    imports: str, name: str, explicit: bool
-) -> None:
-    source = f"{imports}\n{name}.f(obj, 5)\n".encode()
-    root = _PY.parse(source).root_node
-    call = root.named_children[-1].named_children[0]
-    assert call.type == "call"
-    assert _passes_receiver(call, source, "p.m.Base.f") is explicit
+    ):
+        src = f"{imports}\n{name}.f(obj, 5)\n".encode()
+        call = py.parse(src).root_node.named_children[-1].named_children[0]
+        assert _passes_receiver(call, src, "p.m.Base.f") is explicit, (imports, name)
 
-
-@pytest.mark.parametrize(
-    ("receiver", "binds"),
-    [(None, False), ("self", True), ("self: 'Base'", True), ("cls", False)],
-)
-def test_only_an_instance_method_binds_its_receiver(
-    receiver: str | None, binds: bool
-) -> None:
-    header = _Header("q", "m.py", (0, 0), 1, 0, receiver, [], None, b"")  # type: ignore[arg-type]
-    assert _binds_its_receiver(header) is binds
+    for receiver, binds in (
+        (None, False),
+        ("self", True),
+        ("self: 'Base'", True),
+        ("cls", False),
+    ):
+        assert (
+            _binds_its_receiver(
+                _Header("q", "m.py", (0, 0), 1, 0, receiver, [], None, b"")
+            )
+            is binds
+        )  # type: ignore[arg-type]

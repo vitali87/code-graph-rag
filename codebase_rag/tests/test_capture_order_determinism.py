@@ -162,21 +162,12 @@ DOCUMENT_ORDER = [
 ]
 
 
-@pytest.mark.parametrize(("caller", "callee"), DOCUMENT_ORDER)
-def test_reversed_captures_give_the_document_order_binding(
-    runs: dict[bool, _Calls], caller: str, callee: str
-) -> None:
-    assert (caller, callee) in runs[True]
-
-
-def test_the_graph_does_not_depend_on_capture_order(runs: dict[bool, _Calls]) -> None:
+def test_capture_order_determinism_and_js_returns(runs: dict[bool, _Calls]) -> None:
     assert runs[True] == runs[False]
+    for caller, callee in DOCUMENT_ORDER:
+        assert (caller, callee) in runs[True]
+        assert (caller, callee) in runs[False]
 
-
-def test_the_js_return_reader_lists_returns_in_document_order() -> None:
-    # No JS factory's return type reaches a CALLS edge in the fixture (a
-    # call on a factory's result binds nothing in either order), so the
-    # reader that picks the first `return` is checked on its own.
     parsers, queries = load_parsers()
     source = (
         b"function pick(flag) {\n  if (flag) return new A();\n  return new B();\n}\n"
@@ -215,13 +206,3 @@ def test_no_analysis_reads_unsorted_captures() -> None:
     assert _modules_calling(r"(?<!def )(?<![\w.])query_captures\(") == [
         "parsers/utils.py"
     ]
-
-
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize(("caller", "callee"), DOCUMENT_ORDER)
-def test_document_order_captures_bind_as_before(
-    runs: dict[bool, _Calls], caller: str, callee: str
-) -> None:
-    assert (caller, callee) in runs[False]

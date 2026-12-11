@@ -114,39 +114,39 @@ def _qns(out: str) -> list[str]:
     return [row["qualified_name"] for row in json.loads(out)]
 
 
-@pytest.mark.parametrize(
-    ("command", "target", "expected"),
-    [
+def test_short_targets_locations_and_bare_names_resolve_across_commands(
+    connected: SpannedGraph, tmp_path: Path
+) -> None:
+    for command, target, expected in (
         ("callees", "average", [TOTAL]),
         ("callers", "shapes.total", [AVERAGE, TEST_TOTAL]),
         ("callers", "app.shapes.total", [AVERAGE, TEST_TOTAL]),
         ("callers", "app/shapes.py:1", [AVERAGE, TEST_TOTAL]),
         ("callees", "app/shapes.py:5", [TOTAL]),
-    ],
-    ids=["bare-name", "dotted-suffix", "longer-suffix", "path-line", "path-line-2"],
-)
-def test_a_name_resolve_accepts_is_queried_as_its_definition(
-    connected: SpannedGraph,
-    tmp_path: Path,
-    command: str,
-    target: str,
-    expected: list[str],
-) -> None:
-    code, out, err = _graph(tmp_path, command, target)
+        ("callees", f"{P}.py:5", [TOTAL]),
+        ("resolve", "total", [REPORT_TOTAL, TOTAL]),
+    ):
+        code, out, err = _graph(tmp_path, command, target)
+        assert code == 0 and err == "", (command, target, err)
+        assert _qns(out) == expected, (command, target)
 
-    assert code == 0, err
-    assert _qns(out) == expected
-    assert err == ""
+    # Full qn works without triggering existence check.
+    connected.queries.clear()
+    code, out, err = _graph(tmp_path, "callers", TOTAL)
+    assert code == 0 and _qns(out) == [AVERAGE, TEST_TOTAL]
+    assert cq.CYPHER_GRAPH_NODE_EXISTS not in connected.queries
 
+    # Method line resolves to method, and every target command takes bare names.
+    code, out, err = _graph(tmp_path, "overrides", "app/shapes.py:8")
+    assert (
+        code == 0
+        and json.loads(out) == []
+        and cq.CYPHER_GRAPH_OVERRIDES in connected.queries
+    )
 
-def test_a_location_in_a_file_named_like_the_project_is_resolved(
-    connected: SpannedGraph, tmp_path: Path
-) -> None:
-    # `<project>.py:5` starts with the project prefix but is a location.
-    code, out, err = _graph(tmp_path, "callees", f"{P}.py:5")
-
-    assert code == 0, err
-    assert _qns(out) == [TOTAL]
+    for command in TARGET_COMMANDS:
+        code, out, err = _graph(tmp_path, command, "unused")
+        assert code == 0 and json.loads(out) == [], (command, err)
 
 
 LOCAL_HELPER = f"{P}.app.lib.helper"
@@ -155,9 +155,6 @@ LOCAL_HELPER = f"{P}.app.lib.helper"
 def test_a_project_definition_wins_over_another_projects_exact_name(
     connected: SpannedGraph, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # `lib.helper` is a node of a project named `lib`, and the dotted suffix
-    # of this project's `app.lib.helper`: the selected project's definition
-    # is the one meant (CodeRabbit, PR #2963).
     monkeypatch.setitem(NODES, "lib", "Module")
     monkeypatch.setitem(NODES, "lib.helper", "Function")
     monkeypatch.setitem(NODES, f"{P}.app.lib", "Module")
@@ -165,94 +162,27 @@ def test_a_project_definition_wins_over_another_projects_exact_name(
     monkeypatch.setattr(fake_graph, "CALLS", [*CALLS, (AVERAGE, LOCAL_HELPER)])
 
     code, out, err = _graph(tmp_path, "callers", "lib.helper")
-
     assert code == 0, err
     assert _qns(out) == [AVERAGE]
 
 
-def test_a_line_inside_a_method_names_the_method_not_its_class(
-    connected: SpannedGraph, tmp_path: Path
-) -> None:
-    code, out, err = _graph(tmp_path, "overrides", "app/shapes.py:8")
-
-    assert code == 0, err
-    assert json.loads(out) == []
-    assert cq.CYPHER_GRAPH_OVERRIDES in connected.queries
-
-
-@pytest.mark.parametrize("command", TARGET_COMMANDS)
-def test_every_target_command_takes_a_bare_name(
-    connected: SpannedGraph, tmp_path: Path, command: str
-) -> None:
-    code, out, err = _graph(tmp_path, command, "unused")
-
-    assert code == 0, err
-    assert json.loads(out) == []
-
-
-def test_a_name_naming_several_definitions_is_refused_with_them(
+def test_ambiguous_and_unknown_short_targets_refused(
     connected: SpannedGraph, tmp_path: Path
 ) -> None:
     code, out, err = _graph(tmp_path, "callers", "total")
+    assert code == cs.GRAPH_EXIT_AMBIGUOUS_TARGET and out == ""
+    assert "'total' names 2 definitions" in err and TOTAL in err and REPORT_TOTAL in err
 
-    assert code == cs.GRAPH_EXIT_AMBIGUOUS_TARGET
-    assert out == ""
-    assert "'total' names 2 definitions" in err
-    assert TOTAL in err
-    assert REPORT_TOTAL in err
-
-
-# Negative: what must not change.
-
-
-def test_a_full_qualified_name_answers_as_before(
-    connected: SpannedGraph, tmp_path: Path
-) -> None:
-    code, out, err = _graph(tmp_path, "callers", TOTAL)
-
-    assert code == 0, err
-    assert _qns(out) == [AVERAGE, TEST_TOTAL]
-    assert cq.CYPHER_GRAPH_NODE_EXISTS not in connected.queries
-
-
-@pytest.mark.parametrize(
-    "target",
-    [
+    for target in (
         f"{P}.app.average",
         "app.average",
         "average_typo",
         "app/shapes.py:99",
-    ],
-    ids=["full-qn-wrong-module", "dotted-no-suffix", "typo", "line-in-no-definition"],
-)
-def test_a_name_naming_no_definition_is_still_refused(
-    connected: SpannedGraph, tmp_path: Path, target: str
-) -> None:
-    # A dotted name that is no qn's suffix is not taken by its last part
-    # alone: `app.average` is not `app.shapes.average`, however unique.
-    code, out, err = _graph(tmp_path, "callees", target)
+    ):
+        code, out, err = _graph(tmp_path, "callees", target)
+        assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET and out == ""
+        assert f"'{target}' is not in the graph" in err
 
-    assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET
-    assert out == ""
-    assert f"'{target}' is not in the graph" in err
-
-
-def test_a_location_in_a_file_the_project_does_not_hold_is_refused(
-    connected: SpannedGraph, tmp_path: Path
-) -> None:
-    # The refusal `cgr graph resolve` gives such a location (issue #2611),
-    # not a name lookup of `nope.py:1`.
     code, out, err = _graph(tmp_path, "callers", "app/nope.py:1")
-
-    assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET
-    assert out == ""
+    assert code == cs.GRAPH_EXIT_UNKNOWN_TARGET and out == ""
     assert "No source file 'app/nope.py'" in err
-
-
-def test_resolve_still_lists_every_match(
-    connected: SpannedGraph, tmp_path: Path
-) -> None:
-    code, out, err = _graph(tmp_path, "resolve", "total")
-
-    assert code == 0, err
-    assert _qns(out) == [REPORT_TOTAL, TOTAL]

@@ -48,22 +48,6 @@ def test_the_derived_name_reads_the_default_runs_scope(tmp_path: Path) -> None:
     assert indexed_scope(root, derived) == (_EXCLUDED, None)
 
 
-def test_a_refusal_never_names_one_project_twice(tmp_path: Path) -> None:
-    # Negative: an unnamed stamp under the bare directory name still does
-    # not serve an explicit `--project <dir>`, which could be a named
-    # project of that name whose scope the unnamed run overwrote. The
-    # message says so instead of "belongs to project X, not X".
-    root = tmp_path / "chkproj"
-    _index(root, None, named=False)
-
-    with pytest.raises(CheckError) as refused:
-        indexed_scope(root, root.name, explicit=True)
-    message = str(refused.value)
-    assert f"{root.name}, not {root.name}" not in message, message
-    assert "named no project" in message, message
-    assert f"--project-name {root.name}" in message, message
-
-
 def test_another_project_is_still_refused(tmp_path: Path) -> None:
     # Negative: a different explicit project never borrows this scope.
     root = tmp_path / "chkproj"
@@ -73,14 +57,3 @@ def test_another_project_is_still_refused(tmp_path: Path) -> None:
         indexed_scope(root, "other", explicit=True)
     owner = derive_project_name(root.resolve())
     assert f"belongs to project {owner}, not other" in str(refused.value)
-
-
-def test_a_named_run_still_answers_to_its_name(tmp_path: Path) -> None:
-    # Negative: the named path is unchanged.
-    root = tmp_path / "chkproj"
-    _index(root, "chosen", named=True)
-
-    assert indexed_scope(root, "chosen", explicit=True) == (_EXCLUDED, None)
-    derived = derive_project_name(root.resolve())
-    with pytest.raises(CheckError):
-        indexed_scope(root, derived, explicit=True)

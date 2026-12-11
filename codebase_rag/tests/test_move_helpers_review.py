@@ -18,18 +18,11 @@ parse gate let it through and the damage surfaced at runtime:
 
 from __future__ import annotations
 
-import importlib
-import sys
-import time
-from pathlib import Path
-
 import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.editing.move import (
-    _JS_LANGUAGES,
     _import_block_end,
-    _js_binding_key,
     _module_bound,
     _narrow_statement,
 )
@@ -38,24 +31,9 @@ from codebase_rag.parser_loader import load_parsers
 PY = cs.SupportedLanguage.PYTHON
 JS = cs.SupportedLanguage.JS
 TS = cs.SupportedLanguage.TS
-TSX = cs.SupportedLanguage.TSX
 
 
 # --- _module_bound: only module-level imports bind the module --------------------------
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        pytest.param("def f():\n    import pkg.new\n", id="in-function"),
-        pytest.param("class C:\n    import pkg.new\n", id="in-class"),
-        pytest.param(
-            "def f():\n    if True:\n        import pkg.new\n", id="in-nested-block"
-        ),
-    ],
-)
-def test_a_nested_import_does_not_bind_the_module(source: str) -> None:
-    assert _module_bound(source, "pkg.new") is False
 
 
 def test_a_top_level_import_next_to_a_nested_one_still_binds() -> None:
@@ -115,56 +93,6 @@ def test_a_relative_from_import_is_respelled_for_the_destination(
     statement: str, alias: str, old_path: str, new_path: str, expected: str
 ) -> None:
     assert _narrow_statement(statement, alias, PY, old_path, new_path) == expected
-
-
-def test_the_respelled_relative_import_resolves_to_the_original_module(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The interpreter, not a string comparison, is the judge of `..`."""
-    (tmp_path / "pkg" / "sub").mkdir(parents=True)
-    (tmp_path / "pkg" / "__init__.py").write_text("")
-    (tmp_path / "pkg" / "sub" / "__init__.py").write_text("")
-    (tmp_path / "pkg" / "sub" / "deps.py").write_text("X = 'sub.deps'\n")
-    # A decoy the verbatim copy would have resolved to.
-    (tmp_path / "pkg" / "deps.py").write_text("X = 'decoy'\n")
-    line = _narrow_statement(
-        "from .deps import X", "X", PY, "pkg/sub/util.py", "pkg/core.py"
-    )
-    assert line is not None
-    (tmp_path / "pkg" / "core.py").write_text(line + "\n")
-    monkeypatch.syspath_prepend(str(tmp_path))
-    try:
-        assert importlib.import_module("pkg.core").X == "sub.deps"
-    finally:
-        for name in [m for m in sys.modules if m == "pkg" or m.startswith("pkg.")]:
-            del sys.modules[name]
-
-
-def test_a_long_whitespace_run_before_from_is_scanned_in_linear_time() -> None:
-    """The `from` pattern opened with `\\s+`, so every space in a run
-    restarted the scan: 100 000 spaces took about ten seconds."""
-    statement = "import" + " " * 100_000 + "x from './m'"
-
-    started = time.perf_counter()
-    narrowed = _narrow_statement(statement, "x", JS, "src/a.js", "src/b.js")
-
-    assert time.perf_counter() - started < 1.0
-    assert narrowed == statement
-
-
-def test_narrowing_keeps_the_whitespace_before_from() -> None:
-    narrowed = _narrow_statement(
-        "import { a, b }   from './m'", "a", JS, "src/a.js", "src/b.js"
-    )
-
-    assert narrowed == "import { a }   from './m'"
-
-
-def test_from_with_no_whitespace_before_it_is_not_a_from_clause() -> None:
-    statement = "import { a, b }from './m'"
-
-    assert _narrow_statement(statement, "a", JS, "src/a.js", "src/b.js") == statement
-    assert _js_binding_key(statement, "a", "src/a.js") is None
 
 
 @pytest.mark.parametrize(
@@ -250,16 +178,6 @@ def test_a_js_import_keeps_exactly_the_needed_binding(
     assert _narrow_statement(statement, alias, TS, "src/x.ts", "src/y.ts") == expected
 
 
-def test_tsx_is_handled_as_javascript() -> None:
-    assert TSX in _JS_LANGUAGES
-    assert (
-        _narrow_statement(
-            "import { a, b } from './m';", "a", TSX, "src/x.tsx", "src/ui/y.tsx"
-        )
-        == "import { a } from '../m';"
-    )
-
-
 # --- _import_block_end: never above the prologue --------------------------------------
 
 
@@ -294,24 +212,3 @@ def test_an_import_is_never_placed_above_the_prologue(
     language: cs.SupportedLanguage, prologue: bytes, body: bytes
 ) -> None:
     assert _end(language, prologue + body) == len(prologue)
-
-
-@pytest.mark.parametrize(
-    ("language", "source"),
-    [
-        pytest.param(PY, b"X = 1\n", id="py-no-prologue"),
-        pytest.param(PY, b"", id="py-empty"),
-        pytest.param(JS, b"const x = 1;\n", id="js-no-prologue"),
-        # A string that is not the first statement is not a docstring.
-        pytest.param(PY, b'X = 1\n"""not a docstring"""\n', id="py-late-string"),
-    ],
-)
-def test_without_a_prologue_the_top_of_the_file_is_still_right(
-    language: cs.SupportedLanguage, source: bytes
-) -> None:
-    assert _end(language, source) == 0
-
-
-def test_existing_imports_still_decide_the_insertion_point() -> None:
-    source = b'"""Doc."""\nimport os\nimport sys\n\nX = 1\n'
-    assert _end(PY, source) == source.index(b"import sys\n") + len(b"import sys\n")

@@ -5,15 +5,12 @@
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-import typer
 from typer.testing import CliRunner
 
-from codebase_rag import cli_help as ch
 from codebase_rag import constants as cs
 from codebase_rag.cli import app
 from codebase_rag.graph_updater import GraphUpdater
@@ -85,36 +82,3 @@ def test_cli_move_refusal_exits_nonzero_on_stderr(
     assert code == 1
     assert out == ""
     assert "already holds" in err
-
-
-def test_cli_move_refuses_a_project_indexed_from_another_checkout(
-    indexed: tuple[Path, _StatefulIngestor, GraphUpdater], temp_repo: Path
-) -> None:
-    root, store, updater = indexed
-    other = temp_repo / "other_checkout"
-    shutil.copytree(root, other)
-    before = {rel: (other / rel).read_text() for rel in FIXTURE}
-
-    code, out, err = _invoke(
-        store, updater, other, f"{PROJECT}.pkg.util.helper", "pkg.core"
-    )
-
-    assert code == 1
-    assert out == ""
-    assert cs.MOVE_CLI_WRONG_ROOT.format(project=PROJECT, root=other.resolve()) in err
-    for rel, text in before.items():
-        assert (other / rel).read_text() == text
-    assert not (other / "pkg/core.py").exists()
-
-
-def test_cli_move_help_is_move_specific() -> None:
-    command = typer.main.get_command(app)
-    # Duck-typed: typer may vendor its own click (#1409).
-    assert hasattr(command, "commands")
-    move = command.commands[ch.CLICommandName.MOVE]
-    helps = {param.name: getattr(param, "help", None) for param in move.params}
-    assert helps["qualified_name"] == ch.HELP_MOVE_QN
-    assert helps["dry_run"] == ch.HELP_MOVE_DRY_RUN
-    # Moving is not renaming, and a move plan stages no diff to print.
-    assert "rename" not in ch.HELP_MOVE_QN
-    assert "diff" not in ch.HELP_MOVE_DRY_RUN

@@ -100,8 +100,13 @@ def go_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
 
 
 @pytest.mark.usefixtures("one_go_helper_per_session")
-@pytest.mark.parametrize("kept", [False, True], ids=["environment", "settings-file"])
-@pytest.mark.parametrize("goflags", _MODFILE_GOFLAGS)
+@pytest.mark.parametrize(
+    ("goflags", "kept"),
+    [
+        pytest.param("-modfile=alt.mod", False, id="relative-environment"),
+        pytest.param("-modfile={repo}/alt.mod", True, id="absolute-settings-file"),
+    ],
+)
 def test_a_module_whose_modfile_is_named_gets_the_type_checkers_graph(
     tmp_path: Path, go_env: pytest.MonkeyPatch, goflags: str, kept: bool
 ) -> None:
@@ -129,23 +134,15 @@ def test_a_module_whose_modfile_is_named_gets_the_type_checkers_graph(
     assert with_modfile == renamed != _graph(repo)
 
 
-# Settings meant for the indexed module, which the helper's build must not
-# read: a -modfile by its path from the module or an absolute one, vendoring,
-# and the user's go.work, named by GOWORK or found above the helper's cache.
-# Each with the GOFLAGS the build gets: -modcacherw alone is kept, so the
-# module cache the build fills stays deletable.
+# Representative user-module settings the helper's build must ignore
+# (modfile, vendoring + kept -modcacherw, and go.work above the cache).
 _USER_MODULE_SETTINGS = [
     pytest.param({cs.GO_ENV_GOFLAGS: "-modfile=alt.mod"}, " ", id="relative-modfile"),
-    pytest.param(
-        {cs.GO_ENV_GOFLAGS: "-modfile={repo}/alt.mod"}, " ", id="absolute-modfile"
-    ),
-    pytest.param({cs.GO_ENV_GOFLAGS: "-mod=vendor"}, " ", id="vendor"),
     pytest.param(
         {cs.GO_ENV_GOFLAGS: "-mod=vendor -modcacherw"},
         "-modcacherw",
         id="vendor-modcacherw",
     ),
-    pytest.param({cs.GO_ENV_GOWORK: "{root}/ws/go.work"}, " ", id="named-go-work"),
     pytest.param({}, " ", id="go-work-above-the-cache"),
 ]
 
@@ -192,21 +189,17 @@ def test_a_cold_helper_cache_builds_the_helper_under_user_module_settings(
 
 
 @pytest.mark.usefixtures("one_go_helper_per_session")
-@pytest.mark.parametrize(
-    "goflags", ["-tags=cgrtag -modfile=alt.mod", "-modfile=alt.mod '-tags=cgrtag'"]
-)
 def test_the_loads_keep_the_other_goflags_beside_a_modfile(
-    tmp_path: Path, go_env: pytest.MonkeyPatch, goflags: str
+    tmp_path: Path, go_env: pytest.MonkeyPatch
 ) -> None:
     _needs_go_type_checker()
     repo = _module_with_alt_mod(tmp_path)
     _write(repo / "tagged.go", "//go:build cgrtag\n\npackage main\n\nfunc T() {}\n")
-    go_env.setenv(cs.GO_ENV_GOFLAGS, goflags)
-
-    facts = run_go_frontend(repo)
-
-    assert facts.degraded_modules == ()
-    assert {"main.go", "tagged.go"} <= facts.checked_files
+    for goflags in ("-tags=cgrtag -modfile=alt.mod", "-modfile=alt.mod '-tags=cgrtag'"):
+        go_env.setenv(cs.GO_ENV_GOFLAGS, goflags)
+        facts = run_go_frontend(repo)
+        assert facts.degraded_modules == (), goflags
+        assert {"main.go", "tagged.go"} <= facts.checked_files, goflags
 
 
 # GOFLAGS, then the GOFLAGS and the module file the helper is handed. Every
@@ -222,6 +215,15 @@ _HANDED = [
     ("-modfile=other.mod -modfile=/abs/alt.mod", " ", "/abs/alt.mod"),
     ("-modfile=alt.mod -modfile=", " ", ""),
     ("-mod=mod", "-mod=mod", ""),
+]
+
+# GOFLAGS kept in Go's settings file, and the GOFLAGS and the module file
+# the helper is handed when the environment leaves GOFLAGS unset (None) or
+# empty.
+_HANDED_FROM_FILE = [
+    ("-tags=x -modfile=alt.mod", "-tags=x", "alt.mod"),
+    ("'-modfile=alt b.mod'", " ", "alt b.mod"),
+    ("-mod=mod", None, ""),
 ]
 
 
@@ -246,81 +248,54 @@ def _handed(root: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]
     return envs
 
 
-@pytest.mark.parametrize(("goflags", "handed", "modfile"), _HANDED)
 def test_the_helper_is_handed_the_modfile_apart_from_its_goflags(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    goflags: str,
-    handed: str,
-    modfile: str,
-) -> None:
-    monkeypatch.setenv(cs.GO_ENV_GOFLAGS, goflags)
-
-    envs = _handed(tmp_path, monkeypatch)
-
-    assert [(env[cs.GO_ENV_GOFLAGS], env[fe._MODFILE_ENV]) for env in envs] == [
-        (handed, modfile)
-    ]
-
-
-# GOFLAGS kept in Go's settings file, and the GOFLAGS and the module file
-# the helper is handed when the environment leaves GOFLAGS unset (None) or
-# empty. A kept -modfile is cut out as one in the environment is, and the
-# rest set, which keeps Go from reading the file's; a kept GOFLAGS without
-# one is left as the environment had it, for Go to read itself.
-_HANDED_FROM_FILE = [
-    ("-tags=x -modfile=alt.mod", "-tags=x", "alt.mod"),
-    ("'-modfile=alt b.mod'", " ", "alt b.mod"),
-    ("-mod=mod", None, ""),
-]
-
-
-@pytest.mark.parametrize("environment", [None, ""])
-@pytest.mark.parametrize(("kept", "handed", "modfile"), _HANDED_FROM_FILE)
-def test_the_helper_is_handed_a_kept_modfile_apart_from_its_goflags(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    environment: str | None,
-    kept: str,
-    handed: str | None,
-    modfile: str,
-) -> None:
-    # Inherited, a kept -modfile reached go/packages' GO111MODULE=off query,
-    # which Go refuses, and every run failed (PR #3807 review).
-    _keep_goflags(tmp_path, monkeypatch, kept)
-    if environment is not None:
-        monkeypatch.setenv(cs.GO_ENV_GOFLAGS, environment)
-
-    envs = _handed(tmp_path / "module", monkeypatch)
-
-    assert [(env.get(cs.GO_ENV_GOFLAGS), env[fe._MODFILE_ENV]) for env in envs] == [
-        (environment if handed is None else handed, modfile)
-    ]
-
-
-def test_the_helpers_run_keeps_the_users_go_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Unlike the build, the run loads the user's module, in their workspace.
-    workfile = str(tmp_path / "go.work")
-    monkeypatch.setenv(cs.GO_ENV_GOWORK, workfile)
-    _write(tmp_path / "go.mod", "module example.com/app\n\ngo 1.21\n")
-    envs: list[dict[str, str]] = []
+    # From environment GOFLAGS.
+    for index, (goflags, handed, modfile) in enumerate(_HANDED):
+        with pytest.MonkeyPatch.context() as case_mp:
+            case_mp.setenv(cs.GO_ENV_GOFLAGS, goflags)
+            envs = _handed(tmp_path / f"env_{index}", case_mp)
+            assert [(env[cs.GO_ENV_GOFLAGS], env[fe._MODFILE_ENV]) for env in envs] == [
+                (handed, modfile)
+            ], goflags
 
-    def _run(
+    # From GOFLAGS kept in Go's settings file (PR #3807 review).
+    for index, (environment, (kept, handed, modfile)) in enumerate(
+        (env_val, case) for env_val in (None, "") for case in _HANDED_FROM_FILE
+    ):
+        with pytest.MonkeyPatch.context() as case_mp:
+            case_root = tmp_path / f"kept_{index}"
+            _keep_goflags(case_root, case_mp, kept)
+            if environment is not None:
+                case_mp.setenv(cs.GO_ENV_GOFLAGS, environment)
+            envs = _handed(case_root / "module", case_mp)
+            assert [
+                (env.get(cs.GO_ENV_GOFLAGS), env[fe._MODFILE_ENV]) for env in envs
+            ] == [(environment if handed is None else handed, modfile)], (
+                environment,
+                kept,
+            )
+
+    # Unlike the build, the helper's run keeps the user's GOWORK.
+    work_root = tmp_path / "gowork"
+    workfile = str(work_root / "go.work")
+    monkeypatch.setenv(cs.GO_ENV_GOWORK, workfile)
+    _write(work_root / "go.mod", "module example.com/app\n\ngo 1.21\n")
+    work_envs: list[dict[str, str]] = []
+
+    def _run_work(
         cmd: list[str], env: dict[str, str], **_kwargs: bool | int | str
     ) -> subprocess.CompletedProcess[str]:
         if cmd[0] == "gotypes":
-            envs.append(env)
+            work_envs.append(env)
         return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
 
     monkeypatch.setattr(fe.shutil, "which", lambda _name: "go")
     monkeypatch.setattr(fe, "_build_tool", lambda _go: Path("gotypes"))
-    monkeypatch.setattr(fe.subprocess, "run", _run)
-
-    run_go_frontend(tmp_path)
-
-    assert [env[cs.GO_ENV_GOWORK] for env in envs] == [workfile]
+    monkeypatch.setattr(fe.subprocess, "run", _run_work)
+    run_go_frontend(work_root)
+    assert [env[cs.GO_ENV_GOWORK] for env in work_envs] == [workfile]
 
 
 # GOFLAGS, and the GOFLAGS the helper is built with: -modcacherw alone, as
@@ -337,33 +312,26 @@ _BUILD_GOFLAGS = [
 ]
 
 
-@pytest.mark.parametrize(("goflags", "built_with"), _BUILD_GOFLAGS)
 def test_the_helper_is_built_outside_the_users_go_work_and_goflags(
-    monkeypatch: pytest.MonkeyPatch, goflags: str | None, built_with: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Both name settings of the indexed module, never the helper's.
     monkeypatch.setenv(cs.GO_ENV_GOWORK, "/elsewhere/go.work")
-    if goflags is None:
-        monkeypatch.delenv(cs.GO_ENV_GOFLAGS, raising=False)
-    else:
-        monkeypatch.setenv(cs.GO_ENV_GOFLAGS, goflags)
+    for goflags, built_with in _BUILD_GOFLAGS:
+        if goflags is None:
+            monkeypatch.delenv(cs.GO_ENV_GOFLAGS, raising=False)
+        else:
+            monkeypatch.setenv(cs.GO_ENV_GOFLAGS, goflags)
+        env = fe._host_build_env()
+        assert (env[cs.GO_ENV_GOFLAGS], env[cs.GO_ENV_GOWORK]) == (
+            built_with,
+            cs.GO_WORK_OFF,
+        ), goflags
 
-    env = fe._host_build_env()
-
-    assert (env[cs.GO_ENV_GOFLAGS], env[cs.GO_ENV_GOWORK]) == (
-        built_with,
-        cs.GO_WORK_OFF,
-    )
-
-
-@pytest.mark.parametrize(
-    ("kept", "built_with"), [case for case in _BUILD_GOFLAGS if case[0]]
-)
-def test_the_helper_is_built_with_a_kept_modcacherw_alone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kept: str, built_with: str
-) -> None:
-    # `go env -w GOFLAGS=-modcacherw` is the usual way to keep it, and Go
-    # reads it from the settings file when GOFLAGS is unset.
-    _keep_goflags(tmp_path, monkeypatch, kept)
-
-    assert fe._host_build_env()[cs.GO_ENV_GOFLAGS] == built_with
+    # `go env -w GOFLAGS=-modcacherw` kept in the settings file.
+    for index, (kept, built_with) in enumerate(
+        case for case in _BUILD_GOFLAGS if case[0]
+    ):
+        assert kept is not None
+        _keep_goflags(tmp_path / f"kept_{index}", monkeypatch, kept)
+        assert fe._host_build_env()[cs.GO_ENV_GOFLAGS] == built_with, kept

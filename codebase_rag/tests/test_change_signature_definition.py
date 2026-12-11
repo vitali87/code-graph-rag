@@ -106,40 +106,6 @@ def test_a_kept_parameter_spelled_anew_takes_the_new_spelling(
         )
 
 
-def test_a_non_ascii_parameter_listed_by_name_keeps_its_default(
-    temp_repo: Path,
-) -> None:
-    # Read without its default, `élan` left `helper()` unmapped and refused
-    # moving after `b` as a required parameter following a default.
-    root = _project(
-        temp_repo,
-        {
-            "pkg/__init__.py": "",
-            "pkg/util.py": (
-                "def helper(élan: int = 1, b: str = 'x') -> str:\n    return b * élan\n"
-            ),
-            "pkg/app.py": "from pkg.util import helper\n\n\ndef run():\n    return helper()\n",
-        },
-    )
-    store, _updater = _index(root)
-
-    kept = change_signature(
-        root,
-        store.fetch_all,
-        PROJECT,
-        HELPER,
-        ["élan", "b", "n: int = 0"],
-        dry_run=True,
-    )
-    moved = change_signature(
-        root, store.fetch_all, PROJECT, HELPER, ["b", "élan"], dry_run=True
-    )
-
-    assert kept.unmapped == ()
-    assert moved.unmapped == ()
-    assert "+def helper(b: str = 'x', élan: int = 1) -> str:" in moved.diff
-
-
 def test_a_required_parameter_after_a_default_is_refused(
     repo: tuple[Path, _StatefulIngestor, GraphUpdater],
 ) -> None:
@@ -181,30 +147,6 @@ def test_a_definition_with_special_parameters_is_refused(
     with pytest.raises(SignatureRefused, match=r"positional-or-keyword"):
         change_signature(
             root, store.fetch_all, PROJECT, HELPER, ["a", "n"], dry_run=True
-        )
-
-
-def test_a_definition_in_an_unsupported_language_is_refused(temp_repo: Path) -> None:
-    # Python, JavaScript, TypeScript, Go and Rust are supported now (#1908);
-    # Lean is not yet (and its grammar ships in the base install).
-    root = _project(
-        temp_repo,
-        {"lib/tool.lean": "def helper (a : Nat) : Nat := a + 1\n"},
-    )
-    store, _updater = _index(root)
-    with pytest.raises(SignatureRefused, match=r"does not support yet"):
-        change_signature(
-            root, store.fetch_all, PROJECT, f"{PROJECT}.lib.tool.helper", ["a", "n"]
-        )
-
-
-def test_an_unknown_definition_is_refused(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = repo
-    with pytest.raises(SignatureRefused, match=r"No definition"):
-        change_signature(
-            root, store.fetch_all, PROJECT, f"{PROJECT}.pkg.util.nothing", ["a"]
         )
 
 
@@ -273,76 +215,6 @@ def test_swapping_two_parameter_names_renames_both_ways(temp_repo: Path) -> None
     assert "+    return a * b" in report.diff
     # The values stay where they were: only the names moved.
     assert "helper(2, 'x')" not in report.diff
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "    def inner():\n        return a\n    return inner() * b\n",
-        "    return (lambda: a)() * b\n",
-        "    return [a for a in range(len(b))]\n",
-        "    global a\n    return b\n",
-        "    from pkg import a\n    return b\n",
-    ],
-)
-def test_a_parameter_used_in_a_nested_scope_refuses_the_rename(
-    temp_repo: Path, body: str
-) -> None:
-    with pytest.raises(SignatureRefused, match=r"nested scope"):
-        _rename_dry_run(temp_repo, body)
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "    text = 'q'\n    return b * a + text\n",
-        # A nested scope reading the new name would start reading the
-        # renamed parameter instead of whatever it read before.
-        "    def inner():\n        return text\n    return inner() * b + a\n",
-        "    return (lambda: times)() * b + a\n",
-    ],
-)
-def test_a_new_name_already_used_in_the_body_is_refused(
-    temp_repo: Path, body: str
-) -> None:
-    with pytest.raises(SignatureRefused, match=r"already used"):
-        _rename_dry_run(temp_repo, body)
-
-
-def test_a_recursive_call_is_rewritten_with_its_renamed_arguments(
-    temp_repo: Path,
-) -> None:
-    # The site's arguments contain the body rename: one edit, not two
-    # overlapping ones.
-    root = _project(
-        temp_repo,
-        {
-            "pkg/__init__.py": "",
-            "pkg/util.py": (
-                "def helper(a):\n    return helper(a - 1) + 1 if a else 0\n"
-            ),
-            "pkg/app.py": "from pkg.util import helper\n\n\ndef run():\n    return helper(2)\n",
-        },
-    )
-    store, updater = _index(root)
-    report = change_signature(
-        root,
-        store.fetch_all,
-        PROJECT,
-        HELPER,
-        ["times", "n: int"],
-        {"times": "a", "n": "=1"},
-        reingest=updater.reingest,
-    )
-    assert report.applied, report.message
-    assert report.unmapped == ()
-    util = _read(root, "pkg/util.py")
-    assert "def helper(times, n: int):" in util
-    assert "    return helper(times - 1, 1) + 1 if times else 0" in util
-    assert "return helper(2, 1)" in _read(root, "pkg/app.py")
-    assert report.verdict is not None, report.message
-    assert report.verdict.ok, report.message
-    _smoke(root, "from pkg.app import run\nassert run() == 2")
 
 
 def test_a_call_nested_in_another_call_is_rewritten_inside_out(

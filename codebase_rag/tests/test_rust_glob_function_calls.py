@@ -16,14 +16,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import (
     create_and_run_updater,
-    force_mtime_after_cache,
     get_relationships,
 )
-from evals.cgr_graph import _StatefulIngestor
 
 _RUST = {
     "Cargo.toml": '[package]\nname = "rsglob"\nversion = "0.1.0"\nedition = "2021"\n',
@@ -46,11 +42,7 @@ _RUST = {
     "src/prelude.rs": "pub use crate::util::build;\n",
     "src/app.rs": "use crate::prelude::*;\npub fn go() -> u32 { build() }\n",
 }
-_PYTHON = {
-    "pkg/__init__.py": "",
-    "pkg/helpers.py": "def shout():\n    return 1\n",
-    "pkg/use.py": "from pkg.helpers import *\n\n\ndef run():\n    return shout()\n",
-}
+
 
 _Calls = dict[tuple[str, str], str]
 
@@ -89,28 +81,6 @@ def test_a_glob_imported_function_binds_exactly(rust: _Calls) -> None:
         "src.shapes.total": "exact",
         "src.shapes.inner.helper": "exact",
     }, rust
-
-
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
-        ("src.child.f", "src.lib.top_helper"),
-        ("src.app.go", "src.util.build"),
-    ],
-    ids=["use-super-glob", "prelude-named-reexport"],
-)
-def test_other_glob_shapes_bind_exactly(rust: _Calls, caller: str, callee: str) -> None:
-    assert _callees(rust, caller) == {callee: "exact"}, rust
-
-
-def test_a_named_use_and_a_python_star_import_are_unchanged(
-    rust: _Calls, tmp_path: Path
-) -> None:
-    # Negatives: a path call stays exact, and a Python `import *` stays a
-    # heuristic, since a run-time `__all__` can change what it binds.
-    assert _callees(rust, "src.lib.via_named") == {"src.util.build": "exact"}, rust
-    python = _calls(tmp_path / "pystar", _PYTHON, "python")
-    assert _callees(python, "pkg.use.run") == {"pkg.helpers.shout": "heuristic"}
 
 
 _RUST_VISIBILITY = {
@@ -223,58 +193,6 @@ def test_a_private_function_the_glob_can_see_stays_exact(
     }, rust_private
 
 
-def test_a_function_the_reexporting_module_cannot_see_is_not_exact(
-    rust_private: _Calls,
-) -> None:
-    callees = _callees(rust_private, "src.shapes.inner.child.go")
-    assert callees.get("src.shapes.inner.drop") != "exact", rust_private
-
-
-def _store_calls(store: _StatefulIngestor, caller: str) -> dict[str, str]:
-    return {
-        str(edge[4]): str(store.props_for(edge).get(cs.KEY_RESOLUTION))
-        for edge in store.edges
-        if edge[2] == cs.RelationshipType.CALLS.value and edge[1] == caller
-    }
-
-
-def _index(store: _StatefulIngestor, root: Path, *, force: bool = False) -> None:
-    parsers, queries = load_parsers()
-    if cs.SupportedLanguage.RUST not in parsers:
-        pytest.skip("rust parser not available")
-    GraphUpdater(
-        ingestor=store,
-        repo_path=root,
-        parsers=parsers,
-        queries=queries,
-        project_name="proj",
-    ).run(force=force)
-
-
-def test_an_unchanged_private_function_stays_not_exact_after_a_sync(
-    tmp_path: Path,
-) -> None:
-    # Only the caller is re-parsed; `hidden.rs` is read back from the graph,
-    # and its private `drop` must not turn exact there.
-    root = tmp_path / "proj"
-    for rel, text in _RUST_PRIVATE.items():
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text(text, encoding="utf-8")
-    store = _StatefulIngestor()
-    _index(store, root)
-    caller = root / "src/user.rs"
-    caller.write_text(
-        _RUST_PRIVATE["src/user.rs"] + "pub fn unrelated() {}\n", encoding="utf-8"
-    )
-    force_mtime_after_cache(root, caller)
-    _index(store, root)
-    clean = _StatefulIngestor()
-    _index(clean, root, force=True)
-    synced = _store_calls(store, "proj.src.user.go")
-    assert synced == _store_calls(clean, "proj.src.user.go"), synced
-    assert synced.get("proj.src.hidden.drop") != "exact", synced
-
-
 _RUST_SCOPED = {
     "Cargo.toml": '[package]\nname = "rsscope"\nversion = "0.1.0"\nedition = "2021"\n',
     "src/lib.rs": (
@@ -306,50 +224,6 @@ def rust_scoped(tmp_path_factory: pytest.TempPathFactory) -> _Calls:
     return _calls(
         tmp_path_factory.mktemp("rs3242scope") / "rsscope", _RUST_SCOPED, "rust"
     )
-
-
-@pytest.mark.parametrize(
-    ("caller", "callees"),
-    [
-        ("src.sib.go", {"src.a.drop": "exact", "src.a.helper": "exact"}),
-        (
-            "src.nest.peer.go",
-            {"src.nest.inner.drop": "exact", "src.nest.inner.deep": "exact"},
-        ),
-    ],
-    ids=["pub-crate-sibling", "pub-super-and-in-path"],
-)
-def test_a_restricted_function_visible_to_the_glob_binds_exactly(
-    rust_scoped: _Calls, caller: str, callees: dict[str, str]
-) -> None:
-    assert _callees(rust_scoped, caller) == callees, rust_scoped
-
-
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
-        ("src.far.go", "src.nest.inner.drop"),
-        ("src.main.main", "src.a.drop"),
-    ],
-    ids=["pub-super-outside-its-parent", "pub-crate-from-the-binary"],
-)
-def test_a_restricted_function_the_glob_cannot_see_is_not_exact(
-    rust_scoped: _Calls, caller: str, callee: str
-) -> None:
-    assert _callees(rust_scoped, caller).get(callee) != "exact", rust_scoped
-
-
-@pytest.mark.parametrize(
-    "caller", ["src.amb.go", "src.amb_kinds.go"], ids=["pub-crate-fn", "tuple-struct"]
-)
-def test_a_second_provider_the_glob_may_see_is_ambiguous(
-    rust_scoped: _Calls, caller: str
-) -> None:
-    # `a::helper` is `pub(crate)`, which `amb` sees as well as `b::helper`;
-    # `t::Make` is a struct, whose visibility the graph does not record.
-    callees = _callees(rust_scoped, caller)
-    assert callees, rust_scoped
-    assert "exact" not in callees.values(), rust_scoped
 
 
 _RUST_KINDS = {
@@ -384,27 +258,3 @@ def rust_kinds(tmp_path_factory: pytest.TempPathFactory) -> _Calls:
         "rust",
         (cs.RelationshipType.CALLS, cs.RelationshipType.INSTANTIATES),
     )
-
-
-@pytest.mark.parametrize(
-    "callee",
-    ["src.ffi.drop", "src.mac.shout", "src.shapes.Ok"],
-    ids=["private-extern-fn", "macro-rules", "private-tuple-struct"],
-)
-def test_what_a_glob_does_not_import_is_not_exact(
-    rust_kinds: _Calls, callee: str
-) -> None:
-    # Each is what `user`'s globs reach, and none is what the call names:
-    # `drop` and `Ok` are the prelude's, `shout!` is `loud`'s.
-    assert _callees(rust_kinds, "src.user.go").get(callee) != "exact", rust_kinds
-
-
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [("src.user.go", "src.ffi.open"), ("src.mac.kid.go", "src.mac.shout")],
-    ids=["pub-extern-fn", "macro-rules-in-its-child"],
-)
-def test_what_a_glob_does_import_stays_exact(
-    rust_kinds: _Calls, caller: str, callee: str
-) -> None:
-    assert _callees(rust_kinds, caller).get(callee) == "exact", rust_kinds

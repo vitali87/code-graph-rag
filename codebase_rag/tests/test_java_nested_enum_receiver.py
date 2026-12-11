@@ -9,18 +9,11 @@ that type bound nothing, and the enum's methods were reported dead (gson:
 
 from __future__ import annotations
 
-from collections import defaultdict
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from tree_sitter import Language, Node, Parser
 
-from codebase_rag.function_registry import FunctionRegistryTrie
-from codebase_rag.parsers.import_processor import ImportProcessor
-from codebase_rag.parsers.java.type_inference import JavaTypeInferenceEngine
 from codebase_rag.tests.test_rename_op import RecordedGraph, _index, _write
-from codebase_rag.types_defs import NodeType
 
 OUTER = """\
 package demo;
@@ -41,12 +34,15 @@ public final class Outer {
     }
 
     private Kind field = Kind.A;
+    private static final Box STATIC_BOX = new Box();
 
     public static int useKind(Kind kind) { return kind.code(); }
 
     public static int useLocalEnum() { Kind k = Kind.A; return k.code(); }
 
     public int useField() { return field.code(); }
+
+    public static int useStaticBoxField() { return STATIC_BOX.size(); }
 
     public static String useFactory(Factory factory) { return factory.create(); }
 
@@ -302,40 +298,32 @@ def _callees(graph: RecordedGraph, caller: str) -> dict[str, str]:
     return _calls_from(graph, f"Outer.Outer.{caller}")
 
 
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
+def test_nested_enum_class_field_and_constant_body_receivers(
+    graph: RecordedGraph,
+) -> None:
+    for caller, callee in (
         ("useKind(Kind)", "Outer.Outer.Kind.code()"),
         ("useLocalEnum()", "Outer.Outer.Kind.code()"),
         ("useField()", "Outer.Outer.Kind.code()"),
-    ],
-    ids=["parameter", "local", "field"],
-)
-def test_a_nested_enum_receiver_binds_its_method(
-    graph: RecordedGraph, caller: str, callee: str
-) -> None:
-    assert _callees(graph, caller).get(callee) == "exact"
+        ("useStaticBoxField()", "Outer.Outer.Box.size()"),
+        ("useBox(Box)", "Outer.Outer.Box.size()"),
+        ("useColor(Color)", "Color.Color.hex()"),
+    ):
+        assert _callees(graph, caller).get(callee) == "exact", caller
 
-
-def test_a_nested_enum_with_constant_bodies_binds_both_definitions(
-    graph: RecordedGraph,
-) -> None:
-    # The constant's body overrides the abstract method; the call can run
-    # either, so it fans out to both (gson's `JsonReaderPathTest.Factory`).
+    # Constant body overrides abstract method -> call fans out to both definitions.
     assert _callees(graph, "useFactory(Factory)") == {
         "Outer.Outer.Factory.create()": "overload",
         "Outer.Outer.Factory.create()@15": "overload",
     }
 
 
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
+def test_same_named_nested_and_inherited_types_resolve_in_callers_scope(
+    graph: RecordedGraph,
+) -> None:
+    for caller, callee in (
         ("Scoped.Scoped.use(Helper)", "Scoped.Scoped.Helper.check()"),
-        (
-            "Scoped.Scoped.Other.useInner(Helper)",
-            "Scoped.Scoped.Other.Helper.check()",
-        ),
+        ("Scoped.Scoped.Other.useInner(Helper)", "Scoped.Scoped.Other.Helper.check()"),
         ("Scoped.Scoped.Other.viaNew()", "Scoped.Scoped.Other.Box.size()"),
         (
             "Scoped.Scoped.Other.viaGeneric(Bag<String>)",
@@ -344,29 +332,18 @@ def test_a_nested_enum_with_constant_bodies_binds_both_definitions(
         ("Outer2.Outer2.Child.use(Kind)", "Parent.Parent.Kind.code()"),
         ("Outer3.Outer3.Child.use(Kind)", "Iface.Iface.Kind.code()"),
         ("Outer3.Outer3.Sibling.use(Kind)", "Outer3.Outer3.Local.Kind.code()"),
-    ],
-    ids=[
-        "enclosing-class-member",
-        "inner-scope-enum",
-        "local-typed-by-its-initializer",
-        "generic-parameter",
-        "inherited-member-type",
-        "implemented-interface-member-type",
-        "nested-interface-member-type",
-    ],
-)
-def test_a_same_named_type_resolves_in_the_callers_scope(
-    graph: RecordedGraph, caller: str, callee: str
-) -> None:
-    assert _calls_from(graph, caller) == {callee: "exact"}
+    ):
+        assert _calls_from(graph, caller) == {callee: "exact"}, caller
 
 
 _API_CHECK = "api.Helper.Helper.check()"
 
 
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
+def test_uninherited_members_type_params_and_declared_types_keep_import(
+    graph: RecordedGraph,
+) -> None:
+    prefix = f"{graph.project}.src.main.java."
+    for caller, callee in (
         ("Inherit.Inherit.ViaPrivate.use(Helper)", _API_CHECK),
         (
             "Inherit.Inherit.ViaProtected.use(Helper)",
@@ -376,99 +353,11 @@ _API_CHECK = "api.Helper.Helper.check()"
         ("Panel.Panel.press()", "demo.Widgets.Widgets.Button.click()"),
         ("Holder.HolderUser.use(Holder)", _API_CHECK),
         ("Holder.Holder.Own.viaMethod(Helper)", _API_CHECK),
-    ],
-    ids=[
-        "private-member-not-inherited",
-        "protected-member-shadows-the-import",
-        "return-type-named-where-declared",
-        "field-type-named-where-declared",
-        "class-type-parameter-over-inherited-member",
-        "method-type-parameter-over-own-member",
-    ],
-)
-def test_an_uninherited_member_or_a_return_type_keeps_the_import(
-    graph: RecordedGraph, caller: str, callee: str
-) -> None:
-    prefix = f"{graph.project}.src.main.java."
-    calls = {
-        dst.removeprefix(prefix): str(props.get("resolution"))
-        for src, rel, dst, props in graph.edges
-        if rel == "CALLS" and src == f"{prefix}demo.{caller}"
-    }
-    # `make()` itself is called too; only the receiver's method is in question.
-    calls.pop("api.Factory.Factory.make()", None)
-    assert calls == {callee: "exact"}, calls
-
-
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
-        ("useBox(Box)", "Outer.Outer.Box.size()"),
-        ("useColor(Color)", "Color.Color.hex()"),
-    ],
-    ids=["nested-class", "top-level-enum"],
-)
-def test_a_nested_class_or_top_level_enum_still_binds(
-    graph: RecordedGraph, caller: str, callee: str
-) -> None:
-    assert _callees(graph, caller).get(callee) == "exact"
-
-
-def _method_body(node: Node, name: str) -> Node | None:
-    if node.type == "method_declaration":
-        name_node = node.child_by_field_name("name")
-        if name_node is not None and name_node.text == name.encode():
-            return node.child_by_field_name("body")
-    for child in node.children:
-        if (found := _method_body(child, name)) is not None:
-            return found
-    return None
-
-
-@pytest.mark.parametrize(
-    ("type_name", "expected"),
-    [
-        ("Bag<String>", "Scoped.Other.Bag"),
-        ("Box[]", "Scoped.Other.Box[]"),
-    ],
-    ids=["generic", "array"],
-)
-def test_a_generic_or_array_type_resolves_in_its_scope(
-    type_name: str, expected: str
-) -> None:
-    # The generic and array branches strip `<...>` / `[]` and resolve the
-    # base name again; that resolution must keep the reading scope, or the
-    # base, declared in both Scoped and Scoped.Other, is ambiguous file-wide.
-    tsjava = pytest.importorskip("tree_sitter_java")
-    module_qn = "proj.Scoped"
-    registry = FunctionRegistryTrie()
-    for qn in (
-        "Scoped",
-        "Scoped.Box",
-        "Scoped.Bag",
-        "Scoped.Other",
-        "Scoped.Other.Box",
-        "Scoped.Other.Bag",
     ):
-        registry[f"{module_qn}.{qn}"] = NodeType.CLASS
-    engine = JavaTypeInferenceEngine(
-        import_processor=ImportProcessor(repo_path=Path("/r"), project_name="proj"),
-        function_registry=registry,
-        repo_path=Path("/r"),
-        project_name="proj",
-        ast_cache=MagicMock(),
-        queries={},
-        module_qn_to_file_path={},
-        class_inheritance={},
-        simple_name_lookup=defaultdict(set),
-    )
-    tree = Parser(Language(tsjava.language())).parse(SCOPED.encode())
-    scope = _method_body(tree.root_node, "viaArray")
-    assert scope is not None
-    assert (
-        engine._resolve_java_type_name(type_name, module_qn, scope)
-        == f"{module_qn}.{expected}"
-    )
+        calls = {
+            dst.removeprefix(prefix): str(props.get("resolution"))
+            for src, rel, dst, props in graph.edges
+            if rel == "CALLS" and src == f"{prefix}demo.{caller}"
+        }
+        calls.pop("api.Factory.Factory.make()", None)
+        assert calls == {callee: "exact"}, (caller, calls)

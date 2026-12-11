@@ -60,48 +60,43 @@ def index_project(ingestor: MemgraphIngestor, project_path: Path) -> None:
 
 
 class TestListProjects:
-    def test_list_projects_empty_database(
-        self, memgraph_ingestor: MemgraphIngestor
-    ) -> None:
-        result = memgraph_ingestor.list_projects()
-
-        assert result == []
-
-    def test_list_projects_after_indexing(
-        self, memgraph_ingestor: MemgraphIngestor, project1_path: Path
-    ) -> None:
-        index_project(memgraph_ingestor, project1_path)
-
-        result = memgraph_ingestor.list_projects()
-
-        assert result == ["project1"]
-
-    def test_list_projects_multiple(
+    def test_list_projects_empty_single_and_multiple(
         self,
         memgraph_ingestor: MemgraphIngestor,
         project1_path: Path,
         project2_path: Path,
     ) -> None:
+        assert memgraph_ingestor.list_projects() == []
         index_project(memgraph_ingestor, project1_path)
+        assert memgraph_ingestor.list_projects() == ["project1"]
         index_project(memgraph_ingestor, project2_path)
-
-        result = memgraph_ingestor.list_projects()
-
-        assert sorted(result) == ["project1", "project2"]
+        assert sorted(memgraph_ingestor.list_projects()) == ["project1", "project2"]
 
 
 class TestDeleteProject:
-    def test_delete_project_removes_all_project_nodes(
+    def test_delete_project_removes_all_nodes_files_and_handles_missing(
         self, memgraph_ingestor: MemgraphIngestor, project1_path: Path
     ) -> None:
+        memgraph_ingestor.delete_project("nonexistent")
+        assert memgraph_ingestor.list_projects() == []
+
         index_project(memgraph_ingestor, project1_path)
-        assert memgraph_ingestor.list_projects() == ["project1"]
+        assert (
+            memgraph_ingestor.fetch_all("MATCH (f:File) RETURN count(f) AS count")[0][
+                "count"
+            ]
+            > 0
+        )
 
         memgraph_ingestor.delete_project("project1")
 
         assert memgraph_ingestor.list_projects() == []
-        nodes = memgraph_ingestor.fetch_all("MATCH (n) RETURN count(n) AS count")
-        assert nodes[0]["count"] == 0
+        assert (
+            memgraph_ingestor.fetch_all("MATCH (n) RETURN count(n) AS count")[0][
+                "count"
+            ]
+            == 0
+        )
 
     def test_delete_project_preserves_other_projects(
         self,
@@ -122,40 +117,12 @@ class TestDeleteProject:
         )
         assert project2_nodes[0]["count"] > 0
 
-    def test_delete_project_removes_files_and_folders(
-        self, memgraph_ingestor: MemgraphIngestor, project1_path: Path
-    ) -> None:
-        index_project(memgraph_ingestor, project1_path)
-
-        files_before = memgraph_ingestor.fetch_all(
-            "MATCH (f:File) RETURN count(f) AS count"
-        )
-        assert files_before[0]["count"] > 0
-
-        memgraph_ingestor.delete_project("project1")
-
-        files_after = memgraph_ingestor.fetch_all(
-            "MATCH (f:File) RETURN count(f) AS count"
-        )
-        assert files_after[0]["count"] == 0
-
-    def test_delete_nonexistent_project_no_error(
-        self, memgraph_ingestor: MemgraphIngestor
-    ) -> None:
-        memgraph_ingestor.delete_project("nonexistent")
-
-        assert memgraph_ingestor.list_projects() == []
-
     def test_delete_project_drops_unanchored_shared_nodes(
         self,
         memgraph_ingestor: MemgraphIngestor,
         project1_path: Path,
         project2_path: Path,
     ) -> None:
-        # Shared prefix-less nodes (Resource, ExternalModule) hang off code
-        # nodes from any project; deleting a project must drop the ones it
-        # alone anchored, along with derived RESOLVES_TO edges, while nodes
-        # still anchored by another project survive.
         index_project(memgraph_ingestor, project1_path)
         index_project(memgraph_ingestor, project2_path)
         memgraph_ingestor.execute_write(

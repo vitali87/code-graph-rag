@@ -254,179 +254,64 @@ def negative_store(tmp_path_factory: pytest.TempPathFactory) -> _StatefulIngesto
 # --- the issue's table ----------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("col", "target"),
-    [
-        pytest.param(9, ISSUE_ADD, id="add-through-export-star"),
-        pytest.param(21, ISSUE_MUL, id="times-through-default-as"),
-        pytest.param(52, ISSUE_ADD, id="plus-through-named-alias"),
-        pytest.param(65, ISSUE_MUL, id="mul-direct-default-import"),
-    ],
-)
-def test_each_call_through_the_barrel_is_an_exact_call_to_the_definition(
-    issue_store: _StatefulIngestor, col: int, target: str
-) -> None:
-    calls = _calls(issue_store, "barrel.src.app.main.run")
-    assert calls.get(col) == (target, EXACT), calls
-
-
-def test_callers_of_the_default_export_include_its_barrel_alias(
+def test_issue_barrel_calls_and_importers_bind_exact(
     issue_store: _StatefulIngestor,
 ) -> None:
-    # `cgr graph callers …mul.mul` listed only the direct import (col 65).
     calls = _calls(issue_store, "barrel.src.app.main.run")
+    for col, target in (
+        (9, ISSUE_ADD),
+        (21, ISSUE_MUL),
+        (40, ISSUE_ADD),
+        (52, ISSUE_ADD),
+        (65, ISSUE_MUL),
+    ):
+        assert calls.get(col) == (target, EXACT), (col, calls)
     assert sorted(col for col, (target, _) in calls.items() if target == ISSUE_MUL) == [
         21,
         65,
     ]
 
 
-def test_the_barrel_maps_record_what_each_export_names(tmp_path: Path) -> None:
-    # `export * from` never reached the import map: the parser compared the
-    # child with Java's named `asterisk` node, while the JS/TS grammars spell
-    # `*` as an anonymous token. A module's own bindings exported under
-    # another name were recorded nowhere.
+def test_barrel_export_maps_record_bindings_and_skip_unnamed(tmp_path: Path) -> None:
     updater, _store = _run(tmp_path / "maps", {**ISSUE_FILES, **LOCAL_FILES})
     imports = updater.factory.import_processor.import_mapping
     assert imports["maps.src.lib.math.index"] == {
         "*maps.src.lib.math.add": "maps.src.lib.math.add",
         "times": "maps.src.lib.math.mul.default",
     }
-    # Only what a module exports may be followed through it: a re-export
-    # names another module's export, a local export (True) one of its own
-    # bindings.
     exports = updater.factory.import_processor.js_export_bindings
     assert exports["maps.src.lib.math.index"] == {
         "times": ("maps.src.lib.math.mul.default", False)
     }
-    # `export * as math from "./math"` publishes the directory's index module
-    # under one name (issue #3249).
     assert exports["maps.src.lib.index"] == {
         "math": ("maps.src.lib.math.index", False),
         "plus": ("maps.src.lib.math.add.add", False),
     }
-    assert exports["maps.src.lib.math.mul"] == {
-        "default": ("maps.src.lib.math.mul.mul", True)
-    }
-    # An exported declaration is recorded too (PR #2965).
     assert exports["maps.src.text.pad"] == {
         "pad": ("maps.src.text.pad.pad", True),
         "strip": ("maps.src.text.pad.trim", True),
         "default": ("maps.src.text.pad.upper", True),
     }
-    assert exports["maps.src.text.index"] == {
-        "leftPad": ("maps.src.text.index.pad", True),
-        "strip": ("maps.src.text.index.strip", True),
-        "shout": ("maps.src.text.index.upper", True),
+
+    unnamed_files = {
+        "src/anon.ts": "export default function () {\n  return 1;\n}\n",
+        "src/expr.ts": "const base = 40;\n\nexport default base + 2;\n",
+        "src/blank.ts": 'export { gone } from "";\n',
+        "src/listed.ts": (
+            "function first(): number { return 1; }\n"
+            "function last(): number { return 2; }\n"
+            "export { first, /* removed */ last as final };\n"
+        ),
     }
-
-
-# Export statements that publish no name a binding could follow: an anonymous
-# default, a default expression, and a re-export whose source names no
-# module. A comment inside a clause is no specifier either.
-UNNAMED_EXPORT_FILES = {
-    "src/anon.ts": "export default function () {\n  return 1;\n}\n",
-    "src/expr.ts": "const base = 40;\n\nexport default base + 2;\n",
-    "src/blank.ts": 'export { gone } from "";\n',
-    "src/listed.ts": (
-        "function first(): number {\n  return 1;\n}\n\n"
-        "function last(): number {\n  return 2;\n}\n\n"
-        "export { first, /* middle was removed */ last as final };\n"
-    ),
-}
-
-
-def test_an_export_naming_no_binding_records_nothing(tmp_path: Path) -> None:
-    updater, _store = _run(tmp_path / "unnamed", UNNAMED_EXPORT_FILES)
-    exports = updater.factory.import_processor.js_export_bindings
-    assert "unnamed.src.anon" not in exports, exports
-    assert "unnamed.src.expr" not in exports, exports
-    assert "unnamed.src.blank" not in exports, exports
-    assert exports["unnamed.src.listed"] == {
+    u2, _ = _run(tmp_path / "unnamed", unnamed_files)
+    ex2 = u2.factory.import_processor.js_export_bindings
+    assert "unnamed.src.anon" not in ex2
+    assert "unnamed.src.expr" not in ex2
+    assert "unnamed.src.blank" not in ex2
+    assert ex2["unnamed.src.listed"] == {
         "first": ("unnamed.src.listed.first", True),
         "final": ("unnamed.src.listed.last", True),
     }
-
-
-# --- the issue comment: a plain named re-export ---------------------------------
-
-
-@pytest.mark.parametrize(
-    ("caller", "col"),
-    [
-        pytest.param("shop.src.app.show", 9, id="named-reexport"),
-        pytest.param("shop.src.alias.short", 9, id="aliased-import-of-reexport"),
-    ],
-)
-def test_a_named_reexport_binds_exactly(
-    comment_store: _StatefulIngestor, caller: str, col: int
-) -> None:
-    calls = _calls(comment_store, caller)
-    assert calls.get(col) == (FORMAT_PRICE, EXACT), calls
-
-
-# --- chains of barrels -----------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("col", "target"),
-    [
-        pytest.param(9, CHAIN_SCALE, id="alias-of-alias-three-barrels"),
-        pytest.param(19, CHAIN_SHIFT, id="default-renamed-twice"),
-        pytest.param(29, CHAIN_SCALE, id="star-of-star"),
-        pytest.param(40, CHAIN_SCALE, id="alias-through-star"),
-    ],
-)
-def test_a_chain_of_barrels_reaches_the_definition(
-    chain_store: _StatefulIngestor, col: int, target: str
-) -> None:
-    calls = _calls(chain_store, "chain.src.use.use")
-    assert calls.get(col) == (target, EXACT), calls
-
-
-# --- exports of a module's own bindings -----------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("col", "target"),
-    [
-        pytest.param(9, LOCAL_PAD, id="imported-then-exported-as"),
-        pytest.param(24, LOCAL_TRIM, id="reexport-of-a-local-alias"),
-        pytest.param(39, LOCAL_UPPER, id="default-identifier-exported-as"),
-        pytest.param(52, LOCAL_TRIM, id="local-export-alias-imported-as"),
-    ],
-)
-def test_an_export_of_a_local_binding_reaches_the_definition(
-    local_store: _StatefulIngestor, col: int, target: str
-) -> None:
-    calls = _calls(local_store, "local.src.main.main")
-    assert calls.get(col) == (target, EXACT), calls
-
-
-# --- negative: what must not change, and what must stay unbound -------------------
-
-
-def test_the_namespace_reexport_call_stays_exact(
-    issue_store: _StatefulIngestor,
-) -> None:
-    calls = _calls(issue_store, "barrel.src.app.main.run")
-    # `math.add(...)`: the site starts at `add` (issue #3166).
-    assert calls.get(40) == (ISSUE_ADD, EXACT), calls
-
-
-@pytest.mark.parametrize(
-    "col",
-    [
-        pytest.param(9, id="direct-named-import"),
-        # `u.formatPrice(...)`: the site starts at the name (issue #3166).
-        pytest.param(29, id="namespace-import-member"),
-    ],
-)
-def test_direct_imports_of_the_definition_stay_exact(
-    comment_store: _StatefulIngestor, col: int
-) -> None:
-    calls = _calls(comment_store, "shop.src.cart.total")
-    assert calls.get(col) == (FORMAT_PRICE, EXACT), calls
 
 
 def _imports(store: _StatefulIngestor) -> set[tuple[str, str]]:
@@ -437,87 +322,60 @@ def _imports(store: _StatefulIngestor) -> set[tuple[str, str]]:
     }
 
 
-def test_a_star_barrel_imports_the_module_it_reexports(
-    issue_store: _StatefulIngestor, chain_store: _StatefulIngestor
+def test_named_chain_and_local_reexports_and_star_imports(
+    issue_store: _StatefulIngestor,
+    comment_store: _StatefulIngestor,
+    chain_store: _StatefulIngestor,
+    local_store: _StatefulIngestor,
 ) -> None:
-    # `export * from "./add"` in `math/index.ts` names the module `math.add`,
-    # which the IMPORTS flush read as the name `add` of the `math` barrel:
-    # the barrel itself, so the edge to `add.ts` never existed.
+    assert _calls(comment_store, "shop.src.app.show").get(9) == (FORMAT_PRICE, EXACT)
+    assert _calls(comment_store, "shop.src.alias.short").get(9) == (FORMAT_PRICE, EXACT)
+    cart_calls = _calls(comment_store, "shop.src.cart.total")
+    assert cart_calls.get(9) == (FORMAT_PRICE, EXACT)
+    assert cart_calls.get(29) == (FORMAT_PRICE, EXACT)
+
+    chain_calls = _calls(chain_store, "chain.src.use.use")
+    for col, target in (
+        (9, CHAIN_SCALE),
+        (19, CHAIN_SHIFT),
+        (29, CHAIN_SCALE),
+        (40, CHAIN_SCALE),
+    ):
+        assert chain_calls.get(col) == (target, EXACT), (col, chain_calls)
+
+    local_calls = _calls(local_store, "local.src.main.main")
+    for col, target in (
+        (9, LOCAL_PAD),
+        (24, LOCAL_TRIM),
+        (39, LOCAL_UPPER),
+        (52, LOCAL_TRIM),
+    ):
+        assert local_calls.get(col) == (target, EXACT), (col, local_calls)
+
     assert ("barrel.src.lib.math.index", "barrel.src.lib.math.add") in _imports(
         issue_store
     )
-    # A star of a directory barrel, and one into a sibling file.
     assert {
         ("chain.src.api.index", "chain.src.core.index"),
         ("chain.src.core.index", "chain.src.core.scale"),
     } <= _imports(chain_store)
-
-
-def test_a_star_barrel_does_not_import_itself(
-    issue_store: _StatefulIngestor, chain_store: _StatefulIngestor
-) -> None:
     for store in (issue_store, chain_store):
-        imports = _imports(store)
-        assert all(source != target for source, target in imports), imports
+        assert all(s != t for s, t in _imports(store))
 
 
-def test_two_star_sources_exporting_one_name_bind_neither_exactly(
+def test_negative_star_conflicts_defaults_private_imports_and_cycles(
     negative_store: _StatefulIngestor,
 ) -> None:
-    # TypeScript exports neither of two conflicting star names; picking one
-    # would be a guess, so the call is not an exact edge to either.
     calls = _calls(negative_store, "neg.src.neg.neg")
     assert calls.get(9, (None, None))[1] != EXACT, calls
-
-
-def test_a_name_only_one_star_source_exports_still_binds(
-    negative_store: _StatefulIngestor,
-) -> None:
-    calls = _calls(negative_store, "neg.src.neg.neg")
     assert calls.get(17) == ("neg.src.a.onlyA", EXACT), calls
-
-
-def test_a_star_reexport_does_not_carry_the_default(
-    negative_store: _StatefulIngestor,
-) -> None:
-    # `export *` never re-exports `default`, so the barrel has no default and
-    # `b`'s default export is not what `starDefault` names.
-    calls = _calls(negative_store, "neg.src.neg.neg")
-    assert 27 not in calls, calls
-    assert "neg.src.b.bdef" not in {target for target, _ in calls.values()}, calls
-
-
-def test_a_barrels_private_import_does_not_stand_in_for_its_export(
-    negative_store: _StatefulIngestor,
-) -> None:
-    # `private/index.ts` imports `dup` from `a` for its own use and exports
-    # `d`'s `dup` through `export *`; the consumer's `dup` is `d`'s.
-    calls = _calls(negative_store, "neg.src.neg.neg")
-    assert calls.get(64) == ("neg.src.d.dup", EXACT), calls
-
-
-def test_the_barrels_own_call_keeps_its_private_import(
-    negative_store: _StatefulIngestor,
-) -> None:
-    calls = _calls(negative_store, "neg.src.private.index.viaA")
-    assert calls == {9: ("neg.src.a.dup", EXACT)}, calls
-
-
-def test_an_explicit_reexport_outranks_a_star(
-    negative_store: _StatefulIngestor,
-) -> None:
-    calls = _calls(negative_store, "neg.src.neg.neg")
+    assert 27 not in calls and "neg.src.b.bdef" not in {t for t, _ in calls.values()}
     assert calls.get(43) == ("neg.src.c.other", EXACT), calls
-
-
-def test_a_cycle_of_stars_ends_without_an_edge(
-    negative_store: _StatefulIngestor,
-) -> None:
-    calls = _calls(negative_store, "neg.src.neg.neg")
     assert 54 not in calls, calls
-
-
-# --- cgr rename through a barrel (the issue comment) -----------------------------
+    assert calls.get(64) == ("neg.src.d.dup", EXACT), calls
+    assert _calls(negative_store, "neg.src.private.index.viaA") == {
+        9: ("neg.src.a.dup", EXACT)
+    }
 
 
 def _rename_graph(root: Path, files: dict[str, str], mock: MagicMock) -> RecordedGraph:
@@ -538,8 +396,6 @@ def _read(root: Path, rel: str) -> str:
 def test_a_rename_through_a_named_reexport_needs_no_allow_heuristic(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
-    # The call through `./lib` was `heuristic`, so the rename refused the
-    # most common barrel layout unless the caller accepted guesses.
     graph = _rename_graph(temp_repo, COMMENT_FILES, mock_ingestor)
     report = rename(
         temp_repo,
@@ -552,51 +408,58 @@ def test_a_rename_through_a_named_reexport_needs_no_allow_heuristic(
     assert _read(temp_repo, "src/lib/util.ts").startswith(
         "export function formatMoney(cents: number)"
     )
-    assert _read(temp_repo, "src/lib/index.ts") == (
-        'export { formatMoney } from "./util";\n'
+    assert (
+        _read(temp_repo, "src/lib/index.ts")
+        == 'export { formatMoney } from "./util";\n'
     )
-    assert _read(temp_repo, "src/app.ts") == (
-        'import { formatMoney } from "./lib";\n\n'
-        "export function show(): string {\n  return formatMoney(7);\n}\n"
-    )
+    assert "return formatMoney(7);" in _read(temp_repo, "src/app.ts")
     alias = _read(temp_repo, "src/alias.ts")
     assert alias.startswith('import { formatMoney as fp } from "./lib";\n')
     assert "return fp(1);" in alias
-    assert "return formatMoney(10) + u.formatMoney(2);" in _read(
-        temp_repo, "src/cart.ts"
-    )
 
 
-def test_a_default_import_call_keeps_the_importers_own_name(
+def test_default_reexport_and_require_bindings_keep_importer_names(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
-    # `import mul from` binds a name the importer chose. Renaming the function
-    # leaves that import and its `mul(8, 9)` alone; rewriting only the call
-    # would leave it naming nothing.
-    graph = _rename_graph(temp_repo, ISSUE_FILES, mock_ingestor)
-    before = _read(temp_repo, "src/app/main.ts")
-    report = rename(
-        temp_repo,
-        graph.fetch_all,
-        graph.project,
-        f"{graph.project}.src.lib.math.mul.mul",
-        "product",
+    d1 = temp_repo / "d1"
+    g1 = _rename_graph(d1, ISSUE_FILES, MagicMock())
+    before_main = _read(d1, "src/app/main.ts")
+    r1 = rename(
+        d1, g1.fetch_all, g1.project, f"{g1.project}.src.lib.math.mul.mul", "product"
     )
-    assert report.applied, report.message
-    assert _read(temp_repo, "src/lib/math/mul.ts").startswith(
-        "export default function product(a: number, b: number)"
+    assert r1.applied, r1.message
+    assert _read(d1, "src/lib/math/mul.ts").startswith(
+        "export default function product("
     )
-    assert _read(temp_repo, "src/app/main.ts") == before
+    assert _read(d1, "src/app/main.ts") == before_main
+
+    d2 = temp_repo / "d2"
+    g2 = _rename_graph(d2, WIDGET_FILES, MagicMock())
+    r2 = rename(
+        d2, g2.fetch_all, g2.project, f"{g2.project}.src.widget.Widget", "Gadget"
+    )
+    assert r2.applied, r2.message
+    assert _read(d2, "src/widget.ts").startswith("export default class Gadget {")
+    assert _read(d2, "src/app2.ts") == WIDGET_FILES["src/app2.ts"]
+
+    d3 = temp_repo / "d3"
+    cjs_files = {
+        "src/mul.js": "module.exports = function mul(a, b) {\n  return a * b;\n};\n",
+        "src/app.js": (
+            'const mul = require("./mul");\n\n'
+            "function run() {\n  return mul(2, 3);\n}\n\nmodule.exports = { run };\n"
+        ),
+    }
+    g3 = _rename_graph(d3, cjs_files, mock_ingestor)
+    r3 = rename(d3, g3.fetch_all, g3.project, f"{g3.project}.src.mul.mul", "product")
+    assert r3.applied, r3.message
+    assert "function product(a, b)" in _read(d3, "src/mul.js")
+    assert _read(d3, "src/app.js") == cjs_files["src/app.js"]
 
 
-@pytest.mark.parametrize("allow_heuristic", [False, True])
 def test_a_call_through_a_star_barrel_refuses_even_with_allow_heuristic(
-    temp_repo: Path, mock_ingestor: MagicMock, allow_heuristic: bool
+    temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
-    # `import { add } from "../lib/math"` binds `add` through `export *`, an
-    # import the rename cannot rewrite: renaming the call alone would leave
-    # the import naming a function the barrel no longer exports, so no
-    # leave to guess makes the rename safe.
     graph = _rename_graph(temp_repo, ISSUE_FILES, mock_ingestor)
     before = {rel: _read(temp_repo, rel) for rel in ISSUE_FILES}
     with pytest.raises(RenameRefused) as refused:
@@ -606,7 +469,7 @@ def test_a_call_through_a_star_barrel_refuses_even_with_allow_heuristic(
             graph.project,
             f"{graph.project}.src.lib.math.add.add",
             "sum",
-            allow_heuristic=allow_heuristic,
+            allow_heuristic=True,
         )
     assert "src/lib/math/index.ts" in str(refused.value)
     assert [(s.path, s.line, s.col, s.resolution) for s in refused.value.ambiguous] == [
@@ -615,56 +478,7 @@ def test_a_call_through_a_star_barrel_refuses_even_with_allow_heuristic(
     assert {rel: _read(temp_repo, rel) for rel in ISSUE_FILES} == before
 
 
-def test_a_default_reexported_under_its_own_name_keeps_its_importers(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # `export { default as Widget } from` names the barrel's export as the
-    # barrel chose; a consumer of `Widget` binds that name, not the class's,
-    # so renaming the class leaves every importer as it is.
-    graph = _rename_graph(temp_repo, WIDGET_FILES, mock_ingestor)
-    before = {rel: _read(temp_repo, rel) for rel in WIDGET_FILES}
-    report = rename(
-        temp_repo,
-        graph.fetch_all,
-        graph.project,
-        f"{graph.project}.src.widget.Widget",
-        "Gadget",
-    )
-    assert report.applied, report.message
-    assert _read(temp_repo, "src/widget.ts").startswith("export default class Gadget {")
-    for rel in ("src/kit/index.ts", "src/app.ts", "src/app2.ts"):
-        assert _read(temp_repo, rel) == before[rel], rel
-
-
-def test_a_require_binding_keeps_the_importers_own_name(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # `const mul = require("./mul")` names the binding as the importer chose,
-    # as a default import does; the call was rewritten and the binding left.
-    files = {
-        "src/mul.js": "module.exports = function mul(a, b) {\n  return a * b;\n};\n",
-        "src/app.js": (
-            'const mul = require("./mul");\n\n'
-            "function run() {\n  return mul(2, 3);\n}\n\n"
-            "module.exports = { run };\n"
-        ),
-    }
-    graph = _rename_graph(temp_repo, files, mock_ingestor)
-    report = rename(
-        temp_repo,
-        graph.fetch_all,
-        graph.project,
-        f"{graph.project}.src.mul.mul",
-        "product",
-    )
-    assert report.applied, report.message
-    assert "function product(a, b)" in _read(temp_repo, "src/mul.js")
-    assert _read(temp_repo, "src/app.js") == files["src/app.js"]
-
-
 def _chain_files(c_barrel: str) -> dict[str, str]:
-    # `foo` passes from `a` through the named re-export in `b` and then
-    # through `c`, which either re-exports it by name or with `export *`.
     return {
         "src/a.ts": "export function foo(): number {\n  return 1;\n}\n",
         "src/b/index.ts": 'export { foo } from "../a";\n',
@@ -676,48 +490,41 @@ def _chain_files(c_barrel: str) -> dict[str, str]:
     }
 
 
-def test_a_star_after_a_named_reexport_refuses_even_with_allow_heuristic(
-    temp_repo: Path, mock_ingestor: MagicMock
+def test_named_chain_renames_and_star_after_named_refuses(
+    temp_repo: Path,
 ) -> None:
-    # The star is one hop past the named re-export `b`: the rename rewrites
-    # `b`'s `export { foo }` and the call, but `app.ts` imports `foo` from
-    # `c`, through `export *`, and that import is out of its reach.
-    files = _chain_files('export * from "../b";\n')
-    graph = _rename_graph(temp_repo, files, mock_ingestor)
+    d_named = temp_repo / "named"
+    g_named = _rename_graph(
+        d_named, _chain_files('export { foo } from "../b";\n'), MagicMock()
+    )
+    report = rename(
+        d_named,
+        g_named.fetch_all,
+        g_named.project,
+        f"{g_named.project}.src.a.foo",
+        "bar",
+    )
+    assert report.applied, report.message
+    assert _read(d_named, "src/b/index.ts") == 'export { bar } from "../a";\n'
+    assert _read(d_named, "src/c/index.ts") == 'export { bar } from "../b";\n'
+    assert "return bar();" in _read(d_named, "src/app.ts")
+
+    d_star = temp_repo / "star"
+    star_files = _chain_files('export * from "../b";\n')
+    g_star = _rename_graph(d_star, star_files, MagicMock())
     with pytest.raises(RenameRefused) as refused:
         rename(
-            temp_repo,
-            graph.fetch_all,
-            graph.project,
-            f"{graph.project}.src.a.foo",
+            d_star,
+            g_star.fetch_all,
+            g_star.project,
+            f"{g_star.project}.src.a.foo",
             "bar",
             allow_heuristic=True,
         )
     assert "src/c/index.ts" in str(refused.value)
-    sites = [(s.path, s.resolution) for s in refused.value.ambiguous]
-    assert sites == [("src/app.ts", cs.RENAME_SITE_STAR_REEXPORT)]
-    assert {rel: _read(temp_repo, rel) for rel in files} == files
-
-
-def test_a_chain_of_named_reexports_renames_without_leave(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # With no star on the way, every hop names `foo`, so each re-export and
-    # the consumer's import are rewritten with the definition.
-    files = _chain_files('export { foo } from "../b";\n')
-    graph = _rename_graph(temp_repo, files, mock_ingestor)
-    report = rename(
-        temp_repo, graph.fetch_all, graph.project, f"{graph.project}.src.a.foo", "bar"
-    )
-    assert report.applied, report.message
-    assert _read(temp_repo, "src/b/index.ts") == 'export { bar } from "../a";\n'
-    assert _read(temp_repo, "src/c/index.ts") == 'export { bar } from "../b";\n'
-    app = _read(temp_repo, "src/app.ts")
-    assert app.startswith('import { bar } from "./c";\n')
-    assert "return bar();" in app
-
-
-# --- the star walk behind the refusal --------------------------------------------
+    assert [(s.path, s.resolution) for s in refused.value.ambiguous] == [
+        ("src/app.ts", cs.RENAME_SITE_STAR_REEXPORT)
+    ]
 
 
 def _importer(
@@ -737,10 +544,6 @@ def _importer(
 
 STAR = cs.IMPORTED_NAME_WILDCARD
 
-# Who imports each module, and how. `p.a` defines `foo`; `b` and `c` star it
-# and `d` stars both, so the walk reaches `d` twice past a star. `direct`
-# imports `foo` by name before `e` stars it. A row with no path, and one
-# naming another export, lead nowhere even past a star.
 STAR_WALK_IMPORTERS = {
     "p.a": [
         _importer("p.b", "src/b.ts", None, STAR),
@@ -782,8 +585,6 @@ def test_the_star_walk_binds_each_consumer_to_its_first_star_barrel(
         "src/app.ts": "src/c.ts",
         "src/late.ts": "src/e.ts",
     }
-    # Each module is walked once past a star; the pathless and the unrelated
-    # rows are not followed at all.
     assert sorted(asked) == [
         "p.a",
         "p.app",

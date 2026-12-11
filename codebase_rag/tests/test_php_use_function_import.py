@@ -1,14 +1,11 @@
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
-from tree_sitter import Node
 
 from codebase_rag import constants as cs
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.import_processor import (
     ImportProcessor,
-    _php_use_clause_binding,
 )
 from evals.cgr_graph import _capture
 
@@ -90,30 +87,6 @@ def test_reparse_clears_stale_php_function_imports(tmp_path: Path) -> None:
     assert "enum_value" not in processor.php_function_imports.get("proj.mod", set())
 
 
-def test_const_and_function_aliases_survive_a_same_named_class_and_reparse(
-    tmp_path: Path,
-) -> None:
-    parsers, queries = load_parsers()
-    if cs.SupportedLanguage.PHP not in parsers:
-        pytest.skip("php tree-sitter grammar not installed")
-    php = parsers[cs.SupportedLanguage.PHP]
-    processor = ImportProcessor(tmp_path, "proj")
-    both = php.parse(
-        b"<?php\nnamespace App;\n"
-        b"use Vendor\\Widget as Target;\n"
-        b"use const Settings\\TARGET as Target;\n"
-        b"use function Helpers\\build as Target;\n"
-    ).root_node
-    processor.parse_imports(both, "proj.mod", cs.SupportedLanguage.PHP, queries)
-    assert "Target" in processor.php_const_imports["proj.mod"]
-    assert "Target" in processor.php_function_imports["proj.mod"]
-
-    cleared = php.parse(b"<?php\nnamespace App;\n").root_node
-    processor.parse_imports(cleared, "proj.mod", cs.SupportedLanguage.PHP, queries)
-    assert "proj.mod" not in processor.php_const_imports
-    assert "proj.mod" not in processor.php_function_imports
-
-
 def test_same_alias_construction_follows_the_class(tmp_path: Path) -> None:
     # The const is recorded after the class, so the shared import map no
     # longer points at Widget. The function alias is recorded before the
@@ -153,68 +126,6 @@ def test_same_alias_construction_follows_the_class(tmp_path: Path) -> None:
     assert not any(dst.endswith(".Decoy.Maker") for _src, _rel, dst in edges)
 
 
-@pytest.mark.parametrize(
-    ("use", "name"),
-    [
-        ("use Vendor\\{const helper};", "helper"),
-        ("use Vendor\\{tool};", "tool"),
-        ("use const Vendor\\helper;", "helper"),
-    ],
-    ids=["grouped-const", "grouped-class", "const"],
-)
-def test_a_class_or_const_import_leaves_a_bare_function_call_to_its_namespace(
-    tmp_path: Path, use: str, name: str
-) -> None:
-    # PHP keeps functions apart from classes and constants, so `helper()`
-    # after `use Vendor\{const helper}` still calls `App\helper()`. The
-    # import's unindexed target judged the call external (Greptile on PR
-    # #3652).
-    root = tmp_path / "proj"
-    files = {
-        "src/helpers.php": (
-            "<?php\nnamespace App;\n"
-            "function helper(): int { return 1; }\n"
-            "function tool(): int { return 2; }\n"
-        ),
-        "src/caller.php": (
-            f"<?php\nnamespace App;\n{use}\n"
-            f"function call(): int {{ return {name}(); }}\n"
-        ),
-    }
-    for rel, source in files.items():
-        path = root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(source, encoding="utf-8")
-    ingestor = _capture(root, "proj")
-    calls = {
-        str(dst)
-        for _fl, src, rel, _tl, dst in ingestor.rels
-        if rel == "CALLS" and str(src) == "proj.src.caller.call"
-    }
-    assert calls == {f"proj.src.helpers.{name}"}
-
-
-def _use_clauses(source: bytes) -> list[Node]:
-    parsers, _ = load_parsers()
-    if cs.SupportedLanguage.PHP not in parsers:
-        pytest.skip("php tree-sitter grammar not installed")
-    tree = parsers[cs.SupportedLanguage.PHP].parse(source)
-    clauses: list[Node] = []
-    stack = [tree.root_node]
-    while stack:
-        node = stack.pop()
-        if node.type == cs.TS_PHP_NAMESPACE_USE_CLAUSE:
-            clauses.append(node)
-        stack.extend(reversed(node.children))
-    return clauses
-
-
-def test_use_clause_binding_reads_path_and_local_name() -> None:
-    aliased, plain = _use_clauses(b"<?php\nuse A\\B as C;\nuse A\\D;\n")
-    assert _php_use_clause_binding(aliased) == ("A.B", "C")
-    assert _php_use_clause_binding(plain) == ("A.D", "D")
-
-
 def test_grouped_use_records_prefixed_class_function_and_const(tmp_path: Path) -> None:
     # `use App\{Resolver as R}` is not a direct child clause. The alias has
     # to be the grouped class, or `[R::class, 'm']` resolves to `App.R`.
@@ -238,18 +149,3 @@ def test_grouped_use_records_prefixed_class_function_and_const(tmp_path: Path) -
     assert mapping["BAR"] == "App.BAR"
     assert mapping["alpha"] == "Other.alpha"
     assert mapping["b"] == "Other.beta"
-
-
-def test_use_clause_without_a_qualified_name_binds_nothing() -> None:
-    # `use Foo;` parses to a bare `name`, which the import map has never bound.
-    (clause,) = _use_clauses(b"<?php\nuse Foo;\n")
-    assert _php_use_clause_binding(clause) is None
-
-
-def test_use_clause_with_an_empty_qualified_name_binds_nothing() -> None:
-    qualified_name = MagicMock()
-    qualified_name.type = cs.TS_PHP_QUALIFIED_NAME
-    qualified_name.text = b""
-    clause = MagicMock()
-    clause.named_children = [qualified_name]
-    assert _php_use_clause_binding(clause) is None

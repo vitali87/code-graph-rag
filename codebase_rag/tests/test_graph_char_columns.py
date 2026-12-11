@@ -142,69 +142,61 @@ def _sites(rows: list[dict]) -> list[tuple[int, int | None, int, int | None]]:
 # --- the reported bug -------------------------------------------------------------
 
 
-def test_cli_callers_answer_the_character_column_beside_the_byte_column(
+async def test_cli_and_mcp_callers_callees_importers_and_reexports_char_columns(
     temp_repo: Path,
 ) -> None:
-    store = _store(temp_repo, {"greet.py": GREET_PY})
-    rows = _cli(store, temp_repo, "callers", LABEL)
-    assert [(r["line"], r["col"], r[cs.KEY_COL_CHAR]) for r in rows] == [
+    greet_root = temp_repo / "greet_only"
+    greet_root.mkdir()
+    store = _store(greet_root, {"greet.py": GREET_PY})
+
+    cli_callers = _cli(store, greet_root, "callers", LABEL)
+    assert [(r["line"], r["col"], r[cs.KEY_COL_CHAR]) for r in cli_callers] == [
         (6, 28, 22),
         (6, 49, 39),
     ]
     raw = GREET_LINE.encode()
-    for row in rows:
-        # The byte columns slice the bytes and the character columns the
-        # `str` to the same call.
+    for row in cli_callers:
         call = raw[row["col"] : row["end_col"]].decode()
         assert call.startswith("label(")
         assert GREET_LINE[row[cs.KEY_COL_CHAR] : row[cs.KEY_END_COL_CHAR]] == call
 
+    assert _sites(_cli(store, greet_root, "callees", GREET)) == [
+        (28, 22, 43, 34),
+        (49, 39, 66, 52),
+    ]
 
-def test_cli_callees_answer_the_character_columns_too(temp_repo: Path) -> None:
-    store = _store(temp_repo, {"greet.py": GREET_PY})
-    rows = _cli(store, temp_repo, "callees", GREET)
-    assert _sites(rows) == [(28, 22, 43, 34), (49, 39, 66, 52)]
-
-
-async def test_mcp_callers_answer_the_character_columns_too(temp_repo: Path) -> None:
-    store = _store(temp_repo, {"greet.py": GREET_PY})
-    rows = await _registry(store, temp_repo).callers(LABEL, project=P)
-    assert isinstance(rows, list), rows
-    assert _sites(rows) == [(28, 22, 43, 34), (49, 39, 66, 52)]
-    # Beside its byte column, the order a client reads the row in.
-    keys = list(rows[0])
+    mcp_callers = await _registry(store, greet_root).callers(LABEL, project=P)
+    assert isinstance(mcp_callers, list)
+    assert _sites(mcp_callers) == [(28, 22, 43, 34), (49, 39, 66, 52)]
+    keys = list(mcp_callers[0])
     assert keys[keys.index("col") + 1] == cs.KEY_COL_CHAR
     assert keys[keys.index("end_col") + 1] == cs.KEY_END_COL_CHAR
 
-
-async def test_cli_and_mcp_importers_answer_the_character_columns(
-    temp_repo: Path,
-) -> None:
-    store = _store(temp_repo, {"greet.py": GREET_PY, "main.py": MAIN_PY})
+    imp_root = temp_repo / "with_main"
+    imp_root.mkdir()
+    imp_store = _store(imp_root, {"greet.py": GREET_PY, "main.py": MAIN_PY})
     prefix = 'GRUSS = "Grüße"; '
     for rows in (
-        _cli(store, temp_repo, "importers", f"{P}.greet"),
-        await _registry(store, temp_repo).importers(f"{P}.greet", project=P),
+        _cli(imp_store, imp_root, "importers", f"{P}.greet"),
+        await _registry(imp_store, imp_root).importers(f"{P}.greet", project=P),
     ):
         assert [
             (r["module"], r["col"], r[cs.KEY_COL_CHAR], r[cs.KEY_END_COL_CHAR])
             for r in rows
         ] == [(f"{P}.main", len(prefix.encode()), len(prefix), len(MAIN_LINE))]
 
-
-async def test_importers_through_reexports_answer_them_on_every_via_row(
-    temp_repo: Path,
-) -> None:
-    store = _store(temp_repo, REEXPORT)
+    re_root = temp_repo / "reexport"
+    re_root.mkdir()
+    re_store = _store(re_root, REEXPORT)
     facade = (FACADE_LINE.index("from"), len(FACADE_LINE))
     app = (APP_LINE.index("from"), len(APP_LINE))
     for rows in (
-        _cli(store, temp_repo, "importers", f"{P}.pkg.greet", "--through-reexports"),
-        await _registry(store, temp_repo).importers(
+        _cli(re_store, re_root, "importers", f"{P}.pkg.greet", "--through-reexports"),
+        await _registry(re_store, re_root).importers(
             f"{P}.pkg.greet", project=P, through_reexports=True
         ),
     ):
-        assert isinstance(rows, list), rows
+        assert isinstance(rows, list)
         assert [
             (
                 r["module"],
@@ -236,11 +228,9 @@ def _fake_delombok(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(java_lombok, "_run_delombok", expand)
 
 
-def test_a_source_parsed_from_its_delombok_expansion_gets_no_character_columns(
+def test_lombok_delombok_sources_omit_char_columns(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The byte columns count the expansion; read against the checked-in
-    line they gave a plausible but wrong character column (Codex review)."""
     _fake_delombok(monkeypatch)
     store = _store(temp_repo, {"pom.xml": LOMBOK_POM, GREETER: GREETER_RAW})
     label = graph_query.resolve(_fetch(store), P, "Greeter.label")[0]
@@ -251,84 +241,48 @@ def test_a_source_parsed_from_its_delombok_expansion_gets_no_character_columns(
     assert len(rows) == 2
     assert all(cs.KEY_COL_CHAR not in r and cs.KEY_END_COL_CHAR not in r for r in rows)
 
-
-@pytest.mark.parametrize(("pom", "converted"), [(PLAIN_POM, True), (LOMBOK_POM, False)])
-def test_only_a_lombok_builds_java_sources_are_left_unconverted(
-    temp_repo: Path, pom: str, converted: bool
-) -> None:
-    """Whether delombok ran for the index is not known here (java and the
-    jar may be on another machine), so a Lombok build's sources are left
-    out whether or not this machine could expand them."""
-    (temp_repo / GREETER).parent.mkdir(parents=True)
-    (temp_repo / GREETER).write_text(GREETER_RAW, encoding="utf-8", newline="\n")
-    (temp_repo / "pom.xml").write_text(pom, encoding="utf-8", newline="\n")
+    # Plain Java pom converts columns; Lombok pom omits them.
     col = GREETER_LINE.index("label(s)")
-    expected = col if converted else None
-    assert CharColumns(temp_repo).at(GREETER, 6, len(GREETER_LINE[:col].encode())) == (
-        expected
+    byte_col = len(GREETER_LINE[:col].encode())
+    for idx, (pom, expected) in enumerate(((PLAIN_POM, col), (LOMBOK_POM, None))):
+        sub = temp_repo / f"pom_{idx}"
+        (sub / GREETER).parent.mkdir(parents=True)
+        (sub / GREETER).write_text(GREETER_RAW, encoding="utf-8", newline="\n")
+        (sub / "pom.xml").write_text(pom, encoding="utf-8", newline="\n")
+        assert CharColumns(sub).at(GREETER, 6, byte_col) == expected
+
+
+def test_ascii_missing_other_checkout_no_root_and_single_read(
+    temp_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ASCII line has identical byte and char columns.
+    ascii_root = tmp_path / "ascii"
+    ascii_root.mkdir()
+    ascii_store = _store(ascii_root, {"greet.py": ASCII_PY})
+    ascii_rows = _cli(ascii_store, ascii_root, "callers", LABEL)
+    assert len(ascii_rows) == 2
+    assert all(
+        r[cs.KEY_COL_CHAR] == r["col"] and r[cs.KEY_END_COL_CHAR] == r["end_col"]
+        for r in ascii_rows
     )
 
-
-# --- what must not change ---------------------------------------------------------
-
-
-def test_an_ascii_line_has_the_same_character_and_byte_columns(
-    temp_repo: Path,
-) -> None:
-    store = _store(temp_repo, {"greet.py": ASCII_PY})
-    rows = _cli(store, temp_repo, "callers", LABEL)
-    assert len(rows) == 2
-    for row in rows:
-        assert row[cs.KEY_COL_CHAR] == row["col"]
-        assert row[cs.KEY_END_COL_CHAR] == row["end_col"]
-
-
-def test_a_file_that_cannot_be_read_leaves_the_character_columns_out(
-    temp_repo: Path,
-) -> None:
-    store = _store(temp_repo, {"greet.py": GREET_PY})
-    (temp_repo / "greet.py").unlink()
-    rows = _cli(store, temp_repo, "callers", LABEL)
-    assert [(r["col"], r["end_col"]) for r in rows] == [(28, 43), (49, 66)]
-    assert all(cs.KEY_COL_CHAR not in r and cs.KEY_END_COL_CHAR not in r for r in rows)
-
-
-def test_another_checkout_is_not_read_for_the_character_columns(
-    temp_repo: Path, tmp_path: Path
-) -> None:
-    """A repository the project was not indexed from may hold a file at the
-    same path with other text; its columns would be a guess."""
-    store = _store(temp_repo, {"greet.py": GREET_PY})
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    (elsewhere / "greet.py").write_text(ASCII_PY, encoding="utf-8", newline="\n")
-    rows = _cli(store, elsewhere, "callers", LABEL)
-    assert [r["col"] for r in rows] == [28, 49]
-    assert all(cs.KEY_COL_CHAR not in r for r in rows)
-
-
-def test_the_graph_readers_answer_no_character_columns_without_a_root(
-    temp_repo: Path,
-) -> None:
-    """`rename`, `move` and `cgr check` read the same rows for their byte
-    columns and pass no root."""
-    store = _store(temp_repo, {"greet.py": GREET_PY, "main.py": MAIN_PY})
+    greet_root = temp_repo / "greet_only"
+    greet_root.mkdir()
+    store = _store(greet_root, {"greet.py": GREET_PY})
     fetch = _fetch(store)
+
+    imp_root = temp_repo / "with_main"
+    imp_root.mkdir()
+    imp_fetch = _fetch(_store(imp_root, {"greet.py": GREET_PY, "main.py": MAIN_PY}))
+
+    # Without repo_root, graph_query omits character columns.
     for rows in (
         graph_query.callers(fetch, P, LABEL),
-        graph_query.importers(fetch, P, f"{P}.greet"),
+        graph_query.importers(imp_fetch, P, f"{P}.greet"),
     ):
-        assert rows
-        assert all(cs.KEY_COL_CHAR not in r for r in rows)
+        assert rows and all(cs.KEY_COL_CHAR not in r for r in rows)
 
-
-# --- the conversion -----------------------------------------------------------------
-
-
-def test_each_file_is_read_once_per_answer(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = _store(temp_repo, {"greet.py": GREET_PY})
+    # Each file is read only once per answer.
     reads: list[Path] = []
     read_bytes = Path.read_bytes
 
@@ -337,18 +291,39 @@ def test_each_file_is_read_once_per_answer(
         return read_bytes(self)
 
     monkeypatch.setattr(Path, "read_bytes", counting)
-    rows = graph_query.callers(_fetch(store), P, LABEL, repo_root=temp_repo)
-    assert [r[cs.KEY_COL_CHAR] for r in rows] == [22, 39]
+    counted = graph_query.callers(fetch, P, LABEL, repo_root=greet_root)
+    assert [r[cs.KEY_COL_CHAR] for r in counted] == [22, 39]
     assert [p.name for p in reads] == ["greet.py"]
+    monkeypatch.undo()
+
+    # Another checkout is not read for char columns.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "greet.py").write_text(ASCII_PY, encoding="utf-8", newline="\n")
+    other_rows = _cli(store, elsewhere, "callers", LABEL)
+    assert [r["col"] for r in other_rows] == [28, 49]
+    assert all(cs.KEY_COL_CHAR not in r for r in other_rows)
+
+    # Unreadable/deleted file omits char columns while keeping byte columns.
+    (greet_root / "greet.py").unlink()
+    missing_rows = _cli(store, greet_root, "callers", LABEL)
+    assert [(r["col"], r["end_col"]) for r in missing_rows] == [(28, 43), (49, 66)]
+    assert all(
+        cs.KEY_COL_CHAR not in r and cs.KEY_END_COL_CHAR not in r for r in missing_rows
+    )
 
 
-@pytest.mark.parametrize(
-    ("line", "col", "expected"),
-    [
+def test_char_columns_bounds_crlf_roots_and_declared_encoding(temp_repo: Path) -> None:
+    root = temp_repo / "repo"
+    root.mkdir()
+    (root / "greet.py").write_text(GREET_PY, encoding="utf-8", newline="\n")
+    (temp_repo / "outside.py").write_text(GREET_PY, encoding="utf-8", newline="\n")
+    cols = CharColumns(root)
+
+    for line, col, expected in (
         (6, 28, 22),
         (6, 0, 0),
         (6, len(GREET_LINE.encode()), len(GREET_LINE)),
-        # Inside the two bytes of `П`: no character starts there.
         (6, 14, None),
         (6, len(GREET_LINE.encode()) + 1, None),
         (0, 0, None),
@@ -356,51 +331,24 @@ def test_each_file_is_read_once_per_answer(
         (6, -1, None),
         (6, None, None),
         (None, 0, None),
-    ],
-)
-def test_a_position_off_the_line_or_inside_a_character_answers_nothing(
-    temp_repo: Path, line: int | None, col: int | None, expected: int | None
-) -> None:
-    (temp_repo / "greet.py").write_text(GREET_PY, encoding="utf-8", newline="\n")
-    assert CharColumns(temp_repo).at("greet.py", line, col) == expected
+    ):
+        assert cols.at("greet.py", line, col) == expected, (line, col)
 
-
-def test_a_crlf_line_keeps_its_carriage_return_as_tree_sitter_does(
-    temp_repo: Path,
-) -> None:
-    # Tree-sitter breaks lines on `\n` alone, so on a CRLF line the `\r` is
-    # the line's last character and the column after it is the line's end.
-    (temp_repo / "crlf.py").write_bytes("s = 'П'\r\nt = 1\r\n".encode())
-    columns = CharColumns(temp_repo)
-    first = "s = 'П'\r"
-    assert columns.at("crlf.py", 1, len("s = 'П".encode())) == len("s = 'П")
-    assert columns.at("crlf.py", 1, len(first.encode())) == len(first)
-    assert columns.at("crlf.py", 1, len(first.encode()) + 1) is None
-    assert columns.at("crlf.py", 2, 4) == 4
-
-
-def test_no_root_a_missing_file_or_a_path_outside_the_root_answers_nothing(
-    temp_repo: Path,
-) -> None:
-    root = temp_repo / "repo"
-    root.mkdir()
-    (root / "greet.py").write_text(GREET_PY, encoding="utf-8", newline="\n")
-    (temp_repo / "outside.py").write_text(GREET_PY, encoding="utf-8", newline="\n")
-    assert CharColumns(root).at("greet.py", 6, 28) == 22
     assert CharColumns(None).at("greet.py", 6, 28) is None
-    assert CharColumns(root).at("missing.py", 6, 28) is None
-    assert CharColumns(root).at(None, 6, 28) is None
-    assert CharColumns(root).at("../outside.py", 6, 28) is None
+    assert cols.at("missing.py", 6, 28) is None
+    assert cols.at(None, 6, 28) is None
+    assert cols.at("../outside.py", 6, 28) is None
 
+    # CRLF keeps `\r` on the line as tree-sitter does.
+    (root / "crlf.py").write_bytes("s = 'П'\r\nt = 1\r\n".encode())
+    first = "s = 'П'\r"
+    assert cols.at("crlf.py", 1, len("s = 'П".encode())) == len("s = 'П")
+    assert cols.at("crlf.py", 1, len(first.encode())) == len(first)
+    assert cols.at("crlf.py", 1, len(first.encode()) + 1) is None
+    assert cols.at("crlf.py", 2, 4) == 4
 
-def test_a_declared_encoding_is_read_as_the_indexer_parsed_it(
-    temp_repo: Path,
-) -> None:
-    """A latin-1 `é` is one byte on disk and two in the UTF-8 text the
-    grammar parsed, which is what the byte column counts (issue #2901)."""
-    (temp_repo / "m.py").write_bytes(
+    # Declared non-UTF-8 encoding is read via the UTF-8 decoded form the indexer parsed.
+    (root / "m.py").write_bytes(
         '# -*- coding: latin-1 -*-\ns = "é"; f()\n'.encode("latin-1")
     )
-    assert CharColumns(temp_repo).at("m.py", 2, len('s = "é"; '.encode())) == len(
-        's = "é"; '
-    )
+    assert cols.at("m.py", 2, len('s = "é"; '.encode())) == len('s = "é"; ')

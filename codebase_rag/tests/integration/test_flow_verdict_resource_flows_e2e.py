@@ -144,90 +144,78 @@ def services(ingestor: MemgraphIngestor, tmp_path: Path) -> MemgraphIngestor:
     return _services(ingestor, tmp_path, SERVER)
 
 
-def test_an_env_value_printed_is_a_flow_to_stdout(notify: MemgraphIngestor) -> None:
-    result = flow_reachability_verdict(notify.fetch_all, "notify", SLACK, STDOUT)
+def test_intra_project_resource_and_function_flows(notify: MemgraphIngestor) -> None:
+    res_env = flow_reachability_verdict(notify.fetch_all, "notify", SLACK, STDOUT)
+    assert res_env.verdict == FLOW_VERDICT_FOUND and res_env.path == (SLACK, STDOUT)
 
-    assert result.verdict == FLOW_VERDICT_FOUND
-    assert result.path == (SLACK, STDOUT)
+    for fn in ("notify.app.notify", "notify.app.send", "notify.app.hello"):
+        res_fn = flow_reachability_verdict(notify.fetch_all, "notify", fn, STDOUT)
+        assert res_fn.verdict == FLOW_VERDICT_FOUND and res_fn.path == (fn, STDOUT)
+
+    f2f = flow_reachability_verdict(
+        notify.fetch_all, "notify", "notify.app.notify", "notify.app.send"
+    )
+    assert f2f.verdict == FLOW_VERDICT_FOUND
+    assert f2f.path == ("notify.app.notify", "notify.app.send")
 
 
-def test_a_function_that_prints_a_value_flows_to_stdout(
-    notify: MemgraphIngestor,
+def test_negative_and_unknown_intra_project_verdicts(
+    notify: MemgraphIngestor, tmp_path: Path
 ) -> None:
-    result = flow_reachability_verdict(
-        notify.fetch_all, "notify", "notify.app.notify", STDOUT
+    unknown = flow_reachability_verdict(
+        notify.fetch_all, "notify", SLACK, "notify.app.notify"
+    )
+    assert unknown.verdict == FLOW_VERDICT_UNKNOWN
+    assert unknown.gaps == ("notify.app.notify",)
+
+    assert (
+        flow_reachability_verdict(notify.fetch_all, "notify", OTHER, STDOUT).verdict
+        == FLOW_VERDICT_NO_FLOW
+    )
+    assert (
+        flow_reachability_verdict(
+            notify.fetch_all, "notify", "notify.app.quiet", STDOUT
+        ).verdict
+        == FLOW_VERDICT_NO_FLOW
     )
 
-    assert result.verdict == FLOW_VERDICT_FOUND
-    assert result.path == ("notify.app.notify", STDOUT)
+    _index(notify, _project(tmp_path, "solo", "solo.py", "x = 1\n"), "solo")
+    assert (
+        flow_reachability_verdict(notify.fetch_all, "solo", SLACK, STDOUT).verdict
+        == FLOW_VERDICT_NO_FLOW
+    )
 
 
-@pytest.mark.parametrize(
-    "function",
-    ["notify.app.send", "notify.app.hello"],
-    ids=["a-parameter-it-prints", "a-literal-it-prints"],
-)
-def test_a_function_reaches_the_sink_its_own_body_writes(
-    notify: MemgraphIngestor, function: str
-) -> None:
-    # `send` prints the value `notify` read, so the resource flow is
-    # `notify`'s; `hello` prints a literal, which makes no flow at all (bot
-    # review on PR #2762).
-    result = flow_reachability_verdict(notify.fetch_all, "notify", function, STDOUT)
-
-    assert result.verdict == FLOW_VERDICT_FOUND
-    assert result.path == (function, STDOUT)
-
-
-@pytest.mark.parametrize("source", [CLIENT_TOKEN, "client.client.push_plain"])
-@pytest.mark.parametrize(
-    "server",
-    [SERVER, SERVER_OK],
-    ids=["the-handler-prints-its-request", "the-handler-prints-a-constant"],
-)
 def test_what_a_handler_prints_is_unknown_for_the_value_sent_to_it(
-    ingestor: MemgraphIngestor, tmp_path: Path, source: str, server: str
-) -> None:
-    # The graph records that `create_item` writes STDOUT, not what it
-    # writes: printing "ok" and printing the request leave the same edge.
-    # So neither is FOUND, and neither is a verified absence (CodeRabbit
-    # review on PR #2762).
-    services = _services(ingestor, tmp_path, server)
-
-    result = flow_reachability_verdict(services.fetch_all, "client", source, STDOUT)
-
-    assert result.verdict == FLOW_VERDICT_UNKNOWN
-    assert result.path == ()
-    assert result.gaps == (HANDLER,)
-
-
-def test_a_client_function_reaches_the_handler_of_another_service(
     services: MemgraphIngestor,
 ) -> None:
-    result = flow_reachability_verdict(
-        services.fetch_all,
-        "client",
-        "client.client.push_plain",
-        HANDLER,
-    )
+    for source in (CLIENT_TOKEN, "client.client.push_plain"):
+        result = flow_reachability_verdict(services.fetch_all, "client", source, STDOUT)
+        assert result.verdict == FLOW_VERDICT_UNKNOWN
+        assert result.path == ()
+        assert result.gaps == (HANDLER,)
 
-    assert result.verdict == FLOW_VERDICT_FOUND
-    assert result.path == (
-        "client.client.push_plain",
-        NETWORK,
-        HANDLER,
+
+def test_cross_service_client_and_env_reach_remote_handler(
+    services: MemgraphIngestor,
+) -> None:
+    fn_res = flow_reachability_verdict(
+        services.fetch_all, "client", "client.client.push_plain", HANDLER
     )
-    assert result.remote_hops == ((NETWORK, HANDLER),)
+    assert fn_res.verdict == FLOW_VERDICT_FOUND
+    assert fn_res.path == ("client.client.push_plain", NETWORK, HANDLER)
+    assert fn_res.remote_hops == ((NETWORK, HANDLER),)
+
+    env_res = flow_reachability_verdict(
+        services.fetch_all, "client", CLIENT_TOKEN, HANDLER
+    )
+    assert env_res.verdict == FLOW_VERDICT_FOUND
+    assert env_res.path == (CLIENT_TOKEN, NETWORK, HANDLER)
 
 
 def test_a_function_reaches_a_handler_through_the_function_that_posts_it(
     ingestor: MemgraphIngestor, tmp_path: Path
 ) -> None:
-    # A question between two functions goes on from every function the walk
-    # reaches: from `caller`, which `build` returns into, through the
-    # NETWORK resource it writes. Taking writes only from the source stopped
-    # at `caller` and answered NO_FLOW with full coverage, a false absence
-    # (Greptile review on PR #2762).
     services = _services(ingestor, tmp_path, SERVER, CLIENT_RELAY)
 
     result = flow_reachability_verdict(
@@ -244,66 +232,12 @@ def test_a_function_reaches_a_handler_through_the_function_that_posts_it(
     assert result.remote_hops == ((NETWORK, HANDLER),)
 
 
-def test_a_client_env_value_reaches_the_handler_of_another_service(
-    services: MemgraphIngestor,
+def test_handler_printing_constant_is_also_unknown(
+    ingestor: MemgraphIngestor, tmp_path: Path
 ) -> None:
+    services = _services(ingestor, tmp_path, SERVER_OK)
     result = flow_reachability_verdict(
-        services.fetch_all, "client", CLIENT_TOKEN, HANDLER
+        services.fetch_all, "client", CLIENT_TOKEN, STDOUT
     )
-
-    assert result.verdict == FLOW_VERDICT_FOUND
-    assert result.path == (CLIENT_TOKEN, NETWORK, HANDLER)
-
-
-def test_an_env_value_asked_about_the_function_reading_it_is_unknown(
-    notify: MemgraphIngestor,
-) -> None:
-    # `notify` reads SLACK_TOKEN, but no edge links a resource to the code
-    # that reads it: NO_FLOW would be a verified absence that is not one
-    # (CodeRabbit review on PR #2762).
-    result = flow_reachability_verdict(
-        notify.fetch_all, "notify", SLACK, "notify.app.notify"
-    )
-
     assert result.verdict == FLOW_VERDICT_UNKNOWN
-    assert result.gaps == ("notify.app.notify",)
-
-
-# Negative: what must not change.
-
-
-def test_a_function_to_function_flow_is_still_found(notify: MemgraphIngestor) -> None:
-    result = flow_reachability_verdict(
-        notify.fetch_all, "notify", "notify.app.notify", "notify.app.send"
-    )
-
-    assert result.verdict == FLOW_VERDICT_FOUND
-    assert result.path == ("notify.app.notify", "notify.app.send")
-
-
-def test_an_env_value_that_is_never_written_has_no_flow(
-    notify: MemgraphIngestor,
-) -> None:
-    result = flow_reachability_verdict(notify.fetch_all, "notify", OTHER, STDOUT)
-
-    assert result.verdict == FLOW_VERDICT_NO_FLOW
-
-
-def test_a_function_that_writes_nothing_has_no_flow_to_stdout(
-    notify: MemgraphIngestor,
-) -> None:
-    result = flow_reachability_verdict(
-        notify.fetch_all, "notify", "notify.app.quiet", STDOUT
-    )
-
-    assert result.verdict == FLOW_VERDICT_NO_FLOW
-
-
-def test_another_projects_leak_is_not_this_projects_flow(
-    notify: MemgraphIngestor, tmp_path: Path
-) -> None:
-    _index(notify, _project(tmp_path, "solo", "solo.py", "x = 1\n"), "solo")
-
-    result = flow_reachability_verdict(notify.fetch_all, "solo", SLACK, STDOUT)
-
-    assert result.verdict == FLOW_VERDICT_NO_FLOW
+    assert result.gaps == (HANDLER,)

@@ -1,12 +1,8 @@
-"""`new (X)(...)` and `new (X as T)(...)` construct `X`, as `new X(...)` does.
-
-The `new` handler read the constructor sub-expression as written, so a
-parenthesised or cast constructor (`new (Internals as any)(def)` in zod's
-core) named nothing: no CALLS or INSTANTIATES edge, and `Internals` was
-reported as dead code (issue #2874).
-"""
+"""`new (X)(...)` and `new (X as T)(...)` construct `X`, as `new X(...)` does (#2874)."""
 
 from __future__ import annotations
+
+from pathlib import Path
 
 import pytest
 
@@ -44,15 +40,16 @@ export function jsParen(def) { return new (Legacy)(def); }
 """
 
 
-@pytest.fixture(scope="module")
-def edges(tmp_path_factory: pytest.TempPathFactory) -> set[tuple[str, str]]:
-    root = tmp_path_factory.mktemp("tsnew") / "tsnew"
-    root.mkdir()
-    (root / "m.ts").write_text(_M_TS, encoding="utf-8")
-    (root / "legacy.js").write_text(_M_JS, encoding="utf-8")
+def test_parenthesized_and_cast_new_expressions_construct_target_and_respect_boundaries(
+    tmp_path: Path,
+) -> None:
     parsers, queries = load_parsers()
     if cs.SupportedLanguage.TS not in parsers:
         pytest.skip("typescript parser not available")
+    root = tmp_path / "tsnew"
+    root.mkdir()
+    (root / "m.ts").write_text(_M_TS, encoding="utf-8")
+    (root / "legacy.js").write_text(_M_JS, encoding="utf-8")
     store = _StatefulIngestor()
     GraphUpdater(
         ingestor=store,
@@ -61,42 +58,22 @@ def edges(tmp_path_factory: pytest.TempPathFactory) -> set[tuple[str, str]]:
         queries=queries,
         project_name="tsnew",
     ).run(force=True)
-    return {(str(e[1]), str(e[4])) for e in store.keyed_edges if e[2] in _LINKS}
+    edges = {(str(e[1]), str(e[4])) for e in store.keyed_edges if e[2] in _LINKS}
 
+    for caller in (
+        "plainNew",
+        "parenNew",
+        "castNew",
+        "satisfiesNew",
+        "nonNullNew",
+        "nestedNew",
+    ):
+        assert (f"tsnew.m.{caller}", "tsnew.m.Ctor") in edges, caller
 
-@pytest.mark.parametrize(
-    "caller",
-    ["plainNew", "parenNew", "castNew", "satisfiesNew", "nonNullNew", "nestedNew"],
-)
-def test_every_spelling_constructs_ctor(
-    edges: set[tuple[str, str]], caller: str
-) -> None:
-    assert (f"tsnew.m.{caller}", "tsnew.m.Ctor") in edges, sorted(edges)
-
-
-def test_a_cast_member_constructor_is_reached(edges: set[tuple[str, str]]) -> None:
-    targets = {t for c, t in edges if c == "tsnew.m.memberNew"}
-    assert any(t.endswith("Inner") for t in targets), sorted(edges)
-
-
-def test_a_cast_construction_types_its_receiver(edges: set[tuple[str, str]]) -> None:
-    # Two classes define `run`, so only the receiver's type can pick Klass's.
-    runs = {t for c, t in edges if c == "tsnew.m.typedNew" and t.endswith(".run")}
-    assert runs == {"tsnew.m.Klass.run"}, sorted(edges)
-
-
-def test_plain_javascript_parentheses_construct_too(
-    edges: set[tuple[str, str]],
-) -> None:
-    assert ("tsnew.legacy.jsParen", "tsnew.legacy.Legacy") in edges, sorted(edges)
-
-
-def test_a_computed_constructor_is_not_bound_to_a_name(
-    edges: set[tuple[str, str]],
-) -> None:
-    # Negatives: `new (getCtor())()` constructs what getCtor returns, and
-    # `new (flag ? A : B)()` one of two; neither is an instantiation of a name
-    # written inside the parentheses.
+    assert any(t.endswith("Inner") for c, t in edges if c == "tsnew.m.memberNew")
+    assert {t for c, t in edges if c == "tsnew.m.typedNew" and t.endswith(".run")} == {
+        "tsnew.m.Klass.run"
+    }
+    assert ("tsnew.legacy.jsParen", "tsnew.legacy.Legacy") in edges
     assert ("tsnew.m.callNew", "tsnew.m.Ctor") not in edges
-    picks = {t for c, t in edges if c == "tsnew.m.pickNew"}
-    assert not picks & {"tsnew.m.flag"}, picks
+    assert not {t for c, t in edges if c == "tsnew.m.pickNew"} & {"tsnew.m.flag"}
