@@ -568,6 +568,8 @@ def _gotypes(
     )
     monkeypatch.setattr(go_fe, "go_frontend_available", lambda: True)
     monkeypatch.setattr(go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: facts)
+    # The same answer from the engine's driver, which Go on Rust reads.
+    monkeypatch.setattr(go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: facts)
 
 
 def _index_with_gotypes(
@@ -1084,6 +1086,8 @@ def _gotypes_facts(monkeypatch: pytest.MonkeyPatch, facts: GoSemanticFacts) -> N
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     monkeypatch.setattr(go_fe, "go_frontend_available", lambda: True)
     monkeypatch.setattr(go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: facts)
+    # The same answer from the engine's driver, which Go on Rust reads.
+    monkeypatch.setattr(go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: facts)
 
 
 def test_a_go_types_run_that_proves_no_pair_adds_no_name_match(
@@ -1599,6 +1603,10 @@ def test_a_pair_that_changes_source_stays_an_implementer(
     monkeypatch.setattr(go_fe, "go_frontend_available", lambda: True)
     monkeypatch.setattr(
         go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: current["facts"]
+    )
+    # The same answer from the engine's driver, which Go on Rust reads.
+    monkeypatch.setattr(
+        go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: current["facts"]
     )
 
     def repo(path: Path) -> Path:
@@ -5461,6 +5469,7 @@ def test_a_rename_hierarchy_of_many_members_is_collected_linearly() -> None:
     # each overriding the next.
     from codebase_rag import cypher_queries as cq
     from codebase_rag.editing.sites import hierarchy
+    from codebase_rag.tests.time_bounds import cpu_ceiling
 
     members = 50_000
 
@@ -5474,9 +5483,11 @@ def test_a_rename_hierarchy_of_many_members_is_collected_linearly() -> None:
             if 0 <= other < members
         ]
 
-    started = time.monotonic()
+    # Thread CPU time + coverage-sized ceiling (issue #3674): wall clock
+    # under SonarCloud's `-n auto --cov` run hit 13.2s on linear work alone.
+    started = time.thread_time()
     found = hierarchy(fetch_all, "proj", "proj.p.m0")
-    assert time.monotonic() - started < 10
+    assert time.thread_time() - started < cpu_ceiling(10)
     assert len(found.members) == members
     assert found.guessed == frozenset()
 

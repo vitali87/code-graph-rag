@@ -1,0 +1,189 @@
+//! Stage 7 for Go (docs/reports/PHASE3_GO.md, section 3): every Go file of
+//! a run parsed again on the pool and its calls walked as
+//! `process_calls_in_file` walks a Go file, against the read-only index the
+//! engine built and the link's tables (`view`): the caller's local types
+//! (`infer`), each call's name resolved as `CallResolver` resolves it
+//! (`resolve`), and the CALLS, INSTANTIATES and REFERENCES rows in the order
+//! Python emits them (`walk`), with the names each module's calls left
+//! unresolved.
+
+pub mod flow;
+pub mod infer;
+pub mod resolve;
+#[cfg(test)]
+mod tests;
+pub mod view;
+pub mod walk;
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+
+use super::link::{Link, Others};
+use super::{joined, read_head, wide_source, Engine};
+use crate::engine::merge::ProjectIndex;
+use view::{SiteFacts, View};
+
+/// The graph's names and the constants the call pass's rows and readings
+/// carry, each as `(name in codebase_rag/constants, value)`.
+pub const NAMES: &[(&str, &str)] = &[
+    ("CALLS", walk::CALLS),
+    ("REFERENCES", walk::REFERENCES),
+    ("INSTANTIATES", walk::INSTANTIATES),
+    ("MODULE", walk::MODULE),
+    ("FUNCTION", "Function"),
+    ("METHOD", "Method"),
+    ("CLASS", "Class"),
+    ("INTERFACE", "Interface"),
+    ("TYPE", "Type"),
+    ("KEY_LINE", walk::KEY_LINE),
+    ("KEY_COL", walk::KEY_COL),
+    ("KEY_END_LINE", walk::KEY_END_LINE),
+    ("KEY_END_COL", walk::KEY_END_COL),
+    ("KEY_ARG_COUNT", walk::KEY_ARG_COUNT),
+    ("KEY_KWARG_NAMES", walk::KEY_KWARG_NAMES),
+    ("KEY_SPREAD_ARGS", walk::KEY_SPREAD_ARGS),
+    ("KEY_RESOLUTION", walk::KEY_RESOLUTION),
+    ("KEY_VIA_PARAM", walk::KEY_VIA_PARAM),
+    ("EXACT", resolve::EXACT),
+    ("HEURISTIC", resolve::HEURISTIC),
+    ("OVERLOAD", resolve::OVERLOAD),
+    ("UNTYPED_SPAN_BINDING", infer::UNTYPED),
+    ("GO_TEST_FILE_SUFFIX", view::TEST_SUFFIX),
+    ("DUP_QN_MARKER", view::DUP_MARKER_TEXT),
+];
+
+/// The limits the call pass shares with Python's, each as `(name in
+/// codebase_rag/constants, value)`.
+pub const LIMITS: &[(&str, usize)] = &[("MAX_RECEIVER_CHAIN_HOPS", walk::MAX_RECEIVER_CHAIN_HOPS)];
+
+/// A row's property value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Property {
+    Number(usize),
+    Text(String),
+    Bool(bool),
+    List(Vec<String>),
+}
+
+/// A relationship row: its ends as `(label, qualified name)` and its
+/// properties, in the order Python sets them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub start: (&'static str, String),
+    pub rel_type: &'static str,
+    pub end: (&'static str, String),
+    pub properties: Vec<(&'static str, Property)>,
+}
+
+/// One file's stage 7: its path, its module, its rows and its unresolved
+/// names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRows {
+    pub path: String,
+    pub module_qn: String,
+    pub rows: Vec<Row>,
+    pub unresolved: BTreeSet<String>,
+    pub flow: walk::FileFlow,
+}
+
+/// Stage 7's answer: each file's walk, the rows the callable flow's
+/// finalize writes after every file, and the files that could not be read
+/// again, in the order of the paths asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Calls {
+    pub files: Vec<FileRows>,
+    pub flow_rows: Vec<Row>,
+    /// Read when the run hashed them, gone or out of reach by stage 7: their
+    /// calls are missing, so the run marks them to be read again, or an
+    /// unchanged hash would keep them missing.
+    pub unreadable: Vec<String>,
+}
+
+/// What the call pass reads beside the index.
+pub struct CallInputs<'a> {
+    pub index: &'a ProjectIndex,
+    pub link: &'a Link,
+    pub root: &'a Path,
+    pub project: &'a str,
+    pub imports: &'a HashMap<String, HashMap<String, String>>,
+    /// What other languages hold under the Go modules' names, as the link
+    /// read it.
+    pub others: &'a Others,
+    pub facts: &'a SiteFacts,
+    pub checked_files: &'a BTreeSet<String>,
+}
+
+impl Engine {
+    /// Stage 7 over `paths`, the run's Go files from the root in walk
+    /// order: each read and parsed on the pool and its calls walked; the
+    /// results keep the order of `paths`. A file that cannot be parsed, or
+    /// that names no module of the index, yields nothing; one that cannot be
+    /// read is named in `unreadable`.
+    pub fn go_calls(&self, inputs: &CallInputs<'_>, paths: &[String]) -> Calls {
+        let view = View::new(inputs);
+        let found: Vec<Walked> = self.map_init_ordered(paths, super::go_parser, |parser, path| {
+            let Some(module_qn) = view.path_to_module.get(path) else {
+                return Walked::Skipped;
+            };
+            let Some(read) = read_head(&joined(inputs.root, path), usize::MAX) else {
+                return Walked::Unreadable;
+            };
+            let source = wide_source(&read).unwrap_or(read);
+            let Some(tree) = parser
+                .as_mut()
+                .and_then(|parser| parser.parse(&source, None))
+            else {
+                return Walked::Skipped;
+            };
+            Walked::Rows(Box::new(file_rows(
+                &view,
+                path,
+                module_qn,
+                &source,
+                tree.root_node(),
+            )))
+        });
+        let mut files: Vec<FileRows> = Vec::new();
+        let mut unreadable: Vec<String> = Vec::new();
+        for (path, walked) in paths.iter().zip(found) {
+            match walked {
+                Walked::Rows(rows) => files.push(*rows),
+                Walked::Unreadable => unreadable.push(path.clone()),
+                Walked::Skipped => {}
+            }
+        }
+        let flows: Vec<&walk::FileFlow> = files.iter().map(|file| &file.flow).collect();
+        let flow_rows = flow::finalize(&view, &flows);
+        Calls {
+            files,
+            flow_rows,
+            unreadable,
+        }
+    }
+}
+
+/// What stage 7 made of one path.
+enum Walked {
+    Rows(Box<FileRows>),
+    Unreadable,
+    Skipped,
+}
+
+/// One file's calls walked (`process_calls_in_file`).
+pub fn file_rows(
+    view: &View<'_>,
+    path: &str,
+    module_qn: &str,
+    source: &[u8],
+    root: tree_sitter::Node<'_>,
+) -> FileRows {
+    let mut resolver = resolve::Resolver::new(view);
+    let walked = walk::Walk::new(&mut resolver, source, module_qn).file(root);
+    FileRows {
+        path: path.to_owned(),
+        module_qn: module_qn.to_owned(),
+        rows: walked.rows,
+        unresolved: walked.unresolved,
+        flow: walked.flow,
+    }
+}

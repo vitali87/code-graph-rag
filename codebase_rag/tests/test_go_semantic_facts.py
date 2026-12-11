@@ -55,6 +55,8 @@ def _gotypes(monkeypatch: pytest.MonkeyPatch, facts: GoSemanticFacts) -> None:
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     monkeypatch.setattr(go_fe, "go_frontend_available", lambda: True)
     monkeypatch.setattr(go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: facts)
+    # The same answer from the engine's driver, which Go on Rust reads.
+    monkeypatch.setattr(go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: facts)
 
 
 _AMBIGUOUS_SRC = """package sample

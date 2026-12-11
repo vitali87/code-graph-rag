@@ -27,13 +27,15 @@ use tree_sitter::Node;
 
 use super::builds::Expr;
 use super::syntax::{
-    ARRAY_TYPE, CALL_EXPRESSION, CHANNEL_TYPE, DOT, FIELD_BODY, FIELD_FUNCTION, FIELD_NAME,
-    FIELD_PACKAGE, FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RESULT, FIELD_TYPE,
-    FUNCTION_DECLARATION, FUNCTION_TYPE, GENERIC_TYPE, IDENTIFIER, IMPORT_DECLARATION, IMPORT_SPEC,
-    IMPORT_SPEC_LIST, INTERFACE_TYPE, INTERPRETED_STRING_LITERAL, MAP_TYPE, METHOD_DECLARATION,
-    METHOD_ELEM, PACKAGE_CLAUSE, PACKAGE_IDENTIFIER, PARAMETER_DECLARATION, PARAMETER_LIST,
-    PARENTHESIZED_EXPRESSION, POINTER_TYPE, QUALIFIED_TYPE, SLICE_TYPE, SOURCE_FILE, STRUCT_TYPE,
-    TYPE_ALIAS, TYPE_ELEM, TYPE_IDENTIFIER, TYPE_SPEC, VARIADIC_PARAMETER_DECLARATION,
+    ARRAY_TYPE, CALL_EXPRESSION, CHANNEL_TYPE, DOT, FIELD_BODY, FIELD_DECLARATION,
+    FIELD_DECLARATION_LIST, FIELD_FUNCTION, FIELD_IDENTIFIER, FIELD_NAME, FIELD_PACKAGE,
+    FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RESULT, FIELD_TYPE, FIELD_TYPE_ARGUMENTS,
+    FIELD_TYPE_PARAMETERS, FUNCTION_DECLARATION, FUNCTION_TYPE, FUNC_LITERAL, GENERIC_TYPE,
+    IDENTIFIER, IMPORT_DECLARATION, IMPORT_SPEC, IMPORT_SPEC_LIST, INTERFACE_TYPE,
+    INTERPRETED_STRING_LITERAL, MAP_TYPE, METHOD_DECLARATION, METHOD_ELEM, PACKAGE_CLAUSE,
+    PACKAGE_IDENTIFIER, PARAMETER_DECLARATION, PARAMETER_LIST, PARENTHESIZED_EXPRESSION,
+    POINTER_TYPE, QUALIFIED_TYPE, SLICE_TYPE, SOURCE_FILE, STRUCT_TYPE, TYPE_ALIAS, TYPE_ELEM,
+    TYPE_IDENTIFIER, TYPE_PARAMETER_DECLARATION, TYPE_SPEC, VARIADIC_PARAMETER_DECLARATION,
 };
 use crate::engine::ignore::python_str::strip;
 use crate::engine::merge::{Definition, Label, Parents, TypeLocation};
@@ -83,6 +85,15 @@ pub struct Receiver {
     pub line: usize,
     pub column: usize,
     pub signature: Signature,
+    /// Where its name token starts, which the type checker names it by
+    /// (`_register_go_name_alias`).
+    pub name_position: Option<(usize, usize)>,
+    /// Its single result's type name, for chained calls
+    /// (`extract_return_type_name`).
+    pub chain_return: Option<String>,
+    /// The parameters its body calls, with their places
+    /// (`callable_parameter_indices`).
+    pub callable_params: Vec<(String, usize)>,
 }
 
 /// An import as written: its local name and its path.
@@ -106,6 +117,19 @@ pub struct GoFile {
     pub interfaces: Vec<(usize, Vec<String>)>,
     pub receivers: Vec<Receiver>,
     pub constraint: Expr,
+    /// Each free function's name token, by the definition's place.
+    pub name_positions: Vec<(usize, (usize, usize))>,
+    /// Each interface method spec's name token, with its place and its
+    /// interface's (`_register_interface_method_location`).
+    pub interface_method_names: Vec<(usize, usize, (usize, usize))>,
+    /// Each free function's single result's type name, for chained calls
+    /// (`extract_return_type_name`).
+    pub chain_returns: Vec<(usize, String)>,
+    /// Each struct's named fields and their types (`build_field_type_map`).
+    pub fields: Vec<(usize, Vec<(String, String)>)>,
+    /// Each free function's parameters its body calls, with their places
+    /// (`callable_parameter_indices`).
+    pub callable_params: Vec<(usize, Vec<(String, usize)>)>,
 }
 
 /// What one Go file declares, before its module is named: with its types'
@@ -140,6 +164,11 @@ pub fn extract(root: Node<'_>, source: &[u8], constraint: Expr) -> Extracted {
             interfaces: Vec::new(),
             receivers: Vec::new(),
             constraint,
+            name_positions: Vec::new(),
+            interface_method_names: Vec::new(),
+            chain_returns: Vec::new(),
+            fields: Vec::new(),
+            callable_params: Vec::new(),
         },
     };
     let has_types = !found.types.is_empty();
@@ -203,6 +232,9 @@ impl Extracted {
                     line,
                     column,
                     signature: signature(node, source),
+                    name_position: node.child_by_field_name(FIELD_NAME).map(start),
+                    chain_return: chain_return(node, source),
+                    callable_params: callable_params(node, source),
                 });
                 return;
             }
@@ -220,6 +252,16 @@ impl Extracted {
         });
         if let Some(first) = first_result(node, source).filter(|first| !first.is_empty()) {
             self.go.first_results.push((index, first));
+        }
+        if let Some(chain) = chain_return(node, source) {
+            self.go.chain_returns.push((index, chain));
+        }
+        if let Some(name) = node.child_by_field_name(FIELD_NAME) {
+            self.go.name_positions.push((index, start(name)));
+        }
+        let invoked = callable_params(node, source);
+        if !invoked.is_empty() {
+            self.go.callable_params.push((index, invoked));
         }
     }
 
@@ -255,6 +297,12 @@ impl Extracted {
             definition: index,
             parents: Vec::new(),
         });
+        if label == Label::Class {
+            let fields = field_types(node, source);
+            if !fields.is_empty() {
+                self.go.fields.push((index, fields));
+            }
+        }
         // A type_spec starts at its name token, the position the type
         // checker's facts name the type by (`_record_type_location`).
         self.type_locations.push(TypeLocation {
@@ -279,6 +327,11 @@ impl Extracted {
             self.go
                 .signatures
                 .push((self.definitions.len(), signature(method, source)));
+            self.go.interface_method_names.push((
+                self.definitions.len(),
+                index,
+                start(method_name),
+            ));
             self.definitions.push(Definition {
                 name: text(method_name, source),
                 scope: Vec::new(),
@@ -592,6 +645,245 @@ fn qualified_type_text(node: Node<'_>, source: &[u8]) -> Option<String> {
         text(package, source),
         text(name, source)
     ))
+}
+
+/// A struct's named fields and their types (`build_field_type_map`): the
+/// type spec's struct child's field list, each named field typed by the
+/// first type identifier in its type; a later field of the same name wins.
+fn field_types(node: Node<'_>, source: &[u8]) -> Vec<(String, String)> {
+    let mut fields: Vec<(String, String)> = Vec::new();
+    let Some(structure) = children(node)
+        .into_iter()
+        .find(|child| child.kind() == STRUCT_TYPE)
+    else {
+        return fields;
+    };
+    let Some(list) = children(structure)
+        .into_iter()
+        .find(|child| child.kind() == FIELD_DECLARATION_LIST)
+    else {
+        return fields;
+    };
+    for declaration in children(list) {
+        if declaration.kind() != FIELD_DECLARATION {
+            continue;
+        }
+        let Some(type_name) = declaration
+            .child_by_field_name(FIELD_TYPE)
+            .and_then(|type_node| type_identifier_text(type_node, source))
+        else {
+            continue;
+        };
+        for child in children(declaration) {
+            if child.kind() != FIELD_IDENTIFIER || child.byte_range().is_empty() {
+                continue;
+            }
+            let name = text(child, source);
+            match fields.iter_mut().find(|(held, _)| *held == name) {
+                Some(held) => held.1 = type_name.clone(),
+                None => fields.push((name, type_name.clone())),
+            }
+        }
+    }
+    fields
+}
+
+/// `go_parameter_names`: the names of a function's parameter
+/// declarations, a variadic one's left out.
+pub fn parameter_names(node: Node<'_>, source: &[u8]) -> Vec<String> {
+    let Some(params) = node.child_by_field_name(FIELD_PARAMETERS) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for declaration in named_children(params) {
+        if declaration.kind() != PARAMETER_DECLARATION {
+            continue;
+        }
+        for child in children(declaration) {
+            if child.kind() == IDENTIFIER && !child.byte_range().is_empty() {
+                names.push(text(child, source));
+            }
+        }
+    }
+    names
+}
+
+/// The bare calls of a function's parameters in its body, closures that do
+/// not rebind them included (`_scan_invoked_parameters`), each name's in
+/// the order the scan meets them.
+pub fn parameter_invocations<'t>(node: Node<'t>, source: &[u8]) -> Vec<(String, Vec<Node<'t>>)> {
+    let names = parameter_names(node, source);
+    let mut sites: Vec<(String, Vec<Node<'t>>)> = Vec::new();
+    let Some(body) = node.child_by_field_name(FIELD_BODY) else {
+        return sites;
+    };
+    if names.is_empty() {
+        return sites;
+    }
+    // (scope, candidates): a closure scans its own subtree with what it
+    // does not rebind, at once, before the outer scan goes on.
+    let mut scopes: Vec<(Node<'t>, Vec<String>)> = vec![(body, names)];
+    while let Some((scope, candidates)) = scopes.pop() {
+        if candidates.is_empty() {
+            continue;
+        }
+        let mut stack = vec![scope];
+        while let Some(current) = stack.pop() {
+            for child in children(current) {
+                if child.kind() == CALL_EXPRESSION {
+                    if let Some(function) = child
+                        .child_by_field_name(FIELD_FUNCTION)
+                        .filter(|function| function.kind() == IDENTIFIER)
+                    {
+                        let name = text(function, source);
+                        if candidates.contains(&name) {
+                            match sites.iter_mut().find(|(held, _)| *held == name) {
+                                Some((_, found)) => found.push(child),
+                                None => sites.push((name, vec![child])),
+                            }
+                        }
+                    }
+                }
+                if child.kind() == FUNC_LITERAL {
+                    let bound = parameter_names(child, source);
+                    let inner: Vec<String> = candidates
+                        .iter()
+                        .filter(|name| !bound.contains(name))
+                        .cloned()
+                        .collect();
+                    invoked_in(child, &inner, source, &mut sites);
+                } else {
+                    stack.push(child);
+                }
+            }
+        }
+    }
+    for (_, found) in &mut sites {
+        found.sort_by_key(Node::start_byte);
+    }
+    sites
+}
+
+/// The scan of one closure, depth first as Python's recursion runs it.
+fn invoked_in<'t>(
+    scope: Node<'t>,
+    candidates: &[String],
+    source: &[u8],
+    sites: &mut Vec<(String, Vec<Node<'t>>)>,
+) {
+    if candidates.is_empty() {
+        return;
+    }
+    let mut stack = vec![scope];
+    while let Some(current) = stack.pop() {
+        for child in children(current) {
+            if child.kind() == CALL_EXPRESSION {
+                if let Some(function) = child
+                    .child_by_field_name(FIELD_FUNCTION)
+                    .filter(|function| function.kind() == IDENTIFIER)
+                {
+                    let name = text(function, source);
+                    if candidates.contains(&name) {
+                        match sites.iter_mut().find(|(held, _)| *held == name) {
+                            Some((_, found)) => found.push(child),
+                            None => sites.push((name, vec![child])),
+                        }
+                    }
+                }
+            }
+            if child.kind() == FUNC_LITERAL {
+                let bound = parameter_names(child, source);
+                let inner: Vec<String> = candidates
+                    .iter()
+                    .filter(|name| !bound.contains(name))
+                    .cloned()
+                    .collect();
+                invoked_in(child, &inner, source, sites);
+            } else {
+                stack.push(child);
+            }
+        }
+    }
+}
+
+/// `callable_parameter_indices`: each parameter the body calls, by its
+/// place among the parameter names.
+pub fn callable_params(node: Node<'_>, source: &[u8]) -> Vec<(String, usize)> {
+    let names = parameter_names(node, source);
+    let invoked = parameter_invocations(node, source);
+    let mut found: Vec<(String, usize)> = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        if !invoked.iter().any(|(held, _)| held == name) {
+            continue;
+        }
+        match found.iter_mut().find(|(held, _)| held == name) {
+            Some(entry) => entry.1 = index,
+            None => found.push((name.clone(), index)),
+        }
+    }
+    found
+}
+
+/// A declaration's single result's type name, for chained calls
+/// (`extract_return_type_name`): none for a result list, a container, or a
+/// type parameter the call's type argument stands for.
+pub fn chain_return(node: Node<'_>, source: &[u8]) -> Option<String> {
+    let result = node.child_by_field_name(FIELD_RESULT)?;
+    if result.kind() == PARAMETER_LIST {
+        return None;
+    }
+    let name = return_type_identifier(result, source)?;
+    (!type_parameter_names(node, source).contains(&name)).then_some(name)
+}
+
+/// The function's own type parameters, and the names a generic receiver
+/// binds (`_type_parameter_names`).
+fn type_parameter_names(node: Node<'_>, source: &[u8]) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Some(params) = node.child_by_field_name(FIELD_TYPE_PARAMETERS) {
+        for declaration in named_children(params) {
+            if declaration.kind() != TYPE_PARAMETER_DECLARATION {
+                continue;
+            }
+            let mut cursor = declaration.walk();
+            names.extend(
+                declaration
+                    .children_by_field_name(FIELD_NAME, &mut cursor)
+                    .map(|name| text(name, source))
+                    .filter(|name| !name.is_empty()),
+            );
+        }
+    }
+    if let Some(receiver) = node.child_by_field_name(FIELD_RECEIVER) {
+        for param in named_children(receiver) {
+            if param.kind() != PARAMETER_DECLARATION {
+                continue;
+            }
+            let mut type_node = param.child_by_field_name(FIELD_TYPE);
+            if let Some(pointer) = type_node.filter(|node| node.kind() == POINTER_TYPE) {
+                type_node = named_children(pointer).first().copied();
+            }
+            let Some(generic) = type_node.filter(|node| node.kind() == GENERIC_TYPE) else {
+                continue;
+            };
+            let Some(arguments) = generic.child_by_field_name(FIELD_TYPE_ARGUMENTS) else {
+                continue;
+            };
+            for element in named_children(arguments) {
+                if element.kind() != TYPE_ELEM {
+                    continue;
+                }
+                names.extend(
+                    named_children(element)
+                        .into_iter()
+                        .filter(|ident| ident.kind() == TYPE_IDENTIFIER)
+                        .map(|ident| text(ident, source))
+                        .filter(|name| !name.is_empty()),
+                );
+            }
+        }
+    }
+    names
 }
 
 /// A method's signature (`go_ifaces.signature`): its parameters as the

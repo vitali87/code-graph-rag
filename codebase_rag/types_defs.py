@@ -1020,6 +1020,34 @@ class GoLinkParts(NamedTuple):
     declaration_variants: Mapping[str, tuple[str, ...]]
 
 
+# A row the Go engine's call pass writes, as the ingestor takes it: `(start
+# label, start qn, rel_type, end label, end qn, properties)`, each end found
+# by its qualified name.
+type GoCallRow = tuple[str, str, str, str, str, list[tuple[str, PropertyValue]]]
+
+
+class GoFileCalls(NamedTuple):
+    """What the Rust engine's call pass answers for one Go file (docs/
+    reports/PHASE3_GO.md, section 3, stage 7): its path from the root, its
+    module, its CALLS, INSTANTIATES and REFERENCES rows in the order Python
+    writes them, and the names its calls left unresolved."""
+
+    path: str
+    module_qn: str
+    rows: Sequence[GoCallRow]
+    unresolved: Sequence[str]
+
+
+class GoCallParts(NamedTuple):
+    """The Rust engine's call pass for a run: each Go file's walk, in walk
+    order, the rows the callable flow's finalize writes after them, and the
+    files it could not read again, whose calls are missing."""
+
+    files: Sequence[GoFileCalls]
+    flow_rows: Sequence[GoCallRow]
+    unreadable: Sequence[str]
+
+
 class GoProjectIndex(NamedTuple):
     """Go's own tables, as the definition processor keeps them once the
     interface link has run (docs/reports/PHASE3_GO.md, section 6): each

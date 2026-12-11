@@ -3824,6 +3824,12 @@ class CallProcessor:
                 names.append(name)
         return tuple(names)
 
+    @property
+    def declares_string_calls(self) -> bool:
+        """Whether the repository declares `[[string_calls]]` dispatchers,
+        whose edges only this pass emits."""
+        return bool(self._string_call_specs)
+
     def reset_resolution_caches(self) -> None:
         self._resolver.reset_resolution_caches()
         self._resolver.type_inference.reset_semantic_join_memos()

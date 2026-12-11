@@ -62,6 +62,15 @@ pub struct InterfaceDecl {
 
 /// A receiver method waiting for stage 6, with the module and file that
 /// declare it.
+/// A recorded definition's label, its qualified name and its container
+/// (`FunctionLocation`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    pub label: Label,
+    pub qualified_name: String,
+    pub container: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Deferred {
     module_qn: String,
@@ -72,6 +81,19 @@ struct Deferred {
 /// Go's own tables, and the receiver methods stage 6 places.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GoIndex {
+    /// Each definition's name token and start, and each receiver method's
+    /// name token, by module and position, as the definition processor
+    /// records them (`function_locations`): what a call site's caller and
+    /// the type checker's targets are found by.
+    pub locations: HashMap<(String, usize, usize), Location>,
+    /// Each function's and method's single result's type name, under the
+    /// name it asked for (`method_return_types`).
+    pub chain_returns: BTreeMap<String, String>,
+    /// Each struct's fields and their types (`class_field_types`).
+    pub field_types: BTreeMap<String, BTreeMap<String, String>>,
+    /// Each function's and method's parameters its body calls, with their
+    /// places (`callable_params`).
+    pub callable_params: BTreeMap<String, Vec<(String, usize)>>,
     pub packages: BTreeMap<String, String>,
     pub methods: BTreeMap<String, MethodSpec>,
     pub return_types: BTreeMap<String, String>,
@@ -90,7 +112,7 @@ impl GoIndex {
         &mut self,
         module_qn: &str,
         path: &str,
-        (names, naturals): (&[String], &[String]),
+        (names, naturals, positions): (&[String], &[String], &[(usize, usize)]),
         go: GoFile,
     ) {
         if let Some(clause) = &go.package {
@@ -128,6 +150,58 @@ impl GoIndex {
             if let Some(natural) = naturals.get(at) {
                 self.return_types.insert(natural.clone(), first);
             }
+        }
+        for (at, chain) in go.chain_returns {
+            if let Some(natural) = naturals.get(at) {
+                self.chain_returns.insert(natural.clone(), chain);
+            }
+        }
+        for (at, invoked) in go.callable_params {
+            if let Some(qn) = names.get(at) {
+                self.callable_params.insert(qn.clone(), invoked);
+            }
+        }
+        for (at, fields) in go.fields {
+            if let Some(class_qn) = names.get(at) {
+                self.field_types
+                    .insert(class_qn.clone(), fields.into_iter().collect());
+            }
+        }
+        // A free function's start and its name token, each to the same
+        // location, in registration order: the later write wins.
+        let mut named: HashMap<usize, (usize, usize)> = go.name_positions.into_iter().collect();
+        for (at, qn) in names.iter().enumerate() {
+            let Some(&(line, column)) = positions.get(at) else {
+                continue;
+            };
+            let Some(name) = named.remove(&at) else {
+                continue;
+            };
+            let location = Location {
+                label: Label::Function,
+                qualified_name: qn.clone(),
+                container: None,
+            };
+            self.locations
+                .insert((module_qn.to_owned(), line, column), location.clone());
+            self.locations
+                .insert((module_qn.to_owned(), name.0, name.1), location);
+        }
+        // An interface method's name token, which the type checker names a
+        // call through the interface by.
+        for (at, interface_at, (line, column)) in go.interface_method_names {
+            let (Some(method_qn), Some(interface_qn)) = (names.get(at), names.get(interface_at))
+            else {
+                continue;
+            };
+            self.locations.insert(
+                (module_qn.to_owned(), line, column),
+                Location {
+                    label: Label::Method,
+                    qualified_name: method_qn.clone(),
+                    container: Some(interface_qn.clone()),
+                },
+            );
         }
         self.builds.insert(path.to_owned(), go.constraint);
         self.deferred
@@ -213,6 +287,12 @@ pub fn place_receivers(index: &mut ProjectIndex) {
             continue;
         };
         let natural = format!("{container}{DOT}{name}");
+        if let Some(chain) = &entry.receiver.chain_return {
+            index
+                .go
+                .chain_returns
+                .insert(natural.clone(), chain.clone());
+        }
         let method_qn = index.registry.register(
             natural,
             name,
@@ -220,6 +300,35 @@ pub fn place_receivers(index: &mut ProjectIndex) {
             (entry.receiver.line, entry.receiver.column),
             Some(&entry.path),
         );
+        if !entry.receiver.callable_params.is_empty() {
+            index
+                .go
+                .callable_params
+                .insert(method_qn.clone(), entry.receiver.callable_params.clone());
+        }
+        // At its declaration as well as its name, as a free function's is:
+        // the call pass finds a body's method at `func`, where rebuilt from
+        // the receiver a second build's copy (`T.M@3`) was the first's `T.M`
+        // (#3951, Python's #3952).
+        let location = Location {
+            label: Label::Method,
+            qualified_name: method_qn.clone(),
+            container: Some(container.clone()),
+        };
+        index.go.locations.insert(
+            (
+                entry.module_qn.clone(),
+                entry.receiver.line,
+                entry.receiver.column,
+            ),
+            location.clone(),
+        );
+        if let Some((line, column)) = entry.receiver.name_position {
+            index
+                .go
+                .locations
+                .insert((entry.module_qn.clone(), line, column), location);
+        }
         let clause = index.go.packages.get(&entry.module_qn).map(String::as_str);
         index.go.methods.insert(
             method_qn,

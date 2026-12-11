@@ -25,8 +25,20 @@ Python's join and link wrote, and takes its tables in place of theirs
 (`hand_back_link`), which the call pass and the project index hand-off then
 read.
 
-Python's other passes still run for Go and still write its other rows, until
-the engine writes them (step 7). Only a full build hands back: an incremental
+Step 7 moves Go's calls: the engine keeps the linked index until stage 7,
+where it parses each Go file again on its pool and walks its calls as
+`process_calls_in_file` walks a Go file (`go_calls`): the caller's local
+types, each call's name resolved as `CallResolver` resolves it, the type
+checker's exact and external sites (`GoCallFacts`), and the CALLS,
+INSTANTIATES and REFERENCES rows in the order Python writes them, with the
+callable flow's finalize after every file. The run writes those rows, and
+records the names they left unresolved, in place of Python's call pass,
+which walks no Go file then (`hand_back_calls`).
+
+Python's pass 2 still writes Go's definition rows and its IMPORTS rows from
+the engine's index, and the shared type-edge pass and the I/O group's walks
+still read Go's trees in Python; with the I/O group on, Python's call pass
+walks Go too, until step 9. Only a full build hands back: an incremental
 run's registries hold what Python read back from the graph, which the
 engine's re-read replaces with its own change detection (step 8). With no
 preview nothing here runs.
@@ -54,7 +66,7 @@ from . import logs as ls
 from .engine_frame import GoIndexHandle, GoModulePath, ModuleClaim, RawGoConstraint
 from .function_registry import FunctionRegistryTrie
 from .language_spec import get_language_for_extension
-from .parsers.frontends.protocol import ImplementsPair
+from .parsers.frontends.protocol import ImplementsPair, ResolvedCallSite
 from .parsers.go.builds import Expr, GoBuilds
 from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
 from .parsers.import_processor import ImportProcessor
@@ -62,6 +74,9 @@ from .services import IngestorProtocol
 from .types_defs import (
     EngineDefinition,
     FunctionLocations,
+    GoCallParts,
+    GoCallRow,
+    GoFileCalls,
     GoIndexParts,
     GoLinkParts,
     HeldName,
@@ -286,6 +301,87 @@ def go_link(
     )
 
 
+class GoCallFacts(NamedTuple):
+    """The type checker's facts the call pass reads, as the definition
+    processor holds them: each exact call site and its declared target,
+    each site it proved leaves the module, and the files it checked."""
+
+    call_sites: Mapping[tuple[str, int, int, str], ResolvedCallSite]
+    external_sites: Collection[tuple[str, int, int, str]]
+    checked_files: Collection[str]
+
+
+def go_calls(
+    held: GoIndexHandle, paths: Sequence[str], facts: GoCallFacts
+) -> GoCallParts:
+    """The engine's call pass over the index it read and linked for a run
+    (`held`), at stage 7: `paths` are the run's Go files from the root, in
+    walk order, and `facts` the type checker's. The engine reads each file
+    again; those it no longer can come back in `unreadable`. Raises
+    `RuntimeError` when the extension holds no Go call pass."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_GO_CALLS):
+        raise RuntimeError(ex.GO_ENGINE_MISSING)
+    files, flow_rows, unreadable = made.go_calls(
+        held,
+        list(paths),
+        [
+            (*key, site.target_file, site.target_line, site.target_col)
+            for key, site in facts.call_sites.items()
+        ],
+        sorted(facts.external_sites),
+        sorted(facts.checked_files),
+    )
+    return GoCallParts(
+        files=[
+            GoFileCalls(path, module_qn, rows, unresolved)
+            for path, module_qn, rows, unresolved in files
+        ],
+        flow_rows=flow_rows,
+        unreadable=unreadable,
+    )
+
+
+def _write_call_rows(rows: Iterable[GoCallRow], sink: IngestorProtocol) -> int:
+    written = 0
+    for start_label, start, rel_type, end_label, end, properties in rows:
+        held: PropertyDict = dict(properties)
+        # The verdict as the call processor holds it.
+        verdict = held.get(cs.KEY_RESOLUTION)
+        if isinstance(verdict, str):
+            held[cs.KEY_RESOLUTION] = cs.EdgeResolution(verdict)
+        sink.ensure_relationship_batch(
+            (cs.NodeLabel(start_label), cs.KEY_QUALIFIED_NAME, start),
+            cs.RelationshipType(rel_type),
+            (cs.NodeLabel(end_label), cs.KEY_QUALIFIED_NAME, end),
+            # By keyword, as the call processor writes them.
+            properties=held,
+        )
+        written += 1
+    return written
+
+
+def hand_back_calls(
+    found: GoCallParts,
+    unresolved: MutableMapping[str, set[str]],
+    sink: IngestorProtocol,
+) -> None:
+    """Write the engine's call pass into a run: each file's rows through
+    `sink`, file by file in walk order and each file's in the order Python's
+    call pass wrote them, then the callable flow's, and the names each
+    file's calls left unresolved beside those the run recorded for its
+    module."""
+    relationships = 0
+    for file in found.files:
+        relationships += _write_call_rows(file.rows, sink)
+        if file.unresolved:
+            unresolved.setdefault(file.module_qn, set()).update(file.unresolved)
+    relationships += _write_call_rows(found.flow_rows, sink)
+    logger.debug(
+        ls.GO_ENGINE_CALLED.format(files=len(found.files), relationships=relationships)
+    )
+
+
 def _refill[K, V](held: MutableMapping[K, V], fresh: Mapping[K, V]) -> None:
     # In place: the call resolver holds the map.
     held.clear()
@@ -372,20 +468,21 @@ def held_names(into: GoRegistries) -> list[HeldName]:
 
 
 def other_definitions(into: GoRegistries) -> list[tuple[str, str]]:
-    """What other languages hold directly under a Go module's name, each
-    `(qualified name, label)`, as the run's registry holds it at stage 6.
-    Python's link finds a declaration by name and reads its label in that
-    one registry, so a C# class `proj.Core.Util.Reader` of `namespace Util`
-    in `Core.cs` is a declaration of Go's package of `Core/Util.go` to it:
-    an embed `Reader` there means it as well as Go's own. The engine's link
-    takes them in (`link::Others`) and drops any it registered itself."""
+    """What other languages hold under a Go module's name, each `(qualified
+    name, label)`, as the run's registry holds it at stage 6. Python's link
+    and call pass find a definition by name and read its label in that one
+    registry, so a C# class `proj.Core.Util.Reader` of `namespace Util` in
+    `Core.cs` is a declaration of Go's package of `Core/Util.go` to them: an
+    embed `Reader` there means it as well as Go's own, and a call `Reader()`
+    in `Core/Util.go` names it. The engine takes them in (`link::Others`)
+    and drops any it registered itself."""
     go_modules = _go_modules(into)
     declared = _declared_in(into, go_modules)
     return [
         (qn, label)
         for module_qn in sorted(go_modules)
         for qn, label in into.registry.find_with_prefix(module_qn)
-        if qn not in declared and qn.rpartition(cs.SEPARATOR_DOT)[0] == module_qn
+        if qn not in declared
     ]
 
 
