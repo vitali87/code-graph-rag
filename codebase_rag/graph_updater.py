@@ -2690,15 +2690,18 @@ class GraphUpdater:
         if held is not None:
             self._link_go_interfaces_on_the_engine(held)
             return
-        dp.link_go_interfaces(
-            frozenset(dp.go_analysed_roots),
-            frozenset(dp.go_checked_files),
-            frozenset(
-                located[0]
-                for position in dp.go_compared_types
-                if (located := dp.go_type_locations.get(position)) is not None
-            ),
-        )
+        # A Go type's method overrides through Go's variants of it only, not
+        # another language's namesake under the type's name (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.GO):
+            dp.link_go_interfaces(
+                frozenset(dp.go_analysed_roots),
+                frozenset(dp.go_checked_files),
+                frozenset(
+                    located[0]
+                    for position in dp.go_compared_types
+                    if (located := dp.go_type_locations.get(position)) is not None
+                ),
+            )
 
     def _link_go_interfaces_on_the_engine(
         self, held: engine_frame.GoIndexHandle
@@ -3581,9 +3584,12 @@ class GraphUpdater:
             entry = self.ast_cache.load(path)
             if entry is None:
                 continue
-            for written in dp.restore_rust_impl_self_paths(
-                entry[0], module_qn, lang_queries
-            ):
+            # The block's methods are found among Rust's variants (#3954).
+            with self.function_registry.in_language(cs.SupportedLanguage.RUST):
+                written_paths = dp.restore_rust_impl_self_paths(
+                    entry[0], module_qn, lang_queries
+                )
+            for written in written_paths:
                 self._restore_rust_path_module_imports(written.path, written.module_qn)
 
     def _restore_rust_path_module_imports(self, path: str, module_qn: str) -> None:
@@ -5430,6 +5436,10 @@ class GraphUpdater:
         # left its class-index entry missing (PR #3652 review).
         self._rehydrate_php_class(node_type, qn, row)
         self.function_registry[qn] = node_type
+        # Its file's language, as parsing records it: a re-parsed caller fans
+        # out only over the variants of its own language (issue #3954).
+        if (language := _stored_language(row.get(cs.KEY_PATH))) is not None:
+            self.function_registry.mark_language(qn, language)
         # A `@line` variant rejoins its natural qn's duplicate list: a call
         # into the name fans out to every same-named definition, and one read
         # back as a plain entry left the incremental graph with a single edge
@@ -11017,16 +11027,19 @@ class GraphUpdater:
             root_node = self._ast_for(file_path)
             if root_node is None:
                 continue
-            self.factory.call_processor.collect_callable_field_bindings(
-                file_path,
-                root_node,
-                language,
-                self.queries,
-                func_class_captures_cache=captures_cache,
-            )
-            self.factory.call_processor.collect_js_symbol_bindings(
-                file_path, root_node, language
-            )
+            # These pre-passes resolve calls too, as their file's language
+            # (issue #3954).
+            with self.function_registry.in_language(language):
+                self.factory.call_processor.collect_callable_field_bindings(
+                    file_path,
+                    root_node,
+                    language,
+                    self.queries,
+                    func_class_captures_cache=captures_cache,
+                )
+                self.factory.call_processor.collect_js_symbol_bindings(
+                    file_path, root_node, language
+                )
         # Bindings are pending until every file's ctor metadata (param order,
         # param->attribute renames) is in: a construction site may be scanned
         # before the file defining its class. Symbol-keyed installations wait

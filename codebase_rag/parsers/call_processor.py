@@ -3853,6 +3853,22 @@ class CallProcessor:
         queries: Mapping[cs.SupportedLanguage, LanguageQueries],
         func_class_captures_cache: dict[Path, dict] | None = None,
     ) -> None:
+        # A callee fans out only over the same-named definitions of the
+        # caller's own language family: a Go `Helper()` never runs the Python
+        # method that took `Helper@2` beside it (issue #3954).
+        with self._resolver.function_registry.in_language(language):
+            self._process_calls_in_file(
+                file_path, root_node, language, queries, func_class_captures_cache
+            )
+
+    def _process_calls_in_file(
+        self,
+        file_path: Path,
+        root_node: Node,
+        language: cs.SupportedLanguage,
+        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+        func_class_captures_cache: dict[Path, dict] | None,
+    ) -> None:
         relative_path = cached_relative_path(file_path, self.repo_path)
         logger.debug(ls.CALL_PROCESSING_FILE, path=relative_path)
         # A re-walk describes the file's current source; appending to the old
@@ -10157,7 +10173,7 @@ class CallProcessor:
         call_name: str,
         callee_info: tuple[str, str],
     ) -> None:
-        callee_type, callee_qn = callee_info
+        callee_type, callee_qn = self._own_family_callee(callee_info)
 
         if ctx.language == cs.SupportedLanguage.CSHARP:
             self._record_csharp_cross_module_use(ctx.module_qn, callee_qn)
@@ -10237,6 +10253,19 @@ class CallProcessor:
                 caller_node=ctx.py_caller,
             )
         self._ingest_first_party_call(ctx, call_node, call_name, callee_type, callee_qn)
+
+    def _own_family_callee(self, callee: tuple[str, str]) -> tuple[str, str]:
+        # A name resolves to whatever holds it, and another language's
+        # definition can hold the natural name of the caller's own: Go's
+        # `Helper()` beside a C# class `Helper` of `namespace Util` binds the
+        # class, whose `@line` variant Go's function is (issue #3954). The
+        # call means its own family's definition, with that one's label, or
+        # it would be read as constructing the class.
+        registry = self._resolver.function_registry
+        own = registry.variants(callee[1])
+        if callee[1] in own or (kind := registry.get(own[0])) is None:
+            return callee
+        return cs.NodeLabel(kind.value), own[0]
 
     def _instantiate_dart_named_ctor_owner(
         self, ctx: _CallScanContext, callee_qn: str
@@ -14221,12 +14250,15 @@ class CallProcessor:
             if not invoked or (func_type := registry.get(func_qn)) is None:
                 continue
             source_spec = (func_type, cs.KEY_QUALIFIED_NAME, func_qn)
-            for param_name in invoked:
-                self._emit_bound_target_calls(
-                    source_spec,
-                    bindings.get((func_qn, param_name), ()),
-                    self._param_invocation_sites(invocations, func_qn, param_name),
-                )
+            # After every file's walk: the invoking function's language is
+            # the one whose variants a bound callable fans out over (#3954).
+            with registry.in_language_of(func_qn):
+                for param_name in invoked:
+                    self._emit_bound_target_calls(
+                        source_spec,
+                        bindings.get((func_qn, param_name), ()),
+                        self._param_invocation_sites(invocations, func_qn, param_name),
+                    )
 
     def _emit_bound_target_calls(
         self,

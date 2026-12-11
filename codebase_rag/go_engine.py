@@ -407,7 +407,9 @@ def hand_back(parts: GoIndexParts, into: GoRegistries) -> None:
     owned = {qn for qn, _label in into.registry.items() if qn in declared}
     owned_parents = [qn for qn in into.parents if qn in declared]
     _replace_in_place(into.modules, go_modules, parts.modules)
-    into.registry.replace_definitions(owned, parts.definitions, parts.held)
+    # Go's own, as Python's pass would have recorded them (issue #3954).
+    with into.registry.in_language(cs.SupportedLanguage.GO):
+        into.registry.replace_definitions(owned, parts.definitions, parts.held)
     imports = into.import_processor
     for module_qn in go_modules - parts.modules.keys():
         imports.import_mapping.pop(module_qn, None)
