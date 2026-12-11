@@ -15,8 +15,8 @@ an edited method beside its receiver's type, an edited type, a deleted, a
 new and a moved file, build variants, `_test` packages, an interface that
 gains a method, an edit in another language, callers across packages, an
 unchanged methods file and an unchanged types file, #3812's two Go sync
-fixes, the type checker on, a re-ingest on a fresh updater and on the
-watcher's, and every thread count.
+fixes, a Go file named after an unchanged notebook, the type checker on, a
+re-ingest on a fresh updater and on the watcher's, and every thread count.
 """
 
 from __future__ import annotations
@@ -149,6 +149,35 @@ _IMPORTED_RESULT = {
     ),
 }
 
+
+def _notebook(language: str, source: str) -> str:
+    return json.dumps(
+        {
+            "cells": [
+                {
+                    "cell_type": "code",
+                    "metadata": {},
+                    "source": [source],
+                    "outputs": [],
+                    "execution_count": None,
+                }
+            ],
+            "metadata": {
+                "kernelspec": {"language": language, "name": language.lower()},
+                "language_info": {"name": language},
+            },
+            "nbformat": 4,
+            "nbformat_minor": 5,
+        }
+    )
+
+
+# A Go file named after a notebook beside it: a Python notebook claims its
+# module before the Go file, one of another language claims none (#3944
+# review). Each edit re-parses only the Go file.
+_NOTEBOOK_GO = "package m\n\nfunc Plot() int { return 1 }\n"
+_NOTEBOOK_GO_EDITED = {"analysis.ipynb.go": _NOTEBOOK_GO + "\n// edited\n"}
+
 # A dispatcher `.cgr.toml` declares; no corner calls it, so it changes no
 # edge, only which pass walks Go's calls.
 _STRING_CALLS = '[[string_calls]]\ncallee = "callProc"\narg_index = 0\n'
@@ -253,6 +282,20 @@ SYNC_CORNERS: dict[str, Corner] = {
     # variant in a fresh index, and a sync moves that line. The unchanged
     # class holds its name through the sync's definition pass (#3948), so
     # Python's sync names `Helper` as a fresh index does, as the engine's.
+    "unchanged_python_notebook": (
+        {
+            "analysis.ipynb": _notebook("python", "def summarize():\n    return 1\n"),
+            "analysis.ipynb.go": _NOTEBOOK_GO,
+        },
+        _NOTEBOOK_GO_EDITED,
+    ),
+    "unchanged_r_notebook": (
+        {
+            "analysis.ipynb": _notebook("R", "x <- 1\n"),
+            "analysis.ipynb.go": _NOTEBOOK_GO,
+        },
+        _NOTEBOOK_GO_EDITED,
+    ),
     "held_name": (
         {
             "Core.cs": "namespace Util {\n    public class Helper {}\n}\n",

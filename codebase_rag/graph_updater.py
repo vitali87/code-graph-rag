@@ -3172,10 +3172,18 @@ class GraphUpdater:
             return
         # A notebook claims a module only when pass 2 parsed it as Python, as
         # `_compare_module_plan` builds its claims: one of another language
-        # registers none (#3944 review).
+        # registers none (#3944 review). One a sync or a re-ingest leaves
+        # alone keeps the claim its last parse made: the run seeds its module
+        # from the graph (`_seed_module_qns_from_graph`), which holds one only
+        # for a notebook read as Python (PR #3959 review).
         notebooks = {
             path for path, _language in self._parsed_files if is_notebook_path(path)
         }
+        kept = {
+            cached_relative_path(path, self.repo_path).as_posix()
+            for path in self.factory.definition_processor.module_qn_to_file_path.values()
+            if is_notebook_path(path)
+        } - self._reparsed_file_keys
         claims: list[engine_frame.ModuleClaim] = []
         for index, (filepath, key) in enumerate(files):
             match self._route(filepath):
@@ -3183,7 +3191,9 @@ class GraphUpdater:
                     language is not None
                 ):
                     claims.append(engine_frame.ModuleClaim(index, key, language))
-                case FileRoute(tier=cs.FileTier.NOTEBOOK) if filepath in notebooks:
+                case FileRoute(tier=cs.FileTier.NOTEBOOK) if (
+                    filepath in notebooks or key in kept
+                ):
                     claims.append(
                         engine_frame.ModuleClaim(
                             index, key, cs.SupportedLanguage.PYTHON
