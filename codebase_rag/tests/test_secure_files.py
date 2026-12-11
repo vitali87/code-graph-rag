@@ -66,9 +66,63 @@ def test_read_write_and_explicit_truncation(project: ProjectFiles) -> None:
         handle.truncate()
     assert project.read_text(path) == "new"
     project.write_text(path, "世界\n")
-    assert project.read_bytes("text.txt") == "世界\n".encode()
+    assert project.read_bytes("text.txt") == f"世界{os.linesep}".encode()
     project.write_bytes("raw.bin", b"\x00\x01\x02", create=True)
     assert project.read_bytes("raw.bin") == b"\x00\x01\x02"
+
+
+def test_write_truncate_failure_leaves_original_file_unchanged(
+    project: ProjectFiles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = project.root / "mapped.txt"
+    path.write_text("original longer contents", encoding="utf-8")
+    real_fdopen = os.fdopen
+
+    class _FailTruncateWrapper:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def __enter__(self) -> _FailTruncateWrapper:
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *args: Any) -> Any:
+            return self._inner.__exit__(*args)
+
+        def seek(self, offset: int, whence: int = 0) -> int:
+            return self._inner.seek(offset, whence)
+
+        def truncate(self, size: int | None = None) -> int:
+            raise OSError(errno.EACCES, "user-mapped section prevents resize")
+
+        def write(self, data: Any) -> int:
+            return self._inner.write(data)
+
+    def wrapped_fdopen(*args: Any, **kwargs: Any) -> _FailTruncateWrapper:
+        return _FailTruncateWrapper(real_fdopen(*args, **kwargs))
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(os, "fdopen", wrapped_fdopen)
+        with pytest.raises(OSError, match="user-mapped"):
+            project.write_text("mapped.txt", "short")
+        with pytest.raises(OSError, match="user-mapped"):
+            project.write_bytes("mapped.txt", b"short")
+    assert path.read_text(encoding="utf-8") == "original longer contents"
+
+
+def test_verify_root_unchanged_and_unlink(project: ProjectFiles) -> None:
+    project.verify_root_unchanged()
+    target = project.root / "sub" / "ephemeral.txt"
+    project.write_text("sub/ephemeral.txt", "bye", create=True)
+    assert target.exists()
+    project.unlink("sub/ephemeral.txt")
+    assert not target.exists()
+    project.unlink("sub/ephemeral.txt", missing_ok=True)
+    moved = project.root.with_name("moved-root")
+    project.root.rename(moved)
+    project.root.mkdir()
+    with pytest.raises(PermissionError, match="root changed"):
+        project.verify_root_unchanged()
 
 
 def test_creation_is_explicit_and_creates_parents(project: ProjectFiles) -> None:
@@ -615,14 +669,14 @@ def test_unsupported_platform_defers_explicit_refusal(
 ) -> None:
     if missing == "unknown-os":
         monkeypatch.setattr(secure_files.sys, "platform", "plan9")
-        monkeypatch.setattr(os, "name", "plan9")
+        monkeypatch.setattr(secure_files, "_os_name", lambda: "plan9")
     elif missing == "win32-no-windll":
         monkeypatch.setattr(secure_files.sys, "platform", "win32")
         monkeypatch.setattr(win_sf.sys, "platform", "win32")
         monkeypatch.delattr(ctypes, "WinDLL", raising=False)
     else:
         monkeypatch.setattr(secure_files.sys, "platform", "linux")
-        monkeypatch.setattr(os, "name", "posix")
+        monkeypatch.setattr(secure_files, "_os_name", lambda: "posix")
         if missing == "dir_fd":
             monkeypatch.setattr(os, "supports_dir_fd", set())
         else:
@@ -657,6 +711,7 @@ class _FakeWinOps:
         self.collide_create: dict[str, int] = {}
         self.file_type = win_sf._FILE_TYPE_DISK
         self.fail_osfhandle = False
+        self.deleted: list[str] = []
 
     def _alloc(self, name: str, default_attrs: int) -> int:
         handle = self.next_handle
@@ -717,7 +772,12 @@ class _FakeWinOps:
             raise OSError(errno.EMFILE, "too many descriptors")
         del self.open_handles[handle]
         self.closed_handles.append(handle)
-        return os.open(self.backing_file, os.O_RDWR)
+        return os.open(self.backing_file, os.O_RDWR | getattr(os, "O_BINARY", 0))
+
+    def mark_delete(self, handle: int, path_for_error: str) -> None:
+        assert handle in self.open_handles
+        name, _, _ = self.open_handles[handle]
+        self.deleted.append(name)
 
 
 def test_win_ops_pins_root_and_walks_regular_file(tmp_path: Path) -> None:
@@ -915,6 +975,31 @@ def test_win_ops_open_osfhandle_failure_releases_handles(tmp_path: Path) -> None
         ):
             pytest.fail("open_osfhandle failure should abort")
     assert err.value.errno == errno.EMFILE
+    assert not ops.open_handles
+
+
+def test_win_ops_unlink_confined_rejects_reparse_and_releases_handles(
+    tmp_path: Path,
+) -> None:
+    backing = tmp_path / "backing.txt"
+    backing.write_text("ok", encoding="utf-8")
+    root = tmp_path / "proj"
+    root.mkdir()
+    ops = _FakeWinOps(backing)
+    root_id = win_sf.pin_root_identity(root, ops=ops)
+    win_sf.unlink_confined_windows(
+        root, root_id, ("sub", "victim.txt"), "sub/victim.txt", ops=ops
+    )
+    assert ops.deleted == ["victim.txt"]
+    assert not ops.open_handles
+
+    ops.attrs_by_name["link.txt"] = win_sf._FILE_ATTRIBUTE_REPARSE_POINT
+    with pytest.raises(OSError) as err:
+        win_sf.unlink_confined_windows(
+            root, root_id, ("link.txt",), "link.txt", ops=ops
+        )
+    assert err.value.errno == errno.ELOOP
+    assert ops.deleted == ["victim.txt"]
     assert not ops.open_handles
 
 

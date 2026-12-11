@@ -2,6 +2,7 @@ import asyncio
 import functools
 import itertools
 import json
+import os
 import re
 import shlex
 import sys
@@ -6214,15 +6215,13 @@ class MCPToolsRegistry:
         Unlike `_base_sources`, an existing file that cannot be read raises
         before any write runs rather than being treated as absent (`None`).
         """
-        root = Path(self.project_root)
-        real_root = root.resolve()
+        root = self.project_files.root
         normalized = sd.normalise_paths([file_path], root)
         if not normalized:
             return {}
         rel = normalized[0]
         try:
-            target = (real_root / rel).resolve()
-            target.relative_to(real_root)
+            self.project_files.resolve_path(rel)
         except (ValueError, RuntimeError, OSError):
             return {}
         try:
@@ -6237,8 +6236,10 @@ class MCPToolsRegistry:
     ) -> tuple[dict[str, bytes | None], str]:
         from codebase_rag.editing.transaction import repo_write_lock
 
-        root = Path(self.project_root).resolve()
+        self.project_files.verify_root_unchanged()
+        root = self.project_files.root
         with repo_write_lock(root):
+            self.project_files.verify_root_unchanged()
             bases = self._strict_base_source(file_path)
             edit_result = self.file_editor.apply_code_block(
                 file_path, target_code, replacement_code
@@ -6316,7 +6317,14 @@ class MCPToolsRegistry:
         target_root, root_error = self._resolve_read_root(project)
         if root_error is not None or target_root is None:
             return te.failure(root_error or "")
-        same_root = target_root.resolve() == self.project_files.root
+        # Compare configured paths without resolving so replacing the
+        # initialized project root with a symlink cannot trigger re-pinning
+        # a fresh reader to the replacement destination.
+        configured_root = Path(self.project_root)
+        same_root = target_root in (configured_root, self.project_files.root) or (
+            os.path.normpath(os.path.abspath(target_root))
+            == os.path.normpath(os.path.abspath(configured_root))
+        )
         reader = (
             self.file_reader if same_root else FileReader(project_root=str(target_root))
         )
@@ -6343,8 +6351,10 @@ class MCPToolsRegistry:
     ) -> tuple[dict[str, bytes | None], te.ToolFailure | None]:
         from codebase_rag.editing.transaction import repo_write_lock
 
-        root = Path(self.project_root).resolve()
+        self.project_files.verify_root_unchanged()
+        root = self.project_files.root
         with repo_write_lock(root):
+            self.project_files.verify_root_unchanged()
             bases = self._strict_base_source(file_path)
             result = self.file_writer.create_file_sync(file_path, content)
             if not result.success:
@@ -6375,22 +6385,18 @@ class MCPToolsRegistry:
         self, file_path: str, bases: dict[str, bytes | None]
     ) -> None:
         """Record a locked write_file / surgical_replace_code in edit history."""
-        from codebase_rag.editing.transaction import (
-            _write_file,
-            record_file_mutation,
-        )
+        from codebase_rag.editing.transaction import record_file_mutation
 
-        root = Path(self.project_root).resolve()
+        root = self.project_files.root
         normalized = sd.normalise_paths([file_path], root)
         if not normalized:
             return
         rel = normalized[0]
         if rel not in bases:
             return
-        target = (root / rel).resolve()
-        target.relative_to(root)
+        canonical = root / rel
         try:
-            after = self.project_files.read_bytes(rel)
+            after = self.project_files.read_bytes(canonical, resolve=False)
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             return
         before = bases.get(rel)
@@ -6402,11 +6408,17 @@ class MCPToolsRegistry:
             else self._resolve_delta_target(root, None)[0]
         )
         try:
+            self.project_files.verify_root_unchanged()
             record_file_mutation(
                 root, rel, before, after, _lock=False, project=recorded_project
             )
         except Exception:
-            _write_file(target, before)
+            if before is None:
+                self.project_files.unlink(canonical, missing_ok=True, resolve=False)
+            else:
+                self.project_files.write_bytes(
+                    canonical, before, create=True, resolve=False
+                )
             raise
 
     def _delete_file_tool(self) -> ToolMetadata:
@@ -6904,7 +6916,11 @@ class MCPToolsRegistry:
         scoped, scope_error = self._workspace_scope(project)
         if scope_error is not None:
             return {cs.DICT_KEY_ERROR: scope_error}
-        root = Path(self.project_root).resolve()
+        try:
+            self.project_files.verify_root_unchanged()
+        except OSError as error:
+            return {cs.DICT_KEY_ERROR: str(error)}
+        root = self.project_files.root
         default_name = scoped or derive_project_name(root)
         explicit_target = scoped if project is not None else None
         if (

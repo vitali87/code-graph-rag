@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import os
+import importlib
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -220,12 +220,84 @@ async def test_mcp_file_tools_share_pinned_root(workspace: tuple[Path, Path]) ->
         registry.project_files.close()
 
 
+async def test_mcp_read_file_does_not_repin_replaced_root(
+    workspace: tuple[Path, Path],
+) -> None:
+    root, outside = workspace
+    registry = MCPToolsRegistry(str(root), MagicMock(), MagicMock())
+    try:
+        saved_root = root.with_name("saved-project")
+        root.rename(saved_root)
+        _create_dir_link(root, outside)
+        direct = await registry.read_file("target.py")
+        paginated = await registry.read_file("target.py", offset=0, limit=1)
+        assert "EXTERNAL_SECRET" not in direct
+        assert "EXTERNAL_SECRET" not in paginated
+        assert "Error:" in direct
+        assert "Error:" in paginated
+    finally:
+        registry.project_files.close()
+
+
+async def test_mcp_write_and_undo_refuse_replaced_root_and_rollback_uses_pinned_root(
+    workspace: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _ = workspace
+    registry = MCPToolsRegistry(str(root), MagicMock(), MagicMock())
+    try:
+        saved_root = root.with_name("saved-project")
+        if sys.platform != "win32":
+            # 1. On POSIX, if the root is renamed and replaced before history
+            # recording fails, rollback restores the pinned original tree via
+            # ProjectFiles and never touches the replacement directory.
+            def fail_and_swap(*args: object, **kwargs: object) -> None:
+                root.rename(saved_root)
+                root.mkdir()
+                (root / "race").mkdir()
+                (root / "race" / "target.py").write_text(
+                    "REPLACEMENT\n", encoding="utf-8"
+                )
+                raise RuntimeError("history failed")
+
+            tx_module = importlib.import_module("codebase_rag.editing.transaction")
+            monkeypatch.setattr(tx_module, "record_file_mutation", fail_and_swap)
+            with pytest.raises(RuntimeError, match="history failed"):
+                registry._write_file_and_record("race/target.py", "updated\n")
+            assert (root / "race" / "target.py").read_text(encoding="utf-8") == (
+                "REPLACEMENT\n"
+            )
+            assert (saved_root / "race" / "target.py").read_text(encoding="utf-8") == (
+                "original = True\n"
+            )
+        else:
+            root.rename(saved_root)
+            root.mkdir()
+            (root / "race").mkdir()
+            (root / "race" / "target.py").write_text("REPLACEMENT\n", encoding="utf-8")
+
+        # 2. On all platforms, write, surgical edit, and undo refuse a replaced root.
+        write_res = await registry.write_file("race/target.py", "blocked\n")
+        assert "Error:" in write_res
+        surgical_res = await registry.surgical_replace_code(
+            "race/target.py", "REPLACEMENT", "BLOCKED"
+        )
+        assert "Error:" in surgical_res
+        undo_res = await registry.edits_undo(count=1)
+        assert isinstance(undo_res, dict)
+        assert "error" in undo_res
+        assert (root / "race" / "target.py").read_text(encoding="utf-8") == (
+            "REPLACEMENT\n"
+        )
+    finally:
+        registry.project_files.close()
+
+
 async def test_unsupported_platform_refuses_all_file_operations(
     workspace: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, _ = workspace
     monkeypatch.setattr(secure_files.sys, "platform", "plan9")
-    monkeypatch.setattr(os, "name", "plan9")
+    monkeypatch.setattr(secure_files, "_os_name", lambda: "plan9")
     files = ProjectFiles(root)
     reader = FileReader(files=files)
     writer = FileWriter(files=files)

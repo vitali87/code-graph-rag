@@ -155,8 +155,8 @@ def _apply_legacy_surgical_edit(
         logger.warning(ls.EDITOR_NO_CHANGES_IDENTICAL)
         return failed
     handle.seek(0)
+    handle.truncate(0)
     handle.write(bom + body[:byte_begin] + replacement_bytes + body[byte_end:])
-    handle.truncate()
     logger.success(ls.TOOL_FILE_EDIT_SURGICAL_SUCCESS.format(path=file_path))
     return EditResult(file_path=file_path)
 
@@ -375,8 +375,8 @@ class FileEditor:
                         display_path=file_path,
                     )
                     handle.seek(0)
+                    handle.truncate(0)
                     handle.write(encoded)
-                    handle.truncate()
 
             logger.success(ls.EDITOR_PATCH_SUCCESS.format(path=file_path))
             return True
@@ -438,8 +438,8 @@ class FileEditor:
                 patched_content, codec, full_path, errors=errors, display_path=file_path
             )
             handle.seek(0)
+            handle.truncate(0)
             handle.write(encoded)
-            handle.truncate()
         logger.success(ls.TOOL_FILE_EDIT_SURGICAL_SUCCESS.format(path=file_path))
         return EditResult(file_path=file_path)
 
@@ -522,8 +522,8 @@ class FileEditor:
             ) as handle:
                 encoded = encode_full_file(new_content, handle.read(), file_path)
                 handle.seek(0)
+                handle.truncate(0)
                 handle.write(encoded)
-                handle.truncate()
 
 
 def create_file_editor_tool(

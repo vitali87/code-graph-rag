@@ -22,6 +22,12 @@ _ERR_IS_ROOT = "Path is the project root"
 _ERR_IS_DIR = "Path is a directory (not a regular file)"
 _ERR_NOT_REGULAR = "Path is not a regular file"
 _ERR_CLOSED = "ProjectFiles is closed"
+_ERR_ROOT_CHANGED = "Pinned project root changed"
+
+
+def _os_name() -> str:
+    """Seam for backend selection tests so global `os.name` is never mutated."""
+    return os.name
 
 
 def _posix_unsupported_reason() -> str | None:
@@ -39,7 +45,7 @@ def _posix_unsupported_reason() -> str | None:
 def _unsupported_reason() -> str | None:
     if sys.platform == _WIN32:
         return _win.windows_unsupported_reason()
-    if os.name == "posix":
+    if _os_name() == "posix":
         return _posix_unsupported_reason()
     return "secure project file access requires POSIX dir_fd or Windows NT handle I/O"
 
@@ -153,6 +159,40 @@ class ProjectFiles:
     def resolve_path(self, path: str | Path) -> Path:
         """Canonicalize `path` and verify it stays inside the pinned project root."""
         return self._root / self._relative_path(path)
+
+    def verify_root_unchanged(self) -> None:
+        """Verify the configured root pathname still names the pinned directory."""
+        if sys.platform == _WIN32:
+            expected = self._get_win_root_id()
+            try:
+                current = _win.pin_root_identity(self._root)
+            except OSError as exc:
+                raise PermissionError(
+                    errno.EACCES, _ERR_ROOT_CHANGED, str(self._root)
+                ) from exc
+            if current != expected:
+                raise PermissionError(errno.EACCES, _ERR_ROOT_CHANGED, str(self._root))
+            return
+        pinned = self._dup_root()
+        current_fd: int | None = None
+        try:
+            pinned_stat = os.fstat(pinned)
+            try:
+                current_fd = _pin_root(self._root)
+            except OSError as exc:
+                raise PermissionError(
+                    errno.EACCES, _ERR_ROOT_CHANGED, str(self._root)
+                ) from exc
+            current_stat = os.fstat(current_fd)
+            if (current_stat.st_dev, current_stat.st_ino) != (
+                pinned_stat.st_dev,
+                pinned_stat.st_ino,
+            ):
+                raise PermissionError(errno.EACCES, _ERR_ROOT_CHANGED, str(self._root))
+        finally:
+            if current_fd is not None:
+                os.close(current_fd)
+            os.close(pinned)
 
     @contextmanager
     def _open_fd_posix(
@@ -286,9 +326,12 @@ class ProjectFiles:
             ) as descriptor,
             os.fdopen(descriptor, "wb", closefd=False) as handle,
         ):
+            # Truncate after regular-file verification and before writing so a
+            # failed resize (e.g. Windows ERROR_USER_MAPPED_FILE) leaves the
+            # original contents untouched instead of partially overwritten.
             handle.seek(0)
+            handle.truncate(0)
             handle.write(content)
-            handle.truncate()
 
     def write_text(
         self,
@@ -307,5 +350,42 @@ class ProjectFiles:
             ) as handle,
         ):
             handle.seek(0)
+            handle.truncate(0)
             handle.write(content)
-            handle.truncate()
+
+    def unlink(
+        self,
+        path: str | Path,
+        *,
+        missing_ok: bool = False,
+        resolve: bool = True,
+    ) -> None:
+        """Remove a confined regular file relative to the pinned root."""
+        if sys.platform == _WIN32:
+            root_id = self._get_win_root_id()
+            parts = self._relative_path(path, resolve=resolve).parts
+            if not parts:
+                raise IsADirectoryError(errno.EISDIR, _ERR_IS_ROOT)
+            _win.unlink_confined_windows(
+                self._root, root_id, parts, str(path), missing_ok=missing_ok
+            )
+            return
+        if os.unlink not in os.supports_dir_fd:
+            raise OSError(
+                errno.ENOTSUP, "secure project unlink requires dir_fd support"
+            )
+        parent = self._dup_root()
+        try:
+            parts = self._relative_path(path, resolve=resolve).parts
+            if not parts:
+                raise IsADirectoryError(errno.EISDIR, _ERR_IS_ROOT)
+            for component in parts[:-1]:
+                child = _step_posix_dir(parent, component, create=False)
+                os.close(parent)
+                parent = child
+            os.unlink(parts[-1], dir_fd=parent)
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
+        finally:
+            os.close(parent)

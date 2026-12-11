@@ -14,6 +14,7 @@ from typing import Protocol
 _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 _OBJ_CASE_INSENSITIVE = 0x00000040
 
+_DELETE = 0x00010000
 _SYNCHRONIZE = 0x00100000
 _STANDARD_RIGHTS_READ = 0x00020000
 _STANDARD_RIGHTS_WRITE = 0x00020000
@@ -27,6 +28,7 @@ _FILE_READ_ATTRIBUTES = 0x0080
 _FILE_WRITE_ATTRIBUTES = 0x0100
 
 _DIR_ACCESS = _FILE_TRAVERSE | _FILE_READ_ATTRIBUTES | _SYNCHRONIZE
+_DELETE_ACCESS = _DELETE | _FILE_READ_ATTRIBUTES | _SYNCHRONIZE
 _READ_ACCESS = (
     _STANDARD_RIGHTS_READ
     | _FILE_READ_DATA
@@ -73,6 +75,7 @@ _FILE_ATTRIBUTE_DEVICE = 0x00000040
 _FILE_ATTRIBUTE_NORMAL = 0x00000080
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
 _FILE_TYPE_DISK = 0x0001
+_FILE_DISPOSITION_INFO = 4
 
 _STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034
 _STATUS_OBJECT_NAME_COLLISION = 0xC0000035
@@ -164,6 +167,8 @@ class _WinHandleOps(Protocol):
 
     def open_osfhandle(self, handle: int, crt_flags: int) -> int: ...
 
+    def mark_delete(self, handle: int, path_for_error: str) -> None: ...
+
 
 def _extended_anchor(anchor: str) -> str:
     if anchor.startswith("\\\\?\\"):
@@ -241,6 +246,13 @@ class _NativeWinOps:
         kernel32.GetFileInformationByHandle.restype = ctypes.c_int
         kernel32.GetFileType.argtypes = [ctypes.c_void_p]
         kernel32.GetFileType.restype = ctypes.c_uint32
+        kernel32.SetFileInformationByHandle.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+        ]
+        kernel32.SetFileInformationByHandle.restype = ctypes.c_int
 
     @staticmethod
     def _configure_ntdll(ntdll: ctypes.CDLL) -> None:
@@ -352,6 +364,19 @@ class _NativeWinOps:
 
     def open_osfhandle(self, handle: int, crt_flags: int) -> int:
         return int(self._open_osfhandle_fn(handle, crt_flags))
+
+    def mark_delete(self, handle: int, path_for_error: str) -> None:
+        flag = ctypes.c_uint8(1)
+        ok = self._kernel32.SetFileInformationByHandle(
+            ctypes.c_void_p(handle),
+            _FILE_DISPOSITION_INFO,
+            ctypes.byref(flag),
+            ctypes.sizeof(flag),
+        )
+        if not ok:
+            raise _raise_last_win_error(
+                "SetFileInformationByHandle failed", path_for_error
+            )
 
 
 _CACHED_OPS: _WinHandleOps | None = None
@@ -545,6 +570,49 @@ def open_confined_fd_windows(
     finally:
         if descriptor is not None:
             os.close(descriptor)
+        if leaf_handle is not None:
+            active_ops.close_handle(leaf_handle)
+        active_ops.close_handle(parent)
+
+
+def unlink_confined_windows(
+    root: Path,
+    expected_root_id: RootIdentity,
+    parts: tuple[str, ...],
+    path_for_error: str,
+    *,
+    missing_ok: bool = False,
+    ops: _WinHandleOps | None = None,
+) -> None:
+    """Unlink a regular file under `root` without following reparse points."""
+    active_ops = ops if ops is not None else _get_win_ops()
+    parent, identity = _walk_root_handle(root, active_ops)
+    leaf_handle: int | None = None
+    try:
+        if identity != expected_root_id:
+            raise PermissionError(errno.EACCES, _ERR_ROOT_CHANGED, str(root))
+        for component in parts[:-1]:
+            child = _step_child_dir(
+                active_ops, parent, component, False, path_for_error
+            )
+            active_ops.close_handle(parent)
+            parent = child
+        leaf = parts[-1]
+        _validate_component(leaf, path_for_error)
+        leaf_handle = active_ops.nt_open_relative(
+            parent,
+            leaf,
+            _DELETE_ACCESS,
+            _FILE_OPEN,
+            _LEAF_OPEN_OPTIONS,
+            path_for_error,
+        )
+        _require_regular_disk_file(active_ops, leaf_handle, path_for_error)
+        active_ops.mark_delete(leaf_handle, path_for_error)
+    except FileNotFoundError:
+        if not missing_ok:
+            raise
+    finally:
         if leaf_handle is not None:
             active_ops.close_handle(leaf_handle)
         active_ops.close_handle(parent)
