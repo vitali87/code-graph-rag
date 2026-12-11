@@ -10259,13 +10259,16 @@ class CallProcessor:
         # definition can hold the natural name of the caller's own: Go's
         # `Helper()` beside a C# class `Helper` of `namespace Util` binds the
         # class, whose `@line` variant Go's function is (issue #3954). The
-        # call means its own family's definition, with that one's label, or
-        # it would be read as constructing the class.
+        # call means its own family's definitions, so it takes their label,
+        # or it would be read as constructing the class. It keeps the
+        # natural name: `variants` answers it with every one of them, where
+        # the first's own name answers that one alone and drops a second
+        # build's method or a Python redefinition (PR #3956 review).
         registry = self._resolver.function_registry
         own = registry.variants(callee[1])
         if callee[1] in own or (kind := registry.get(own[0])) is None:
             return callee
-        return cs.NodeLabel(kind.value), own[0]
+        return cs.NodeLabel(kind.value), callee[1]
 
     def _instantiate_dart_named_ctor_owner(
         self, ctx: _CallScanContext, callee_qn: str
@@ -10827,8 +10830,9 @@ class CallProcessor:
             # sharing a natural name, not spellings of one callee, and
             # the span-gated probe already chose between them, so the
             # hedge that fans an ambiguous callee onto its twins would
-            # cross the block boundary here (issue #1061).
-            targets = [callee_qn]
+            # cross the block boundary here (issue #1061). The callee in its
+            # own family: another language may hold its name (#3954).
+            targets = [self._resolver.function_registry.variants(callee_qn)[0]]
         if self._resolver.last_bound_member == callee_qn:
             # `a.go()` named a's own `go` through a's object literal; another
             # object's `go` shares its `@line` group, not its binding (#2763

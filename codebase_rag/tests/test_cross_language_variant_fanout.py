@@ -44,7 +44,12 @@ GO_UTIL = "package util\n\nfunc Helper() {}\n\nfunc Use() {\n\tHelper()\n}\n"
 GO_OTHER = "package util\n\nfunc Other() {\n\tHelper()\n}\n"
 GO_PACKAGE = {"Core/Util.go": GO_UTIL, "Core/x.go": GO_OTHER}
 
-_COMMENT = {".go": "// edited\n", ".py": "# edited\n", ".cs": "// edited\n"}
+_COMMENT = {
+    ".go": "// edited\n",
+    ".py": "# edited\n",
+    ".cs": "// edited\n",
+    ".rs": "// edited\n",
+}
 
 Edge = tuple[str, str, str, str, str]
 
@@ -115,14 +120,81 @@ SYNCS = [
     for edited in sorted(files)
 ]
 
+GO_TYPE = "package util\n\ntype T struct{}\n\nfunc Use(t T) {\n\tt.M()\n}\n"
+PY_REDEFINED = (
+    "class Util:\n    def Helper(self):\n        return 1\n\n"
+    "    def Helper(self):\n        return 2\n"
+)
+
+
+def _go_build(tag: str) -> str:
+    return f"//go:build {tag}\n\npackage util\n\nfunc (T) M() {{}}\n"
+
+
+RS_BLOCK_ITEM = (
+    "fn helper() {}\n\npub fn other() {\n    helper();\n}\n\n"
+    "pub fn run() {\n    fn helper() {}\n    helper();\n}\n"
+)
+
+# Same-named definitions of the caller's language beside a holder of
+# another's: the call binds them as it does with no holder, the whole fan-out
+# kept (PR #3956 review). (files, the holder, the caller, its CALLS edges)
+BESIDE_A_HOLDER: dict[str, tuple[dict[str, str], str, str, int]] = {
+    # Go's receiver methods register after every file's pass, so Python's
+    # `def M` of `Core/Util/T.py` holds `proj.Core.Util.T.M`, and each
+    # build's `M` takes a variant of it.
+    "two-go-builds-beside-python": (
+        {
+            "Core/Util/T.py": "def M():\n    return 1\n",
+            "Core/Util.go": GO_TYPE,
+            "Core/t_linux.go": _go_build("linux"),
+            "Core/t_windows.go": _go_build("windows"),
+        },
+        "Core/Util/T.py",
+        "proj.Core.Util.Use",
+        2,
+    ),
+    # `Core/Util.go` is walked first and holds `proj.Core.Util.Helper`, so
+    # both Python definitions take variants of it.
+    "two-python-definitions-beside-go": (
+        {
+            "Core/Util.go": "package util\n\nfunc Helper() {}\n",
+            "Core/__init__.py": PY_REDEFINED,
+            "app.py": PY_CALLER,
+        },
+        "Core/Util.go",
+        "proj.app.run",
+        2,
+    ),
+    # `src.py` is walked before `src/lib.rs` and holds `proj.src.lib.helper`.
+    # A call outside `run` binds the module's `helper`, not the one `run`'s
+    # block declares, which shares its natural name (issue #1061), nor the
+    # Python method.
+    "rust-block-item-beside-python": (
+        {
+            "src.py": "class lib:\n    def helper(self):\n        return 1\n",
+            "src/lib.rs": RS_BLOCK_ITEM,
+        },
+        "src.py",
+        "proj.src.lib.other",
+        1,
+    ),
+}
+HOLDER_SYNCS = [
+    (name, edited)
+    for name, (files, _holder, _caller, _calls) in BESIDE_A_HOLDER.items()
+    for edited in sorted(files)
+]
+
 
 @pytest.fixture
-def _needs_go_csharp_python() -> None:
+def _needs_parsers() -> None:
     parsers, _ = load_parsers()
     for language in (
         cs.SupportedLanguage.GO,
         cs.SupportedLanguage.CSHARP,
         cs.SupportedLanguage.PYTHON,
+        cs.SupportedLanguage.RUST,
     ):
         if language not in parsers:
             pytest.skip(f"{language.value} parser not available")
@@ -139,13 +211,39 @@ def _edges_into_helper(store: _StatefulIngestor) -> set[Edge]:
     }
 
 
+def _edges_from(store: _StatefulIngestor, caller: str) -> list[tuple[str, ...]]:
+    # Each target by its natural name: with no holder, one of the caller's
+    # definitions keeps the plain name another language holds beside it.
+    return sorted(
+        (rel, target_label, natural_qn(str(target)), resolution)
+        for edge in store.keyed_edges
+        for (_sl, source, rel, target_label, target, _site) in [edge]
+        if source == caller
+        and rel in (cs.RelationshipType.CALLS, cs.RelationshipType.INSTANTIATES)
+        for resolution in [str(store.props_for(edge).get(cs.KEY_RESOLUTION))]
+    )
+
+
 def _index(root: Path) -> _StatefulIngestor:
     store = _StatefulIngestor()
     _updater(store, root).run(force=True)
     return store
 
 
-@pytest.mark.usefixtures("_needs_go_csharp_python")
+def _sync_after_editing(
+    store: _StatefulIngestor, root: Path, files: dict[str, str], edited: str
+) -> None:
+    # Appended, so no definition moves and every name stays as it was; dated
+    # past the hash cache, as a later save is.
+    path = root / edited
+    path.write_text(files[edited] + _COMMENT[path.suffix], encoding="utf-8")
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    for touched in (path, path.parent):
+        os.utime(touched, (cache_mtime + 1, cache_mtime + 1))
+    _updater(store, root).run(force=False)
+
+
+@pytest.mark.usefixtures("_needs_parsers")
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
 def test_a_call_fans_out_only_over_its_own_languages_variants(
     temp_repo: Path, name: str
@@ -157,7 +255,7 @@ def test_a_call_fans_out_only_over_its_own_languages_variants(
     assert _edges_into_helper(_index(root)) == expected
 
 
-@pytest.mark.usefixtures("_needs_go_csharp_python")
+@pytest.mark.usefixtures("_needs_parsers")
 @pytest.mark.parametrize(("name", "edited"), SYNCS)
 def test_a_sync_fans_out_as_a_fresh_index_does(
     temp_repo: Path, name: str, edited: str
@@ -167,16 +265,48 @@ def test_a_sync_fans_out_as_a_fresh_index_does(
     _materialise(root, files)
     store = _index(root)
 
-    # Appended, so no definition moves and every name stays as it was; dated
-    # past the hash cache, as a later save is.
-    path = root / edited
-    path.write_text(files[edited] + _COMMENT[path.suffix], encoding="utf-8")
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    for touched in (path, path.parent):
-        os.utime(touched, (cache_mtime + 1, cache_mtime + 1))
-    _updater(store, root).run(force=False)
+    _sync_after_editing(store, root, files, edited)
 
     assert _edges_into_helper(store) == expected
+    synced, clean = _snapshot(store), _snapshot(_index(root))
+    assert synced == clean, _diff(synced, clean)
+
+
+def _without_holder(temp_repo: Path, name: str) -> list[tuple[str, ...]]:
+    files, holder, caller, _calls = BESIDE_A_HOLDER[name]
+    root = temp_repo / "alone" / "proj"
+    _materialise(root, {rel: text for rel, text in files.items() if rel != holder})
+    return _edges_from(_index(root), caller)
+
+
+@pytest.mark.usefixtures("_needs_parsers")
+@pytest.mark.parametrize("name", sorted(BESIDE_A_HOLDER))
+def test_a_holder_in_another_language_keeps_the_callers_whole_fan_out(
+    temp_repo: Path, name: str
+) -> None:
+    files, _holder, caller, calls = BESIDE_A_HOLDER[name]
+    root = temp_repo / "proj"
+    _materialise(root, files)
+
+    found = _edges_from(_index(root), caller)
+
+    assert found == _without_holder(temp_repo, name)
+    assert [edge[0] for edge in found].count(cs.RelationshipType.CALLS) == calls
+
+
+@pytest.mark.usefixtures("_needs_parsers")
+@pytest.mark.parametrize(("name", "edited"), HOLDER_SYNCS)
+def test_a_sync_beside_a_holder_fans_out_as_a_fresh_index_does(
+    temp_repo: Path, name: str, edited: str
+) -> None:
+    files, _holder, caller, _calls = BESIDE_A_HOLDER[name]
+    root = temp_repo / "proj"
+    _materialise(root, files)
+    store = _index(root)
+
+    _sync_after_editing(store, root, files, edited)
+
+    assert _edges_from(store, caller) == _without_holder(temp_repo, name)
     synced, clean = _snapshot(store), _snapshot(_index(root))
     assert synced == clean, _diff(synced, clean)
 
