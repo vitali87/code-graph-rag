@@ -6925,6 +6925,25 @@ class MCPToolsRegistry:
                 first_error = err
         return delta, all_synced, first_error
 
+    def _resolve_undo_context(
+        self, project: str | None
+    ) -> tuple[Path, str, str | None, str | None]:
+        scoped, scope_error = self._workspace_scope(project)
+        root = self.project_files.root
+        if scope_error is not None:
+            return root, "", None, scope_error
+        try:
+            self.project_files.verify_root_unchanged()
+        except OSError as error:
+            return root, "", None, str(error)
+        default_name = scoped or derive_project_name(root)
+        explicit_target = scoped if project is not None else None
+        if explicit_target is not None:
+            wrong_root = self._undo_target_belongs_elsewhere(root, explicit_target)
+            if wrong_root is not None:
+                return root, default_name, explicit_target, wrong_root
+        return root, default_name, explicit_target, None
+
     def _edits_undo_sync(self, count: int, project: str | None) -> object:
         from codebase_rag.editing.transaction import (
             TransactionConflict,
@@ -6935,24 +6954,11 @@ class MCPToolsRegistry:
         # Undo operates on disk history, never on graph answers: an incomplete
         # graph or backend outage must NOT prevent reversing a broken edit,
         # while a project proven to belong to another checkout is refused.
-        scoped, scope_error = self._workspace_scope(project)
-        if scope_error is not None:
-            return {cs.DICT_KEY_ERROR: scope_error}
-        try:
-            self.project_files.verify_root_unchanged()
-        except OSError as error:
-            return {cs.DICT_KEY_ERROR: str(error)}
-        root = self.project_files.root
-        default_name = scoped or derive_project_name(root)
-        explicit_target = scoped if project is not None else None
-        if (
-            explicit_target is not None
-            and (
-                wrong_root := self._undo_target_belongs_elsewhere(root, explicit_target)
-            )
-            is not None
-        ):
-            return {cs.DICT_KEY_ERROR: wrong_root}
+        root, default_name, explicit_target, context_error = self._resolve_undo_context(
+            project
+        )
+        if context_error is not None:
+            return {cs.DICT_KEY_ERROR: context_error}
         undone = []
         restored: set[str] = set()
         restored_by_project: dict[str, set[str]] = {}

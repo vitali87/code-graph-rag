@@ -349,34 +349,32 @@ class FileEditor:
             if is_git_internal(resolved, self.project_root):
                 logger.warning(te.GIT_INTERNAL_WRITE_REFUSED.format(path=file_path))
                 return False
-            with repo_write_lock(self.project_root):
-                with self.files.open_bytes(
-                    resolved, writable=True, resolve=False
-                ) as handle:
-                    original_content, codec, errors = decode_for_edit(
-                        handle.read(), resolved, display_path=file_path
-                    )
+            with (
+                repo_write_lock(self.project_root),
+                self.files.open_bytes(resolved, writable=True, resolve=False) as handle,
+            ):
+                original_content, codec, errors = decode_for_edit(
+                    handle.read(), resolved, display_path=file_path
+                )
 
-                    patches = self.dmp.patch_fromText(patch_text)
+                patches = self.dmp.patch_fromText(patch_text)
 
-                    new_content, results = self.dmp.patch_apply(
-                        patches, original_content
-                    )
+                new_content, results = self.dmp.patch_apply(patches, original_content)
 
-                    if not all(results):
-                        logger.warning(ls.EDITOR_PATCH_FAILED.format(path=file_path))
-                        return False
+                if not all(results):
+                    logger.warning(ls.EDITOR_PATCH_FAILED.format(path=file_path))
+                    return False
 
-                    encoded = encode_for_edit(
-                        new_content,
-                        codec,
-                        resolved,
-                        errors=errors,
-                        display_path=file_path,
-                    )
-                    handle.seek(0)
-                    handle.truncate(0)
-                    handle.write(encoded)
+                encoded = encode_for_edit(
+                    new_content,
+                    codec,
+                    resolved,
+                    errors=errors,
+                    display_path=file_path,
+                )
+                handle.seek(0)
+                handle.truncate(0)
+                handle.write(encoded)
 
             logger.success(ls.EDITOR_PATCH_SUCCESS.format(path=file_path))
             return True
@@ -516,14 +514,14 @@ class FileEditor:
             return EditResult(file_path=str(file_path), error_message=error_msg)
 
     def _write_full_file(self, file_path: Path, new_content: str) -> None:
-        with repo_write_lock(self.project_root):
-            with self.files.open_bytes(
-                file_path, writable=True, resolve=False
-            ) as handle:
-                encoded = encode_full_file(new_content, handle.read(), file_path)
-                handle.seek(0)
-                handle.truncate(0)
-                handle.write(encoded)
+        with (
+            repo_write_lock(self.project_root),
+            self.files.open_bytes(file_path, writable=True, resolve=False) as handle,
+        ):
+            encoded = encode_full_file(new_content, handle.read(), file_path)
+            handle.seek(0)
+            handle.truncate(0)
+            handle.write(encoded)
 
 
 def create_file_editor_tool(

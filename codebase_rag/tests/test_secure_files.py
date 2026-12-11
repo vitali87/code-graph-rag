@@ -54,6 +54,33 @@ def _patch_open(monkeypatch: pytest.MonkeyPatch, callback: Callable[..., int]) -
     monkeypatch.setattr(os, "open", callback)
 
 
+def _run_file_op(
+    files: ProjectFiles,
+    operation: str,
+    path: str | Path,
+    *,
+    content: str = "changed",
+    create: bool = True,
+    resolve: bool = True,
+) -> None:
+    if operation == "write_text":
+        files.write_text(path, content, create=create, resolve=resolve)
+    elif operation == "read_bytes":
+        files.read_bytes(path, resolve=resolve)
+    else:
+        files.read_text(path, resolve=resolve)
+
+
+def _enter_and_fail(cm: Any, message: str) -> None:
+    with cm:
+        pytest.fail(message)
+
+
+def _open_and_raise(files: ProjectFiles, path: str) -> None:
+    with files.open_text(path):
+        raise RuntimeError("body failed")
+
+
 def test_read_write_and_explicit_truncation(project: ProjectFiles) -> None:
     path = project.root / "text.txt"
     path.write_text("old content", encoding="utf-8")
@@ -206,11 +233,9 @@ def test_outside_paths_are_rejected(
         "relative": "../outside/file.txt",
         "parent": "parent/file.txt",
     }
+    selected_path = paths[path_kind]
     with pytest.raises((ValueError, PermissionError)):
-        if operation == "write_text":
-            project.write_text(paths[path_kind], "changed", create=True)
-        else:
-            getattr(project, operation)(paths[path_kind])
+        _run_file_op(project, operation, selected_path)
     assert target.read_text(encoding="utf-8") == "outside"
 
 
@@ -225,10 +250,7 @@ def test_outside_leaf_symlink_is_rejected(
     target.write_text("outside", encoding="utf-8")
     (project.root / "leaf").symlink_to(target)
     with pytest.raises((ValueError, PermissionError)):
-        if operation == "write_text":
-            project.write_text("leaf", "changed", create=True)
-        else:
-            getattr(project, operation)("leaf")
+        _run_file_op(project, operation, "leaf")
     assert target.read_text(encoding="utf-8") == "outside"
 
 
@@ -404,11 +426,9 @@ def test_swap_at_open_never_follows_symlink(
         return original_open(path, flags, *args, **kwargs)
 
     _patch_open(monkeypatch, swap)
+    op_name = "write_text" if writable else "read_bytes"
     with pytest.raises(OSError):
-        if writable:
-            project.write_text("parent/file.txt", "changed", create=True)
-        else:
-            project.read_bytes("parent/file.txt")
+        _run_file_op(project, op_name, "parent/file.txt")
     assert swapped
     assert target.read_text(encoding="utf-8") == "outside"
 
@@ -528,9 +548,9 @@ def test_fifo_is_nonblocking_and_rejected_before_fdopen(
 
     _patch_open(monkeypatch, inspect_open)
     monkeypatch.setattr(os, "fdopen", forbid_fdopen)
+    cm = project.open_text("fifo", writable=writable)
     with pytest.raises(OSError, match="not a regular file"):
-        with project.open_text("fifo", writable=writable):
-            pytest.fail("FIFO was accepted")
+        _enter_and_fail(cm, "FIFO was accepted")
     assert checked_nonblock
 
 
@@ -568,7 +588,9 @@ def test_close_cannot_race_descriptor_duplication(
 
     def close() -> None:
         try:
-            assert entered_dup.wait(timeout=5)
+            if not entered_dup.wait(timeout=5):
+                errors.append(TimeoutError("timed out waiting for dup"))
+                return
             close_started.set()
             project.close()
             close_finished.set()
@@ -656,8 +678,7 @@ def test_operation_errors_release_all_owned_descriptors(
         elif failure == "fstat":
             scoped.setattr(os, "fstat", fail_fstat)
         with pytest.raises((OSError, RuntimeError)):
-            with project.open_text(path):
-                raise RuntimeError("body failed")
+            _open_and_raise(project, path)
     assert owned
     assert sorted(owned) == sorted(released)
 
@@ -696,10 +717,7 @@ def test_unsupported_platform_defers_explicit_refusal(
     assert files._root_fd is None
     assert files._win_root_id is None
     with pytest.raises(OSError) as error:
-        if operation == "write_text":
-            files.write_text("new/file.txt", "no", create=True)
-        else:
-            getattr(files, operation)("new/file.txt")
+        _run_file_op(files, operation, "new/file.txt", content="no")
     assert error.value.errno == errno.ENOTSUP
     assert "requires" in str(error.value)
     assert not (tmp_path / "new").exists()
@@ -839,17 +857,17 @@ def test_win_ops_rejects_ancestor_and_child_reparse_points(
         )
     else:
         ops.attrs_by_name["file.txt"] = win_sf._FILE_ATTRIBUTE_REPARSE_POINT
+    cm = win_sf.open_confined_fd_windows(
+        root,
+        root_id,
+        ("sub", "file.txt"),
+        "sub/file.txt",
+        access_mode=os.O_RDONLY,
+        create=False,
+        ops=ops,
+    )
     with pytest.raises(OSError) as err:
-        with win_sf.open_confined_fd_windows(
-            root,
-            root_id,
-            ("sub", "file.txt"),
-            "sub/file.txt",
-            access_mode=os.O_RDONLY,
-            create=False,
-            ops=ops,
-        ):
-            pytest.fail("reparse point was accepted")
+        _enter_and_fail(cm, "reparse point was accepted")
     assert err.value.errno == errno.ELOOP
     assert not ops.open_handles
 
@@ -862,17 +880,17 @@ def test_win_ops_rejects_changed_root_identity(tmp_path: Path) -> None:
     ops = _FakeWinOps(backing)
     root_id = win_sf.pin_root_identity(root, ops=ops)
     ops.id_by_name["proj"] = (999, 0, 12345)
+    cm = win_sf.open_confined_fd_windows(
+        root,
+        root_id,
+        ("file.txt",),
+        "file.txt",
+        access_mode=os.O_RDONLY,
+        create=False,
+        ops=ops,
+    )
     with pytest.raises(PermissionError, match="root changed"):
-        with win_sf.open_confined_fd_windows(
-            root,
-            root_id,
-            ("file.txt",),
-            "file.txt",
-            access_mode=os.O_RDONLY,
-            create=False,
-            ops=ops,
-        ):
-            pytest.fail("changed root was accepted")
+        _enter_and_fail(cm, "changed root was accepted")
     assert not ops.open_handles
 
 
@@ -893,17 +911,17 @@ def test_win_ops_mkdir_collision_reopens_and_checks_reparse(
         else win_sf._FILE_ATTRIBUTE_DIRECTORY
     )
     if swapped_to_reparse:
+        cm = win_sf.open_confined_fd_windows(
+            root,
+            root_id,
+            ("newdir", "file.txt"),
+            "newdir/file.txt",
+            access_mode=os.O_WRONLY,
+            create=True,
+            ops=ops,
+        )
         with pytest.raises(OSError) as err:
-            with win_sf.open_confined_fd_windows(
-                root,
-                root_id,
-                ("newdir", "file.txt"),
-                "newdir/file.txt",
-                access_mode=os.O_WRONLY,
-                create=True,
-                ops=ops,
-            ):
-                pytest.fail("reparse dir after collision was accepted")
+            _enter_and_fail(cm, "reparse dir after collision was accepted")
         assert err.value.errno == errno.ELOOP
     else:
         with win_sf.open_confined_fd_windows(
@@ -951,17 +969,17 @@ def test_win_ops_rejects_non_disk_device_and_ads_components(
     ops.file_type = file_type
     if leaf_attrs:
         ops.attrs_by_name[bad_parts[-1]] = leaf_attrs
+    cm = win_sf.open_confined_fd_windows(
+        root,
+        root_id,
+        bad_parts,
+        "/".join(bad_parts),
+        access_mode=os.O_RDONLY,
+        create=False,
+        ops=ops,
+    )
     with pytest.raises(expected_exc):
-        with win_sf.open_confined_fd_windows(
-            root,
-            root_id,
-            bad_parts,
-            "/".join(bad_parts),
-            access_mode=os.O_RDONLY,
-            create=False,
-            ops=ops,
-        ):
-            pytest.fail("invalid component or device was accepted")
+        _enter_and_fail(cm, "invalid component or device was accepted")
     assert not ops.open_handles
 
 
@@ -973,17 +991,17 @@ def test_win_ops_open_osfhandle_failure_releases_handles(tmp_path: Path) -> None
     ops = _FakeWinOps(backing)
     root_id = win_sf.pin_root_identity(root, ops=ops)
     ops.fail_osfhandle = True
+    cm = win_sf.open_confined_fd_windows(
+        root,
+        root_id,
+        ("file.txt",),
+        "file.txt",
+        access_mode=os.O_RDONLY,
+        create=False,
+        ops=ops,
+    )
     with pytest.raises(OSError) as err:
-        with win_sf.open_confined_fd_windows(
-            root,
-            root_id,
-            ("file.txt",),
-            "file.txt",
-            access_mode=os.O_RDONLY,
-            create=False,
-            ops=ops,
-        ):
-            pytest.fail("open_osfhandle failure should abort")
+        _enter_and_fail(cm, "open_osfhandle failure should abort")
     assert err.value.errno == errno.EMFILE
     assert not ops.open_handles
 
@@ -1070,11 +1088,9 @@ def test_windows_live_junction_swap_after_resolution_is_rejected(
     resolved = project.resolve_path("parent/file.txt")
     parent.rename(project.root / "saved")
     _create_dir_link(parent, outside)
+    op_name = "write_text" if writable else "read_bytes"
     with pytest.raises(OSError) as err:
-        if writable:
-            project.write_text(resolved, "changed", create=True, resolve=False)
-        else:
-            project.read_bytes(resolved, resolve=False)
+        _run_file_op(project, op_name, resolved, resolve=False)
     assert err.value.errno == errno.ELOOP
     assert target.read_text(encoding="utf-8") == "outside"
 
