@@ -253,7 +253,7 @@ wheels = [
 
 [[package]]
 name = "cgr-graph-rs"
-version = "0.1.39"
+version = "0.1.40"
 source = { directory = "rust/cgr_graph_rs" }
 
 [[package]]
@@ -398,7 +398,7 @@ wheels = [
 
 [[package]]
 name = "code-graph-rag"
-version = "0.7.257"
+version = "0.7.259"
 source = { editable = "." }
 dependencies = [
     { name = "certifi" },

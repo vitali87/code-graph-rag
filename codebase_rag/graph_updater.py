@@ -57,6 +57,7 @@ from .language_spec import (
     csharp_namespaced_from_graph,
     csharp_partial_key_from_graph,
     decode_node_text,
+    get_indexed_language,
     get_language_for_extension,
     get_language_spec,
     sql_object_reference_name,
@@ -255,9 +256,10 @@ def _stored_strings(value: object) -> list[str]:
 
 
 def _stored_language(path: object) -> cs.SupportedLanguage | None:
-    # The language of a stored definition, from its file's extension.
+    # The language a stored definition was indexed as, from its file's
+    # extension: a notebook's cells are Python (PR #3956 review).
     return (
-        get_language_for_extension(PurePosixPath(path).suffix)
+        get_indexed_language(PurePosixPath(path).suffix)
         if isinstance(path, str)
         else None
     )
@@ -2700,15 +2702,18 @@ class GraphUpdater:
             self._link_go_interfaces_on_the_engine(held)
             self._go_engine_calls = held
             return
-        dp.link_go_interfaces(
-            frozenset(dp.go_analysed_roots),
-            frozenset(dp.go_checked_files),
-            frozenset(
-                located[0]
-                for position in dp.go_compared_types
-                if (located := dp.go_type_locations.get(position)) is not None
-            ),
-        )
+        # A Go type's method overrides through Go's variants of it only, not
+        # another language's namesake under the type's name (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.GO):
+            dp.link_go_interfaces(
+                frozenset(dp.go_analysed_roots),
+                frozenset(dp.go_checked_files),
+                frozenset(
+                    located[0]
+                    for position in dp.go_compared_types
+                    if (located := dp.go_type_locations.get(position)) is not None
+                ),
+            )
 
     def _link_go_interfaces_on_the_engine(
         self, held: engine_frame.GoIndexHandle
@@ -3591,9 +3596,12 @@ class GraphUpdater:
             entry = self.ast_cache.load(path)
             if entry is None:
                 continue
-            for written in dp.restore_rust_impl_self_paths(
-                entry[0], module_qn, lang_queries
-            ):
+            # The block's methods are found among Rust's variants (#3954).
+            with self.function_registry.in_language(cs.SupportedLanguage.RUST):
+                written_paths = dp.restore_rust_impl_self_paths(
+                    entry[0], module_qn, lang_queries
+                )
+            for written in written_paths:
                 self._restore_rust_path_module_imports(written.path, written.module_qn)
 
     def _restore_rust_path_module_imports(self, path: str, module_qn: str) -> None:
@@ -5441,6 +5449,10 @@ class GraphUpdater:
         # left its class-index entry missing (PR #3652 review).
         self._rehydrate_php_class(node_type, qn, row)
         self.function_registry[qn] = node_type
+        # Its file's language, as parsing records it: a re-parsed caller fans
+        # out only over the variants of its own language (issue #3954).
+        if (language := _stored_language(row.get(cs.KEY_PATH))) is not None:
+            self.function_registry.mark_language(qn, language)
         # A `@line` variant rejoins its natural qn's duplicate list: a call
         # into the name fans out to every same-named definition, and one read
         # back as a plain entry left the incremental graph with a single edge
@@ -11028,16 +11040,19 @@ class GraphUpdater:
             root_node = self._ast_for(file_path)
             if root_node is None:
                 continue
-            self.factory.call_processor.collect_callable_field_bindings(
-                file_path,
-                root_node,
-                language,
-                self.queries,
-                func_class_captures_cache=captures_cache,
-            )
-            self.factory.call_processor.collect_js_symbol_bindings(
-                file_path, root_node, language
-            )
+            # These pre-passes resolve calls too, as their file's language
+            # (issue #3954).
+            with self.function_registry.in_language(language):
+                self.factory.call_processor.collect_callable_field_bindings(
+                    file_path,
+                    root_node,
+                    language,
+                    self.queries,
+                    func_class_captures_cache=captures_cache,
+                )
+                self.factory.call_processor.collect_js_symbol_bindings(
+                    file_path, root_node, language
+                )
         # Bindings are pending until every file's ctor metadata (param order,
         # param->attribute renames) is in: a construction site may be scanned
         # before the file defining its class. Symbol-keyed installations wait
@@ -11289,6 +11304,51 @@ class GraphUpdater:
         if path.is_dir():
             raise ValueError(cs.REINGEST_IS_DIRECTORY.format(path=raw))
         return key, path
+
+    def _reingest_name_partners(
+        self,
+        present: Mapping[str, Path],
+        gone: Mapping[str, Path],
+        survivors: Mapping[str, Path],
+        known_paths: Collection[str],
+    ) -> dict[str, Path]:
+        """The unchanged files whose names move with this call's files, as
+        a sync finds them (`_name_partner_keys`, name_partners.py).
+
+        A sync walks the project; this call reads the files it knows, the
+        hash cache's and the graph's, that are still on disk and not
+        ignored, in walk order. The registry holds every other file's names
+        already, live or read back, so a re-parsed definition meets them as
+        a fresh index does only when the file walked first is re-parsed
+        too: the partner joins the call (#3947).
+        """
+        eligible = {
+            key: path
+            for key in sorted(
+                {*known_paths, *present} - gone.keys(), key=path_utils.walk_position
+            )
+            if (path := present.get(key) or self._member_file_on_disk(key)) is not None
+        }
+        entries: list[tuple[Path, str, bool, bytes]] = []
+        for key, path in present.items():
+            try:
+                entries.append((path, key, False, path.read_bytes()))
+            except OSError:
+                continue
+        partners = NamePartners(
+            self.project_name,
+            tuple(eligible),
+            self._read_definition_rows(),
+            frozenset({*present, *gone, *survivors}),
+        )
+        return {
+            key: eligible[key]
+            for key in sorted(
+                self._name_partner_keys(partners, entries, eligible),
+                key=path_utils.walk_position,
+            )
+            if key in eligible
+        }
 
     def _reingest_ignored(self, path: Path) -> bool:
         # The caller is an agent naming files it wrote, so the project's
@@ -12340,9 +12400,14 @@ class GraphUpdater:
                 present, hashes, flux_stems, flipped_dirs
             )
             created = {key for key in present if key not in hashes}
+            # Before the dependents, which they join as targets, as a sync
+            # does: a file whose names move with this call's files re-parses
+            # with them, and its callers with it (#3947).
+            named = self._reingest_name_partners(present, gone, survivors, known_paths)
             affected = self._reingest_dependents(
-                {**present, **survivors}, gone, created=created, stable=stable
+                {**present, **survivors, **named}, gone, created=created, stable=stable
             )
+            affected.update(named)
             affected.update(
                 self._reingest_go_package_files(
                     {*present, *gone, *survivors, *affected}

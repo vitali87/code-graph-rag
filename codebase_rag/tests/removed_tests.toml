@@ -317,6 +317,22 @@ reason = "Checked that get_function_source required node_id when it was the only
 pull_request = 3929
 
 [[removed]]
+test = "rust/cgr_graph_rs/src/engine/go/calls/tests.rs::a_bare_call_finds_what_another_language_holds_under_its_module_s_name"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/calls/tests.rs::a_bare_call_beside_another_language_s_class_calls_go_s_own_variant",
+]
+reason = "Checked that a Go `Helper()` beside a C# class `Helper` of `namespace Util` instantiated the class as `overload`, as Python's one cross-language variant list made it. Issue #3954 confines a call's fan-out to its own language family; the replacement checks the same files now call Go's own `Helper@3` exactly, from both files, and that the plain name is Go's with no holder."
+pull_request = 3956
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/go/calls/tests.rs::a_bare_call_fans_out_over_another_language_s_variant_of_go_s_function"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/calls/tests.rs::a_bare_call_takes_go_s_function_not_another_language_s_variant_of_it",
+]
+reason = "Checked that a Go `Helper()` fanned out as `overload` over Go's function and a Python method `Helper@2` held under its module, as Python's cross-language variant list did. Issue #3954 confines the fan-out to the caller's language family; the replacement checks the same files give one `exact` edge from each caller to Go's function."
+pull_request = 3956
+
+[[removed]]
 test = "codebase_rag/tests/integration/test_audit_unattached_gloss_e2e.py::test_a_gloss_without_an_anchor_state_and_no_edge_still_fails"
 replaced_by = ["codebase_rag/tests/integration/test_gloss_mentions_e2e.py::test_a_renamed_mention_is_followed"]
 reason = "Unattached gloss audit rules are covered by test_doctor_graph_cgr_builds.py and test_gloss_mentions_e2e.py."

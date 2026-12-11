@@ -329,6 +329,41 @@ def test_a_sync_names_go_definitions_as_a_fresh_index_does(tmp_path: Path) -> No
 
 
 @pytest.mark.usefixtures("_needs_go_csharp_python")
+@pytest.mark.parametrize("reuse", [False, True], ids=["new-updater", "reused"])
+@pytest.mark.parametrize(
+    ("files", "edits", "label", "expected_qn"),
+    [scenario[1:] for scenario in SCENARIOS],
+    ids=[scenario[0] for scenario in SCENARIOS],
+)
+def test_a_reingest_names_go_definitions_as_a_fresh_index_does(
+    temp_repo: Path,
+    files: dict[str, str],
+    edits: _Edits,
+    label: cs.NodeLabel,
+    expected_qn: str,
+    reuse: bool,
+) -> None:
+    """The watcher's path: `reingest` of the edited files pairs them with
+    the files whose names move with them, as a sync does (#3947)."""
+    root = temp_repo / "proj"
+    _materialise(root, files)
+    store = _StatefulIngestor()
+    updater = _updater(store, root)
+    updater.run(force=True)
+
+    _apply_after_cache(root, edits)
+    changed = [root / rel for rel, text in edits.items() if text is not None]
+    gone = [root / rel for rel, text in edits.items() if text is None]
+    (updater if reuse else _updater(store, root)).reingest(changed, deleted=gone)
+
+    reingested = _snapshot(store)
+    names = {uid for (node_label, uid) in store.nodes if node_label == label.value}
+    assert expected_qn in names, sorted(map(str, names))
+    clean = _clean(root)
+    assert reingested == clean, _diff(reingested, clean)
+
+
+@pytest.mark.usefixtures("_needs_go_csharp_python")
 def test_a_failed_read_of_the_held_names_leaves_the_old_subtrees(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
