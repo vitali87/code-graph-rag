@@ -446,7 +446,10 @@ def _go_collect_param_names(func_node: Node) -> set[str]:
         if param_list is None or param_list.type != "parameter_list":
             continue
         for param in param_list.named_children:
-            if param.type in ("parameter_declaration", "variadic_parameter_declaration"):
+            if param.type in (
+                "parameter_declaration",
+                "variadic_parameter_declaration",
+            ):
                 for name_node in param.children_by_field_name(cs.FIELD_NAME):
                     if text := safe_decode_text(name_node):
                         names.add(text)
@@ -3973,7 +3976,10 @@ class CallResolver:
         for mod_qn, path in self.type_inference.module_qn_to_file_path.items():
             if path.suffix != ".go":
                 continue
-            if mod_qn.startswith(prefix) and cs.SEPARATOR_DOT not in mod_qn[len(prefix) :]:
+            if (
+                mod_qn.startswith(prefix)
+                and cs.SEPARATOR_DOT not in mod_qn[len(prefix) :]
+            ):
                 modules.append(mod_qn)
         return modules
 

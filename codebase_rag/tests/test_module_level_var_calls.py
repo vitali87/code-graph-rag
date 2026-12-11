@@ -107,7 +107,9 @@ def test_go_package_level_var_function_binding_edges(tmp_path: Path) -> None:
     root = tmp_path / "demo"
     (root / "app").mkdir(parents=True)
     (root / "cmd").mkdir(parents=True)
-    (root / "go.mod").write_text("module example.com/demo\n\ngo 1.22\n", encoding="utf-8")
+    (root / "go.mod").write_text(
+        "module example.com/demo\n\ngo 1.22\n", encoding="utf-8"
+    )
     (root / "app" / "help.go").write_text(
         "package app\n\n"
         "func DefaultShowHelp(name string) error {\n"
@@ -133,8 +135,12 @@ def test_go_package_level_var_function_binding_edges(tmp_path: Path) -> None:
     )
 
     calls = _edges_by_caller(root, cs.RelationshipType.CALLS.value)
-    assert "demo.app.help.DefaultShowHelp" in calls.get("demo.app.help.Run", set()), calls
-    assert "demo.app.help.DefaultShowHelp" in calls.get("demo.cmd.main.Main", set()), calls
+    assert "demo.app.help.DefaultShowHelp" in calls.get("demo.app.help.Run", set()), (
+        calls
+    )
+    assert "demo.app.help.DefaultShowHelp" in calls.get("demo.cmd.main.Main", set()), (
+        calls
+    )
 
 
 def test_python_module_var_rebound_in_control_flow_is_conservative(
@@ -181,7 +187,9 @@ def test_python_external_qualified_alias_does_not_hit_local_same_name(
 def test_go_package_var_written_in_init_is_conservative(tmp_path: Path) -> None:
     root = tmp_path / "demo"
     (root / "app").mkdir(parents=True)
-    (root / "go.mod").write_text("module example.com/demo\n\ngo 1.22\n", encoding="utf-8")
+    (root / "go.mod").write_text(
+        "module example.com/demo\n\ngo 1.22\n", encoding="utf-8"
+    )
     (root / "app" / "hook.go").write_text(
         "package app\n\n"
         "func f() {}\n"
@@ -205,7 +213,9 @@ def test_go_external_qualified_var_does_not_hit_local_same_name(
 ) -> None:
     root = tmp_path / "demo"
     (root / "app").mkdir(parents=True)
-    (root / "go.mod").write_text("module example.com/demo\n\ngo 1.22\n", encoding="utf-8")
+    (root / "go.mod").write_text(
+        "module example.com/demo\n\ngo 1.22\n", encoding="utf-8"
+    )
     (root / "app" / "hook.go").write_text(
         "package app\n\n"
         'import "fmt"\n\n'
