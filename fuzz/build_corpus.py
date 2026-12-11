@@ -302,6 +302,9 @@ SHELL_SEEDS: dict[str, tuple[str, int, int]] = {
     "allowed_find_exec": ("find . -exec cat {} +", 31, 7),
     "allowed_in_root": ("cat data.txt sub/inner.txt inner_link", 2, 8),
     "allowed_rg_short_values": ("rg -A2 -tpy x sub", 12, 9),
+    # An operand too long to be a file name once made the non-interactive
+    # gate raise ENAMETOOLONG instead of answering.
+    "allowed_long_operand": ("sort - " + "u" * 300, 18, 46),
     "refused_rm_root": ("rm -rf /", 22, 10),
     "refused_rm_outside": ("rm ../outside_project", 32, 11),
     "refused_rm_loop": ("rm loop", 3, 12),
@@ -326,6 +329,8 @@ SHELL_SEEDS: dict[str, tuple[str, int, int]] = {
     "refused_uv_python": ("uv run python -c 1", 8, 42),
     "refused_pytest": ("pytest", 18, 43),
     "refused_sort_compress": ("sort --compress-program=sh f", 28, 44),
+    # A `'` inside double quotes once hid a later `$(` from the subshell check.
+    "refused_quoted_quote_subshell": ('echo "\'" && echo $(id)', 8, 45),
     "nonint_linked_file": ("cat linked_file", 8, 30),
     "nonint_linked_dir": ("ls linked_dir", 18, 31),
     "nonint_dashdash_link": ("cat -- -linked", 28, 32),

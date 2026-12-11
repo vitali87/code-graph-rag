@@ -861,6 +861,17 @@ class TestNoninteractiveMode:
         (tmp_path / "b").symlink_to("a")
         _noninteractive_denial(command, tmp_path)
 
+    @pytest.mark.parametrize("program", ["cat", "sort -", "rg -- x", "rg x"])
+    def test_operand_too_long_for_a_file_name_never_raises(
+        self, tmp_path: Path, program: str
+    ) -> None:
+        # Before 3.14 Path.is_dir raised ENAMETOOLONG on such an operand, and
+        # the gate raised instead of answering (fuzz_shell_command).
+        from codebase_rag.tools.shell_command import _noninteractive_denial
+
+        command = f"{program} {'u' * 400}"
+        assert _noninteractive_denial(command, tmp_path.resolve()) is None
+
     @pytest.mark.parametrize(
         "command", ["cat loop", "rg -floop x", "cat --file=loop", "rg --file loop x"]
     )
@@ -1173,6 +1184,43 @@ class TestQuoteAwareSubshellDetection:
     def test_escaped_quote_bypass_detected(self) -> None:
         assert _has_subshell("echo \\'$(whoami)") == "$("
         assert _has_subshell("echo \\' `id`") == "`"
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'echo "\'" $(id)',
+            'echo "\'" `id`',
+            'echo "\'" && echo "$(id)"',
+            "echo \"a'b\" ; echo '$(x)' \"'\" $(id)",
+        ],
+    )
+    def test_single_quote_inside_double_quotes_hides_nothing(
+        self, command: str
+    ) -> None:
+        # Inside double quotes a `'` is a literal and opens no single-quoted
+        # span; reading it as one let a later `$(` through.
+        assert _has_subshell(command) is not None
+
+    def test_single_quotes_inside_double_quotes_still_close(self) -> None:
+        assert _has_subshell("echo \"'\" '$(id)'") is None
+        assert _has_subshell("echo '\"' '$(id)'") is None
+
+    @pytest.mark.parametrize("yolo", [False, True])
+    @pytest.mark.parametrize(
+        ("prefix", "segment"),
+        [
+            ('echo "\'"', "echo $(id)"),
+            ('echo "\'"', 'rm -"x" "a b" $(id"q"'),
+        ],
+    )
+    def test_a_quoted_quote_launders_no_refused_segment(
+        self, temp_project_root: Path, yolo: bool, prefix: str, segment: str
+    ) -> None:
+        # The fuzzer's laundering property: a command may not pass while a
+        # segment it would spawn is refused on its own.
+        commander = ShellCommander(str(temp_project_root), is_yolo=lambda: yolo)
+        assert commander.refusal(segment) is not None
+        assert commander.refusal(f"{prefix} && {segment}") is not None
 
     async def test_single_quoted_subshell_pattern_allowed(
         self, shell_commander: ShellCommander
