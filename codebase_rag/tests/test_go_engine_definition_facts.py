@@ -547,11 +547,10 @@ class TestTheFactsAreTheSameEverywhere:
         self, corpus_repo: Path, tmp_path: Path, recorder: Recorder
     ) -> None:
         read = Read(corpus_repo, tmp_path, recorder)
+        held = read.index(definition_props=False).held
 
         with pytest.raises(RuntimeError):
-            go_engine.go_definition_facts(
-                read.index(definition_props=False).held, read.paths
-            )
+            go_engine.go_definition_facts(held, read.paths)
 
 
 # A repository whose walk interleaves Go with other languages, so each Go
