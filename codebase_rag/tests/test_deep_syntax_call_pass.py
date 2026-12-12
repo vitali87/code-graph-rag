@@ -247,9 +247,8 @@ def test_failed_local_types_cost_only_that_functions_typing(
     logged.clear()
 
 
-# Python's call pass and how it isolates a failure: with Go on Rust, the
-# engine walks Go's calls and the patched walk never runs.
-@pytest.mark.index_engine("go=python")
+# Python's call pass and how it isolates a failure, on C++, which Python's
+# pass still walks: Go's calls are the engine's, where this patch never runs.
 def test_a_failed_caller_costs_only_its_own_calls(
     temp_repo: Path,
     mock_ingestor: MagicMock,
@@ -285,7 +284,7 @@ def test_a_failed_caller_costs_only_its_own_calls(
         )
 
     with patch.object(CallProcessor, "_ingest_function_calls", explode):
-        updater = _index(temp_repo, _SHALLOW["go"](), mock_ingestor)
+        updater = _index(temp_repo, _SHALLOW["cpp"](), mock_ingestor)
 
     calls = _calls(temp_repo, mock_ingestor)
     assert ("a.simple", "a.other") in calls, calls
@@ -294,8 +293,8 @@ def test_a_failed_caller_costs_only_its_own_calls(
     assert len(logged) == 1, logged
     # Still the prefix the suite's pass-failure gate watches (issue #1070).
     assert logged[0].startswith("Failed to process calls in "), logged
-    assert f"{temp_repo.name}.a.dispatch (a.go)" in logged[0], logged
-    assert updater.call_pass_failures == [temp_repo / "a.go"]
+    assert f"{temp_repo.name}.a.dispatch (a.cpp)" in logged[0], logged
+    assert updater.call_pass_failures == [temp_repo / "a.cpp"]
     logged.clear()
 
 
