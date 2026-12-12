@@ -133,9 +133,17 @@ def _record_site(
     char_col = _byte_to_char_col(source_lines[line - 1], byte_col)
     try:
         names = script.infer(line, char_col)
-    except (jedi.InternalError, RecursionError, ValueError, OSError, EOFError):
-        # EOFError/OSError surface from jedi's on-disk parser cache when
-        # concurrent processes race it; a lost site degrades to heuristics.
+    except (
+        jedi.InternalError,
+        RecursionError,
+        ValueError,
+        OSError,
+        EOFError,
+        KeyError,
+    ):
+        # EOFError/OSError: another process raced jedi's on-disk parser cache.
+        # KeyError: parso evicted a module jedi still looks up (issue #3290).
+        # A lost site degrades to the heuristics.
         return
     target = _single_resolvable_target(names)
     if target is None:
