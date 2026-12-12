@@ -91,8 +91,7 @@ def _answer(
         )
     fake_go.set(
         helper=(
-            f'case "$1" in\n*/sub) cat "{folder}/sub.out" ;;\n'
-            f"*) {root_runs} ;;\nesac\n"
+            f'case "$1" in\n*/sub) cat "{folder}/sub.out" ;;\n*) {root_runs} ;;\nesac\n'
         )
     )
 
