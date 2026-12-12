@@ -2895,16 +2895,7 @@ class _StatefulIngestor:
         # Mirrors the real query: the edges into what the module delete is
         # about to take, this project's modules at those paths and their
         # subtrees, not every node at a path (#2918).
-        project_name = _text(params.get(cs.KEY_PROJECT_NAME))
-        project_prefix = _text(params.get(cs.KEY_PROJECT_PREFIX))
-        targets: set[_NodeId] = set()
-        for changed_path in sorted(changed):
-            targets |= self._module_subtree(
-                changed_path,
-                project_name,
-                project_prefix,
-                params.get(cs.KEY_NESTED_PROJECTS),
-            )
+        targets = self._module_subtrees(params)
         inbound: list[ResultRow] = []
         for edge in (e for t in targets for e in self._in.get(t, ())):
             from_label, from_val, rel_type, to_label, to_val, _site = edge
@@ -3324,8 +3315,8 @@ class _StatefulIngestor:
         # walks from each of the project's modules at `paths`, read for nodes
         # another file declares (issue #3271).
         found: set[str] = set()
-        for path in paths:
-            for module in self._nodes_at_path(_MODULE_LABEL, path):
+        for modules in self._modules_at_paths(paths).values():
+            for module in modules:
                 qn = _text(self.nodes[module].get(cs.KEY_QUALIFIED_NAME))
                 if qn is None or not (
                     qn == project_name
@@ -3384,24 +3375,32 @@ class _StatefulIngestor:
 
     def _delete_module_subtrees(self, params: PropertyDict) -> None:
         # Mirrors CYPHER_DELETE_MODULES: CYPHER_DELETE_MODULE's subtree at
-        # each of the paths, taken together. The modules are found in one
-        # pass over the nodes, not one per path.
+        # each of the paths, taken together.
+        self._delete_owned(self._module_subtrees(params))
+
+    def _module_subtrees(self, params: PropertyDict) -> set[_NodeId]:
+        # `_module_subtree` at each of `$paths`, together: the modules are
+        # found in one pass over the nodes, and the project's scope read
+        # once, not once a path.
         raw = params.get(cs.CYPHER_PARAM_PATHS)
         paths = (
-            [path for path in raw if isinstance(path, str)]
+            {path for path in raw if isinstance(path, str)}
             if isinstance(raw, list)
-            else []
+            else set()
         )
-        at_path = self._modules_at_paths(set(paths))
         in_scope = self._module_scope(
             _text(params.get(cs.KEY_PROJECT_NAME)),
             _text(params.get(cs.KEY_PROJECT_PREFIX)),
             params.get(cs.KEY_NESTED_PROJECTS),
         )
-        doomed: set[_NodeId] = set()
-        for path in paths:
-            doomed |= self._scoped_subtree(at_path.get(path, set()), in_scope)
-        self._delete_owned(doomed)
+        return self._scoped_subtree(
+            (
+                module
+                for modules in self._modules_at_paths(paths).values()
+                for module in modules
+            ),
+            in_scope,
+        )
 
     def _delete_owned(self, doomed: set[_NodeId]) -> None:
         # Mirrors CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS: the flows between
