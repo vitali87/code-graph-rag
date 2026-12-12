@@ -196,6 +196,7 @@ from .types_defs import (
     IndexEngineSelection,
     JsonValue,
     LanguageQueries,
+    ModuleFilePaths,
     NodeType,
     PendingExpansionCall,
     PendingMacroCall,
@@ -1915,6 +1916,14 @@ def _prefix_test(module_qn_prefixes: Collection[str]) -> Callable[[str], bool]:
     exact = frozenset(module_qn_prefixes)
     dotted = tuple(f"{prefix}{cs.SEPARATOR_DOT}" for prefix in exact)
     return lambda qn: qn in exact or qn.startswith(dotted)
+
+
+def _module_qns_at(module_map: Mapping[str, Path], path: Path) -> set[str]:
+    """The module qns `module_map` holds at `path`: off its index where it
+    keeps one (`ModuleFilePaths`), else read from every entry."""
+    if isinstance(module_map, ModuleFilePaths):
+        return module_map.qns_at(path)
+    return {qn for qn, held in module_map.items() if held == path}
 
 
 def _md5_hex(data: bytes | None) -> str | None:
@@ -8547,7 +8556,7 @@ class GraphUpdater:
         # a registry that had lost them, and the next sync saw nothing to
         # redo (issue #2463). Such a file owns no module state to sweep.
         module_map = self.factory.definition_processor.module_qn_to_file_path
-        recorded_qns = {qn for qn, path in module_map.items() if path == file_path}
+        recorded_qns = _module_qns_at(module_map, file_path)
         if (
             pending := self._pending_flux_sweep.pop(relative_path.as_posix(), None)
         ) is not None and pending[1] == file_path:
@@ -8957,7 +8966,7 @@ class GraphUpdater:
         # `known_module_paths` would otherwise keep offering the deleted
         # module to deferred resolution as a live internal target on a
         # reused updater (issue #1575).
-        for qn in [qn for qn, path in qn_to_path.items() if path == file_path]:
+        for qn in _module_qns_at(qn_to_path, file_path):
             del qn_to_path[qn]
             self._rehydrated_module_qns.discard(qn)
         # Its inline `mod`s too, which the seed kept out of the map: a re-parse

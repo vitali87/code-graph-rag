@@ -20,6 +20,7 @@ from typing import (
     NamedTuple,
     NotRequired,
     Protocol,
+    Self,
     TypedDict,
     runtime_checkable,
 )
@@ -1638,6 +1639,70 @@ class KeysAndGetItem[KT, VT](Protocol):
     def keys(self) -> Iterable[KT]: ...
 
     def __getitem__(self, key: KT, /) -> VT: ...
+
+
+class ModuleFilePaths(dict[str, Path]):
+    """`module_qn_to_file_path` that knows the qns each file holds.
+
+    Clearing a re-parsed file's state asks which module qns the file holds,
+    and read the whole map for it, twice for each file: a sync of
+    golang/tools that re-parsed 1,170 files compared millions of paths
+    (issue #3781). Every mutator keeps the index, as `FunctionLocations`
+    keeps its own, and `qns_at` answers from the map itself, so an index
+    entry the map no longer holds is never an answer, and one a qn moved
+    away from or a delete left behind costs nothing but its room.
+    """
+
+    def __init__(
+        self,
+        other: KeysAndGetItem[str, Path] | Iterable[tuple[str, Path]] = (),
+        /,
+    ) -> None:
+        super().__init__()
+        self._by_path: dict[Path, set[str]] = {}
+        self.update(other)
+
+    def qns_at(self, path: Path) -> set[str]:
+        """The qns the map holds at `path`, as `{qn for qn, held in
+        self.items() if held == path}` reads them."""
+        return {qn for qn in self._by_path.get(path, ()) if self.get(qn) == path}
+
+    def _index(self, qn: str, path: Path) -> None:
+        self._by_path.setdefault(path, set()).add(qn)
+
+    def __setitem__(self, qn: str, path: Path) -> None:
+        super().__setitem__(qn, path)
+        self._index(qn, path)
+
+    def __ior__(  # type: ignore[override]
+        self, other: KeysAndGetItem[str, Path] | Iterable[tuple[str, Path]]
+    ) -> Self:
+        self.update(other)
+        return self
+
+    def update(  # type: ignore[override]
+        self,
+        other: KeysAndGetItem[str, Path] | Iterable[tuple[str, Path]] = (),
+        /,
+        **named: Path,
+    ) -> None:
+        # dict.update bypasses __setitem__ on a subclass.
+        for qn, path in {**dict(other), **named}.items():
+            self[qn] = path
+
+    def setdefault(self, qn: str, default: Path) -> Path:  # type: ignore[override]
+        if qn not in self:
+            self[qn] = default
+        return self[qn]
+
+    def clear(self) -> None:
+        super().clear()
+        self._by_path.clear()
+
+    def __reduce__(self) -> tuple[type[Self], tuple[dict[str, Path]]]:
+        # A copy or a pickle is built through `__init__`, which makes the
+        # index, rather than filled in place on an instance without one.
+        return (type(self), (dict(self),))
 
 
 class FunctionLocations(dict[FunctionSpanKey, FunctionLocation]):
