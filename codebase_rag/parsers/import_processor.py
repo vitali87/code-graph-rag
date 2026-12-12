@@ -2780,8 +2780,11 @@ class ImportProcessor:
         # names the package dir and needs the project prefix on top
         # (django.django.http), while in a flat layout (repo root doubles
         # as the installed package) the written path already IS the qn.
-        self._project_named_package = (
-            not repo_is_package and (repo_path / project_name).is_dir()
+        # `os.path.isdir` never raises: `project_name` is a graph identifier
+        # that can exceed filesystem name limits, where `Path.is_dir` raises
+        # ENAMETOOLONG on Python 3.12 and 3.13 (#3687).
+        self._project_named_package = not repo_is_package and os.path.isdir(
+            repo_path / project_name
         )
 
         # Python packages under nested source roots (src-layout, monorepo packages,
