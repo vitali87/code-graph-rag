@@ -8,6 +8,10 @@ life of the updater, so the watcher and the MCP server, which hold one
 updater across runs, re-parsed an importer against the layout of an earlier
 run when a package's entry or an `exports` target was deleted, added or
 moved since. A new updater, starting with nothing remembered, got it right.
+
+An importer whose import named no file yet was re-parsed, when a sync added
+the file, only if the specifier was relative: a package or alias import
+stayed external, with a held updater or a new one.
 """
 
 from __future__ import annotations
@@ -105,9 +109,24 @@ def _left(
     return _Change({**unchanged, **target}, unchanged)
 
 
+def _waiting(
+    rules: dict[str, str], target: dict[str, str], importer: dict[str, str]
+) -> _Change:
+    # The importer waits for `target`, which the sync adds.
+    unchanged = {**rules, **_LIB_SIBLING, **_SIBLING, **importer}
+    return _Change(unchanged, {**unchanged, **target})
+
+
 _ALIAS_IMPORTER = {"src/app.ts": _importer("@lib/util", "helper")}
 _BASE_URL_IMPORTER = {"src/app.ts": _importer("lib/util", "helper")}
 _SUBPATH_IMPORTER = {"app/main.ts": _importer("@acme/a/sub")}
+_ENTRY_IMPORTER = {"app/main.ts": _importer("@acme/a")}
+_REQUIRE_IMPORTER = {
+    "app/main.js": (
+        "const { run } = require('@acme/a/sub')\n\n"
+        "function start() {\n  return run()\n}\n\nmodule.exports = { start }\n"
+    )
+}
 
 # The importer is unchanged on disk: only the file its import names goes.
 # Its edge into that file re-parses it, and a held updater must not answer
@@ -117,6 +136,18 @@ _DELETED_TARGETS = {
     "base-url-target-deleted": _left(_BASE_URL, _UTIL, _BASE_URL_IMPORTER),
     "package-subpath-deleted": _left({**_PACKAGE, **_ENTRY}, _SUB, _SUBPATH_IMPORTER),
     "exports-target-deleted": _left(_EXPORTS, _IMPL_SUB, _SUBPATH_IMPORTER),
+}
+
+
+# The importer is unchanged on disk: only the file its import waits for
+# comes. Nothing leads from that file to it but the specifier it recorded.
+_ADDED_TARGETS = {
+    "alias-target-added": _waiting(_ALIAS, _UTIL, _ALIAS_IMPORTER),
+    "base-url-target-added": _waiting(_BASE_URL, _UTIL, _BASE_URL_IMPORTER),
+    "package-subpath-added": _waiting({**_PACKAGE, **_ENTRY}, _SUB, _SUBPATH_IMPORTER),
+    "package-entry-added": _waiting(_PACKAGE, _ENTRY, _ENTRY_IMPORTER),
+    "exports-target-added": _waiting(_EXPORTS, _IMPL_SUB, _SUBPATH_IMPORTER),
+    "require-subpath-added": _waiting({**_PACKAGE, **_ENTRY}, _SUB, _REQUIRE_IMPORTER),
 }
 
 
@@ -226,3 +257,117 @@ def test_a_sync_that_deletes_an_import_target_matches_a_fresh_index(
     temp_repo: Path, change: _Change, updater_kind: str, mode: str
 ) -> None:
     _assert_sync_matches_fresh(temp_repo, change, updater_kind, mode)
+
+
+@pytest.mark.parametrize(
+    ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
+)
+@pytest.mark.parametrize(
+    "change", list(_ADDED_TARGETS.values()), ids=list(_ADDED_TARGETS)
+)
+def test_a_sync_that_adds_the_file_an_import_waits_for_matches_a_fresh_index(
+    temp_repo: Path, change: _Change, updater_kind: str, mode: str
+) -> None:
+    _assert_sync_matches_fresh(temp_repo, change, updater_kind, mode)
+
+
+def _recorded(store: _StatefulIngestor, path: str) -> list[str]:
+    # The specifiers the module at `path` recorded as naming no file yet.
+    return next(
+        list(props.get(cs.KEY_UNRESOLVED_SPECIFIERS) or [])
+        for (label, _uid), props in store.nodes.items()
+        if label == cs.NodeLabel.MODULE.value and props.get(cs.KEY_PATH) == path
+    )
+
+
+_RECORDING_IMPORTER = (
+    "import { helper } from '@lib/util'\n"
+    "import { helper as there } from '@lib/other'\n"
+    "import { run } from '@acme/a/sub'\n"
+    "import debounce from 'lodash'\n\n"
+    "export function start(): number {\n"
+    "  return helper() + there() + run() + debounce()\n}\n"
+)
+
+
+def test_only_a_bare_specifier_a_rule_maps_to_a_missing_file_is_recorded(
+    temp_repo: Path,
+) -> None:
+    # `@lib/other` names a file, and no rule maps `lodash` anywhere in the
+    # repository, so neither waits on a file; the other two do until one
+    # comes, and the sync records what a fresh index records.
+    files = {
+        **_ALIAS,
+        **_PACKAGE,
+        **_ENTRY,
+        **_LIB_SIBLING,
+        "src/app.ts": _RECORDING_IMPORTER,
+    }
+    root = temp_repo / "proj"
+    _materialise(root, files)
+    store = _StatefulIngestor()
+    updater = _updater(store, root)
+    updater.run(force=True)
+    assert sorted(_recorded(store, "src/app.ts")) == ["@acme/a/sub", "@lib/util"]
+
+    _apply(root, _Change(files, {**files, **_UTIL}))
+    updater.run(force=False)
+
+    assert _recorded(store, "src/app.ts") == ["@acme/a/sub"]
+
+
+# Importers waiting on files by every rule, and files a sync adds that none
+# of them waits for. `baseUrl` maps every bare specifier of the files it
+# governs, `lodash` and `react` included.
+_WAITING_PROJECT = {
+    "tsconfig.json": _json(
+        {"compilerOptions": {"baseUrl": "src", "paths": {"@lib/*": ["lib/*"]}}}
+    ),
+    **_PACKAGE,
+    **_ENTRY,
+    **_LIB_SIBLING,
+    **_SIBLING,
+    "src/app.ts": _RECORDING_IMPORTER,
+    "app/main.ts": (
+        "import { run } from '@acme/a/sub'\n"
+        "import { render } from 'react'\n\n"
+        "export function start(): number {\n  return run() + render()\n}\n"
+    ),
+}
+_UNAWAITED = {
+    "alias-folder": "src/lib/unrelated.ts",
+    "package-folder": "packages/a/src/unrelated.ts",
+    "base-url-folder": "src/unrelated.ts",
+}
+
+
+@pytest.mark.parametrize(
+    ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
+)
+@pytest.mark.parametrize("added", list(_UNAWAITED.values()), ids=list(_UNAWAITED))
+def test_a_sync_that_adds_a_file_no_import_waits_for_reparses_only_that_file(
+    temp_repo: Path, added: str, updater_kind: str, mode: str
+) -> None:
+    root = temp_repo / "proj"
+    _materialise(root, _WAITING_PROJECT)
+    store = _StatefulIngestor()
+    held = _updater(store, root)
+    held.run(force=True)
+    # The importers wait, so the lookup below has specifiers to weigh.
+    assert _recorded(store, "app/main.ts") == ["@acme/a/sub", "react"]
+
+    # A name nothing calls: a file defining one a module failed to resolve
+    # re-parses that module by another rule (#1568).
+    unawaited = "export function unrelated(): number {\n  return 6\n}\n"
+    written, _deleted = _apply(
+        root, _Change(_WAITING_PROJECT, {**_WAITING_PROJECT, added: unawaited})
+    )
+    updater = held if updater_kind == "held" else _updater(store, root)
+    if mode == "run":
+        updater.run(force=False)
+        reparsed = updater._reparsed_file_keys
+    else:
+        report = updater.reingest(written)
+        reparsed = {*report.reparsed, *report.affected}
+
+    assert reparsed == {added}

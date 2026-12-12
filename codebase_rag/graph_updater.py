@@ -7838,7 +7838,7 @@ class GraphUpdater:
         }
 
     def _specifier_waiter_keys(self, present_keys: list[str]) -> set[str]:
-        """Importers whose recorded relative specifier names one of these files.
+        """Importers whose recorded specifier names one of these files.
 
         The row-based lookup above reads persisted IMPORTS edges, and a
         relative JS/TS import of a path that does not exist yet has no such
@@ -7847,9 +7847,14 @@ class GraphUpdater:
         instead, so they stay findable from the created file's path alone
         (issue #1714).
 
-        The specifier is relative to the IMPORTER's own directory, so it is
-        resolved here rather than in Cypher, where the arithmetic against
-        `importer.path` would be far harder to read and to test.
+        A relative specifier is relative to the IMPORTER's own directory, so
+        it is resolved here rather than in Cypher, where the arithmetic
+        against `importer.path` would be far harder to read and to test. A
+        bare one a project rule maps to a missing file (a `paths` alias, a
+        `baseUrl`, a workspace package's entry or `exports`) is recorded
+        too: its ExternalModule edge is spelled with dots, which no created
+        file's path matches. It is resolved again by the rules as they are
+        now, as a fresh index resolves it.
         """
         if not isinstance(self.ingestor, QueryProtocol):
             return set()
@@ -7863,6 +7868,7 @@ class GraphUpdater:
             return set()
         wanted = _specifier_wanted_keys(present_keys)
         waiters: set[str] = set()
+        awaiting: list[tuple[str, str, list[str]]] = []
         for row in rows:
             caller = row.get(cs.KEY_CALLER_PATH)
             specifiers = row.get(cs.CYPHER_KEY_SPECIFIERS)
@@ -7870,9 +7876,45 @@ class GraphUpdater:
                 continue
             if not isinstance(specifiers, list):
                 continue
-            if not wanted.isdisjoint(_specifier_targets(caller, specifiers)):
+            written = [spec for spec in specifiers if isinstance(spec, str)]
+            relative = [
+                spec for spec in written if spec.startswith(cs.PATH_CURRENT_DIR)
+            ]
+            bare = [spec for spec in written if spec not in relative]
+            if not wanted.isdisjoint(_specifier_targets(caller, relative)):
                 waiters.add(caller)
-        return waiters
+            elif bare and isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str):
+                awaiting.append((caller, qn, bare))
+        return waiters | self._bare_specifier_waiters(awaiting, present_keys)
+
+    def _bare_specifier_waiters(
+        self, awaiting: list[tuple[str, str, list[str]]], present_keys: list[str]
+    ) -> set[str]:
+        """Importers whose bare specifier, recorded as awaiting a file
+        (`JsImportTarget.awaits_file`), names one of `present_keys` now.
+
+        Each entry is an importer's path, its qn and those specifiers. What
+        one resolves to is a module key: a JS/TS file's path without its
+        extension, `pkg/index` for a folder's entry.
+        """
+        modules = {
+            module for key in present_keys if (module := _module_key(key)) != key
+        }
+        if not awaiting or not modules:
+            return set()
+        import_processor = self.factory.import_processor
+        packages = import_processor.js_packages_holding(modules)
+        return {
+            caller
+            for caller, qn, bare in awaiting
+            # Another project's module, under this one's prefix, resolves by
+            # its own rules, not these.
+            if self._owns(qn)
+            and any(
+                import_processor.js_bare_specifier_names(spec, qn, modules, packages)
+                for spec in bare
+            )
+        }
 
     def _broken_link_waiter_keys(self, present_keys: list[str]) -> set[str]:
         """Documents with a broken link to one of these files.
