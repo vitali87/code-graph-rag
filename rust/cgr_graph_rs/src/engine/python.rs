@@ -69,6 +69,14 @@ impl PyEngine {
         self.engine.threads()
     }
 
+    /// The languages this build indexes, whole families only
+    /// (`index_engine.rust_engine_languages()`, docs/reports/PHASE3_GO.md,
+    /// section 6): Go.
+    #[staticmethod]
+    fn languages() -> Vec<&'static str> {
+        vec![GO_LANGUAGE]
+    }
+
     /// Each file's md5 as lowercase hex, in the order given, or `None` for a
     /// file that cannot be read. The interpreter lock is released while the
     /// files are read.
