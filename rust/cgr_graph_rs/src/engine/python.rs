@@ -780,6 +780,7 @@ impl PyEngine {
     /// is known from the read meanwhile (`GoRead.go_definitions`). The
     /// interpreter lock is released meanwhile.
     #[pyo3(signature = (root, paths, rules = None, rows_paths = None, parameters = false, fields = false))]
+    #[allow(clippy::too_many_arguments)]
     fn go_read(
         &self,
         py: Python<'_>,
