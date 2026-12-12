@@ -1571,12 +1571,22 @@ def _read_bytes(path: Path) -> bytes:
 
 
 def _read_bytes_or_none(path: Path) -> bytes | None:
-    """`path`'s bytes, or None when it cannot be read: a caller's own read of
-    it then reports that as it does."""
+    """`path`'s bytes, or None when it cannot be read or is no regular file:
+    a caller's own read of it then reports that as it does. Opened without
+    blocking and read only once it proves a regular file, as the engine
+    reads one: a named pipe put in a source's place after the walk would
+    otherwise stall the run until something wrote to it (issue #3721)."""
     try:
-        return path.read_bytes()
+        with open(path, "rb", opener=_open_without_blocking) as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            return handle.read()
     except OSError:
         return None
+
+
+def _open_without_blocking(path: str, flags: int) -> int:
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
 
 
 def _scanned_flow_definitions(

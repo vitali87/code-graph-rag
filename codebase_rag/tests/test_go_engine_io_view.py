@@ -24,6 +24,9 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import sys
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -611,6 +614,27 @@ class TestTheRunReadsGoFromTheEngine:
         python = incremental.Synced(repo, tmp_path / "python", L.PYTHON)
         incremental._assert_same(python.graph, rust.graph, "graph")
         assert _io_lines(rust.graph)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX named pipes")
+    def test_a_named_pipe_in_a_go_files_place_is_no_source_to_read(
+        self, tmp_path: Path
+    ) -> None:
+        # Put in a Go file's place after the walk listed it, a named pipe
+        # would hold the I/O walk's read until something wrote to it. The
+        # read finds it no regular file at once and gives nothing, so the
+        # file is marked for the next sync as one whose tree Python cannot
+        # load is.
+        pipe = tmp_path / "app.go"
+        os.mkfifo(pipe)
+        read: list[bytes | None] = []
+        reader = threading.Thread(
+            target=lambda: read.append(graph_updater._read_bytes_or_none(pipe)),
+            daemon=True,
+        )
+        reader.start()
+        reader.join(timeout=10)
+
+        assert read == [None]
 
     def test_a_go_file_edited_before_the_io_walk_reads_it_is_read_again(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
