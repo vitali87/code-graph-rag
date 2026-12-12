@@ -1,9 +1,10 @@
 # Go semantic frontend (issue #1179): a bundled go/packages tool that emits
 # exact first-party call targets (embedded-struct method promotion and scope
 # shadowing resolved by the real type rules) and external-site facts for callees
-# that leave the module. The parse/registry/adapter tests drive the wiring with
+# that leave the module. The registry/adapter tests drive the wiring with
 # synthetic facts and need no go toolchain; the end-to-end test runs the real
-# bundled tool and skips when `go` is absent.
+# bundled tool and skips when `go` is absent. The payload reader's tests are
+# Rust's (`engine/go/gotypes/tests.rs`).
 import json
 import shutil
 import subprocess
@@ -26,7 +27,7 @@ from codebase_rag.parsers.go_frontend import (
     find_go_module,
     run_go_frontend,
 )
-from codebase_rag.parsers.go_frontend.frontend import _build_tool, _parse_payload
+from codebase_rag.parsers.go_frontend.frontend import _build_tool
 
 _FIXTURE = """package main
 
@@ -61,78 +62,6 @@ def _byte_loc(source: str, needle: str) -> tuple[int, int]:
         if idx >= 0:
             return line_no, len(line[:idx].encode("utf-8"))
     raise AssertionError(needle)
-
-
-def test_parse_payload_reads_call_and_external_sections() -> None:
-    payload = json.dumps(
-        {
-            "calls": [
-                {
-                    "file": "a.go",
-                    "line": 5,
-                    "col": 8,
-                    "name": "Handle",
-                    "tfile": "b.go",
-                    "tline": 3,
-                    "tcol": 4,
-                }
-            ],
-            "externals": [{"file": "a.go", "line": 11, "col": 8, "name": "Println"}],
-            "implements": [
-                {
-                    "file": "a.go",
-                    "line": 9,
-                    "col": 5,
-                    "name": "Loud",
-                    "ifile": "b.go",
-                    "iline": 5,
-                    "icol": 5,
-                    "iname": "Greeter",
-                }
-            ],
-            "checked": ["a.go", "b.go"],
-            "compared": [{"file": "a.go", "line": 9, "col": 5}],
-        }
-    )
-    facts = _parse_payload(payload)
-    assert facts is not None
-    assert facts.call_sites[("a.go", 5, 8, "Handle")] == GoCallSite(
-        "Handle", "b.go", 3, 4
-    )
-    assert facts.external_sites == {("a.go", 11, 8, "Println")}
-    assert facts.implements == [GoImplements("a.go", 9, 5, "b.go", 5, 5)]
-    assert facts.checked_files == {"a.go", "b.go"}
-    assert facts.compared_types == {("a.go", 9, 5)}
-
-
-def test_parse_payload_without_sections_yields_empty_facts() -> None:
-    # An older tool build (stale cached binary) may emit no section; all three
-    # families must default to empty instead of raising.
-    facts = _parse_payload(json.dumps({}))
-    assert facts is not None
-    assert facts.call_sites == {}
-    assert facts.external_sites == set()
-    assert facts.implements == []
-    # No file listed is no file type-checked: every pair keeps the fallback.
-    assert facts.checked_files == frozenset()
-    assert facts.compared_types == frozenset()
-
-
-def test_parse_payload_with_a_malformed_checked_file_signals_failure() -> None:
-    assert _parse_payload(json.dumps({"checked": ["a.go", 7]})) is None
-
-
-def test_parse_payload_with_a_malformed_compared_type_signals_failure() -> None:
-    assert _parse_payload(json.dumps({"compared": [{"file": "a.go"}]})) is None
-
-
-def test_parse_payload_non_json_signals_failure() -> None:
-    # None, not empty facts: empty is the answer for a module the tool
-    # analysed and found nothing in, so reusing it for a contract violation
-    # made the two indistinguishable and the degradation invisible (#1462).
-    # The behaviour this originally guarded -- degrade rather than crash --
-    # is unchanged; only the signal is now distinguishable.
-    assert _parse_payload("panic: boom\n") is None
 
 
 def test_go_frontend_is_registered() -> None:
