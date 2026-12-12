@@ -193,6 +193,13 @@ CORNERS: dict[str, dict[str, str]] = {
         "z.go": "package m\n\ntype T struct{}\n",
         "m.go": "package m\n\nfunc (T) M() {}\n",
     },
+    # A Go interface method of a file walked before a Python function of the
+    # same name: the Go file's place in pass 2 registers it first, as pass 2
+    # does, though the engine reads the file, so Python's takes the variant.
+    "python_function_after_a_go_interface_method": {
+        "a.go": "package a\n\ntype b interface {\n\tX()\n}\n",
+        "a/b.py": "def X():\n    pass\n",
+    },
     # A notebook of another language registers no module, so the Go file of
     # its stem takes the name a notebook would (#3944 review).
     "notebook_not_python_beside_go": {
@@ -299,6 +306,7 @@ def _assert_same(python: bytes, rust: bytes) -> None:
 _HELD_CORNERS = (
     "a_variant_claims_the_line_go_asks_for",
     "go_method_beside_a_python_function",
+    "python_function_after_a_go_interface_method",
     "receiver_beside_a_held_class",
     "same_name_in_a_namespace_and_a_go_module",
 )

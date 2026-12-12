@@ -24,7 +24,14 @@ from __future__ import annotations
 import json
 import random
 import shutil
-from collections.abc import Callable, Collection, Generator, Iterable, Mapping
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -687,32 +694,37 @@ class TestAReingestIsPythons:
 
 
 def _out_of_reach_at_stage_6(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
-    """The next run's stage 6 finds `path` gone while the engine reads the
-    index, and it is back with its bytes once the index is read. Only that
-    run's: `--engine-mode both` applies the run again to its scratch graphs,
-    which read what is there."""
+    """The next run finds `path` gone while the engine reads the files of
+    the index it hands back at stage 6, ahead of pass 2 (`_read_go_ahead`),
+    after the run's own read hashed it, and it is back with its bytes once
+    they are read. Only that run's: `--engine-mode both` applies the run
+    again to its scratch graphs, which read what is there."""
     text = path.read_bytes()
-    real = GraphUpdater._hand_back_go_index
+    real = GraphUpdater._read_go_ahead
     taken: list[Path] = []
 
-    def out_of_reach(updater: GraphUpdater) -> None:
-        if taken or updater._go_engine_files is None:
-            real(updater)
+    def out_of_reach(
+        updater: GraphUpdater,
+        walked: Sequence[tuple[Path, str]],
+        reparsed: Collection[str],
+    ) -> None:
+        if taken or not updater._go_facts_on_the_engine():
+            real(updater, walked, reparsed)
             return
         taken.append(path)
         path.unlink()
         try:
-            real(updater)
+            real(updater, walked, reparsed)
         finally:
             path.write_bytes(text)
 
-    monkeypatch.setattr(GraphUpdater, "_hand_back_go_index", out_of_reach)
+    monkeypatch.setattr(GraphUpdater, "_read_go_ahead", out_of_reach)
 
 
 @pytest.mark.usefixtures("go_previewed")
 class TestAFileOutOfReachAfterItsParse:
-    """A Go file a sync or a re-ingest parsed, out of reach when the engine
-    reads it again, for the index at stage 6 or for its calls at stage 7:
+    """A Go file a sync or a re-ingest hashed, out of reach when the engine
+    reads it, for the index (ahead of pass 2) or for its calls at stage 7:
     its calls are missing, and at stage 6 so are the calls into it from the
     files the run re-parsed beside it (`q/q.go` calls its `N`). The hash
     cache the run publishes marks them, and the next sync reads them again

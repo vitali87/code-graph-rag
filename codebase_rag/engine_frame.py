@@ -392,6 +392,21 @@ type RawGoDefinitionFacts = tuple[
     ],
     tuple[list[RawGoTypeFact], list[RawGoMemberType]],
 ]
+# A definition pass 2 registers of a Go file, in its order, as
+# `GoReadHandle.go_definitions` hands it back: `(name, scope parts, label,
+# line, column, container, per file)`, its container the place of an
+# earlier definition of the file, or None for the module.
+type RawGoSlotDefinition = tuple[str, list[str], str, int, int, int | None, bool]
+# What `GoIndexHandle.go_records` hands back: each location `((module, line,
+# column), (label, qn, container or None))`, each single result's type
+# `(natural name, type)`, each struct's fields `(qn, [(field, type), ...])`
+# and each callable's invoked parameters `(qn, [(parameter, place), ...])`.
+type RawGoRecords = tuple[
+    list[tuple[tuple[str, int, int], tuple[str, str, str | None]]],
+    list[tuple[str, str]],
+    list[tuple[str, list[tuple[str, str]]]],
+    list[tuple[str, list[tuple[str, int]]]],
+]
 # `Engine.go_link`: `GoLinkParts` but each pair's builds as a raw constraint.
 type RawGoLink = tuple[
     list[GoLinkRelationship],
@@ -438,6 +453,21 @@ class GoIndexHandle(Protocol):
     def go_definition_facts(
         self, paths: Sequence[str]
     ) -> list[RawGoDefinitionFacts]: ...
+
+    # What pass 2 and stage 6 record of Go's definitions besides the
+    # registry: their locations, single results' types, structs' fields and
+    # callables' invoked parameters (`RawGoRecords`).
+    def go_records(self) -> RawGoRecords: ...
+
+
+class GoReadHandle(Protocol):
+    """A run's Go files `Engine.go_read` read before pass 2, held for
+    `Engine.go_index` to fold at stage 6. Meanwhile it hands back what pass
+    2 registers of each file."""
+
+    def go_definitions(
+        self, paths: Sequence[str]
+    ) -> list[list[RawGoSlotDefinition] | None]: ...
 
 
 class Engine(Protocol):
@@ -603,7 +633,22 @@ class Engine(Protocol):
         rows_paths: Sequence[str] | None = None,
         parameters: bool = False,
         fields: bool = False,
+        read: GoReadHandle | None = None,
     ) -> RawGoIndex: ...
+
+    # The run's Go files read and extracted on the pool before pass 2, for
+    # `go_index` to fold at stage 6 (`read`), with the rows `rules` and the
+    # members `parameters` and `fields` ask for, for the files of
+    # `rows_paths`.
+    def go_read(
+        self,
+        root: Path,
+        paths: Sequence[str],
+        rules: TreeRules | None = None,
+        rows_paths: Sequence[str] | None = None,
+        parameters: bool = False,
+        fields: bool = False,
+    ) -> GoReadHandle: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
     # join and the interface link at stage 6, on the index `go_index` read,

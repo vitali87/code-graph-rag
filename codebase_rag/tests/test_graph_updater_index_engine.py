@@ -506,6 +506,9 @@ class _TierSpy:
         self.took: dict[str, list[cs.FileTier]] = {}
         dp = updater.factory.definition_processor
         self._spy(monkeypatch, dp, "process_file", T.TREE_SITTER)
+        # A Go file the engine read ahead of pass 2 is registered at its place
+        # without a parse (go_engine.py).
+        self._spy(monkeypatch, updater, "_register_go_slot", T.TREE_SITTER)
         self._spy(monkeypatch, dp, "process_dependencies", T.MANIFEST)
         self._spy(monkeypatch, updater, "_process_notebook", T.NOTEBOOK)
         self._spy(monkeypatch, updater.ast_grep_tier, "process_file", T.AST_GREP)

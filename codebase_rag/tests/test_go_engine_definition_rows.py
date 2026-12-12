@@ -4,10 +4,11 @@ docs/reports/PHASE3_GO.md, section 3, "The rows": with Go on the engine, a
 run writes each Go file it re-parses as the engine reads it: its Module, its
 definitions and what contains each of them, CONTAINS_MODULE, DEFINES and
 DEFINES_METHOD (`go_engine.go_definition_rows`), the receiver methods' and
-those of what a function declares inside it included. Python's pass 2 still
-runs for Go, for what else it records, and the run's sink holds back what it
-writes for a Go file until the engine's rows are written, then lets through
-all but what those replace (`go_engine.GoRowsGate`). These tests hold the
+those of what a function declares inside it included. Python's pass 2 reads
+no Go file then; where it does, beside a `[[string_calls]]` dispatcher, the
+run's sink holds back what it writes for a Go file until the engine's rows
+are written, then lets through all but what those replace
+(`go_engine.GoRowsGate`). These tests hold the
 engine's containment rows to the edges Python writes into Go's nodes, on
 corners of what contains what, every Go corner and snippet the tests write
 and generated declarations; check that Python's pass 2, its receiver methods
@@ -37,6 +38,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
+from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
 from codebase_rag.services import IngestorProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.go_engine_corpus import generated_definition_sources
@@ -137,17 +139,24 @@ _EDIT = {
         "\treturn Other{k}.k + t.n\n}\n\nfunc (t T) Added() {}\n"
     ),
 }
-# An edit between pass 2's read and the engine's, and what of pass 2's
-# source the graph keeps until the next sync: a file's own definitions, and
-# the type a sibling's methods hang off.
-_RACES: dict[str, tuple[dict[str, str], str]] = {
-    "own_definitions": (_EDIT, "demo.p.m.Local"),
+# An edit between the run's read and the engine's; what of the run's source
+# the graph keeps until the next sync where pass 2 reads Go too: a file's own
+# definitions, and the type a sibling's methods hang off; and what of the
+# edited source the engine's read writes where pass 2 reads none.
+_RACES: dict[str, tuple[dict[str, str], str, str]] = {
+    "own_definitions": (_EDIT, "demo.p.m.Local", "demo.p.m.Other"),
     "a_receivers_type": (
         {
             "p/t.go": "package p\n\ntype U struct{ n int }\n\nfunc New() *U { return &U{} }\n"
         },
         "demo.p.t.T",
+        "demo.p.t.U",
     ),
+}
+# A `[[string_calls]]` dispatcher: Python's call pass walks Go then, and pass
+# 2 reads Go's files beside the engine.
+_STRING_CALLS = {
+    STRING_CALL_CONFIG: '[[string_calls]]\ncallee = "callProc"\narg_index = 0\n'
 }
 _REINGESTED = {
     "p/t.go": (
@@ -444,6 +453,57 @@ class TestTheRunWritesTheEnginesRows:
         assert any("HAS_PARAMETER" in line and "p.t.T.M" in line for line in rust.graph)
         assert any("HAS_FIELD" in line and "p.t.T" in line for line in rust.graph)
 
+    @pytest.mark.parametrize(
+        "string_calls", [False, True], ids=["engine", "string_calls"]
+    )
+    def test_pass_2_reads_no_go_file_where_the_engines_facts_are_the_runs(
+        self, string_calls: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The engine reads the run's Go files ahead of pass 2, fresh, on a
+        # sync and on a re-ingest: pass 2 parses none, and stage 6 places no
+        # receiver method. Where Python's call pass walks Go, pass 2 still
+        # reads them beside the engine.
+        parsed: list[tuple[DefinitionProcessor, cs.SupportedLanguage]] = []
+        placed: list[DefinitionProcessor] = []
+        real_parse = DefinitionProcessor.process_file
+        real_place = DefinitionProcessor.resolve_deferred_go_methods
+
+        def parsing(
+            self: DefinitionProcessor,
+            file_path: Path,
+            language: cs.SupportedLanguage,
+            *args: object,
+            **kwargs: object,
+        ) -> object:
+            parsed.append((self, language))
+            return real_parse(self, file_path, language, *args, **kwargs)
+
+        def placing(self: DefinitionProcessor) -> int:
+            placed.append(self)
+            return real_place(self)
+
+        monkeypatch.setattr(DefinitionProcessor, "process_file", parsing)
+        monkeypatch.setattr(DefinitionProcessor, "resolve_deferred_go_methods", placing)
+        extra = _STRING_CALLS if string_calls else {}
+        repo = _repo(
+            tmp_path / "repo", {**_EDITED, "app.py": "def go():\n    pass\n", **extra}
+        )
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            _edited(repo, _EDIT)
+            rust.run()
+            _edited(repo, _REINGESTED)
+            rust.reingest(["p/t.go"], [])
+            assert rust.held is not None
+            processor = rust.held.factory.definition_processor
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            _assert_same(python.graph, rust.graph, "graph")
+
+        languages = {language for by, language in parsed if by is processor}
+        assert L.PYTHON in languages
+        assert (L.GO in languages) is string_calls
+        assert (processor in placed) is string_calls
+
     @pytest.mark.parametrize("race", sorted(_RACES))
     def test_a_file_edited_between_the_two_reads_keeps_pass_2s_rows_until_read_again(
         self,
@@ -452,13 +512,14 @@ class TestTheRunWritesTheEnginesRows:
         monkeypatch: pytest.MonkeyPatch,
         written: Written,
     ) -> None:
-        # Pass 2 parsed the file before the edit, the engine read it after:
-        # its rows would describe another source than what else pass 2 wrote
-        # of it, and, a receiver's type renamed, other files' methods would
-        # hang off another name. Every Go file keeps pass 2's rows, and the
-        # next sync reads them again.
-        edit, kept = _RACES[race]
-        repo = _repo(tmp_path / "repo", _EDITED)
+        # Where Python's call pass walks Go, pass 2 parsed the file before
+        # the edit and the engine read it after: its rows would describe
+        # another source than what else pass 2 wrote of it, and, a receiver's
+        # type renamed, other files' methods would hang off another name.
+        # Every Go file keeps pass 2's rows, and the next sync reads them
+        # again.
+        edit, kept, _read = _RACES[race]
+        repo = _repo(tmp_path / "repo", {**_EDITED, **_STRING_CALLS})
         real = GraphUpdater._hand_back_go_index
 
         def edited_first(updater: GraphUpdater) -> None:
@@ -488,16 +549,59 @@ class TestTheRunWritesTheEnginesRows:
             python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
             _assert_same(python.graph, rust.graph, "graph")
 
+    @pytest.mark.parametrize("race", sorted(_RACES))
+    def test_a_file_edited_before_the_engines_read_is_read_again(
+        self,
+        race: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        written: Written,
+    ) -> None:
+        # Pass 2 reads no Go file: the engine's read, after the run's own
+        # read hashed the files, is the one Go's rows, index and calls come
+        # from. A file edited in between has the rows of what the engine
+        # read, a renamed receiver's type included, and the next sync reads
+        # every file the run re-parsed again.
+        edit, kept, read = _RACES[race]
+        repo = _repo(tmp_path / "repo", _EDITED)
+        real = GraphUpdater._read_go_ahead
+
+        def edited_first(
+            updater: GraphUpdater,
+            walked: Sequence[tuple[Path, str]],
+            reparsed: Iterable[str],
+        ) -> None:
+            _edited(repo, edit)
+            real(updater, walked, set(reparsed))
+
+        with ExitStack() as held_open:
+            with monkeypatch.context() as racing:
+                racing.setattr(GraphUpdater, "_read_go_ahead", edited_first)
+                rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert written.last(rust.held) == ["p/i.go", "p/m.go", "p/t.go", "q/q.go"]
+            assert any(f'"{read}"' in line for line in rust.graph), read
+            assert not any(f'"{kept}"' in line for line in rust.graph), kept
+
+            rust.run()
+
+            # Every file the run re-parsed, as it marked each to be read
+            # again.
+            assert written.last(rust.held) == ["p/i.go", "p/m.go", "p/t.go", "q/q.go"]
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            _assert_same(python.graph, rust.graph, "graph")
+
     def test_the_engines_definitions_must_be_those_pass_2_wrote(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         written: Written,
     ) -> None:
-        # A file the run did not re-parse, edited in between, can move a
-        # re-parsed file's method under another type: where the engine's
-        # definitions are not pass 2's, every Go file keeps pass 2's rows.
-        repo = _repo(tmp_path / "repo", _EDITED)
+        # Where Python's call pass walks Go, pass 2 reads Go's files beside
+        # the engine, and a file the run did not re-parse, edited in between,
+        # can move a re-parsed file's method under another type: where the
+        # engine's definitions are not pass 2's, every Go file keeps pass 2's
+        # rows.
+        repo = _repo(tmp_path / "repo", {**_EDITED, **_STRING_CALLS})
         real = go_engine.engine_definitions
 
         def one_more(

@@ -388,7 +388,7 @@ Module, Function, Method and type nodes and their CONTAINS_MODULE, DEFINES
 and DEFINES_METHOD edges, and with the `parameters` and `fields` groups on
 its Parameter and Field nodes and their HAS_PARAMETER and HAS_FIELD edges)
 are written at stage 6, as soon as the engine's index exists, for the files
-the run re-parsed; while pass 2 still reads Go for Python's own tables, what
+the run re-parsed; where pass 2 still reads Go for Python's own tables, what
 it writes of those rows is held and dropped (`go_engine.GoRowsGate`). What
 pass 2 and stage 6 queue of the same files for the shared passes after
 stage 6 is the engine's too: each function's and method's type facts with
@@ -398,10 +398,19 @@ engine reads them while it extracts the file, and the run puts them in its
 lists where Python queued its own (`go_engine.GoFactsGate`), so the shared
 resolution, which stays Python's, reads the same entries in the same order.
 Where Python's call pass walks Go (a `[[string_calls]]` dispatcher), the run
-keeps Python's own of these. When the engine could not read one of those
-files, or read other bytes than pass 2 parsed, edited in between, every Go
-file keeps pass 2's rows and facts instead, since a file's declarations
-place what other files hang off them, and the next run reads them again.
+keeps Python's own of these. There pass 2 still reads Go, and when the
+engine could not read one of those files, or read other bytes than pass 2
+parsed, edited in between, every Go file keeps pass 2's rows and facts
+instead, since a file's declarations place what other files hang off them,
+and the next run reads them again. Everywhere else pass 2 reads no Go file:
+the engine reads the run's Go files on its pool before pass 2
+(`go_engine.go_read`), each Go file's place in pass 2 registers its module
+and its definitions from that read as pass 2 would, so a file of another
+language walked after it takes the names it takes with Go on Python, and
+the fold at stage 6 takes the same read. That one read is where Go's rows,
+index, link and calls all come from, so they are written whatever the bytes
+the run's own read hashed; a file read apart from those, edited in between,
+is read again by the next run with every file the run re-parsed.
 The last write of a repeated
 row still wins in the same order, and tests that read ingestor calls see
 them where they saw them. The stream need not repeat Python's repeated or

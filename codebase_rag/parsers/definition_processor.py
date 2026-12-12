@@ -536,6 +536,14 @@ class DefinitionProcessor(
         self.go_proven_pairs.clear()
         self.go_guessed_pairs.clear()
 
+    def file_module_qn(self, file_path: Path) -> str:
+        """The module name a file's parse takes now, as the modules registered
+        before it leave it: a Go file read by the Rust engine takes it at its
+        place in pass 2 without being parsed (go_engine.py)."""
+        relative_path = cached_relative_path(file_path, self.repo_path)
+        module_qn = base_module_qn(relative_path, self.project_name)
+        return self._disambiguate_module_qn(module_qn, file_path)
+
     def _disambiguate_module_qn(self, module_qn: str, file_path: Path) -> str:
         # A notebook always carries its extension (`proj.analysis.ipynb`). No
         # import can load it, so the bare name belongs to `analysis.py` or the
@@ -742,8 +750,7 @@ class DefinitionProcessor(
                     file_path, relative_path_str, root_node, source_bytes
                 )
 
-            module_qn = base_module_qn(relative_path, self.project_name)
-            module_qn = self._disambiguate_module_qn(module_qn, file_path)
+            module_qn = self.file_module_qn(file_path)
             self.module_qn_to_file_path[module_qn] = file_path
             if language == cs.SupportedLanguage.GO and (
                 package_name := go_utils.extract_package_name(root_node)
