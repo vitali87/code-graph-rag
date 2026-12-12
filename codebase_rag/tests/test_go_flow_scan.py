@@ -17,7 +17,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-import tree_sitter_go
 from tree_sitter import Language, QueryCursor
 
 from codebase_rag import constants as cs
@@ -36,6 +35,10 @@ from codebase_rag.parsers.utils import sorted_captures
 from codebase_rag.types_defs import GoFlowScan
 from codebase_rag.utils.source_encoding import grammar_bytes
 from evals.cgr_graph import _StatefulIngestor
+
+# Python's Go grammar, which only the treesitter-full extra installs: the
+# Python scan this file compares the engine's with parses through it.
+tree_sitter_go = pytest.importorskip("tree_sitter_go")
 
 _GO = cs.SupportedLanguage.GO
 
