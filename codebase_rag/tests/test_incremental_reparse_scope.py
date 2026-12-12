@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
@@ -499,7 +500,24 @@ def _count_flow_scans(
         scans[key] = scans.get(key, 0) + 1
         return original(self, filepath, file_bytes)
 
+    # With Go on the engine, a batch of Go files is scanned there instead
+    # (`_scan_flow_files`): each file it scans gets a new entry in `known`.
+    batch = GraphUpdater._scan_flow_files
+
+    def counted_batch(
+        self: GraphUpdater,
+        entries: Iterable[tuple[Path, str, bytes]],
+        known: dict[str, tuple[bytes, FileFlowFunctions | None]],
+    ) -> None:
+        entries = list(entries)
+        before = {key: known.get(key) for _path, key, _data in entries}
+        batch(self, entries, known)
+        for path, key, _data in entries:
+            if known.get(key) is not before[key]:
+                scans[(self, path.name)] = scans.get((self, path.name), 0) + 1
+
     monkeypatch.setattr(GraphUpdater, "_file_flow_functions", counted)
+    monkeypatch.setattr(GraphUpdater, "_scan_flow_files", counted_batch)
     return scans
 
 
