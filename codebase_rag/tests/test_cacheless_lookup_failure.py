@@ -15,6 +15,7 @@ from codebase_rag import constants as cs
 from codebase_rag.tests.conftest import (
     create_and_run_updater,
     force_mtime_after_cache,
+    module_delete_paths,
 )
 
 
@@ -32,11 +33,7 @@ def test_module_path_lookup_failure_forces_delete_before_reingest(
 
     create_and_run_updater(temp_repo, mock_ingestor, skip_if_missing=None)
 
-    deleted_paths = {
-        c.args[1][cs.KEY_PATH]
-        for c in mock_ingestor.execute_write.call_args_list
-        if c.args[0] == cs.CYPHER_DELETE_MODULE
-    }
+    deleted_paths = set(module_delete_paths(mock_ingestor.execute_write.call_args_list))
     assert "m.py" in deleted_paths, deleted_paths
 
 
@@ -57,11 +54,7 @@ def test_fully_unreadable_graph_still_completes_the_rebuild(
 
     create_and_run_updater(temp_repo, mock_ingestor, skip_if_missing=None)
 
-    deleted_paths = {
-        c.args[1][cs.KEY_PATH]
-        for c in mock_ingestor.execute_write.call_args_list
-        if c.args[0] == cs.CYPHER_DELETE_MODULE
-    }
+    deleted_paths = set(module_delete_paths(mock_ingestor.execute_write.call_args_list))
     assert "m.py" in deleted_paths, deleted_paths
     module_qns = {
         c.args[1].get(cs.KEY_QUALIFIED_NAME)
@@ -166,11 +159,7 @@ def test_non_row_module_path_answer_reads_as_empty(
 
     create_and_run_updater(temp_repo, mock_ingestor, skip_if_missing=None)
 
-    deleted_paths = {
-        c.args[1][cs.KEY_PATH]
-        for c in mock_ingestor.execute_write.call_args_list
-        if c.args[0] == cs.CYPHER_DELETE_MODULE
-    }
+    deleted_paths = set(module_delete_paths(mock_ingestor.execute_write.call_args_list))
     assert "m.py" not in deleted_paths, deleted_paths
 
 
