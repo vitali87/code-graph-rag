@@ -391,7 +391,7 @@ test = "codebase_rag/tests/test_go_build_constraints.py::test_variants_are_the_d
 replaced_by = [
     "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::variants_are_the_files_no_build_compiles_together",
 ]
-reason = "That variants are the declarations no build compiles together, and covered() over the other builds. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of GoBuilds."
+reason = "That of same-named declarations a build may hold the ones in files not apart from it, sorted, none where all are apart, None where two may build together, and that covered() holds for complementary files and not for one of them. The Rust test holds the same cases, input and expected answer copied from the Python test, against GoBuilds.variants and GoBuilds.covered; the interface link selects variants through the same build_variants."
 pull_request = 3967
 
 [[removed]]

@@ -501,6 +501,19 @@ fn variants_are_the_files_no_build_compiles_together() {
     // asks nothing at all.
     assert_eq!(builds.constraint("gone_linux.go"), tag("linux"));
     assert_eq!(builds.constraint(""), Expr::always());
+    // Of same-named declarations, the ones a build compiling c.go may hold,
+    // sorted; none where every one is apart from it; None where two may
+    // build with it together.
+    let (a, b, c) = ("p.a.I".to_owned(), "p.b.I".to_owned(), "p.c.I".to_owned());
+    assert_eq!(
+        builds.variants(vec![(&b, "b.go"), (&a, "a.go")], "c.go"),
+        Some(vec![&a, &b])
+    );
+    assert_eq!(builds.variants(vec![(&a, "a.go")], "x_windows.go"), Some(vec![]));
+    assert_eq!(builds.variants(vec![(&a, "a.go"), (&c, "c.go")], "c.go"), None);
+    // Every build compiling c.go compiles a.go or b.go, not a.go alone.
+    assert!(builds.covered("c.go", &["a.go", "b.go"]));
+    assert!(!builds.covered("c.go", &["a.go"]));
 }
 
 #[test]
