@@ -765,7 +765,12 @@ def test_reappeared_deleted_path_and_directory_replacement_races(
     assert (cs.NodeLabel.MODULE.value, f"{PROJECT}.pkg.util") not in st_d.nodes
 
 
-@pytest.mark.index_engine("go=python")
+_ON_THE_ENGINE = {".go": cs.SupportedLanguage.GO}
+_ON_THE_ENGINE_STEPS = {
+    cs.SupportedLanguage.GO: (["_run_go_frontend"], ["_rehydrate_go_type_locations"])
+}
+
+
 def test_language_frontends_and_libclang_rerun_on_reingest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -781,8 +786,7 @@ def test_language_frontends_and_libclang_rerun_on_reingest(
         "_run_python_frontend",
     ]
     for filename, expected, not_expected in (
-        # Python's path for Go: on the Rust engine a re-ingest reads none of
-        # Go's tables back (test_go_engine_incremental.py).
+        # Python's path for Go; on the engine, see `_ON_THE_ENGINE`.
         (
             "svc.go",
             [
@@ -816,6 +820,12 @@ def test_language_frontends_and_libclang_rerun_on_reingest(
         repo = tmp_path / f"fe_{filename}"
         repo.mkdir()
         updater = create_and_run_updater(repo, MagicMock())
+        language = _ON_THE_ENGINE.get(Path(filename).suffix)
+        if language in updater.rust_languages:
+            # The engine's driver runs the type checker again, and nothing of
+            # the language's tables is read back (test_go_engine_incremental.py).
+            expected, read_back = _ON_THE_ENGINE_STEPS[language]
+            not_expected = [*not_expected, *read_back]
         mocks = {n: MagicMock() for n in all_names}
         for n, m in mocks.items():
             setattr(updater, n, m)

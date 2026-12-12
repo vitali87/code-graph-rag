@@ -29,23 +29,29 @@ The engine's frame (docs/reports/PHASE2_FRAME.md, section 4) runs directly in
 Rust for discovery, file hashes, change detection's file half, the structure
 pass and File rows (#3766). In `both` and `rust` modes, every run whose module
 map starts empty still compares the frame's module-name plan with Python's
-module map, at no second index, and a difference fails the test as above. A
-test that patches the built-in names or endings the frame holds copies of, what
+naming, at no second index, and a difference fails the test as above. A run
+whose selection puts a language on Rust names its modules by the plan (phase
+3's step 12, `engine_frame.ModulePlan`), a sync's included, and compares the
+files it parses: `rust`, with the frame on, keeps the plan's names where the
+two differ, and `both` goes on with Python's, as a user's run does. A test
+that patches the built-in names or endings the frame holds copies of, what
 Python's walk or module naming decides with, or how a file is parsed into the
-map is not compared.
+map is not compared, and keeps Python's naming.
 
-While the build can index no language on Rust (`rust_engine_languages()` is
-empty), `rust` runs exactly what `python` runs and `both` indexes nothing
-twice: an updater with no language on Rust is skipped before its repository
-is read.
+The build lists Go among the languages it indexes on Rust since phase 3's
+step 10 (`rust_engine_languages()`), so `rust` indexes Go there and `both`
+compares every repository holding Go; an updater with no language on Rust
+is skipped before its repository is read. The Rust side holds what the
+port has moved: for Go its definitions, its interfaces, its calls and what
+the I/O group's walks read of its callers (go_engine.py), and Python's
+passes for the rest.
 
 The `--engine-preview` option (docs/reports/PHASE3_GO.md, section 10) names
-languages whose port is under way, such as `go`: for the session it sets
+languages whose port is under way: for the session it sets
 `index_engine.PREVIEW`, so `rust` and `both` put them on Rust too, and `both`
 compares every repository holding one. A module flag of this process: a
-`cgr` a test starts runs without it. The Rust side holds what the port has
-moved so far, for Go its definitions, its interfaces and its calls
-(go_engine.py), and Python's passes for the rest.
+`cgr` a test starts runs without it. Go needs it no longer, as the build
+lists it.
 
 What the comparison's runs do stays out of what a test measures where it
 can: they write and clear their hand-off files with the writers it reads,

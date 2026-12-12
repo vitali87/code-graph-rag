@@ -27,10 +27,12 @@ too small to share runs on the calling thread instead. Its `IgnoreRules`
   `structural_elements` map; the structure processor writes them at the
   point it always has.
 - **The merge** (src/engine/merge.rs): folds each parsed file's summary into
-  the project's index in walk order. Until phase 3 switches module naming to
-  Rust, `modules_for_run` keeps comparing the frame's module-name plan with
-  Python's module map under `ENABLED` / `CHECK` (scoped per run by
-  `one_run`).
+  the project's index in walk order. From phase 3's step 12, pass 2 of a
+  run whose selection puts a language on Rust names its modules by the
+  frame's module-name plan (`module_plan_for_run`), with Python's naming
+  beside it (`ModulePlan`); `modules_for_run` compares the two once pass 2
+  is done, and on every other run compares the plan with Python's module
+  map, under `ENABLED` / `CHECK` (scoped per run by `one_run`).
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from functools import cache, wraps
 from pathlib import Path, PurePath, PurePosixPath
@@ -311,9 +313,25 @@ type RawGoTypeFacts = tuple[
     list[str],
     list[RawGoPosition],
 ]
+# One Go caller as the I/O group's walks read it, as `Engine.go_calls` hands
+# it back: its node's kind and byte span, its qualified name, label and
+# class context, its local types `(name, type)`, its parameter slots and
+# variadic slot, and each call's callee `((line, col, name), (label, qn) or
+# None, verdict)`.
+type RawGoCaller = tuple[
+    str,
+    int,
+    int,
+    str,
+    str,
+    str | None,
+    list[tuple[str, str]],
+    tuple[list[str | None], int | None],
+    list[tuple[tuple[int, int, str], tuple[str, str] | None, str]],
+]
 # One Go file's stage 7 as `Engine.go_calls` hands it back: `GoFileCalls`'
-# fields in order.
-type RawGoFileCalls = tuple[str, str, list[GoCallRow], list[str]]
+# fields in order, its callers raw.
+type RawGoFileCalls = tuple[str, str, list[GoCallRow], list[str], list[RawGoCaller]]
 # One thing the driver has to say: the `logs.py` template it names, the
 # level Python logs it at, and the template's fields.
 type RawGoTypeEvent = tuple[str, str, dict[str, str | int | None]]
@@ -348,6 +366,9 @@ class GoIndexHandle(Protocol):
 class Engine(Protocol):
     @property
     def threads(self) -> int: ...
+
+    @staticmethod
+    def languages() -> list[str]: ...
 
     def md5_files(self, paths: Sequence[Path]) -> list[str | None]: ...
 
@@ -509,7 +530,8 @@ class Engine(Protocol):
     # Go's calls (phase 3, step 7; go_engine.py): stage 7 on the index the
     # link ran on, for the run's Go files in walk order, given the type
     # checker's exact and external call sites and the files it checked;
-    # last, the paths it could not read again.
+    # last, the paths it could not read again. With `io` (step 9), each
+    # file's callers as the I/O group's walks read them.
     def go_calls(
         self,
         index: GoIndexHandle,
@@ -517,6 +539,7 @@ class Engine(Protocol):
         calls: Sequence[tuple[str, int, int, str, str, int, int]],
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
+        io: bool = False,
     ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str]]: ...
 
     # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked
@@ -601,8 +624,9 @@ class PlanCheck(Protocol):
 
 
 # None in production. While a check is in place every run compares the two
-# plans, with the frame on or off, and a run the check compares uses the
-# frame's plan whenever the frame is on, even where the two differ.
+# plans, with the frame on or off, and a run the check compares that names
+# its modules by the frame's plan (`ModulePlan`) keeps the plan's names
+# whenever the frame is on, even where the two differ.
 CHECK: PlanCheck | None = None
 
 
@@ -658,6 +682,16 @@ def new_engine(threads: int = 0) -> Engine | None:
 def engine() -> Engine | None:
     """The process's engine, one thread per core, made on first use."""
     return new_engine()
+
+
+@cache
+def engine_languages() -> frozenset[str]:
+    """The languages the extension's engine indexes (`Engine.languages()`),
+    asked of the class so no engine is started; none for an extension from
+    before the list."""
+    engine_type = getattr(rust_extension(), cs.EG_RUST_ENGINE, None)
+    languages = getattr(engine_type, cs.EG_RUST_ENGINE_LANGUAGES, None)
+    return frozenset() if languages is None else frozenset(languages())
 
 
 def require_engine() -> Engine:
@@ -1507,6 +1541,110 @@ def modules_difference(
     )
 
 
+class ModulePlan:
+    """The frame's module-name plan for one run, which pass 2 names the
+    run's modules by from phase 3's step 12 (docs/reports/PHASE3_GO.md,
+    section 4), with Python's naming beside it.
+
+    `answer` is the frame's plan for `claims`, or what the frame raised
+    making it. The claims are the files the run is about to parse into the
+    module map, and on a run that leaves files alone (a sync) every other
+    file the walk holds that claims a module too, so the plan is a fresh
+    index's; `parsed` then names the files the run parses, the ones whose
+    names it compares. Pass 2 asks `name` for each module it parses, given
+    the name Python's naming gives it, and uses the plan's wherever the two
+    agree. Where they part, the run goes on with Python's names from that
+    module on, as runs went on with Python's answers beside the frame's
+    other parts (docs/reports/PHASE2_FRAME.md, section 4), and
+    `modules_for_run` names the difference once pass 2 is done; a run a
+    check compares keeps the plan's names while the frame is on, as `CHECK`
+    says. Python's own names are kept in `python` for that comparison.
+    """
+
+    __slots__ = (
+        "_keeps_planned",
+        "_names",
+        "_on_python",
+        "_parsed",
+        "answer",
+        "claims",
+        "python",
+    )
+
+    def __init__(
+        self,
+        claims: Sequence[ModuleClaim],
+        answer: tuple[PlannedModule, ...] | BaseException,
+        keeps_planned: bool,
+        parsed: Collection[str] | None = None,
+    ) -> None:
+        self.claims = tuple(claims)
+        self.answer = answer
+        self._names = (
+            {}
+            if isinstance(answer, BaseException)
+            else {path: qn for qn, path, _language in answer}
+        )
+        self._keeps_planned = keeps_planned
+        self._parsed = None if parsed is None else frozenset(parsed)
+        self._on_python = False
+        self.python: dict[str, Path] = {}
+
+    def name(self, rel_path: str, path: Path, python: str) -> str:
+        """The name of the module of the file at `rel_path` (`path` as the
+        walk spells it), which Python's naming calls `python`: the plan's
+        while the two agree, Python's for a file the plan does not hold."""
+        self.python[python] = path
+        planned = self._names.get(rel_path)
+        if planned is None or self._on_python:
+            return python
+        if planned != python and not self._keeps_planned:
+            self._on_python = True
+            return python
+        return planned
+
+    def answered(self) -> tuple[PlannedModule, ...]:
+        """The frame's plan for the files the run parses, raising what the
+        frame raised making it."""
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        if self._parsed is None:
+            return self.answer
+        return tuple(module for module in self.answer if module[1] in self._parsed)
+
+
+def module_plan_for_run(
+    repo_path: Path,
+    project_name: str,
+    claims: Sequence[ModuleClaim],
+    exclude: frozenset[str] | None,
+    unignore: frozenset[str] | None,
+    parsed: Collection[str] | None = None,
+) -> ModulePlan | None:
+    """The frame's module-name plan for a run's claims, for pass 2 to name
+    the modules of the files it parses by (`parsed`, by their paths from the
+    root, when the claims hold more); None on a run `modules_compared` says
+    is not compared, which keeps Python's naming, or when the extension is
+    from before the merge.
+
+    Whatever the frame raises on the way (`_frame_failed`) leaves a plan
+    with no names, so the run keeps Python's, and `modules_for_run` reports
+    it as the difference it is.
+    """
+    if not modules_compared():
+        return None
+    keeps_planned = CHECK is not None and ENABLED
+    try:
+        answer = frame_module_plan(repo_path, project_name, claims, exclude, unignore)
+    except BaseException as error:
+        if not _frame_failed(error):
+            raise
+        return ModulePlan(claims, error, keeps_planned, parsed)
+    if answer is None:
+        return None
+    return ModulePlan(claims, answer, keeps_planned, parsed)
+
+
 def modules_for_run(
     repo_path: Path,
     project_name: str,
@@ -1514,18 +1652,30 @@ def modules_for_run(
     exclude: frozenset[str] | None,
     unignore: frozenset[str] | None,
     python: Mapping[str, Path],
+    planned: ModulePlan | None = None,
 ) -> None:
     """Compare the frame's module-name plan for a run's claims with the
     module map Python's pass 2 filled from the same files.
 
-    For a run `modules_compared` says is compared. Python's map is the one
-    the run goes on with, whatever the comparison finds (docs/reports/
-    PHASE2_FRAME.md, section 3): a difference is told to the check, or, with
-    no check, named in one warning.
+    For a run `modules_compared` says is compared. A run with no plan
+    (`planned`) goes on with Python's map whatever the comparison finds
+    (docs/reports/PHASE2_FRAME.md, section 3); one with a plan compares the
+    plan pass 2 named its modules by, made for `claims`, with `python`, the
+    names Python's naming gave the files the run parsed, and goes on with
+    the names `ModulePlan.name` chose. A difference is told to the check,
+    or, with no check, named in one warning.
     """
     check = CHECK
     compared = _compared(
-        lambda: frame_module_plan(repo_path, project_name, claims, exclude, unignore),
+        (
+            (
+                lambda: frame_module_plan(
+                    repo_path, project_name, claims, exclude, unignore
+                )
+            )
+            if planned is None
+            else planned.answered
+        ),
         lambda frame: modules_difference(repo_path, python, frame),
     )
     if compared is None:

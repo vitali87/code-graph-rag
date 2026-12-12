@@ -229,9 +229,8 @@ def test_deep_else_if_and_or_chain_calls_match_shallow(tmp_path: Path) -> None:
         assert updater.call_pass_failures == []
 
 
-# Python's call pass and how it isolates a failure: with Go previewed on
-# Rust, the engine walks Go's calls and the patched walk never runs.
-@pytest.mark.usefixtures("no_engine_preview")
+# Python's call pass and how it isolates a failure, on C++, which Python's
+# pass still walks: Go's calls are the engine's, where this patch never runs.
 def test_failed_local_types_and_caller_failures_are_contained(
     tmp_path: Path,
     _fail_on_swallowed_pass_errors: list[str],
@@ -296,16 +295,18 @@ def test_failed_local_types_and_caller_failures_are_contained(
             call_name_cache,
         )
 
-    go_root, go_mock = tmp_path / "go_fail", _MockIngestor()
+    cpp_fail_root, cpp_fail_mock = tmp_path / "cpp_fail", _MockIngestor()
     with patch.object(CallProcessor, "_ingest_function_calls", explode):
-        go_updater = _index(go_root, _SHALLOW["go"](), go_mock)
-    go_calls = _calls(go_root, go_mock)
-    assert ("a.simple", "a.other") in go_calls
-    assert not {to for frm, to in go_calls if frm == "a.dispatch"}
+        cpp_fail_updater = _index(cpp_fail_root, _SHALLOW["cpp"](), cpp_fail_mock)
+    cpp_fail_calls = _calls(cpp_fail_root, cpp_fail_mock)
+    assert ("a.simple", "a.other") in cpp_fail_calls
+    assert not {to for frm, to in cpp_fail_calls if frm == "a.dispatch"}
     assert len(_fail_on_swallowed_pass_errors) == 1
     assert _fail_on_swallowed_pass_errors[0].startswith("Failed to process calls in ")
-    assert f"{go_root.name}.a.dispatch (a.go)" in _fail_on_swallowed_pass_errors[0]
-    assert go_updater.call_pass_failures == [go_root / "a.go"]
+    assert (
+        f"{cpp_fail_root.name}.a.dispatch (a.cpp)" in _fail_on_swallowed_pass_errors[0]
+    )
+    assert cpp_fail_updater.call_pass_failures == [cpp_fail_root / "a.cpp"]
     _fail_on_swallowed_pass_errors.clear()
 
     def always_overflow(*_args: object, **_kwargs: object) -> dict[str, str]:

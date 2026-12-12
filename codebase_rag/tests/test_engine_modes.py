@@ -84,16 +84,13 @@ def test_own(own_selection, tmp_path):
     report(tmp_path)
 """
 
-# The child's line for `rust` asked through the default, which this build
-# runs on Python, and for Go asked by name.
+# The child's line for `rust` asked through the default, for the languages
+# this build runs on Python: every one but Go, which the engine has listed
+# since phase 3's step 10. Go asked by name runs on Rust and is no line.
 CHILD_RUST_DEFAULT = (
     "Index engine: this build cannot index python, javascript, typescript, "
-    "tsx, rust, go, scala, java, c, cpp, php, lua, c_sharp, dart, sql, julia, "
+    "tsx, rust, scala, java, c, cpp, php, lua, c_sharp, dart, sql, julia, "
     "lean on Rust, so they index on Python"
-)
-CHILD_GO_ON_RUST = (
-    "CGR_INDEX_ENGINE asks for go on Rust, which this build cannot index it "
-    "on; go indexes on Python"
 )
 
 # Indexes a small Go repository into an embedded graph, as a test of the
@@ -131,6 +128,12 @@ def go_on_rust(monkeypatch):
     )
 
 
+@pytest.fixture
+def nothing_listed(monkeypatch):
+    # A build that lists no language, as every build before phase 3's step 10.
+    monkeypatch.setattr(index_engine, "rust_engine_languages", frozenset)
+
+
 def go_repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -149,7 +152,7 @@ def index(target, tmp_path):
 """
 
 COMPARISONS = """
-def test_nothing_moved(replicas, tmp_path):
+def test_nothing_moved(nothing_listed, replicas, tmp_path):
     updater = index(go_repo(tmp_path), tmp_path)
     assert updater.rust_languages == frozenset()
     assert replicas == []
@@ -691,7 +694,7 @@ def test_rust_and_both_put_the_test_and_its_cgr_on_rust(
     assert _printed(result, "test_marked") == [
         "SETTING=go=rust",
         "VARIABLE=go=rust",
-        f"CHILD={[CHILD_GO_ON_RUST]}",
+        "CHILD=[]",
     ]
     assert _printed(result, "test_own") == [
         "SETTING=python",
@@ -711,7 +714,7 @@ def test_the_marker_applies_in_python_mode_too(
     assert _printed(result, "test_marked") == [
         "SETTING=go=rust",
         "VARIABLE=go=rust",
-        f"CHILD={[CHILD_GO_ON_RUST]}",
+        "CHILD=[]",
     ]
 
 
@@ -1088,8 +1091,10 @@ def test_every_fresh_index_checks_the_frame_s_module_names_failing_on_a_differen
 
     result = _run(pytester, "-s", "--engine-mode", mode)
 
-    # The planted run's own test passed, and fails at teardown; the run kept
-    # Python's module names in either mode.
+    # The planted run's own test passed, and fails at teardown. Its run puts
+    # Go on Rust, so pass 2 names its modules by the frame's plan: `rust`,
+    # with the frame on, keeps the plan's names where the two differ, and
+    # `both` goes on with Python's (engine_frame.CHECK).
     result.assert_outcomes(passed=3, errors=1)
     assert _printed(result, "test_probe") == [
         f"ENABLED={mode == 'rust'} CHECK=FramePlanCheck"
@@ -1097,7 +1102,9 @@ def test_every_fresh_index_checks_the_frame_s_module_names_failing_on_a_differen
     assert any(
         "ERROR at teardown of test_modules_planted" in line for line in result.outlines
     )
-    assert _printed(result, "test_modules_planted") == ["['repo.a']"]
+    assert _printed(result, "test_modules_planted") == [
+        "['repo.a.renamed']" if mode == "rust" else "['repo.a']"
+    ]
     start = next(
         i
         for i, line in enumerate(result.outlines)

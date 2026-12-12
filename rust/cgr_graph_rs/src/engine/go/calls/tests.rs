@@ -38,7 +38,19 @@ fn naming() -> NamingRules {
 /// and their calls walked on `threads` threads, with the type checker's
 /// `facts`.
 fn calls_on(threads: usize, name: &str, files: &[(&str, &str)], facts: &SiteFacts) -> Calls {
-    calls_holding(threads, name, files, facts, &[])
+    calls_with(threads, name, files, facts, &[], false, |_| {})
+}
+
+/// `calls_on`, listing each file's callers for the I/O group's walks when
+/// `io`.
+pub(super) fn calls_listing(
+    threads: usize,
+    name: &str,
+    files: &[(&str, &str)],
+    facts: &SiteFacts,
+    io: bool,
+) -> Calls {
+    calls_with(threads, name, files, facts, &[], io, |_| {})
 }
 
 /// `calls_on`, with what other languages hold under the Go modules' names,
@@ -50,7 +62,7 @@ fn calls_holding(
     facts: &SiteFacts,
     held: &[(&str, &str)],
 ) -> Calls {
-    calls_after(threads, name, files, facts, held, |_| {})
+    calls_with(threads, name, files, facts, held, false, |_| {})
 }
 
 /// `calls_holding`, with `between` run on the root once the files are
@@ -61,6 +73,19 @@ fn calls_after(
     files: &[(&str, &str)],
     facts: &SiteFacts,
     held: &[(&str, &str)],
+    between: impl FnOnce(&Path),
+) -> Calls {
+    calls_with(threads, name, files, facts, held, false, between)
+}
+
+/// `calls_after`, listing each file's callers when `io`.
+fn calls_with(
+    threads: usize,
+    name: &str,
+    files: &[(&str, &str)],
+    facts: &SiteFacts,
+    held: &[(&str, &str)],
+    io: bool,
     between: impl FnOnce(&Path),
 ) -> Calls {
     let scratch = Scratch::new(name);
@@ -126,6 +151,7 @@ fn calls_after(
         others: &others,
         facts,
         checked_files: &checked,
+        io,
     };
     let paths: Vec<String> = files.iter().map(|(rel, _)| (*rel).to_owned()).collect();
     between(&root);
@@ -1126,4 +1152,36 @@ fn a_callback_passed_to_go_s_variant_of_a_held_name_lands_where_it_is_invoked() 
     assert!(!found_edges
         .iter()
         .any(|edge| edge.starts_with("proj.Core.Util.Helper -")));
+}
+
+#[test]
+fn a_files_type_declarations_are_walked_once() {
+    // Every composite literal of a shadowed type asks for the declaration
+    // scopes; each ask once walked the whole file, O(literals x file size).
+    // The file's declarations are walked on the first ask and kept.
+    let mut lines: Vec<String> = [
+        "package demo",
+        "",
+        "type Local struct{ n int }",
+        "",
+        "func shadow() {",
+        "\ttype Local struct{ m int }",
+        "\t_ = Local{}",
+        "}",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    lines.extend((0..50).map(|i| format!("func use{i}() Local {{ return Local{{n: {i}}} }}")));
+    let text = lines.join("\n") + "\n";
+
+    calls("declarations_walked_once", &[("demo.go", &text)]);
+
+    let key = super::walk::source_key(text.as_bytes());
+    let walks = super::walk::WALKED_SOURCES
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|walked| **walked == key)
+        .count();
+    assert_eq!(walks, 1);
 }

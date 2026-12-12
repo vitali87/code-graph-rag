@@ -152,6 +152,12 @@ def test_family_rule_and_defaults_table_invariants() -> None:
 
 
 @pytest.mark.usefixtures("no_engine_preview")
+def test_go_alone_runs_on_rust_in_this_build() -> None:
+    # Phase 3's step 10: the engine lists Go (docs/reports/PHASE3_GO.md).
+    assert rust_engine_languages() == frozenset({L.GO})
+
+
+@pytest.mark.usefixtures("no_engine_preview", "engine_lists_nothing")
 def test_resolution_fallbacks_and_warnings(
     records: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

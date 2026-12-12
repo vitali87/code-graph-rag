@@ -683,8 +683,11 @@ class TestTheRunTakesTheEnginesLink:
         # The engine joined and linked, and nothing of Python's join did.
         assert rust.updater.factory.definition_processor.go_guessed_pairs
 
-        # Without a preview, no run asks the engine.
-        linked.made.clear()
+    # On a build that lists no language: Go's own lists it since step 10.
+    @pytest.mark.usefixtures("engine_lists_nothing")
+    def test_without_a_preview_no_run_asks_the_engine(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: Links
+    ) -> None:
         monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
         Indexed(
             _write(tmp_path / "no_preview_repo", LINK_CORNERS["shapes"]),

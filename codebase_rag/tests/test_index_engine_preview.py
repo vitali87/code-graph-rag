@@ -78,6 +78,10 @@ def warnings(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     logger.remove(sink)
 
 
+# On a build that lists no language, as every build before phase 3's step 10
+# did: since then the engine lists Go itself, and the preview is for the
+# languages that follow it.
+@pytest.mark.usefixtures("engine_lists_nothing")
 class TestThePreview:
     def test_none_unless_asked(self) -> None:
         # In a process of its own: a session with `--engine-preview` has set
@@ -93,7 +97,8 @@ class TestThePreview:
         )
 
         assert result.returncode == 0, result.stderr[-4000:]
-        assert result.stdout.split() == ["0", "0"]
+        # No preview; the build lists Go.
+        assert result.stdout.split() == ["0", "1"]
 
     @pytest.mark.usefixtures("no_engine_preview")
     def test_without_one_the_build_lists_nothing(self) -> None:
@@ -202,7 +207,7 @@ def _index(repo: Path, state: Path, spec: str) -> tuple[GraphUpdater, list]:
     return updater, _calls(ingestor)
 
 
-@pytest.mark.usefixtures("no_engine_preview")
+@pytest.mark.usefixtures("no_engine_preview", "engine_lists_nothing")
 class TestAnIndexOnThePreview:
     def test_go_is_on_rust_and_indexed_as_python_indexes_it(
         self,

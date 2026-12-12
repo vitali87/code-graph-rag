@@ -212,11 +212,14 @@ def test_handoff_engine_selection_cli_dispatch_and_validation(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setitem(reference_graphs._CALLER_ENV, ENGINE, "python")
-    warned = ls.INDEX_ENGINE_NOT_ON_RUST.format(language="go")
+    warned = ls.INDEX_ENGINE_NOT_ON_RUST.format(language="java")
 
-    assert handoff.run([REPO], tmp_path / "cache", 2, index_engine="go=rust") == 0
-    assert [c.env[ENGINE] for c in children] == ["go=rust", "go=rust"]
-    assert all(warned in c.result.stderr for c in children)
+    status = handoff.run([REPO], tmp_path / "cache", 2, index_engine="java=rust")
+
+    assert status == 0
+    assert [child.env[ENGINE] for child in children] == ["java=rust", "java=rust"]
+    # Each index read it: this build cannot index Java on Rust, and says so.
+    assert all(warned in child.result.stderr for child in children)
 
     children.clear()
     assert handoff.run([REPO], tmp_path / "cache", 2) == 0

@@ -249,13 +249,16 @@ def test_capture_engine_and_rust_extension_are_parser_identity(
     monkeypatch.setattr(config.settings, "CAPTURE_FUNCTION_LOCAL_DEFINITIONS", False)
     assert compute_parser_fingerprint() != t_fp
 
-    # Equivalent resolved index engines share a fingerprint.
-    fps = set()
-    for spec in ("auto", "python", "rust", "go=rust"):
-        monkeypatch.setattr(config.settings, "INDEX_ENGINE", spec)
-        fps.add(compute_parser_fingerprint())
-        fps.add(compute_parser_fingerprint(engines=_engines(spec)))
-    assert len(fps) == 1
+    # Equivalent resolved index engines share a fingerprint: this build lists
+    # Go alone, so asking for Java on Rust is asking for nothing, and `rust`
+    # is `go=rust`.
+    for alike in (("auto", "python", "java=rust"), ("rust", "go=rust")):
+        fps = set()
+        for spec in alike:
+            monkeypatch.setattr(config.settings, "INDEX_ENGINE", spec)
+            fps.add(compute_parser_fingerprint())
+            fps.add(compute_parser_fingerprint(engines=_engines(spec)))
+        assert len(fps) == 1, (alike, fps)
 
     # Rust extension version is an input and changes the fingerprint.
     installed_ver = metadata.version(cs.RUST_EXTENSION_DIST)
@@ -511,7 +514,7 @@ def test_staleness_warnings_and_equivalent_engine_selections(
 ) -> None:
     # Fresh and matching syncs stay quiet; equivalent engine selections reparse nothing.
     _make_updater(py_project, mock_ingestor, engine=parse_index_engine("auto")).run()
-    for spec in ("python", "rust", "go=rust"):
+    for spec in ("python", "java=rust", "python,go=python"):
         u = _make_updater(py_project, mock_ingestor, engine=parse_index_engine(spec))
         u.run()
         assert u._reparsed_file_keys == set(), spec

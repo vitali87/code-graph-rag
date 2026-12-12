@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache, wraps
 from pathlib import Path
@@ -30,6 +30,7 @@ from ..types_defs import (
     FunctionLocation,
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
+    GoCaller,
     LanguageQueries,
     NodeType,
     PropertyDict,
@@ -55,6 +56,7 @@ from .csharp import utils as csharp_utils
 from .dart import utils as dart_utils
 from .definition_docstring import extract_definition_docstring
 from .dispatch_registry import DispatchRegistryProcessor
+from .engine_io_view import find_caller
 from .field_nodes import declared_fields
 from .flow_access import FlowProcessor, PriorResourceFlow
 from .go import type_inference as go_ti
@@ -4007,6 +4009,70 @@ class CallProcessor:
             # JS/TS module for the rest of the pass.
             if module_qn is not None:
                 self._js_file_receiver_bindings.pop(module_qn, None)
+
+    def walk_engine_callers(
+        self,
+        file_path: Path,
+        root_node: Node,
+        module_qn: str,
+        callers: Sequence[GoCaller],
+    ) -> None:
+        """The I/O group's walks over a Go file whose calls the Rust engine
+        walked (engine_io_view.py): each caller it listed, found in this
+        tree by its span, walked as `_ingest_function_calls` walks one, with
+        the engine's local types and parameter slots, and the callee of each
+        call answered from the engine's table for it. A caller whose walk
+        fails costs its own edges, as in the call pass (#3173). Its calls
+        resolve among Go's own definitions, as Go's call pass resolves them
+        (issue #3954)."""
+        self._call_file = file_path
+        try:
+            with self._resolver.function_registry.in_language(cs.SupportedLanguage.GO):
+                for caller in callers:
+                    node = find_caller(root_node, caller)
+                    if node is None:
+                        continue
+                    try:
+                        self._walk_engine_caller(node, caller, module_qn)
+                    except Exception as e:
+                        self._record_caller_failure(
+                            ls.CALLER_CALLS_FAILED, caller.qualified_name, e
+                        )
+        finally:
+            self._call_file = None
+
+    def _walk_engine_caller(
+        self, caller_node: Node, caller: GoCaller, module_qn: str
+    ) -> None:
+        language = cs.SupportedLanguage.GO
+        caller_spec = (
+            cs.NodeLabel(caller.label),
+            cs.KEY_QUALIFIED_NAME,
+            caller.qualified_name,
+        )
+
+        def has_own_pass(node: Node) -> bool:
+            return self._caller_func_name(node, language, module_qn) is not None
+
+        self._io_processor.process_io_for_caller(
+            caller_node, caller_spec, module_qn, language, has_own_pass=has_own_pass
+        )
+        self._rpc_exposure.process_caller(caller_node, module_qn, language)
+        self._resolver.go_engine_callees = caller.callees
+        try:
+            self._flow_processor.process_flow_for_caller(
+                caller_node,
+                caller_spec,
+                caller.qualified_name,
+                module_qn,
+                language,
+                caller.class_context,
+                dict(caller.local_types),
+                has_own_pass=has_own_pass,
+                parameter_slots=caller.parameter_slots,
+            )
+        finally:
+            self._resolver.go_engine_callees = None
 
     def _process_lean_calls(self, root_node: Node, module_qn: str) -> None:
         """CALLS from each Lean declaration, or from the file for what is
