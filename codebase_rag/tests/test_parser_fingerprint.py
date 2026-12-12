@@ -755,14 +755,14 @@ class TestStalenessWarning:
         self, py_project: Path, mock_ingestor: MagicMock, warnings_sink: list[str]
     ) -> None:
         # The control: each of these resolves to Python everywhere in this
-        # build (Go is the only language the engine lists, and the project
-        # is Python), so switching between them is no change and must not
-        # cost a re-parse.
+        # build (Go is the only language the engine lists, and `auto` puts it
+        # on Rust unless told otherwise), so switching between them is no
+        # change and must not cost a re-parse.
         _make_updater(
-            py_project, mock_ingestor, engine=parse_index_engine("auto")
+            py_project, mock_ingestor, engine=parse_index_engine("python")
         ).run()
 
-        for spec in ("python", "java=rust", "python,go=python"):
+        for spec in ("python,java=rust", "python,go=python", "auto,go=python"):
             updater = _make_updater(
                 py_project, mock_ingestor, engine=parse_index_engine(spec)
             )
@@ -975,8 +975,11 @@ class TestIndexEngineIsParserIdentity:
         # The RESOLVED engines are hashed, not the setting: two settings that
         # resolve alike force no re-parse. This build lists Go alone, so
         # asking for Java on Rust is asking for nothing, and `rust` is
-        # `go=rust`.
-        for alike in (("auto", "python", "java=rust"), ("rust", "go=rust")):
+        # `go=rust`, which `auto` is since step 12.
+        for alike in (
+            ("python", "python,java=rust", "auto,go=python"),
+            ("auto", "rust", "go=rust"),
+        ):
             fingerprints = set()
             for spec in alike:
                 monkeypatch.setattr(config.settings, "INDEX_ENGINE", spec)

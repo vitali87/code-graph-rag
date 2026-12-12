@@ -4,9 +4,9 @@ Phase 1 of the Rust rewrite (docs/reports/PHASE1_SEAMS.md, section 1). The
 value is parsed into an `IndexEngineSelection`, refused at start-up when it is
 invalid, and resolved to the engine each language runs on. The engine crate
 lists the languages it indexes (`Engine.languages()`): Go, from phase 3's
-step 10 (docs/reports/PHASE3_GO.md, section 6). A selection asking for Go on
-Rust gets it there; every default is still Python, so nothing changes for a
-user who asks for nothing.
+step 10 (docs/reports/PHASE3_GO.md, section 6). Go's default is Rust from
+step 12: `go=python` keeps it on Python for one release, until step 13
+deletes Python's Go analysis. Every other default is still Python.
 
 A preview (`PREVIEW`, docs/reports/PHASE3_GO.md, section 10) runs a language
 on the Rust engine while its port is under way, before the build lists it:

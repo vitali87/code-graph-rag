@@ -116,8 +116,9 @@ class TestThePreview:
 
         assert named == {**dict.fromkeys(L, E.PYTHON), L.GO: E.RUST}
         assert everything == named
-        # Go's default is still Python: a preview moves no default.
-        assert default == dict.fromkeys(L, E.PYTHON)
+        # A preview moves no default: Go's is Rust's since step 12, and every
+        # other language's is still Python's.
+        assert default == named
         assert warnings == []
 
     @pytest.mark.usefixtures("no_engine_preview")
