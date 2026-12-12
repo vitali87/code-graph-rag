@@ -377,7 +377,7 @@ replaced_by = [
     "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_edited_before_the_engines_read_is_read_again",
 ]
 reason = "Checked that a Go file edited between pass 2's parse and the engine's read at stage 6 kept pass 2's facts and members, which agreed with the rest pass 2 wrote of it, and was read again by the next sync. Pass 2 reads no Go file once the engine's facts are the run's: the engine reads the files ahead of pass 2, and its one read is where Go's rows, facts and members all come from. The replacements edit the file between the run's own read and the engine's, check that its facts, members and rows are those of the engine's read, and that the next sync reads it again and leaves Python's graph."
-pull_request = 0
+pull_request = 3975
 
 [[removed]]
 test = "codebase_rag/tests/test_go_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_where_the_engines_members_are_not_pass_2s_the_run_keeps_pythons_own"
@@ -387,4 +387,4 @@ replaced_by = [
     "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_the_engines_definitions_must_be_those_pass_2_wrote",
 ]
 reason = "Checked that where the engine's parameters or fields were not those pass 2 wrote of the same files, the run fell back to pass 2's rows and facts. That comparison guarded two reads of one file against each other; pass 2 no longer reads Go wherever the engine's members are the run's, so the comparison is gone. The replacements check that pass 2 queues nothing of Go there and every Go entry is the engine's, that a file edited before the engine's read takes the engine's members and is read again, and, where pass 2 still reads Go beside the engine, that its definitions must be pass 2's or every Go file keeps pass 2's rows."
-pull_request = 0
+pull_request = 3975
