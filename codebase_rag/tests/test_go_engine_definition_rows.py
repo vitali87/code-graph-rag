@@ -1311,6 +1311,55 @@ class TestTheGate:
             ("DEFINES_METHOD", "m.T.M"),
         ]
 
+    def test_a_write_that_raises_stops_none_of_the_other_files(self) -> None:
+        # The store refuses a.go's function: b.go's rows, whose old subtree
+        # is gone already, are written all the same, and so are a.go's
+        # module and edges, as pass 2 went on to its next file. The first
+        # error is raised once every row was tried.
+        class Refusing(_Calls):
+            def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
+                if properties[cs.KEY_QUALIFIED_NAME] == "m.a.F":
+                    raise RuntimeError("store refused")
+                super().ensure_node_batch(label, properties)
+
+        def rows(name: str) -> GoDefinitionRows:
+            module = ("Module", cs.KEY_QUALIFIED_NAME, f"m.{name}")
+            function = ("Function", cs.KEY_QUALIFIED_NAME, f"m.{name}.F")
+            return GoDefinitionRows(
+                f"{name}.go",
+                [
+                    GoDefinitionRow(
+                        cs.NodeLabel.MODULE,
+                        f"m.{name}",
+                        {cs.KEY_QUALIFIED_NAME: f"m.{name}"},
+                    ),
+                    GoDefinitionRow(
+                        cs.NodeLabel.FUNCTION,
+                        f"m.{name}.F",
+                        {cs.KEY_QUALIFIED_NAME: f"m.{name}.F"},
+                    ),
+                ],
+                [GoDefinitionLink(module, cs.RelationshipType.DEFINES, function)],
+                "digest",
+            )
+
+        sink = Refusing()
+        released: list[frozenset[tuple[str, str]]] = []
+
+        with pytest.raises(RuntimeError, match="store refused"):
+            go_engine.write_definition_rows(
+                [rows("a"), rows("b")], {}, sink, then=released.append
+            )
+
+        assert sink.rows == [
+            ("Module", "m.a"),
+            ("Module", "m.b"),
+            ("Function", "m.b.F"),
+            ("DEFINES", "m.a.F"),
+            ("DEFINES", "m.b.F"),
+        ]
+        assert released == [frozenset({(cs.NodeLabel.FUNCTION, "m.b.F")})]
+
     def test_what_python_still_writes_is_written_before_the_engines_edges(
         self,
     ) -> None:
