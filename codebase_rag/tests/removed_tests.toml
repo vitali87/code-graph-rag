@@ -602,3 +602,11 @@ replaced_by = [
 ]
 reason = "That output which is no JSON refuses the whole answer rather than reading as empty facts; the Rust test holds the same output among its cases. Input and expected answers copied from the Python test, against the port of the payload reader."
 pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_tree_sitter_point_refcount.py::test_a_files_type_declarations_are_walked_once"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/calls/tests.rs::a_files_type_declarations_are_walked_once",
+]
+reason = "Checked that a Go file whose composite literals of a shadowed type each ask for the declaration scopes walks the file's type declarations once, by counting Python's walk with Go pinned to Python. The Rust test indexes the same file on the engine and counts the engine's walk of that file's declarations: one, where an ask per literal would make it 51."
+pull_request = 3968

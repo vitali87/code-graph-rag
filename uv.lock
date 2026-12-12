@@ -253,7 +253,7 @@ wheels = [
 
 [[package]]
 name = "cgr-graph-rs"
-version = "0.1.44"
+version = "0.1.46"
 source = { directory = "rust/cgr_graph_rs" }
 
 [[package]]
