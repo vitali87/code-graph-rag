@@ -374,4 +374,4 @@ pull_request = 3968
 test = "codebase_rag/tests/test_index_engine.py::TestTheResolution::test_every_language_defaults_to_python_in_phase_one"
 replaced_by = ["codebase_rag/tests/test_index_engine.py::TestTheResolution::test_go_alone_defaults_to_rust"]
 reason = "It held that every entry of INDEX_ENGINE_DEFAULTS is Python, which phase 3's step 12 ends by moving Go's default to Rust. The replacement asserts the defaults as they are now: Go alone on Rust."
-pull_request = 3969
+pull_request = 3970
