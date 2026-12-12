@@ -650,24 +650,29 @@ class TestNamingByThePlan:
     def test_the_plan_is_made_before_pass_2_and_names_every_module(
         self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        asked: list[str] = []
-        plans = _plans_made(monkeypatch)
+        repo = _tree(tmp_path / "repo", ["util.py", "util.go", "pkg/__init__.py"])
+        updater = _updater(repo, index_engine=GO_ON_RUST)
+        # This updater's own pass 2 only: the `both` cells index a repository
+        # holding Go twice more, each run with a plan of its own.
+        ours = updater.factory.definition_processor
+        named_by: dict[str, engine_frame.ModulePlan | None] = {}
         parse = DefinitionProcessor.process_file
 
         def parsing(
             processor: DefinitionProcessor, file_path: Path, *args: object, **kw: object
         ) -> object:
-            asked.append(file_path.name if plans else "parsed before the plan")
+            if processor is ours:
+                named_by[file_path.name] = processor.module_plan
             return parse(processor, file_path, *args, **kw)
 
         monkeypatch.setattr(DefinitionProcessor, "process_file", parsing)
-        repo = _tree(tmp_path / "repo", ["util.py", "util.go", "pkg/__init__.py"])
-        updater = _updater(repo, index_engine=GO_ON_RUST)
 
         warned = _warnings(updater.run)
 
-        (plan,) = plans
-        assert sorted(asked) == ["__init__.py", "util.go", "util.py"]
+        # One plan, in place before the first file was parsed.
+        (plan,) = set(named_by.values())
+        assert plan is not None
+        assert sorted(named_by) == ["__init__.py", "util.go", "util.py"]
         assert sorted(qn for qn, _path, _language in plan.answered()) == [
             "proj.pkg",
             "proj.util.go",
@@ -676,6 +681,7 @@ class TestNamingByThePlan:
         # Go's modules too, which the engine's index hands back after pass 2.
         assert _module_qns(updater) == ["proj.pkg", "proj.util.go", "proj.util.py"]
         assert sorted(plan.python) == _module_qns(updater)
+        assert ours.module_plan is None
         assert not [line for line in warned if "module names" in line]
 
     def test_under_a_check_with_the_frame_on_the_plan_s_name_beats_a_skewed_one(

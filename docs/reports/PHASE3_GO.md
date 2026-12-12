@@ -446,6 +446,20 @@ Python, with "each language's dependents" moving with it.
   family makes both keep their extensions, #2586), so one plan for every
   file leaves no two answers to agree. Python's naming stays beside it as
   the frame's other answers do, and goes with them.
+  Step 12 does it on every run whose selection puts a language on Rust,
+  which from that step is every run but one that asks for `go=python`
+  (`GraphUpdater._plan_module_names`, `engine_frame.ModulePlan`). The plan
+  is made before pass 2: for the files a fresh index parses, and on a sync
+  for every walked file, so each file it re-parses gets a fresh index's
+  name. A notebook claims a module only when it reads as Python, so each
+  one the run parses is read then, once, and one a sync leaves alone claims
+  one when the graph holds one for it. Each module takes the plan's name
+  wherever Python's naming, still run beside it, agrees; on a difference or
+  a failure the run warns once and goes on with Python's names, as runs did
+  beside the frame's other parts in phase 2, and the `rust` cells keep the
+  plan's names and fail the test. A sync compares the names of the files
+  it re-parses, so a difference there is the incremental-against-fresh bug
+  of section 12. A single-file run and a re-ingest keep Python's naming.
 
 ## 5. What the I/O group reads from Go until phase 5
 

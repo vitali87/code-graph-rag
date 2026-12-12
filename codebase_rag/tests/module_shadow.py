@@ -17,10 +17,11 @@ counts its own share, so with `CGR_MODULE_SHADOW_DIR` set each process also
 writes its counts and differences there, as `<worker>.json`, for the caller
 to add up.
 
-Not compared: a run whose map holds names no file of it claimed (one that
-reloaded the graph's modules, or a reused updater's), one a file failed
-in, and one made while a test patches what Python names modules by or
-parses a file into the map through.
+Not compared: a run with no plan whose map holds names no file of it
+claimed (one that reloaded the graph's modules, or a reused updater's; one
+with a plan compares the files it parsed), one a file failed in, and one
+made while a test patches what Python names modules by or parses a file
+into the map through.
 """
 
 from __future__ import annotations

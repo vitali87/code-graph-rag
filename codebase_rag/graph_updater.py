@@ -9949,14 +9949,15 @@ class GraphUpdater:
         A run whose map starts empty plans the files it parses, as a fresh
         index does. One whose map holds names already, a sync that seeded
         it from the graph or a reused updater's run, plans every walked file
-        that claims a module, so each file it parses gets a fresh index's
-        name; Python's naming beside it still names that file against the
-        names the files it leaves alone hold, and a difference between the
-        two is an incremental run naming a file otherwise than a fresh index
-        would, which `_compare_module_plan` reports. A single-file run walks
-        its target alone, so the Go engine reads no index for it either
-        (`_go_on_the_engine`), and keeps Python's naming, as `reingest`
-        does.
+        that claims a module, one it cannot read included, as that file
+        keeps its subtree and its name (#2232), so each file it parses gets
+        a fresh index's name; Python's naming beside it names that file
+        against the names the files it leaves alone hold, and a difference
+        between the two is an incremental run naming a file otherwise than a
+        fresh index would, which `_compare_module_plan` reports. A
+        single-file run walks its target alone, so the Go engine reads no
+        index for it either (`_go_on_the_engine`), and keeps Python's
+        naming, as `reingest` does.
 
         The plan is made before any file is parsed, so each notebook the
         run parses is read here to tell whether it claims a module
