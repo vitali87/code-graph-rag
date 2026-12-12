@@ -10,7 +10,6 @@ ignored build output under the same names is still skipped.
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import sys
 import time
@@ -45,6 +44,7 @@ from codebase_rag.parsers.frontends.java import JavaJavacFrontend
 from codebase_rag.parsers.go_frontend import frontend as go_frontend
 from codebase_rag.parsers.java_frontend import frontend as java_frontend
 from codebase_rag.tests.conftest import git_env
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.utils.path_utils import (
     frontend_ignored_dirs,
     is_eligible_rel_file,
@@ -286,11 +286,7 @@ def test_go_calls_in_tracked_source_keep_the_compiler_answer(defex: Path) -> Non
     # The go/types tool filtered its positions by the default-excluded NAMES,
     # so a rescued `pkg/out/out.go` entered the graph while its calls lost the
     # compiler's binding (review of PR 2490).
-    go = shutil.which("go")
-    if go is None:
-        pytest.skip("go toolchain not available")
-    if go_frontend._build_tool(go) is None:
-        pytest.skip("gotypes tool could not build in this environment")
+    needs_go_type_checker()
     _commit(
         defex,
         {

@@ -45,10 +45,10 @@ from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.go_frontend import go_frontend_available
 from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
 from codebase_rag.services import IngestorProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_go_engine_calls import _out_of_reach_at_stage_7
 from codebase_rag.tests.test_go_engine_index import _embedded_graph
 from codebase_rag.types_defs import GoCallParts, ReingestReport, ResultRow
@@ -616,8 +616,7 @@ class TestASyncIsPythons:
     def test_with_the_type_checker(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        if shutil.which("go") is None or not go_frontend_available():
-            pytest.skip("go toolchain not available")
+        needs_go_type_checker()
         monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
         files, edit = SYNC_CORNERS["new_file"]
         repo = _repo(tmp_path / "repo", files)

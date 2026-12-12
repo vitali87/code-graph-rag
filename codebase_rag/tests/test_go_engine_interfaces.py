@@ -37,7 +37,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.go.builds import Expr
-from codebase_rag.parsers.go_frontend import go_frontend_available
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_engine_go import _go_snippets
 from codebase_rag.tests.test_go_engine_index import (
     CORNERS,
@@ -521,11 +521,6 @@ class TestTheEnginesLinkIsPythons:
         _assert_same(python, rust)
 
 
-def _go_types_or_skip() -> None:
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
-
-
 @pytest.mark.usefixtures("go_previewed")
 class TestWithTheTypeChecker:
     @pytest.mark.parametrize(
@@ -546,7 +541,7 @@ class TestWithTheTypeChecker:
         linked: Links,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _go_types_or_skip()
+        needs_go_type_checker()
         monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
         repo = _write(
             tmp_path / "repo", {**LINK_CORNERS[corner], "go.mod": _GO_TYPES_MODULE}
@@ -570,7 +565,7 @@ class TestWithTheTypeChecker:
     ) -> None:
         # A module that does not type-check is degraded: its pairs are
         # matched by name on both sides.
-        _go_types_or_skip()
+        needs_go_type_checker()
         monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
         broken = {
             **LINK_CORNERS["shapes"],

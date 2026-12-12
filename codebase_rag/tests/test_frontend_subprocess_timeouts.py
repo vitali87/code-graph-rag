@@ -16,6 +16,14 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
+from codebase_rag.go_type_checker import engine_go_run
+from codebase_rag.tests.fake_go_toolchain import (
+    BUILD_HANGS,
+    BUILD_OK,
+    FakeGo,
+    needs_posix,
+)
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _FRONTEND_ROOT = _REPO_ROOT / "codebase_rag" / "parsers"
 
@@ -133,23 +141,28 @@ def test_the_detector_recognises_bounded_and_unbounded_calls() -> None:
     assert _unbounded_run_calls(ast.parse("subprocess.run(['x'], timeout=T)")) == []
 
 
-def test_a_timed_out_go_build_degrades_rather_than_raising(tmp_path: Path) -> None:
-    """A wedged `go build` must return None, not propagate TimeoutExpired.
+@needs_posix
+def test_a_timed_out_go_build_degrades_rather_than_raising(
+    tmp_path: Path, fake_go: FakeGo
+) -> None:
+    """A wedged `go build` must leave the run to the heuristics, not fail it.
 
-    The timeout is only half the fix. Letting TimeoutExpired escape would turn
+    The timeout is only half the fix. An error escaping the build would turn
     a hung toolchain into a FAILED INDEX, which inverts the protocol's
     invariant that a missing toolchain degrades to the tree-sitter backbone and
-    never worse. None, not False: a timeout says nothing about whether the
-    helper builds, so it is not remembered as a failed build (PR #2417).
+    never worse. And a timeout says nothing about whether the helper builds,
+    so it is not remembered as a failed build (PR #2417). The Rust engine's
+    driver builds the helper, through a fake `go` whose build never ends.
     """
-    from codebase_rag.parsers.go_frontend import frontend as gof
+    fake_go.set(build=BUILD_HANGS)
+    repo = _go_module(tmp_path)
+    home = tmp_path / "home"
 
-    with patch.object(
-        gof.subprocess, "run", side_effect=subprocess.TimeoutExpired("go", 1)
-    ):
-        assert (
-            gof._compile_tool("/usr/bin/go", tmp_path / "src", tmp_path / "out") is None
-        )
+    facts, _events = engine_go_run(repo, cgr_home=home, limits={"build_timeout": 1})
+
+    assert facts.analysed_modules == ()
+    assert facts.call_sites == {}
+    assert not list(home.rglob(_BUILD_FAILED_MARKER))
 
 
 def test_a_timed_out_dotnet_build_degrades_rather_than_raising(
@@ -167,16 +180,30 @@ def test_a_timed_out_dotnet_build_degrades_rather_than_raising(
         )
 
 
-def test_a_successful_build_still_reports_success(tmp_path: Path) -> None:
-    """The control: without it, a `_compile_tool` hardcoded to False would pass.
+@needs_posix
+def test_a_successful_build_still_reports_success(
+    tmp_path: Path, fake_go: FakeGo
+) -> None:
+    """The control: without it, a driver that never built would pass.
 
-    Both assertions above are satisfied by an implementation that never
+    The assertions above are satisfied by an implementation that never
     succeeds, so the boundary has to be pinned from the other side too.
     """
-    from codebase_rag.parsers.go_frontend import frontend as gof
+    fake_go.set(build=BUILD_OK, helper="echo '{}'")
+    repo = _go_module(tmp_path)
 
-    ok = subprocess.CompletedProcess(["go"], 0, stdout="", stderr="")
-    with patch.object(gof.subprocess, "run", return_value=ok):
-        assert (
-            gof._compile_tool("/usr/bin/go", tmp_path / "src", tmp_path / "out") is True
-        )
+    facts, _events = engine_go_run(repo, cgr_home=tmp_path / "home")
+
+    assert fake_go.builds() == 1
+    assert facts.analysed_modules == (".",)
+
+
+# What a failed build leaves in the helper's cache.
+_BUILD_FAILED_MARKER = ".build-failed"
+
+
+def _go_module(root: Path) -> Path:
+    repo = root / "repo"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/x\n\ngo 1.22\n")
+    return repo

@@ -14,7 +14,6 @@ repository.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -24,7 +23,7 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.canonical_graph import read_graph, write_graph
-from codebase_rag.parsers.go_frontend.frontend import _build_tool
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.types_defs import ReferenceRepo
 from scripts import handoff, reference_graphs
 from scripts.reference_graphs import load_manifest
@@ -317,11 +316,7 @@ class TestTheGoTypeChecker:
         tmp_path: Path,
         capsys,
     ) -> None:
-        go = shutil.which("go")
-        if go is None:
-            pytest.skip("go toolchain not available")
-        if _build_tool(go) is None:
-            pytest.skip("gotypes tool could not build in this environment")
+        needs_go_type_checker()
         written = _go_types_runs(monkeypatch)
 
         status = handoff.compare([GO_REPO], tmp_path / "cache", ("python", "go=rust"))
