@@ -1579,21 +1579,24 @@ CYPHER_AFFECTED_CALLER_PATHS = (
     "AND target.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT caller.path AS caller_path"
 )
-# The same edges between two of the project's nodes with a path, each with
-# the path and name of what it ends at, for the callable-flow closure (issue
-# #3781), which reads them whole once a plan (flow_reads.py). A holder's
+# The same edges between two of the project's nodes with a path, for the
+# callable-flow closure (issue #3781), which reads them whole once a plan
+# (flow_reads.py): each node with a path by its id, with its path and name,
+# and each edge by the ids of its ends, which the closure joins. A holder's
 # flow edges are written from the bindings of the calls INTO its flow
 # functions, so only the callers holding an edge into one of those need
 # re-walking, not every caller of anything in the file. The other way
 # round, what an edited or deleted file reaches: it may have handed one of
 # those a callback whose flow edge starts there.
-CYPHER_FLOW_REFERENCE_EDGES = (
+CYPHER_FLOW_NODES = (
+    "MATCH (n) WHERE n.path IS NOT NULL "
+    "AND n.qualified_name STARTS WITH $project_prefix "
+    "RETURN id(n) AS node_id, n.path AS path, n.name AS name"
+)
+CYPHER_FLOW_REFERENCES = (
     "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
-    "WHERE caller.path IS NOT NULL AND target.path IS NOT NULL "
-    "AND caller.qualified_name STARTS WITH $project_prefix "
-    "AND target.qualified_name STARTS WITH $project_prefix "
-    "RETURN DISTINCT caller.path AS caller_path, target.path AS target_path, "
-    "target.name AS target_name"
+    "WHERE caller.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT id(caller) AS from_id, id(target) AS to_id"
 )
 # The file and name of every function or method: a call names its receiver
 # or factory by text, which the closure reads before any file is parsed, so

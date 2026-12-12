@@ -102,16 +102,31 @@ class FlowReads:
 
     def _edges(self) -> tuple[dict[str, list[_Edge]], dict[str, list[_Edge]]]:
         if self._into is None or self._out_of is None:
+            ends = self._ends()
+            found: set[_Edge] = set()
+            for row in self._fetch(cs.CYPHER_FLOW_REFERENCES, self._params):
+                caller = ends.get(row.get(cs.KEY_FROM_ID))
+                target = ends.get(row.get(cs.KEY_TO_ID))
+                if caller is not None and target is not None:
+                    found.add((caller[0], target[0], target[1]))
             into: dict[str, list[_Edge]] = {}
             out_of: dict[str, list[_Edge]] = {}
-            for row in self._fetch(cs.CYPHER_FLOW_REFERENCE_EDGES, self._params):
-                caller = row.get(cs.KEY_CALLER_PATH)
-                target = row.get(cs.KEY_TARGET_PATH)
-                name = row.get(cs.KEY_TARGET_NAME)
-                if not isinstance(caller, str) or not isinstance(target, str):
-                    continue
-                edge = (caller, target, name if isinstance(name, str) else None)
-                into.setdefault(target, []).append(edge)
-                out_of.setdefault(caller, []).append(edge)
+            for edge in found:
+                into.setdefault(edge[1], []).append(edge)
+                out_of.setdefault(edge[0], []).append(edge)
             self._into, self._out_of = into, out_of
         return self._into, self._out_of
+
+    def _ends(self) -> dict[object, tuple[str, str | None]]:
+        # The edges come by their ends' ids, and each end's path and name in
+        # a read of its own: reading them off every edge read a node's
+        # properties once for each edge it ends.
+        ends: dict[object, tuple[str, str | None]] = {}
+        for row in self._fetch(cs.CYPHER_FLOW_NODES, self._params):
+            if isinstance(path := row.get(cs.KEY_PATH), str):
+                name = row.get(cs.KEY_NAME)
+                ends[row.get(cs.KEY_NODE_ID)] = (
+                    path,
+                    name if isinstance(name, str) else None,
+                )
+        return ends

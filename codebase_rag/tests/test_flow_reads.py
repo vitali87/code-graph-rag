@@ -149,7 +149,8 @@ def test_each_table_is_read_once_however_many_lookups_it_answers(
 
     assert sorted(asked) == sorted(
         [
-            cs.CYPHER_FLOW_REFERENCE_EDGES,
+            cs.CYPHER_FLOW_NODES,
+            cs.CYPHER_FLOW_REFERENCES,
             cs.CYPHER_FLOW_DEFINITIONS,
             cs.CYPHER_FLOW_CALLABLES,
         ]

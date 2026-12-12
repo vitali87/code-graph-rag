@@ -807,7 +807,7 @@ class _FlowCallerOutage(_StatefulIngestor):
     def fetch_all(
         self, query: str, params: PropertyDict | None = None
     ) -> list[ResultRow]:
-        if self.down and query == cs.CYPHER_FLOW_REFERENCE_EDGES:
+        if self.down and query == cs.CYPHER_FLOW_REFERENCES:
             raise RuntimeError("flow caller lookup failed")
         return super().fetch_all(query, params)
 

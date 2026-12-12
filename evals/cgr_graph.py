@@ -305,6 +305,11 @@ def _text(value: PropertyValue) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _node_ref(label: str, uid: PropertyValue) -> str:
+    # A node as a query's `id(n)` names it: unique, and the same in every read.
+    return f"{label}\x00{uid}"
+
+
 def _texts(value: PropertyValue | None) -> list[ResultScalar] | None:
     # A stored list property as the store returns it; absent reads as null.
     return [_text(item) for item in value] if isinstance(value, list) else None
@@ -1780,8 +1785,12 @@ class _StatefulIngestor:
                         continue
                     callers.add(caller_path)
                 return [{cs.KEY_CALLER_PATH: path} for path in sorted(callers)]
-            case cs.CYPHER_FLOW_REFERENCE_EDGES:
-                return self._flow_reference_edge_rows(
+            case cs.CYPHER_FLOW_NODES:
+                return self._flow_node_rows(
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
+                )
+            case cs.CYPHER_FLOW_REFERENCES:
+                return self._flow_reference_rows(
                     _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
             case cs.CYPHER_FLOW_DEFINITIONS:
@@ -3106,45 +3115,33 @@ class _StatefulIngestor:
                 )
         return rows
 
-    def _flow_reference_edge_rows(self, prefix: str) -> list[ResultRow]:
-        """CYPHER_FLOW_REFERENCE_EDGES: CYPHER_AFFECTED_CALLER_PATHS's edges
-        between two of the project's nodes with a path, each with the path
-        and name of the node it ends at."""
-        rows: set[tuple[str, str, str | None]] = set()
-        for (from_label, from_val), edges in self._out.items():
-            caller = self.nodes.get((from_label, from_val))
-            caller_path = caller.get(cs.KEY_PATH) if caller is not None else None
-            if not isinstance(caller_path, str) or not str(_text(from_val)).startswith(
-                prefix
-            ):
-                continue
-            for _fl, _fv, rel_type, to_label, to_val, _site in edges:
-                target = self.nodes.get((to_label, to_val))
-                if (
-                    rel_type not in _AFFECTED_CALLER_RELS
-                    or target is None
-                    or not str(_text(to_val)).startswith(prefix)
-                ):
-                    continue
-                target_path = target.get(cs.KEY_PATH)
-                name = target.get(cs.KEY_NAME)
-                if isinstance(target_path, str):
-                    rows.add(
-                        (
-                            caller_path,
-                            target_path,
-                            name if isinstance(name, str) else None,
-                        )
-                    )
+    def _flow_node_rows(self, prefix: str) -> list[ResultRow]:
+        """CYPHER_FLOW_NODES: each of the project's nodes with a path, by an
+        id the references name it by, with its path and name."""
         return [
             {
-                cs.KEY_CALLER_PATH: caller_path,
-                cs.KEY_TARGET_PATH: target_path,
-                cs.KEY_TARGET_NAME: name,
+                cs.KEY_NODE_ID: _node_ref(label, uid),
+                cs.KEY_PATH: _result(props.get(cs.KEY_PATH)),
+                cs.KEY_NAME: _result(props.get(cs.KEY_NAME)),
             }
-            for caller_path, target_path, name in sorted(
-                rows, key=lambda row: (row[0], row[1], row[2] or "")
-            )
+            for (label, uid), props in self.nodes.items()
+            if props.get(cs.KEY_PATH) is not None and str(_text(uid)).startswith(prefix)
+        ]
+
+    def _flow_reference_rows(self, prefix: str) -> list[ResultRow]:
+        """CYPHER_FLOW_REFERENCES: CYPHER_AFFECTED_CALLER_PATHS's edges out
+        of the project's nodes, by the ids `_flow_node_rows` gives their
+        ends."""
+        found = {
+            (_node_ref(from_label, from_val), _node_ref(to_label, to_val))
+            for (from_label, from_val), edges in self._out.items()
+            if str(_text(from_val)).startswith(prefix)
+            for _fl, _fv, rel_type, to_label, to_val, _site in edges
+            if rel_type in _AFFECTED_CALLER_RELS
+        }
+        return [
+            {cs.KEY_FROM_ID: from_id, cs.KEY_TO_ID: to_id}
+            for from_id, to_id in sorted(found)
         ]
 
     def _flow_definition_rows(self, prefix: str) -> list[ResultRow]:
