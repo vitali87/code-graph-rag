@@ -11,7 +11,6 @@ lost its CALLS edge to `liba`'s `Slug`, and `Slug` looked unused (issue
 from __future__ import annotations
 
 import json
-import shutil
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -20,8 +19,10 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
+from codebase_rag.go_type_checker import engine_go_run
 from codebase_rag.parsers.go_frontend.frontend import _parse_payload
 from codebase_rag.tests.conftest import get_relationships, run_updater
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 
 _LIBA_DIR = Path("/repo/liba").resolve()
 _LIBA = {"example.com/liba": frozenset({_LIBA_DIR})}
@@ -105,13 +106,7 @@ def _write(root: Path, rel: str, text: str) -> None:
 def test_gotypes_keeps_the_cross_module_call(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch, wiring: str
 ) -> None:
-    from codebase_rag.parsers.go_frontend import (
-        go_frontend_available,
-        run_go_frontend,
-    )
-
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
+    needs_go_type_checker()
     root = temp_repo / "gomm"
     _write(root, "liba/go.mod", "module example.com/liba\n\ngo 1.21\n")
     _write(root, "liba/strs/strs.go", _LIBA_SRC)
@@ -122,7 +117,8 @@ def test_gotypes_keeps_the_cross_module_call(
         _write(root, "go.work", "go 1.21\n\nuse (\n\t./liba\n\t./appb\n)\n")
     _write(root, "appb/go.mod", appb_mod)
     _write(root, "appb/main.go", _MAIN)
-    if not run_go_frontend(root).call_sites:
+    facts, _events = engine_go_run(root)
+    if not facts.call_sites:
         pytest.skip("gotypes frontend could not build in this environment")
 
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
@@ -154,13 +150,7 @@ def test_gotypes_keeps_a_nested_path_dependency_external(
     # Negative: `example.com/root/plugin` is a module of its own, outside the
     # indexed repository, though its path sits under the indexed module's.
     # Its `Greet` must not bind to the caller's own `Greet`.
-    from codebase_rag.parsers.go_frontend import (
-        go_frontend_available,
-        run_go_frontend,
-    )
-
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
+    needs_go_type_checker()
     root = temp_repo / "root"
     _write(
         temp_repo,
@@ -180,7 +170,8 @@ def test_gotypes_keeps_a_nested_path_dependency_external(
         "replace example.com/root/plugin => ../outside/plugin\n",
     )
     _write(root, "main.go", _ROOT_MAIN)
-    if not run_go_frontend(root).call_sites:
+    facts, _events = engine_go_run(root)
+    if not facts.call_sites:
         pytest.skip("gotypes frontend could not build in this environment")
 
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
@@ -221,16 +212,15 @@ def test_gotypes_keeps_a_cached_copy_of_an_in_repo_module_external(
     # `replace` or `go.work`, so Go builds it from the module cache although
     # the repository holds a `liba` of the same path. The call goes to the
     # cached copy and must not bind to the repository's `Slug`.
-    from codebase_rag.parsers.go_frontend import frontend
-
-    go = shutil.which("go")
-    if go is None:
-        pytest.skip("go toolchain not available")
-    # Built first: the environment below points the module cache, which the
-    # helper's own build reads, at an offline proxy.
-    if frontend._build_tool(go) is None:
-        pytest.skip("gotypes frontend could not build in this environment")
+    needs_go_type_checker()
     liba_mod = "module example.com/liba\n\ngo 1.21\n"
+    root = temp_repo / "gomm"
+    _write(root, "liba/go.mod", liba_mod)
+    _write(root, "liba/strs/strs.go", _LIBA_SRC)
+    # Built first, by a run over `liba` alone, into this test's cache: the
+    # environment below points the module cache, which the helper's own
+    # build reads, at an offline proxy.
+    engine_go_run(root / "liba")
     proxy = temp_repo / "proxy"
     _publish(
         proxy,
@@ -243,16 +233,14 @@ def test_gotypes_keeps_a_cached_copy_of_an_in_repo_module_external(
     monkeypatch.setenv("GOMODCACHE", str(temp_repo / "modcache"))
     monkeypatch.setenv("GOFLAGS", "-mod=mod -modcacherw")
     monkeypatch.delenv("GOWORK", raising=False)
-    root = temp_repo / "gomm"
-    _write(root, "liba/go.mod", liba_mod)
-    _write(root, "liba/strs/strs.go", _LIBA_SRC)
     _write(
         root,
         "appb/go.mod",
         "module example.com/appb\n\ngo 1.21\n\nrequire example.com/liba v1.0.0\n",
     )
     _write(root, "appb/main.go", _MAIN)
-    if not frontend.run_go_frontend(root).call_sites:
+    facts, _events = engine_go_run(root)
+    if not facts.call_sites:
         pytest.skip("gotypes frontend could not build in this environment")
 
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)

@@ -5,7 +5,6 @@
 # no go toolchain; the end-to-end test runs the real bundled tool and skips
 # when `go` is absent. The join is location-keyed and degrades to the Go
 # heuristics on any key miss, so the frontend-off graph is unchanged.
-import shutil
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -13,9 +12,11 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
+from codebase_rag.go_type_checker import engine_go_run
 from codebase_rag.parsers.frontends.protocol import ImplementsPair
 from codebase_rag.parsers.go_frontend import GoCallSite, GoImplements, GoSemanticFacts
 from codebase_rag.tests.conftest import get_relationships, run_updater
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 
 # The tests that run the real go/types helper share its build, and the
 # fingerprint's tool and grammar versions are read once (conftest).
@@ -296,20 +297,13 @@ def test_gotypes_end_to_end_binds_promoted_call_through_real_facts(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # End-to-end with real go/types facts: promoted embedded call + implements.
-    from codebase_rag.parsers.go_frontend import (
-        go_frontend_available,
-        run_go_frontend,
-    )
-
-    go = shutil.which("go")
-    if go is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
+    needs_go_type_checker()
     root = temp_repo / "goe2e"
     root.mkdir()
     (root / "go.mod").write_text("module example.com/e2e\n\ngo 1.23\n")
     (root / "sample.go").write_text(_E2E_SRC, encoding="utf-8")
 
-    facts = run_go_frontend(root)
+    facts, _events = engine_go_run(root)
     if not facts.call_sites:
         pytest.skip("gotypes frontend could not build in this environment")
 

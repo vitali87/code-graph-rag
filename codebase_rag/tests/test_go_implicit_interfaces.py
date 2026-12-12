@@ -30,6 +30,7 @@ from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
 from codebase_rag.checkout_state import state_file
 from codebase_rag.editing.rename import RenameRefused, rename
+from codebase_rag.go_type_checker import engine_go_run
 from codebase_rag.graph_query import QueryFn
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -41,6 +42,7 @@ from codebase_rag.tests.conftest import (
     get_relationships,
     shared_session_dir,
 )
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_rename_op import RecordedGraph, _write
 from codebase_rag.tests.test_rename_op import _index as _rename_index
 from codebase_rag.utils import qn_markers
@@ -891,10 +893,7 @@ def test_real_gotypes_shapes_sink_and_long_chain(
 ) -> None:
     # End-to-end checks through the bundled go/types helper; skipped offline
     # where the helper cannot build.
-    from codebase_rag.parsers.go_frontend import go_frontend_available, run_go_frontend
-
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
+    needs_go_type_checker()
 
     # 1. SHAPES: proven IMPLEMENTS + EXACT/OVERLOAD dispatch fan-out.
     sh_root = temp_repo / "real_shapes" / "gotypes"
@@ -927,7 +926,8 @@ def test_real_gotypes_shapes_sink_and_long_chain(
     sink_root.mkdir(parents=True)
     (sink_root / "go.mod").write_text("module gosink\n\ngo 1.22\n", encoding="utf-8")
     (sink_root / "sink.go").write_text(SINK, encoding="utf-8")
-    if run_go_frontend(sink_root).analysed_modules != (".",):
+    sink_facts, _events = engine_go_run(sink_root)
+    if sink_facts.analysed_modules != (".",):
         pytest.skip("gotypes frontend could not build in this environment")
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     sink_ing = MagicMock()
@@ -1901,16 +1901,12 @@ _REAL_RUNS: list[Path] = []
 def _real_go_frontend(
     root: Path, ignored_dirs: frozenset[str] = cs.IGNORE_PATTERNS
 ) -> GoSemanticFacts:
-    from codebase_rag.parsers.go_frontend import frontend
-
-    return frontend.run_go_frontend(root, ignored_dirs=ignored_dirs)
+    facts, _events = engine_go_run(root, ignored_dirs)
+    return facts
 
 
 def _real_gotypes_files_or_skip(root: Path, checked: set[str]) -> None:
-    from codebase_rag.parsers.go_frontend import go_frontend_available
-
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
+    needs_go_type_checker()
     facts = _real_go_frontend(root)
     if facts.analysed_modules != (".",):
         pytest.skip("gotypes frontend could not build in this environment")
@@ -2698,14 +2694,9 @@ def _sig_repo(root: Path) -> None:
 
 def _sig_frontend(monkeypatch: pytest.MonkeyPatch, frontend: str, root: Path) -> None:
     if frontend == "gotypes":
-        from codebase_rag.parsers.go_frontend import (
-            go_frontend_available,
-            run_go_frontend,
-        )
-
-        if shutil.which("go") is None or not go_frontend_available():
-            pytest.skip("go toolchain not available")
-        if run_go_frontend(root).analysed_modules != (".",):
+        needs_go_type_checker()
+        facts, _events = engine_go_run(root)
+        if facts.analysed_modules != (".",):
             pytest.skip("gotypes frontend could not build in this environment")
         monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     else:

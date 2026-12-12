@@ -48,7 +48,6 @@ import os
 import random
 import re
 import shutil
-import sys
 import threading
 import time
 from collections import Counter
@@ -75,6 +74,19 @@ from codebase_rag.parsers import build_lock
 from codebase_rag.parsers.frontends import go as go_frontend_adapter
 from codebase_rag.parsers.go.module_paths import discover_go_module_paths
 from codebase_rag.parsers.go_frontend import GoSemanticFacts, frontend
+from codebase_rag.tests.fake_go_toolchain import (
+    BUILD_ENV_RECORDER,
+    BUILD_FAILS,
+    BUILD_FAILS_NOT_UTF8,
+    BUILD_HANGS,
+    BUILD_OK_NOT_UTF8,
+    FLOOR,
+    NOT_SET,
+    RUN_ENV_RECORDER,
+    FakeGo,
+    needs_posix,
+    records,
+)
 from codebase_rag.tests.go_types_parity import DEST, OPTION
 from codebase_rag.tests.test_go_frontend_modfile import (
     _graph,
@@ -111,7 +123,6 @@ FRONTEND_LOGGERS = (
 )
 SHOWN_LEVELS = frozenset({"WARNING", "ERROR"})
 ALL_LEVELS = frozenset({"DEBUG", "INFO", *SHOWN_LEVELS})
-FLOOR = "go1.27.2"
 # `afero` until its entry in `repos.json` lands (#3782), at its v1.15.0.
 AFERO = ReferenceRepo(
     name="afero",
@@ -121,9 +132,6 @@ AFERO = ReferenceRepo(
 )
 PINNED = ("uuid", "afero")
 
-needs_posix = pytest.mark.skipif(
-    sys.platform == "win32", reason="the fake toolchain is a shell script"
-)
 needs_fifos = pytest.mark.skipif(
     not hasattr(os, "mkfifo"), reason="the system makes no named pipes"
 )
@@ -427,66 +435,9 @@ def test_the_reader_accepts_and_refuses_what_run_tool_once_does(
 
 # --- the build, the runs and their events, through a fake `go` ---------------
 
-_FAKE_GO = """#!/bin/sh
-# A stand-in for `go`: the version and the build the test sets, and the
-# real `go`, where there is one, for anything else.
-fake='{fake}'
-if [ "$1 $2" = "env GOVERSION" ]; then cat "$fake/version"; exit 0; fi
-if [ "$1" = build ]; then
-  echo x >> "$fake/builds"
-  . "$fake/build.sh"
-fi
-if [ -x "$fake/real-go" ]; then exec "$fake/real-go" "$@"; fi
-exit 1
-"""
-# The builds the fake runs: the helper written to `-o`'s path, a failure,
-# and a build that never ends.
-BUILD_OK = 'cp "$fake/helper" "$3"; chmod +x "$3"; exit 0\n'
-BUILD_FAILS = "echo 'go: go.mod requires go >= 9.0' >&2; exit 1\n"
-BUILD_HANGS = "exec sleep 60\n"
-# A byte that is not UTF-8 in a build's output, which is shown escaped and
-# leaves the exit status to decide (#3792).
-BUILD_FAILS_NOT_UTF8 = "printf 'go: cannot write /srv/caf\\351/out\\n' >&2; exit 1\n"
-BUILD_OK_NOT_UTF8 = "printf 'caf\\351\\n' >&2; " + BUILD_OK
 
-
-class FakeGo(NamedTuple):
-    """A fake `go` first on `PATH`, and the folder its behaviour is in."""
-
-    folder: Path
-
-    def set(
-        self, version: str = FLOOR, build: str = BUILD_OK, helper: str = ""
-    ) -> None:
-        (self.folder / "version").write_text(f"{version}\n", encoding=cs.ENCODING_UTF8)
-        (self.folder / "build.sh").write_text(build, encoding=cs.ENCODING_UTF8)
-        (self.folder / "helper").write_text(
-            f"#!/bin/sh\n{helper}", encoding=cs.ENCODING_UTF8
-        )
-
-    def builds(self) -> int:
-        record = self.folder / "builds"
-        return len(record.read_text().splitlines()) if record.exists() else 0
-
-    def reset_builds(self) -> None:
-        (self.folder / "builds").unlink(missing_ok=True)
-
-
-@pytest.fixture
-def fake_go(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGo:
-    folder = tmp_path / "fake-go"
-    folder.mkdir()
-    real = shutil.which(cs.GO_TOOLCHAIN_COMMAND)
-    if real is not None:
-        (folder / "real-go").symlink_to(real)
-    go = folder / cs.GO_TOOLCHAIN_COMMAND
-    go.write_text(_FAKE_GO.format(fake=folder), encoding=cs.ENCODING_UTF8)
-    go.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.delenv(cs.GO_ENV_GOWORK, raising=False)
-    fake = FakeGo(folder)
-    fake.set()
-    return fake
+def _reset_builds(fake_go: FakeGo) -> None:
+    (fake_go.folder / "builds").unlink(missing_ok=True)
 
 
 def _two_modules(tmp_path: Path) -> Path:
@@ -532,7 +483,7 @@ def test_old_go_failed_timed_out_and_stale_builds_match_python(
 
     # Failed builds (UTF-8 and non-UTF-8) are warned, shared via marker, and retried past TTL.
     for idx, build in enumerate((BUILD_FAILS, BUILD_FAILS_NOT_UTF8)):
-        fake_go.reset_builds()
+        _reset_builds(fake_go)
         fake_go.set(version=FLOOR, build=build)
         py_home = _home(tmp_path, f"py_fail_{idx}")
         rs_home = _home(tmp_path, f"rs_fail_{idx}")
@@ -582,7 +533,7 @@ def test_old_go_failed_timed_out_and_stale_builds_match_python(
     assert not list(timeout_home.rglob(frontend._BUILD_FAILED_MARKER))
 
     # Build printing non-UTF-8 that succeeds works alike.
-    fake_go.reset_builds()
+    _reset_builds(fake_go)
     monkeypatch.setattr(settings, "CGR_HOME", _home(tmp_path, "ok_nonutf8_py"))
     fake_go.set(version=FLOOR, build=BUILD_OK_NOT_UTF8, helper="echo '{}'")
     expected_ok = python_run(repo)
@@ -596,7 +547,7 @@ def test_old_go_failed_timed_out_and_stale_builds_match_python(
     home_file = tmp_path / "home-file"
     home_file.write_text("", encoding=cs.ENCODING_UTF8)
     monkeypatch.setattr(settings, "CGR_HOME", home_file)
-    fake_go.reset_builds()
+    _reset_builds(fake_go)
     assert [rust_run(repo, engine) for _ in range(2)] == [
         python_run(repo),
         python_run(repo),
@@ -628,7 +579,7 @@ def test_old_go_failed_timed_out_and_stale_builds_match_python(
         ),
     )
     for label, script in stale_builds:
-        fake_go.reset_builds()
+        _reset_builds(fake_go)
         fake_go.set(version=FLOOR, build=script, helper="echo '{}'")
         py_h = _home(tmp_path, f"stale_py_{label}")
         rs_h = _home(tmp_path, f"stale_rs_{label}")
@@ -682,7 +633,7 @@ def test_each_way_a_run_ends_gives_the_same_events(
     repo = _two_modules(tmp_path)
     monkeypatch.setattr(frontend, "_RUN_TIMEOUT", 1)
     for idx, case in enumerate(sorted(RUNS)):
-        fake_go.reset_builds()
+        _reset_builds(fake_go)
         monkeypatch.setattr(settings, "CGR_HOME", _home(tmp_path, f"run_{idx}"))
         fake_go.set(
             helper=f"case \"$1\" in\n*/sub) echo '{_SUB_ANSWER}' ;;\n*) {RUNS[case]} ;;\nesac\n"
@@ -738,7 +689,7 @@ def test_shared_helper_cache_and_build_lock_parity(
     assert fake_go.builds() == 2
 
     # Held lock timeout matches Python.
-    fake_go.reset_builds()
+    _reset_builds(fake_go)
     monkeypatch.setattr(settings, "CGR_HOME", _home(tmp_path, "lock_to"))
     limits = _quick_locks(monkeypatch)
     with _held_lock():
@@ -751,7 +702,7 @@ def test_shared_helper_cache_and_build_lock_parity(
     ]
 
     # Held lock freed mid-wait succeeds alike.
-    fake_go.reset_builds()
+    _reset_builds(fake_go)
     monkeypatch.setattr(frontend, "_LOCK_TRIES", 100)
     monkeypatch.setattr(frontend, "_LOCK_POLL_SECONDS", 0.01)
     runs = []
@@ -770,7 +721,7 @@ def test_shared_helper_cache_and_build_lock_parity(
     assert fake_go.builds() == 2
 
     # Unusable locks (cache folder is a file, dangling link, read-only dir) fail at once alike.
-    fake_go.reset_builds()
+    _reset_builds(fake_go)
     monkeypatch.setattr(settings, "CGR_HOME", _home(tmp_path, "file_cache"))
     cache = frontend._cache_dir()
     cache.parent.mkdir(parents=True, exist_ok=True)
@@ -1027,28 +978,12 @@ def test_overlay_listing_limits_and_symlink_root_cut_parity(
 
 # --- a -modfile in GOFLAGS and the user's go.work (#3804, #3807) -------------
 
-_NOT_SET = "<unset>"
-_ENV_RECORDER = (
-    'printf "%s|%s|%s\\n" "${{GOFLAGS-{unset}}}" "${{CGR_GO_MODFILE-{unset}}}" '
-    "\"${{GOWORK-{unset}}}\" >> {record}\necho '{{}}'\n"
-)
-_BUILD_ENV_RECORDER = (
-    'printf "%s|%s|%s|%s\\n" "${GOFLAGS-<unset>}" "${GOWORK-<unset>}" '
-    '"${GOOS-<unset>}" "${GOARCH-<unset>}" >> "$fake/build-env"\n' + BUILD_OK
-)
-
 
 def _set_env(monkeypatch: pytest.MonkeyPatch, name: str, value: str | None) -> None:
     if value is None:
         monkeypatch.delenv(name, raising=False)
     else:
         monkeypatch.setenv(name, value)
-
-
-def _records(path: Path) -> list[str]:
-    lines = path.read_text(encoding=cs.ENCODING_UTF8).splitlines()
-    path.unlink()
-    return lines
 
 
 _RUN_SETTINGS = [
@@ -1089,32 +1024,32 @@ def test_run_build_and_modfile_scan_goflags_gowork_parity(
 
     # Every run receives identical GOFLAGS, CGR_GO_MODFILE, and GOWORK.
     run_record = fake_go.folder / "run-env"
-    fake_go.set(helper=_ENV_RECORDER.format(record=run_record, unset=_NOT_SET))
+    fake_go.set(helper=RUN_ENV_RECORDER.format(record=run_record, unset=NOT_SET))
     for goflags, gowork in _RUN_SETTINGS:
         _set_env(monkeypatch, cs.GO_ENV_GOFLAGS, goflags)
         _set_env(monkeypatch, cs.GO_ENV_GOWORK, gowork and gowork.format(root=tmp_path))
         exp = python_run(repo, ALL_LEVELS)
-        exp_rec = _records(run_record)
+        exp_rec = records(run_record)
         act = rust_run(repo, engine, ALL_LEVELS)
-        assert (act, _records(run_record)) == (exp, exp_rec), (goflags, gowork)
+        assert (act, records(run_record)) == (exp, exp_rec), (goflags, gowork)
         assert len(exp_rec) == 2
         assert exp[0].analysed_modules == (".", "sub")
 
     # Every build receives identical GOFLAGS (-modcacherw only), GOWORK=off, unset GOOS/GOARCH.
     build_record = fake_go.folder / "build-env"
-    fake_go.set(build=_BUILD_ENV_RECORDER, helper="echo '{}'")
+    fake_go.set(build=BUILD_ENV_RECORDER, helper="echo '{}'")
     monkeypatch.setenv(cs.GO_ENV_GOWORK, str(tmp_path / "go.work"))
     monkeypatch.setenv("GOOS", "windows")
     for idx, goflags in enumerate(_BUILD_GOFLAGS):
-        fake_go.reset_builds()
+        _reset_builds(fake_go)
         monkeypatch.setattr(settings, "CGR_HOME", _home(tmp_path, f"b_py_{idx}"))
         _set_env(monkeypatch, cs.GO_ENV_GOFLAGS, goflags)
         exp = python_run(repo)
-        exp_rec = _records(build_record)
+        exp_rec = records(build_record)
         act = rust_run(repo, engine, cgr_home=_home(tmp_path, f"b_rs_{idx}"))
-        assert (act, _records(build_record)) == (exp, exp_rec), goflags
+        assert (act, records(build_record)) == (exp, exp_rec), goflags
         [built] = exp_rec
-        assert built.split("|")[1:] == [cs.GO_WORK_OFF, _NOT_SET, _NOT_SET]
+        assert built.split("|")[1:] == [cs.GO_WORK_OFF, NOT_SET, NOT_SET]
         assert fake_go.builds() == 2
 
     # Overlay scan under -modfile flags matches Python.
@@ -1174,7 +1109,7 @@ def test_failed_build_marker_settings_digest_and_goenv_parity(
     assert fake_go.builds() == 2
 
     # Kept GOFLAGS (-modcacherw) and kept GOPROXY in GOENV invalidate markers alike.
-    fake_go.reset_builds()
+    _reset_builds(fake_go)
     monkeypatch.setattr(settings, "CGR_HOME", _home(tmp_path, "marker_goflags"))
     monkeypatch.delenv(cs.GO_ENV_GOFLAGS, raising=False)
     _keep_goflags(tmp_path, monkeypatch, "-modcacherw")
@@ -1185,7 +1120,7 @@ def test_failed_build_marker_settings_digest_and_goenv_parity(
     assert python_run(repo) == rs_h
     assert fake_go.builds() == 2
 
-    fake_go.reset_builds()
+    _reset_builds(fake_go)
     monkeypatch.setattr(settings, "CGR_HOME", _home(tmp_path, "marker_goenv"))
     monkeypatch.delenv("GOPROXY", raising=False)
     monkeypatch.setenv("GOPRIVATE", "")
@@ -1218,7 +1153,7 @@ def test_go_settings_file_goflags_gowork_and_lossy_utf8_parity(
     _needs_go()
     repo = _two_modules(tmp_path)
     run_record = fake_go.folder / "run-env"
-    fake_go.set(helper=_ENV_RECORDER.format(record=run_record, unset=_NOT_SET))
+    fake_go.set(helper=RUN_ENV_RECORDER.format(record=run_record, unset=NOT_SET))
 
     # Kept GOFLAGS in settings file read when env is unset or empty.
     for kept, handed, modfile in _KEPT_RUN_GOFLAGS:
@@ -1226,25 +1161,25 @@ def test_go_settings_file_goflags_gowork_and_lossy_utf8_parity(
             _keep_goflags(tmp_path, monkeypatch, kept)
             _set_env(monkeypatch, cs.GO_ENV_GOFLAGS, environment)
             exp = python_run(repo, ALL_LEVELS)
-            exp_rec = _records(run_record)
+            exp_rec = records(run_record)
             act = rust_run(repo, engine, ALL_LEVELS)
-            assert (act, _records(run_record)) == (exp, exp_rec)
-            goflags = _NOT_SET if environment is None else environment
-            assert exp_rec == [f"{handed or goflags}|{modfile}|{_NOT_SET}"] * 2
+            assert (act, records(run_record)) == (exp, exp_rec)
+            goflags = NOT_SET if environment is None else environment
+            assert exp_rec == [f"{handed or goflags}|{modfile}|{NOT_SET}"] * 2
 
     # Relative GOENV resolved per module folder.
     _write(repo / "go-settings.env", "GOFLAGS=-modfile=alt.mod\n")
     monkeypatch.delenv(cs.GO_ENV_GOFLAGS, raising=False)
     monkeypatch.setenv(cs.GO_ENV_GOENV, "go-settings.env")
     exp_rel = python_run(repo, ALL_LEVELS)
-    exp_rel_rec = _records(run_record)
-    assert (rust_run(repo, engine, ALL_LEVELS), _records(run_record)) == (
+    exp_rel_rec = records(run_record)
+    assert (rust_run(repo, engine, ALL_LEVELS), records(run_record)) == (
         exp_rel,
         exp_rel_rec,
     )
     assert exp_rel_rec == [
-        f"{frontend._NO_GOFLAGS}|alt.mod|{_NOT_SET}",
-        f"{_NOT_SET}||{_NOT_SET}",
+        f"{frontend._NO_GOFLAGS}|alt.mod|{NOT_SET}",
+        f"{NOT_SET}||{NOT_SET}",
     ]
 
     # Lossy UTF-8 kept GOFLAGS decoded alike with U+FFFD.
@@ -1258,14 +1193,14 @@ def test_go_settings_file_goflags_gowork_and_lossy_utf8_parity(
         exp_lossy,
         exp_lossy_bytes,
     )
-    assert exp_lossy_bytes == f"-tags=caf\ufffd|alt\ufffd.mod|{_NOT_SET}\n".encode() * 2
+    assert exp_lossy_bytes == f"-tags=caf\ufffd|alt\ufffd.mod|{NOT_SET}\n".encode() * 2
     run_record.unlink()
 
     # Kept -modcacherw in absolute & relative GOENV preserved in build env.
     build_record = fake_go.folder / "build-env"
-    fake_go.set(build=_BUILD_ENV_RECORDER, helper="echo '{}'")
+    fake_go.set(build=BUILD_ENV_RECORDER, helper="echo '{}'")
     for goenv in ("absolute", "relative"):
-        fake_go.reset_builds()
+        _reset_builds(fake_go)
         py_h = _home(tmp_path, f"kb_py_{goenv}")
         rs_h = _home(tmp_path, f"kb_rs_{goenv}")
         monkeypatch.setattr(settings, "CGR_HOME", py_h)
@@ -1279,12 +1214,12 @@ def test_go_settings_file_goflags_gowork_and_lossy_utf8_parity(
                 )
             monkeypatch.setenv(cs.GO_ENV_GOENV, "go-settings.env")
         exp_b = python_run(repo)
-        exp_b_rec = _records(build_record)
-        assert (rust_run(repo, engine, cgr_home=rs_h), _records(build_record)) == (
+        exp_b_rec = records(build_record)
+        assert (rust_run(repo, engine, cgr_home=rs_h), records(build_record)) == (
             exp_b,
             exp_b_rec,
         )
-        assert exp_b_rec == [f"-modcacherw|{cs.GO_WORK_OFF}|{_NOT_SET}|{_NOT_SET}"]
+        assert exp_b_rec == [f"-modcacherw|{cs.GO_WORK_OFF}|{NOT_SET}|{NOT_SET}"]
         assert fake_go.builds() == 2
 
     # Overlay scan reads kept GOFLAGS/GOWORK unless overridden by env.

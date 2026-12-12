@@ -15,7 +15,6 @@ facts already answer the package function, when Go is installed.
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -23,7 +22,9 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
+from codebase_rag.go_type_checker import engine_go_run
 from codebase_rag.tests.conftest import get_relationships, run_updater
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 
 # The runs on the real go/types helper share its build, and the fingerprint's
 # tool and grammar versions are read once (conftest).
@@ -105,14 +106,9 @@ def _set_frontend(
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", frontend)
     if frontend != cs.GoFrontend.GOTYPES:
         return
-    from codebase_rag.parsers.go_frontend import (
-        go_frontend_available,
-        run_go_frontend,
-    )
-
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
-    if not run_go_frontend(root).call_sites:
+    needs_go_type_checker()
+    facts, _events = engine_go_run(root)
+    if not facts.call_sites:
         pytest.skip("gotypes frontend could not build in this environment")
 
 

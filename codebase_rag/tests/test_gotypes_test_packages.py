@@ -26,9 +26,11 @@ from loguru import logger
 from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
 from codebase_rag import logs as ls
-from codebase_rag.parsers.go_frontend import GoCallSite, run_go_frontend
+from codebase_rag.go_type_checker import engine_go_run
+from codebase_rag.parsers.go_frontend import GoCallSite
 from codebase_rag.parsers.go_frontend import frontend as go_frontend
 from codebase_rag.tests.conftest import get_relationships, run_updater
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 
 # The tests that run the real go/types helper share its build, and the
 # fingerprint's tool and grammar versions are read once (conftest).
@@ -196,10 +198,10 @@ def test_test_files_get_compiler_facts(
 ) -> None:
     # Test files get compiler facts, log counts match, and updater binds CALLS
     # edges (including promoted embedded methods) through those facts.
-    _helper()
+    needs_go_type_checker()
     root = _issue_repo(temp_repo)
 
-    facts = run_go_frontend(root)
+    facts, _events = engine_go_run(root)
     new_router = _target("gotest/router.go", ROUTER, "NewRouter()", "NewRouter")
     get = _target("gotest/router.go", ROUTER, "Get(p string)", "Get")
     do = _target("gotest/router.go", ROUTER, "Do() string", "Do")
@@ -510,7 +512,7 @@ DOTTED_FILES = {
 def test_calls_into_files_with_dotted_stems_are_exact_with_go_types(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _helper()
+    needs_go_type_checker()
     root = _write(temp_repo / "proj", DOTTED_FILES)
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     ingestor = MagicMock()

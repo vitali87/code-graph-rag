@@ -7,12 +7,10 @@ import contextlib
 import json
 import os
 import shutil
-import subprocess
 import sys
 import threading
 from collections.abc import Callable, Generator
 from pathlib import Path, PureWindowsPath
-from subprocess import CompletedProcess
 from typing import NamedTuple
 from unittest.mock import MagicMock, call
 
@@ -25,6 +23,7 @@ from codebase_rag import logs as ls
 from codebase_rag.capture import resolve_capture
 from codebase_rag.checkout_state import state_file
 from codebase_rag.config import settings
+from codebase_rag.go_type_checker import engine_go_run, go_type_event_text
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.language_spec import has_other_language_sibling
 from codebase_rag.main import detect_excludable_directories
@@ -37,12 +36,7 @@ from codebase_rag.parsers.csharp_frontend.frontend import (
 )
 from codebase_rag.parsers.dart.package_paths import discover_dart_packages
 from codebase_rag.parsers.go.module_paths import discover_go_module_paths
-from codebase_rag.parsers.go_frontend import (
-    GoCallSite,
-    GoSemanticFacts,
-    run_go_frontend,
-)
-from codebase_rag.parsers.go_frontend import frontend as go_frontend
+from codebase_rag.parsers.go_frontend import GoCallSite, GoSemanticFacts
 from codebase_rag.parsers.java_lombok import _overlay_from_root, overlay_identity
 from codebase_rag.parsers.js_ts.module_paths import (
     _read_manifest as _read_package_manifest,
@@ -51,6 +45,7 @@ from codebase_rag.parsers.js_ts.module_paths import (
     discover_js_workspace_packages,
 )
 from codebase_rag.parsers.python_source_roots import discover_python_source_roots
+from codebase_rag.tests import fake_go_toolchain
 from codebase_rag.tests.conftest import (
     _MockIngestor,
     create_and_run_updater,
@@ -59,6 +54,11 @@ from codebase_rag.tests.conftest import (
     get_nodes,
     get_relationships,
 )
+from codebase_rag.tests.fake_go_toolchain import (
+    FakeGo,
+    needs_go_type_checker,
+)
+from codebase_rag.tests.fake_go_toolchain import records as read_records
 from codebase_rag.tools.ast_grep_service import AstGrepService
 from codebase_rag.utils import path_utils
 from codebase_rag.utils.path_utils import (
@@ -99,11 +99,13 @@ _MODFILE_FLAGS = [
     ("../alt.mod", "-modfile=../alt.mod"),
     ("../elsewhere/deep/alt.mod", "-modfile={root}/elsewhere/deep/alt.mod"),
 ]
-_FAKE_GO_HELPER = "gotypes"
 _GO_LIST_HELPER = (
-    "#!/bin/sh\n"
     'cd "$1" && go list -deps -test ${CGR_GO_OVERLAY:+"-overlay=$CGR_GO_OVERLAY"} '
     '${CGR_GO_MODFILE:+"-modfile=$CGR_GO_MODFILE"} ./... >/dev/null && echo "{}"\n'
+)
+_OVERLAY_RECORDER = (
+    'if [ -n "$CGR_GO_OVERLAY" ]; then tr -d "\\n" < "$CGR_GO_OVERLAY"; '
+    'else printf "{{}}"; fi >> {record}\necho >> {record}\necho "{{}}"\n'
 )
 _UNDECODABLE = ["dir\\xff", "notes\\xff.txt", "pkg/bad\\xff.py", "pkg\\xff"]
 _OPENAPI = {
@@ -300,11 +302,7 @@ def _manifest_repo(root: Path) -> Path:
 
 
 def _needs_go_type_checker() -> None:
-    go = shutil.which("go")
-    if go is None:
-        pytest.skip("go toolchain not available")
-    if go_frontend._build_tool(go) is None:
-        pytest.skip("gotypes tool could not build in this environment")
+    needs_go_type_checker()
 
 
 def _needs_go() -> None:
@@ -325,7 +323,7 @@ def _go_module_repo(root: Path) -> Path:
 
 def _go_facts_within_deadline(repo: Path, pipe: Path) -> GoSemanticFacts:
     facts: list[GoSemanticFacts] = []
-    _call_within_deadline(lambda: facts.append(run_go_frontend(repo)), pipe)
+    _call_within_deadline(lambda: facts.append(engine_go_run(repo)[0]), pipe)
     return facts[0]
 
 
@@ -411,12 +409,6 @@ def _modfile_layout(root: Path, modfile: str = "alt.mod") -> tuple[Path, Path]:
     return repo, pipe
 
 
-def _go_list_helper(folder: Path) -> Path:
-    helper = _write(folder / _FAKE_GO_HELPER, _GO_LIST_HELPER)
-    helper.chmod(0o755)
-    return helper
-
-
 def _go_settings_file(root: Path, monkeypatch: pytest.MonkeyPatch, line: str) -> None:
     monkeypatch.setenv("GOENV", str(_write(root / "go-settings" / "env", f"{line}\n")))
 
@@ -450,29 +442,66 @@ class _HandedRun(NamedTuple):
     facts: GoSemanticFacts
     overlays: list[dict[str, str]]
     commands: list[list[str]]
+    warnings: list[str]
 
 
-def _overlays_handed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> _HandedRun:
-    real_run = subprocess.run
-    run = _HandedRun(GoSemanticFacts({}, set(), []), [], [])
+@contextlib.contextmanager
+def _fake_go_ctx(folder: Path) -> Generator[FakeGo, None, None]:
+    """Install a fake `go` on PATH for a sub-block without polluting real-go checks."""
+    folder.mkdir(parents=True, exist_ok=True)
+    real = shutil.which(cs.GO_TOOLCHAIN_COMMAND)
+    if real is not None:
+        link = folder / "real-go"
+        if not link.exists():
+            link.symlink_to(real)
+    go = folder / cs.GO_TOOLCHAIN_COMMAND
+    go.write_text(
+        fake_go_toolchain._FAKE_GO.format(fake=folder), encoding=cs.ENCODING_UTF8
+    )
+    go.chmod(0o755)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+        mp.delenv(cs.GO_ENV_GOWORK, raising=False)
+        fake = FakeGo(folder)
+        fake.set()
+        yield fake
 
-    def _run(
-        cmd: list[str], env: dict[str, str], **kwargs: bool | int | str
-    ) -> CompletedProcess[str]:
-        if cmd[0] != _FAKE_GO_HELPER:
-            run.commands.append(cmd[1:])
-            return real_run(cmd, env=env, **kwargs)
-        overlay = env.get(go_frontend._OVERLAY_ENV)
-        run.overlays.append(
-            {}
-            if overlay is None
-            else json.loads(Path(overlay).read_text(encoding="utf-8"))["Replace"]
-        )
-        return CompletedProcess(cmd, 0, stdout="{}", stderr="")
 
-    monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: Path(_FAKE_GO_HELPER))
-    monkeypatch.setattr(go_frontend.subprocess, "run", _run)
-    return run._replace(facts=run_go_frontend(repo))
+def _overlays_handed(
+    repo: Path, fake_go: FakeGo, limits: dict[str, float | int] | None = None
+) -> _HandedRun:
+    record = fake_go.folder / "overlays"
+    fake_go.set(helper=_OVERLAY_RECORDER.format(record=record))
+    fake_go.commands()
+    facts, events = engine_go_run(repo, cgr_home=fake_go.folder / "home", limits=limits)
+    overlays = (
+        [json.loads(line).get("Replace", {}) for line in read_records(record)]
+        if record.exists()
+        else []
+    )
+    return _HandedRun(
+        facts,
+        overlays,
+        [command.split(" ") for command in fake_go.commands()],
+        [text for level, text in map(go_type_event_text, events) if level == "WARNING"],
+    )
+
+
+def _special_files_listed(
+    repo: Path, fake_go: FakeGo, limits: dict[str, float | int] | None = None
+) -> tuple[set[str], list[str]]:
+    if not (repo / "go.mod").exists():
+        _write(repo / "go.mod", "module example.com/listed\n\ngo 1.21\n")
+    record = fake_go.folder / "overlays"
+    fake_go.set(helper=_OVERLAY_RECORDER.format(record=record))
+    _facts, events = engine_go_run(
+        repo, cgr_home=fake_go.folder / "home", limits=limits
+    )
+    [overlay] = [json.loads(line).get("Replace", {}) for line in read_records(record)]
+    warnings = [
+        text for level, text in map(go_type_event_text, events) if level == "WARNING"
+    ]
+    return set(overlay), warnings
 
 
 def _emitted_paths(mock_ingestor: MagicMock) -> set[str]:
@@ -1088,7 +1117,7 @@ def test_named_pipes_in_manifests_contracts_go_root_and_rust_never_read(
 @needs_fifo
 @pytest.mark.usefixtures("one_go_helper_per_session")
 def test_go_type_checker_overlay_skips_in_repo_and_sibling_pipes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     # 1. Mocked overlay unit check (runs even without go toolchain).
     repo_m = _go_module_repo(tmp_path / "mock")
@@ -1101,28 +1130,13 @@ def test_go_type_checker_overlay_skips_in_repo_and_sibling_pipes(
     _link(repo_m / "alias.go", "m.go")
     _link(repo_m / "linkdir", "sub", directory=True)
     _link(repo_m / "dangling.go", "missing.go")
-    handed: list[dict[str, dict[str, str]]] = []
-    with monkeypatch.context() as mp:
-        mp.setattr(go_frontend.shutil, "which", lambda _n: "go")
-        mp.setattr(go_frontend, "_build_tool", lambda _g: Path("gotypes"))
-        mp.setattr(
-            go_frontend.subprocess,
-            "run",
-            lambda cmd, env, **_k: (
-                handed.append(
-                    json.loads(Path(env[go_frontend._OVERLAY_ENV]).read_text())
-                ),
-                CompletedProcess(cmd, 0, stdout="{}", stderr=""),
-            )[1],
-        )
-        run_go_frontend(repo_m)
+    with _fake_go_ctx(tmp_path / "fake-go-mock") as fg:
+        handed = _overlays_handed(repo_m, fg).overlays
     assert handed == [
         {
-            "Replace": {
-                str(repo_m / "build" / "zz.go"): "",
-                str(repo_m / "yy.go"): "",
-                str(repo_m / "zz.go"): "",
-            }
+            str(repo_m / "build" / "zz.go"): "",
+            str(repo_m / "yy.go"): "",
+            str(repo_m / "zz.go"): "",
         }
     ]
 
@@ -1157,60 +1171,59 @@ def test_go_type_checker_overlay_skips_in_repo_and_sibling_pipes(
 @needs_fifo
 @pytest.mark.usefixtures("one_go_helper_per_session")
 def test_go_type_checker_replace_workspace_and_entry_bounds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records: list[tuple[str, str]]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _needs_go()
-    for layout_name in _REPLACE_LAYOUTS:
-        repo, pipe, opened, _mod = _replace_layout(
-            tmp_path / f"ov_rep_{layout_name}", layout_name
-        )
-        expected = {str(opened)} | ({str(pipe)} if pipe.is_relative_to(repo) else set())
-        with monkeypatch.context() as mp:
-            overlays = _overlays_handed(repo, mp).overlays
-        assert overlays
-        assert all(ov == dict.fromkeys(expected, "") for ov in overlays)
+    with _fake_go_ctx(tmp_path / "fake-go-bounds") as fg:
+        for layout_name in _REPLACE_LAYOUTS:
+            repo, pipe, opened, _mod = _replace_layout(
+                tmp_path / f"ov_rep_{layout_name}", layout_name
+            )
+            expected = {str(opened)} | (
+                {str(pipe)} if pipe.is_relative_to(repo) else set()
+            )
+            overlays = _overlays_handed(repo, fg).overlays
+            assert overlays
+            assert all(ov == dict.fromkeys(expected, "") for ov in overlays)
 
-    for target in ("example.com/other v1.0.0", "../missing"):
-        r = tmp_path / f"nonlocal_{abs(hash(target))}" / "repo"
-        _replacing_module(r, target)
-        os.mkfifo(r / "zz.go")
-        with monkeypatch.context() as mp:
-            run = _overlays_handed(r, mp)
-        assert run.overlays == [{str(r / "zz.go"): ""}]
-        assert run.facts.analysed_modules == (".",)
+        for target in ("example.com/other v1.0.0", "../missing"):
+            r = tmp_path / f"nonlocal_{abs(hash(target))}" / "repo"
+            _replacing_module(r, target)
+            os.mkfifo(r / "zz.go")
+            run = _overlays_handed(r, fg)
+            assert run.overlays == [{str(r / "zz.go"): ""}]
+            assert run.facts.analysed_modules == (".",)
 
-    for layout_name in _WORKSPACE_LAYOUTS:
-        repo, pipe = _workspace_layout(tmp_path / f"ov_ws_{layout_name}", layout_name)
+        for layout_name in _WORKSPACE_LAYOUTS:
+            repo, pipe = _workspace_layout(
+                tmp_path / f"ov_ws_{layout_name}", layout_name
+            )
+            with monkeypatch.context() as mp:
+                mp.delenv("GOWORK", raising=False)
+                assert _overlays_handed(repo, fg).overlays == [{str(pipe): ""}]
+
+        # GOWORK=off and plain module without replace run no `go` command.
+        with monkeypatch.context() as mp:
+            mp.setenv("GOWORK", "off")
+            r_off, _ = _workspace_layout(tmp_path / "ws_off", "replace")
+            run_off = _overlays_handed(r_off, fg)
+            assert run_off.overlays == [{}]
+            assert run_off.commands == []
+
         with monkeypatch.context() as mp:
             mp.delenv("GOWORK", raising=False)
-            assert _overlays_handed(repo, mp).overlays == [{str(pipe): ""}]
+            r_plain = _go_module_repo(tmp_path / "plain_no_cmd")
+            os.mkfifo(r_plain / "zz.go")
+            run_p = _overlays_handed(r_plain, fg)
+            assert run_p.overlays == [{str(r_plain / "zz.go"): ""}]
+            assert run_p.commands == []
 
-    # GOWORK=off and plain module without replace run no `go` command.
-    with monkeypatch.context() as mp:
-        mp.setenv("GOWORK", "off")
-        r_off, _ = _workspace_layout(tmp_path / "ws_off", "replace")
-        run_off = _overlays_handed(r_off, mp)
-        assert run_off.overlays == [{}]
-        assert run_off.commands == []
-
-    with monkeypatch.context() as mp:
-        mp.delenv("GOWORK", raising=False)
-        r_plain = _go_module_repo(tmp_path / "plain_no_cmd")
-        os.mkfifo(r_plain / "zz.go")
-        run_p = _overlays_handed(r_plain, mp)
-        assert run_p.overlays == [{str(r_plain / "zz.go"): ""}]
-        assert run_p.commands == []
-
-    # Bounded replace target listing warns.
-    r_cap, _, _, _ = _replace_layout(tmp_path / "cap", "outside")
-    with monkeypatch.context() as mp:
-        mp.setattr(cs, "GO_REPLACE_TARGET_MAX_ENTRIES", 1)
-        run_c = _overlays_handed(r_cap, mp)
-    assert run_c.facts.analysed_modules == (".",)
-    assert len(run_c.overlays[0]) <= 1
-    assert any(
-        str(tmp_path / "cap" / "lib") in t for lvl, t in records if lvl == "WARNING"
-    )
+        # Bounded replace target listing warns.
+        r_cap, _, _, _ = _replace_layout(tmp_path / "cap", "outside")
+        run_c = _overlays_handed(r_cap, fg, limits={"listing_limit": 1})
+        assert run_c.facts.analysed_modules == (".",)
+        assert len(run_c.overlays[0]) <= 1
+        assert any(str(tmp_path / "cap" / "lib") in t for t in run_c.warnings)
 
     # Real gotypes over replace & workspace layouts.
     _needs_go_type_checker()
@@ -1234,7 +1247,10 @@ def test_go_type_checker_replace_workspace_and_entry_bounds(
 
 @needs_fifo
 def test_go_modfile_goenv_and_directory_link_overlays(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records: list[tuple[str, str]]
+    tmp_path: Path,
+    fake_go: FakeGo,
+    monkeypatch: pytest.MonkeyPatch,
+    records: list[tuple[str, str]],
 ) -> None:
     _needs_go()
     # 1. Real go list helper with -modfile & graph parity.
@@ -1244,9 +1260,7 @@ def test_go_modfile_goenv_and_directory_link_overlays(
         mp.delenv("GOWORK", raising=False)
         mp.setenv("GOFLAGS", "-modfile=alt.mod")
         mp.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
-        mp.setattr(
-            go_frontend, "_build_tool", lambda _g: _go_list_helper(base_mf / "helper")
-        )
+        fake_go.set(helper=_GO_LIST_HELPER)
         with_pipe = _StatefulIngestor()
         _run_within_deadline(_stateful_updater(repo_mf, with_pipe), pipe_mf, force=True)
         assert ls.GO_FRONTEND_ANCHOR_DEGRADED.format(anchor=repo_mf) not in {
@@ -1264,14 +1278,14 @@ def test_go_modfile_goenv_and_directory_link_overlays(
         with monkeypatch.context() as mp:
             mp.delenv("GOWORK", raising=False)
             mp.setenv("GOFLAGS", goflags.format(root=b))
-            assert _overlays_handed(r, mp).overlays == [{str(p): ""}], goflags
+            assert _overlays_handed(r, fake_go).overlays == [{str(p): ""}], goflags
 
     for goflags in ("", "-mod=mod", "-modfile=alt.mod -modfile="):
         r, _ = _modfile_layout(tmp_path / f"mf_neg_{abs(hash(goflags))}")
         with monkeypatch.context() as mp:
             mp.delenv("GOWORK", raising=False)
             mp.setenv("GOFLAGS", goflags)
-            run = _overlays_handed(r, mp)
+            run = _overlays_handed(r, fake_go)
             assert run.overlays == [{}]
             assert run.commands == []
 
@@ -1281,28 +1295,24 @@ def test_go_modfile_goenv_and_directory_link_overlays(
     with monkeypatch.context() as mp:
         mp.delenv("GOWORK", raising=False)
         mp.setenv("GOFLAGS", "-modfile=alt.mod")
-        mp.setattr(
-            go_frontend, "_build_tool", lambda _g: _go_list_helper(b_ws / "helper")
-        )
+        fake_go.set(helper=_GO_LIST_HELPER)
         assert _go_facts_within_deadline(r_ws, p_ws).degraded_modules == (".",)
-        assert _overlays_handed(r_ws, mp).overlays == [{}]
+        assert _overlays_handed(r_ws, fake_go).overlays == [{}]
 
     # 3. GOENV kept settings (GOFLAGS & GOWORK): real load, unset/empty env, and env precedence.
     for setting in ("GOFLAGS", "GOWORK"):
         b_env = tmp_path / f"env_{setting}"
         with monkeypatch.context() as mp:
             r, p = _kept_by_go_env(b_env, mp, setting)
-            assert _overlays_handed(r, mp).overlays == [{str(p): ""}]
+            assert _overlays_handed(r, fake_go).overlays == [{str(p): ""}]
             mp.setenv(setting, "")
-            assert _overlays_handed(r, mp).overlays == [{str(p): ""}]
+            assert _overlays_handed(r, fake_go).overlays == [{str(p): ""}]
             mp.delenv(setting, raising=False)
-            mp.setattr(
-                go_frontend, "_build_tool", lambda _g: _go_list_helper(b_env / "helper")
-            )
+            fake_go.set(helper=_GO_LIST_HELPER)
             facts = _go_facts_within_deadline(r, p)
             assert (facts.degraded_modules, facts.analysed_modules) == ((), (".",))
             mp.setenv(setting, "-mod=mod" if setting == "GOFLAGS" else "off")
-            assert _overlays_handed(r, mp).overlays == [{}]
+            assert _overlays_handed(r, fake_go).overlays == [{}]
 
     # 4. Pipes behind directory symlinks enter overlay & real go list succeeds.
     for kind in ("outside-replace", "in-repo-replace", "use", "main"):
@@ -1359,12 +1369,10 @@ def test_go_modfile_goenv_and_directory_link_overlays(
         with monkeypatch.context() as mp:
             mp.delenv("GOWORK", raising=False)
             mp.delenv("GOFLAGS", raising=False)
-            run = _overlays_handed(repo, mp)
+            run = _overlays_handed(repo, fake_go)
             assert run.overlays
             assert all(ov.get(str(opened)) == "" for ov in run.overlays)
-            mp.setattr(
-                go_frontend, "_build_tool", lambda _g: _go_list_helper(b / "helper")
-            )
+            fake_go.set(helper=_GO_LIST_HELPER)
             assert (
                 _go_facts_within_deadline(repo, target_pkg / "zz.go").degraded_modules
                 == ()
@@ -1383,7 +1391,7 @@ def test_go_modfile_goenv_and_directory_link_overlays(
     _link(r_sp / "a" / "self_loop", str(r_sp / "a"), directory=True)
     _link(r_sp / "a" / "to_b", str(r_sp / "b"), directory=True)
     _link(r_sp / "b" / "to_a", str(r_sp / "a"), directory=True)
-    found = set(go_frontend._special_files(r_sp))
+    found, _warnings = _special_files_listed(r_sp, fake_go)
     assert {
         str(r_sp / "link_one" / "zz.go"),
         str(r_sp / "link_two" / "zz.go"),
@@ -1399,14 +1407,14 @@ def test_go_modfile_goenv_and_directory_link_overlays(
     os.mkfifo(other / "linked.go")
     _link(r_root / "a_to_root", "/", directory=True)
     _link(r_root / "z_other", str(other), directory=True)
-    with monkeypatch.context() as mp:
-        mp.setattr(cs, "GO_REPLACE_TARGET_MAX_ENTRIES", 5)
-        found_r = set(go_frontend._special_files(r_root))
+    found_r, warnings_r = _special_files_listed(
+        r_root, fake_go, limits={"listing_limit": 5}
+    )
     assert {
         str(r_root / "real" / "unlinked.go"),
         str(r_root / "z_other" / "linked.go"),
     } <= found_r
-    assert any(str(r_root / "a_to_root") in t for lvl, t in records if lvl == "WARNING")
+    assert any(str(r_root / "a_to_root") in t for t in warnings_r)
 
 
 def test_undecodable_non_utf8_names_skipped_across_walks_and_overlays(
@@ -1616,6 +1624,8 @@ def test_sibling_predicates_and_other_walks_skip_links_and_junction_loops(
             assert not find(rj)
 
     if sys.platform != "win32":
+        from codebase_rag.parsers.go_frontend import frontend as go_frontend
+
         rg = tmp_path / "jloop_go"
         loop_g = rg / "F" / "J1"
         loop_g.mkdir(parents=True)

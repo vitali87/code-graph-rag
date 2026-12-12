@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -13,7 +12,7 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.canonical_graph import read_graph, write_graph
-from codebase_rag.parsers.go_frontend.frontend import _build_tool
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.types_defs import ReferenceRepo
 from scripts import handoff, reference_graphs
 from scripts.reference_graphs import load_manifest
@@ -241,35 +240,33 @@ def test_compare_go_type_checker_enforcement(
         assert UNAVAILABLE in str(exited.value)
 
     # Real Go toolchain check when available.
-    go = shutil.which("go")
-    if go is not None and _build_tool(go) is not None:
-        written: list[handoff.GoTypesRun] = []
-        orig = handoff.index_run
+    needs_go_type_checker()
+    written: list[handoff.GoTypesRun] = []
+    orig = handoff.index_run
 
-        def _capture(
-            repo: ReferenceRepo,
-            source: Path,
-            seed: int | None,
-            out: Path,
-            options: handoff.IndexOptions,
-        ) -> None:
-            orig(repo, source, seed, out, options)
-            written.append(
-                json.loads(
-                    (out / handoff.GO_TYPES_FILE).read_text(encoding=cs.ENCODING_UTF8)
-                )
+    def _capture(
+        repo: ReferenceRepo,
+        source: Path,
+        seed: int | None,
+        out: Path,
+        options: handoff.IndexOptions,
+    ) -> None:
+        orig(repo, source, seed, out, options)
+        written.append(
+            json.loads(
+                (out / handoff.GO_TYPES_FILE).read_text(encoding=cs.ENCODING_UTF8)
             )
+        )
 
-        with monkeypatch.context() as mp:
-            mp.setattr(handoff, "index_run", _capture)
-            assert (
-                handoff.compare([GO_REPO], tmp_path / "cache", ("python", "go=rust"))
-                == 0
-            )
-        assert [(r["modules"], r["analysed"]) for r in written] == [
-            (["."], ["."]),
-            (["."], ["."]),
-        ]
+    with monkeypatch.context() as mp:
+        mp.setattr(handoff, "index_run", _capture)
+        assert (
+            handoff.compare([GO_REPO], tmp_path / "cache", ("python", "go=rust")) == 0
+        )
+    assert [(r["modules"], r["analysed"]) for r in written] == [
+        (["."], ["."]),
+        (["."], ["."]),
+    ]
 
 
 def test_compare_parted_languages_and_cli_validation(
