@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 from loguru import logger
 
 from codebase_rag.tests.container_reaper import (
@@ -23,6 +24,10 @@ from codebase_rag.tests.container_reaper import (
 
 HOST = "this-box"
 DEAD = {4242}
+# Mocked-probe tests must not pass os.getpid(): when a CI pytest worker
+# happens to receive PID 4242, _dead(os.getpid()) reports it as dead and
+# reaps the live container.
+LIVE = 4243
 
 
 def _dead(pid: int) -> bool:
@@ -77,7 +82,7 @@ def test_every_orphaned_container_is_force_removed() -> None:
 def test_a_live_sessions_container_is_kept() -> None:
     # Two sessions on one daemon: the later one must not remove the earlier
     # one's running database (#1751 review). The live pid is the discriminator.
-    live, dead = _container("live", pid=os.getpid()), _container("dead")
+    live, dead = _container("live", pid=LIVE), _container("dead")
     client = _client(live, dead)
 
     removed = _reap(client)
@@ -92,8 +97,8 @@ def test_a_reused_pid_does_not_pass_for_the_owner() -> None:
     # that is a corpse whose pid was handed out again, not a live suite
     # (#1751 review). With no recorded start time, or none readable now,
     # the pid check alone decides, in the keeping direction.
-    reused = _container("reused", pid=os.getpid())
-    unknown_then = _container("unknown-then", pid=os.getpid(), started="")
+    reused = _container("reused", pid=LIVE)
+    unknown_then = _container("unknown-then", pid=LIVE, started="")
     client = _client(reused, unknown_then)
 
     removed = reap_orphaned_containers(
@@ -106,7 +111,7 @@ def test_a_reused_pid_does_not_pass_for_the_owner() -> None:
     assert removed == ["reused"], removed
     unknown_then.remove.assert_not_called()
 
-    unreadable = _container("unreadable", pid=os.getpid())
+    unreadable = _container("unreadable", pid=LIVE)
     assert (
         reap_orphaned_containers(
             _client(unreadable),
@@ -117,6 +122,17 @@ def test_a_reused_pid_does_not_pass_for_the_owner() -> None:
         == []
     )
     unreadable.remove.assert_not_called()
+
+
+def test_mocked_probe_tests_do_not_collide_with_worker_pid_4242(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A CI pytest worker assigned PID 4242 collided with DEAD = {4242} when
+    # mocked-probe tests passed os.getpid() instead of LIVE.
+    monkeypatch.setattr(os, "getpid", lambda: next(iter(DEAD)))
+
+    test_a_live_sessions_container_is_kept()
+    test_a_reused_pid_does_not_pass_for_the_owner()
 
 
 def test_containers_this_host_cannot_judge_are_kept() -> None:
