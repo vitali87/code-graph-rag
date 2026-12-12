@@ -108,8 +108,10 @@ def needs_go_type_checker() -> None:
 
 _FAKE_GO = """#!/bin/sh
 # A stand-in for `go`: the version and the build the test sets, and the
-# real `go`, where there is one, for anything else.
+# real `go`, where there is one, for anything else. Each command's
+# arguments are recorded, one line a command.
 fake='{fake}'
+printf '%s\n' "$*" >> "$fake/commands"
 if [ "$1 $2" = "env GOVERSION" ]; then cat "$fake/version"; exit 0; fi
 if [ "$1" = build ]; then
   echo x >> "$fake/builds"
@@ -142,6 +144,18 @@ class FakeGo(NamedTuple):
         (self.folder / "helper").write_text(
             f"#!/bin/sh\n{helper}", encoding=cs.ENCODING_UTF8
         )
+
+    def commands(self) -> list[str]:
+        """The arguments of each `go` command started since the last call,
+        space-joined, leaving out the version asked and the builds."""
+        record = self.folder / "commands"
+        if not record.exists():
+            return []
+        return [
+            line
+            for line in records(record)
+            if line != "env GOVERSION" and not line.startswith("build ")
+        ]
 
     def builds(self) -> int:
         record = self.folder / "builds"

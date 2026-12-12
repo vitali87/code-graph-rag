@@ -25,12 +25,10 @@ import contextlib
 import json
 import os
 import shutil
-import subprocess
 import sys
 import threading
 from collections.abc import Callable, Generator
 from pathlib import Path, PureWindowsPath
-from subprocess import CompletedProcess
 from typing import NamedTuple
 from unittest.mock import MagicMock, call
 
@@ -43,6 +41,7 @@ from codebase_rag import logs as ls
 from codebase_rag.capture import resolve_capture
 from codebase_rag.checkout_state import state_file
 from codebase_rag.config import settings
+from codebase_rag.go_type_checker import engine_go_run, go_type_event_text
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.language_spec import has_other_language_sibling
 from codebase_rag.main import detect_excludable_directories
@@ -55,12 +54,7 @@ from codebase_rag.parsers.csharp_frontend.frontend import (
 )
 from codebase_rag.parsers.dart.package_paths import discover_dart_packages
 from codebase_rag.parsers.go.module_paths import discover_go_module_paths
-from codebase_rag.parsers.go_frontend import (
-    GoCallSite,
-    GoSemanticFacts,
-    run_go_frontend,
-)
-from codebase_rag.parsers.go_frontend import frontend as go_frontend
+from codebase_rag.parsers.go_frontend import GoCallSite, GoSemanticFacts
 from codebase_rag.parsers.java_lombok import _overlay_from_root, overlay_identity
 from codebase_rag.parsers.js_ts.module_paths import (
     _read_manifest as _read_package_manifest,
@@ -77,6 +71,11 @@ from codebase_rag.tests.conftest import (
     get_nodes,
     get_relationships,
 )
+from codebase_rag.tests.fake_go_toolchain import (
+    FakeGo,
+    needs_go_type_checker,
+)
+from codebase_rag.tests.fake_go_toolchain import records as read_records
 from codebase_rag.tools.ast_grep_service import AstGrepService
 from codebase_rag.utils import path_utils
 from codebase_rag.utils.path_utils import (
@@ -802,11 +801,7 @@ _LOOKED_UP_MANIFESTS = [
 
 def _needs_go_type_checker() -> None:
     """Skip unless the go/types helper builds here, as the gotypes tests do."""
-    go = shutil.which("go")
-    if go is None:
-        pytest.skip("go toolchain not available")
-    if go_frontend._build_tool(go) is None:
-        pytest.skip("gotypes tool could not build in this environment")
+    needs_go_type_checker()
 
 
 def _go_module_repo(root: Path) -> Path:
@@ -829,7 +824,7 @@ _GO_CALLEE = GoCallSite("F", "m.go", 3, 5)
 def _go_facts_within_deadline(repo: Path, pipe: Path) -> GoSemanticFacts:
     """The type checker's facts for `repo`, failing the test if it blocks on `pipe`."""
     facts: list[GoSemanticFacts] = []
-    _call_within_deadline(lambda: facts.append(run_go_frontend(repo)), pipe)
+    _call_within_deadline(lambda: facts.append(engine_go_run(repo)[0]), pipe)
     return facts[0]
 
 
@@ -955,17 +950,12 @@ _MODFILE_FLAGS = [
 # helper's place, with the overlay and the module file the helper is handed:
 # the helper's GOFLAGS holds no -modfile (issue #3805). A Go driver that runs
 # `go list` itself, as the Rust port is to, loads the same way (issue #3797).
+# A helper that loads the module's packages with `go list`, handed the
+# overlay and module file the helper would be, and answers nothing.
 _GO_LIST_HELPER = (
-    "#!/bin/sh\n"
     'cd "$1" && go list -deps -test ${CGR_GO_OVERLAY:+"-overlay=$CGR_GO_OVERLAY"} '
     '${CGR_GO_MODFILE:+"-modfile=$CGR_GO_MODFILE"} ./... >/dev/null && echo "{}"\n'
 )
-
-
-def _go_list_helper(folder: Path) -> Path:
-    helper = _write(folder / _FAKE_GO_HELPER, _GO_LIST_HELPER)
-    helper.chmod(0o755)
-    return helper
 
 
 def _go_settings_file(root: Path, monkeypatch: pytest.MonkeyPatch, line: str) -> None:
@@ -1004,39 +994,58 @@ def _graph_lines(store: _StatefulIngestor) -> list[str]:
     )
 
 
-_FAKE_GO_HELPER = "gotypes"
+# The fake helper's answer: the overlay it is handed, `{}` without one, as
+# one line of JSON.
+_OVERLAY_RECORDER = (
+    'if [ -n "$CGR_GO_OVERLAY" ]; then tr -d "\\n" < "$CGR_GO_OVERLAY"; '
+    'else printf "{{}}"; fi >> {record}\necho >> {record}\necho "{{}}"\n'
+)
 
 
 class _HandedRun(NamedTuple):
     facts: GoSemanticFacts
     # What each helper run's overlay leaves out.
     overlays: list[dict[str, str]]
-    # The arguments of each `go` command the run started.
+    # The arguments of each `go` command the run started, apart from asking
+    # Go's version and building the helper.
     commands: list[list[str]]
 
 
-def _overlays_handed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> _HandedRun:
-    """A run over `repo` with only the helper faked: `go` itself runs."""
-    real_run = subprocess.run
-    run = _HandedRun(GoSemanticFacts({}, set(), []), [], [])
+def _overlays_handed(repo: Path, fake_go: FakeGo) -> _HandedRun:
+    """A run over `repo` through the fake `go`, whose helper records the
+    overlay each run is handed: every other `go` command runs the real
+    one."""
+    record = fake_go.folder / "overlays"
+    fake_go.set(helper=_OVERLAY_RECORDER.format(record=record))
+    fake_go.commands()
+    facts, _events = engine_go_run(repo, cgr_home=fake_go.folder / "home")
+    overlays = (
+        [json.loads(line).get("Replace", {}) for line in read_records(record)]
+        if record.exists()
+        else []
+    )
+    return _HandedRun(
+        facts, overlays, [command.split(" ") for command in fake_go.commands()]
+    )
 
-    def _run(
-        cmd: list[str], env: dict[str, str], **kwargs: bool | int | str
-    ) -> CompletedProcess[str]:
-        if cmd[0] != _FAKE_GO_HELPER:
-            run.commands.append(cmd[1:])
-            return real_run(cmd, env=env, **kwargs)
-        overlay = env.get(go_frontend._OVERLAY_ENV)
-        run.overlays.append(
-            {}
-            if overlay is None
-            else json.loads(Path(overlay).read_text(encoding="utf-8"))["Replace"]
-        )
-        return CompletedProcess(cmd, 0, stdout="{}", stderr="")
 
-    monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: Path(_FAKE_GO_HELPER))
-    monkeypatch.setattr(go_frontend.subprocess, "run", _run)
-    return run._replace(facts=run_go_frontend(repo))
+def _special_files_listed(
+    repo: Path, fake_go: FakeGo, limits: dict[str, float | int] | None = None
+) -> tuple[set[str], list[str]]:
+    """The files the overlay of a run over `repo`, a module of its own,
+    leaves out, and the warnings the run gives."""
+    if not (repo / "go.mod").exists():
+        _write(repo / "go.mod", "module example.com/listed\n\ngo 1.21\n")
+    record = fake_go.folder / "overlays"
+    fake_go.set(helper=_OVERLAY_RECORDER.format(record=record))
+    _facts, events = engine_go_run(
+        repo, cgr_home=fake_go.folder / "home", limits=limits
+    )
+    [overlay] = [json.loads(line).get("Replace", {}) for line in read_records(record)]
+    warnings = [
+        text for level, text in map(go_type_event_text, events) if level == "WARNING"
+    ]
+    return set(overlay), warnings
 
 
 def _needs_go() -> None:
@@ -1264,7 +1273,7 @@ class TestSpecialFiles:
         assert facts.analysed_modules == ("app", "lib")
 
     def test_the_go_type_checker_is_told_to_leave_out_each_pipe(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, fake_go: FakeGo, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # What the helper is handed, so a host without Go checks it too: each
         # pipe and link to one in the repository, and no other entry.
@@ -1278,28 +1287,13 @@ class TestSpecialFiles:
         _link(repo / "alias.go", "m.go")
         _link(repo / "linkdir", "sub", directory=True)
         _link(repo / "dangling.go", "missing.go")
-        handed: list[dict[str, dict[str, str]]] = []
-
-        def _run(
-            cmd: list[str], env: dict[str, str], **_kwargs: bool | int | str
-        ) -> CompletedProcess[str]:
-            overlay = Path(env[go_frontend._OVERLAY_ENV])
-            handed.append(json.loads(overlay.read_text(encoding="utf-8")))
-            return CompletedProcess(cmd, 0, stdout="{}", stderr="")
-
-        monkeypatch.setattr(go_frontend.shutil, "which", lambda _name: "go")
-        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: Path("gotypes"))
-        monkeypatch.setattr(go_frontend.subprocess, "run", _run)
-
-        run_go_frontend(repo)
+        handed = _overlays_handed(repo, fake_go).overlays
 
         assert handed == [
             {
-                "Replace": {
-                    str(repo / "build" / "zz.go"): "",
-                    str(repo / "yy.go"): "",
-                    str(repo / "zz.go"): "",
-                }
+                str(repo / "build" / "zz.go"): "",
+                str(repo / "yy.go"): "",
+                str(repo / "zz.go"): "",
             }
         ]
 
@@ -1321,7 +1315,11 @@ class TestSpecialFiles:
 
     @pytest.mark.parametrize("layout", _REPLACE_LAYOUTS)
     def test_the_go_type_checker_is_told_to_leave_out_a_pipe_a_replace_reaches(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        layout: str,
     ) -> None:
         # The overlay matches by spelling, so the pipe is left out as the
         # `replace` path joined with its place in the target; one inside the
@@ -1330,21 +1328,25 @@ class TestSpecialFiles:
         repo, pipe, opened, _module = _replace_layout(tmp_path, layout)
         expected = {str(opened)} | ({str(pipe)} if pipe.is_relative_to(repo) else set())
 
-        handed = _overlays_handed(repo, monkeypatch).overlays
+        handed = _overlays_handed(repo, fake_go).overlays
 
         assert handed
         assert all(overlay == dict.fromkeys(expected, "") for overlay in handed)
 
     @pytest.mark.parametrize("target", ["example.com/other v1.0.0", "../missing"])
     def test_a_replace_by_module_path_or_to_no_folder_adds_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        target: str,
     ) -> None:
         _needs_go()
         repo = tmp_path / "repo"
         _replacing_module(repo, target)
         os.mkfifo(repo / "zz.go")
 
-        run = _overlays_handed(repo, monkeypatch)
+        run = _overlays_handed(repo, fake_go)
 
         assert run.overlays == [{str(repo / "zz.go"): ""}]
         assert run.facts.analysed_modules == (".",)
@@ -1367,37 +1369,41 @@ class TestSpecialFiles:
 
     @pytest.mark.parametrize("layout", _WORKSPACE_LAYOUTS)
     def test_the_go_type_checker_is_told_to_leave_out_a_pipe_a_workspace_reaches(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        layout: str,
     ) -> None:
         _needs_go()
         monkeypatch.delenv("GOWORK", raising=False)
         repo, pipe = _workspace_layout(tmp_path, layout)
 
-        run = _overlays_handed(repo, monkeypatch)
+        run = _overlays_handed(repo, fake_go)
 
         assert run.overlays == [{str(pipe): ""}]
 
     def test_a_workspace_turned_off_adds_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, fake_go: FakeGo, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _needs_go()
         monkeypatch.setenv("GOWORK", "off")
         repo, _pipe = _workspace_layout(tmp_path, "replace")
 
-        run = _overlays_handed(repo, monkeypatch)
+        run = _overlays_handed(repo, fake_go)
 
         assert run.overlays == [{}]
         assert run.commands == []
 
     def test_without_a_workspace_or_a_replace_no_go_command_runs(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, fake_go: FakeGo, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _needs_go()
         monkeypatch.delenv("GOWORK", raising=False)
         repo = _go_module_repo(tmp_path)
         os.mkfifo(repo / "zz.go")
 
-        run = _overlays_handed(repo, monkeypatch)
+        run = _overlays_handed(repo, fake_go)
 
         assert run.overlays == [{str(repo / "zz.go"): ""}]
         assert run.commands == []
@@ -1405,6 +1411,7 @@ class TestSpecialFiles:
     def test_the_listing_of_a_replace_target_is_bounded(
         self,
         tmp_path: Path,
+        fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
         records: list[tuple[str, str]],
     ) -> None:
@@ -1413,7 +1420,7 @@ class TestSpecialFiles:
         repo, _pipe, _opened, _module = _replace_layout(tmp_path, "outside")
         monkeypatch.setattr(cs, "GO_REPLACE_TARGET_MAX_ENTRIES", 1)
 
-        run = _overlays_handed(repo, monkeypatch)
+        run = _overlays_handed(repo, fake_go)
 
         assert run.facts.analysed_modules == (".",)
         assert len(run.overlays) == 1
@@ -1424,6 +1431,7 @@ class TestSpecialFiles:
     def test_a_go_load_never_opens_a_pipe_the_modfile_reaches(
         self,
         tmp_path: Path,
+        fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
         records: list[tuple[str, str]],
     ) -> None:
@@ -1433,8 +1441,7 @@ class TestSpecialFiles:
         monkeypatch.delenv("GOWORK", raising=False)
         monkeypatch.setenv("GOFLAGS", "-modfile=alt.mod")
         monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
-        helper = _go_list_helper(tmp_path / "helper")
-        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        fake_go.set(helper=_GO_LIST_HELPER)
         repo, pipe = _modfile_layout(tmp_path)
         with_pipe = _StatefulIngestor()
 
@@ -1451,6 +1458,7 @@ class TestSpecialFiles:
     def test_the_go_type_checker_is_told_to_leave_out_a_pipe_the_modfile_reaches(
         self,
         tmp_path: Path,
+        fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
         modfile: str,
         goflags: str,
@@ -1460,13 +1468,17 @@ class TestSpecialFiles:
         monkeypatch.setenv("GOFLAGS", goflags.format(root=tmp_path))
         repo, pipe = _modfile_layout(tmp_path, modfile)
 
-        run = _overlays_handed(repo, monkeypatch)
+        run = _overlays_handed(repo, fake_go)
 
         assert run.overlays == [{str(pipe): ""}]
 
     @pytest.mark.parametrize("goflags", ["", "-mod=mod", "-modfile=alt.mod -modfile="])
     def test_a_module_file_goflags_does_not_name_is_not_read(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, goflags: str
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        goflags: str,
     ) -> None:
         # Negative: an empty -modfile, the last here, is go.mod.
         _needs_go()
@@ -1474,38 +1486,40 @@ class TestSpecialFiles:
         monkeypatch.setenv("GOFLAGS", goflags)
         repo, _pipe = _modfile_layout(tmp_path)
 
-        run = _overlays_handed(repo, monkeypatch)
+        run = _overlays_handed(repo, fake_go)
 
         assert run.overlays == [{}]
         assert run.commands == []
 
     def test_in_a_workspace_go_refuses_the_modfile_before_it_opens_a_pipe(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, fake_go: FakeGo, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # Go will not load a workspace with -modfile set, so the load fails
         # without reading a package and the workspace adds nothing.
         _needs_go()
         monkeypatch.delenv("GOWORK", raising=False)
         monkeypatch.setenv("GOFLAGS", "-modfile=alt.mod")
-        helper = _go_list_helper(tmp_path / "helper")
-        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        fake_go.set(helper=_GO_LIST_HELPER)
         repo, pipe = _workspace_layout(tmp_path, "replace")
         shutil.copy(repo / "go.mod", repo / "alt.mod")
 
         facts = _go_facts_within_deadline(repo, pipe)
 
         assert facts.degraded_modules == (".",)
-        assert _overlays_handed(repo, monkeypatch).overlays == [{}]
+        assert _overlays_handed(repo, fake_go).overlays == [{}]
 
     @pytest.mark.parametrize("setting", ["GOFLAGS", "GOWORK"])
     def test_a_go_load_never_opens_a_pipe_a_kept_go_setting_reaches(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        setting: str,
     ) -> None:
         # A `go` command takes a setting its environment leaves unset from
         # Go's settings file, where `go env -w` keeps it (PR #3804 review).
         _needs_go()
-        helper = _go_list_helper(tmp_path / "helper")
-        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        fake_go.set(helper=_GO_LIST_HELPER)
         repo, pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
 
         facts = _go_facts_within_deadline(repo, pipe)
@@ -1517,6 +1531,7 @@ class TestSpecialFiles:
     def test_the_go_type_checker_is_told_to_leave_out_a_pipe_a_kept_setting_reaches(
         self,
         tmp_path: Path,
+        fake_go: FakeGo,
         monkeypatch: pytest.MonkeyPatch,
         setting: str,
         environment: str | None,
@@ -1527,20 +1542,24 @@ class TestSpecialFiles:
         if environment is not None:
             monkeypatch.setenv(setting, environment)
 
-        run = _overlays_handed(repo, monkeypatch)
+        run = _overlays_handed(repo, fake_go)
 
         assert run.overlays == [{str(pipe): ""}]
 
     @pytest.mark.parametrize("setting", ["GOFLAGS", "GOWORK"])
     def test_a_go_setting_the_environment_gives_wins_over_the_kept_one(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        setting: str,
     ) -> None:
         # Negative: set in the environment, the file is not read for it.
         _needs_go()
         repo, _pipe = _kept_by_go_env(tmp_path, monkeypatch, setting)
         monkeypatch.setenv(setting, "-mod=mod" if setting == "GOFLAGS" else "off")
 
-        run = _overlays_handed(repo, monkeypatch)
+        run = _overlays_handed(repo, fake_go)
 
         assert run.overlays == [{}]
 
@@ -1548,7 +1567,11 @@ class TestSpecialFiles:
         "kind", ["outside-replace", "in-repo-replace", "use", "main"]
     )
     def test_a_pipe_behind_a_directory_link_enters_the_go_overlay(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        kind: str,
     ) -> None:
         # Issue #3814: Go opens an imported subpackage behind a directory
         # symlink by its link-spelled path, so the overlay must list pipes
@@ -1611,7 +1634,7 @@ class TestSpecialFiles:
             )
             opened = repo / "sub" / "zz.go"
 
-        run = _overlays_handed(repo, monkeypatch)
+        run = _overlays_handed(repo, fake_go)
 
         assert run.overlays
         assert all(str(opened) in overlay for overlay in run.overlays)
@@ -1619,13 +1642,12 @@ class TestSpecialFiles:
 
         # Also confirm a real `go list -overlay=...` finishes without opening
         # the pipe.
-        helper = _go_list_helper(tmp_path / "helper")
-        monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: helper)
+        fake_go.set(helper=_GO_LIST_HELPER)
         facts = _go_facts_within_deadline(repo, target_pkg / "zz.go")
         assert facts.degraded_modules == ()
 
     def test_a_go_overlay_lists_a_linked_folder_under_both_spellings_and_stops_at_loops(
-        self, tmp_path: Path
+        self, tmp_path: Path, fake_go: FakeGo
     ) -> None:
         # Issue #3814: a folder reached through two links appears under both
         # spellings, while a link looping onto its own ancestor chain ends.
@@ -1643,7 +1665,7 @@ class TestSpecialFiles:
         _link(repo / "a" / "to_b", str(repo / "b"), directory=True)
         _link(repo / "b" / "to_a", str(repo / "a"), directory=True)
 
-        found = set(go_frontend._special_files(repo))
+        found, _warnings = _special_files_listed(repo, fake_go)
 
         assert str(repo / "link_one" / "zz.go") in found
         assert str(repo / "link_two" / "zz.go") in found
@@ -1651,10 +1673,7 @@ class TestSpecialFiles:
         assert str(repo / "b" / "to_a" / "p.go") in found
 
     def test_a_link_to_root_is_capped_without_hiding_unlinked_or_sibling_pipes(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        records: list[tuple[str, str]],
+        self, tmp_path: Path, fake_go: FakeGo
     ) -> None:
         # Issue #3814: unlinked folders are listed first, and each linked
         # subtree is capped independently at GO_REPLACE_TARGET_MAX_ENTRIES with
@@ -1668,13 +1687,13 @@ class TestSpecialFiles:
         os.mkfifo(other / "linked.go")
         _link(repo / "a_to_root", "/", directory=True)
         _link(repo / "z_other", str(other), directory=True)
-        monkeypatch.setattr(cs, "GO_REPLACE_TARGET_MAX_ENTRIES", 5)
 
-        found = set(go_frontend._special_files(repo))
+        found, warnings = _special_files_listed(
+            repo, fake_go, limits={"listing_limit": 5}
+        )
 
         assert str(repo / "real" / "unlinked.go") in found
         assert str(repo / "z_other" / "linked.go") in found
-        warnings = [text for level, text in records if level == "WARNING"]
         assert any(str(repo / "a_to_root") in text for text in warnings)
 
     def test_a_pipe_among_the_rust_sources_is_never_read(
@@ -2287,6 +2306,10 @@ class TestOtherWalks:
     def test_the_go_helper_s_pipe_listing_goes_round_no_junction_loop(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # Python's listing: the junctions are emulated by patching the path
+        # helpers it calls, which the engine's listing does not.
+        from codebase_rag.parsers.go_frontend import frontend as go_frontend
+
         repo = tmp_path / "repo"
         loop = repo / "F" / "J1"
         loop.mkdir(parents=True)
