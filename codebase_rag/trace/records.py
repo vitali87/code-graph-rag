@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import constants as cs
+from ..utils.json_io import loads_json
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -103,7 +104,7 @@ def write_trace_file(
 
 def _parse_header(trace_path: Path, line: str) -> TraceHeader:
     try:
-        raw = json.loads(line)
+        raw = loads_json(line)
     except json.JSONDecodeError as e:
         raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path)) from e
     if not isinstance(raw, dict) or raw.get(cs.TRACE_KEY_KIND) != cs.TRACE_KIND_HEADER:
@@ -141,7 +142,7 @@ def _parse_header(trace_path: Path, line: str) -> TraceHeader:
 
 def _parse_record(trace_path: Path, line_no: int, line: str) -> CallRecord:
     try:
-        raw = json.loads(line)
+        raw = loads_json(line)
     except json.JSONDecodeError as e:
         raise TraceFormatError(
             cs.TRACE_ERR_BAD_RECORD.format(path=trace_path, line=line_no)
@@ -225,16 +226,29 @@ def read_bounded_trace_text(trace_path: Path, max_bytes: int | None = None) -> s
 
 def read_trace_file(trace_path: Path) -> tuple[TraceHeader, Iterator[CallRecord]]:
     """Parse a trace file, returning its header and a lazy record iterator."""
-    with trace_path.open("r", encoding="utf-8") as fh:
+    # Lines are read as bytes and decoded one at a time: a text-mode read
+    # decodes a whole buffered chunk, so a bad byte further on would fail the
+    # header, and a UnicodeDecodeError is not a TraceFormatError.
+    with trace_path.open("rb") as fh:
         first = fh.readline()
-    if not first.strip():
+    try:
+        first_text = first.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path)) from e
+    if not first_text.strip():
         raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path))
-    header = _parse_header(trace_path, first)
+    header = _parse_header(trace_path, first_text)
 
     def _records() -> Iterator[CallRecord]:
-        with trace_path.open("r", encoding="utf-8") as fh:
+        with trace_path.open("rb") as fh:
             fh.readline()
-            for line_no, line in enumerate(fh, start=2):
+            for line_no, raw_line in enumerate(fh, start=2):
+                try:
+                    line = raw_line.decode("utf-8")
+                except UnicodeDecodeError as e:
+                    raise TraceFormatError(
+                        cs.TRACE_ERR_BAD_RECORD.format(path=trace_path, line=line_no)
+                    ) from e
                 if line.strip():
                     yield _parse_record(trace_path, line_no, line)
 

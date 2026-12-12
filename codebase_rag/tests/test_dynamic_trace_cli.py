@@ -376,3 +376,13 @@ def test_ingest_command_fails_cleanly_on_malformed_trace(tmp_path, monkeypatch):
 
     assert result.exit_code == 1
     assert "header" in result.output.lower()
+
+
+def test_convert_command_fails_cleanly_on_deeply_nested_json(tmp_path):
+    profile_path = tmp_path / "deep.json"
+    profile_path.write_text("[" * 100000 + "]" * 100000)
+
+    result = CliRunner().invoke(cli, ["convert", str(profile_path)])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)

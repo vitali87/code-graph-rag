@@ -193,3 +193,39 @@ def test_lua_language_tag_constant():
     assert trace_constants.TRACE_LANGUAGE_DART == "dart"
     assert trace_constants.TRACE_LANGUAGE_RUST == "rust"
     assert trace_constants.TRACE_LANGUAGE_CPP == "cpp"
+
+
+def test_non_utf8_trace_file_is_a_format_error(tmp_path):
+    trace_path = tmp_path / "trace.jsonl"
+    trace_path.write_bytes(_header_line().encode("utf-16"))
+
+    with pytest.raises(TraceFormatError):
+        read_trace_file(trace_path)
+
+
+def test_non_utf8_record_line_is_a_format_error(tmp_path):
+    trace_path = tmp_path / "trace.jsonl"
+    trace_path.write_bytes(_header_line().encode() + b"\n\xff\xfe\n")
+
+    _header, records = read_trace_file(trace_path)
+
+    with pytest.raises(TraceFormatError) as excinfo:
+        list(records)
+    assert "line 2" in str(excinfo.value)
+
+
+def test_deeply_nested_header_is_a_format_error(tmp_path):
+    trace_path = _write_raw(tmp_path, "[" * 100000 + "]" * 100000)
+
+    with pytest.raises(TraceFormatError):
+        read_trace_file(trace_path)
+
+
+def test_deeply_nested_record_line_is_a_format_error(tmp_path):
+    _header, records = read_trace_file(
+        _write_raw(tmp_path, _header_line(), "[" * 100000 + "]" * 100000)
+    )
+
+    with pytest.raises(TraceFormatError) as excinfo:
+        list(records)
+    assert "line 2" in str(excinfo.value)
