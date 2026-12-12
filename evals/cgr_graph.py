@@ -2530,12 +2530,9 @@ class _StatefulIngestor:
                     if node is not None:
                         node[cs.KEY_UNRESOLVED_REFERENCES] = []
             case cs.CYPHER_SET_UNRESOLVED_REFERENCES:
-                # One module's list, replaced so a resolved name leaves it.
-                qn = params.get(cs.KEY_QN) if params else None
-                names = params.get(cs.CYPHER_PARAM_NAMES) if params else None
-                node = self.nodes.get((_MODULE_LABEL, qn))
-                if node is not None and isinstance(names, list):
-                    node[cs.KEY_UNRESOLVED_REFERENCES] = list(names)
+                # Each module's list, its names joined by `$separator` and
+                # split again, replaced so a resolved name leaves it.
+                self._set_unresolved_references(params or {})
             case cs.CYPHER_DELETE_MODULE:
                 self._delete_module_subtree(
                     path,
@@ -3372,6 +3369,21 @@ class _StatefulIngestor:
         self._delete_owned(
             self._module_subtree(path, project_name, project_prefix, nested_projects)
         )
+
+    def _set_unresolved_references(self, params: PropertyDict) -> None:
+        qns = params.get(cs.KEY_QNS)
+        joined = params.get(cs.CYPHER_PARAM_NAMES)
+        separator = params.get(cs.CYPHER_PARAM_SEPARATOR)
+        if not (
+            isinstance(qns, list)
+            and isinstance(joined, list)
+            and isinstance(separator, str)
+        ):
+            return
+        for qn, names in zip(qns, joined, strict=False):
+            node = self.nodes.get((_MODULE_LABEL, qn))
+            if node is not None:
+                node[cs.KEY_UNRESOLVED_REFERENCES] = names.split(separator)
 
     def _delete_module_subtrees(self, params: PropertyDict) -> None:
         # Mirrors CYPHER_DELETE_MODULES: CYPHER_DELETE_MODULE's subtree at

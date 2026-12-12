@@ -1919,6 +1919,17 @@ def _prefix_test(module_qn_prefixes: Collection[str]) -> Callable[[str], bool]:
     return lambda qn: qn in exact or qn.startswith(dotted)
 
 
+def _absent_character(texts: Iterable[str]) -> str:
+    """A character none of `texts` holds, to join them by and split them
+    again: a control character first, else one from the private use area."""
+    used = {character for text in texts for character in text}
+    return next(
+        character
+        for code in itertools.chain(range(0x1F, 0, -1), itertools.count(0xE000))
+        if (character := chr(code)) not in used
+    )
+
+
 class _ForeignQns:
     """The qns a re-parsed file's sweep leaves to others: each a span of a
     module it does not touch records, read off the span map's index when
@@ -7776,8 +7787,8 @@ class GraphUpdater:
         #1568). A property SET rather than a second node write: a node write
         carrying two keys reads as the whole node to every store that does
         not merge. Flushed first so the Module nodes of a first build exist
-        to match; the modules with nothing recorded (most) are cleared in
-        one statement, the rest set one by one. A store that takes no query
+        to match; the modules with nothing recorded are cleared in one
+        statement, and the rest set in another. A store that takes no query
         but can update a node it holds (the protobuf index) has the list set
         in place, or the exported field stays empty (#3206); any other store
         is left as it was, which reads as "nothing waited"."""
@@ -7810,10 +7821,19 @@ class GraphUpdater:
                 self.ingestor.execute_write(
                     cs.CYPHER_CLEAR_UNRESOLVED_REFERENCES, {cs.KEY_QNS: cleared}
                 )
-            for module_qn, names in pending:
+            if pending:
+                separator = _absent_character(
+                    name for _qn, names in pending for name in names
+                )
                 self.ingestor.execute_write(
                     cs.CYPHER_SET_UNRESOLVED_REFERENCES,
-                    {cs.KEY_QN: module_qn, cs.CYPHER_PARAM_NAMES: names},
+                    {
+                        cs.KEY_QNS: [qn for qn, _names in pending],
+                        cs.CYPHER_PARAM_NAMES: [
+                            separator.join(names) for _qn, names in pending
+                        ],
+                        cs.CYPHER_PARAM_SEPARATOR: separator,
+                    },
                 )
         except Exception:
             logger.warning(ls.PRUNE_QUERY_FAILED, label="unresolved references write")

@@ -1770,15 +1770,21 @@ CYPHER_PARAM_PREFIXES = "prefixes"
 # SET, not merge, so a name that now resolves is gone from the list (issue
 # #1568); after a flush, so the Module nodes of a first build exist to
 # match. Two shapes because a parameter value is a scalar or a list of
-# strings: the modules with nothing unresolved (most of them) in one
-# statement, and one statement per module that recorded names.
+# strings: the modules with nothing unresolved in one statement, and those
+# that recorded names in another, each module's names joined into one
+# string by a `$separator` none of them holds, which its row splits again.
+# One statement a module cost a compile and a commit each on the embedded
+# store, for the 1,526 of golang/tools' 2,049 modules that hold one.
 CYPHER_CLEAR_UNRESOLVED_REFERENCES = (
     "UNWIND $qns AS qn MATCH (m:Module {qualified_name: qn}) "
     "SET m.unresolved_references = []"
 )
 CYPHER_SET_UNRESOLVED_REFERENCES = (
-    "MATCH (m:Module {qualified_name: $qn}) SET m.unresolved_references = $names"
+    "UNWIND range(0, size($qns) - 1) AS i "
+    "MATCH (m:Module {qualified_name: $qns[i]}) "
+    "SET m.unresolved_references = split($names[i], $separator)"
 )
+CYPHER_PARAM_SEPARATOR = "separator"
 CYPHER_ALL_INHERITS = (
     "MATCH (child)-[r:INHERITS]->(base) "
     "WHERE child.qualified_name IS NOT NULL AND base.qualified_name IS NOT NULL "
