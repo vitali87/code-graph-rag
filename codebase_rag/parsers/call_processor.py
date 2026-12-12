@@ -13172,10 +13172,13 @@ class CallProcessor:
             module_qn is not None
             and (loc := self._recorded_caller(arg_node, module_qn)) is not None
         ):
+            # The label the definition pass wrote: a class field holding an
+            # arrow (`static create = () => ...`) is a Method, and an edge
+            # naming it a Function was dropped for want of that node.
             ensure_rel(
                 source_spec,
                 rel_type,
-                (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, loc.qualified_name),
+                (loc.label, cs.KEY_QUALIFIED_NAME, loc.qualified_name),
             )
             return
         self._emit_inline_ref_candidates(
@@ -13229,19 +13232,24 @@ class CallProcessor:
         ensure_rel,
         rel_type: cs.RelationshipType,
     ) -> None:
-        # Only a name the definition pass registered gets an edge, each of its
-        # duplicate variants included, so an over-collected candidate costs a
-        # lookup and never a dangling relationship.
+        # Only a function or method the definition pass registered gets an
+        # edge, each of its duplicate variants included, under the label it
+        # was written with, so an over-collected candidate costs a lookup and
+        # never a dangling relationship.
         registry = self._resolver.function_registry
         for candidate in candidates:
             for target_qn in registry.variants(candidate):
-                if registry.get(target_qn) is None:
-                    continue
-                ensure_rel(
-                    source_spec,
-                    rel_type,
-                    (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, target_qn),
-                )
+                match registry.get(target_qn):
+                    case NodeType.FUNCTION | NodeType.METHOD as kind:
+                        ensure_rel(
+                            source_spec,
+                            rel_type,
+                            (
+                                cs.NodeLabel(kind.value),
+                                cs.KEY_QUALIFIED_NAME,
+                                target_qn,
+                            ),
+                        )
 
     @staticmethod
     def _flow_scope_boundaries(lang_config: LanguageSpec) -> frozenset[str]:
