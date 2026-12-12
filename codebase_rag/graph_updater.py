@@ -8788,7 +8788,20 @@ class GraphUpdater:
     ) -> None:
         """Deregister every registry qn the removed file owns."""
         under = _prefix_test(module_qn_prefixes)
-        for qn in list(self.function_registry.keys()):
+        # Only a qn under one of the prefixes or among `owned_qns` can go: the
+        # registry's trie lists the first without reading every qn the
+        # project registered, which each of a large sync's re-parsed files
+        # did (issue #3781). Removing a qn leaves the same registry in any
+        # order.
+        registry = self.function_registry
+        candidates = {
+            qn
+            for prefix in module_qn_prefixes
+            for qn in registry.names_under(prefix)
+            if qn in registry and under(qn)
+        }
+        candidates.update(qn for qn in owned_qns if qn in registry)
+        for qn in sorted(candidates):
             matched_prefix = under(qn)
             if matched_prefix and qn not in owned_qns and owned_by_a_surviving_file(qn):
                 # Declared by a file that still exists; the prefix match is an

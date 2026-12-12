@@ -1024,6 +1024,21 @@ class FunctionRegistryTrie:
         node = self._navigate_to_prefix(prefix)
         return [] if node is None else self._collect_from_subtree(node)
 
+    def names_under(self, prefix: str) -> list[QualifiedName]:
+        """Every registered qn that is `prefix` or sits beneath it, read off
+        the trie: a part named like a dunder (`__init__`) is a child too,
+        which `find_with_prefix`'s walk passes over. An empty prefix names
+        every qn."""
+        node = self._navigate_to_prefix(prefix)
+        found: list[QualifiedName] = []
+        stack = [node] if node is not None else []
+        while stack:
+            current = stack.pop()
+            if isinstance(qualified_name := current.get(cs.TRIE_QN_KEY), str):
+                found.append(qualified_name)
+            stack.extend(child for child in current.values() if isinstance(child, dict))
+        return found
+
     def has_prefix(self, prefix: str) -> bool:
         """Whether anything is registered at or under `prefix`.
 
