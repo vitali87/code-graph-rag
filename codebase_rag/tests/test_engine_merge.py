@@ -951,6 +951,10 @@ class TestNamingByThePlan:
                 "stats/ipynb.py": SOURCES[".py"],
             },
         )
+        # As written, which on Windows has CRLF line ends.
+        on_disk = [
+            (repo / name).read_bytes() for name in ("analysis.ipynb", "stats.ipynb")
+        ]
         updater = _updater(repo, index_engine=GO_ON_RUST)
 
         updater.run()
@@ -964,7 +968,7 @@ class TestNamingByThePlan:
             "proj.stats.ipynb",
         ]
         assert checked.modules == []
-        assert sorted(read) == sorted([PYTHON_NOTEBOOK.encode(), R_NOTEBOOK.encode()])
+        assert sorted(read) == sorted(on_disk)
 
 
 def _shadowed_test_files() -> list[str]:
