@@ -1918,21 +1918,24 @@ type HeldNames = Vec<(String, String, usize, usize, Option<String>)>;
 
 /// A Go file as the callable-flow closure reads it, `FlowScan`'s fields in
 /// order: each function as `(name, parameters, invoked, forwards,
-/// returned)`, each forward as `(callee, position, parameter)`; the type
-/// names; the factories; each handed argument as `(callee, position,
-/// name)`; and the assigned locals.
+/// returned)`, each forward as `(callee, position, keyword, parameter)`;
+/// the type names; the factories; each handed argument as `(callee,
+/// position, keyword, name)`; and the assigned locals. A forward and a
+/// handed argument cross in the fields of Python's `_Forward` and
+/// `_Handed`, whose keyword no Go argument has, so each is made from its
+/// tuple as it is.
 type FlowScanTuple = (
     Vec<FlowFunctionTuple>,
     Vec<String>,
     Vec<String>,
-    Vec<(String, usize, Option<String>)>,
+    Vec<(String, usize, Option<String>, Option<String>)>,
     Vec<String>,
 );
 type FlowFunctionTuple = (
     String,
     Vec<String>,
     Vec<usize>,
-    Vec<(String, usize, usize)>,
+    Vec<(String, usize, Option<String>, usize)>,
     Vec<String>,
 );
 
@@ -1949,7 +1952,7 @@ fn flow_scan_tuple(found: FlowScan) -> FlowScanTuple {
                     function
                         .forwards
                         .into_iter()
-                        .map(|forward| (forward.callee, forward.position, forward.parameter))
+                        .map(|forward| (forward.callee, forward.position, None, forward.parameter))
                         .collect(),
                     function.returned,
                 )
@@ -1960,7 +1963,7 @@ fn flow_scan_tuple(found: FlowScan) -> FlowScanTuple {
         found
             .handed
             .into_iter()
-            .map(|handed| (handed.callee, handed.position, handed.name))
+            .map(|handed| (handed.callee, handed.position, None, handed.name))
             .collect(),
         found.assigned,
     )

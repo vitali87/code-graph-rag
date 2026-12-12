@@ -1033,17 +1033,18 @@ class GoLinkParts(NamedTuple):
 type GoCallRow = tuple[str, str, str, str, str, list[tuple[str, PropertyValue]]]
 # A Go file as the callable-flow closure reads it on the engine
 # (`go_engine.go_flow_scans`): each function as (name, parameters, invoked
-# positions, forwards as (callee, position, parameter), returned names); the
-# type names; the factories whose result its calls call; each argument a call
-# hands on as (callee, position, name or None); and the locals it assigns.
+# positions, forwards as (callee, position, keyword, parameter), returned
+# names); the type names; the factories whose result its calls call; each
+# argument a call hands on as (callee, position, keyword, name or None); and
+# the locals it assigns. No Go argument has a keyword.
 type GoFlowFunction = tuple[
-    str, list[str], list[int], list[tuple[str, int, int]], list[str]
+    str, list[str], list[int], list[tuple[str, int, None, int]], list[str]
 ]
 type GoFlowScan = tuple[
     list[GoFlowFunction],
     list[str],
     list[str],
-    list[tuple[str, int, str | None]],
+    list[tuple[str, int, None, str | None]],
     list[str],
 ]
 # What `resolve_function_call` answers for a Go call, with its verdict.

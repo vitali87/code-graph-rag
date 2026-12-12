@@ -357,29 +357,25 @@ def go_file_flow(scan: GoFlowScan) -> FileFlowFunctions:
     `FileFlowFunctions` reads it from the file's tree. No Go argument is a
     keyword, and Go returns no call's result the scan reads."""
     functions, classes, factories, handed, assigned = scan
+    # Each forward and handed argument crosses in its tuple's own fields, so
+    # it is made as it is: a sync reads tens of thousands of them.
     return FileFlowFunctions.read(
-        (
+        [
             _Function(
                 name,
                 tuple(parameters),
                 frozenset(invoked),
-                tuple(
-                    _Forward(callee, position, None, parameter)
-                    for callee, position, parameter in forwards
-                ),
+                tuple(map(_Forward._make, forwards)),
                 frozenset(returned),
                 frozenset(),
             )
             for name, parameters, invoked, forwards, returned in functions
-        ),
+        ],
         classes,
         cs.SupportedLanguage.GO,
         FileCalls(
             frozenset(factories),
-            tuple(
-                _Handed(callee, position, None, name)
-                for callee, position, name in handed
-            ),
+            tuple(map(_Handed._make, handed)),
             frozenset(assigned),
         ),
     )
