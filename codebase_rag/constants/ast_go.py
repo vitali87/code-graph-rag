@@ -1,7 +1,5 @@
 # Go tree-sitter node types.
 
-import re
-
 TS_GO_PACKAGE_CLAUSE = "package_clause"
 TS_GO_PACKAGE_IDENTIFIER = "package_identifier"
 TS_GO_TYPE_DECLARATION = "type_declaration"
@@ -26,9 +24,6 @@ TS_GO_VARIADIC_PARAMETER_DECLARATION = "variadic_parameter_declaration"
 # `f(xs...)`: a slice passed whole to a variadic parameter.
 TS_GO_VARIADIC_ARGUMENT = "variadic_argument"
 TS_GO_FUNC_LITERAL = "func_literal"
-# Every name a Go file writes, Unicode letters included: whether an edited
-# file still names a function it named as a value before (issue #3781).
-GO_WRITTEN_NAME = re.compile(r"\w+")
 # An import spec's path, and the quotes it is written in (`"fmt"`, or a raw
 # string).
 TS_GO_FIELD_PATH = "path"

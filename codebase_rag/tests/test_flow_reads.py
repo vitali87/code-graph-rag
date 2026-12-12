@@ -134,15 +134,6 @@ def test_what_a_file_reaches_is_named_outside_it(graph: QueryProtocol) -> None:
     assert reads.callee_names(["plugins.py", "registry.py"]) == []
 
 
-def test_what_a_file_names_as_a_value_is_each_function_it_hands_on(
-    graph: QueryProtocol,
-) -> None:
-    reads = _reads(graph)
-
-    assert reads.function_values("plugins.py") == {("plugins.py", "on_start")}
-    assert reads.function_values("registry.py") == set()
-
-
 def test_a_name_is_defined_by_the_files_holding_a_function_by_it(
     graph: QueryProtocol,
 ) -> None:
@@ -171,7 +162,6 @@ def test_each_table_is_read_once_however_many_lookups_it_answers(
     for holder in ("registry.py", "plugins.py", "reader.py"):
         reads.caller_rows([holder])
         reads.callee_names([holder])
-        reads.function_values(holder)
     for name in ("run_callback", "describe", "show"):
         reads.definitions([name])
         reads.callable_names([name])
@@ -180,7 +170,6 @@ def test_each_table_is_read_once_however_many_lookups_it_answers(
         [
             cs.CYPHER_FLOW_NODES,
             cs.CYPHER_FLOW_REFERENCES,
-            cs.CYPHER_FLOW_FUNCTION_VALUES,
             cs.CYPHER_FLOW_DEFINITIONS,
             cs.CYPHER_FLOW_CALLABLES,
         ]
@@ -212,20 +201,27 @@ def test_an_edited_go_files_functions_and_its_callbacks_receivers_are_read(
     root = temp_repo / _PROJECT
     root.mkdir()
     params: PropertyDict = {cs.KEY_PROJECT_PREFIX: f"{_PROJECT}."}
+    at_q = {**params, cs.CYPHER_PARAM_PATHS: ["q/q.go"]}
     with _graph(kind, root, _GO_FILES) as store:
-        hashes = store.fetch_all(
-            cs.CYPHER_FLOW_ANCHOR_HASHES, {**params, cs.CYPHER_PARAM_PATHS: ["q/q.go"]}
-        )
+        functions = store.fetch_all(cs.CYPHER_FLOW_GO_FUNCTIONS, at_q)
+        values = store.fetch_all(cs.CYPHER_FLOW_GO_FUNCTION_VALUES, at_q)
         receivers = store.fetch_all(
             cs.CYPHER_FLOW_CALLBACK_RECEIVERS,
             {**params, cs.CYPHER_PARAM_PATHS: ["p/p.go"]},
         )
 
-    assert sorted(row[cs.KEY_PATH] for row in hashes) == ["q/q.go", "q/q.go"]
+    assert sorted(
+        (row[cs.KEY_PATH], row[cs.KEY_QUALIFIED_NAME], row[cs.KEY_NAME])
+        for row in functions
+    ) == [("q/q.go", "proj.q.q.Main", "Main"), ("q/q.go", "proj.q.q.Other", "Other")]
     assert all(
         str(row[cs.KEY_ANCHOR_HASH]).startswith(cs.ANCHOR_HASH_VERSION)
-        for row in hashes
+        for row in functions
     )
+    assert [
+        (row[cs.KEY_CALLER_QN], row[cs.KEY_TARGET_PATH], row[cs.KEY_TARGET_NAME])
+        for row in values
+    ] == [("proj.q.q.Main", "p/p.go", "A")]
     assert [
         (row[cs.KEY_CALLER_PATH], row[cs.KEY_TARGET_PATH], row[cs.KEY_TARGET_NAME])
         for row in receivers

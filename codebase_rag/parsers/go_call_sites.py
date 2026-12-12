@@ -1,4 +1,4 @@
-"""The arguments an edit of a Go file may hand a receiver anew (issue #3781).
+"""What an edit of a Go file may have moved at its call sites (issue #3781).
 
 A flow edge `Apply -> A` starts in the file defining Apply, which invokes
 its parameter, and is written from the walk of the file whose call hands `A`
@@ -6,87 +6,115 @@ on. An edit of that call handing Apply another function moves the edge, and
 Apply's file must walk with it. Python's and JS/TS's interface fingerprints
 say when an edit can have; Go has none, and taking every Go edit as one
 re-parsed half of golang/tools for a comment. The graph keeps what each of
-the file's functions was before the edit, its `anchor_hash`: its code with
-comments and layout left out. A call in a function keeping its hash hands on
-what it did, so only the calls of the functions whose hash moved are read.
+the file's functions was before the edit: its `anchor_hash`, its code with
+comments and layout left out, and the functions its code named as values
+(its REFERENCES edges, a function literal's in the function holding it). So
+only the functions whose hash moved are read (`read_go_edit`).
 
-Of their arguments, those the call pass can bind as a function of the
-project, read without types: a bare name the function does not bind itself
-(a parameter or local holds no function of the project), or a member of a
-project package the file imports (`p.A`). Not a member of any other value,
-as a field reads as a method value does and field names are method names
-everywhere (`x.Name`). Nor any argument of a call into a package outside the
-project: the closure finds a receiver by its name alone, and the project's
-own `Errorf` forwards its arguments on to every logger it has, where
-`fmt.Errorf` invokes none.
+Each such function's calls bring in the receivers of every function of the
+project they hand on (`handed_functions`), whatever the function handed
+before: what the graph says it named cannot tell a callback from a name the
+call pass resolved past a local of the same name, and a callback hidden so
+would keep its old edge. About 1.5% of golang/tools' functions hand one
+on, so a body edit elsewhere brings in nothing. A function of
+another file a changed function named and no longer names brings in the
+receivers holding a flow edge into it (`dropped_values`): its callback may
+be gone.
+
+A function is known by its package and name, as the call pass binds it: a
+bare name no scope around the call binds (`binds_locally`: a parameter or
+local holds no function of the project) is its own package's, and a member
+of a project package the file imports is that package's, whatever the file
+calls the import. Not a member of any other value, as a field reads as a
+method value does and field names are method names everywhere (`x.Name`).
+Nor any argument of a call into a package outside the project: the closure
+finds a receiver by its name alone, and the project's own `Errorf` forwards
+its arguments on to every logger it has, where `fmt.Errorf` invokes none.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from pathlib import PurePosixPath
 from typing import NamedTuple
 
 from tree_sitter import Node
 
 from .. import constants as cs
 from .anchor_hash import anchor_hash
+from .go.utils import binds_locally
 from .utils import safe_decode_text
 
 _DECLARATIONS = frozenset({cs.TS_GO_FUNCTION_DECLARATION, cs.TS_GO_METHOD_DECLARATION})
-# Where a function binds names of its own: each declaration's names, and the
-# field holding what a statement declares.
-_DECLARING = frozenset(
-    {
-        cs.TS_GO_PARAMETER_DECLARATION,
-        cs.TS_GO_VARIADIC_PARAMETER_DECLARATION,
-        cs.TS_GO_VAR_SPEC,
-        cs.TS_GO_CONST_SPEC,
-    }
-)
-_DECLARED_IN = {
-    cs.TS_GO_SHORT_VAR_DECLARATION: cs.FIELD_LEFT,
-    cs.TS_GO_RANGE_CLAUSE: cs.FIELD_LEFT,
-    cs.TS_GO_RECEIVE_STATEMENT: cs.FIELD_LEFT,
-    cs.TS_GO_TYPE_SWITCH_STATEMENT: cs.FIELD_ALIAS,
-}
+_NAMES = frozenset({cs.TS_GO_IDENTIFIER, cs.TS_GO_FIELD_IDENTIFIER})
 
 
-class MovedArgument(NamedTuple):
-    # An argument of a call in a function whose code moved: the callee by its
-    # simple name, the argument's position, the function it names, and
-    # whether it names it bare, as a function of the file's own package.
+class HandedValue(NamedTuple):
+    # A function of the project a call hands on: the callee by its simple
+    # name, the argument's position, and the function by the dotted
+    # directory of its package and its name.
     callee: str
     position: int
+    package: str
     name: str
-    bare: bool
 
 
-def moved_arguments(
-    root: Node, old_hashes: Collection[str], in_project: Callable[[str], bool]
-) -> tuple[MovedArgument, ...]:
-    """The arguments that may name a function, of the calls in the file's
-    top-level functions and methods whose `anchor_hash` is not among
-    `old_hashes`, those of its functions before the edit. `in_project` says
-    whether an import path is a package of the project."""
-    imports = _imported_packages(root, in_project)
-    found: list[MovedArgument] = []
+class ChangedFunction(NamedTuple):
+    # A top-level function or method of the edited file whose code moved: its
+    # name, the functions its calls hand on, and each name it writes with the
+    # packages it writes it through (None for a bare name, a member of a
+    # value or of a package outside the project, which the graph may have
+    # resolved to any function by that name).
+    name: str
+    handed: tuple[HandedValue, ...]
+    written: Mapping[str, frozenset[str | None]]
+
+    def still_names(self, package: str, name: str) -> bool:
+        """Whether the function may still name `package`'s function `name`:
+        it writes the name other than as a member of another project
+        package."""
+        through = self.written.get(name, frozenset())
+        return None in through or package in through
+
+
+class GoFileEdit(NamedTuple):
+    # The anchor hashes of the edited file's top-level functions and
+    # methods, and those whose hash the graph did not hold.
+    hashes: frozenset[str]
+    changed: tuple[ChangedFunction, ...]
+
+
+def read_go_edit(
+    root: Node,
+    old_hashes: Collection[str],
+    own_package: str,
+    package_of: Callable[[str], str | None],
+) -> GoFileEdit:
+    """The edited file at `root` against `old_hashes`, its functions' anchor
+    hashes before the edit. `own_package` is the dotted directory of the
+    file's package, and `package_of` gives that of an import path, or None
+    for a package outside the project."""
+    imports = _imported_packages(root, package_of)
+    hashes: set[str] = set()
+    changed: list[ChangedFunction] = []
     for declaration in root.named_children:
-        if declaration.type not in _DECLARATIONS or (
-            anchor_hash(declaration) in old_hashes
-        ):
+        if declaration.type not in _DECLARATIONS:
             continue
-        bound = _bound_names(declaration)
-        for call in _calls(declaration):
-            found.extend(_call_arguments(call, imports, bound))
-    return tuple(found)
+        hashes.add(digest := anchor_hash(declaration))
+        name_node = declaration.child_by_field_name(cs.FIELD_NAME)
+        if digest in old_hashes or not (name := safe_decode_text(name_node)):
+            continue
+        reader = _Reader(declaration, imports, own_package)
+        changed.append(ChangedFunction(name, reader.handed(), reader.written()))
+    return GoFileEdit(frozenset(hashes), tuple(changed))
 
 
 def _imported_packages(
-    root: Node, in_project: Callable[[str], bool]
-) -> dict[str, bool]:
-    """Each name the file imports a package by, and whether the package is
-    the project's."""
-    packages: dict[str, bool] = {}
+    root: Node, package_of: Callable[[str], str | None]
+) -> dict[str, str | None]:
+    """Each name the file imports a package by, with the package's dotted
+    directory, None for one outside the project."""
+    packages: dict[str, str | None] = {}
     for spec in _nodes(root, frozenset({cs.TS_IMPORT_SPEC})):
         path_node = spec.child_by_field_name(cs.TS_GO_FIELD_PATH)
         if path_node is None or not (
@@ -101,37 +129,102 @@ def _imported_packages(
             else path.rpartition(cs.SEPARATOR_SLASH)[2]
         )
         if name:
-            packages[name] = in_project(path)
+            packages[name] = package_of(path)
     return packages
 
 
-def _bound_names(declaration: Node) -> frozenset[str]:
-    """Every name `declaration` binds itself, anywhere in it: what it hands
-    on by such a name is its own value, not the project's function by that
-    name."""
-    names: set[str] = set()
-    for node in _nodes(declaration, frozenset({*_DECLARING, *_DECLARED_IN})):
-        field = _DECLARED_IN.get(node.type)
-        held = node.child_by_field_name(field) if field else node
-        if held is not None:
-            names.update(_identifiers(held))
-    return frozenset(names)
+class _Reader:
+    """One changed function's calls and names, each read in the scope it is
+    written in."""
 
+    __slots__ = ("_declaration", "_imports", "_own")
 
-def _identifiers(node: Node) -> Iterator[str]:
-    # The names a declaration lists: its own identifier children, or those of
-    # the expression list it declares, or the identifier it is.
-    if node.type == cs.TS_GO_IDENTIFIER:
-        if text := safe_decode_text(node):
-            yield text
-        return
-    for child in node.named_children:
-        if child.type == cs.TS_GO_IDENTIFIER and (text := safe_decode_text(child)):
-            yield text
+    def __init__(
+        self,
+        declaration: Node,
+        imports: Mapping[str, str | None],
+        own_package: str,
+    ) -> None:
+        self._declaration = declaration
+        self._imports = imports
+        self._own = own_package
 
+    def handed(self) -> tuple[HandedValue, ...]:
+        found: list[HandedValue] = []
+        for call in _nodes(self._declaration, frozenset({cs.TS_GO_CALL_EXPRESSION})):
+            found.extend(self._call_values(call))
+        return tuple(found)
 
-def _calls(declaration: Node) -> Iterator[Node]:
-    return _nodes(declaration, frozenset({cs.TS_GO_CALL_EXPRESSION}))
+    def written(self) -> dict[str, frozenset[str | None]]:
+        through: dict[str, set[str | None]] = {}
+        for node in _nodes(self._declaration, _NAMES):
+            if name := safe_decode_text(node):
+                through.setdefault(name, set()).add(self._written_through(node))
+        return {name: frozenset(packages) for name, packages in through.items()}
+
+    def _written_through(self, node: Node) -> str | None:
+        # The project package a member is written through (`p.A`), None for
+        # anything else.
+        parent = node.parent
+        if (
+            parent is None
+            or parent.type != cs.TS_GO_SELECTOR_EXPRESSION
+            or parent.child_by_field_name(cs.TS_GO_FIELD_FIELD) != node
+        ):
+            return None
+        return self._package(parent)
+
+    def _call_values(self, call: Node) -> list[HandedValue]:
+        callee = call.child_by_field_name(cs.FIELD_FUNCTION)
+        arguments = call.child_by_field_name(cs.FIELD_ARGUMENTS)
+        if callee is None or arguments is None or self._outside(callee):
+            return []
+        if not (callee_name := _member_name(callee)):
+            return []
+        found: list[HandedValue] = []
+        # Counted as the call pass counts them (`callable_flow_scope._arguments`):
+        # among the argument list's named children, a comment included.
+        for position, argument in enumerate(arguments.named_children):
+            if (value := self._value(argument)) is not None:
+                found.append(HandedValue(callee_name, position, *value))
+        return found
+
+    def _value(self, argument: Node) -> tuple[str, str] | None:
+        """The package and name of the project function `argument` names."""
+        if argument.type == cs.TS_GO_IDENTIFIER:
+            name = safe_decode_text(argument)
+            if name and not binds_locally(argument, name):
+                return self._own, name
+            return None
+        package = self._package(argument)
+        member = _member_name(argument)
+        return (package, member) if package is not None and member else None
+
+    def _package(self, selector: Node) -> str | None:
+        """The project package a member is read from (`pkg.Name`)."""
+        operand = selector.child_by_field_name(cs.FIELD_OPERAND)
+        if selector.type != cs.TS_GO_SELECTOR_EXPRESSION or operand is None:
+            return None
+        if operand.type != cs.TS_GO_IDENTIFIER or not (
+            alias := safe_decode_text(operand)
+        ):
+            return None
+        if binds_locally(operand, alias):
+            return None
+        return self._imports.get(alias)
+
+    def _outside(self, callee: Node) -> bool:
+        # A call into a package outside the project (`fmt.Errorf`).
+        if callee.type != cs.TS_GO_SELECTOR_EXPRESSION:
+            return False
+        operand = callee.child_by_field_name(cs.FIELD_OPERAND)
+        alias = safe_decode_text(operand) if operand is not None else None
+        return (
+            alias is not None
+            and alias in self._imports
+            and self._imports[alias] is None
+            and not binds_locally(callee, alias)
+        )
 
 
 def _nodes(root: Node, types: frozenset[str]) -> Iterator[Node]:
@@ -143,39 +236,6 @@ def _nodes(root: Node, types: frozenset[str]) -> Iterator[Node]:
         stack.extend(node.named_children)
 
 
-def _call_arguments(
-    call: Node, imports: Mapping[str, bool], bound: Collection[str]
-) -> list[MovedArgument]:
-    callee = call.child_by_field_name(cs.FIELD_FUNCTION)
-    arguments = call.child_by_field_name(cs.FIELD_ARGUMENTS)
-    if callee is None or arguments is None or _package_of(callee, imports) is False:
-        return []
-    if not (name := _member_name(callee)):
-        return []
-    found: list[MovedArgument] = []
-    # Counted as the call pass counts them (`callable_flow_scope._arguments`):
-    # among the argument list's named children, a comment included.
-    for position, argument in enumerate(arguments.named_children):
-        if argument.type == cs.TS_GO_IDENTIFIER:
-            text = safe_decode_text(argument)
-            if text and text not in bound:
-                found.append(MovedArgument(name, position, text, True))
-        elif _package_of(argument, imports) and (member := _member_name(argument)):
-            found.append(MovedArgument(name, position, member, False))
-    return found
-
-
-def _package_of(node: Node, imports: Mapping[str, bool]) -> bool | None:
-    """For a member of an imported package (`pkg.Name`), whether the package
-    is the project's; None for anything else."""
-    if node.type != cs.TS_GO_SELECTOR_EXPRESSION:
-        return None
-    operand = node.child_by_field_name(cs.FIELD_OPERAND)
-    if operand is None or operand.type != cs.TS_GO_IDENTIFIER:
-        return None
-    return imports.get(safe_decode_text(operand) or "")
-
-
 def _member_name(node: Node) -> str | None:
     # The simple name a callee or argument is written with: `Apply`, or the
     # member of `p.Apply`.
@@ -185,19 +245,52 @@ def _member_name(node: Node) -> str | None:
     return safe_decode_text(node) if node.type == cs.TS_GO_IDENTIFIER else None
 
 
+class GoFunctionBefore(NamedTuple):
+    # A function or method of the edited file as the graph held it: its name,
+    # its anchor hash, and the functions it named as values, as (path, name).
+    name: str
+    anchor_hash: str
+    values: frozenset[tuple[str, str]]
+
+
+def package_dir(path: str) -> str:
+    """The dotted directory of the package holding the file at `path`, as
+    `resolve_go_import_path` names a project import's."""
+    return cs.SEPARATOR_DOT.join(PurePosixPath(path).parent.parts)
+
+
+def handed_functions(
+    edit: GoFileEdit, defined: Collection[tuple[str, str]]
+) -> list[HandedValue]:
+    """The functions the edited file's changed functions hand on that the
+    project defines (`defined`, as (package, name))."""
+    return [
+        value
+        for function in edit.changed
+        for value in function.handed
+        if (value.package, value.name) in defined
+    ]
+
+
 def dropped_values(
-    key: str, source: bytes, values: Iterable[tuple[str, str]]
-) -> frozenset[tuple[str, str]]:
-    """Of the functions the file at `key` named as values before its edit
-    (`values`, as (path, name), from its old REFERENCES edges), those of
-    other files whose name it no longer writes, now `source`: a callback it
-    handed may be gone, and a receiver's edge to it with it. A name still
-    written anywhere, if only in a comment, is taken as still named. A
-    function of its own file needs no rule: an edge into it is an edge into
-    the re-parsed file, and the rules for those bring its receiver in."""
-    foreign = {(path, name) for path, name in values if path != key}
-    if not foreign:
-        return frozenset()
-    text = source.decode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_REPLACE)
-    written = set(cs.GO_WRITTEN_NAME.findall(text))
-    return frozenset((path, name) for path, name in foreign if name not in written)
+    key: str, edit: GoFileEdit, before: Iterable[GoFunctionBefore]
+) -> set[tuple[str, str]]:
+    """The functions of other files, as (path, name), that a function of the
+    file at `key` named as a value before its edit and no longer may: its
+    code moved, and the function by its name, if any is left, no longer
+    writes the name but as a member of another package. A receiver's edge
+    to such a callback may be gone. A function of the file's own needs no
+    rule: an edge into it is an edge into the re-parsed file, and the rules
+    for those bring its receiver in."""
+    dropped: set[tuple[str, str]] = set()
+    for function in before:
+        if function.anchor_hash in edit.hashes:
+            continue
+        now = [later for later in edit.changed if later.name == function.name]
+        dropped.update(
+            (path, name)
+            for path, name in function.values
+            if path != key
+            and not any(later.still_names(package_dir(path), name) for later in now)
+        )
+    return dropped

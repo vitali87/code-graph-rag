@@ -36,7 +36,7 @@ from tree_sitter import Node
 from .. import constants as cs
 from ..language_spec import LANGUAGE_SPECS
 from ..types_defs import GoFlowScan, ResultRow
-from .go_call_sites import MovedArgument
+from .go_call_sites import HandedValue
 from .handlers import get_handler
 from .utils import (
     callable_parameter_indices,
@@ -644,7 +644,7 @@ class FlowCallees:
         edited: bool,
         changed: bool,
         functions: Collection[str],
-        moved: Iterable[MovedArgument] = (),
+        moved: Iterable[HandedValue] = (),
     ) -> None:
         """Note a file the re-parse walks. Its closure calls always need
         their factories. When it is `edited`, each callee it hands a local
@@ -653,9 +653,9 @@ class FlowCallees:
         fingerprint sees, a new file), each callee it hands a function to
         does: one written in place, or a name among `functions` (the names
         the project defines). An edited file with no fingerprint gives the
-        arguments that may hand a function on anew instead (`moved`,
-        `go_call_sites`), and the callee of each naming one among
-        `functions` needs walking."""
+        functions the functions whose code moved hand on instead (`moved`,
+        `go_call_sites`), and the callee of each one among `functions`
+        needs walking."""
         if key in self._seen:
             return
         self._seen.add(key)

@@ -187,26 +187,16 @@ _CALLBACK_CHANGED: Corner = (
     },
     {"c/c.go": _CALLER_OF_RUN.replace("h.Old", "h.New")},
 )
-# c.go swaps what its two calls hand on. Main's code moved, but it still
-# writes both functions and its old edges named both as values, so nothing
-# says a callback moved, and Run's file does not re-parse (`go_call_sites`).
-_CALLER_OF_BOTH = _CALLER_OF_RUN.replace(
-    "it.Run(h.Old)", "it.Run(h.Old) + it.Keep(h.New)"
+# c.go hands Run another function at package level, where no function's
+# code moves: nothing says a callback moved, and Run's file does not
+# re-parse (`go_call_sites`).
+_PACKAGE_LEVEL_CALLER = (
+    'package c\n\nimport (\n\t"example.com/m/h"\n\t"example.com/m/it"\n)\n\n'
+    "var X = it.Run(h.Old)\n"
 )
-_CALLBACKS_SWAPPED: Corner = (
-    {
-        **_CALLBACK_CHANGED[0],
-        "it/it.go": (
-            _CALLBACK_CHANGED[0]["it/it.go"]
-            + "\nfunc Keep(fn func() int) int { return 0 }\n"
-        ),
-        "c/c.go": _CALLER_OF_BOTH,
-    },
-    {
-        "c/c.go": _CALLER_OF_BOTH.replace(
-            "it.Run(h.Old) + it.Keep(h.New)", "it.Run(h.New) + it.Keep(h.Old)"
-        )
-    },
+_CALLBACK_AT_PACKAGE_LEVEL: Corner = (
+    {**_CALLBACK_CHANGED[0], "c/c.go": _PACKAGE_LEVEL_CALLER},
+    {"c/c.go": _PACKAGE_LEVEL_CALLER.replace("h.Old", "h.New")},
 )
 
 
@@ -721,11 +711,11 @@ class TestASyncIsPythons:
         _assert_engines_agree(python, rust)
 
     def test_a_callback_no_rule_sees_change_is_pythons(self, tmp_path: Path) -> None:
-        # Run's file does not re-parse (`_CALLBACKS_SWAPPED`). Python's
+        # Run's file does not re-parse (`_CALLBACK_AT_PACKAGE_LEVEL`). Python's
         # registry then knows none of Run's invoked parameters and writes no
         # edge from it. The engine's index reads every file, and without the
         # guard in calls/flow.rs it wrote a second `Run -> New` with no site.
-        files, edit = _CALLBACKS_SWAPPED
+        files, edit = _CALLBACK_AT_PACKAGE_LEVEL
         repo = _repo(tmp_path / "repo", files)
         python, rust = _synced(repo, tmp_path)
 
@@ -740,10 +730,10 @@ class TestASyncIsPythons:
         self, tmp_path: Path
     ) -> None:
         # Go has no interface fingerprint, so c.go's edit is read against
-        # what the graph kept of it (`go_call_sites`): it hands on h.New,
-        # which its old edges never named, and no longer writes h.Old, so
-        # Run's file re-parses and trades its edge to Old for the one to New
-        # a fresh index writes (test_incremental_flow_derivations.py,
+        # what the graph kept of it (`go_call_sites`): Main's code moved and
+        # hands on h.New, and no longer names h.Old, so Run's file re-parses
+        # and trades its edge to Old for the one to New a fresh index writes
+        # (test_incremental_flow_derivations.py,
         # `test_a_go_call_site_handing_on_another_function_resyncs_its_receiver`).
         files, edit = _CALLBACK_CHANGED
         repo = _repo(tmp_path / "repo", files)

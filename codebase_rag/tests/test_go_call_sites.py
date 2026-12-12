@@ -3,10 +3,10 @@
 
 Go has no interface fingerprint, so a sync reads an edited Go file against
 what the graph kept of it: each function's anchor hash, and the functions
-its code named as values. Only the calls of a function whose code moved are
-read, and of their arguments only those that can name a function of the
-project; a function of another file the file no longer writes may have been
-a callback it handed on.
+each one named as values. Only the functions whose code moved are read, and
+of their calls' arguments only those naming a function of the project, by
+its package and name; a function of another file a changed function no
+longer names may have been a callback it handed on.
 """
 
 from __future__ import annotations
@@ -18,16 +18,20 @@ from codebase_rag import constants as cs
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.anchor_hash import anchor_hash
 from codebase_rag.parsers.go_call_sites import (
-    MovedArgument,
+    GoFileEdit,
+    GoFunctionBefore,
+    HandedValue,
     dropped_values,
-    moved_arguments,
+    handed_functions,
+    package_dir,
+    read_go_edit,
 )
 
+_MODULE = "example.com/m/"
 _IMPORTS = (
     'package q\n\nimport (\n\t"fmt"\n\t"strings"\n\n'
     '\t"example.com/m/p"\n\tpp "example.com/m/p"\n\t"example.com/vendor/ext"\n)\n\n'
 )
-_MODULE = "example.com/m/"
 _SITE = _IMPORTS + "func Main() int {\n\treturn p.Apply(p.A)\n}\n"
 
 
@@ -47,12 +51,20 @@ def _hashes(source: str) -> set[str]:
     }
 
 
-def _in_project(path: str) -> bool:
-    return path.startswith(_MODULE)
+def _package_of(path: str) -> str | None:
+    if not path.startswith(_MODULE):
+        return None
+    return path.removeprefix(_MODULE).replace("/", ".")
 
 
-def _moved(before: str, after: str) -> list[MovedArgument]:
-    return list(moved_arguments(_root(after), _hashes(before), _in_project))
+def _edit(before: str, after: str) -> GoFileEdit:
+    return read_go_edit(_root(after), _hashes(before), "q", _package_of)
+
+
+def _handed(before: str, after: str) -> list[HandedValue]:
+    return [
+        value for function in _edit(before, after).changed for value in function.handed
+    ]
 
 
 @pytest.mark.parametrize(
@@ -65,23 +77,44 @@ def _moved(before: str, after: str) -> list[MovedArgument]:
     ],
     ids=["comment", "comment_naming_another", "layout", "a_function_with_no_call"],
 )
-def test_a_function_whose_code_holds_hands_on_nothing_anew(after: str) -> None:
-    assert _moved(_SITE, after) == []
+def test_a_function_whose_code_holds_hands_on_nothing(after: str) -> None:
+    assert _handed(_SITE, after) == []
 
 
-def test_a_moved_function_hands_on_a_member_of_a_project_package() -> None:
+def test_only_the_functions_whose_code_moved_are_read() -> None:
+    before = _SITE + "\nfunc Other() int {\n\treturn p.Apply(p.B)\n}\n"
+    after = before.replace("return p.Apply(p.A)", "return p.Apply(p.A) + 1")
+
+    edit = _edit(before, after)
+
+    assert [function.name for function in edit.changed] == ["Main"]
+    assert edit.hashes == _hashes(after)
+
+
+def test_a_member_of_a_project_package_is_that_packages_whatever_the_alias() -> None:
     after = _SITE.replace("p.Apply(p.A)", "pp.Apply(pp.B)")
 
-    assert _moved(_SITE, after) == [MovedArgument("Apply", 0, "B", False)]
+    assert _handed(_SITE, after) == [HandedValue("Apply", 0, "p", "B")]
 
 
-def test_a_moved_function_hands_on_a_name_it_does_not_bind() -> None:
+def test_a_bare_name_no_scope_binds_is_the_files_packages() -> None:
     before = _IMPORTS + "func h() int { return 1 }\n\nfunc Main() {}\n"
     after = before.replace(
         "func Main() {}", "func Main() int {\n\treturn p.Apply(h)\n}"
     )
 
-    assert _moved(before, after) == [MovedArgument("Apply", 0, "h", True)]
+    assert _handed(before, after) == [HandedValue("Apply", 0, "q", "h")]
+
+
+def test_a_literals_parameter_binds_nothing_outside_it() -> None:
+    # CodeRabbit on PR #3986: the literal's `h` is no binding of the call
+    # beside it.
+    after = _IMPORTS + (
+        "func Main() int {\n\t_ = func(h int) int { return h }\n"
+        "\treturn p.Apply(h)\n}\n"
+    )
+
+    assert _handed(_SITE, after) == [HandedValue("Apply", 0, "q", "h")]
 
 
 @pytest.mark.parametrize(
@@ -92,6 +125,9 @@ def test_a_moved_function_hands_on_a_name_it_does_not_bind() -> None:
         "func Main() int {\n\tvar h = p.A\n\treturn p.Apply(h)\n}\n",
         "func Main(hs []func() int) int {\n\tfor _, h := range hs {\n"
         "\t\tp.Apply(h)\n\t}\n\treturn 0\n}\n",
+        "func Main() int {\n\t_ = func(h func() int) int { return p.Apply(h) }\n"
+        "\treturn 0\n}\n",
+        "func Main() int {\n\tp := server\n\treturn p.Apply(p.A)\n}\n",
         "func Main() int {\n\treturn p.Apply(server.Handle)\n}\n",
         "func Main() int {\n\tfmt.Println(p.A)\n\treturn 0\n}\n",
         "func Main() int {\n\treturn p.Apply(strings.ToUpper)\n}\n",
@@ -104,6 +140,8 @@ def test_a_moved_function_hands_on_a_name_it_does_not_bind() -> None:
         "local",
         "var",
         "range",
+        "literal_parameter",
+        "shadowed_import",
         "method_value",
         "standard_library_callee",
         "standard_library_member",
@@ -112,8 +150,8 @@ def test_a_moved_function_hands_on_a_name_it_does_not_bind() -> None:
         "literal",
     ],
 )
-def test_a_moved_function_hands_on_no_function_of_the_project(body: str) -> None:
-    assert _moved(_SITE, _IMPORTS + body) == []
+def test_a_changed_function_hands_on_no_function_of_the_project(body: str) -> None:
+    assert _handed(_SITE, _IMPORTS + body) == []
 
 
 def test_a_project_package_is_the_projects_whatever_its_path() -> None:
@@ -124,11 +162,14 @@ def test_a_project_package_is_the_projects_whatever_its_path() -> None:
     )
     after = before.replace("p.Apply(p.A)", "p.Apply(p.B)")
 
-    found = moved_arguments(
-        _root(after), _hashes(before), lambda path: path.startswith("app/")
+    edit = read_go_edit(
+        _root(after),
+        _hashes(before),
+        "q",
+        lambda path: path.removeprefix("app/") if path.startswith("app/") else None,
     )
 
-    assert found == (MovedArgument("Apply", 0, "B", False),)
+    assert edit.changed[0].handed == (HandedValue("Apply", 0, "p", "B"),)
 
 
 def test_an_argument_keeps_the_position_the_call_pass_counts() -> None:
@@ -136,28 +177,91 @@ def test_an_argument_keeps_the_position_the_call_pass_counts() -> None:
     # counts it.
     after = _SITE.replace("p.Apply(p.A)", "p.Apply(1, /* then */ p.B)")
 
-    assert _moved(_SITE, after) == [MovedArgument("Apply", 2, "B", False)]
+    assert _handed(_SITE, after) == [HandedValue("Apply", 2, "p", "B")]
 
 
-_VALUES = {("p/p.go", "A"), ("q/q.go", "local")}
+def test_every_project_function_a_changed_function_hands_on_counts() -> None:
+    # Whatever it named before: the graph's REFERENCES cannot tell a callback
+    # from a name the call pass resolved past a local of the same name.
+    after = _SITE.replace(
+        "p.Apply(p.A)", "pp.Apply(pp.A) + p.Apply(p.B) + p.Apply(p.Z)"
+    )
+
+    found = handed_functions(_edit(_SITE, after), {("p", "A"), ("p", "B")})
+
+    assert sorted(found) == [
+        HandedValue("Apply", 0, "p", "A"),
+        HandedValue("Apply", 0, "p", "B"),
+    ]
 
 
 @pytest.mark.parametrize(
-    ("source", "dropped"),
+    ("after", "dropped"),
     [
-        ("return p.Apply(nil) + local()", {("p/p.go", "A")}),
-        ("return p.Apply(nil) // was p.A", set()),
-        ("return p.Apply(p.A)", set()),
+        (_SITE.replace("p.Apply(p.A)", "p.Apply(nil)"), {("p/p.go", "A")}),
+        (
+            _SITE.replace("p.Apply(p.A)", "p.Apply(nil)")
+            + "\nfunc Keep() {\n\t_ = p.A\n}\n",
+            {("p/p.go", "A")},
+        ),
+        (
+            _SITE.replace(
+                '\t"example.com/m/p"\n', '\t"example.com/m/p"\n\t"example.com/m/r"\n'
+            ).replace("p.Apply(p.A)", "p.Apply(r.A)"),
+            {("p/p.go", "A")},
+        ),
+        (_SITE.replace("p.Apply(p.A)", "pp.Apply(pp.A)"), set()),
+        (
+            _SITE.replace("p.Apply(p.A)", "p.Apply(nil) // was p.A"),
+            {("p/p.go", "A")},
+        ),
+        (_SITE.replace("p.Apply(p.A)", "p.Apply(x.A)"), set()),
+        (_IMPORTS, {("p/p.go", "A")}),
     ],
-    ids=["gone", "left_in_a_comment", "still_written"],
+    ids=[
+        "gone",
+        "named_by_another_function",
+        "named_through_another_package",
+        "named_through_another_alias",
+        "only_in_a_comment",
+        "a_member_of_a_value",
+        "the_function_deleted",
+    ],
 )
-def test_a_function_of_another_file_no_longer_written_is_dropped(
-    source: str, dropped: set[tuple[str, str]]
+def test_a_function_of_another_file_a_changed_function_no_longer_names_is_dropped(
+    after: str, dropped: set[tuple[str, str]]
 ) -> None:
-    written = f"package q\n\nfunc Main() int {{\n\t{source}\n}}\n"
+    before = [
+        GoFunctionBefore(
+            "Main", next(iter(_hashes(_SITE))), frozenset({("p/p.go", "A")})
+        )
+    ]
 
-    assert dropped_values("q/q.go", written.encode(), _VALUES) == dropped
+    assert dropped_values("q/q.go", _edit(_SITE, after), before) == dropped
 
 
-def test_a_function_of_its_own_file_is_never_dropped() -> None:
-    assert dropped_values("q/q.go", b"package q\n", {("q/q.go", "local")}) == set()
+def test_an_unchanged_function_and_the_files_own_functions_drop_nothing() -> None:
+    keep = "\nfunc Keep() {\n\t_ = 1\n}\n"
+    before = [
+        GoFunctionBefore(
+            "Main", next(iter(_hashes(_SITE))), frozenset({("q/q.go", "h")})
+        ),
+        GoFunctionBefore(
+            "Keep", next(iter(_hashes(_IMPORTS + keep))), frozenset({("p/p.go", "A")})
+        ),
+    ]
+    after = _SITE.replace("p.Apply(p.A)", "p.Apply(nil)") + keep
+
+    assert dropped_values("q/q.go", _edit(_SITE, after), before) == set()
+
+
+@pytest.mark.parametrize(
+    ("path", "package"),
+    [
+        ("p/p.go", "p"),
+        ("x.go", ""),
+        ("gopls/internal/cache/check.go", "gopls.internal.cache"),
+    ],
+)
+def test_a_files_package_is_its_dotted_directory(path: str, package: str) -> None:
+    assert package_dir(path) == package
