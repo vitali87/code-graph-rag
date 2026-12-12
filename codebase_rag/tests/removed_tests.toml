@@ -361,3 +361,11 @@ test = "codebase_rag/tests/test_index_engine.py::TestTheResolution::test_no_lang
 replaced_by = ["codebase_rag/tests/test_index_engine.py::test_go_alone_runs_on_rust_in_this_build"]
 reason = "It held that this build lists no language on Rust, which phase 3's step 10 ends: the crate lists Go. The replacement asserts what this build lists now, Go alone, without the class's fixture that gives its other tests a build listing nothing."
 pull_request = 3966
+
+[[removed]]
+test = "codebase_rag/tests/test_tree_sitter_point_refcount.py::test_a_files_type_declarations_are_walked_once"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/calls/tests.rs::a_files_type_declarations_are_walked_once",
+]
+reason = "Checked that a Go file whose composite literals of a shadowed type each ask for the declaration scopes walks the file's type declarations once, by counting Python's walk with Go pinned to Python. The Rust test indexes the same file on the engine and counts the engine's walk of that file's declarations: one, where an ask per literal would make it 51."
+pull_request = 3968

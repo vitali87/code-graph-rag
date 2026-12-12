@@ -1153,3 +1153,35 @@ fn a_callback_passed_to_go_s_variant_of_a_held_name_lands_where_it_is_invoked() 
         .iter()
         .any(|edge| edge.starts_with("proj.Core.Util.Helper -")));
 }
+
+#[test]
+fn a_files_type_declarations_are_walked_once() {
+    // Every composite literal of a shadowed type asks for the declaration
+    // scopes; each ask once walked the whole file, O(literals x file size).
+    // The file's declarations are walked on the first ask and kept.
+    let mut lines: Vec<String> = [
+        "package demo",
+        "",
+        "type Local struct{ n int }",
+        "",
+        "func shadow() {",
+        "\ttype Local struct{ m int }",
+        "\t_ = Local{}",
+        "}",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    lines.extend((0..50).map(|i| format!("func use{i}() Local {{ return Local{{n: {i}}} }}")));
+    let text = lines.join("\n") + "\n";
+
+    calls("declarations_walked_once", &[("demo.go", &text)]);
+
+    let key = super::walk::source_key(text.as_bytes());
+    let walks = super::walk::WALKED_SOURCES
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|walked| **walked == key)
+        .count();
+    assert_eq!(walks, 1);
+}
