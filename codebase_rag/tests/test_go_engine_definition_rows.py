@@ -429,6 +429,33 @@ class TestTheRunWritesTheEnginesRows:
         assert any("HAS_PARAMETER" in line and "p.t.T.M" in line for line in rust.graph)
         assert any("HAS_FIELD" in line and "p.t.T" in line for line in rust.graph)
 
+    def test_a_file_edited_between_the_two_reads_keeps_pass_2s_rows_until_read_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: Written
+    ) -> None:
+        # Pass 2 parsed p/m.go before the edit, the engine read it after: its
+        # rows would describe another source than what else pass 2 wrote of
+        # it, so it keeps pass 2's, and the next sync reads it again.
+        repo = _repo(tmp_path / "repo", _EDITED)
+        real = GraphUpdater._hand_back_go_index
+
+        def edited_first(updater: GraphUpdater) -> None:
+            _edited(repo, _EDIT)
+            real(updater)
+
+        with ExitStack() as held_open:
+            with monkeypatch.context() as racing:
+                racing.setattr(GraphUpdater, "_hand_back_go_index", edited_first)
+                rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert written.last(rust.held) == ["p/i.go", "p/t.go", "q/q.go"]
+            assert any('"demo.p.m.Local"' in line for line in rust.graph)
+            assert not any("demo.p.m.Other" in line for line in rust.graph)
+
+            rust.run()
+
+            assert "p/m.go" in written.last(rust.held)
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            _assert_same(python.graph, rust.graph, "graph")
+
     def test_a_run_stopped_before_the_engines_rows_keeps_pythons_own(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -515,29 +542,32 @@ class TestTheGate:
     def test_once_the_engines_rows_are_written_the_rest_follows(self) -> None:
         inner = _Calls()
         gate = go_engine.GoRowsGate(inner, ALL_ENABLED)
-        with gate.holding():
+        with gate.holding(path="f.go"):
             _go_file_rows(gate, "F")
 
-        gate.release(replaced=True)
+        gate.release(files={"f.go"})
 
         assert inner.rows == [("Parameter", "m.F.0"), ("HAS_PARAMETER", "m.F.0")]
-        gate.release(replaced=True)
+        gate.release(files={"f.go"})
         assert len(inner.rows) == 2
 
-    def test_a_file_pass_2_failed_on_and_a_stopped_run_keep_pythons_own(
+    def test_a_file_the_engine_wrote_no_rows_for_and_a_stopped_run_keep_pythons_own(
         self,
     ) -> None:
+        # One pass 2 failed on, or edited between pass 2's read and the
+        # engine's, keeps what pass 2 wrote.
         inner = _Calls()
         gate = go_engine.GoRowsGate(inner, ALL_ENABLED)
-        with gate.holding():
+        with gate.holding(path="f.go"):
             _go_file_rows(gate, "F")
-        with gate.holding() as failed:
+        with gate.holding(path="g.go"):
             _go_file_rows(gate, "G")
-        failed.replaced = False
 
-        gate.release(replaced=True)
+        gate.release(files={"f.go"}, written={("Function", "m.G")})
 
-        assert [row for row in inner.rows if row[1].startswith("m.G")] == [
+        assert [row for row in inner.rows if row[1] != "m"] == [
+            ("Parameter", "m.F.0"),
+            ("HAS_PARAMETER", "m.F.0"),
             ("Function", "m.G"),
             ("DEFINES", "m.G"),
             ("Parameter", "m.G.0"),
@@ -545,15 +575,43 @@ class TestTheGate:
         ]
         stopped = _Calls()
         gate = go_engine.GoRowsGate(stopped, ALL_ENABLED)
-        with gate.holding():
+        with gate.holding(path="f.go"):
             _go_file_rows(gate, "F")
-        gate.release(replaced=False)
+        gate.release()
         assert [kind for kind, _ in stopped.rows] == [
             "Module",
             "Function",
             "DEFINES",
             "Parameter",
             "HAS_PARAMETER",
+        ]
+
+    def test_the_receiver_methods_give_way_to_the_definitions_the_engine_wrote(
+        self,
+    ) -> None:
+        # Held for no one file, as stage 6 places them across files: a
+        # method's rows give way only where the engine wrote that method.
+        inner = _Calls()
+        gate = go_engine.GoRowsGate(inner, ALL_ENABLED)
+        owner = ("Class", cs.KEY_QUALIFIED_NAME, "m.T")
+        with gate.holding():
+            for qn in ("m.T.M", "m.T.N"):
+                method = ("Method", cs.KEY_QUALIFIED_NAME, qn)
+                gate.ensure_node_batch("Method", {cs.KEY_QUALIFIED_NAME: qn})
+                gate.ensure_relationship_batch(
+                    owner, cs.RelationshipType.DEFINES_METHOD, method
+                )
+                gate.ensure_relationship_batch(
+                    method, cs.RelationshipType.RETURNS, owner
+                )
+
+        gate.release(files={"m.go"}, written={("Method", "m.T.M")})
+
+        assert inner.rows == [
+            ("RETURNS", "m.T"),
+            ("Method", "m.T.N"),
+            ("DEFINES_METHOD", "m.T.N"),
+            ("RETURNS", "m.T"),
         ]
 
     def test_the_deferred_links_into_the_engines_definitions_are_dropped(
@@ -590,7 +648,7 @@ class TestTheGate:
             _go_file_rows(gate, "F")
 
         gate.discard()
-        gate.release(replaced=False)
+        gate.release()
 
         assert inner.rows == []
 

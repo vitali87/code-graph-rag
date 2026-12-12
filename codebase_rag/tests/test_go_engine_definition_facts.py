@@ -723,6 +723,46 @@ class TestTheRunTakesTheEnginesFacts:
             _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
             _assert_engines_agree(python, rust)
 
+    def test_a_file_edited_between_the_two_reads_keeps_pass_2s_until_read_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorder: Recorder
+    ) -> None:
+        # Pass 2 parsed p/a.go before the edit, the engine read it after: as
+        # its rows, its facts and members stay pass 2's, which describe what
+        # else pass 2 wrote of it, and the next sync reads it again.
+        monkeypatch.setattr(graph_updater, "default_capture", lambda: _MEMBERS)
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "p/a.go": "package p\n\nfunc F(a T) T { return a }\n",
+                "p/b.go": "package p\n\ntype T struct{ X int }\n",
+            },
+        )
+        real = GraphUpdater._hand_back_go_index
+
+        def edited_first(updater: GraphUpdater) -> None:
+            _edited(repo, {"p/a.go": "package p\n\nfunc G(b T) *T { return &b }\n"})
+            real(updater)
+
+        with ExitStack() as held_open:
+            with monkeypatch.context() as racing:
+                racing.setattr(GraphUpdater, "_hand_back_go_index", edited_first)
+                rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            found = _go_only(recorder.last(rust.held))
+            assert [fact.qualified_name for fact in found.type_facts] == [
+                f"{_PROJECT}.p.a.F"
+            ]
+            assert [fact.parameter_qn for fact in found.parameter_types] == [
+                f"{_PROJECT}.p.a.F.0"
+            ]
+            assert any(f'"{_PROJECT}.p.a.F.0"' in line for line in rust.graph)
+            assert not any(f"{_PROJECT}.p.a.G" in line for line in rust.graph)
+
+            rust.run()
+
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            _assert_same(python.graph, rust.graph, "graph")
+            assert any(f'"{_PROJECT}.p.a.G.0"' in line for line in rust.graph)
+
     def test_a_run_stopped_before_the_engines_keeps_pythons_own(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -789,6 +829,19 @@ class TestTheGate:
         assert [fact.qualified_name for fact in lists.type_facts] == ["py.f", "py.g"]
         assert lists.imports == []
 
+    @staticmethod
+    def _read(
+        path: str,
+        pending: list[PendingTypeFact],
+        receivers: list[PendingTypeFact] | None = None,
+        imports: list[DeferredImportEdge] | None = None,
+    ) -> go_engine.GoDefinitionFacts:
+        return go_engine.GoDefinitionFacts(
+            path,
+            go_engine.GoPendingFacts(pending, [], [], imports or []),
+            go_engine.GoPendingFacts(receivers or [], [], [], []),
+        )
+
     def test_the_engines_take_each_place_and_the_receivers_theirs(self) -> None:
         lists = self._lists()
         gate = go_engine.GoFactsGate()
@@ -799,13 +852,16 @@ class TestTheGate:
         lists.type_facts.append(self._fact("py.g", "c.py"))
         with gate.holding(lambda: lists, None):
             lists.type_facts.append(self._fact("b.T.M", "b.go"))
+            lists.type_facts.append(self._fact("d.U.N", "d.go"))
         lists.type_facts.append(self._fact("read.back", "e.go"))
         engine = {
-            "b.go": go_engine.GoPendingFacts(
-                [self._fact("b.F2", "b.go")], [], [], [self._import("os")]
+            "b.go": self._read(
+                "b.go",
+                [self._fact("b.F2", "b.go")],
+                [self._fact("b.T.M2", "b.go")],
+                [self._import("os")],
             ),
-            "d.go": go_engine.GoPendingFacts([], [], [], []),
-            None: go_engine.GoPendingFacts([self._fact("b.T.M2", "b.go")], [], [], []),
+            "d.go": self._read("d.go", [], [self._fact("d.U.N2", "d.go")]),
         }
 
         gate.release(lists, engine)
@@ -815,31 +871,44 @@ class TestTheGate:
             "b.F2",
             "py.g",
             "b.T.M2",
+            "d.U.N2",
             "read.back",
         ]
         assert lists.imports == [self._import("os")]
         gate.release(lists, {})
-        assert len(lists.type_facts) == 5
+        assert len(lists.type_facts) == 6
 
     def test_a_file_pass_2_failed_on_and_a_stopped_run_keep_pythons_own(
         self,
     ) -> None:
+        # Pass 2 failed on `d.go`, or it changed between the two reads: its
+        # entries and its receiver methods' stay Python's, where they were.
         lists = self._lists()
         gate = go_engine.GoFactsGate()
         with gate.holding(lambda: lists, "b.go"):
             lists.type_facts.append(self._fact("b.F", "b.go"))
-        with gate.holding(lambda: lists, "d.go") as failed:
+        with gate.holding(lambda: lists, "d.go"):
             lists.type_facts.append(self._fact("d.G", "d.go"))
-        failed.replaced = False
+        with gate.holding(lambda: lists, None):
+            lists.type_facts.append(self._fact("b.T.M", "b.go"))
+            lists.type_facts.append(self._fact("d.U.N", "d.go"))
 
-        gate.release(lists, {})
+        gate.release(
+            lists,
+            {"b.go": self._read("b.go", [], [self._fact("b.T.M2", "b.go")])},
+        )
 
-        assert [fact.qualified_name for fact in lists.type_facts] == ["py.f", "d.G"]
+        assert [fact.qualified_name for fact in lists.type_facts] == [
+            "py.f",
+            "d.G",
+            "b.T.M2",
+            "d.U.N",
+        ]
         stopped = self._lists()
         gate = go_engine.GoFactsGate()
         with gate.holding(lambda: stopped, "b.go"):
             stopped.type_facts.append(self._fact("b.F", "b.go"))
-        gate.release(stopped, None)
+        gate.release(stopped)
         assert [fact.qualified_name for fact in stopped.type_facts] == ["py.f", "b.F"]
 
     def test_an_inactive_scope_holds_nothing(self) -> None:
@@ -859,7 +928,7 @@ class TestTheGate:
             lists.type_facts.append(self._fact("b.F", "b.go"))
 
         gate.discard()
-        gate.release(lists, None)
+        gate.release(lists)
 
         assert [fact.qualified_name for fact in lists.type_facts] == ["py.f"]
 
@@ -884,7 +953,7 @@ class TestTheGate:
 
         def held_rows(gate: go_engine.GoRowsGate) -> None:
             function = (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, "m.F")
-            with gate.holding():
+            with gate.holding(path="m.go"):
                 gate.ensure_node_batch(
                     cs.NodeLabel.FUNCTION, {cs.KEY_QUALIFIED_NAME: "m.F"}
                 )
@@ -898,11 +967,22 @@ class TestTheGate:
 
         gate = go_engine.GoRowsGate(Calls(), _MEMBERS)
         held_rows(gate)
-        gate.release(replaced=True, members=True)
+        gate.release(files={"m.go"}, members=True)
         assert written == []
         held_rows(gate)
-        gate.release(replaced=True)
+        gate.release(files={"m.go"})
         assert written == ["Parameter", "HAS_PARAMETER", "Field", "HAS_FIELD"]
+        # A file whose rows the engine did not write keeps all of Python's.
+        written.clear()
+        held_rows(gate)
+        gate.release(files={"other.go"}, members=True)
+        assert written == [
+            "Function",
+            "Parameter",
+            "HAS_PARAMETER",
+            "Field",
+            "HAS_FIELD",
+        ]
 
 
 class TestTheNames:

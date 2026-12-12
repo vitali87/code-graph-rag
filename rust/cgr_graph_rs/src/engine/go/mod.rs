@@ -67,7 +67,7 @@ pub mod syntax;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -76,7 +76,7 @@ use tree_sitter::{Language, Parser, Tree};
 
 use super::ignore::PatternError;
 use super::merge::{FileSummary, Held, Import, NamingInputs, ProjectIndex};
-use super::Engine;
+use super::{md5_bytes, Engine};
 use crate::trees::Rules;
 use builds::Expr;
 use extract::Extracted;
@@ -352,14 +352,16 @@ impl Engine {
             .filter(|(_, _, language)| language == GO_LANGUAGE)
             .collect();
         // The outer `None` is a file that cannot be read, the inner one a
-        // parse that did not finish.
-        let read: Vec<Option<Option<Extracted>>> =
+        // parse that did not finish. A file read for its rows comes with the
+        // md5 of the bytes read (`GoIndex::read_digests`).
+        let read: Vec<Option<(Option<Extracted>, Option<String>)>> =
             self.map_init_ordered(&go, go_parser, |parser, claim| {
                 let rel_path = &claim.1;
                 let read = read_whole(&joined(root, rel_path))?;
-                let source = wide_source(&read).unwrap_or(read);
                 let rows_rules = rules.filter(|_| only.is_none_or(|only| only.contains(rel_path)));
-                Some(parser.as_mut().and_then(|parser| {
+                let digest = rows_rules.map(|_| md5_bytes(&read));
+                let source = wide_source(&read).unwrap_or(read);
+                let extracted = parser.as_mut().and_then(|parser| {
                     let tree = parser.parse(&source, None)?;
                     let constraint = builds::file_constraint(root, rel_path);
                     Some(extract::extract_members(
@@ -369,7 +371,8 @@ impl Engine {
                         rows_rules,
                         groups,
                     ))
-                }))
+                });
+                Some((extracted, digest))
             });
         let unreadable: Vec<String> = go
             .iter()
@@ -377,7 +380,18 @@ impl Engine {
             .filter(|(_, file)| file.is_none())
             .map(|(claim, _)| claim.1.clone())
             .collect();
-        let read: Vec<Option<Extracted>> = read.into_iter().map(Option::flatten).collect();
+        let mut read_digests = BTreeMap::new();
+        let read: Vec<Option<Extracted>> = go
+            .iter()
+            .zip(read)
+            .map(|(claim, file)| {
+                let (extracted, digest) = file?;
+                if let (Some(_), Some(digest)) = (&extracted, digest) {
+                    read_digests.insert(claim.1.clone(), digest);
+                }
+                extracted
+            })
+            .collect();
         let written: BTreeSet<String> = read
             .iter()
             .flatten()
@@ -436,6 +450,7 @@ impl Engine {
         let mut index = self.merge_into(holding, summaries, inputs)?;
         index::place_receivers(&mut index);
         index.go.unreadable = unreadable;
+        index.go.read_digests = read_digests;
         Ok(index)
     }
 

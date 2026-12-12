@@ -397,10 +397,12 @@ fn rows_are_read_for_the_files_asked_for_alone_and_change_nothing_else() {
         some.go.definition_rows.keys().collect::<Vec<_>>(),
         ["a/b.go"]
     );
+    assert_eq!(some.go.read_digests.keys().collect::<Vec<_>>(), ["a/b.go"]);
     let mut rest = all.clone();
     for held in [&mut some, &mut rest] {
         held.go.definition_rows.clear();
         held.go.containment.clear();
+        held.go.read_digests.clear();
     }
     assert_eq!(some, rest);
 }
@@ -435,4 +437,30 @@ fn the_names_are_each_listed_once() {
     let names: BTreeSet<&str> = NAMES.iter().map(|(name, _)| *name).collect();
 
     assert_eq!(names.len(), NAMES.len());
+}
+
+#[test]
+fn each_file_read_for_its_rows_carries_the_md5_of_the_bytes_read() {
+    // The run compares it with the bytes its pass 2 parsed: a file edited in
+    // between keeps pass 2's rows. A file read for the index alone has none.
+    let scratch = Scratch::new("go-rows-digests");
+    let files = [
+        ("a/a.go", "package a\n\nfunc A() {}\n"),
+        ("b/b.go", "package b\n"),
+    ];
+    let only: BTreeSet<String> = ["a/a.go".to_owned()].into();
+    let index = indexed(&scratch, 2, &files, Some(&only));
+
+    let expected = crate::engine::md5_file(&scratch.0.join("a/a.go")).unwrap();
+    assert_eq!(
+        index.go.read_digests,
+        [("a/a.go".to_owned(), expected)].into()
+    );
+    assert_eq!(
+        indexed(&Scratch::new("go-rows-digests-all"), 1, &files, None)
+            .go
+            .read_digests
+            .len(),
+        2
+    );
 }

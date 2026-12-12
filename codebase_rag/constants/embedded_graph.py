@@ -605,6 +605,9 @@ EG_RUST_GO_DEFINITION_PROPS = "go_definition_props"
 # The Go definitions' node and relationship rows, which a Go index handle
 # from before the engine wrote them lacks (go_engine.py).
 EG_RUST_GO_DEFINITION_ROWS = "go_definition_rows"
+# The md5 of the bytes each Go file's rows were read from, which a handle
+# from before a changed file kept pass 2's rows lacks (go_engine.py).
+EG_RUST_GO_READ_DIGESTS = "go_read_digests"
 # What pass 2 queues of Go's files for after stage 6 (type facts, import
 # sites, members' types), which a Go index handle from before the engine
 # supplied them lacks (go_engine.py).
