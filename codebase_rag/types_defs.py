@@ -1079,6 +1079,25 @@ class GoCallParts(NamedTuple):
     unreadable: Sequence[str]
 
 
+class GoDefinitionRow(NamedTuple):
+    """One node row the Rust engine reads for a Go file (docs/reports/
+    PHASE3_GO.md, section 3, stage 4): the node's label, its qualified name
+    and the properties pass 2 writes on it, but the file's path."""
+
+    label: NodeLabel
+    qualified_name: str
+    properties: PropertyDict
+
+
+class GoDefinitionFile(NamedTuple):
+    """A Go file's node rows as the Rust engine reads them: its path from
+    the root, then its Module's row, its definitions' in registration order
+    and its receiver methods' as stage 6 placed them."""
+
+    path: str
+    rows: Sequence[GoDefinitionRow]
+
+
 class GoProjectIndex(NamedTuple):
     """Go's own tables, as the definition processor keeps them once the
     interface link has run (docs/reports/PHASE3_GO.md, section 6): each

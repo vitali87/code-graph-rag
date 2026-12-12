@@ -32,10 +32,18 @@
 //! rule, which names the files a sync re-parses beside each Go file it
 //! re-parses or deletes: a changed file's whole folder, and an unchanged
 //! one's method owners, from pairs Python reads in the graph.
+//!
+//! The definitions' rows come next: read with the tree walks' rules
+//! (`Engine::go_index_with`), the index also holds, for each Go file, the
+//! properties pass 2 writes on its Module node and on each definition's
+//! (`props`, with the documentation `docs` reads), keyed by the qualified
+//! names the fold gave them. Nothing writes them yet; Python's pass 2
+//! still writes Go's definition rows.
 
 pub mod builds;
 pub mod calls;
 pub mod changes;
+pub mod docs;
 pub mod extract;
 pub mod gotypes;
 pub mod imports;
@@ -43,6 +51,7 @@ pub mod index;
 pub mod interfaces;
 pub mod link;
 pub mod package;
+pub mod props;
 pub mod syntax;
 #[cfg(test)]
 mod tests;
@@ -57,6 +66,7 @@ use tree_sitter::{Language, Parser, Tree};
 use super::ignore::PatternError;
 use super::merge::{FileSummary, Held, Import, NamingInputs, ProjectIndex};
 use super::Engine;
+use crate::trees::Rules;
 use builds::Expr;
 use extract::Extracted;
 use imports::ModulePath;
@@ -271,6 +281,20 @@ impl Engine {
         module_paths: &[ModulePath],
         held: Vec<Held>,
     ) -> Result<ProjectIndex, PatternError> {
+        self.go_index_with(claims, inputs, module_paths, held, None)
+    }
+
+    /// `go_index`, and with the tree walks' `rules` each Go file's node
+    /// properties too (`props`): its Module's and each of its definitions',
+    /// under the names the fold gave them (`GoIndex::definition_rows`).
+    pub fn go_index_with(
+        &self,
+        claims: Vec<Claim>,
+        inputs: &NamingInputs<'_>,
+        module_paths: &[ModulePath],
+        held: Vec<Held>,
+        rules: Option<&Rules>,
+    ) -> Result<ProjectIndex, PatternError> {
         let root = inputs.root;
         let go: Vec<&Claim> = claims
             .iter()
@@ -286,7 +310,12 @@ impl Engine {
                 Some(parser.as_mut().and_then(|parser| {
                     let tree = parser.parse(&source, None)?;
                     let constraint = builds::file_constraint(root, rel_path);
-                    Some(extract::extract(tree.root_node(), &source, constraint))
+                    Some(extract::extract_with(
+                        tree.root_node(),
+                        &source,
+                        constraint,
+                        rules,
+                    ))
                 }))
             });
         let unreadable: Vec<String> = go
@@ -337,6 +366,7 @@ impl Engine {
         for name in held {
             holding.registry.hold(name);
         }
+        holding.go.props_read = rules.is_some();
         let mut index = self.merge_into(holding, summaries, inputs)?;
         index::place_receivers(&mut index);
         index.go.unreadable = unreadable;
