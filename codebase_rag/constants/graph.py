@@ -1101,14 +1101,22 @@ MILVUS_DELETE_COUNT_KEY = "delete_count"
 # delete removes. A resource-to-resource FLOWS_TO joins two shared Resource
 # nodes, so detaching the owned nodes never reaches it; the flows whose
 # `scope` names an owned node go first (issue #2746).
-CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS = (
+_CYPHER_DELETE_OWNED_FLOWS = (
     "WITH owned, [n IN owned | n.qualified_name] AS owners "
     f"OPTIONAL MATCH (:{NodeLabel.RESOURCE.value})-[rf:{RelationshipType.FLOWS_TO.value}]->"
     f"(:{NodeLabel.RESOURCE.value}) "
     "WHERE rf.scope IN owners "
     "WITH owned, collect(rf) AS flows "
     "FOREACH (r IN flows | DELETE r) "
-    "FOREACH (n IN owned | DETACH DELETE n)"
+)
+CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS = (
+    _CYPHER_DELETE_OWNED_FLOWS + "FOREACH (n IN owned | DETACH DELETE n)"
+)
+# The same with the owned nodes unwound into rows: a batch of modules owns
+# thousands, and the embedded store copies a FOREACH's whole list into every
+# row it iterates, so deleting them took time the square of their number.
+_CYPHER_DELETE_OWNED_ROWS = (
+    _CYPHER_DELETE_OWNED_FLOWS + "WITH owned UNWIND owned AS n WITH n DETACH DELETE n"
 )
 # The ownership relations a Module's subtree hangs off, walked by the
 # re-parse delete, by the inbound-edge capture that mirrors it (so the two
@@ -1186,7 +1194,7 @@ CYPHER_DELETE_MODULES = (
     "MATCH (m:Module {path: path}) "
     + _CYPHER_MODULE_SUBTREE_WALK
     + "WITH collect(DISTINCT c) AS owned "
-    + CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS
+    + _CYPHER_DELETE_OWNED_ROWS
 )
 # How many modules one CYPHER_DELETE_MODULES statement takes at most, so a
 # server's transaction stays bounded on the largest re-parse.

@@ -11,8 +11,9 @@ file declares), on the embedded store and on the eval double.
 
 from __future__ import annotations
 
+import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -46,7 +47,7 @@ _FILES = {
     ),
     "use.py": "from app import Widget\n\n\ndef main():\n    return Widget().draw(2)\n",
 }
-_DOOMED = ["p/types.go", "p/methods.go", "app.py", "absent.py"]
+_DOOMED = ("p/types.go", "p/methods.go", "app.py", "absent.py")
 _SCOPE = {
     cs.KEY_PROJECT_NAME: _PROJECT,
     cs.KEY_PROJECT_PREFIX: f"{_PROJECT}.",
@@ -73,14 +74,14 @@ def _index(store: QueryProtocol, root: Path) -> None:
     ).run(force=True)
 
 
-def _one_by_one(store: QueryProtocol) -> None:
-    for path in _DOOMED:
+def _one_by_one(store: QueryProtocol, paths: Sequence[str] = _DOOMED) -> None:
+    for path in paths:
         store.execute_write(cs.CYPHER_DELETE_MODULE, {cs.KEY_PATH: path, **_SCOPE})
 
 
-def _together(store: QueryProtocol) -> None:
+def _together(store: QueryProtocol, paths: Sequence[str] = _DOOMED) -> None:
     store.execute_write(
-        cs.CYPHER_DELETE_MODULES, {cs.CYPHER_PARAM_PATHS: _DOOMED, **_SCOPE}
+        cs.CYPHER_DELETE_MODULES, {cs.CYPHER_PARAM_PATHS: list(paths), **_SCOPE}
     )
 
 
@@ -229,3 +230,34 @@ def test_every_prior_flow_is_read_before_the_first_delete(
         ("delete", ("a.py",)),
         ("delete", ("b.py",)),
     ]
+
+
+_FLOWS_GRAPH = (
+    "CREATE (m:Module {qualified_name: 'proj.a', path: 'a.py', name: 'a.py'}) "
+    "CREATE (f:Function {qualified_name: 'proj.a.f', path: 'a.py', name: 'f'}) "
+    "CREATE (k:Module {qualified_name: 'proj.b', path: 'b.py', name: 'b.py'}) "
+    "CREATE (g:Function {qualified_name: 'proj.b.g', path: 'b.py', name: 'g'}) "
+    "CREATE (src:Resource {qualified_name: 'res.env.K', name: 'K', kind: 'ENV'}) "
+    "CREATE (dst:Resource {qualified_name: 'res.file.out', name: 'out', kind: 'FILE'}) "
+    "CREATE (m)-[:DEFINES]->(f) CREATE (k)-[:DEFINES]->(g) "
+    "CREATE (src)-[:FLOWS_TO {scope: 'proj.a.f'}]->(dst) "
+    "CREATE (src)-[:FLOWS_TO {scope: 'proj.b.g'}]->(dst)"
+)
+
+
+def test_the_flows_an_owned_node_scopes_go_with_the_batch(temp_repo: Path) -> None:
+    # A FLOWS_TO between two shared Resources is reached by no detach; the
+    # flows a deleted node scopes go first, in the batch as one by one.
+    graphs = {}
+    for name, delete in (("one", _one_by_one), ("batch", _together)):
+        path = temp_repo / f"flows-{name}.sqlite"
+        with _embedded(path) as store:
+            store.execute_write(_FLOWS_GRAPH, {})
+            delete(store, ["a.py"])
+        graphs[name] = _embedded_graph(path)
+
+    _nodes, edges = graphs["batch"]
+    assert graphs["batch"] == graphs["one"]
+    assert [
+        json.loads(props) for _s, kind, _d, props in edges if kind == "FLOWS_TO"
+    ] == [{"scope": "proj.b.g"}]
