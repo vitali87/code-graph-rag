@@ -8185,19 +8185,25 @@ class GraphUpdater:
             # A run stopped before the engine wrote Go's rows writes the ones
             # its pass 2 held back (go_engine.py), so the edges below find
             # their targets as on Python, and keeps what it queued. A no-op
-            # once stage 6 wrote the engine's. Inside the `try`: should it
-            # raise, the edges into every other target are still restored
-            # below.
-            self._go_rows.release()
-            self._go_facts.release(self._go_pending())
-            if captured:
-                # A run stopped before the deferred stages reached the Go receiver
-                # methods registers them here, or every held edge into one is
-                # dropped for good: the next run re-parses the method's file but
-                # not the caller, and the edge is no longer in the graph to
-                # capture. A no-op once those stages ran; a stopped run never
-                # verifies parent links, so they still follow every registration.
-                self.factory.definition_processor.resolve_deferred_go_methods()
+            # once stage 6 wrote the engine's. Each step runs whatever the one
+            # before it raised, and the edges into every other target are
+            # restored below in any case.
+            try:
+                self._go_rows.release()
+            finally:
+                try:
+                    self._go_facts.release(self._go_pending())
+                finally:
+                    if captured:
+                        # A run stopped before the deferred stages reached the
+                        # Go receiver methods registers them here, or every
+                        # held edge into one is dropped for good: the next run
+                        # re-parses the method's file but not the caller, and
+                        # the edge is no longer in the graph to capture. A
+                        # no-op once those stages ran; a stopped run never
+                        # verifies parent links, so they still follow every
+                        # registration.
+                        self.factory.definition_processor.resolve_deferred_go_methods()
         finally:
             # Even when that registration raises (a run stopped BY it retries
             # it here): the edges into every other target are placeable, and

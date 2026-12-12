@@ -552,6 +552,41 @@ class TestTheRunWritesTheEnginesRows:
             assert any(f"{_PROJECT}.{name}" in line for line in graph), name
         assert any("DEFINES" in line and "p.t.New" in line for line in graph)
 
+    def test_a_failing_release_on_the_way_out_skips_no_later_step(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A run stopped before stage 6 releases what it held, then what it
+        # queued, then registers the receiver methods, then restores the
+        # edges it captured: each step runs whatever the one before raised,
+        # or an edge into a receiver method is dropped for good.
+        updater = _indexed(_repo(tmp_path / "repo", _EDITED), tmp_path, f"{L.GO}=rust")
+        steps: list[str] = []
+
+        def rows_fail() -> None:
+            steps.append("rows")
+            raise RuntimeError("flush failed")
+
+        def step(name: str) -> Callable[..., None]:
+            def record(*_args: object) -> None:
+                steps.append(name)
+
+            return record
+
+        monkeypatch.setattr(updater._go_rows, "release", rows_fail)
+        monkeypatch.setattr(updater._go_facts, "release", step("facts"))
+        monkeypatch.setattr(
+            updater.factory.definition_processor,
+            "resolve_deferred_go_methods",
+            step("receivers"),
+        )
+        monkeypatch.setattr(updater, "_restore_inbound_edges", step("edges"))
+        updater._pending_inbound_edges = [object()]  # type: ignore[list-item]
+
+        with pytest.raises(RuntimeError, match="flush failed"):
+            updater._restore_pending_inbound_edges()
+
+        assert steps == ["rows", "facts", "receivers", "edges"]
+
 
 class _Calls:
     """An ingestor that records each row it is handed, in order."""
