@@ -198,6 +198,14 @@ def _lines_of(lines: list[str], kind: cs.HandoffKind) -> list[str]:
 class TestTheJsSections:
     def test_a_barrel_with_export_star(self, tmp_path: Path) -> None:
         lines = _index(BARREL, tmp_path)
+        # Start bytes of the two signatures as written on disk, which on
+        # Windows has CRLF line ends, so each line after the first starts
+        # one byte later than the fixture text says.
+        mul = (tmp_path / "repo" / "src" / "lib" / "mul.ts").read_bytes()
+        signatures = [
+            mul.index(b"function mul(a: number"),
+            mul.index(b"function mul(a: string"),
+        ]
 
         # The barrel passes `add` and `mul` on whole, in the order written,
         # `sub` renamed, `ops` as a namespace and `add`'s default renamed;
@@ -228,7 +236,7 @@ class TestTheJsSections:
             'js_export\tdemo.src.lib.sub\t{"binding":"demo.src.lib.sub.sub",'
             '"kind":"local","name":"sub"}',
             'js_star_export\tdemo.src.lib.index\t["demo.src.lib.add","demo.src.lib.mul"]',
-            "ts_overload\tdemo.src.lib.mul\t[7,58]",
+            f"ts_overload\tdemo.src.lib.mul\t[{signatures[0]},{signatures[1]}]",
         ]
 
     def test_the_star_sources_keep_the_order_written(self, tmp_path: Path) -> None:
