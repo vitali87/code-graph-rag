@@ -5,21 +5,22 @@ from pathlib import Path
 from loguru import logger
 from pydantic_ai import Tool
 
-from .. import constants as cs
 from .. import logs as ls
 from .. import tool_errors as te
 from ..decorators import validate_project_path
 from ..schemas import FileCreationResult
+from ..secure_files import ProjectFiles
 from ..sensitive_paths import is_git_internal
 from ..types_defs import AfterWrite
 from . import tool_descriptions as td
 
 
 class FileWriter:
-    __slots__ = ("project_root",)
+    __slots__ = ("project_root", "files")
 
-    def __init__(self, project_root: str = "."):
-        self.project_root = Path(project_root).resolve()
+    def __init__(self, project_root: str = ".", *, files: ProjectFiles | None = None):
+        self.files = files if files is not None else ProjectFiles(Path(project_root))
+        self.project_root = self.files.root
         logger.info(ls.FILE_WRITER_INIT.format(root=self.project_root))
 
     def _write_validated(self, file_path: Path, content: str) -> FileCreationResult:
@@ -28,8 +29,7 @@ class FileWriter:
             logger.warning(err_msg)
             return FileCreationResult(file_path=str(file_path), error_message=err_msg)
         try:
-            file_path.parent.mkdir(parents=True, exist_ok=True)
-            file_path.write_text(content, encoding=cs.ENCODING_UTF8)
+            self.files.write_text(file_path, content, create=True, resolve=False)
             logger.info(
                 ls.FILE_WRITER_SUCCESS.format(chars=len(content), path=file_path)
             )

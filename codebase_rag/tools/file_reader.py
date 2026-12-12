@@ -10,6 +10,7 @@ from .. import logs as ls
 from .. import tool_errors as te
 from ..decorators import validate_project_path
 from ..schemas import FileReadResult
+from ..secure_files import ProjectFiles
 from ..sensitive_paths import is_sensitive_path
 from ..taint import ReadContentRecord
 from ..utils.source_encoding import SourceEncodingError, decode_for_read
@@ -17,10 +18,11 @@ from . import tool_descriptions as td
 
 
 class FileReader:
-    __slots__ = ("project_root",)
+    __slots__ = ("project_root", "files")
 
-    def __init__(self, project_root: str = "."):
-        self.project_root = Path(project_root).resolve()
+    def __init__(self, project_root: str = ".", *, files: ProjectFiles | None = None):
+        self.files = files if files is not None else ProjectFiles(Path(project_root))
+        self.project_root = self.files.root
         logger.info(ls.FILE_READER_INIT.format(root=self.project_root))
 
     async def read_file(self, file_path: str) -> FileReadResult:
@@ -34,13 +36,7 @@ class FileReader:
 
     @validate_project_path(FileReadResult, path_arg_name="file_path")
     async def _read_validated(self, file_path: Path) -> FileReadResult:
-        """Read a path already checked to be inside the project root."""
         try:
-            if not file_path.is_file():
-                return FileReadResult(
-                    file_path=str(file_path), error_message=te.FILE_NOT_FOUND
-                )
-
             if file_path.suffix.lower() in cs.BINARY_EXTENSIONS:
                 error_msg = te.BINARY_FILE.format(path=file_path)
                 logger.warning(ls.TOOL_FILE_BINARY.format(message=error_msg))
@@ -50,7 +46,9 @@ class FileReader:
                 # In the encoding a Python file declares (#2901), a wide BOM
                 # (#3153), or U+FFFD replacement for non-UTF-8 non-Python text
                 # while keeping real binary files rejected (#3152).
-                raw_content = decode_for_read(file_path.read_bytes(), file_path)
+                raw_content = decode_for_read(
+                    self.files.read_bytes(file_path, resolve=False), file_path
+                )
                 content = raw_content.replace(cs.CRLF, cs.LINE_FEED).replace(
                     cs.CARRIAGE_RETURN, cs.LINE_FEED
                 )
@@ -65,6 +63,11 @@ class FileReader:
                 logger.warning(ls.TOOL_FILE_BINARY.format(message=error_msg))
                 return FileReadResult(file_path=str(file_path), error_message=error_msg)
 
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError) as e:
+            logger.error(ls.FILE_READER_ERR.format(path=file_path, error=e))
+            return FileReadResult(
+                file_path=str(file_path), error_message=te.FILE_NOT_FOUND
+            )
         except Exception as e:
             logger.error(ls.FILE_READER_ERR.format(path=file_path, error=e))
             return FileReadResult(
