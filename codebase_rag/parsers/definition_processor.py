@@ -991,6 +991,37 @@ class DefinitionProcessor(
                 ls.LEAN_DECLARATIONS_UNPARSED, path=relative_path, count=count
             )
 
+    def module_file_props(
+        self, file_path: Path, language: cs.SupportedLanguage
+    ) -> PropertyDict:
+        """What a Module node holds of its file and the run rather than of
+        its source, which the Rust engine's Go rows leave to the run
+        (go_engine.py): its paths, whether the flow pass covers its
+        language, and the generator a generated file names."""
+        relative_path_str = cached_relative_path(file_path, self.repo_path).as_posix()
+        return {
+            **self._module_location_props(file_path, relative_path_str, language),
+            **self._generator_props(relative_path_str),
+        }
+
+    def _module_location_props(
+        self, file_path: Path, relative_path_str: str, language: cs.SupportedLanguage
+    ) -> PropertyDict:
+        return {
+            cs.KEY_PATH: relative_path_str,
+            cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(file_path),
+            cs.KEY_FLOW_COVERED: (
+                self.flow_capture_enabled and language in FLOW_REGISTERED_LANGUAGES
+            ),
+        }
+
+    def _generator_props(self, relative_path_str: str) -> PropertyDict:
+        if self.generated_source_prefixes and (
+            hint := generator_hint(relative_path_str, self.generated_source_prefixes)
+        ):
+            return {cs.KEY_GENERATED: True, cs.KEY_GENERATOR: hint}
+        return {}
+
     def _ingest_module_node(
         self,
         file_path: Path,
@@ -1004,11 +1035,7 @@ class DefinitionProcessor(
         module_props: PropertyDict = {
             cs.KEY_QUALIFIED_NAME: module_qn,
             cs.KEY_NAME: file_path.name,
-            cs.KEY_PATH: relative_path_str,
-            cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(file_path),
-            cs.KEY_FLOW_COVERED: (
-                self.flow_capture_enabled and language in FLOW_REGISTERED_LANGUAGES
-            ),
+            **self._module_location_props(file_path, relative_path_str, language),
         }
         if docstring := self._get_module_docstring(root_node, language):
             module_props[cs.KEY_DOCSTRING] = docstring
@@ -1020,11 +1047,7 @@ class DefinitionProcessor(
             namespace := declared_namespace(root_node)
         ):
             module_props[cs.KEY_PHP_NAMESPACE] = namespace
-        if self.generated_source_prefixes and (
-            hint := generator_hint(relative_path_str, self.generated_source_prefixes)
-        ):
-            module_props[cs.KEY_GENERATED] = True
-            module_props[cs.KEY_GENERATOR] = hint
+        module_props.update(self._generator_props(relative_path_str))
         self.ingestor.ensure_node_batch(cs.NodeLabel.MODULE, module_props)
 
         parent_rel_path = relative_path.parent

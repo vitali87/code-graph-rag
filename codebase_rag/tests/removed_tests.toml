@@ -12156,6 +12156,12 @@ reason = "Unit tests for test-only helper codebase_rag/tests/container_reaper.py
 pull_request = 3958
 
 [[removed]]
+test = "codebase_rag/tests/test_container_reaper.py::test_mocked_probe_tests_do_not_collide_with_worker_pid_4242"
+replaced_by = ["codebase_rag/tests/test_reingest.py::test_cpp_reingest_keeps_deferred_relationships"]
+reason = "Unit tests for test-only helper codebase_rag/tests/container_reaper.py (zero production coverage)."
+pull_request = 3958
+
+[[removed]]
 test = "codebase_rag/tests/test_container_reaper.py::test_nothing_to_reap_is_a_no_op"
 replaced_by = ["codebase_rag/tests/test_reingest.py::test_cpp_reingest_keeps_deferred_relationships"]
 reason = "Unit tests for test-only helper codebase_rag/tests/container_reaper.py (zero production coverage)."

@@ -3410,6 +3410,13 @@ class ImportProcessor:
         self._import_sites.setdefault(scope_qn, {})[local_name] = site
         return site
 
+    @property
+    def deferred_import_edges(self) -> list[DeferredImportEdge]:
+        """The IMPORTS edges held for the flush, the list itself, which the
+        Go engine's gate puts Go's entries into in place of what pass 2
+        queued (go_engine.GoFactsGate). The flush starts a new one."""
+        return self._deferred_import_edges
+
     def defer_import_edge(
         self,
         module_qn: str,

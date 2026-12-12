@@ -385,6 +385,21 @@ jobs:
 
       - name: Start Memgraph
         run: |
+          # Docker Hub oauth token fetches fail transiently on shared runners;
+          # retry the pull before starting the container (main run #48845985836).
+          pulled=0
+          for attempt in 1 2 3; do
+            if docker pull memgraph/memgraph-platform:latest; then
+              pulled=1
+              break
+            fi
+            echo "docker pull attempt $attempt failed; retrying"
+            sleep $((attempt * 15))
+          done
+          if [ "$pulled" -ne 1 ]; then
+            echo "could not pull memgraph/memgraph-platform:latest after 3 attempts"
+            exit 1
+          fi
           docker run -d --name memgraph -p 7687:7687 memgraph/memgraph-platform:latest
           echo "Waiting for Memgraph to start..."
           for i in {1..30}; do
