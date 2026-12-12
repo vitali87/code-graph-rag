@@ -485,6 +485,8 @@ class FlowSettler:
         "_forwarding",
         "_returning",
         "_pending",
+        "_live",
+        "_answer",
     )
 
     def __init__(self) -> None:
@@ -503,6 +505,10 @@ class FlowSettler:
         self._forwarding: dict[str, list[_Function]] = {}
         self._returning: dict[str, list[_Function]] = {}
         self._pending: list[_Function] = []
+        # The slots as they grow, for `_reached`, and the last answer, kept
+        # until something grows: the closure asks again each round.
+        self._live = FlowNames(self._positions, self._keywords, frozenset())
+        self._answer: FlowNames | None = None
 
     def settle(self, files: Iterable[FileFlowFunctions]) -> FlowNames:
         """The flow names of `files`, as `settled_flow_names` gives them."""
@@ -515,11 +521,13 @@ class FlowSettler:
                 self._add(file)
         while self._pending:
             self._read(self._pending.pop())
-        return FlowNames(
-            {name: frozenset(slots) for name, slots in self._positions.items()},
-            {name: frozenset(slots) for name, slots in self._keywords.items()},
-            frozenset(self._producers),
-        )
+        if self._answer is None:
+            self._answer = FlowNames(
+                {name: frozenset(slots) for name, slots in self._positions.items()},
+                {name: frozenset(slots) for name, slots in self._keywords.items()},
+                frozenset(self._producers),
+            )
+        return self._answer
 
     def _add(self, file: FileFlowFunctions) -> None:
         for fn in file.functions:
@@ -532,15 +540,16 @@ class FlowSettler:
             self._pending.append(fn)
 
     def _read(self, fn: _Function) -> None:
-        flow = FlowNames(self._positions, self._keywords, frozenset())
-        if reached := _reached(fn, flow):
+        if reached := _reached(fn, self._live):
             self._record(fn, reached)
         if fn.name not in self._producers and _produces_flow_name(fn, self._names):
             self._producers.add(fn.name)
+            self._answer = None
             self._name(fn.name)
 
     def _record(self, fn: _Function, slots: Iterable[int]) -> None:
         if _record_flow_slots(self._positions, self._keywords, fn, slots):
+            self._answer = None
             self._pending.extend(self._forwarding.get(fn.name, ()))
         self._name(fn.name)
 
